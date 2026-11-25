@@ -152,7 +152,18 @@ export function ComputerFilesPane({ bot }: { bot: Bot }) {
                       <span className="shrink-0 text-[11px] text-ink-tertiary">{t("computer.files.notShared")}</span>
                     </div>
                   )}
-                  {folder && <div className="mt-1 truncate px-2.5 text-[11px] text-ink-tertiary">{truncatePathMiddle(shortPath(folder, home), 48)}</div>}
+                  {/* The complete path is focusable and copyable, shared or not. */}
+                  <div className="mt-1 flex min-w-0 items-center gap-1 px-2.5">
+                    <span
+                      className="min-w-0 flex-1 truncate font-mono text-[11px] text-ink-tertiary"
+                      title={path}
+                      tabIndex={0}
+                      aria-label={`${t("path.fullLabel")}: ${path}`}
+                    >
+                      {truncatePathMiddle(shortPath(folder || path, home), 48)}
+                    </span>
+                    <CopyButton value={path} label={t("path.copyFull")} />
+                  </div>
                 </li>
               );
             })}

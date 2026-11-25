@@ -26,6 +26,15 @@ describe("toTimestamp", () => {
   it("rejects missing and invalid values", () => {
     for (const bad of [null, undefined, "", "not a date", NaN, Infinity, new Date("x"), {}, true]) expect(toTimestamp(bad)).toBeNull();
   });
+  it("rejects finite numbers outside the Date range instead of throwing in the formatters", () => {
+    for (const huge of [1e100, -1e100, 8.64e15 + 1]) {
+      expect(toTimestamp(huge)).toBeNull();
+      expect(formatFullDateTime(huge, en)).toBe("Unavailable");
+      expect(formatRelativeDate(huge, en)).toBe("Unavailable");
+      expect(formatResetTime(huge, en)).toBe("Reset time unavailable");
+    }
+    expect(toTimestamp(8.64e15)).toBe(8.64e15);
+  });
 });
 
 describe("formatRelativeDate", () => {

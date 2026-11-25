@@ -16,12 +16,14 @@ export interface FormatOptions {
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+const MAX_DATE_MS = 8.64e15;
 
 /** Epoch ms for a Date, number, or date string; null when it is not a real instant. */
 export function toTimestamp(value: unknown): number | null {
   if (value === null || value === undefined || value === "") return null;
   const ms = value instanceof Date ? value.getTime() : typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN;
-  return Number.isFinite(ms) ? ms : null;
+  // A Date holds at most ±8.64e15 ms; anything beyond makes Intl throw, so it is not an instant.
+  return Number.isFinite(ms) && Math.abs(ms) <= MAX_DATE_MS ? ms : null;
 }
 
 function localeOf(options?: FormatOptions): string {

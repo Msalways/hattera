@@ -20,7 +20,7 @@ export function AccountReportingView({ reporting, now }: { reporting: AccountRep
         <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-[13px]">
           <span className="break-words font-medium text-ink">{label}</span>
           <span className="tabular-nums text-ink-secondary">
-            {expired ? t("accountUsage.lastKnown") + ": " : ""}{entry.availability === "unlimited" ? t("accountUsage.unlimited") : entry.availability === "not-in-plan" ? t("accountUsage.notInPlan") : entry.remaining !== null ? t("accountUsage.remaining", { value: valueText(entry.remaining, entry.unit, entry.currency) }) : entry.used !== null ? t("accountUsage.used", { value: valueText(entry.used, entry.unit, entry.currency) }) : t("accountUsage.unknown")}
+            {expired ? t("accountUsage.lastKnown") + ": " : ""}{entry.availability === "unlimited" ? t("accountUsage.unlimited") : entry.availability === "not-in-plan" ? t("accountUsage.notInPlan") : entry.remaining !== null ? t("accountUsage.remaining", { value: valueText(entry.remaining, entry.unit, entry.currency) }) : entry.used !== null ? t("accountUsage.used", { value: valueText(entry.used, entry.unit, entry.currency) }) : t("usage.unavailable")}
             {entry.limit !== null && entry.unit !== "percent" && ` / ${valueText(entry.limit, entry.unit, entry.currency)}`}
             {entry.estimated && ` · ${t("accountUsage.estimated")}`}
           </span>
@@ -28,7 +28,7 @@ export function AccountReportingView({ reporting, now }: { reporting: AccountRep
         {percent !== null && !expired && <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.max(0, percent))} className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-inset">
           <div className={`h-full rounded-full ${percent >= 90 ? "bg-danger" : percent >= 70 ? "bg-warning" : "bg-success"}`} style={{ width: `${Math.min(100, Math.max(0, percent))}%` }} />
         </div>}
-        {entry.resetsAt && <p className="mt-1 text-[11px] text-ink-secondary">{expired ? t("accountUsage.awaitingReset") : <span title={formatFullDateTime(entry.resetsAt)} tabIndex={0}>{formatResetTime(entry.resetsAt, { now })}</span>}</p>}
+        {!entry.availability && <p className="mt-1 text-[11px] text-ink-secondary">{expired ? t("accountUsage.awaitingReset") : <span title={formatFullDateTime(entry.resetsAt)} tabIndex={0}>{formatResetTime(entry.resetsAt, { now })}</span>}</p>}
       </div>;
     })}
     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-secondary">
