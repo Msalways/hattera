@@ -1629,7 +1629,12 @@
       "sidebar.newChannel.membersLabel": "586d96d8e0f5687f1fe6d628ba764f016c9e51e93abfd07c70b32795985ff37c",
       "sidebar.newChannel.membersRequired": "a52cedb57b9cc70c2d63cf555a966e476a59ab2dcd99e2151f78080e4fe8bce3",
       "sidebar.newChannel.membersOne": "f95243d2d77f0b40baed1f8b340b0f35b3d9a0feda3419fd3cb8db1177a4a61a",
-      "sidebar.newChannel.membersMany": "3bcfc97168c58828803fcfdacbc4aa618f2ffc3101714645562937c5d03784ac"
+      "sidebar.newChannel.membersMany": "3bcfc97168c58828803fcfdacbc4aa618f2ffc3101714645562937c5d03784ac",
+      "sidebar.newChannel.creating": "c79ed9492e3c17199ab50694e07f5525cc6d598a02531528b0eb5ed933cd5466",
+      "sidebar.newChannel.createFailed": "8317dd7404a9c376138af69bc73601e398cf1be40535d05aee2f6cdcaa57ecc7",
+      "sidebar.newChannel.teamsFailed": "291cf4626adc36fcf1e453ce37bc41cd52aa5d1ad901ebf6a83fce72f5fd331b",
+      "sidebar.newChannel.teamsRetry": "942087cc2d41e01304b7195558d093d10c72af8e838c7556d6a02d471ee71852",
+      "team.retryHint": "f8744edbb5375091126823b5dde4567f63b3d4ae68cb0511ad266ed641c3535e"
     },
     "es": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -3241,7 +3246,12 @@
       "sidebar.newChannel.membersLabel": "586d96d8e0f5687f1fe6d628ba764f016c9e51e93abfd07c70b32795985ff37c",
       "sidebar.newChannel.membersRequired": "a52cedb57b9cc70c2d63cf555a966e476a59ab2dcd99e2151f78080e4fe8bce3",
       "sidebar.newChannel.membersOne": "f95243d2d77f0b40baed1f8b340b0f35b3d9a0feda3419fd3cb8db1177a4a61a",
-      "sidebar.newChannel.membersMany": "3bcfc97168c58828803fcfdacbc4aa618f2ffc3101714645562937c5d03784ac"
+      "sidebar.newChannel.membersMany": "3bcfc97168c58828803fcfdacbc4aa618f2ffc3101714645562937c5d03784ac",
+      "sidebar.newChannel.creating": "c79ed9492e3c17199ab50694e07f5525cc6d598a02531528b0eb5ed933cd5466",
+      "sidebar.newChannel.createFailed": "8317dd7404a9c376138af69bc73601e398cf1be40535d05aee2f6cdcaa57ecc7",
+      "sidebar.newChannel.teamsFailed": "291cf4626adc36fcf1e453ce37bc41cd52aa5d1ad901ebf6a83fce72f5fd331b",
+      "sidebar.newChannel.teamsRetry": "942087cc2d41e01304b7195558d093d10c72af8e838c7556d6a02d471ee71852",
+      "team.retryHint": "f8744edbb5375091126823b5dde4567f63b3d4ae68cb0511ad266ed641c3535e"
     },
     "fr": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -4853,7 +4863,12 @@
       "sidebar.newChannel.membersLabel": "586d96d8e0f5687f1fe6d628ba764f016c9e51e93abfd07c70b32795985ff37c",
       "sidebar.newChannel.membersRequired": "a52cedb57b9cc70c2d63cf555a966e476a59ab2dcd99e2151f78080e4fe8bce3",
       "sidebar.newChannel.membersOne": "f95243d2d77f0b40baed1f8b340b0f35b3d9a0feda3419fd3cb8db1177a4a61a",
-      "sidebar.newChannel.membersMany": "3bcfc97168c58828803fcfdacbc4aa618f2ffc3101714645562937c5d03784ac"
+      "sidebar.newChannel.membersMany": "3bcfc97168c58828803fcfdacbc4aa618f2ffc3101714645562937c5d03784ac",
+      "sidebar.newChannel.creating": "c79ed9492e3c17199ab50694e07f5525cc6d598a02531528b0eb5ed933cd5466",
+      "sidebar.newChannel.createFailed": "8317dd7404a9c376138af69bc73601e398cf1be40535d05aee2f6cdcaa57ecc7",
+      "sidebar.newChannel.teamsFailed": "291cf4626adc36fcf1e453ce37bc41cd52aa5d1ad901ebf6a83fce72f5fd331b",
+      "sidebar.newChannel.teamsRetry": "942087cc2d41e01304b7195558d093d10c72af8e838c7556d6a02d471ee71852",
+      "team.retryHint": "f8744edbb5375091126823b5dde4567f63b3d4ae68cb0511ad266ed641c3535e"
     },
     "hi": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -6465,7 +6480,12 @@
       "sidebar.newChannel.membersLabel": "586d96d8e0f5687f1fe6d628ba764f016c9e51e93abfd07c70b32795985ff37c",
       "sidebar.newChannel.membersRequired": "a52cedb57b9cc70c2d63cf555a966e476a59ab2dcd99e2151f78080e4fe8bce3",
       "sidebar.newChannel.membersOne": "f95243d2d77f0b40baed1f8b340b0f35b3d9a0feda3419fd3cb8db1177a4a61a",
-      "sidebar.newChannel.membersMany": "3bcfc97168c58828803fcfdacbc4aa618f2ffc3101714645562937c5d03784ac"
+      "sidebar.newChannel.membersMany": "3bcfc97168c58828803fcfdacbc4aa618f2ffc3101714645562937c5d03784ac",
+      "sidebar.newChannel.creating": "c79ed9492e3c17199ab50694e07f5525cc6d598a02531528b0eb5ed933cd5466",
+      "sidebar.newChannel.createFailed": "8317dd7404a9c376138af69bc73601e398cf1be40535d05aee2f6cdcaa57ecc7",
+      "sidebar.newChannel.teamsFailed": "291cf4626adc36fcf1e453ce37bc41cd52aa5d1ad901ebf6a83fce72f5fd331b",
+      "sidebar.newChannel.teamsRetry": "942087cc2d41e01304b7195558d093d10c72af8e838c7556d6a02d471ee71852",
+      "team.retryHint": "f8744edbb5375091126823b5dde4567f63b3d4ae68cb0511ad266ed641c3535e"
     },
     "ja": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -10494,7 +10514,12 @@
       "sidebar.newChannel.membersLabel": "586d96d8e0f5687f1fe6d628ba764f016c9e51e93abfd07c70b32795985ff37c",
       "sidebar.newChannel.membersRequired": "a52cedb57b9cc70c2d63cf555a966e476a59ab2dcd99e2151f78080e4fe8bce3",
       "sidebar.newChannel.membersOne": "f95243d2d77f0b40baed1f8b340b0f35b3d9a0feda3419fd3cb8db1177a4a61a",
-      "sidebar.newChannel.membersMany": "3bcfc97168c58828803fcfdacbc4aa618f2ffc3101714645562937c5d03784ac"
+      "sidebar.newChannel.membersMany": "3bcfc97168c58828803fcfdacbc4aa618f2ffc3101714645562937c5d03784ac",
+      "sidebar.newChannel.creating": "c79ed9492e3c17199ab50694e07f5525cc6d598a02531528b0eb5ed933cd5466",
+      "sidebar.newChannel.createFailed": "8317dd7404a9c376138af69bc73601e398cf1be40535d05aee2f6cdcaa57ecc7",
+      "sidebar.newChannel.teamsFailed": "291cf4626adc36fcf1e453ce37bc41cd52aa5d1ad901ebf6a83fce72f5fd331b",
+      "sidebar.newChannel.teamsRetry": "942087cc2d41e01304b7195558d093d10c72af8e838c7556d6a02d471ee71852",
+      "team.retryHint": "f8744edbb5375091126823b5dde4567f63b3d4ae68cb0511ad266ed641c3535e"
     },
     "pt-br": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -12122,7 +12147,12 @@
       "sidebar.newChannel.membersLabel": "586d96d8e0f5687f1fe6d628ba764f016c9e51e93abfd07c70b32795985ff37c",
       "sidebar.newChannel.membersRequired": "a52cedb57b9cc70c2d63cf555a966e476a59ab2dcd99e2151f78080e4fe8bce3",
       "sidebar.newChannel.membersOne": "f95243d2d77f0b40baed1f8b340b0f35b3d9a0feda3419fd3cb8db1177a4a61a",
-      "sidebar.newChannel.membersMany": "3bcfc97168c58828803fcfdacbc4aa618f2ffc3101714645562937c5d03784ac"
+      "sidebar.newChannel.membersMany": "3bcfc97168c58828803fcfdacbc4aa618f2ffc3101714645562937c5d03784ac",
+      "sidebar.newChannel.creating": "c79ed9492e3c17199ab50694e07f5525cc6d598a02531528b0eb5ed933cd5466",
+      "sidebar.newChannel.createFailed": "8317dd7404a9c376138af69bc73601e398cf1be40535d05aee2f6cdcaa57ecc7",
+      "sidebar.newChannel.teamsFailed": "291cf4626adc36fcf1e453ce37bc41cd52aa5d1ad901ebf6a83fce72f5fd331b",
+      "sidebar.newChannel.teamsRetry": "942087cc2d41e01304b7195558d093d10c72af8e838c7556d6a02d471ee71852",
+      "team.retryHint": "f8744edbb5375091126823b5dde4567f63b3d4ae68cb0511ad266ed641c3535e"
     },
     "zh": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -14679,7 +14709,12 @@
       "sidebar.newChannel.membersLabel": "586d96d8e0f5687f1fe6d628ba764f016c9e51e93abfd07c70b32795985ff37c",
       "sidebar.newChannel.membersRequired": "a52cedb57b9cc70c2d63cf555a966e476a59ab2dcd99e2151f78080e4fe8bce3",
       "sidebar.newChannel.membersOne": "f95243d2d77f0b40baed1f8b340b0f35b3d9a0feda3419fd3cb8db1177a4a61a",
-      "sidebar.newChannel.membersMany": "3bcfc97168c58828803fcfdacbc4aa618f2ffc3101714645562937c5d03784ac"
+      "sidebar.newChannel.membersMany": "3bcfc97168c58828803fcfdacbc4aa618f2ffc3101714645562937c5d03784ac",
+      "sidebar.newChannel.creating": "c79ed9492e3c17199ab50694e07f5525cc6d598a02531528b0eb5ed933cd5466",
+      "sidebar.newChannel.createFailed": "8317dd7404a9c376138af69bc73601e398cf1be40535d05aee2f6cdcaa57ecc7",
+      "sidebar.newChannel.teamsFailed": "291cf4626adc36fcf1e453ce37bc41cd52aa5d1ad901ebf6a83fce72f5fd331b",
+      "sidebar.newChannel.teamsRetry": "942087cc2d41e01304b7195558d093d10c72af8e838c7556d6a02d471ee71852",
+      "team.retryHint": "f8744edbb5375091126823b5dde4567f63b3d4ae68cb0511ad266ed641c3535e"
     },
     "zh-tw": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -18490,7 +18525,12 @@
       "sidebar.newChannel.membersLabel": "586d96d8e0f5687f1fe6d628ba764f016c9e51e93abfd07c70b32795985ff37c",
       "sidebar.newChannel.membersRequired": "a52cedb57b9cc70c2d63cf555a966e476a59ab2dcd99e2151f78080e4fe8bce3",
       "sidebar.newChannel.membersOne": "f95243d2d77f0b40baed1f8b340b0f35b3d9a0feda3419fd3cb8db1177a4a61a",
-      "sidebar.newChannel.membersMany": "3bcfc97168c58828803fcfdacbc4aa618f2ffc3101714645562937c5d03784ac"
+      "sidebar.newChannel.membersMany": "3bcfc97168c58828803fcfdacbc4aa618f2ffc3101714645562937c5d03784ac",
+      "sidebar.newChannel.creating": "c79ed9492e3c17199ab50694e07f5525cc6d598a02531528b0eb5ed933cd5466",
+      "sidebar.newChannel.createFailed": "8317dd7404a9c376138af69bc73601e398cf1be40535d05aee2f6cdcaa57ecc7",
+      "sidebar.newChannel.teamsFailed": "291cf4626adc36fcf1e453ce37bc41cd52aa5d1ad901ebf6a83fce72f5fd331b",
+      "sidebar.newChannel.teamsRetry": "942087cc2d41e01304b7195558d093d10c72af8e838c7556d6a02d471ee71852",
+      "team.retryHint": "f8744edbb5375091126823b5dde4567f63b3d4ae68cb0511ad266ed641c3535e"
     },
     "uk": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -20648,7 +20688,12 @@
       "sidebar.newChannel.membersLabel": "586d96d8e0f5687f1fe6d628ba764f016c9e51e93abfd07c70b32795985ff37c",
       "sidebar.newChannel.membersRequired": "a52cedb57b9cc70c2d63cf555a966e476a59ab2dcd99e2151f78080e4fe8bce3",
       "sidebar.newChannel.membersOne": "f95243d2d77f0b40baed1f8b340b0f35b3d9a0feda3419fd3cb8db1177a4a61a",
-      "sidebar.newChannel.membersMany": "3bcfc97168c58828803fcfdacbc4aa618f2ffc3101714645562937c5d03784ac"
+      "sidebar.newChannel.membersMany": "3bcfc97168c58828803fcfdacbc4aa618f2ffc3101714645562937c5d03784ac",
+      "sidebar.newChannel.creating": "c79ed9492e3c17199ab50694e07f5525cc6d598a02531528b0eb5ed933cd5466",
+      "sidebar.newChannel.createFailed": "8317dd7404a9c376138af69bc73601e398cf1be40535d05aee2f6cdcaa57ecc7",
+      "sidebar.newChannel.teamsFailed": "291cf4626adc36fcf1e453ce37bc41cd52aa5d1ad901ebf6a83fce72f5fd331b",
+      "sidebar.newChannel.teamsRetry": "942087cc2d41e01304b7195558d093d10c72af8e838c7556d6a02d471ee71852",
+      "team.retryHint": "f8744edbb5375091126823b5dde4567f63b3d4ae68cb0511ad266ed641c3535e"
     }
   }
 }

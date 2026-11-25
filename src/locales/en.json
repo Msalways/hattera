@@ -4290,5 +4290,10 @@
   "chat.usage.details.allowance": "Account allowance",
   "chat.usage.details.allowanceUnavailable": "Provider-reported allowance is not available for the current account or connection.",
   "chat.usage.details.allowanceLegacy": "Legacy provider window data is available in Settings → Usage.",
-  "chat.usage.details.unknownAccount": "Current account"
+  "chat.usage.details.unknownAccount": "Current account",
+  "sidebar.newChannel.creating": "Creating…",
+  "sidebar.newChannel.createFailed": "Couldn’t create the group chat: {message} Your choices are kept.",
+  "sidebar.newChannel.teamsFailed": "Couldn’t load teams.",
+  "sidebar.newChannel.teamsRetry": "Retry",
+  "team.retryHint": "Check your connection, then try again."
 }

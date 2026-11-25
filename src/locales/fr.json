@@ -1608,5 +1608,10 @@
   "sidebar.newChannel.membersLabel": "Bots de ce groupe de discussion",
   "sidebar.newChannel.membersRequired": "Choisissez au moins un bot.",
   "sidebar.newChannel.membersOne": "1 bot sélectionné",
-  "sidebar.newChannel.membersMany": "{count} bots sélectionnés"
+  "sidebar.newChannel.membersMany": "{count} bots sélectionnés",
+  "sidebar.newChannel.creating": "Création…",
+  "sidebar.newChannel.createFailed": "Impossible de créer le groupe de discussion : {message} Vos choix sont conservés.",
+  "sidebar.newChannel.teamsFailed": "Impossible de charger les équipes.",
+  "sidebar.newChannel.teamsRetry": "Réessayer",
+  "team.retryHint": "Vérifiez votre connexion, puis réessayez."
 }

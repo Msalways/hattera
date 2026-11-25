@@ -1626,5 +1626,10 @@
   "sidebar.newChannel.membersLabel": "Bots in diesem Gruppenchat",
   "sidebar.newChannel.membersRequired": "Wähle mindestens einen Bot aus.",
   "sidebar.newChannel.membersOne": "1 Bot ausgewählt",
-  "sidebar.newChannel.membersMany": "{count} Bots ausgewählt"
+  "sidebar.newChannel.membersMany": "{count} Bots ausgewählt",
+  "sidebar.newChannel.creating": "Wird erstellt…",
+  "sidebar.newChannel.createFailed": "Der Gruppenchat konnte nicht erstellt werden: {message} Deine Eingaben bleiben erhalten.",
+  "sidebar.newChannel.teamsFailed": "Teams konnten nicht geladen werden.",
+  "sidebar.newChannel.teamsRetry": "Erneut versuchen",
+  "team.retryHint": "Prüfe deine Verbindung und versuche es dann erneut."
 }

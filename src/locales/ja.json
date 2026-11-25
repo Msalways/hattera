@@ -4025,5 +4025,10 @@
   "sidebar.newChannel.membersLabel": "このグループチャットのボット",
   "sidebar.newChannel.membersRequired": "ボットを1つ以上選択してください。",
   "sidebar.newChannel.membersOne": "ボット1件を選択中",
-  "sidebar.newChannel.membersMany": "ボット{count}件を選択中"
+  "sidebar.newChannel.membersMany": "ボット{count}件を選択中",
+  "sidebar.newChannel.creating": "作成中…",
+  "sidebar.newChannel.createFailed": "グループチャットを作成できませんでした: {message} 入力内容は保持されています。",
+  "sidebar.newChannel.teamsFailed": "チームを読み込めませんでした。",
+  "sidebar.newChannel.teamsRetry": "再試行",
+  "team.retryHint": "接続を確認してから、もう一度お試しください。"
 }

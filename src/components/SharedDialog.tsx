@@ -43,7 +43,7 @@ export function SharedDialog({
     <div data-thread-overlay className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4"
       onMouseDown={(event) => { if (event.target === event.currentTarget) close(); }}>
       <div ref={dialog} role="dialog" aria-modal="true" tabIndex={-1} aria-labelledby={`${id}-title`}
-        aria-describedby={description ? `${id}-desc` : undefined} aria-busy={busy || undefined} data-testid={testId}
+        aria-describedby={description ? `${id}-desc` : undefined} aria-busy={busy || undefined} data-shared-dialog="" data-testid={testId}
         className={cn("flex max-h-[calc(100dvh-1.5rem)] w-full flex-col overflow-hidden rounded-2xl border border-hairline bg-panel text-ink shadow-2xl outline-none sm:max-h-[min(720px,calc(100dvh-2rem))]", size === "lg" ? "max-w-[520px]" : "max-w-[430px]")}>
         <form noValidate className="flex min-h-0 flex-1 flex-col" onSubmit={(event) => { event.preventDefault(); if (!busy) onSubmit(); }}>
           <div className="flex shrink-0 items-start justify-between gap-3 px-5 pb-2 pt-5">

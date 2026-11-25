@@ -969,11 +969,16 @@ export interface ModelVariantSession {
   variants?: { options: ModelVariantOption[]; currentValue?: string };
 }
 
+export type SectionsStatus = "idle" | "loading" | "loaded" | "error";
+
 export interface AppState {
   bots: Bot[];
   groups: Group[];
   /** Persisted named teams; older servers omit this, so clients also derive labels. */
   sections?: string[];
+  /** Whether the team list has been fetched: "idle" before the first request, so
+   * "not loaded yet" is never confused with "no teams". */
+  sectionsStatus: SectionsStatus;
   instances: InstanceInfo[];
   /** Session discoveries stay with their conversation and never enter persisted settings. */
   modelVariantSessions: Record<string, ModelVariantSession>;
@@ -1193,6 +1198,7 @@ export type Action =
     }
   | { type: "botQueues"; queues: AppState["pendingQueued"] }
   | { type: "sections"; sections: string[] }
+  | { type: "sectionsRequest"; status: "loading" | "error" }
   | { type: "sectionDeleted"; section: string; sections: string[] }
   | { type: "showRoutines"; section?: "schedule" | "logs"; view?: "calendar" | "list"; botId?: string; routineId?: string; runStatus?: RoutineRunStatusFilter }
   | { type: "showTeamMap" }
@@ -1215,7 +1221,6 @@ export type Action =
   | { type: "markAllRoutineRunsSeen" }
   | { type: "groupPatched"; group: Partial<Group> & { id: string } }
   | { type: "groupDeleted"; groupId: string }
-  | { type: "createGroup"; memberIds: string[]; name?: string; section?: string }
   | {
       type: "sendGroup";
       groupId: string;
@@ -1642,6 +1647,7 @@ export function reducer(state: AppState, action: Action): AppState {
           return previous ? { ...group, tasks: mergeTaskStamps(previous.tasks, group.tasks) } : group;
         }),
         sections: action.sections ?? [],
+        sectionsStatus: "loaded" as const,
         computerControl: action.computerControl,
         selectedId,
         hydrated: true as const,
@@ -1689,12 +1695,14 @@ export function reducer(state: AppState, action: Action): AppState {
     }
     case "sectionDeleted":
       return {
-        ...state, sections: action.sections,
+        ...state, sections: action.sections, sectionsStatus: "loaded" as const,
         bots: state.bots.map(bot => bot.section === action.section ? { ...bot, section: undefined } : bot),
         groups: state.groups.map(group => group.section === action.section ? { ...group, section: undefined } : group),
       };
     case "sections":
-      return { ...state, sections: action.sections };
+      return { ...state, sections: action.sections, sectionsStatus: "loaded" };
+    case "sectionsRequest":
+      return { ...state, sectionsStatus: action.status };
     case "botQueues":
       return reconcileSnapshotQueues(replaceBotQueues(state, action.queues), [...state.bots, ...state.groups]);
     case "showRoutines":
@@ -2622,7 +2630,6 @@ export function reducer(state: AppState, action: Action): AppState {
     case "deleteProject":
     case "reorderProjects":
     case "interrupt":
-    case "createGroup":
     case "deleteGroup":
     case "interruptGroup":
     case "steerGroupQueued":
@@ -2696,6 +2703,7 @@ export const initialState: AppState = {
   bots: [],
   groups: [],
   sections: [],
+  sectionsStatus: "idle",
   instances: [],
   config: null,
   liveCall: null,
@@ -3045,6 +3053,8 @@ export function liveTurnFrameAction(event: RuntimeEvent, cursor?: LiveCursor): A
     : null;
 }
 
+export type CreateGroupResult = { ok: true; groupId: string } | { ok: false; error: string };
+
 const StoreContext = createContext<{
   state: AppState;
   dispatch: React.Dispatch<Action>;
@@ -3055,6 +3065,21 @@ const StoreContext = createContext<{
   /** Explicit provider/network model discovery. */
   refreshModels: (instanceId: string) => Promise<void>;
 } | null>(null);
+
+/** Team-list and channel-create requests, kept apart from the main context so
+ * existing consumers of useStore() keep their shape. */
+interface TeamsApi {
+  /** Fetch the team list; progress and failure are reported in state.sectionsStatus. */
+  refreshSections: () => Promise<void>;
+  /** Create a channel. Resolves with the outcome so the dialog can stay open on failure. */
+  createGroup: (input: { memberIds: string[]; name?: string; section?: string }) => Promise<CreateGroupResult>;
+}
+const TeamsApiContext = createContext<TeamsApi | null>(null);
+export function useTeamsApi(): TeamsApi {
+  const value = useContext(TeamsApiContext);
+  if (!value) throw new Error("useTeamsApi must be used within StoreProvider");
+  return value;
+}
 
 /** Lazy useReducer init: adopt the section this device last viewed once per
  * launch, so a bare open starts there. The exported initialState stays
@@ -3706,24 +3731,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           break;
         }
-        case "createGroup":
-          api(`/api/groups`, {
-            method: "POST",
-            body: JSON.stringify({
-              memberIds: action.memberIds,
-              name: action.name,
-              section: action.section,
-              ...(window.ogb?.remoteClient?.active
-                ? { setup: { bulletin: "", defaultResponder: { kind: "mentions" } } }
-                : {}),
-            }),
-          })
-            .then(({ group }) => {
-              rawDispatch({ type: "groupPatched", group });
-              rawDispatch({ type: "select", id: group.id });
-            })
-            .catch(showError);
-          break;
         case "sendGroup": {
           const threadId =
             action.threadId ?? stateRef.current.groups.find((group) => group.id === action.groupId)?.threadId;
@@ -4414,11 +4421,46 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     (botId: string) => botPatchQueue.flush(botId),
     [botPatchQueue],
   );
+  const sectionsProbe = useRef<Promise<void> | null>(null);
+  const refreshSections = useCallback((): Promise<void> => {
+    sectionsProbe.current ??= (async () => {
+      rawDispatch({ type: "sectionsRequest", status: "loading" });
+      try {
+        const { sections } = await api("/api/sidebar-sections");
+        if (!Array.isArray(sections)) throw new Error("invalid sections");
+        rawDispatch({ type: "sections", sections });
+      } catch {
+        rawDispatch({ type: "sectionsRequest", status: "error" });
+      } finally {
+        sectionsProbe.current = null;
+      }
+    })();
+    return sectionsProbe.current;
+  }, []);
+  const createGroup = useCallback(async (input: { memberIds: string[]; name?: string; section?: string }): Promise<CreateGroupResult> => {
+    try {
+      const { group } = await api(`/api/groups`, {
+        method: "POST",
+        body: JSON.stringify({
+          ...input,
+          ...(window.ogb?.remoteClient?.active
+            ? { setup: { bulletin: "", defaultResponder: { kind: "mentions" } } }
+            : {}),
+        }),
+      });
+      rawDispatch({ type: "groupPatched", group });
+      rawDispatch({ type: "select", id: group.id });
+      return { ok: true, groupId: group.id };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  }, []);
   const value = useMemo(
     () => ({ state, dispatch, flushBotPatches, refreshInstances, refreshModels }),
     [state, dispatch, flushBotPatches, refreshInstances, refreshModels],
   );
-  return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
+  const teamsApi = useMemo(() => ({ refreshSections, createGroup }), [refreshSections, createGroup]);
+  return <StoreContext.Provider value={value}><TeamsApiContext.Provider value={teamsApi}>{children}</TeamsApiContext.Provider></StoreContext.Provider>;
 }
 
 export function useStore() {

@@ -82,7 +82,7 @@ describe("Create team dialog", () => {
     api.mockRejectedValueOnce(new Error("Could not reach the server"));
     type("Design");
     submit();
-    await expect.poll(() => document.querySelector('[role="alert"]')?.textContent).toBe("Could not reach the server");
+    await expect.poll(() => document.querySelector('[role="alert"]')?.textContent).toBe("Could not reach the server. Check your connection, then try again.");
     expect(field().value).toBe("Design");
     expect(onClose).not.toHaveBeenCalled();
     expect(field().disabled).toBe(false);

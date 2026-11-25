@@ -1581,6 +1581,19 @@ describe("section Chiefs", () => {
     chiefOfStaff,
   });
 
+  it("tracks the team list request so loading, empty, failed and loaded are distinct", () => {
+    expect(initialState.sectionsStatus).toBe("idle");
+    const loading = reducer(initialState, { type: "sectionsRequest", status: "loading" });
+    expect(loading.sectionsStatus).toBe("loading");
+    const failed = reducer(loading, { type: "sectionsRequest", status: "error" });
+    expect(failed.sectionsStatus).toBe("error");
+    expect(failed.sections).toEqual([]);
+    const loaded = reducer(failed, { type: "sections", sections: [] });
+    expect(loaded.sectionsStatus).toBe("loaded");
+    expect(loaded.sections).toEqual([]);
+    expect(reducer(initialState, { type: "sectionDeleted", section: "x", sections: ["a"] }).sectionsStatus).toBe("loaded");
+  });
+
   it("atomically removes a deleted team and its assignments before SSE arrives", () => {
     const member = { ...bot("member", "Delivery"), messages: [] };
     const other = { ...bot("other", "Personal"), messages: [] };

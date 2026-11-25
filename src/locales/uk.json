@@ -2154,5 +2154,10 @@
   "sidebar.newChannel.membersLabel": "Боти в цьому груповому чаті",
   "sidebar.newChannel.membersRequired": "Виберіть принаймні одного бота.",
   "sidebar.newChannel.membersOne": "Вибрано 1 бота",
-  "sidebar.newChannel.membersMany": "Вибрано ботів: {count}"
+  "sidebar.newChannel.membersMany": "Вибрано ботів: {count}",
+  "sidebar.newChannel.creating": "Створення…",
+  "sidebar.newChannel.createFailed": "Не вдалося створити груповий чат: {message} Ваші вибори збережено.",
+  "sidebar.newChannel.teamsFailed": "Не вдалося завантажити команди.",
+  "sidebar.newChannel.teamsRetry": "Повторити",
+  "team.retryHint": "Перевірте з’єднання та спробуйте ще раз."
 }

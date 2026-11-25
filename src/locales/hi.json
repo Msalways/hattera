@@ -1608,5 +1608,10 @@
   "sidebar.newChannel.membersLabel": "इस ग्रुप चैट के बॉट",
   "sidebar.newChannel.membersRequired": "कम से कम एक बॉट चुनें।",
   "sidebar.newChannel.membersOne": "1 बॉट चुना गया",
-  "sidebar.newChannel.membersMany": "{count} बॉट चुने गए"
+  "sidebar.newChannel.membersMany": "{count} बॉट चुने गए",
+  "sidebar.newChannel.creating": "बनाया जा रहा है…",
+  "sidebar.newChannel.createFailed": "ग्रुप चैट नहीं बनाई जा सकी: {message} आपके चुने हुए विकल्प सुरक्षित हैं।",
+  "sidebar.newChannel.teamsFailed": "टीम लोड नहीं हो सकीं।",
+  "sidebar.newChannel.teamsRetry": "फिर कोशिश करें",
+  "team.retryHint": "अपना कनेक्शन जाँचें, फिर दोबारा कोशिश करें।"
 }

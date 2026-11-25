@@ -1239,6 +1239,13 @@ body {
   }
 }
 
+/* The focus ring in a shared dialog is the spec's Focus token, not the skin's
+   accent or error red, so an untouched field that has focus never reads as
+   an error. Hattera uses #1D4ED8 (6.70:1) and the dark Midnight skin #93C5FD
+   (10.55:1); other skins keep their own ring. */
+[data-skin="hattera"] [data-shared-dialog] { --color-focus: #1d4ed8; }
+[data-skin="midnight"] [data-shared-dialog] { --color-focus: #93c5fd; }
+
 /* Keep focus visible after components clear the browser outline. These
    unlayered rules outrank Tailwind utilities without needing !important. */
 :focus-visible {

@@ -2553,5 +2553,10 @@
   "sidebar.newChannel.membersLabel": "此群聊中的机器人",
   "sidebar.newChannel.membersRequired": "请至少选择一个机器人。",
   "sidebar.newChannel.membersOne": "已选择 1 个机器人",
-  "sidebar.newChannel.membersMany": "已选择 {count} 个机器人"
+  "sidebar.newChannel.membersMany": "已选择 {count} 个机器人",
+  "sidebar.newChannel.creating": "正在创建…",
+  "sidebar.newChannel.createFailed": "无法创建群聊：{message} 你的选择已保留。",
+  "sidebar.newChannel.teamsFailed": "无法加载团队。",
+  "sidebar.newChannel.teamsRetry": "重试",
+  "team.retryHint": "请检查网络连接后重试。"
 }

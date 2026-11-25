@@ -63,9 +63,8 @@ import { SidebarNewChatPanel } from "./SidebarNewChatPanel";
 import { openCommandPalette } from "./CommandPalette";
 import { ShareTeamDialog } from "./ShareTeamDialog";
 import { TeamDialog } from "./TeamDialog";
-import { DialogField, SharedDialog, dialogControlClass } from "./SharedDialog";
+import { NewRoomDialog } from "./NewRoomDialog";
 import { RenameTitle } from "./RenameTitle";
-import { BotPickerList } from "./BotPickerList";
 import { BotProjectDialog, FolderActions, FolderIcon, navigateThreadMenu } from "./BotProjects";
 import { NewTaskFolderDialog } from "./NewTaskFolderDialog";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
@@ -551,77 +550,6 @@ function RoomContextMenu({
       </button>}
     </div>,
     document.body,
-  );
-}
-
-/** Pick members and an optional team, then create. The team is chosen from the
- * existing ones (a team is identified by its name in this app's data); typed
- * text never creates one. */
-function NewRoomPanel({ onClose }: { onClose: () => void }) {
-  const { state, dispatch } = useStore();
-  const [name, setName] = useState("");
-  const [section, setSection] = useState("");
-  const [teamFilter, setTeamFilter] = useState("");
-  const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [submitted, setSubmitted] = useState(false);
-  const membersRef = useRef<HTMLDivElement>(null);
-  const bots = state.bots.filter((b) => !b.hidden);
-  const loadingTeams = state.sections === undefined;
-  const teams = [...new Set([
-    ...(state.sections ?? []),
-    ...state.bots.filter((b) => !b.hidden && b.section).map((b) => b.section!),
-    ...state.groups.filter((g) => g.section).map((g) => g.section!),
-  ])].sort((left, right) => left.localeCompare(right));
-  const longList = teams.length > 8;
-  const shownTeams = teams.filter((team) => !teamFilter.trim() || team.toLowerCase().includes(teamFilter.trim().toLowerCase()) || team === section);
-  const toggle = (id: string) =>
-    setPicked((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  const membersError = submitted && !picked.size ? t("sidebar.newChannel.membersRequired") : null;
-  const create = () => {
-    if (!picked.size) {
-      setSubmitted(true);
-      // Move focus to the field that is wrong, so the untouched name field is not left looking selected.
-      membersRef.current?.focus();
-      return;
-    }
-    dispatch({
-      type: "createGroup",
-      memberIds: [...picked],
-      name: name.trim() || undefined,
-      section: section || undefined,
-    });
-    track("room_created", { members: picked.size, context: Boolean(section) });
-    onClose();
-  };
-  return (
-    <SharedDialog title={t("sidebar.newChannel.title")} onClose={onClose} onSubmit={create} testId="new-room-dialog"
-      primary={{ label: t("sidebar.newChannel.create") }}>
-      <DialogField label={t("sidebar.newChannel.nameLabel")} help={t("sidebar.newChannel.nameHelp")}>
-        {(field) => <input {...field} maxLength={100} value={name} autoComplete="off" onChange={(e) => setName(e.target.value)} className={dialogControlClass(false)} />}
-      </DialogField>
-      <DialogField label={t("sidebar.newChannel.teamLabel")}
-        help={loadingTeams ? t("sidebar.newChannel.teamsLoading") : teams.length ? undefined : t("sidebar.newChannel.teamsEmpty")}>
-        {(field) => <>
-          {longList && <input type="search" value={teamFilter} onChange={(e) => setTeamFilter(e.target.value)} aria-label={t("sidebar.newChannel.teamSearch")}
-            placeholder={t("sidebar.newChannel.teamSearch")} className={cn(dialogControlClass(false), "mb-2")} />}
-          <select {...field} value={section} disabled={loadingTeams} onChange={(e) => setSection(e.target.value)} className={dialogControlClass(false)}>
-            <option value="">{t("sidebar.newChannel.noTeam")}</option>
-            {shownTeams.map((team) => <option key={team} value={team}>{team}</option>)}
-          </select>
-        </>}
-      </DialogField>
-      <DialogField label={t("sidebar.newChannel.membersLabel")} error={membersError}
-        help={picked.size ? t(picked.size === 1 ? "sidebar.newChannel.membersOne" : "sidebar.newChannel.membersMany", { count: picked.size }) : undefined}>
-        {(field) => <div ref={membersRef} tabIndex={-1} className="outline-none" id={field.id} role="group" aria-label={t("sidebar.newChannel.membersLabel")} aria-describedby={field["aria-describedby"]}>
-          <BotPickerList bots={bots} picked={picked} onToggle={toggle} emptyHint={t("sidebar.newChannel.emptyHint")} />
-        </div>}
-      </DialogField>
-    </SharedDialog>
   );
 }
 
@@ -2943,7 +2871,7 @@ export function Sidebar({ open, onClose, collapseToIcons = false }: {
             dispatch({ type: "patchGroup", groupId: roomSectionPicker.groupId, patch: { section } });
           }}
         />
-      {newRoom && <NewRoomPanel onClose={() => setNewRoom(false)} />}
+      {newRoom && <NewRoomDialog onClose={() => setNewRoom(false)} />}
       {/* Portaled: below md the sidebar's translate makes it the containing
           block for fixed children, which would trap the panel inside it. */}
       {newChatOpen && createPortal(

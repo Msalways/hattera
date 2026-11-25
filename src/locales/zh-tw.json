@@ -3807,5 +3807,10 @@
   "sidebar.newChannel.membersLabel": "此群組聊天中的機器人",
   "sidebar.newChannel.membersRequired": "請至少選擇一個機器人。",
   "sidebar.newChannel.membersOne": "已選擇 1 個機器人",
-  "sidebar.newChannel.membersMany": "已選擇 {count} 個機器人"
+  "sidebar.newChannel.membersMany": "已選擇 {count} 個機器人",
+  "sidebar.newChannel.creating": "正在建立…",
+  "sidebar.newChannel.createFailed": "無法建立群組聊天：{message} 你的選擇已保留。",
+  "sidebar.newChannel.teamsFailed": "無法載入團隊。",
+  "sidebar.newChannel.teamsRetry": "重試",
+  "team.retryHint": "請檢查網路連線後再試一次。"
 }

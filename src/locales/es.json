@@ -1608,5 +1608,10 @@
   "sidebar.newChannel.membersLabel": "Bots de este chat de grupo",
   "sidebar.newChannel.membersRequired": "Elige al menos un bot.",
   "sidebar.newChannel.membersOne": "1 bot seleccionado",
-  "sidebar.newChannel.membersMany": "{count} bots seleccionados"
+  "sidebar.newChannel.membersMany": "{count} bots seleccionados",
+  "sidebar.newChannel.creating": "Creando…",
+  "sidebar.newChannel.createFailed": "No se pudo crear el chat de grupo: {message} Tus elecciones se conservan.",
+  "sidebar.newChannel.teamsFailed": "No se pudieron cargar los equipos.",
+  "sidebar.newChannel.teamsRetry": "Reintentar",
+  "team.retryHint": "Comprueba tu conexión y vuelve a intentarlo."
 }

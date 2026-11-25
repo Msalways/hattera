@@ -5,6 +5,7 @@ import { api, useStore, type Bot } from "@/state/store";
 import { BotPickerList } from "./BotPickerList";
 import { NewBotDialog } from "./lazy-screens";
 import { t } from "@/lib/i18n";
+import { withRetryHint } from "@/lib/retry-hint";
 import { DialogField, SharedDialog, dialogControlClass } from "./SharedDialog";
 
 /** A team may start empty; choosing bots moves their membership, never copies them. */
@@ -60,7 +61,7 @@ export function TeamDialog({ section, rename = false, onClose, onRenamed }: {
       if (rename && section !== undefined) onRenamed?.(section, name.trim());
       onCloseRef.current();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(withRetryHint(cause instanceof Error ? cause.message : String(cause)));
       setSaving(false);
     }
   };
