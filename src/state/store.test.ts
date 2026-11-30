@@ -1594,6 +1594,13 @@ describe("section Chiefs", () => {
     expect(reducer(initialState, { type: "sectionDeleted", section: "x", sections: ["a"] }).sectionsStatus).toBe("loaded");
   });
 
+  it("treats the team list as known only when the server reported it", () => {
+    const without = reducer(initialState, { type: "hydrate", bots: [], groups: [], computerControl: {} });
+    expect(without.sectionsStatus).toBe("idle");
+    const withTeams = reducer(initialState, { type: "hydrate", bots: [], groups: [], sections: [], computerControl: {} });
+    expect(withTeams.sectionsStatus).toBe("loaded");
+  });
+
   it("atomically removes a deleted team and its assignments before SSE arrives", () => {
     const member = { ...bot("member", "Delivery"), messages: [] };
     const other = { ...bot("other", "Personal"), messages: [] };

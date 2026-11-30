@@ -1646,8 +1646,9 @@ export function reducer(state: AppState, action: Action): AppState {
           const previous = state.groups.find((candidate) => candidate.id === group.id);
           return previous ? { ...group, tasks: mergeTaskStamps(previous.tasks, group.tasks) } : group;
         }),
-        sections: action.sections ?? [],
-        sectionsStatus: "loaded" as const,
+        // Only a server that reported its teams makes the list known; otherwise it stays unrequested.
+        sections: action.sections ?? state.sections ?? [],
+        sectionsStatus: action.sections ? "loaded" as const : state.sectionsStatus,
         computerControl: action.computerControl,
         selectedId,
         hydrated: true as const,
@@ -4101,7 +4102,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             type: "hydrate",
             bots,
             groups: groups ?? [],
-            sections: sections ?? [],
+            sections,
             computerControl: computerControl ?? {},
             botQueuedMessages,
             resumeId: readLastConversation() ?? undefined,
