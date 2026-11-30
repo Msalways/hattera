@@ -25,7 +25,8 @@ export function NewRoomDialog({ onClose }: { onClose: () => void }) {
   const membersRef = useRef<HTMLDivElement>(null);
   const failureRef = useRef<HTMLParagraphElement>(null);
   const alive = useRef(true);
-  useEffect(() => () => { alive.current = false; }, []);
+  // StrictMode runs this cleanup once and then the effect again, so the flag is re-armed on every run.
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   // The team list is requested when the dialog opens unless the app already has it.
   const teamsStatus = state.sectionsStatus;
   useEffect(() => { if (teamsStatus === "idle") void refreshSections(); }, [teamsStatus, refreshSections]);

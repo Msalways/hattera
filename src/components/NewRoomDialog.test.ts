@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createElement } from "react";
+import { createElement, StrictMode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -88,6 +88,34 @@ describe("New group chat dialog: team list states", () => {
   it("lists the loaded teams", () => {
     render("loaded");
     expect([...select().options].map((o) => o.textContent)).toEqual(["No team", "Delivery", "Personal"]);
+  });
+});
+
+describe("New group chat dialog: under StrictMode", () => {
+  const renderStrict = () => {
+    storeState.sectionsStatus = "loaded"; storeState.sections = ["Delivery"];
+    flushSync(() => root.render(createElement(StrictMode, null, createElement(NewRoomDialog, { onClose }))));
+  };
+
+  it("shows the inline error and keeps the entries when the create fails", async () => {
+    renderStrict();
+    createGroup.mockResolvedValue({ ok: false, error: "Could not reach the server" });
+    click("Atlas");
+    submit();
+    await flush();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Couldn’t create the group chat: Could not reach the server");
+    expect(document.querySelector('[aria-label="Atlas"]')!.getAttribute("aria-checked")).toBe("true");
+    expect(document.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(false);
+  });
+
+  it("closes the dialog when the create succeeds", async () => {
+    renderStrict();
+    createGroup.mockResolvedValue({ ok: true, groupId: "g" });
+    click("Atlas");
+    submit();
+    await flush();
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
 
