@@ -156,7 +156,7 @@ describe("RC-2: the place menu while the server's capability answer is still loa
     const html = renderToStaticMarkup(createElement(PlaceChip, { bot: { ...bot, computer: "browser" }, live: false, onPin: () => {} }));
     return html.split('role="menuitemradio"').slice(1)
       .map((row) => row.slice(row.indexOf(">") + 1, row.indexOf("</button>")).replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim())
-      .find((text) => /^Browser/.test(text)) ?? "NO BROWSER ROW";
+      .find((text) => text.startsWith('Browser')) ?? "NO BROWSER ROW";
   };
 
   it("says checking, never Browser is off, until the answer arrives", () => {
