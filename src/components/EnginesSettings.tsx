@@ -303,7 +303,7 @@ function EngineRow({ instance }: { instance: InstanceInfo }) {
       </details>}
       <ProviderProfiles instance={instance} />
       {!instance.runtimeRemoval?.removed && (instance.cli || instance.cliDefault || instance.install?.command || instance.install?.server || instance.install?.managed) && <details className="mt-4 border-t border-hairline/40 pt-3">
-        <summary className="cursor-pointer rounded-md py-1 text-[12px] font-medium text-ink-secondary outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-accent">{t("engines.library.advanced")}</summary>
+        <summary className="cursor-pointer rounded-md py-1 text-[12px] font-medium text-ink-secondary outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-focus">{t("engines.library.advanced")}</summary>
         {instance.snapshot.state === "available" && instance.install?.server && instance.driverKind !== "claudeAgent" && !instance.cli && !instance.snapshot.update && (
           <ServerEngineInstall instance={instance} mode="update" />
         )}

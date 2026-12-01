@@ -155,7 +155,7 @@ export const ASK_QUIET_BUTTON = `${ASK_SMALL_PILL} -my-1 text-ink-tertiary hover
 
 /** A one-line field beside a button: the button's height and type. */
 export const ASK_FIELD =
-  "h-7 rounded-full border border-hairline/60 bg-inset px-3 text-[13px] leading-5 text-ink outline-none placeholder:text-ink-tertiary focus:border-accent disabled:opacity-60";
+  "h-7 rounded-full border border-hairline/60 bg-inset px-3 text-[13px] leading-5 text-ink outline-none placeholder:text-ink-tertiary focus:border-focus disabled:opacity-60";
 
 /** An answered ask folds away with the control that answered it, which
  * would drop keyboard focus onto the page. Hand it to the composer, where

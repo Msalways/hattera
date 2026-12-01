@@ -17,7 +17,7 @@ export function ResultsDestination({ bot, value, allowCurrent = false, onChange 
     <label htmlFor={id} className="block text-[12px] font-medium text-ink">{t("routines.results.label")}</label>
     <select id={id} aria-describedby={`${id}-help`} disabled={!bot} value={value ?? (value === null ? "new" : "current")}
       onChange={(event) => onChange(event.target.value === "new" ? null : event.target.value === "current" ? undefined : event.target.value)}
-      className="w-full min-w-0 rounded-lg border border-hairline/50 bg-inset px-3 py-2 text-[12.5px] text-ink outline-none focus:border-accent disabled:opacity-50">
+      className="w-full min-w-0 rounded-lg border border-hairline/50 bg-inset px-3 py-2 text-[12.5px] text-ink outline-none focus:border-focus disabled:opacity-50">
       {allowCurrent && <option value="current">{t("routines.results.keep")}</option>}
       <option value="new">{t("routines.results.main")}</option>
       {selectedMissing && <option value={value!} disabled>{t("routines.results.unavailable")}</option>}

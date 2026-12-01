@@ -60,7 +60,7 @@ export function MiniMonth({ anchor, onSelect }: MiniMonthProps) {
           <button
             type="button"
             onClick={() => setVisibleMonth((month) => moveMonth(month, -1))}
-            className="flex size-7 items-center justify-center rounded-full text-ink-secondary transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+            className="flex size-7 items-center justify-center rounded-full text-ink-secondary transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             aria-label="Previous month"
           >
             <ChevronLeft size={15} aria-hidden="true" />
@@ -68,7 +68,7 @@ export function MiniMonth({ anchor, onSelect }: MiniMonthProps) {
           <button
             type="button"
             onClick={() => setVisibleMonth((month) => moveMonth(month, 1))}
-            className="flex size-7 items-center justify-center rounded-full text-ink-secondary transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+            className="flex size-7 items-center justify-center rounded-full text-ink-secondary transition-colors hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             aria-label="Next month"
           >
             <ChevronRight size={15} aria-hidden="true" />
@@ -107,7 +107,7 @@ export function MiniMonth({ anchor, onSelect }: MiniMonthProps) {
               aria-label={label}
               aria-current={isToday ? "date" : undefined}
               aria-pressed={isSelected}
-              className="group flex h-7 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+              className="group flex h-7 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
             >
               <span
                 className={`flex size-6 items-center justify-center rounded-full text-[10.5px] transition-colors ${

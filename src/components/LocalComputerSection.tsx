@@ -885,7 +885,7 @@ export function LocalVmIdleTimeoutSetting({
         <div
           className={cn(
             "flex w-[150px] shrink-0 items-center rounded-lg border bg-control",
-            error ? "border-danger/60" : "border-hairline/40 focus-within:border-focus",
+            error ? "border-danger/60" : "border-hairline/40 focus-within:border-focus focus-within:ring-1 focus-within:ring-focus",
           )}
         >
           <input

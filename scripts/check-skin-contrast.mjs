@@ -126,6 +126,21 @@ const PAIRS = [
   ["--color-focus", "--color-inset", 3],
   ["--color-focus", "--color-raised", 3],
   ["--color-focus", "--color-control", 3],
+  // RC-7 roles. Selection marks the chosen item and ON marks an enabled state;
+  // both are UI indicators (3:1) and are never the error or the focus colour.
+  ["--color-selection", "--color-app", 4.5],
+  ["--color-selection", "--color-panel", 4.5],
+  ["--color-selection", "--color-card", 4.5],
+  ["--color-on", "--color-app", 3],
+  ["--color-on", "--color-card", 3],
+  ["--color-on-ink", "--color-on", 4.5],
+  // The OFF switch track: position carries state, but the track itself must
+  // still be seen against every surface a switch sits on (Midnight was 1.1:1).
+  ["--color-switch-off", "--color-app", 3],
+  ["--color-switch-off", "--color-panel", 3],
+  ["--color-switch-off", "--color-card", 3],
+  ["--color-switch-off", "--color-raised", 3],
+  ["--color-switch-off", "--color-inset", 3],
   // Surface against surface. Text contrast alone will not catch a skin that
   // gives two surfaces the same value: Atelier and Lagoon both defined
   // `raised` as the pure white they use for a card, so every chip, hover fill

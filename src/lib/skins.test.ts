@@ -40,6 +40,39 @@ describe("skins", () => {
     }
   });
 
+  // RC-8: a skin may change colour, but it must define every semantic colour
+  // role itself. An omitted role silently inherits another skin's value (a light
+  // skin wearing a dark skin's ring), so each skin block has to carry them.
+  const REQUIRED_ROLES = [
+    "--color-accent", "--color-focus", "--color-selection", "--color-on", "--color-on-ink",
+    "--color-switch-off", "--color-danger", "--color-danger-ink",
+  ] as const;
+  const roleValues = (id: string) => {
+    const body = css.match(new RegExp(`\\[data-skin="${id}"\\]\\s*\\{([^}]*)\\}`))?.[1] ?? "";
+    return new Map([...body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map(([, k, v]) => [k, v.trim().toLowerCase()]));
+  };
+
+  it("defines every required colour role in every skin block", () => {
+    for (const id of SKIN_IDS) {
+      const values = roleValues(id);
+      expect(REQUIRED_ROLES.filter((role) => !values.has(role)), id).toEqual([]);
+    }
+  });
+
+  it("keeps focus, selection, on and error as different roles in every skin", () => {
+    for (const id of SKIN_IDS) {
+      const v = roleValues(id);
+      const colours = ["--color-focus", "--color-selection", "--color-on", "--color-danger"].map((r) => v.get(r));
+      expect(new Set(colours).size, id + ": " + colours.join(" ")).toBe(4);
+    }
+    // the brand coral is emphasis, never the keyboard ring
+    expect(roleValues("hattera").get("--color-focus")).not.toBe(roleValues("hattera").get("--color-accent"));
+  });
+
+  it("keeps the dark navigation rail on a ring that reads on a dark ground", () => {
+    expect(css).toMatch(/\[data-skin="hattera"\] \[data-sidebar\]\s*\{[^}]*--color-focus:\s*#93c5fd/);
+  });
+
   it("selects a code-only light or dark palette in every nearest skin", () => {
     for (const id of SKIN_IDS) {
       const body = css.match(new RegExp(`\\[data-skin="${id}"\\]\\s*\\{([^}]*)\\}`))?.[1] ?? "";

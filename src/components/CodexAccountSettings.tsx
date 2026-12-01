@@ -28,13 +28,13 @@ export function AddProviderAccount({ antigravityInstanceId }: { antigravityInsta
     finally { setSaving(false); }
   };
 
-  if (!open) return <button type="button" onClick={() => setOpen(true)} className="flex min-h-8 w-fit items-center gap-1.5 rounded-lg border border-hairline/40 px-3 py-1.5 text-[12px] font-medium text-ink-secondary outline-none hover:bg-control hover:text-ink focus-visible:ring-2 focus-visible:ring-accent">
+  if (!open) return <button type="button" onClick={() => setOpen(true)} className="flex min-h-8 w-fit items-center gap-1.5 rounded-lg border border-hairline/40 px-3 py-1.5 text-[12px] font-medium text-ink-secondary outline-none hover:bg-control hover:text-ink focus-visible:ring-2 focus-visible:ring-focus">
     <Plus size={13} />{label}
   </button>;
   return <form className="min-w-0 space-y-3 rounded-xl bg-inset p-4" onSubmit={(event) => { event.preventDefault(); void save(); }}>
     <label className="flex flex-col gap-1 text-[12px] text-ink-secondary">
       {t("engines.account.name")}
-      <input value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder={t("engines.account.namePlaceholder")} maxLength={80} required disabled={saving} className="rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[13px] text-ink outline-none focus:border-accent disabled:opacity-50" />
+      <input value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder={t("engines.account.namePlaceholder")} maxLength={80} required disabled={saving} className="rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[13px] text-ink outline-none focus:border-focus disabled:opacity-50" />
     </label>
     <p className="text-[12px] text-ink-secondary">{t(antigravity ? "engineSetup.antigravity.addAccountHint" : "engineSetup.chatgpt.addAccountHint")}</p>
     {error && <p role="alert" className="text-[12px] text-danger">{error}</p>}
@@ -96,14 +96,14 @@ export function CodexAccountSettings({ instance }: { instance: InstanceInfo }) {
           </span>
           {email && <p className="mt-1 break-words text-ink-secondary">{email}</p>}
         </div>
-        <button type="button" onClick={() => void check()} disabled={busy !== null} className="flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-ink-secondary outline-none hover:bg-control hover:text-ink focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50">
+        <button type="button" onClick={() => void check()} disabled={busy !== null} className="flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-ink-secondary outline-none hover:bg-control hover:text-ink focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50">
           <RefreshCw size={12} className={cn(busy === "check" && "animate-spin")} />{t("engines.account.check")}
         </button>
       </div>
       {plan && <ChatGptPlanStatus key={instance.instanceId} instanceId={instance.instanceId} />}
       {canSignOut && (
         <details>
-          <summary className="cursor-pointer rounded-md py-1 font-medium text-ink-secondary outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-accent">{t("engines.account.manage")}</summary>
+          <summary className="cursor-pointer rounded-md py-1 font-medium text-ink-secondary outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-focus">{t("engines.account.manage")}</summary>
           <div className="mt-3 space-y-2 rounded-xl bg-inset p-4">
             <p className="leading-relaxed text-ink-secondary">{signOutHint}</p>
             {assigned > 0 && <p className="leading-relaxed text-warning">{t(plan ? "engineSetup.chatgpt.signOutAssigned" : "engineSetup.device.signOutAssigned", { count: String(assigned) })}</p>}

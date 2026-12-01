@@ -176,12 +176,12 @@ export function CommandAllowlistDialog({ botId, botName, threadId, onClose }: {
               <label className="mt-3 block text-[12px] text-ink-secondary">{t("commandAllowlist.command")}
                 <textarea value={command} onChange={(event) => setCommand(event.target.value)} disabled={Boolean(saving)} required rows={2} spellCheck={false}
                   aria-describedby={exactId}
-                  className="mt-1.5 w-full resize-y rounded-lg border border-hairline/50 bg-inset px-3 py-2 font-mono text-[12px] text-ink focus:border-accent/60 focus:outline-none disabled:opacity-50" />
+                  className="mt-1.5 w-full resize-y rounded-lg border border-hairline/50 bg-inset px-3 py-2 font-mono text-[12px] text-ink focus:border-focus focus:outline-none disabled:opacity-50" />
               </label>
               <p id={exactId} className="mt-1 text-[11px] leading-relaxed text-ink-secondary">{t("commandAllowlist.exact")}</p>
               <label className="mt-3 block text-[12px] text-ink-secondary">{t("commandAllowlist.folder")}
                 <input value={cwd} onChange={(event) => setCwd(event.target.value)} disabled={Boolean(saving)} required spellCheck={false}
-                  className="mt-1.5 w-full rounded-lg border border-hairline/50 bg-inset px-3 py-2 font-mono text-[12px] text-ink focus:border-accent/60 focus:outline-none disabled:opacity-50" />
+                  className="mt-1.5 w-full rounded-lg border border-hairline/50 bg-inset px-3 py-2 font-mono text-[12px] text-ink focus:border-focus focus:outline-none disabled:opacity-50" />
               </label>
               <div className="mt-4 flex justify-end">
                 <button type="submit" disabled={Boolean(saving) || !command.trim() || !cwd.trim()}

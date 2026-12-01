@@ -92,7 +92,7 @@ export function AddClaudeAccount() {
       <ClaudeAccountForm onSaved={() => setOpen(false)} onCancel={() => setOpen(false)} />
     </div>
   ) : (
-    <button type="button" onClick={() => setOpen(true)} className="flex min-h-8 w-fit items-center gap-1.5 rounded-lg border border-hairline/40 px-3 py-1.5 text-[12px] font-medium text-ink-secondary outline-none hover:bg-control hover:text-ink focus-visible:ring-2 focus-visible:ring-accent">
+    <button type="button" onClick={() => setOpen(true)} className="flex min-h-8 w-fit items-center gap-1.5 rounded-lg border border-hairline/40 px-3 py-1.5 text-[12px] font-medium text-ink-secondary outline-none hover:bg-control hover:text-ink focus-visible:ring-2 focus-visible:ring-focus">
       <Plus size={13} />{t("engines.account.add")}
     </button>
   );
@@ -173,12 +173,12 @@ export function ClaudeAccountSettings({ instance }: { instance: InstanceInfo }) 
           </div>
           {identity && <p className="mt-1 break-words text-ink-secondary">{identity}</p>}
         </div>
-        <button type="button" onClick={() => void refresh()} disabled={busy || signingOut} className="flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-ink-secondary outline-none hover:bg-control hover:text-ink focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50">
+        <button type="button" onClick={() => void refresh()} disabled={busy || signingOut} className="flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-ink-secondary outline-none hover:bg-control hover:text-ink focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50">
           <RefreshCw size={12} className={cn(busy && "animate-spin")} />{t("engines.account.check")}
         </button>
       </div>
       <details>
-        <summary className="cursor-pointer rounded-md py-1 font-medium text-ink-secondary outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-accent">{t("engines.account.manage")}</summary>
+        <summary className="cursor-pointer rounded-md py-1 font-medium text-ink-secondary outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-focus">{t("engines.account.manage")}</summary>
         <div className="mt-3 space-y-4 rounded-xl bg-inset p-4">
           {instance.authentication?.method === "paste-code" ? <>
             <p className="leading-relaxed text-ink-secondary">{t("engineSetup.claude.description")}</p>

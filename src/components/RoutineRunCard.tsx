@@ -112,7 +112,7 @@ export function RoutineRunCard({
             onClick={onOpen}
             aria-label={`${actionLabel} for ${run.routineName}`}
             className={cn(
-              "flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[12px] font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent",
+              "flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[12px] font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus",
               run.goalStatus === "needs-input"
                 ? "bg-warning/15 text-warning hover:bg-warning/25"
                 : "text-ink-secondary hover:bg-inset hover:text-ink",

@@ -268,7 +268,7 @@ export function TeamMemoryDialog({ section, label, onClose }: { section: string;
                   onChange={(event) => setDraft({ ...draft, name: event.target.value })}
                   placeholder="Name"
                   aria-label="Name"
-                  className="min-w-[140px] flex-1 rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-[13px] text-ink outline-none focus:border-accent"
+                  className="min-w-[140px] flex-1 rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-[13px] text-ink outline-none focus:border-focus"
                 />
               </div>
               <input
@@ -279,7 +279,7 @@ export function TeamMemoryDialog({ section, label, onClose }: { section: string;
                 }}
                 placeholder="What every bot should know about it"
                 aria-label="Detail"
-                className="mt-2 w-full rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-[13px] text-ink outline-none focus:border-accent"
+                className="mt-2 w-full rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-[13px] text-ink outline-none focus:border-focus"
               />
               <div className="mt-2 flex items-center gap-2">
                 <button

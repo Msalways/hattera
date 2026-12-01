@@ -25,7 +25,7 @@ import { SkillReviewDialog, useManagedSkills } from "./SkillsSection";
 import type { useBotSettingsDerived } from "./useBotSettingsDerived";
 
 export const simpleInputCls =
-  "w-full rounded-xl border border-hairline/40 bg-inset px-3 py-2.5 text-[14px] text-ink placeholder:text-ink-tertiary focus:border-accent-border focus:outline-none";
+  "w-full rounded-xl border border-hairline/40 bg-inset px-3 py-2.5 text-[14px] text-ink placeholder:text-ink-tertiary focus:border-focus focus:outline-none";
 
 const labelCls = "mb-1.5 block text-[12px] text-ink-secondary";
 

@@ -264,7 +264,7 @@ export function DeviceSignIn({ instanceId, browserPkce = false, provider = "code
   const callbackForm = <>
     <p>{t(localBrowser && offersBoth ? "engineSetup.device.callbackLocalHint" : "engineSetup.device.callbackRemoteHint")}</p>
     <label className="mt-2 block font-medium text-ink" htmlFor={`codex-callback-${instanceId}`}>{t("engineSetup.device.callbackLabel")}</label>
-    <input id={`codex-callback-${instanceId}`} type="url" autoComplete="off" spellCheck={false} value={callbackUrl} onChange={(event) => { setCallbackUrl(event.target.value); setCallbackError(null); }} placeholder="http://127.0.0.1:1455/auth/callback?code=…&state=…" className="mt-1 w-full rounded-md border border-hairline bg-inset px-2.5 py-2 text-[12px] text-ink outline-none focus:border-accent" />
+    <input id={`codex-callback-${instanceId}`} type="url" autoComplete="off" spellCheck={false} value={callbackUrl} onChange={(event) => { setCallbackUrl(event.target.value); setCallbackError(null); }} placeholder="http://127.0.0.1:1455/auth/callback?code=…&state=…" className="mt-1 w-full rounded-md border border-hairline bg-inset px-2.5 py-2 text-[12px] text-ink outline-none focus:border-focus" />
     <button type="button" disabled={busy || !callbackUrl.trim()} onClick={() => void completeBrowser()} className="mt-2 w-full rounded-md bg-control px-3 py-2 font-medium text-ink disabled:opacity-50">{t("engineSetup.device.finishBrowser")}</button>
     {callbackError && <p role="alert" className="mt-2 text-danger">{callbackError}</p>}
   </>;

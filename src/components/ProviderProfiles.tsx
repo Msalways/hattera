@@ -14,7 +14,7 @@ export function ProviderProfiles({ instance }: { instance: InstanceInfo }) {
   const [remove, setRemove] = useState(false);
   const profile = instance.accountProfile;
   if (!profile?.canAdd || instance.readOnly) return null;
-  const field = "w-full rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[13px] text-ink outline-none focus:border-accent disabled:opacity-50";
+  const field = "w-full rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[13px] text-ink outline-none focus:border-focus disabled:opacity-50";
   const perform = async (action: "add" | "rename" | "remove") => {
     if (busy) return;
     setBusy(true); setError(""); setRemove(false);

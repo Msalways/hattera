@@ -183,7 +183,7 @@ export function DocumentPreviewDialog({ title, onClose, children, returnFocus }:
           type="button"
           autoFocus
           onClick={onClose}
-          className="flex size-11 shrink-0 items-center justify-center rounded-lg text-ink-secondary hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+          className="flex size-11 shrink-0 items-center justify-center rounded-lg text-ink-secondary hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           aria-label={tSafe("attach.closePreview")}
         >
           <X size={18} />
@@ -269,7 +269,7 @@ export function DocumentPreviewContent({ path, name, message, kind }: {
         <p role="alert" className="mb-3 text-ink-secondary">{state.message}</p>
         <button
           type="button"
-          className="rounded-lg border border-hairline px-3 py-2 hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+          className="rounded-lg border border-hairline px-3 py-2 hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
           onClick={() => setAttempt((n) => n + 1)}
         >
           {t("chat.retry")}

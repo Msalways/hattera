@@ -7,7 +7,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { appDisplayName } from "@/lib/brand";
 
 const control = "rounded-lg px-3 py-2 text-[12px] text-ink-secondary hover:bg-control hover:text-ink disabled:opacity-40";
-const field = "w-full rounded-lg border border-hairline/60 bg-inset px-3 py-2 text-[12px] text-ink outline-none focus:border-accent";
+const field = "w-full rounded-lg border border-hairline/60 bg-inset px-3 py-2 text-[12px] text-ink outline-none focus:border-focus";
 type Inventory = { computers: TeamComputer[]; configured: boolean; problem?: string };
 
 /** This shelf is only an owner control. Its list is read-only; every paid

@@ -570,7 +570,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
         <label className="mt-3 block" htmlFor={`mcp-callback-${server.name}`}>{t("mcp.auth.callbackUrl")}</label>
         <input id={`mcp-callback-${server.name}`} type="text" value={callbackUrl} disabled={completingSignIn} onChange={(event) => setCallbackUrl(event.target.value)}
           autoComplete="off" spellCheck={false} placeholder="http://127.0.0.1:…/mcp-oauth/callback?…"
-          className="mt-1 w-full rounded-lg border border-hairline bg-inset px-3 py-2 text-ink outline-none focus:border-accent" />
+          className="mt-1 w-full rounded-lg border border-hairline bg-inset px-3 py-2 text-ink outline-none focus:border-focus" />
         <button type="button" disabled={!callbackUrl.trim() || completingSignIn} aria-busy={completingSignIn} onClick={() => void completeSignIn()}
           className="mt-2 inline-flex items-center gap-2 rounded-lg bg-accent px-3 py-2 font-medium text-white disabled:opacity-40">
           {completingSignIn && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}
@@ -716,7 +716,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
               spellCheck={false}
               rows={8}
               placeholder={'{\n  "mcpServers": {\n    "notes": { "command": "npx", "args": ["-y", "@example/notes-mcp"], "env": { "NOTES_TOKEN": "…" } },\n    "docs": { "type": "http", "url": "https://mcp.example.com/mcp", "headers": { "Authorization": "Bearer …" } }\n  }\n}'}
-              className="mt-3 w-full resize-y rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 font-mono text-[12px] leading-relaxed text-ink outline-none focus:border-accent"
+              className="mt-3 w-full resize-y rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 font-mono text-[12px] leading-relaxed text-ink outline-none focus:border-focus"
             />
             <div className="mt-3 flex items-center justify-end gap-2">
               <button
@@ -784,7 +784,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
                   maxLength={32}
                   onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value.toLowerCase() }))}
                   placeholder="github"
-                  className="mt-1.5 w-full rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 text-[13px] text-ink outline-none focus:border-accent disabled:opacity-60"
+                  className="mt-1.5 w-full rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 text-[13px] text-ink outline-none focus:border-focus disabled:opacity-60"
                 />
               </label>
               {draft.transport === "remote" ? (
@@ -796,7 +796,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
                       value={draft.url}
                       onChange={(event) => setDraft((current) => ({ ...current, url: event.target.value }))}
                       placeholder="https://mcp.example.com/mcp"
-                      className="mt-1.5 w-full rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 text-[13px] text-ink outline-none focus:border-accent"
+                      className="mt-1.5 w-full rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 text-[13px] text-ink outline-none focus:border-focus"
                     />
                   </label>
                   <label className="block">
@@ -804,7 +804,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
                     <select
                       value={draft.type}
                       onChange={(event) => setDraft((current) => ({ ...current, type: event.target.value === "sse" ? "sse" : "http" }))}
-                      className="mt-1.5 w-full rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 text-[13px] text-ink outline-none focus:border-accent"
+                      className="mt-1.5 w-full rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 text-[13px] text-ink outline-none focus:border-focus"
                     >
                       <option value="http">{t("mcp.type.http")}</option>
                       <option value="sse">{t("mcp.type.sse")}</option>
@@ -817,7 +817,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
                       onChange={(event) => setDraft((current) => ({ ...current, headers: event.target.value }))}
                       placeholder="Authorization: Bearer …"
                       rows={4}
-                      className="mt-1.5 w-full resize-y rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 font-mono text-[12px] text-ink outline-none focus:border-accent"
+                      className="mt-1.5 w-full resize-y rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 font-mono text-[12px] text-ink outline-none focus:border-focus"
                     />
                     <span className="mt-1.5 block text-[11px] text-ink-secondary">{t("mcp.headersHint")}</span>
                   </label>
@@ -834,7 +834,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
                           onChange={(event) => setDraft((current) => ({ ...current, oauthClientId: event.target.value }))}
                           spellCheck={false}
                           autoComplete="off"
-                          className="mt-1.5 w-full rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 font-mono text-[12px] text-ink outline-none focus:border-accent"
+                          className="mt-1.5 w-full rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 font-mono text-[12px] text-ink outline-none focus:border-focus"
                         />
                       </label>
                       <label className="block">
@@ -852,7 +852,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
                           onChange={(event) => setDraft((current) => ({ ...current, oauthClientSecret: event.target.value }))}
                           placeholder={secretKept ? t("mcp.oauth.secretSaved") : t("mcp.oauth.secretOptional")}
                           autoComplete="new-password"
-                          className="mt-1.5 w-full rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 font-mono text-[12px] text-ink outline-none focus:border-accent"
+                          className="mt-1.5 w-full rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 font-mono text-[12px] text-ink outline-none focus:border-focus"
                         />
                       </label>
                       <label className="block sm:col-span-2">
@@ -862,7 +862,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
                           onChange={(event) => setDraft((current) => ({ ...current, oauthScopes: event.target.value }))}
                           placeholder="offline_access api://my-app/mcp.read"
                           spellCheck={false}
-                          className="mt-1.5 w-full rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 font-mono text-[12px] text-ink outline-none focus:border-accent"
+                          className="mt-1.5 w-full rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 font-mono text-[12px] text-ink outline-none focus:border-focus"
                         />
                       </label>
                     </div>
@@ -877,7 +877,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
                   value={draft.command}
                   onChange={(event) => setDraft((current) => ({ ...current, command: event.target.value }))}
                   placeholder="npx"
-                  className="mt-1.5 w-full rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 text-[13px] text-ink outline-none focus:border-accent"
+                  className="mt-1.5 w-full rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 text-[13px] text-ink outline-none focus:border-focus"
                 />
               </label>
               <label className="block">
@@ -887,7 +887,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
                   onChange={(event) => setDraft((current) => ({ ...current, args: event.target.value }))}
                   placeholder={"-y\n@modelcontextprotocol/server-github"}
                   rows={5}
-                  className="mt-1.5 w-full resize-y rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 font-mono text-[12px] text-ink outline-none focus:border-accent"
+                  className="mt-1.5 w-full resize-y rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 font-mono text-[12px] text-ink outline-none focus:border-focus"
                 />
               </label>
               <label className="block">
@@ -897,7 +897,7 @@ export function McpServersPanel({ embedded = false, whopCard = false, hideWhop =
                   onChange={(event) => setDraft((current) => ({ ...current, env: event.target.value }))}
                   placeholder="GITHUB_TOKEN=…"
                   rows={5}
-                  className="mt-1.5 w-full resize-y rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 font-mono text-[12px] text-ink outline-none focus:border-accent"
+                  className="mt-1.5 w-full resize-y rounded-lg border border-hairline/60 bg-raised px-3 py-2.5 font-mono text-[12px] text-ink outline-none focus:border-focus"
                 />
                 {editing !== "new" && <span className="mt-1.5 block text-[11px] text-ink-secondary">{t("mcp.envHint")}</span>}
               </label>

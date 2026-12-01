@@ -17,13 +17,14 @@ export function Switch({
       aria-checked={checked}
       className={cn(
         "relative cursor-pointer h-6 w-11 shrink-0 rounded-full transition-colors enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40 motion-reduce:transition-none",
-        checked ? "bg-accent" : "bg-control",
+        checked ? "bg-on" : "bg-switch-off",
         className,
       )}
     >
       <span
         className={cn(
-          "absolute top-[3px] h-[18px] w-[18px] rounded-full bg-white transition-[left] motion-reduce:transition-none",
+          "absolute top-[3px] h-[18px] w-[18px] rounded-full transition-[left] motion-reduce:transition-none",
+          checked ? "bg-on-ink" : "bg-white",
           checked ? "left-[21px]" : "left-[3px]",
         )}
       />

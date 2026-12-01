@@ -91,7 +91,7 @@ export function SkinPicker() {
             className={cn(
               "cursor-pointer flex flex-col gap-2 rounded-xl border p-2 text-left transition-colors",
               selected
-                ? "border-accent-border bg-control"
+                ? "border-selection bg-control"
                 : "border-hairline/60 hover:border-hairline hover:bg-control/50",
             )}
           >
@@ -103,7 +103,7 @@ export function SkinPicker() {
                   {skin.tagline}
                 </div>
               </div>
-              {selected && <Check size={13} className="mt-0.5 shrink-0 text-accent-text" />}
+              {selected && <Check size={13} className="mt-0.5 shrink-0 text-selection" />}
             </div>
           </button>
         );

@@ -259,6 +259,10 @@
      "the app is talking to you", not as a browser default */
   --color-focus: #459ffe;
   --color-accent-text: #7fc0ff;
+  --color-selection: #7dd3fc;
+  --color-on: #6ee7b7;
+  --color-on-ink: #052e1c;
+  --color-switch-off: #8b8b8b;
   --color-bubble-user: #5a5a5a;
   --color-success: #38d591;
   --color-danger: #ff5667;
@@ -314,7 +318,7 @@
   --color-accent: #bd332d;
   --color-accent-border: #ee584b;
   --color-accent-text: #ad2e29;
-  --color-focus: #bd332d;
+  --color-focus: #1d4ed8;
   --color-accent-ink: #ffffff;
   --color-bubble-user: #fbe0db;
   --color-bubble-user-ink: #111e32;
@@ -328,6 +332,11 @@
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --radius-lg: 10px;
   --radius-xl: 16px;
+  /* RC-7 roles: selection marker, ON state and its ink, OFF switch track */
+  --color-selection: #075985;
+  --color-on: #047857;
+  --color-on-ink: #ffffff;
+  --color-switch-off: #667386;
 }
 
 /* The dark navigation rail is local to Hattera; dialogs and settings retain
@@ -345,6 +354,11 @@
   --color-ink-secondary: #c1cdd7;
   --color-ink-tertiary: #b8c6d1;
   --color-accent-text: #ff8c80;
+  --color-focus: #93c5fd;
+  --color-selection: #7dd3fc;
+  --color-on: #6ee7b7;
+  --color-on-ink: #052e1c;
+  --color-switch-off: #8b8b8b;
   --color-bubble-user: #4d3337;
   --color-bubble-user-ink: #ffffff;
   --color-scrollbar: #52636f;
@@ -426,6 +440,7 @@
   --color-ink-tertiary: #fcfcfc90;
   --color-accent: #1084fe;
   --color-accent-border: #459ffe;
+  --color-focus: #93c5fd;
   --color-accent-text: #7fc0ff;
   --color-accent-ink: #ffffff;
   --color-bubble-user: #5a5a5a;
@@ -442,6 +457,11 @@
     "Segoe UI", system-ui, sans-serif;
   --radius-lg: 0.5rem;
   --radius-xl: 0.75rem;
+  /* RC-7 roles: selection marker, ON state and its ink, OFF switch track */
+  --color-selection: #7dd3fc;
+  --color-on: #6ee7b7;
+  --color-on-ink: #052e1c;
+  --color-switch-off: #8b8b8b;
 }
 
 /* ── Atelier ───────────────────────────────────────────────────────────────
@@ -495,6 +515,11 @@
     Roboto, sans-serif;
   --radius-lg: 6px;
   --radius-xl: 10px;
+  /* RC-7 roles: selection marker, ON state and its ink, OFF switch track */
+  --color-selection: #075985;
+  --color-on: #047857;
+  --color-on-ink: #ffffff;
+  --color-switch-off: #7a6e5c;
 }
 
 /* ── Foundry ───────────────────────────────────────────────────────────────
@@ -553,6 +578,11 @@
     "Segoe UI", system-ui, sans-serif;
   --radius-lg: 4px;
   --radius-xl: 8px;
+  /* RC-7 roles: selection marker, ON state and its ink, OFF switch track */
+  --color-selection: #7dd3fc;
+  --color-on: #6ee7b7;
+  --color-on-ink: #052e1c;
+  --color-switch-off: #8c8272;
 }
 
 /* ── Lagoon ────────────────────────────────────────────────────────────────
@@ -618,6 +648,11 @@
     Roboto, sans-serif;
   --radius-lg: 8px;
   --radius-xl: 14px;
+  /* RC-7 roles: selection marker, ON state and its ink, OFF switch track */
+  --color-selection: #075985;
+  --color-on: #047857;
+  --color-on-ink: #ffffff;
+  --color-switch-off: #577a77;
 }
 
 /* ── Graphite ─────────────────────────────────────────────────────────────
@@ -663,6 +698,11 @@
     "Segoe UI", system-ui, sans-serif;
   --radius-lg: 6px;
   --radius-xl: 10px;
+  /* RC-7 roles: selection marker, ON state and its ink, OFF switch track */
+  --color-selection: #7dd3fc;
+  --color-on: #6ee7b7;
+  --color-on-ink: #052e1c;
+  --color-switch-off: #8a919b;
 }
 
 /* ── Linen ────────────────────────────────────────────────────────────────
@@ -708,6 +748,11 @@
     Roboto, sans-serif;
   --radius-lg: 8px;
   --radius-xl: 12px;
+  /* RC-7 roles: selection marker, ON state and its ink, OFF switch track */
+  --color-selection: #075985;
+  --color-on: #047857;
+  --color-on-ink: #ffffff;
+  --color-switch-off: #6a7684;
 }
 
 /* ── Dusk ─────────────────────────────────────────────────────────────────
@@ -752,6 +797,11 @@
     "Segoe UI", system-ui, sans-serif;
   --radius-lg: 8px;
   --radius-xl: 12px;
+  /* RC-7 roles: selection marker, ON state and its ink, OFF switch track */
+  --color-selection: #7dd3fc;
+  --color-on: #6ee7b7;
+  --color-on-ink: #052e1c;
+  --color-switch-off: #8d8496;
 }
 
 /* ── Daylight ─────────────────────────────────────────────────────────────
@@ -812,6 +862,11 @@
     "Segoe UI", system-ui, sans-serif;
   --radius-lg: 8px;
   --radius-xl: 14px;
+  /* RC-7 roles: selection marker, ON state and its ink, OFF switch track */
+  --color-selection: #075985;
+  --color-on: #047857;
+  --color-on-ink: #ffffff;
+  --color-switch-off: #6e6e6e;
 }
 
 /* ── Meadow ───────────────────────────────────────────────────────────────
@@ -860,6 +915,11 @@
     "Segoe UI", system-ui, sans-serif;
   --radius-lg: 10px;
   --radius-xl: 16px;
+  /* RC-7 roles: selection marker, ON state and its ink, OFF switch track */
+  --color-selection: #075985;
+  --color-on: #047857;
+  --color-on-ink: #ffffff;
+  --color-switch-off: #5f7367;
 }
 
 /* Shiki emits both palettes so cached blocks follow the nearest skin without
@@ -1234,6 +1294,13 @@ body {
 :focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
+}
+
+/* A dialog container takes focus from script (tabindex=-1) so the keyboard
+   starts inside it; it is not a control, and ringing the whole box reads as
+   an error state. Its controls keep the ring. */
+:is([role="dialog"], [role="alertdialog"])[tabindex="-1"]:focus-visible {
+  outline: none;
 }
 
 /* Text fields already sit in a bordered card (the composer pill especially).

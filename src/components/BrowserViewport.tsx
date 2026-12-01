@@ -128,7 +128,7 @@ export function BrowserViewport({ frame, width, height, driving, input: sendInpu
       title={driving ? "Shift+Escape returns to the browser address bar." : undefined}
       aria-description={driving ? t("browser.viewport.keysHint") : undefined}
       aria-keyshortcuts={driving ? "Shift+Escape" : undefined}
-      className={`block h-full w-full object-contain select-none outline-none focus:ring-2 focus:ring-inset focus:ring-accent ${driving ? "cursor-default touch-none" : "cursor-not-allowed"}`}
+      className={`block h-full w-full object-contain select-none outline-none focus:ring-2 focus:ring-inset focus:ring-focus ${driving ? "cursor-default touch-none" : "cursor-not-allowed"}`}
       onLoad={rendered} onError={onDecodeError}
       onBlur={() => { engaged.current = false; pressed.release(); }}
       onContextMenu={(e) => { if (driving) e.preventDefault(); }}

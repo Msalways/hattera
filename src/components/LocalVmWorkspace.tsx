@@ -434,7 +434,7 @@ function LocalVmPane({
             value={bot?.id ?? ""}
             onChange={(event) => onSelect(event.target.value || null)}
             disabled={controlPending}
-            className="w-full truncate rounded-lg border border-hairline/50 bg-card px-2.5 py-1.5 text-[13px] font-medium text-ink outline-none focus:border-accent/70"
+            className="w-full truncate rounded-lg border border-hairline/50 bg-card px-2.5 py-1.5 text-[13px] font-medium text-ink outline-none focus:border-focus"
           >
             <option value="">Choose a Local VM bot</option>
             {bots.map((candidate) => (

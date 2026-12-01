@@ -16,7 +16,7 @@ export function ProviderAccountSetup({ instance }: { instance: InstanceInfo }) {
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   if (!form) return null;
-  const field = "mt-1 w-full rounded-lg border border-hairline bg-inset px-3 py-2 text-[13px] text-ink outline-none focus:border-accent";
+  const field = "mt-1 w-full rounded-lg border border-hairline bg-inset px-3 py-2 text-[13px] text-ink outline-none focus:border-focus";
   return <form data-provider-account-setup={form} className="mt-3 space-y-3" onSubmit={async event => {
     event.preventDefault();
     setBusy(true); setError(null); setSaved(false);

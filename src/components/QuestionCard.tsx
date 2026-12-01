@@ -365,7 +365,7 @@ export function QuestionCard({
           }}
           placeholder={current.options.length ? t("question.otherPlaceholder") : t("question.answerPlaceholder")}
           className={cn(
-            "block max-h-40 min-h-11 w-full resize-none rounded-xl border border-ink/[0.12] bg-inset px-3 py-2.5 text-[15px] leading-6 text-ink outline-none placeholder:text-ink-tertiary focus:border-accent/70 [field-sizing:content]",
+            "block max-h-40 min-h-11 w-full resize-none rounded-xl border border-ink/[0.12] bg-inset px-3 py-2.5 text-[15px] leading-6 text-ink outline-none placeholder:text-ink-tertiary focus:border-focus [field-sizing:content]",
             current.options.length > 0 && "mt-2.5",
           )}
         />

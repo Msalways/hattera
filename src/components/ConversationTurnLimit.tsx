@@ -73,7 +73,7 @@ export function ConversationTurnLimit({ group }: { group: Group }) {
           }
         }}
         className={`h-8 w-[88px] rounded-full border bg-raised/60 px-3 text-[12.5px] font-medium tabular-nums text-ink outline-none ${
-          error ? "border-danger/60" : "border-hairline/40 focus:border-accent"
+          error ? "border-danger/60" : "border-hairline/40 focus:border-focus"
         }`}
       />
     );
@@ -94,7 +94,7 @@ export function ConversationTurnLimit({ group }: { group: Group }) {
             setCustom(true);
           } else save(Number(next));
         }}
-        className="h-8 max-w-[168px] appearance-none truncate rounded-full border border-hairline/40 bg-raised/60 py-1 pl-3 pr-7 text-[12.5px] font-medium text-ink outline-none hover:bg-raised focus:border-accent"
+        className="h-8 max-w-[168px] appearance-none truncate rounded-full border border-hairline/40 bg-raised/60 py-1 pl-3 pr-7 text-[12.5px] font-medium text-ink outline-none hover:bg-raised focus:border-focus"
       >
         <option value="default">{t("room.turnLimit.default", { minutes: globalMinutes })}</option>
         {PRESET_TURN_LIMITS.map((minutes) => (
