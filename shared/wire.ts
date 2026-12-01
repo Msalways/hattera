@@ -451,6 +451,9 @@ export interface WireMessage {
     /** Whether the harness captured the full redacted result. Private
      * server-local spill paths are not exposed to clients. */
     fullResult?: boolean;
+    /** Measured wall time of the call, from its start event to its terminal
+     * event. Absent when the call has not finished or was never measured. */
+    durationMs?: number;
   };
   /** A bot line a "post" webhook wrote: whoever called the webhook chose
    * its words. On a Cloud home a conversation holding one is someone else's
@@ -568,6 +571,14 @@ export interface OptionCardData {
   expired?: boolean;
   /** Catalog key for held when it is one of the fixed notes. */
   heldCode?: string;
+  /** The level this card was re-read against after the thread's approval
+   * level changed under it, and found still needing the person. */
+  recheckedLevel?: string;
+  /** Why that card still needs the person after the re-check. */
+  recheckedWhy?: "question" | "review" | "outbound" | "sandbox" | "native" | "level";
+  /** Who answered a permission card that no person tapped: "level-change"
+   * when the thread's raised approval level covered it. */
+  resolvedBy?: "level-change";
   /** the narrow grant "always allow" remembers for a harness-native card. */
   allowKey?: string;
   /** the provider can remember an allow for the rest of its session. */
