@@ -4301,5 +4301,8 @@
   "browser.installCommandCopy": "Copy command",
   "browser.panelNotInstalled": "The browser engine is not installed on this computer.",
   "approval.workingFolder": "Working folder",
-  "approval.copyCommand": "Copy full command"
+  "approval.copyCommand": "Copy full command",
+  "chat.usage.details.titleSimple": "Usage",
+  "chat.usage.details.subtitleSimple": "Provider-reported allowance and reset times for the current account.",
+  "chat.usage.details.openAriaSimple": "Open usage details"
 }

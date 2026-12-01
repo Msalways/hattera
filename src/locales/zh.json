@@ -2539,5 +2539,8 @@
   "pro.name": "Hattera Cloud",
   "computer.files.homeFolder": "主目录",
   "computer.files.changeDefaultFolder": "更改默认目录",
-  "computer.files.pinnedFolderHint": "此对话会继续使用当前文件夹。可更改新对话使用的默认文件夹。"
+  "computer.files.pinnedFolderHint": "此对话会继续使用当前文件夹。可更改新对话使用的默认文件夹。",
+  "chat.usage.details.titleSimple": "用量",
+  "chat.usage.details.subtitleSimple": "当前账户由提供商报告的额度和重置时间。",
+  "chat.usage.details.openAriaSimple": "打开用量详情"
 }

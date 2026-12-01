@@ -143,8 +143,8 @@ export function ChatUsageDetailsDialog({
       >
         <div className="mb-3 flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <h2 id="chat-usage-details-title" className="text-[15px] font-semibold text-ink">{t("chat.usage.details.title")}</h2>
-            <p className="mt-0.5 text-[12px] leading-relaxed text-ink-secondary">{t("chat.usage.details.subtitle")}</p>
+            <h2 id="chat-usage-details-title" className="text-[15px] font-semibold text-ink">{t(advanced ? "chat.usage.details.title" : "chat.usage.details.titleSimple")}</h2>
+            <p className="mt-0.5 text-[12px] leading-relaxed text-ink-secondary">{t(advanced ? "chat.usage.details.subtitle" : "chat.usage.details.subtitleSimple")}</p>
           </div>
           <button type="button" onClick={onClose} aria-label={t("common.close")} className="rounded-md p-2 text-ink-secondary hover:bg-control hover:text-ink min-h-11 min-w-11 flex items-center justify-center shrink-0">
             <X size={16} />
@@ -180,9 +180,9 @@ export function ChatUsageEntry({ bot, instances }: { bot: Bot; instances: AppSta
       ? contextChip(usage!)
       : hasUsage
         ? t("chat.usage.menu")
-        : t("chat.usage.details.title");
+        : t(advanced ? "chat.usage.details.title" : "chat.usage.details.titleSimple");
   const tone = share?.tone === "danger" ? "text-danger border-danger/30" : share?.tone === "warning" ? "text-warning border-warning/30" : "text-ink-secondary border-hairline/40 hover:text-ink";
-  const labelText = advanced && share ? compact : hasUsage ? t("chat.usage.menu") : t("chat.usage.details.title");
+  const labelText = advanced && share ? compact : t("chat.usage.menu");
 
   return (
     <>
@@ -191,8 +191,8 @@ export function ChatUsageEntry({ bot, instances }: { bot: Bot; instances: AppSta
         data-testid="chat-usage-entry"
         onClick={() => setOpen(true)}
         className={cn("flex min-h-11 items-center gap-1.5 rounded-full border bg-raised/60 px-3 text-[12px] hover:bg-raised", advanced ? tone : "text-ink-secondary border-hairline/40 hover:text-ink")}
-        title={t("chat.usage.details.title")}
-        aria-label={t("chat.usage.details.openAria")}
+        title={t(advanced ? "chat.usage.details.title" : "chat.usage.details.titleSimple")}
+        aria-label={t(advanced ? "chat.usage.details.openAria" : "chat.usage.details.openAriaSimple")}
       >
         <Gauge size={14} className="shrink-0" />
         <span className="tabular-nums">{labelText}</span>

@@ -19,21 +19,19 @@ export function WindowRow({
   label,
   window,
   now,
-  usedHeadline = false,
 }: {
   label: string;
   window: PlanWindow;
   now: number;
-  usedHeadline?: boolean;
 }) {
   // A reset still ahead reads "Resets today at 3:30 PM"; one that is missing or
   // invalid says so instead of leaving the row silent.
   const resetMs = toTimestamp(window.resetsAt);
   const showReset = window.available && (resetMs === null || resetMs > now);
-  const used = window.usedPercent ?? 0;
-  const headline = usedHeadline
-    ? window.usedPercent == null ? null : t("planUsage.used", { used: Math.round(window.usedPercent) })
-    : window.remainingPercent == null ? null : t("planUsage.left", { remaining: Math.round(window.remainingPercent) });
+  // Every window reads "{percent}% used"; a window that only reports what is left is converted.
+  const usedPercent = window.usedPercent ?? (window.remainingPercent == null ? null : 100 - window.remainingPercent);
+  const used = usedPercent ?? 0;
+  const headline = usedPercent == null ? null : t("planUsage.used", { used: Math.round(usedPercent) });
   return (
     <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-x-3 gap-y-1">
       <div className="text-[12px] text-ink-secondary">{label}</div>
@@ -92,7 +90,6 @@ export function LegacyProviderWindows({ provider, now }: { provider: PlanProvide
                   key={`${model.name}-${entry.label}-${index}`}
                   label={windowLabel(entry.label)}
                   now={now}
-                  usedHeadline
                   window={{
                     available: true,
                     remainingPercent: entry.remainingPercent,

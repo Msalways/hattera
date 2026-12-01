@@ -20,7 +20,7 @@ export function AccountReportingView({ reporting, now }: { reporting: AccountRep
         <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-[13px]">
           <span className="break-words font-medium text-ink">{label}</span>
           <span className="tabular-nums text-ink-secondary">
-            {expired ? t("accountUsage.lastKnown") + ": " : ""}{entry.availability === "unlimited" ? t("accountUsage.unlimited") : entry.availability === "not-in-plan" ? t("accountUsage.notInPlan") : entry.remaining !== null ? t("accountUsage.remaining", { value: valueText(entry.remaining, entry.unit, entry.currency) }) : entry.used !== null ? t("accountUsage.used", { value: valueText(entry.used, entry.unit, entry.currency) }) : t("usage.unavailable")}
+            {expired ? t("accountUsage.lastKnown") + ": " : ""}{entry.availability === "unlimited" ? t("accountUsage.unlimited") : entry.availability === "not-in-plan" ? t("accountUsage.notInPlan") : entry.unit === "percent" && (entry.used !== null || entry.remaining !== null) ? t("accountUsage.used", { value: valueText(entry.used ?? 100 - entry.remaining!, "percent") }) : entry.remaining !== null ? t("accountUsage.remaining", { value: valueText(entry.remaining, entry.unit, entry.currency) }) : entry.used !== null ? t("accountUsage.used", { value: valueText(entry.used, entry.unit, entry.currency) }) : t("usage.unavailable")}
             {entry.limit !== null && entry.unit !== "percent" && ` / ${valueText(entry.limit, entry.unit, entry.currency)}`}
             {entry.estimated && ` · ${t("accountUsage.estimated")}`}
           </span>

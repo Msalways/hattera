@@ -1615,7 +1615,10 @@
       "settings.sendKey.subtitle": "30a7d3ac5102dad9e2d202785e2cef0185c85241b279d5177fba55e5beda91cd",
       "computer.files.homeFolder": "6772da558a23e28185deb8d4bb7cdb20ae916f13a03eca9a9e5c0d4deffd4944",
       "computer.files.changeDefaultFolder": "d849aca289a009020a597abaf279d8db449aca92344e9d91485cf1cf0aadc144",
-      "computer.files.pinnedFolderHint": "b69c3a6863aa1de63d33f31fcd2ec1b43df5dab08c1a8dd931aec171adff9885"
+      "computer.files.pinnedFolderHint": "b69c3a6863aa1de63d33f31fcd2ec1b43df5dab08c1a8dd931aec171adff9885",
+      "chat.usage.details.titleSimple": "8d59829c1e15afe1a7fae93e8e5e32d8511bec5fd598a09f4fea6033b31e8a66",
+      "chat.usage.details.subtitleSimple": "9be5c2abdc572e806ae9e2d9faf6dff42aef5aca00c75eb18785794e3df7d457",
+      "chat.usage.details.openAriaSimple": "2c148616af095c19979d238a46b84f3c467f52b2f0cbefdc402efdc2407757be"
     },
     "es": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -3213,7 +3216,10 @@
       "settings.sendKey.subtitle": "30a7d3ac5102dad9e2d202785e2cef0185c85241b279d5177fba55e5beda91cd",
       "computer.files.homeFolder": "6772da558a23e28185deb8d4bb7cdb20ae916f13a03eca9a9e5c0d4deffd4944",
       "computer.files.changeDefaultFolder": "d849aca289a009020a597abaf279d8db449aca92344e9d91485cf1cf0aadc144",
-      "computer.files.pinnedFolderHint": "b69c3a6863aa1de63d33f31fcd2ec1b43df5dab08c1a8dd931aec171adff9885"
+      "computer.files.pinnedFolderHint": "b69c3a6863aa1de63d33f31fcd2ec1b43df5dab08c1a8dd931aec171adff9885",
+      "chat.usage.details.titleSimple": "8d59829c1e15afe1a7fae93e8e5e32d8511bec5fd598a09f4fea6033b31e8a66",
+      "chat.usage.details.subtitleSimple": "9be5c2abdc572e806ae9e2d9faf6dff42aef5aca00c75eb18785794e3df7d457",
+      "chat.usage.details.openAriaSimple": "2c148616af095c19979d238a46b84f3c467f52b2f0cbefdc402efdc2407757be"
     },
     "fr": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -4811,7 +4817,10 @@
       "settings.sendKey.subtitle": "30a7d3ac5102dad9e2d202785e2cef0185c85241b279d5177fba55e5beda91cd",
       "computer.files.homeFolder": "6772da558a23e28185deb8d4bb7cdb20ae916f13a03eca9a9e5c0d4deffd4944",
       "computer.files.changeDefaultFolder": "d849aca289a009020a597abaf279d8db449aca92344e9d91485cf1cf0aadc144",
-      "computer.files.pinnedFolderHint": "b69c3a6863aa1de63d33f31fcd2ec1b43df5dab08c1a8dd931aec171adff9885"
+      "computer.files.pinnedFolderHint": "b69c3a6863aa1de63d33f31fcd2ec1b43df5dab08c1a8dd931aec171adff9885",
+      "chat.usage.details.titleSimple": "8d59829c1e15afe1a7fae93e8e5e32d8511bec5fd598a09f4fea6033b31e8a66",
+      "chat.usage.details.subtitleSimple": "9be5c2abdc572e806ae9e2d9faf6dff42aef5aca00c75eb18785794e3df7d457",
+      "chat.usage.details.openAriaSimple": "2c148616af095c19979d238a46b84f3c467f52b2f0cbefdc402efdc2407757be"
     },
     "hi": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -6409,7 +6418,10 @@
       "settings.sendKey.subtitle": "30a7d3ac5102dad9e2d202785e2cef0185c85241b279d5177fba55e5beda91cd",
       "computer.files.homeFolder": "6772da558a23e28185deb8d4bb7cdb20ae916f13a03eca9a9e5c0d4deffd4944",
       "computer.files.changeDefaultFolder": "d849aca289a009020a597abaf279d8db449aca92344e9d91485cf1cf0aadc144",
-      "computer.files.pinnedFolderHint": "b69c3a6863aa1de63d33f31fcd2ec1b43df5dab08c1a8dd931aec171adff9885"
+      "computer.files.pinnedFolderHint": "b69c3a6863aa1de63d33f31fcd2ec1b43df5dab08c1a8dd931aec171adff9885",
+      "chat.usage.details.titleSimple": "8d59829c1e15afe1a7fae93e8e5e32d8511bec5fd598a09f4fea6033b31e8a66",
+      "chat.usage.details.subtitleSimple": "9be5c2abdc572e806ae9e2d9faf6dff42aef5aca00c75eb18785794e3df7d457",
+      "chat.usage.details.openAriaSimple": "2c148616af095c19979d238a46b84f3c467f52b2f0cbefdc402efdc2407757be"
     },
     "ja": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -10423,7 +10435,10 @@
       "error.plain.notFound": "bcbdb6c01d36cba08d7f123685ccd0e1243967d5b498cd8615cb01897bea05c3",
       "error.plain.tooLarge": "6698badb14fdf95c744bb7cfde5cbb4c999833ac9043597f1ec009348a7cbc80",
       "error.plain.server": "4bb75b0940538f075b027ef80f4e2b8b176d9499f54137b5148ce54b0fe16d75",
-      "error.plain.generic": "4def98c892406e31099ba18e5d6a60db12420dd723a27a5ab77235d20adb0beb"
+      "error.plain.generic": "4def98c892406e31099ba18e5d6a60db12420dd723a27a5ab77235d20adb0beb",
+      "chat.usage.details.titleSimple": "8d59829c1e15afe1a7fae93e8e5e32d8511bec5fd598a09f4fea6033b31e8a66",
+      "chat.usage.details.subtitleSimple": "9be5c2abdc572e806ae9e2d9faf6dff42aef5aca00c75eb18785794e3df7d457",
+      "chat.usage.details.openAriaSimple": "2c148616af095c19979d238a46b84f3c467f52b2f0cbefdc402efdc2407757be"
     },
     "pt-br": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -12037,7 +12052,10 @@
       "settings.sendKey.subtitle": "30a7d3ac5102dad9e2d202785e2cef0185c85241b279d5177fba55e5beda91cd",
       "computer.files.homeFolder": "6772da558a23e28185deb8d4bb7cdb20ae916f13a03eca9a9e5c0d4deffd4944",
       "computer.files.changeDefaultFolder": "d849aca289a009020a597abaf279d8db449aca92344e9d91485cf1cf0aadc144",
-      "computer.files.pinnedFolderHint": "b69c3a6863aa1de63d33f31fcd2ec1b43df5dab08c1a8dd931aec171adff9885"
+      "computer.files.pinnedFolderHint": "b69c3a6863aa1de63d33f31fcd2ec1b43df5dab08c1a8dd931aec171adff9885",
+      "chat.usage.details.titleSimple": "8d59829c1e15afe1a7fae93e8e5e32d8511bec5fd598a09f4fea6033b31e8a66",
+      "chat.usage.details.subtitleSimple": "9be5c2abdc572e806ae9e2d9faf6dff42aef5aca00c75eb18785794e3df7d457",
+      "chat.usage.details.openAriaSimple": "2c148616af095c19979d238a46b84f3c467f52b2f0cbefdc402efdc2407757be"
     },
     "zh": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -14580,7 +14598,10 @@
       "pro.name": "678fd2f7d313cdaf471d2eac4130247cc680243bf69b01fad68b5d0a3727b953",
       "computer.files.homeFolder": "6772da558a23e28185deb8d4bb7cdb20ae916f13a03eca9a9e5c0d4deffd4944",
       "computer.files.changeDefaultFolder": "d849aca289a009020a597abaf279d8db449aca92344e9d91485cf1cf0aadc144",
-      "computer.files.pinnedFolderHint": "b69c3a6863aa1de63d33f31fcd2ec1b43df5dab08c1a8dd931aec171adff9885"
+      "computer.files.pinnedFolderHint": "b69c3a6863aa1de63d33f31fcd2ec1b43df5dab08c1a8dd931aec171adff9885",
+      "chat.usage.details.titleSimple": "8d59829c1e15afe1a7fae93e8e5e32d8511bec5fd598a09f4fea6033b31e8a66",
+      "chat.usage.details.subtitleSimple": "9be5c2abdc572e806ae9e2d9faf6dff42aef5aca00c75eb18785794e3df7d457",
+      "chat.usage.details.openAriaSimple": "2c148616af095c19979d238a46b84f3c467f52b2f0cbefdc402efdc2407757be"
     },
     "zh-tw": {
       "whop.description": "1a07cf04ef17029448d3781415cbac16d54e66b821907a40d94e0e6349710e70",
@@ -18376,7 +18397,10 @@
       "place.view.ccSignIn.lineMyCloud": "6355755039d6f4bc1a8ff134a46e7b29ff8c0f9a45da01340d4c39001303afa2",
       "computer.files.homeFolder": "6772da558a23e28185deb8d4bb7cdb20ae916f13a03eca9a9e5c0d4deffd4944",
       "computer.files.changeDefaultFolder": "d849aca289a009020a597abaf279d8db449aca92344e9d91485cf1cf0aadc144",
-      "computer.files.pinnedFolderHint": "b69c3a6863aa1de63d33f31fcd2ec1b43df5dab08c1a8dd931aec171adff9885"
+      "computer.files.pinnedFolderHint": "b69c3a6863aa1de63d33f31fcd2ec1b43df5dab08c1a8dd931aec171adff9885",
+      "chat.usage.details.titleSimple": "8d59829c1e15afe1a7fae93e8e5e32d8511bec5fd598a09f4fea6033b31e8a66",
+      "chat.usage.details.subtitleSimple": "9be5c2abdc572e806ae9e2d9faf6dff42aef5aca00c75eb18785794e3df7d457",
+      "chat.usage.details.openAriaSimple": "2c148616af095c19979d238a46b84f3c467f52b2f0cbefdc402efdc2407757be"
     },
     "uk": {
       "pro.fromPrice": "5f6a69a9907ead66b99671e80d627cb02391f80aa883a5f2fb4d43fc68358697",
@@ -20520,7 +20544,10 @@
       "settings.sendKey.subtitle": "30a7d3ac5102dad9e2d202785e2cef0185c85241b279d5177fba55e5beda91cd",
       "computer.files.homeFolder": "6772da558a23e28185deb8d4bb7cdb20ae916f13a03eca9a9e5c0d4deffd4944",
       "computer.files.changeDefaultFolder": "d849aca289a009020a597abaf279d8db449aca92344e9d91485cf1cf0aadc144",
-      "computer.files.pinnedFolderHint": "b69c3a6863aa1de63d33f31fcd2ec1b43df5dab08c1a8dd931aec171adff9885"
+      "computer.files.pinnedFolderHint": "b69c3a6863aa1de63d33f31fcd2ec1b43df5dab08c1a8dd931aec171adff9885",
+      "chat.usage.details.titleSimple": "8d59829c1e15afe1a7fae93e8e5e32d8511bec5fd598a09f4fea6033b31e8a66",
+      "chat.usage.details.subtitleSimple": "9be5c2abdc572e806ae9e2d9faf6dff42aef5aca00c75eb18785794e3df7d457",
+      "chat.usage.details.openAriaSimple": "2c148616af095c19979d238a46b84f3c467f52b2f0cbefdc402efdc2407757be"
     }
   }
 }

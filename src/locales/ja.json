@@ -4010,5 +4010,8 @@
   "error.plain.notFound": "見つかりませんでした。削除された可能性があります。",
   "error.plain.tooLarge": "サイズが大きすぎるため送信できません。",
   "error.plain.server": "接続先で問題が発生しました。もう一度お試しください。",
-  "error.plain.generic": "問題が発生しました。もう一度お試しください。"
+  "error.plain.generic": "問題が発生しました。もう一度お試しください。",
+  "chat.usage.details.titleSimple": "利用状況",
+  "chat.usage.details.subtitleSimple": "現在のアカウントについて、プロバイダーが報告した利用枠とリセット時刻です。",
+  "chat.usage.details.openAriaSimple": "利用状況の詳細を開く"
 }

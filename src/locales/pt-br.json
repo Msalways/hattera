@@ -1610,5 +1610,8 @@
   "settings.sendKey.subtitle": "Escolha Shift+Enter ou {key} para que Enter comece uma nova linha, útil quando seu método de entrada confirma o texto com Enter, como na digitação em japonês. {key} envia em qualquer opção. Só neste dispositivo.",
   "computer.files.homeFolder": "Pasta pessoal",
   "computer.files.changeDefaultFolder": "Alterar padrão",
-  "computer.files.pinnedFolderHint": "Esta conversa mantém a pasta atual. Altere a pasta padrão para novas conversas."
+  "computer.files.pinnedFolderHint": "Esta conversa mantém a pasta atual. Altere a pasta padrão para novas conversas.",
+  "chat.usage.details.titleSimple": "Uso",
+  "chat.usage.details.subtitleSimple": "Cota e horários de redefinição informados pelo provedor para a conta atual.",
+  "chat.usage.details.openAriaSimple": "Abrir detalhes de uso"
 }
