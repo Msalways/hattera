@@ -21,12 +21,15 @@ const timestamp = z.string().refine((value) => {
     (!zoneHour || (Number(zoneHour) <= 23 && Number(zoneMinute) <= 59)) && Number.isFinite(Date.parse(value));
 });
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
+// Opaque nonsecret handles only: never emails, URLs or filesystem paths.
+const bindingId = z.string().min(1).max(256).regex(/^[A-Za-z0-9_-]+$/);
+const billingClass = z.enum(["free", "subscription-quota", "metered-paid", "unknown"]);
 const factValue = z.json();
 const priceValue = z.array(z.strictObject({ currency: idValue(), unit: idValue(), amount: z.number().finite().nonnegative() }));
 const hierarchyValue = z.strictObject({ providerScope: idValue(), rankOrBand: z.union([idValue(), z.number().finite()]), mappingEvidence: reference });
 const suitabilityValue = z.strictObject({ orchestration: z.boolean().nullable(), execution: z.boolean().nullable(), verification: z.boolean().nullable(), complexityScope: z.array(z.enum(["low", "medium", "high"])).refine((values) => new Set(values).size === values.length), qualificationRefs: z.array(reference) });
 const factValues = {
-  upstream: idValue(), billingRoute: idValue(), costClass: z.enum(["free", "subscription-quota", "metered-paid", "unknown"]),
+  upstream: idValue(), billingRoute: bindingId, costClass: billingClass,
   accountPrices: priceValue, advertisedPrices: priceValue, toolUse: z.boolean(), imageInput: z.boolean(),
   contextTokens: z.number().int().positive().safe(), maturity: idValue(), hierarchy: idValue(),
   providerHierarchy: hierarchyValue, taskSuitability: suitabilityValue,
@@ -84,7 +87,8 @@ export type RoutingFacts = z.infer<typeof routingFactsSchema>;
 const id = z.string().min(1).max(256);
 const integer = z.number().int().nonnegative().safe();
 const uniqueStrings = z.array(id).max(256).refine((values) => new Set(values).size === values.length, "Duplicate set entry");
-const selectors = uniqueStrings.refine((values) => values.every((value) => /^[\w./?*:-]+$/.test(value)), "Invalid selector glob");
+const costClasses = z.array(billingClass).max(256).refine((values) => new Set(values).size === values.length, "Duplicate set entry");
+const selectors = uniqueStrings;
 const stage = z.enum(["orchestrate", "execute", "verify", "integrate"]);
 const complexity = z.enum(["low", "medium", "high"]);
 export const delegationProfileSchema = z.strictObject({
@@ -100,7 +104,7 @@ export const delegationProfileSchema = z.strictObject({
 const rules = z.strictObject({
   upstreamAllow: uniqueStrings,
   upstreamDeny: uniqueStrings,
-  costClasses: uniqueStrings,
+  costClasses,
   selectorAllow: selectors,
   selectorDeny: selectors,
   includeFutureMatchingModels: z.boolean(),
@@ -130,17 +134,19 @@ const scope = z.discriminatedUnion("kind", [
 const projectRouting = z.strictObject({
   scope,
   revision: integer,
-  constraints: z.strictObject({ upstreamAllow: uniqueStrings, upstreamDeny: uniqueStrings, costClasses: uniqueStrings, selectorAllow: selectors, selectorDeny: selectors }),
+  constraints: z.strictObject({ upstreamAllow: uniqueStrings, upstreamDeny: uniqueStrings, costClasses, selectorAllow: selectors, selectorDeny: selectors }),
   workflow: z.strictObject({ enabled: z.boolean() }),
   ownerSource: reference,
   updatedAt: timestamp,
 });
 export const routeIdentitySchema = z.strictObject({
   workspaceId: id, instanceId: id, instanceGeneration: integer, driverKind: id,
-  selector: id, upstreamId: id.nullable(), billingRouteId: id.nullable(), routeScope: id,
+  selector: id, upstreamId: id.nullable(), billingRouteId: bindingId.nullable(), routeScope: id,
 });
 const factFields = ["upstream", "billingRoute", "costClass", "accountPrices", "advertisedPrices", "toolUse", "imageInput", "contextTokens", "maturity", "hierarchy", "providerHierarchy", "taskSuitability"] as const;
-const excludedClaim = z.strictObject({ field: z.enum(factFields), claim: routingFactSchema, reason: id });
+const excludedClaim = z.strictObject({ field: z.enum(factFields), claim: routingFactSchema, reason: id }).superRefine(({ field, claim }, ctx) => {
+  if (claim.value !== null && !factValues[field].safeParse(claim.value).success) ctx.addIssue({ code: "custom", path: ["claim", "value"], message: "Invalid excluded fact value" });
+});
 const reportedFacts = z.strictObject({
   upstream: factValues.upstream.optional(), billingRoute: factValues.billingRoute.optional(), costClass: factValues.costClass.optional(),
   accountPrices: factValues.accountPrices.optional(), advertisedPrices: factValues.advertisedPrices.optional(),
@@ -157,11 +163,18 @@ export const routingRowSchema = z.strictObject({
   excludedClaims: z.array(excludedClaim),
 });
 const capabilities = z.strictObject({ tools: z.boolean().nullable(), images: z.boolean().nullable(), efforts: uniqueStrings, variants: uniqueStrings });
+const quotaObservation = z.strictObject({
+  billingRouteId: bindingId, poolId: bindingId, windowId: bindingId,
+  remaining: z.number().finite().nonnegative().nullable(), observedAt: timestamp, validUntil: timestamp,
+  sourceKind: z.enum(["driver-report", "owner-attestation", "static-fallback", "cache"]),
+  sourceIdentity: reference, evidenceRef: reference,
+}).refine((quota) => Date.parse(quota.validUntil) > Date.parse(quota.observedAt), "Invalid quota validity");
 const instance = z.strictObject({
   instanceId: id, instanceGeneration: integer, driverKind: id,
   rawHash: hash,
   adapterCapabilities: capabilities,
   readiness: z.strictObject({ state: id, observedAt: timestamp, validUntil: timestamp }),
+  quotaObservations: z.array(quotaObservation),
   rows: z.array(routingRowSchema),
 });
 const lifecycle = z.strictObject({ identity: routeIdentitySchema, generation: integer, retired: z.boolean() });
@@ -182,7 +195,9 @@ export function parseProviderGrant(value: unknown): ProviderGrant | null {
 
 /** Canonical JSON sorts object keys by UTF-16 ordinal and keeps array order. */
 export function canonicalJson(value: z.infer<ReturnType<typeof z.json>>): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (typeof value === "number" && !Number.isFinite(value)) throw new TypeError("Nonfinite JSON number");
+  if (value === null || typeof value === "string" || typeof value === "boolean" || typeof value === "number") return JSON.stringify(value);
+  if (typeof value !== "object") throw new TypeError("Invalid JSON value");
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
   return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key]!)}`).join(",")}}`;
 }
@@ -194,6 +209,7 @@ export function canonicalHash(value: z.infer<ReturnType<typeof z.json>>): string
 // then walk the original text so equivalent escaped keys cannot overwrite one another.
 export function parseUniqueJson(text: string): unknown {
   const value: unknown = JSON.parse(text);
+  canonicalJson(value as z.infer<ReturnType<typeof z.json>>);
   let pos = 0;
   const whitespace = () => { while (/\s/.test(text[pos] ?? "") && pos < text.length) pos++; };
   const string = (): string => {
@@ -321,6 +337,9 @@ export function parseRoutingCatalog(value: unknown): RoutingCatalog | null {
       catalog.lifecycle.some((v) => v.identity.workspaceId !== catalog.workspaceId) ||
       Date.parse(catalog.validUntil) <= Date.parse(catalog.observedAt)) return null;
   for (const instance of catalog.instances) {
+    const accounts = new Set(instance.rows.map((row) => row.identity.billingRouteId).filter((value) => value !== null));
+    if (!unique(instance.quotaObservations.map((quota) => [quota.billingRouteId, quota.poolId, quota.windowId])) ||
+      instance.quotaObservations.some((quota) => !accounts.has(quota.billingRouteId))) return null;
     const rawHash = rawDiscoveryHash({ workspaceId: catalog.workspaceId, instanceId: instance.instanceId, instanceGeneration: instance.instanceGeneration, driverKind: instance.driverKind, rows: instance.rows.map(({ identity, reportedModelFields }) => ({ identity, reportedModelFields })) });
     if (rawHash !== instance.rawHash || instance.rows.some((row) =>
       [...Object.values(row.facts), ...row.excludedClaims.map((excluded) => excluded.claim)].some((fact) => fact.catalogBinding !== null && fact.catalogBinding !== rawHash) ||
