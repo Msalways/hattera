@@ -53,6 +53,7 @@ if (process.argv.slice(2).join(' ') === 'auth --provider cline') {
 `;
 await writeFile(join(installPackageDir, "bin/cline.js"), "#!/usr/bin/env node\n" + fakeAuth + transformSync(fakeCli, { loader: "ts", format: "esm", target: "node24" }).code.replace(/^#![^\n]*\n/, ""));
 const npmCli = [join(dirname(process.execPath), "node_modules/npm/bin/npm-cli.js"),
+  join(dirname(process.execPath), "../lib/node_modules/npm/bin/npm-cli.js"),
   join(process.env.ProgramFiles ?? "", "nodejs/node_modules/npm/bin/npm-cli.js")].find(existsSync);
 if (!npmCli) throw new Error("Node.js installation has no npm CLI");
 await promisify(execFile)(process.execPath, [npmCli, "pack", "--pack-destination", installScratch, "--ignore-scripts"], {

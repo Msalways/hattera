@@ -37,6 +37,14 @@ jobs:
         with:
           node-version: 24
       - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      # The Ubuntu and Windows runner images ship a Go toolchain; the macOS image
+      # does not put one on PATH, so scripts/verify-hattera-e2e.ts fails with
+      # `spawn go ENOENT`. Pin the toolchain to the version network/go.mod needs.
+      - if: matrix.os == 'macos-latest'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: network/go.mod
+          cache-dependency-path: network/go.sum
       - run: pnpm install --frozen-lockfile
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
