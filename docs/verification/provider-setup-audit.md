@@ -14,19 +14,19 @@ Scope: every built-in provider driver and the browser Settings path. The evidenc
 
 1. Open **Settings → Model providers and accounts**. The isolated OpenCode card shows a runnable provider and its status; the fixture account and model are illustrative. The browser smoke also checks the model picker and an ACP reply.
 
-   ![Isolated OpenCode provider card](../../output/playwright/hattera-opencode-provider.png)
+   Local capture (not committed): Isolated OpenCode provider card — `output/playwright/hattera-opencode-provider.png`
 
 2. Expand signed-out Codex. The same account offers browser sign-in on the server computer and a one-time code for other devices. The server rejects browser callback flows through a proxied request.
 
-   ![Isolated Codex sign-in choices](../../output/playwright/hattera-codex-auth-options.png)
+   Local capture (not committed): Isolated Codex sign-in choices — `output/playwright/hattera-codex-auth-options.png`
 
 3. Expand installed Qwen with no configured provider. It remains in setup and offers provider URL, model and API-key inputs. A terminal command does not count as a hosted setup path.
 
-   ![Isolated Qwen setup card](../../output/playwright/hattera-qwen-setup.png)
+   Local capture (not committed): Isolated Qwen setup card — `output/playwright/hattera-qwen-setup.png`
 
 4. Expand MiniMax with no key. It offers the saved-key Settings path and no CLI installer. This check is in the built-app browser smoke.
 
-   ![Isolated MiniMax setup card](../../output/playwright/hattera-minimax-setup.png)
+   Local capture (not committed): Isolated MiniMax setup card — `output/playwright/hattera-minimax-setup.png`
 
 ## Contract inventory
 
