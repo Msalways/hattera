@@ -495,6 +495,8 @@ export interface ModelCatalog {
     contextWindow?: number;
     /** Discovery hints; the native session revalidates these before each turn. */
     variants?: ModelVariantOption[];
+    /** Optional evidence-bearing routing row; absence is never authorization. */
+    routing?: import("../shared/provider-policy.ts").RoutingRow;
   }>;
 }
 
