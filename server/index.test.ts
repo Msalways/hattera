@@ -1200,6 +1200,7 @@ beforeAll(async () => {
       ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
       HOME: home,
       USERPROFILE: home,
+      OMB_LOOPBACK_TRUST: "owner", // test harness opt-in: loopback requests act as the owner
       OMB_PORT: String(PORT),
       OMB_WEBHOOK_PORT: String(WEBHOOK_PORT),
       OMB_EXTRA_PATH: fakeDockerDir,
@@ -1350,6 +1351,7 @@ describe("harness HTTP API", () => {
           ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
           HOME: isolatedHome,
           USERPROFILE: isolatedHome,
+          OMB_LOOPBACK_TRUST: "owner", // test harness opt-in: loopback requests act as the owner
           OMB_PORT: String(isolatedPort),
           OMB_WEBHOOK_PORT: String(isolatedPort + 1),
           OMB_STATIC_DIR: isolatedStatic,
@@ -1701,6 +1703,7 @@ describe("harness HTTP API", () => {
         ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
         ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
         OMB_DATA_DIR: join(home, ".openmausbot"),
+        OMB_LOOPBACK_TRUST: "owner", // test harness opt-in: loopback requests act as the owner
         OMB_PORT: String(contenderPort),
         OMB_STATIC_DIR: staticDir,
       },
@@ -3742,6 +3745,7 @@ describe("harness HTTP API", () => {
         ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
         HOME: isolatedHome,
         USERPROFILE: isolatedHome,
+        OMB_LOOPBACK_TRUST: "owner", // test harness opt-in: loopback requests act as the owner
         OMB_PORT: String(isolatedPort),
         OMB_WEBHOOK_PORT: String(isolatedPort + 1),
         OMB_STATIC_DIR: isolatedStatic,
@@ -3984,6 +3988,7 @@ describe("harness HTTP API", () => {
         ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
         HOME: isolatedHome,
         USERPROFILE: isolatedHome,
+        OMB_LOOPBACK_TRUST: "owner", // test harness opt-in: loopback requests act as the owner
         OMB_PORT: String(isolatedPort),
         OMB_WEBHOOK_PORT: String(isolatedPort + 1),
         OMB_STATIC_DIR: isolatedStatic,
@@ -5548,6 +5553,7 @@ describe("harness HTTP API", () => {
         ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
         HOME: isolatedHome,
         USERPROFILE: isolatedHome,
+        OMB_LOOPBACK_TRUST: "owner", // test harness opt-in: loopback requests act as the owner
         OMB_PORT: String(isolatedPort),
         OMB_WEBHOOK_PORT: String(isolatedPort + 1),
         OMB_STATIC_DIR: isolatedStatic,
@@ -6546,6 +6552,7 @@ describe("harness HTTP API", () => {
           ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
           HOME: isolatedHome,
           USERPROFILE: isolatedHome,
+          OMB_LOOPBACK_TRUST: "owner", // test harness opt-in: loopback requests act as the owner
           OMB_PORT: String(isolatedPort),
           OMB_WEBHOOK_PORT: String(isolatedPort + 1),
           OMB_STATIC_DIR: isolatedStatic,
@@ -9445,6 +9452,7 @@ describe("harness HTTP API", () => {
           ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
           HOME: isolatedHome,
           USERPROFILE: isolatedHome,
+          OMB_LOOPBACK_TRUST: "owner", // test harness opt-in: loopback requests act as the owner
           OMB_PORT: String(isolatedPort),
           OMB_WEBHOOK_PORT: String(isolatedPort + 1),
           OMB_STATIC_DIR: isolatedStatic,

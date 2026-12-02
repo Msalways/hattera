@@ -242,6 +242,7 @@ createServer(socket => socket.end()).listen(port, '127.0.0.1');
     const env: NodeJS.ProcessEnv = {
       HOME: home,
       USERPROFILE: home,
+      OMB_LOOPBACK_TRUST: "owner", // test harness opt-in: loopback requests act as the owner
       OMB_PORT: String(PORT),
       OMB_EXTRA_PATH: fakeBin,
       FAKE_DOCKER_DIR: fakeBin,

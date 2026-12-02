@@ -156,6 +156,7 @@ beforeAll(async () => {
       HOME: fixtureHome, USERPROFILE: fixtureHome, OMB_DATA_DIR: data,
       APPDATA: join(fixtureHome, "appdata"), LOCALAPPDATA: join(fixtureHome, "localappdata"),
       TEMP: fixtureHome, TMP: fixtureHome, TMPDIR: fixtureHome,
+      OMB_LOOPBACK_TRUST: "owner", // test harness opt-in: loopback requests act as the owner
       OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1), OMB_STATIC_DIR: ui,
       OMB_TEST_VM_STATE: stateFile, OMB_EXTRA_PATH: fakebin,
       OMB_USER_DATA: join(fixtureHome, "user-data"),

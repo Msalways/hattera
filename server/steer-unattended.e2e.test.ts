@@ -118,6 +118,7 @@ posixOnly("a steered message does not lift the unattended mark on its own", () =
         ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
         HOME: home,
         USERPROFILE: home,
+        OMB_LOOPBACK_TRUST: "owner", // test harness opt-in: loopback requests act as the owner
         OMB_PORT: String(port),
         OMB_WEBHOOK_PORT: String(port + 1),
         // the broker falls back to os.tmpdir() under a deep HOME; the child

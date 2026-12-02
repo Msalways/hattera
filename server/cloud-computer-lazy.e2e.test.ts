@@ -219,6 +219,7 @@ describe("a cloud computer starts only when the bot uses it", () => {
       env: {
         PATH: process.env.PATH, ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
         HOME: home, USERPROFILE: home, OMB_DATA_DIR: data, TEMP: home, TMP: home, TMPDIR: home,
+        OMB_LOOPBACK_TRUST: "owner", // test harness opt-in: loopback requests act as the owner
         OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1),
         // An own key would go here; nothing may use it.
         OMB_BOX_API: `${relayBase}/own-key-must-not-be-used`,

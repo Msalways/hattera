@@ -106,6 +106,7 @@ posixOnly("Live call e2e", () => {
         ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
         HOME: home,
         USERPROFILE: home,
+        OMB_LOOPBACK_TRUST: "owner", // test harness opt-in: loopback requests act as the owner
         OMB_PORT: String(port),
         OMB_WEBHOOK_PORT: String(port + 1),
         OMB_OPENAI_LIVE_URL: live.url,
