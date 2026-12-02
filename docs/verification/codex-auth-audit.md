@@ -6,15 +6,15 @@ Scope: a signed-out Codex CLI account in Hattera's model picker and AI settings.
 
 1. **Open Codex while signed out — broken.** The model picker offered only device-code retry, then a generic failure that also suggested a ChatGPT security setting. The screen did not separate a server network failure from a disabled device-code method. The screenshot does not reveal the underlying CLI output, so the cause was checked separately with an empty credential home.
 
-   ![User-provided Codex sign-in failure](../../output/playwright/hattera-codex-auth-before.png)
+   Local capture (not committed): User-provided Codex sign-in failure — `output/playwright/hattera-codex-auth-before.png`
 
 2. **Choose a method in the web app — corrected.** The same Codex account card now offers browser sign-in and a one-time code. Docker Compose forwards the fixed localhost callback to the CLI for a browser on the server computer. A browser on another computer can paste the final callback address into Hattera; the server verifies its origin, path, and OAuth state before passing it to that CLI. A remote browser can choose either method.
 
-   ![Isolated Chrome capture of both Codex methods](../../output/playwright/hattera-codex-auth-options.png)
+   Local capture (not committed): Isolated Chrome capture of both Codex methods — `output/playwright/hattera-codex-auth-options.png`
 
 3. **Choose a one-time code — corrected.** Selecting the code changes the main action to **Get one-time code**. The server starts `codex login --device-auth`; browser sign-in starts `codex login`. Both use the same installed CLI, credential home, sign-in lock, confirmation check, and sign-out action. Switching while a challenge is active is blocked until cancellation.
 
-   ![Isolated Chrome capture of the code choice](../../output/playwright/hattera-codex-auth-code.png)
+   Local capture (not committed): Isolated Chrome capture of the code choice — `output/playwright/hattera-codex-auth-code.png`
 
 ## Root causes and checks
 
