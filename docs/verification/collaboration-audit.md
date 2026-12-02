@@ -52,14 +52,14 @@ These artifacts are local and ignored by Git. The capture recipe is retained at
 | 7 | Stop Bob's application | Bob still has the role Member; there is no per-person application availability or last-successful exchange. |
 | 8 | Remove Bob | Bob becomes Removed and independently invited Chris stays Member. Bob's old bot profile remains listed without an inactive marker. |
 
-![1. Group entry](../../output/playwright/collaboration-audit-2026-10-24T03-05-23-501Z/01-group-entry.png)
-![2. Group after two colleagues joined](../../output/playwright/collaboration-audit-2026-10-24T03-05-23-501Z/02-three-person-group-header.png)
-![3. Manage Members lists bots](../../output/playwright/collaboration-audit-2026-10-24T03-05-23-501Z/03-manage-members.png)
-![4. Three-person sharing roster](../../output/playwright/collaboration-audit-2026-10-24T03-05-23-501Z/04-people-roster-desktop.png)
-![5. Phone people roster](../../output/playwright/collaboration-audit-2026-10-24T03-05-23-501Z/05-people-roster-phone.png)
-![6. Local account picker](../../output/playwright/collaboration-audit-2026-10-24T03-05-23-501Z/06-provider-picker.png)
-![7. Bob application stopped](../../output/playwright/collaboration-audit-2026-10-24T03-05-23-501Z/07-bob-app-offline.png)
-![8. Bob removed, Chris remains](../../output/playwright/collaboration-audit-2026-10-24T03-05-23-501Z/08-bob-revoked-chris-stays.png)
+- 1. Group entry: `output/playwright/collaboration-audit-2026-10-24T03-05-23-501Z/01-group-entry.png`
+- 2. Group after two colleagues joined: `output/playwright/collaboration-audit-2026-10-24T03-05-23-501Z/02-three-person-group-header.png`
+- 3. Manage Members lists bots: `output/playwright/collaboration-audit-2026-10-24T03-05-23-501Z/03-manage-members.png`
+- 4. Three-person sharing roster: `output/playwright/collaboration-audit-2026-10-24T03-05-23-501Z/04-people-roster-desktop.png`
+- 5. Phone people roster: `output/playwright/collaboration-audit-2026-10-24T03-05-23-501Z/05-people-roster-phone.png`
+- 6. Local account picker: `output/playwright/collaboration-audit-2026-10-24T03-05-23-501Z/06-provider-picker.png`
+- 7. Bob application stopped: `output/playwright/collaboration-audit-2026-10-24T03-05-23-501Z/07-bob-app-offline.png`
+- 8. Bob removed, Chris remains: `output/playwright/collaboration-audit-2026-10-24T03-05-23-501Z/08-bob-revoked-chris-stays.png`
 
 ## Findings
 
