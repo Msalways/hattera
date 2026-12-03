@@ -178,7 +178,7 @@ describe("groupTranscript", () => {
     expect(items[1]).toMatchObject({
       kind: "turn",
       id: "turn:turn-1",
-      label: "Worked for 4s",
+      label: "Worked for 4 sec",
       messages: [first, second],
     });
     expect(items[2].kind === "message" && items[2].message).toBe(final);

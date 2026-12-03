@@ -31,10 +31,11 @@ describe("Plan usage presentation", () => {
         { id: "unknown", label: "Monthly", scope: null, unit: "tokens", used: null, remaining: null, limit: null, windowSeconds: null, resetsAt: null }],
     } }] };
     const html = renderToStaticMarkup(createElement(PlanUsage));
-    expect(html).toContain("75% remaining");
+    expect(html).toContain("25% used");
+    expect(html).not.toContain("75% remaining");
     expect(html).toContain("8-hour");
     expect(html).toContain("last known snapshot");
-    expect(html).toContain("Not reported");
+    expect(html).toContain("Usage unavailable");
     expect(html).not.toContain("5-hour");
     expect(html).not.toContain("0 tokens");
   });
@@ -49,8 +50,9 @@ describe("Plan usage presentation", () => {
       }],
     };
     const html = renderToStaticMarkup(createElement(PlanUsage));
-    expect(html).toContain("68% left");
+    expect(html).toContain("32% used");
     expect(html).toContain("70% used");
+    expect(html).not.toContain("68% left");
     expect(html).toContain("Not reported by this plan");
     expect(html).not.toContain("100% left");
     expect(html).toContain('aria-valuenow="32"');
