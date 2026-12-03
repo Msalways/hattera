@@ -642,7 +642,6 @@
   "approvalMode.triggerAria": "{mode} pour {provider}",
   "approvalMode.busy": "Arrêtez le tour de ce bot avant de changer son niveau d'autorisation",
   "approvalMode.menuAria": "Mode d'autorisation pour {provider}",
-  "approvalMode.question": "Comment les actions de {provider} doivent-elles être autorisées ?",
   "approvalMode.learnMore": "En savoir plus",
   "approvalMode.customLocalOnly": "L'autorisation personnalisée se modifie uniquement dans l'application de bureau installée",
   "approvalMode.customLocalOnlyDot": "L'autorisation personnalisée se modifie uniquement dans l'application de bureau installée.",
@@ -906,7 +905,6 @@
   "remote.time.hours": "il y a {count} h",
   "remote.time.days": "il y a {count} j",
   "remote.advanced": "Avancé et dépannage",
-  "remote.toggleDetail": "Couper toutes les connexions d'appareils distants à cet ordinateur.",
   "remote.keepAwake": "Garder cet ordinateur éveillé",
   "remote.keepAwakeDetail": "Garde l'accès à distance et le travail planifié disponibles écran éteint.",
   "remote.keepAwakeAria": "Garder cet ordinateur éveillé tant que l'accès à distance est actif",
@@ -1596,5 +1594,8 @@
   "settings.sendKey.subtitle": "Choisissez Shift+Enter ou {key} pour qu'Enter passe plutôt à la ligne, pratique si votre méthode de saisie valide le texte avec Enter, comme pour le japonais. {key} envoie quel que soit votre choix. Sur cet appareil uniquement.",
   "computer.files.homeFolder": "Dossier personnel",
   "computer.files.changeDefaultFolder": "Modifier le dossier par défaut",
-  "computer.files.pinnedFolderHint": "Cette conversation conserve son dossier actuel. Modifiez le dossier par défaut pour les nouvelles conversations."
+  "computer.files.pinnedFolderHint": "Cette conversation conserve son dossier actuel. Modifiez le dossier par défaut pour les nouvelles conversations.",
+  "chat.usage.details.titleSimple": "Utilisation",
+  "chat.usage.details.subtitleSimple": "Quota et heures de réinitialisation communiqués par le fournisseur pour le compte actuel.",
+  "chat.usage.details.openAriaSimple": "Ouvrir les détails d’utilisation"
 }

@@ -642,7 +642,6 @@
   "approvalMode.triggerAria": "{provider} के लिए {mode}",
   "approvalMode.busy": "मंज़ूरी का स्तर बदलने से पहले इस बॉट की बारी रोकें",
   "approvalMode.menuAria": "{provider} के लिए मंज़ूरी का तरीका",
-  "approvalMode.question": "{provider} की कार्रवाइयों को कैसे मंज़ूरी मिले?",
   "approvalMode.learnMore": "और जानें",
   "approvalMode.customLocalOnly": "कस्टम मंज़ूरी सिर्फ़ इंस्टॉल किए गए डेस्कटॉप ऐप में बदली जा सकती है",
   "approvalMode.customLocalOnlyDot": "कस्टम मंज़ूरी सिर्फ़ इंस्टॉल किए गए डेस्कटॉप ऐप में बदली जा सकती है।",
@@ -906,7 +905,6 @@
   "remote.time.hours": "{count} घंटे पहले",
   "remote.time.days": "{count} दिन पहले",
   "remote.advanced": "उन्नत और समस्या-समाधान",
-  "remote.toggleDetail": "इस कंप्यूटर से सभी रिमोट डिवाइस कनेक्शन बंद करें।",
   "remote.keepAwake": "इस कंप्यूटर को जगाए रखें",
   "remote.keepAwakeDetail": "स्क्रीन बंद रहने पर भी रिमोट एक्सेस और शेड्यूल किया काम चालू रखता है।",
   "remote.keepAwakeAria": "जब तक रिमोट एक्सेस चालू है, इस कंप्यूटर को जगाए रखें",
@@ -1596,5 +1594,8 @@
   "settings.sendKey.subtitle": "Shift+Enter या {key} चुनें ताकि Enter नई पंक्ति शुरू करे — यह तब काम आता है जब आपकी इनपुट विधि Enter से टेक्स्ट पक्का करती है, जैसे जापानी इनपुट में। {key} हर विकल्प में भेजता है। सिर्फ़ इस डिवाइस पर।",
   "computer.files.homeFolder": "होम फ़ोल्डर",
   "computer.files.changeDefaultFolder": "डिफ़ॉल्ट बदलें",
-  "computer.files.pinnedFolderHint": "इस बातचीत का मौजूदा फ़ोल्डर वही रहेगा। नई बातचीत के लिए डिफ़ॉल्ट फ़ोल्डर बदलें।"
+  "computer.files.pinnedFolderHint": "इस बातचीत का मौजूदा फ़ोल्डर वही रहेगा। नई बातचीत के लिए डिफ़ॉल्ट फ़ोल्डर बदलें।",
+  "chat.usage.details.titleSimple": "उपयोग",
+  "chat.usage.details.subtitleSimple": "मौजूदा खाते के लिए प्रदाता द्वारा बताई गई सीमा और रीसेट समय।",
+  "chat.usage.details.openAriaSimple": "उपयोग विवरण खोलें"
 }

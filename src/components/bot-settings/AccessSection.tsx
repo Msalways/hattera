@@ -5,6 +5,7 @@
 // list, webhooks list, and always-allowed list (the first read-only view of
 // standing grants) are new.
 import { useEffect, useState } from "react";
+import { BrowserInstallHint } from "../BrowserInstallHint";
 import { browserFacts, browserStatus, useBotCapabilities } from "@/lib/bot-capabilities";
 import { ChevronDown, ChevronRight, FolderOpen, Plus } from "lucide-react";
 
@@ -677,6 +678,7 @@ export function AccessSection({
                 ? "This bot has its own browser with its own logins."
                 : `${t(browserSt.reasonKey as LocaleKey)}${browserSt.nextKey ? ` ${t(browserSt.nextKey as LocaleKey)}` : ""}`}
           </div>
+          {botCaps?.browser.availableReason === "not-installed" && !browserInstallable && <BrowserInstallHint />}
           <ProposalStatus bot={bot} kind="owner" />
         </div>
         <Switch

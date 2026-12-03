@@ -158,6 +158,16 @@ describe("recent file actions", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("gives each recent file a keyboard-reachable full path and a Copy full path button", () => {
+    const path = "/workspace/deep/nested/folder/report.md";
+    render(bot([digest([path])]));
+    const full = container.querySelector<HTMLElement>(`span[title="${path}"]`);
+    expect(full).not.toBeNull();
+    expect(full!.tabIndex).toBe(0);
+    expect(full!.getAttribute("aria-label")).toContain(path);
+    expect(container.querySelector('button[aria-label="Copy full path"]')).not.toBeNull();
+  });
+
   it("downloads through the exact shared message and preserves the original URL", async () => {
     const href = "file:///workspace/release%20notes%231.md";
     vi.mocked(fetch).mockResolvedValue(new Response("Sample report", {
