@@ -38,6 +38,7 @@ beforeAll(async () => {
       ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
       HOME: home,
       USERPROFILE: home,
+      OMB_LOOPBACK_TRUST: "owner", // test harness opt-in: loopback requests act as the owner
       OMB_PORT: String(PORT),
       OMB_WEBHOOK_PORT: String(WEBHOOK_PORT),
       OMB_BROWSER_CONNECTION: join(home, "browser-test-connection.json"),

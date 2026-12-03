@@ -19,7 +19,9 @@ async function packFixture(scratch: string, pkg: string, cli: string): Promise<B
   const source = readFileSync(fileURLToPath(new URL("./testing/fake-acp-cli.ts", import.meta.url)), "utf8");
   writeFileSync(join(packageDir, "bin", "opencode.js"), transformSync(source, { loader: "ts", format: "esm", target: "node24" }).code);
   const env = { ...process.env, npm_config_cache: join(scratch, "pack-cache"), npm_config_ignore_scripts: "true" };
+  // Windows keeps npm beside node.exe; a POSIX install is <prefix>/bin/node with npm under <prefix>/lib.
   const npmCli = [join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js"),
+    join(dirname(process.execPath), "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"),
     join(process.env.ProgramFiles ?? "", "nodejs", "node_modules", "npm", "bin", "npm-cli.js")].find(existsSync);
   if (!npmCli) throw new Error("Node.js installation has no npm CLI");
   const result = await new Promise<{ code: number | null; stderr: string }>((resolve, reject) => {

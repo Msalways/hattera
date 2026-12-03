@@ -90,7 +90,7 @@ else if (args.at(-1) === "--version") console.log("9.9.9 (Claude Code)");
       PATH: process.env.PATH,
       ...(process.env.PATHEXT ? { PATHEXT: process.env.PATHEXT } : {}),
       ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
-      HOME: home, USERPROFILE: home, OMB_DATA_DIR: dataDir, OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1),
+      HOME: home, USERPROFILE: home, OMB_DATA_DIR: dataDir, OMB_LOOPBACK_TRUST: "owner", OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1),
       ...kept,
       ...secrets,
     },
