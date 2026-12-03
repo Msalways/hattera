@@ -11,7 +11,8 @@ import type { ModelCatalog, ProviderDriver, ProviderInstance, SendTurnInput } fr
 import { createAcpDriver, type AcpSupport } from "./drivers/acp/core.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
 import * as procs from "./procs.ts";
-import { openStartupModelCatalog, writeStartupModelCache } from "./startup-model-catalog.ts";
+import { openStartupModelCatalog, readStartupModelCache, writeStartupModelCache } from "./startup-model-catalog.ts";
+import { routingRowSchema } from "../shared/provider-policy.ts";
 
 const CACHED: ModelCatalog = {
   default: "cached-model",
@@ -113,6 +114,20 @@ describe("startup model catalogs", () => {
     vi.restoreAllMocks();
     rmSync(join(DATA_DIR, "bots.json"), { force: true });
     rmSync(join(DATA_DIR, "providers", "engine-models"), { recursive: true, force: true });
+  });
+
+  it("round-trips legacy catalogs and retains validated routing metadata", () => {
+    writeStartupModelCache("legacy", CACHED);
+    expect(readStartupModelCache("legacy")).toEqual(CACHED);
+    const unknown = { value: null, evidenceRef: null, basis: "unreported", observedAt: null, validUntil: null, confidence: "unknown", sourceKind: null, sourceIdentity: null, catalogBinding: null };
+    const facts = Object.fromEntries(["upstream", "billingRoute", "costClass", "accountPrices", "advertisedPrices", "toolUse", "imageInput", "contextTokens", "maturity", "hierarchy", "providerHierarchy", "taskSuitability"].map((key) => [key, unknown]));
+    const routing = routingRowSchema.parse({
+      identity: { workspaceId: "fixture", instanceId: "legacy", instanceGeneration: 1, driverKind: "fake", selector: "cached-model", upstreamId: null, billingRouteId: null, routeScope: "workspace" },
+      origin: "cached", reportedModelFields: { id: "cached-model", provider: null, contextWindow: null, variants: [] }, facts, excludedClaims: [],
+    });
+    const withRouting: ModelCatalog = { default: CACHED.default, options: [{ ...CACHED.options[0]!, routing }] };
+    writeStartupModelCache("legacy", withRouting);
+    expect(readStartupModelCache("legacy")).toEqual(withRouting);
   });
 
   it("does not wait for a slow refresh when a later start already has a catalog", async () => {
