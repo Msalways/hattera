@@ -24,7 +24,7 @@ import { ThreadChip } from "./ThreadChip";
 import { ToolActivity } from "./ToolActivity";
 import { ThreadRefText } from "./ThreadRefs";
 import { TurnPresence } from "./TurnPresence";
-import { showToolCallsEnabled } from "@/lib/feature-flags";
+import { routingSpineRunning, showToolCallsEnabled } from "@/lib/feature-flags";
 import { CompactionChip, DigestChip } from "./DigestChip";
 import { roomActivityVisible } from "@/lib/room-activity";
 import { StatusActivityRow } from "@/components/StatusActivityRow";
@@ -49,6 +49,7 @@ import { ChatFindBar } from "./ChatFindBar";
 import { ConversationTurnLimit } from "./ConversationTurnLimit";
 import { GroupTaskPicker } from "./TaskPicker";
 import { GroupUsageChip } from "./GroupUsageChip";
+import { RoomModelOverrides } from "./RoomModelOverrides";
 import { GroupSharing } from "./GroupSharing";
 import { GroupExecution } from "./GroupExecution";
 import { isPureLeakedSystemHarnessMessage, stripLeakedSystemHarnessMessages } from "../../shared/system-message-guard.ts";
@@ -1346,6 +1347,8 @@ export function GroupView({ group }: { group: Group }) {
           {!remoteClient && !group.dm && <GroupSharing group={group} />}
           {!remoteClient && !setupPending && !group.dm && <RoomWorkingFolderChip group={group} onToggle={() => setFolderOpen((open) => !open)} />}
           {!remoteClient && !setupPending && !group.dm && <DefaultResponderSelect group={group} members={members} />}
+          {/* P1-21: the owner's model per bot for this thread, while the routing spine runs. */}
+          {!remoteClient && !setupPending && routingSpineRunning(state.config) && <RoomModelOverrides key={group.threadId} threadId={group.threadId} members={members} />}
           {group.dm || remoteClient ? (
             memberMauses
           ) : (

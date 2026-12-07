@@ -14,9 +14,11 @@ import { createModelChangeLedger, type ModelChangeLedger, type V1ModelState } fr
 import { createPoolStore, type PoolStore } from "./pool.ts";
 import { createAllowanceReader, createQuotaLedger, isQuotaFailure, routerHeadroom, type AllowanceReader, type QuotaLedger } from "./quota.ts";
 import { createRoleStore, type RoleStore } from "./roles.ts";
+import { createRoomTurns, type RoomTurnPlan, type RoomTurns } from "./room-turns.ts";
 import { createRouteDecisionStore, type RouteDecisionStore } from "./route-decisions.ts";
 import type { QuotaHeadroom } from "./router.ts";
 import { createRunStore, type Run, type RunStore } from "./runs.ts";
+import type { ModelSelection } from "../../shared/wire.ts";
 
 /** What a usage row records about the model that ran (P1-06). */
 export interface UsageRunFields extends ActualModel {
@@ -39,6 +41,9 @@ export interface RoutingSpine {
   readonly waiter: RunWaiter;
   /** The lead's turns on its constant selection or its backups (P1-17). */
   readonly leadTurns: LeadTurns;
+  /** Group turns on a per-run selection, and the owner's per-thread
+   * overrides (P1-21). */
+  readonly roomTurns: RoomTurns;
   /** Runtime hook for every session.started: keeps the engine's answer for
    * the bot's session in the thread and writes it to that bot's live run.
    * Returns the run it wrote to, if any. */
@@ -84,7 +89,8 @@ export function startRoutingSpine(options: {
       modelChanges,
       markUnavailable: (key, reason) => pool.markUnavailableForAccount(key, reason),
     });
-    current = createSpine(hdb, runs, pool, roles, routeDecisions, delegations, quota, modelChanges, createRunWaiter(options.now));
+    const roomTurns = createRoomTurns({ db: hdb.db, runs, ledger: modelChanges, ...(options.now ? { now: options.now } : {}) });
+    current = createSpine(hdb, runs, pool, roles, routeDecisions, delegations, quota, modelChanges, createRunWaiter(options.now), roomTurns);
     if (options.v1Models) {
       // The import is bookkeeping: a failure leaves the choices unimported
       // (the next start tries again), never the spine off.
@@ -192,6 +198,34 @@ export function noteTurnError(error: { instanceId?: string; threadId: string; me
   });
 }
 
+// Group turns (P1-21). While the spine is off a room turn runs on the bot's
+// default exactly as before and no run is recorded.
+
+/** What this bot's turn in the group thread runs on: the owner's override,
+ * else the bot's default. The bot's default as well while the spine is off
+ * or its store cannot be read. */
+export function planRoomTurn(threadId: string, botId: string, botDefault: ModelSelection): RoomTurnPlan {
+  const fallback: RoomTurnPlan = { selection: { ...botDefault }, source: "bot_default" };
+  return guarded(`could not read the model override of thread ${threadId}`, fallback, (spine) => spine.roomTurns.plan(threadId, botId, botDefault));
+}
+
+/** The room turn is dispatched: the id of its run, frozen on the plan's
+ * selection, or null while the spine is off. */
+export function startRoomRun(threadId: string, botId: string, plan: RoomTurnPlan): string | null {
+  return guarded(`could not start the room run of thread ${threadId}`, null, (spine) => spine.roomTurns.start(threadId, botId, plan)?.id ?? null);
+}
+
+/** The room turn ended with this outcome. */
+export function endRoomRun(runId: string, outcome: string): void {
+  guarded(`could not end room run ${runId}`, null, (spine) => spine.roomTurns.end(runId, outcome));
+}
+
+/** The selection a usage row of this bot's room turn is booked to: its
+ * run's, or null when no room run is live (the spine is off). */
+export function roomRunSelection(threadId: string, botId: string): ModelSelection | null {
+  return guarded(`could not read the room run of thread ${threadId}`, null, (spine) => spine.roomTurns.liveSelection(threadId, botId));
+}
+
 export function stopRoutingSpine(): void {
   const spine = current;
   current = null;
@@ -201,7 +235,7 @@ export function stopRoutingSpine(): void {
   spine?.hdb.close();
 }
 
-function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, waiter: RunWaiter): RoutingSpine {
+function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, waiter: RunWaiter, roomTurns: RoomTurns): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.
@@ -219,6 +253,7 @@ function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore
     modelChanges,
     waiter,
     leadTurns: createLeadTurns({ roles, quota, modelChanges }),
+    roomTurns,
     onSessionStarted(event) {
       const actual = actualModelOf(event);
       sessions.set(key(event.threadId, event.botId), actual);

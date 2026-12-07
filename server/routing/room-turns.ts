@@ -1,0 +1,210 @@
+// Group turns on a per-run selection (P1-21, plan 1d). Each bot turn in a
+// group thread is a run of kind `room_turn` whose selection is frozen when
+// the turn starts, chosen in this order:
+//   1. the owner's override for this thread and bot (room_thread_overrides),
+//      source `owner_override`;
+//   2. the lead's selection when the lead asked this bot (phase 1b: the
+//      `leadAsk` hook below; nothing in phase 1 passes one), source `lead`;
+//   3. the bot's default, copied into the run, source `bot_default`.
+//
+// The turn runs on the run's selection. An override is read once, when the
+// turn starts, so changing it mid-turn applies from the next run. Nothing
+// here writes the bot record: a room turn never changes a bot's default.
+//
+// Setting or clearing an override is the owner's, and is recorded as one
+// `person` ModelChange of scope `thread` (scope id `botId/threadId`) in the
+// same transaction as the row, through the ModelChange ledger.
+import type { DatabaseSync } from "node:sqlite";
+
+import type { EffortLevel, ModelSelection } from "../../shared/wire.ts";
+import type { LeadSelection, PoolResponse, RoomOverrideView } from "../../shared/routing.ts";
+import type { EngineFacts } from "./delegate.ts";
+import { threadScopeId, type ModelChangeLedger } from "./model-changes.ts";
+import type { RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
+import { inTransaction } from "./transaction.ts";
+
+export type RoomTurnSource = Extract<SelectionSource, "owner_override" | "lead" | "bot_default">;
+
+/** Phase 1b (plan 1d, 1b-04): the lead asked this bot to speak, with a
+ * selection it chose through the router. Phase 1 has no caller; the hook
+ * fixes where that selection enters the order. */
+export interface LeadAsk {
+  selection: RequestedSelection;
+  routeDecisionId?: string;
+  reason?: string;
+}
+
+/** What one room turn runs on, and why. */
+export interface RoomTurnPlan {
+  selection: ModelSelection;
+  source: RoomTurnSource;
+  routeDecisionId?: string;
+  reason?: string;
+}
+
+export interface StoredOverride {
+  selection: LeadSelection;
+  setBy: string;
+  setAt: number;
+}
+
+export class RoomOverrideError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const selectionText = (selection: LeadSelection) => `${selection.instanceId} · ${selection.model}${selection.variant ? ` (${selection.variant})` : ""}`;
+const sameKey = (a: { instanceId: string; model: string; variant?: string }, b: { instanceId: string; model: string; variant?: string }) =>
+  a.instanceId === b.instanceId && a.model === b.model && (a.variant ?? "") === (b.variant ?? "");
+
+/** Only the fields a selection has, in a fixed order. */
+function clean(selection: { instanceId: string; model: string; variant?: string; effort?: string }): LeadSelection {
+  return {
+    instanceId: selection.instanceId,
+    model: selection.model,
+    ...(selection.variant ? { variant: selection.variant } : {}),
+    ...(selection.effort ? { effort: selection.effort as EffortLevel } : {}),
+  };
+}
+
+/** The order above. Pure. */
+export function resolveRoomTurn(input: { override: LeadSelection | null; leadAsk?: LeadAsk | null; botDefault: ModelSelection }): RoomTurnPlan {
+  if (input.override) return { selection: clean(input.override), source: "owner_override" };
+  if (input.leadAsk) {
+    return {
+      selection: clean(input.leadAsk.selection),
+      source: "lead",
+      ...(input.leadAsk.routeDecisionId ? { routeDecisionId: input.leadAsk.routeDecisionId } : {}),
+      ...(input.leadAsk.reason ? { reason: input.leadAsk.reason } : {}),
+    };
+  }
+  return { selection: { ...input.botDefault }, source: "bot_default" };
+}
+
+/** An override must be an in-pool entry, with a variant and effort its
+ * engine offers. Returns the cleaned selection. */
+export function checkOverride(selection: LeadSelection, pool: PoolResponse, facts: (instanceId: string, model: string) => EngineFacts | null): LeadSelection {
+  const entry = pool.entries.find((candidate) => sameKey(candidate, selection));
+  if (!entry || entry.status !== "in_pool") {
+    throw new RoomOverrideError(409, `${selectionText(selection)} is not in the model pool${entry ? ": the owner removed it" : ""}. Pick an in-pool model.`);
+  }
+  const found = facts(selection.instanceId, selection.model);
+  if (selection.variant && !found?.variants.includes(selection.variant)) {
+    throw new RoomOverrideError(400, `${selection.model} has no variant ${selection.variant}${found?.variants.length ? `; it offers ${found.variants.join(", ")}` : ""}`);
+  }
+  if (selection.effort && !found?.effortLevels?.includes(selection.effort)) {
+    throw new RoomOverrideError(400, `${selection.instanceId} does not take effort ${selection.effort}${found?.effortLevels?.length ? `; it takes ${found.effortLevels.join(", ")}` : ""}`);
+  }
+  return clean(selection);
+}
+
+/** A room turn's outcome as the run's end: settled succeeds, a stop
+ * cancels, anything else fails with the outcome as its class. */
+export function roomRunEnd(outcome: string): { status: "succeeded" | "cancelled" | "failed"; failureClass?: string } {
+  if (outcome === "settled") return { status: "succeeded" };
+  if (outcome === "cancelled") return { status: "cancelled" };
+  return { status: "failed", failureClass: outcome };
+}
+
+export interface RoomTurns {
+  /** The owner's override for this bot in this thread, or null. */
+  override(threadId: string, botId: string): StoredOverride | null;
+  /** Every override in the thread, as the owner's view shows them. */
+  overrides(threadId: string, pool: PoolResponse): RoomOverrideView[];
+  /** Sets (or, with null, clears) the override; one `person` ModelChange
+   * of scope `thread` when it changed. `selection` is already checked. */
+  setOverride(threadId: string, botId: string, selection: LeadSelection | null, actor: string): void;
+  /** What this bot's next turn in the thread runs on. */
+  plan(threadId: string, botId: string, botDefault: ModelSelection, leadAsk?: LeadAsk | null): RoomTurnPlan;
+  /** The turn is dispatched: its run, created on the plan's selection and
+   * moved to running. Null when the plan has no model to freeze (a bot in
+   * the choose-a-model state never dispatches). */
+  start(threadId: string, botId: string, plan: RoomTurnPlan): Run | null;
+  /** The turn ended with this outcome. A run no longer running (ended,
+   * or interrupted by a restart) stays as it is. */
+  end(runId: string, outcome: string): Run | null;
+  /** The frozen selection of this bot's live room turn in the thread. */
+  liveSelection(threadId: string, botId: string): ModelSelection | null;
+}
+
+interface OverrideRow {
+  selection_json: string;
+  set_by: string;
+  set_at: number;
+}
+
+export function createRoomTurns(deps: { db: DatabaseSync; runs: RunStore; ledger: ModelChangeLedger; now?: () => number }): RoomTurns {
+  const { db, runs, ledger } = deps;
+  const now = deps.now ?? Date.now;
+
+  function override(threadId: string, botId: string): StoredOverride | null {
+    const row = db.prepare("SELECT selection_json, set_by, set_at FROM room_thread_overrides WHERE thread_id = ? AND bot_id = ?").get(threadId, botId) as OverrideRow | undefined;
+    return row ? { selection: JSON.parse(row.selection_json) as LeadSelection, setBy: row.set_by, setAt: Number(row.set_at) } : null;
+  }
+
+  return {
+    override,
+    overrides(threadId, pool) {
+      const rows = db.prepare("SELECT bot_id, selection_json, set_at FROM room_thread_overrides WHERE thread_id = ? ORDER BY set_at, bot_id").all(threadId) as unknown as (OverrideRow & { bot_id: string })[];
+      return rows.map((row) => {
+        const selection = JSON.parse(row.selection_json) as LeadSelection;
+        const entry = pool.entries.find((candidate) => sameKey(candidate, selection));
+        return {
+          botId: row.bot_id,
+          selection,
+          poolStatus: entry?.status ?? "not_in_pool",
+          available: Boolean(entry && entry.status === "in_pool" && entry.available),
+          setAt: Number(row.set_at),
+        };
+      });
+    },
+    setOverride(threadId, botId, selection, actor) {
+      const next = selection ? clean(selection) : null;
+      inTransaction(db, () => {
+        const before = override(threadId, botId)?.selection ?? null;
+        if (JSON.stringify(before) === JSON.stringify(next)) return;
+        if (next) {
+          db.prepare(`INSERT INTO room_thread_overrides (thread_id, bot_id, selection_json, set_by, set_at) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (thread_id, bot_id) DO UPDATE SET selection_json = excluded.selection_json, set_by = excluded.set_by, set_at = excluded.set_at`)
+            .run(threadId, botId, JSON.stringify(next), actor, now());
+        } else {
+          db.prepare("DELETE FROM room_thread_overrides WHERE thread_id = ? AND bot_id = ?").run(threadId, botId);
+        }
+        ledger.append([{ scope: "thread", scopeId: threadScopeId(botId, threadId), from: before, to: next, source: "person", actor, reason: null, runId: null }]);
+      });
+    },
+    plan(threadId, botId, botDefault, leadAsk) {
+      return resolveRoomTurn({ override: override(threadId, botId)?.selection ?? null, leadAsk: leadAsk ?? null, botDefault });
+    },
+    start(threadId, botId, plan) {
+      if (!plan.selection.instanceId || !plan.selection.model) return null;
+      return inTransaction(db, () => {
+        const run = runs.create({
+          kind: "room_turn",
+          requested: plan.selection,
+          selectionSource: plan.source,
+          botId,
+          threadId,
+          ...(plan.routeDecisionId ? { routeDecisionId: plan.routeDecisionId } : {}),
+          ...(plan.reason ? { reason: plan.reason } : {}),
+        });
+        return runs.transition(run.id, "running");
+      });
+    },
+    end(runId, outcome) {
+      const run = runs.get(runId);
+      if (!run || run.status !== "running") return run;
+      const { status, failureClass } = roomRunEnd(outcome);
+      return runs.transition(runId, status, { reason: outcome, ...(failureClass ? { failureClass } : {}) });
+    },
+    liveSelection(threadId, botId) {
+      const run = runs.liveRunFor(threadId, botId);
+      if (!run || run.kind !== "room_turn") return null;
+      const { frozen: _frozen, ...requested } = run.requested;
+      return clean(requested);
+    },
+  };
+}

@@ -1,0 +1,142 @@
+// P1-21 unit tests: the room turn's selection order, the owner's override
+// store with its ModelChange rows, and room runs frozen at dispatch. Each
+// test opens hattera.db in its own temporary data folder.
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { openHdb, type Hdb } from "../hdb/open.ts";
+import type { PoolEntry, PoolResponse } from "../../shared/routing.ts";
+import { createModelChangeLedger, type ModelChangeLedger } from "./model-changes.ts";
+import { checkOverride, createRoomTurns, resolveRoomTurn, RoomOverrideError, roomRunEnd, type RoomTurns } from "./room-turns.ts";
+import { createRunStore, type RunStore } from "./runs.ts";
+
+const opened: Hdb[] = [];
+afterEach(() => {
+  for (const hdb of opened.splice(0)) hdb.close();
+});
+
+function open(): { hdb: Hdb; runs: RunStore; ledger: ModelChangeLedger; rooms: RoomTurns } {
+  const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-room-turns-")), appVersion: "9.9.9" });
+  opened.push(hdb);
+  const runs = createRunStore(hdb);
+  const ledger = createModelChangeLedger(hdb);
+  return { hdb, runs, ledger, rooms: createRoomTurns({ db: hdb.db, runs, ledger }) };
+}
+
+// Neutral placeholders: routing code and its tests name no real engine.
+const botDefault = { instanceId: "instance-a", model: "model-default", effort: "low" } as const;
+const picked = { instanceId: "instance-b", model: "model-m" };
+const asked = { instanceId: "instance-c", model: "model-lead", effort: "high" } as const;
+
+const entry = (key: { instanceId: string; model: string; variant?: string }, overrides: Partial<PoolEntry> = {}): PoolEntry => ({
+  instanceId: key.instanceId, model: key.model, variant: key.variant ?? "", vendor: null, tier: "mid", tierSource: "owner", tierBasis: "owner",
+  check: false, status: "in_pool", place: "host", addedAt: 0, addedReason: "seed", updatedAt: 0, available: true, unavailableReason: null, ...overrides,
+});
+const pool = (entries: PoolEntry[]): PoolResponse => ({ version: 1, tiers: ["mid"], entries });
+const facts = () => ({ effortLevels: ["low", "high"], variants: ["fast"] });
+
+describe("the room turn's selection order (P1-21)", () => {
+  it("takes the owner's override first, then the lead's ask, then the bot's default", () => {
+    expect(resolveRoomTurn({ override: picked, leadAsk: { selection: asked }, botDefault })).toEqual({ selection: picked, source: "owner_override" });
+    expect(resolveRoomTurn({ override: null, leadAsk: { selection: asked, routeDecisionId: "decision-1", reason: "cheap discussion" }, botDefault }))
+      .toEqual({ selection: asked, source: "lead", routeDecisionId: "decision-1", reason: "cheap discussion" });
+    const fallback = resolveRoomTurn({ override: null, botDefault });
+    expect(fallback).toEqual({ selection: botDefault, source: "bot_default" });
+    // A copy: the plan never holds the bot record's own object.
+    expect(fallback.selection).not.toBe(botDefault);
+  });
+
+  it("maps a room turn's outcome to its run's end", () => {
+    expect(roomRunEnd("settled")).toEqual({ status: "succeeded" });
+    expect(roomRunEnd("cancelled")).toEqual({ status: "cancelled" });
+    expect(roomRunEnd("timed_out")).toEqual({ status: "failed", failureClass: "timed_out" });
+  });
+});
+
+describe("the owner's override check", () => {
+  it("accepts an in-pool entry with a variant and effort its engine offers", () => {
+    expect(checkOverride({ ...picked, variant: "fast", effort: "high" }, pool([entry({ ...picked, variant: "fast" })]), facts))
+      .toEqual({ ...picked, variant: "fast", effort: "high" });
+  });
+
+  it("refuses a model outside the pool, one the owner removed, and an effort or variant the engine lacks", () => {
+    const refusal = (run: () => unknown) => {
+      try {
+        run();
+      } catch (error) {
+        return error instanceof RoomOverrideError ? [error.status, error.message] : error;
+      }
+      return null;
+    };
+    expect(refusal(() => checkOverride(picked, pool([]), facts))).toEqual([409, expect.stringContaining("is not in the model pool")]);
+    expect(refusal(() => checkOverride(picked, pool([entry(picked, { status: "removed_by_owner" })]), facts))).toEqual([409, expect.stringContaining("the owner removed it")]);
+    expect(refusal(() => checkOverride({ ...picked, effort: "max" }, pool([entry(picked)]), facts))).toEqual([400, expect.stringContaining("does not take effort max")]);
+    expect(refusal(() => checkOverride({ ...picked, variant: "slow" }, pool([entry({ ...picked, variant: "slow" })]), facts))).toEqual([400, expect.stringContaining("has no variant slow")]);
+  });
+});
+
+describe("overrides and room runs", () => {
+  it("keeps one override per thread and bot, and records each set and clear as a person change of scope thread", () => {
+    const { rooms, ledger } = open();
+    rooms.setOverride("thread-t", "bot-b", picked, "person");
+    rooms.setOverride("thread-t", "bot-b", picked, "person");
+    expect(rooms.override("thread-t", "bot-b")).toMatchObject({ selection: picked, setBy: "person" });
+    expect(rooms.override("thread-u", "bot-b")).toBeNull();
+    expect(rooms.override("thread-t", "bot-a")).toBeNull();
+    rooms.setOverride("thread-t", "bot-b", null, "person");
+    expect(rooms.override("thread-t", "bot-b")).toBeNull();
+    // The repeated set changed nothing, so it wrote no row.
+    expect(ledger.list({ scope: "thread", scopeId: "bot-b/thread-t" }).map((change) => [change.source, change.actor, change.from, change.to])).toEqual([
+      ["person", "person", null, picked],
+      ["person", "person", picked, null],
+    ]);
+  });
+
+  it("lists a thread's overrides with where each stands in the pool now", () => {
+    const { rooms } = open();
+    rooms.setOverride("thread-t", "bot-b", picked, "person");
+    rooms.setOverride("thread-t", "bot-a", asked, "person");
+    rooms.setOverride("thread-u", "bot-a", picked, "person");
+    const views = rooms.overrides("thread-t", pool([entry(picked, { available: false })]));
+    expect(views.map((view) => [view.botId, view.selection.model, view.poolStatus, view.available]).sort()).toEqual([
+      ["bot-a", asked.model, "not_in_pool", false],
+      ["bot-b", picked.model, "in_pool", false],
+    ]);
+  });
+
+  it("plans from the override read at plan time; a later change applies to the next plan only", () => {
+    const { rooms, runs } = open();
+    expect(rooms.plan("thread-t", "bot-b", botDefault)).toEqual({ selection: botDefault, source: "bot_default" });
+    rooms.setOverride("thread-t", "bot-b", picked, "person");
+    const first = rooms.plan("thread-t", "bot-b", botDefault);
+    const run = rooms.start("thread-t", "bot-b", first)!;
+    rooms.setOverride("thread-t", "bot-b", asked, "person");
+    // The running run keeps the selection frozen when it started.
+    expect(runs.get(run.id)).toMatchObject({ kind: "room_turn", status: "running", selectionSource: "owner_override", requested: { ...picked, frozen: true }, threadId: "thread-t", botId: "bot-b" });
+    expect(rooms.liveSelection("thread-t", "bot-b")).toEqual(picked);
+    expect(rooms.plan("thread-t", "bot-b", botDefault).selection).toEqual(asked);
+    // Another thread and another bot run on their defaults.
+    expect(rooms.plan("thread-u", "bot-b", botDefault).source).toBe("bot_default");
+    expect(rooms.plan("thread-t", "bot-a", botDefault).source).toBe("bot_default");
+  });
+
+  it("copies the bot's default into a run sourced bot_default, and ends runs by outcome once", () => {
+    const { rooms, runs } = open();
+    const run = rooms.start("thread-t", "bot-a", rooms.plan("thread-t", "bot-a", botDefault))!;
+    expect(run).toMatchObject({ selectionSource: "bot_default", requested: { ...botDefault, frozen: true }, sessionKey: null });
+    expect(rooms.end(run.id, "settled")?.status).toBe("succeeded");
+    expect(rooms.end(run.id, "abandoned")?.status).toBe("succeeded");
+    expect(rooms.liveSelection("thread-t", "bot-a")).toBeNull();
+    const failed = rooms.start("thread-t", "bot-a", rooms.plan("thread-t", "bot-a", botDefault))!;
+    expect(rooms.end(failed.id, "provider_failed")).toMatchObject({ status: "failed", failureClass: "provider_failed" });
+    expect(runs.transitions(failed.id).map((transition) => [transition.toStatus, transition.reason])).toEqual([["queued", null], ["running", null], ["failed", "provider_failed"]]);
+  });
+
+  it("starts no run for a bot with no model chosen", () => {
+    const { rooms, runs } = open();
+    expect(rooms.start("thread-t", "bot-a", { selection: { instanceId: "", model: "" }, source: "bot_default" })).toBeNull();
+    expect(runs.list({})).toEqual([]);
+  });
+});
