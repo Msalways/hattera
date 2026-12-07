@@ -144,7 +144,13 @@ function checkTiers(value: unknown): string[] {
   return tiers;
 }
 
-export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = Date.now): PoolStore {
+export interface PoolStoreOptions {
+  /** Tiers other records name (role policies, P1-11): a tier edit may not
+   * drop one, as it may not drop one an entry uses. */
+  tiersNamedElsewhere?: () => readonly string[];
+}
+
+export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = Date.now, options: PoolStoreOptions = {}): PoolStore {
   const { db } = hdb;
 
   const meta = () => db.prepare("SELECT version, tiers_json FROM pool_meta WHERE id = 1").get() as { version: number; tiers_json: string };
@@ -232,6 +238,8 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           const next = checkTiers(patch.tiers);
           const orphaned = [...new Set(rows().map((entry) => entry.tier))].filter((tier) => !next.includes(tier));
           if (orphaned.length) throw new PoolEditError(409, `entries still use ${orphaned.join(", ")}; move them to another tier first`);
+          const named = (options.tiersNamedElsewhere?.() ?? []).filter((tier) => !next.includes(tier));
+          if (named.length) throw new PoolEditError(409, `roles still name ${named.join(", ")}; change those roles first`);
           if (JSON.stringify(next) !== JSON.stringify(labels)) {
             db.prepare("UPDATE pool_meta SET tiers_json = ? WHERE id = 1").run(JSON.stringify(next));
             labels = next;

@@ -1,5 +1,5 @@
 // The routing spine's process-wide handle: hattera.db and the records kept in
-// it (runs, the model pool). The server starts it at boot only when features.routingSpine is
+// it (runs, the model pool, roles). The server starts it at boot only when features.routingSpine is
 // on (config.ts routingSpineEnabled) and stops it at exit; starting it runs
 // the boot pass. While it is not started, currentRoutingSpine() is null and
 // every hook is a no-op.
@@ -7,6 +7,7 @@ import { openHdb, type Hdb } from "../hdb/open.ts";
 import { actualModelOf, type ActualModel, type SessionStartedModel } from "./actual-model.ts";
 import { createDelegations, type Delegations, type EngineSignedOut, type WorkerOutcome } from "./delegate.ts";
 import { createPoolStore, type PoolStore } from "./pool.ts";
+import { createRoleStore, type RoleStore } from "./roles.ts";
 import { createRunStore, type Run, type RunStore } from "./runs.ts";
 
 /** What a usage row records about the model that ran (P1-06). */
@@ -18,6 +19,7 @@ export interface RoutingSpine {
   readonly hdb: Hdb;
   readonly runs: RunStore;
   readonly pool: PoolStore;
+  readonly roles: RoleStore;
   readonly delegations: Delegations;
   /** Runtime hook for every session.started: keeps the engine's answer for
    * the bot's session in the thread and writes it to that bot's live run.
@@ -39,7 +41,9 @@ export function startRoutingSpine(options: { dataDir: string; appVersion: string
     const runs = createRunStore(hdb);
     const interrupted = runs.interruptStale();
     if (interrupted.length) console.log(`[routing-spine] ${interrupted.length} run(s) left unfinished by an earlier boot marked interrupted`);
-    current = createSpine(hdb, runs, createPoolStore(hdb), createDelegations(runs, options.engineSignedOut ?? (() => false)));
+    const roles = createRoleStore(hdb);
+    const pool = createPoolStore(hdb, Date.now, { tiersNamedElsewhere: () => roles.tiersInUse() });
+    current = createSpine(hdb, runs, pool, roles, createDelegations(runs, options.engineSignedOut ?? (() => false)));
     return current;
   } catch (error) {
     hdb.close();
@@ -124,7 +128,7 @@ export function stopRoutingSpine(): void {
   spine?.hdb.close();
 }
 
-function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, delegations: Delegations): RoutingSpine {
+function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore, delegations: Delegations): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.
@@ -134,6 +138,7 @@ function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, delegations: Del
     hdb,
     runs,
     pool,
+    roles,
     delegations,
     onSessionStarted(event) {
       const actual = actualModelOf(event);

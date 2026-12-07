@@ -174,8 +174,8 @@ describe("today's tree", () => {
     ]);
   });
 
-  it("keeps a named, empty entry for role seed data until P1-11 adds some", () => {
-    expect(GUARDS.find((guard) => guard.name === "role seed data")).toEqual(expect.objectContaining({ paths: [] }));
+  it("guards the role seed data P1-11 keeps in its migration", () => {
+    expect(GUARDS.find((guard) => guard.name === "role seed data")).toEqual(expect.objectContaining({ paths: ["server/hdb/migrations/0006_roles.ts"] }));
   });
 
   it("runs as a command and exits 0 on today's tree", () => {

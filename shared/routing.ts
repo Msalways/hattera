@@ -134,3 +134,89 @@ export interface PoolPatch {
   tiers?: string[];
   entries?: Array<Partial<Pick<PoolKey, "variant">> & Pick<PoolKey, "instanceId" | "model"> & { tier?: string; status?: PoolEntryStatus }>;
 }
+
+// ── Roles, tiers and the lead's selection (P1-11) ──────────────────────
+
+/** What a diversity rule compares with the other role's run. */
+export type DiversityLevel = "vendor" | "account" | "model";
+
+/** "Differ from the run of `differentFrom` on the same slice", at `level`.
+ * Preferred rules only rank a matching entry lower; a required one
+ * excludes it. */
+export interface DiversityRule {
+  differentFrom: string;
+  level: DiversityLevel;
+  required: boolean;
+}
+
+/** What every entry serving the role must offer. An entry whose engine does
+ * not declare the fact is excluded: unknown is not assumed to be enough. */
+export interface RoleRequirements {
+  images?: boolean;
+  minContext?: number;
+  toolScope?: "native-and-mcp" | "mcp";
+}
+
+/** The routing part of a role (phase 1): tiers, never a model. Tiers are the
+ * pool's own labels. */
+export interface RolePolicy {
+  roleId: string;
+  defaultTier: string;
+  /** Tiers the role may run on, cheapest first; includes the default. */
+  allowedTiers: string[];
+  /** Tiers allowed only for a run whose brief is marked high-risk. */
+  highRiskTiers: string[];
+  diversity: DiversityRule[];
+  required: RoleRequirements;
+  /** Bots that may serve the role. */
+  bots: string[];
+  /** `owner` once they set the bots; `default` for the lead role bound to
+   * the Chief of Staff until then; `none` while nobody is bound. */
+  botsSource: "owner" | "default" | "none";
+  source: "seed" | "owner";
+  updatedAt: number;
+}
+
+/** A constant selection: the lead's own, or one of its backups. */
+export interface LeadSelection {
+  instanceId: string;
+  model: string;
+  variant?: string;
+  effort?: string;
+}
+
+/** A stored lead selection with where it stands in the pool now. */
+export interface LeadSelectionView extends LeadSelection {
+  poolStatus: PoolEntryStatus | "not_in_pool";
+  available: boolean;
+}
+
+/** GET /api/routing/roles */
+export interface RolesResponse {
+  tiers: string[];
+  roles: RolePolicy[];
+  lead: {
+    selection: LeadSelectionView | null;
+    /** Used in order when the lead's selection cannot run; set by the owner only. */
+    backups: LeadSelectionView[];
+    updatedAt: number | null;
+  };
+}
+
+/** One role's edit. A role that does not exist yet needs defaultTier and
+ * allowedTiers. */
+export interface RolePatch {
+  roleId: string;
+  defaultTier?: string;
+  allowedTiers?: string[];
+  highRiskTiers?: string[];
+  diversity?: DiversityRule[];
+  required?: RoleRequirements;
+  bots?: string[];
+}
+
+/** PATCH /api/routing/roles: owner edits only. */
+export interface RolesPatch {
+  roles?: RolePatch[];
+  lead?: { selection: LeadSelection | null; backups?: LeadSelection[] };
+}
