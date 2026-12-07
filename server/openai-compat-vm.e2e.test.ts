@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { writeFileAtomic } from "./atomic.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { STATIC_CLAUDE_MODELS } from "./drivers/claude.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 let child: ChildProcess;
@@ -136,6 +137,10 @@ beforeAll(async () => {
     // computer panel or a turn touches it — the strict pin cannot hide
     // behind a warm shared-VM cache entry.
     localVm: { mode: "per-bot" },
+    // Claude and the OpenAI-compatible engine are both ready and none is
+    // ranked by its name (P1-10): the fixture saves its default the way a
+    // person would, the fake Claude.
+    defaultModelSelection: { instanceId: "claude", model: STATIC_CLAUDE_MODELS.default },
     instances: { claude: {
       driver: "claudeAgent",
       config: { cli: join(ROOT, "server/testing/fake-claude-cli.ts") },
