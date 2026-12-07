@@ -1,0 +1,240 @@
+// @vitest-environment happy-dom
+// P1-20: the Model routing page. Pool entries grouped by tier with the
+// suggestions to check first, remove and restore, tier edits, the roles
+// editor, the lead's selection and backup list, and the runs list. Every
+// request goes to an in-process fake of the routing API; names of engines,
+// models and bots are neutral placeholders from that fake, never the UI's.
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { PoolEntry, PoolResponse, RolePolicy, RolesResponse, RunView, RunsResponse } from "../../shared/routing";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const server = vi.hoisted(() => ({
+  calls: [] as Array<{ path: string; method: string; body: unknown }>,
+  handle: (_path: string, _method: string, _body: unknown): unknown => ({}),
+}));
+
+vi.mock("@/state/store", () => ({
+  api: vi.fn(async (path: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    server.calls.push({ path, method, body });
+    return server.handle(path, method, body);
+  }),
+  useStore: () => ({
+    state: {
+      bots: [{ id: "bot-a", name: "Bot A" }, { id: "bot-b", name: "Bot B" }],
+      instances: [{ instanceId: "engine-1", displayName: "Engine One" }, { instanceId: "engine-2", displayName: "Engine Two" }],
+    },
+    dispatch: vi.fn(),
+  }),
+}));
+
+const { ModelRoutingSettings } = await import("./ModelRoutingSettings");
+
+const entry = (overrides: Partial<PoolEntry> & Pick<PoolEntry, "instanceId" | "model">): PoolEntry => ({
+  variant: "", vendor: "vendor-x", tier: "standard", tierSource: "suggested", tierBasis: "price", check: false, status: "in_pool", place: "host",
+  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, ...overrides,
+});
+const role = (overrides: Partial<RolePolicy> & Pick<RolePolicy, "roleId" | "defaultTier">): RolePolicy => ({
+  allowedTiers: [overrides.defaultTier], highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...overrides,
+});
+const runView = (overrides: Partial<RunView> & Pick<RunView, "id">): RunView => ({
+  rootRunId: overrides.id, parentRunId: null, previousRunId: null, kind: "delegation", botId: "bot-a", roleId: "builder",
+  requested: { instanceId: "engine-1", model: "model-ask" }, actualModel: null, actualSource: "unknown", selectionSource: "router_top",
+  chosenBy: "router-top", routeReason: null, status: "succeeded", failureClass: null, tokens: null, createdAt: 1_700_000_000_000, updatedAt: 1_700_000_000_000, ...overrides,
+});
+
+let pool: PoolResponse;
+let roles: RolesResponse;
+let runs: RunsResponse;
+
+function fakeServer(path: string, method: string, body: any): unknown {
+  if (path === "/api/routing/pool" && method === "GET") return pool;
+  if (path === "/api/routing/pool" && method === "PATCH") {
+    for (const edit of body.entries ?? []) {
+      pool.entries = pool.entries.map((item) => item.instanceId === edit.instanceId && item.model === edit.model && item.variant === (edit.variant ?? "")
+        ? { ...item, ...(edit.tier ? { tier: edit.tier, tierSource: "owner" as const, tierBasis: "owner" as const, check: false } : {}), ...(edit.status ? { status: edit.status } : {}) }
+        : item);
+    }
+    pool = { ...pool, version: pool.version + 1 };
+    return pool;
+  }
+  if (path === "/api/routing/roles" && method === "GET") return roles;
+  if (path === "/api/routing/roles" && method === "PATCH") {
+    for (const edit of body.roles ?? []) {
+      roles.roles = roles.roles.map((item) => item.roleId === edit.roleId ? { ...item, ...edit, ...(edit.bots ? { botsSource: "owner" as const } : {}) } : item);
+    }
+    if (body.lead) {
+      const view = (selection: { instanceId: string; model: string }) => ({ ...selection, poolStatus: "in_pool" as const, available: true });
+      roles.lead = { selection: body.lead.selection ? view(body.lead.selection) : null, backups: (body.lead.backups ?? []).map(view), updatedAt: 2 };
+    }
+    return roles;
+  }
+  if (path.startsWith("/api/routing/runs")) return runs;
+  throw new Error(`unexpected ${method} ${path}`);
+}
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(async () => {
+  pool = {
+    version: 1,
+    tiers: ["economy", "standard", "premium"],
+    entries: [
+      entry({ instanceId: "engine-1", model: "model-priced", tierBasis: "price" }),
+      entry({ instanceId: "engine-1", model: "model-unpriced", tierBasis: "no_price", check: true }),
+      entry({ instanceId: "engine-2", model: "model-free", tier: "economy", tierBasis: "free" }),
+      entry({ instanceId: "engine-2", model: "model-mine", tier: "premium", tierSource: "owner", tierBasis: "owner" }),
+      entry({ instanceId: "engine-2", model: "model-gone", tier: "economy", available: false, unavailableReason: "engine engine-2 is not ready" }),
+      entry({ instanceId: "engine-1", model: "model-dropped", status: "removed_by_owner" }),
+    ],
+  };
+  roles = {
+    tiers: pool.tiers,
+    roles: [
+      role({ roleId: "lead", defaultTier: "premium", bots: ["bot-a"], botsSource: "default" }),
+      role({ roleId: "builder", defaultTier: "standard", allowedTiers: ["economy", "standard"] }),
+    ],
+    lead: { selection: { instanceId: "engine-2", model: "model-mine", poolStatus: "in_pool", available: true }, backups: [], updatedAt: 1 },
+  };
+  runs = {
+    runs: [
+      runView({ id: "run-unknown", requested: { instanceId: "engine-1", model: "model-ask" } }),
+      runView({ id: "run-known", requested: { instanceId: "engine-2", model: "model-free" }, actualModel: "model-free-reported", actualSource: "engine_reported",
+        selectionSource: "lead", chosenBy: "lead-override", routeReason: "bigger context", status: "failed", failureClass: "quota", tokens: { input: 1200, output: 34 } }),
+    ],
+  };
+  server.calls.length = 0;
+  server.handle = fakeServer;
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root.render(createElement(ModelRoutingSettings)));
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+const q = <T extends Element = HTMLElement>(selector: string) => host.querySelector<T>(selector);
+const qa = (selector: string) => [...host.querySelectorAll<HTMLElement>(selector)];
+const poolRow = (model: string) => q(`[data-pool-entry="engine-${model === "model-free" || model === "model-mine" || model === "model-gone" ? 2 : 1}/${model}"]`)!;
+const button = (scope: Element, label: string) => [...scope.querySelectorAll("button")].find((node) => node.textContent === label || node.getAttribute("aria-label") === label)!;
+const click = (node: HTMLElement) => act(async () => node.click());
+const choose = (select: HTMLSelectElement, value: string) => act(async () => {
+  select.value = value;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+});
+const patches = (path: string) => server.calls.filter((call) => call.path === path && call.method === "PATCH").map((call) => call.body);
+
+describe("Model routing settings", () => {
+  it("groups the pool by tier in the pool's order, with the suggestions to check first and marked", () => {
+    expect(qa("[data-pool-tier]").map((group) => group.dataset.poolTier)).toEqual(["economy", "standard", "premium", "removed"]);
+    const models = (tier: string) => [...q(`[data-pool-tier="${tier}"]`)!.querySelectorAll<HTMLElement>("[data-pool-entry]")].map((row) => row.dataset.poolEntry);
+    expect(models("standard")).toEqual(["engine-1/model-unpriced", "engine-1/model-priced"]);
+    expect(models("economy")).toEqual(["engine-2/model-free", "engine-2/model-gone"]);
+    expect(models("removed")).toEqual(["engine-1/model-dropped"]);
+    expect(poolRow("model-unpriced").textContent).toContain("Suggested, check");
+    expect(poolRow("model-priced").textContent).toContain("Suggested");
+    expect(poolRow("model-priced").textContent).not.toContain("Suggested, check");
+    expect(poolRow("model-mine").textContent).not.toContain("Suggested");
+    // Engine names come from the engines' own records, availability from the pool.
+    expect(poolRow("model-free").textContent).toContain("Engine Two");
+    expect(poolRow("model-gone").textContent).toContain("engine engine-2 is not ready");
+    expect(poolRow("model-free").textContent).toContain("This computer");
+  });
+
+  it("removes an entry through the pool API and shows it under Removed; restores it the same way", async () => {
+    await click(button(poolRow("model-priced"), "Remove"));
+    expect(patches("/api/routing/pool")).toEqual([{ entries: [{ instanceId: "engine-1", model: "model-priced", variant: "", status: "removed_by_owner" }] }]);
+    expect(poolRow("model-priced").closest("[data-pool-tier]")!.getAttribute("data-pool-tier")).toBe("removed");
+    await click(button(poolRow("model-priced"), "Restore"));
+    expect(patches("/api/routing/pool")[1]).toEqual({ entries: [{ instanceId: "engine-1", model: "model-priced", variant: "", status: "in_pool" }] });
+    expect(poolRow("model-priced").closest("[data-pool-tier]")!.getAttribute("data-pool-tier")).toBe("standard");
+  });
+
+  it("edits a tier through the pool API, and the entry is then the owner's", async () => {
+    await choose(poolRow("model-unpriced").querySelector("select")!, "premium");
+    expect(patches("/api/routing/pool")).toEqual([{ entries: [{ instanceId: "engine-1", model: "model-unpriced", variant: "", tier: "premium" }] }]);
+    expect(poolRow("model-unpriced").closest("[data-pool-tier]")!.getAttribute("data-pool-tier")).toBe("premium");
+    expect(poolRow("model-unpriced").textContent).not.toContain("Suggested");
+  });
+
+  it("confirms a suggestion to check by keeping its tier", async () => {
+    await click(button(poolRow("model-unpriced"), "Keep tier"));
+    expect(patches("/api/routing/pool")).toEqual([{ entries: [{ instanceId: "engine-1", model: "model-unpriced", variant: "", tier: "standard" }] }]);
+    expect(poolRow("model-unpriced").textContent).not.toContain("Suggested");
+  });
+
+  it("edits a role's default tier, allowed tiers and bots through the roles API", async () => {
+    const builder = q('[data-role="builder"]')!;
+    await choose(builder.querySelector<HTMLSelectElement>('select[aria-label="Default tier"]')!, "economy");
+    expect(patches("/api/routing/roles")).toEqual([{ roles: [{ roleId: "builder", defaultTier: "economy" }] }]);
+    await click(builder.querySelector<HTMLInputElement>('input[aria-label="Allowed tiers: premium"]')!);
+    expect(patches("/api/routing/roles")[1]).toEqual({ roles: [{ roleId: "builder", allowedTiers: ["economy", "standard", "premium"] }] });
+    await click(builder.querySelector<HTMLInputElement>('input[aria-label="Bots: Bot B"]')!);
+    expect(patches("/api/routing/roles")[2]).toEqual({ roles: [{ roleId: "builder", bots: ["bot-b"] }] });
+    expect(q('[data-role="builder"]')!.querySelector<HTMLInputElement>('input[aria-label="Bots: Bot B"]')!.checked).toBe(true);
+    // The lead role says who serves it until the owner binds it.
+    expect(q('[data-role="lead"]')!.textContent).toContain("Chief of Staff");
+  });
+
+  it("edits the lead's backup list by hand: add, reorder, remove, keeping the lead's selection", async () => {
+    const lead = q("[data-lead]")!;
+    const lead1 = { instanceId: "engine-2", model: "model-mine" };
+    const add = lead.querySelector<HTMLSelectElement>('select[aria-label="Add a backup"]')!;
+    // Only in-pool entries are offered.
+    expect([...add.options].map((option) => option.value)).not.toContain("engine-1/model-dropped/");
+    await choose(add, "engine-1/model-priced/");
+    await choose(q<HTMLSelectElement>('[data-lead] select[aria-label="Add a backup"]')!, "engine-2/model-free/");
+    expect(patches("/api/routing/roles")).toEqual([
+      { lead: { selection: lead1, backups: [{ instanceId: "engine-1", model: "model-priced" }] } },
+      { lead: { selection: lead1, backups: [{ instanceId: "engine-1", model: "model-priced" }, { instanceId: "engine-2", model: "model-free" }] } },
+    ]);
+    const backups = () => qa("[data-lead-backup]").map((row) => row.dataset.leadBackup);
+    expect(backups()).toEqual(["engine-1/model-priced/", "engine-2/model-free/"]);
+    await click(button(q('[data-lead-backup="engine-2/model-free/"]')!, "Move up"));
+    expect(backups()).toEqual(["engine-2/model-free/", "engine-1/model-priced/"]);
+    await click(button(q('[data-lead-backup="engine-2/model-free/"]')!, "Remove backup"));
+    expect(patches("/api/routing/roles").at(-1)).toEqual({ lead: { selection: lead1, backups: [{ instanceId: "engine-1", model: "model-priced" }] } });
+    expect(backups()).toEqual(["engine-1/model-priced/"]);
+  });
+
+  it("sets the lead's selection from the pool", async () => {
+    await choose(q<HTMLSelectElement>('[data-lead] select[aria-label="Lead selection"]')!, "engine-1/model-priced/");
+    expect(patches("/api/routing/roles")).toEqual([{ lead: { selection: { instanceId: "engine-1", model: "model-priced" }, backups: [] } }]);
+  });
+
+  it("lists runs with requested and actual, and unknown when the engine did not say, never the requested model", () => {
+    const unknown = q('[data-run="run-unknown"]')!;
+    expect(unknown.querySelector("[data-run-requested]")!.textContent).toBe("Engine One · model-ask");
+    expect(unknown.querySelector("[data-run-actual]")!.textContent).toBe("unknown");
+    const known = q('[data-run="run-known"]')!;
+    expect(known.querySelector("[data-run-actual]")!.textContent).toBe("model-free-reported");
+    expect(known.textContent).toContain("bigger context");
+    expect(known.textContent).toContain("quota");
+    expect(known.textContent).toContain("Bot A");
+    expect(known.textContent).toContain("1200 in, 34 out");
+  });
+
+  it("filters runs by status through the runs API", async () => {
+    await choose(q<HTMLSelectElement>('select[aria-label="Run status"]')!, "failed");
+    expect(server.calls.filter((call) => call.path.startsWith("/api/routing/runs")).at(-1)!.path).toBe("/api/routing/runs?status=failed");
+  });
+
+  it("shows a server refusal instead of changing the view", async () => {
+    server.handle = (path, method, body) => {
+      if (method === "PATCH") throw new Error("entries still use premium");
+      return fakeServer(path, method, body);
+    };
+    await click(button(poolRow("model-priced"), "Remove"));
+    expect(host.querySelector('[role="alert"]')!.textContent).toContain("entries still use premium");
+    expect(poolRow("model-priced").closest("[data-pool-tier]")!.getAttribute("data-pool-tier")).toBe("standard");
+  });
+});

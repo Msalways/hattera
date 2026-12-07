@@ -169,6 +169,10 @@ describe("today's tree", () => {
     expect(GUARDS.find((guard) => guard.name === "role seed data")).toEqual(expect.objectContaining({ paths: ["server/hdb/migrations/0006_roles.ts"] }));
   });
 
+  it("guards the routing settings pages and the runs route (P1-20)", () => {
+    expect(GUARDS.find((guard) => guard.name === "routing settings UI")?.paths).toEqual(expect.arrayContaining(["src/components/ModelPoolSettings.tsx", "src/components/RoutingRunsSettings.tsx", "server/routes/routing-runs.ts"]));
+  });
+
   it("runs as a command and exits 0 on today's tree", () => {
     const run = spawnSync(process.execPath, [join(root, "scripts/check-model-literals.mjs")], { cwd: root, encoding: "utf8", timeout: 60_000 });
     expect(run.stderr).not.toMatch(/Error/);
