@@ -14,7 +14,7 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { applyPending, checkMigrationList, HdbOpenError, verifyApplied, type HdbMigration } from "./migrate.ts";
+import { applyPending, checkMigrationList, HdbOpenError, pendingMigrations, schemaVersion, verifyApplied, type HdbMigration } from "./migrate.ts";
 import { HDB_MIGRATIONS } from "./migrations/index.ts";
 import { ulid } from "./ulid.ts";
 
@@ -56,7 +56,7 @@ export function openHdb(options: OpenHdbOptions): Hdb {
   const db = new DatabaseSync(file, { timeout: BUSY_TIMEOUT_MS, enableForeignKeyConstraints: true });
   try {
     // Reads only until the schema is known to be one this code may touch.
-    const version = verifyApplied(db, migrations);
+    const applied = verifyApplied(db, migrations);
     try {
       chmodSync(file, 0o600);
     } catch {
@@ -65,8 +65,8 @@ export function openHdb(options: OpenHdbOptions): Hdb {
     db.exec("PRAGMA journal_mode = WAL");
     db.exec("PRAGMA synchronous = NORMAL");
     let backupFile: string | null = null;
-    if (version > 0 && version < latest) backupFile = backup(db, options.dataDir, options.appVersion, version, now());
-    applyPending(db, migrations, version, options.appVersion, now().getTime());
+    if (applied.size > 0 && pendingMigrations(migrations, applied).length > 0) backupFile = backup(db, options.dataDir, options.appVersion, schemaVersion(db), now());
+    applyPending(db, migrations, applied, options.appVersion, now().getTime());
     const startedAt = now().getTime();
     const bootId = ulid(startedAt);
     db.prepare("INSERT INTO boots (id, started_at, app_version, clean_exit) VALUES (?, ?, ?, 0)").run(bootId, startedAt, options.appVersion);

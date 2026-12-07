@@ -192,9 +192,50 @@ describe("hattera.db open and migrate (P1-01)", () => {
     expect((error as Error).message).toContain("0002_fake_notes");
   });
 
-  it("refuses migration lists with gaps or duplicate numbers", () => {
-    expect(() => openHdb({ dataDir: tempDataDir(), appVersion: "1.0.0", migrations: [fakeOne, fakeThree] })).toThrow(/numbered 1, 2, 3/);
-    expect(() => openHdb({ dataDir: tempDataDir(), appVersion: "1.0.0", migrations: [fakeOne, { ...fakeTwo, number: 1 }] })).toThrow(/numbered 1, 2, 3/);
+  it("refuses migration lists with duplicate, unordered or unnamed numbers", () => {
+    expect(() => openHdb({ dataDir: tempDataDir(), appVersion: "1.0.0", migrations: [fakeOne, { ...fakeTwo, number: 1 }] })).toThrow(/increasing order/);
+    expect(() => openHdb({ dataDir: tempDataDir(), appVersion: "1.0.0", migrations: [fakeOne, fakeThree, fakeTwo] })).toThrow(/increasing order/);
+    expect(() => openHdb({ dataDir: tempDataDir(), appVersion: "1.0.0", migrations: [fakeOne, { ...fakeTwo, name: "" }] })).toThrow(/increasing order and named/);
+    expect(() => openHdb({ dataDir: tempDataDir(), appVersion: "1.0.0", migrations: [{ ...fakeOne, number: 0 }] })).toThrow(/increasing order/);
+  });
+
+  // Numbers are reserved per slice (phase-1-slices.md section 3), so slices
+  // land in any order: the list may have gaps, and a reserved lower number can
+  // arrive after a higher one was applied.
+  it("accepts a gap left by a reserved number that has not landed yet", () => {
+    const hdb = open(tempDataDir(), [fakeOne, fakeThree]);
+    expect(hdb.schemaVersion).toBe(3);
+    expect(hdb.db.prepare("SELECT number FROM migrations ORDER BY number").all()).toEqual([{ number: 1 }, { number: 3 }]);
+    expect(hdb.db.prepare("SELECT tag FROM tags").all()).toEqual([{ tag: "seeded" }]);
+  });
+
+  it("applies a reserved lower number that lands after a higher one was applied, with a backup first", () => {
+    const dataDir = tempDataDir();
+    openHdb({ dataDir, appVersion: "1.0.0", migrations: [fakeOne, fakeThree] }).close();
+    const hdb = open(dataDir, [fakeOne, fakeTwo, fakeThree], "1.1.0");
+    expect(hdb.schemaVersion).toBe(3);
+    expect(hdb.db.prepare("SELECT number FROM migrations ORDER BY number").all()).toEqual([{ number: 1 }, { number: 2 }, { number: 3 }]);
+    expect(hdb.db.prepare("SELECT name FROM sqlite_master WHERE name = 'notes'").all()).toEqual([{ name: "notes" }]);
+    expect(hdb.backupFile).not.toBeNull();
+    // Opening again finds nothing pending.
+    hdb.close();
+    const again = open(dataDir, [fakeOne, fakeTwo, fakeThree], "1.1.0");
+    expect(again.backupFile).toBeNull();
+    expect(again.db.prepare("SELECT count(*) AS n FROM migrations").get()).toEqual({ n: 3 });
+  });
+
+  it("refuses a database that applied a number the code does not have, even below the latest", () => {
+    const dataDir = tempDataDir();
+    openHdb({ dataDir, appVersion: "1.0.0", migrations: [fakeOne, fakeTwo, fakeThree] }).close();
+    let error: unknown;
+    try {
+      openHdb({ dataDir, appVersion: "1.0.0", migrations: [fakeOne, fakeThree] });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(HdbOpenError);
+    expect((error as HdbOpenError).code).toBe("unknown_migration");
+    expect((error as Error).message).toContain("0002_fake_notes");
   });
 
   it("makes a table append-only: UPDATE and DELETE are rejected, INSERT still works", () => {
