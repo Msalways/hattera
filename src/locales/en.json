@@ -2583,6 +2583,8 @@
   "engines.detection.noFolder": "No such folder",
   "engines.detection.timedOut": "Timed out",
   "engines.detection.skipped": "Not asked",
+  "engines.catalog.noModels": "Available, no models",
+  "engines.catalog.noModelsBody": "This engine runs, but its model list is empty, so no bot or role can use it yet. Hattera checks again on its own.",
   "engines.claudeUpdated": "Claude updated — {version}",
   "engines.account.add": "Add Claude account",
   "engines.account.name": "Account name",

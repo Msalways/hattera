@@ -312,6 +312,16 @@ function EngineRow({ instance }: { instance: InstanceInfo }) {
       {engineReady(instance) && (providerAccountForm(instance.driverKind, instance.instanceId, instance.accountSetup)
         ? <details className="mt-3"><summary className="cursor-pointer text-[12px] text-ink-secondary">{t("engineSetup.account.change")}</summary><ProviderAccountSetup instance={instance} /></details>
         : <ApiKeyEngineManage instance={instance} className="mt-3" />)}
+      {instance.snapshot.state === "available" && instance.catalog?.models === 0 && (
+        <div role="status" data-catalog-state={instance.catalog.state} className="mt-3 flex gap-1.5 rounded-lg border border-warning/25 bg-warning/10 px-2.5 py-2 text-[12px] leading-relaxed text-warning">
+          <TriangleAlert size={13} className="mt-0.5 shrink-0" />
+          <span>
+            <span className="font-medium">{t("engines.catalog.noModels")}</span>
+            {instance.catalog.reason && <span className="block">{instance.catalog.reason}</span>}
+            <span className="block">{t("engines.catalog.noModelsBody")}</span>
+          </span>
+        </div>
+      )}
       {instance.snapshot.update && <EngineUpdateNotice update={instance.snapshot.update} instance={instance} className="mt-3" />}
       {instance.snapshot.warning && <EngineWarningNotice warning={instance.snapshot.warning} className="mt-3" />}
       {instance.claudeAccount && !instance.accountProfile?.isolated && <ClaudeAccountSettings instance={instance} />}

@@ -929,6 +929,9 @@ export interface InstanceInfo {
   /** Where the engine's binary was looked for and what each place gave
    * (P1-18). Absent for an engine without a binary. */
   detection?: import("../../shared/routing").DetectionReport;
+  /** What the engine's last model-list probe gave (P1-19); null for an
+   * instance that is not live. */
+  catalog?: import("../../shared/routing").CatalogState | null;
   /** Server-owned Claude profile; a saved directory does not prove sign-in. */
   claudeAccount?: { configDir: string; signInCommand: string; signInShell: "powershell" | "sh"; isDefault: boolean };
   /** This engine can leave large temporary files behind on this server

@@ -244,11 +244,18 @@ function tiersFor(role: RolePolicy, profile: RouteProfile, poolTiers: readonly s
   return profile.tier === undefined ? allowed : allowed.filter((tier) => tier === profile.tier);
 }
 
+/** Why a ready engine serves nothing: its catalog has no models (P1-19). */
+function noModelsDetail(engine: EngineCapability): string {
+  const reason = engine.catalog?.reason;
+  return `engine ${engine.instanceId} is available but lists no models${reason ? `: ${reason}` : ""}`;
+}
+
 /** The first reason an entry cannot serve the role, or null. */
 function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, facts: ModelFacts | null, headroom: Headroom,
   role: RolePolicy, constraints: RouteConstraints, now: number): { code: ExclusionCode; detail: string } | null {
   if (entry.status !== "in_pool") return { code: "removed", detail: "the owner removed it from the pool" };
   if (!engine || engine.state !== "ready") return { code: "not-ready", detail: entry.unavailableReason ?? engine?.reason ?? `engine ${entry.instanceId} is not ready` };
+  if (engine.catalog?.models === 0) return { code: "no-models", detail: noModelsDetail(engine) };
   if (!entry.available) return { code: "no-models", detail: entry.unavailableReason ?? `engine ${entry.instanceId} does not offer ${entry.model}` };
   const { required } = role;
   if (required.images && engine.images !== true) return { code: "capability", detail: engine.images === null ? "image input is not declared" : "no image input" };
@@ -333,6 +340,13 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
       ownVendor: requester !== null && entry.vendor === requester,
       reasons: preferredClash ? [`diversity-preferred: ${preferredClash}`] : [],
     });
+  }
+  // A ready engine with no models has no pool entry to exclude: it is
+  // excluded on its own, so "available, no models" is never silent (P1-19).
+  const pooled = new Set(world.pool.entries.map((entry) => entry.instanceId));
+  for (const engine of world.engines) {
+    if (engine.state !== "ready" || engine.catalog?.models !== 0 || pooled.has(engine.instanceId)) continue;
+    excluded.push({ key: { instanceId: engine.instanceId, model: "", variant: "" }, vendor: null, tier: "", code: "no-models", detail: noModelsDetail(engine) });
   }
   const context: RankContext = { defaultTierIndex: world.pool.tiers.indexOf(role.defaultTier), accountUses: uses.accounts, vendorUses: uses.vendors };
   scored.sort((a, b) => {

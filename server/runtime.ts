@@ -565,6 +565,7 @@ import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./
 import { pickRoleBot, runsTodayOf } from "./routing/role-target.ts";
 import type { RouterWorld } from "./routing/router.ts";
 import { createModelChanges } from "./routing/model-changes.ts";
+import { createCatalogRefresher, registryCatalogSource } from "./routing/catalog-refresh.ts";
 import { installedPlaybookInstructions } from "./installed-playbooks.ts";
 import { createBotPackageExport, createLibraryPackageExport, createTeamPackageExport, picture as sharedPicture, TeamExportError, type ExportablePackageSkill, type TeamExportSkip } from "./package-export.ts";
 import { importPackageDocument, importTeamManifest, PackageImportError, type PackageImportDeps, type PackageImportResult } from "./package-import.ts";
@@ -4112,6 +4113,20 @@ if (routingSpineEnabled(cfg)) {
   } catch (error) {
     console.error(`[routing-spine] not started: ${error instanceof Error ? error.message : String(error)}`);
   }
+}
+// Detection passes and catalog re-probes (P1-18, P1-19): a pass every few
+// minutes notices an engine that became available and probes its model list
+// then and on a schedule, so a catalog that timed out at boot fills without a
+// restart. Part of the routing spine: passes do nothing while it is off.
+{
+  const engines = registryCatalogSource(registry);
+  createCatalogRefresher({ ...engines, engines: async () => (currentRoutingSpine() ? engines.engines() : []) }, {
+    onProbed: () => {
+      const spine = currentRoutingSpine();
+      if (spine) syncedSpinePool(spine);
+      broadcast({ kind: "config", ...configStatus() });
+    },
+  }).start();
 }
 const teamComputers = new TeamComputers(join(DATA_DIR, "team-computers.json"), ENVIRONMENT_ID);
 let followupsReady = false;

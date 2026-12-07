@@ -7,7 +7,7 @@
 
 import type { AllowanceCapability } from "./awareness/allowance-kit.ts";
 import type { ApprovalMode } from "../shared/approval-mode.ts";
-import type { CapabilityFact, FactProvenance, LoginNeed } from "../shared/routing.ts";
+import type { CapabilityFact, CatalogState, FactProvenance, LoginNeed } from "../shared/routing.ts";
 import type { ToolScope } from "../shared/tool-scope.ts";
 import type { EffortLevel } from "../shared/wire.ts";
 import type {
@@ -575,6 +575,8 @@ export interface ProviderInstance {
   readonly models: ModelCatalog;
   /** Refresh a live catalog without recreating the provider instance. */
   readonly refreshModels?: () => Promise<void>;
+  /** What the last catalog probe gave (P1-19), for a driver that probes. */
+  readonly catalogState?: () => CatalogState;
   /** Set on a later start while the catalog served from the last run is
    * still refreshing. A turn awaits it; listen does not. */
   readonly startupModelRefresh?: Promise<void>;

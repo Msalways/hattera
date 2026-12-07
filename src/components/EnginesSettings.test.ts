@@ -502,3 +502,30 @@ describe("Settings → Engines → detection report", () => {
     expect(advancedTag(html)).not.toContain(' open=""');
   });
 });
+
+// P1-19: an engine that runs but lists no models says so, with the probe's reason.
+describe("Settings → Engines → available, no models", () => {
+  const renderCatalog = (catalog: InstanceInfo["catalog"], models: InstanceInfo["models"]["options"] = []) => {
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("navigator", { userAgent: "Linux" });
+    fixture.bots = [];
+    fixture.instances = [{
+      instanceId: "opencode", driverKind: "opencodeGo", displayName: "OpenCode", cliDefault: "opencode",
+      snapshot: { state: "available", authenticated: true, version: "1.0.0" },
+      models: { default: models[0]?.id ?? "", options: models }, catalog,
+    }];
+    return renderToStaticMarkup(createElement(EnginesSettings));
+  };
+
+  it("shows available, no models with the probe's reason", () => {
+    const html = renderCatalog({ state: "probe_failed", reason: "OpenCode did not list its models within 180 seconds.", observedAt: 1, models: 0 });
+    expect(html).toContain("Available, no models");
+    expect(html).toContain("OpenCode did not list its models within 180 seconds.");
+    expect(html).toContain("Hattera checks again on its own");
+  });
+
+  it("says nothing of the kind while the engine lists models", () => {
+    const html = renderCatalog({ state: "ok", reason: null, observedAt: 1, models: 1 }, [{ id: "fixture/one", label: "One" }]);
+    expect(html).not.toContain("Available, no models");
+  });
+});

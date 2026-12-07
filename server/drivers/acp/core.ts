@@ -81,7 +81,7 @@ import type {
 import { newEventId, newId, TurnNotStartedError } from "../../contracts.ts";
 import { augmentedPath, locateCli } from "../../env-path.ts";
 import { supportsApprovalMode } from "../../../shared/approval-mode.ts";
-import type { LoginNeed } from "../../../shared/routing.ts";
+import type { CatalogState, LoginNeed } from "../../../shared/routing.ts";
 import { MAX_QUESTION_TEXT, parseAskQuestions, parseChoices, questionAnswersByQuestion } from "../../../shared/ask-question.ts";
 
 import { appendNative } from "../native.ts";
@@ -720,6 +720,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       // Models this account itself offered (see sessionModelEnv): the
       // discovered catalog, never the static one, or a live session's list.
       let accountModels: ReadonlySet<string> | null = null;
+      // What the last probe gave (P1-19): a failed or empty probe keeps the
+      // last usable catalog, and says so instead of going quiet.
+      let catalogProbe: Omit<CatalogState, "models"> = { state: models.options.length ? "ok" : "empty",
+        reason: models.options.length ? null : `${support.displayName} has not listed its models yet.`, observedAt: null };
       const refreshModels = async () => {
         if (!support.resolveModels) return;
         try {
@@ -727,9 +731,13 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           if (resolved.options.length) {
             models = resolved;
             accountModels = new Set(resolved.options.map((option) => option.id));
+            catalogProbe = { state: "ok", reason: null, observedAt: Date.now() };
+          } else {
+            catalogProbe = { state: "empty", reason: `${support.displayName} answered with no models.`, observedAt: Date.now() };
           }
-        } catch {
+        } catch (error) {
           // Keep the last usable catalog when an optional discovery source is down.
+          catalogProbe = { state: "probe_failed", reason: error instanceof Error ? error.message : String(error), observedAt: Date.now() };
         }
         try { writeStartupModelCache(instanceId, models); } catch { /* derived cache */ }
       };
@@ -2454,6 +2462,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           return models;
         },
         refreshModels: support.resolveModels ? refreshModels : undefined,
+        ...(support.resolveModels ? { catalogState: (): CatalogState => ({ ...catalogProbe, models: models.options.length }) } : {}),
         ...(startupModelRefresh ? { startupModelRefresh } : {}),
         ...(deviceSignIn ? {
           startAuthentication: () => deviceSignIn.start(),

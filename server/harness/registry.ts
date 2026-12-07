@@ -5,7 +5,7 @@
 // compatible — do not remove it); dispose tears an instance down without
 // touching its siblings.
 import { detectCli, findCliCandidates, lookUpInLoginShell } from "../env-path.ts";
-import type { DetectionReport } from "../../shared/routing.ts";
+import type { CatalogState, DetectionReport } from "../../shared/routing.ts";
 import { clearObservedMetrics } from "../account-metrics.ts";
 import { installNpmEngine, npmAvailable, serverInstallFor } from "../engine-install.ts";
 import { installOfficialEngine, officialEngineFor } from "../official-engine-install.ts";
@@ -242,6 +242,17 @@ export class ProviderRegistry {
     return [...this.byId.values()].flatMap((e) => (e.live ? [e.live] : []));
   }
 
+  /** What the instance's last catalog probe gave (P1-19). A driver that
+   * ships its catalog rather than probing it reports none, so the state is
+   * read from the catalog itself. Null for an instance that is not live. */
+  catalogState(instanceId: InstanceId): CatalogState | null {
+    const instance = this.get(instanceId);
+    if (!instance) return null;
+    if (instance.catalogState) return instance.catalogState();
+    const models = instance.models.options.length;
+    return { state: models ? "ok" : "empty", reason: models ? null : "This engine lists no models.", observedAt: null, models };
+  }
+
   async refreshModels(instanceId: InstanceId): Promise<boolean> {
     const instance = this.get(instanceId);
     if (!instance) return false;
@@ -434,6 +445,7 @@ export class ProviderRegistry {
             // case where the detected-path dropdown matters most
             cliCandidates: candidatesFor(driver),
             detection: this.detection(entry.instanceId, driver, { state: "unavailable", reason: entry.shadow.reason }),
+            catalog: null,
           };
         }
         const inst = entry.live;
@@ -479,6 +491,7 @@ export class ProviderRegistry {
           // newly installed CLI shows up on the next refresh.
           cliCandidates: candidatesFor(driver),
           detection: this.detection(inst.instanceId, driver, snapshot),
+          catalog: this.catalogState(inst.instanceId),
         };
       }),
     );

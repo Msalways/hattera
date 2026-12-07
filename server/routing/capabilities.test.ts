@@ -60,6 +60,7 @@ describe("engineCapability", () => {
       agentsMcp: null,
       place: "host",
       provenance: {},
+      catalog: null,
     });
   });
 

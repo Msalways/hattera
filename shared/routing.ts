@@ -52,10 +52,13 @@ export interface EngineCapability {
   place: EnginePlace;
   /** Facts that rest on a schema rather than a seen run; empty otherwise. */
   provenance: Partial<Record<CapabilityFact, FactProvenance>>;
+  /** What the last catalog probe gave (P1-19); null when nobody read it. An
+   * available engine whose catalog has no models is excluded as `no-models`. */
+  catalog?: CatalogState | null;
 }
 
 /** The facts that can carry a provenance. */
-export type CapabilityFact = Exclude<keyof EngineCapability, "instanceId" | "driverKind" | "state" | "reason" | "place" | "provenance">;
+export type CapabilityFact = Exclude<keyof EngineCapability, "instanceId" | "driverKind" | "state" | "reason" | "place" | "provenance" | "catalog">;
 
 /** GET /api/routing/engines */
 export interface EngineCapabilitiesResponse {
@@ -258,4 +261,24 @@ export interface DetectionReport {
   /** The binary a turn runs: the first one found, or the owner's. */
   chosen: string | null;
   checkedAt: number;
+}
+
+// ── Catalog state (P1-19) ──────────────────────────────────────────────
+
+/** What an engine's last model-list probe gave: models, none at all, or no
+ * answer. */
+export type CatalogStateKind = "ok" | "empty" | "probe_failed";
+
+/** An engine's model catalog as its last probe left it. An available engine
+ * whose catalog has no models is "available, no models": shown with the
+ * reason, and the router excludes it with `no-models`. */
+export interface CatalogState {
+  state: CatalogStateKind;
+  /** Why the catalog is empty or the probe failed; null when it is ok. */
+  reason: string | null;
+  /** When the last probe answered or failed; null for a catalog the driver
+   * ships rather than probes. */
+  observedAt: number | null;
+  /** Models the engine offers now. A failed probe keeps the last list. */
+  models: number;
 }

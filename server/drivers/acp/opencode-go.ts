@@ -20,9 +20,6 @@ import { execCli, killCliTree, spawnCli } from "../../procs.ts";
  * exactly what broke bots when Zen retired `x-preview-f-free`. */
 const NO_MODELS: ModelCatalog = { default: "", options: [] };
 
-/** The last catalog each OpenCode binary reported, so a failed refresh keeps
- * a usable picker and the setup check needs no process of its own. */
-const lastSuccessfulCatalog = new Map<string, ModelCatalog>();
 /** Zen prices from `models --verbose` (V1): cost 0 means free. V2 prints no
  * metadata, so an id ending in `-free` is the fallback signal. */
 const freeModels = new Set<string>();
@@ -406,7 +403,8 @@ export async function probeOpenCodeSession(
 }
 
 /** Ask the same OpenCode binary that will run ACP for its effective catalog.
- * The ACP session lists the models this environment actually offers. Run
+ * The ACP session lists the models this environment actually offers. Throws
+ * with a reason when OpenCode gives no list at all. Run
  * only one OpenCode process at a time: simultaneous probes compete for the
  * tiny CPU on free hosts and can both time out. OpenCode 1's verbose listing
  * is a fallback when ACP cannot answer; OpenCode 2 rejects that flag. */
@@ -426,16 +424,21 @@ export async function discoverOpenCodeModels(
     options: withPrices(live.options),
   };
   if (!catalog && !timedOut) {
-    try { catalog = parseOpenCodeModelsOutput(await runOpenCodeModelsVerbose(cli, environment)); } catch { /* keep last good list */ }
+    try { catalog = parseOpenCodeModelsOutput(await runOpenCodeModelsVerbose(cli, environment)); } catch { /* reported below */ }
   }
-  if (!catalog) return lastSuccessfulCatalog.get(cli) ?? NO_MODELS;
-  lastSuccessfulCatalog.set(cli, catalog);
+  // No answer is a failed probe, said as such (P1-19): the driver keeps the
+  // instance's last usable list and shows why it could not refresh it. The
+  // CLI's own output is never echoed into Settings.
+  if (!catalog) {
+    throw new Error(timedOut
+      ? `OpenCode did not list its models within ${DISCOVERY_TIMEOUT_MS / 1000} seconds.`
+      : `OpenCode could not list its models. Run \`${cli} models\` on the server to see why.`);
+  }
   return catalog;
 }
 
 export function resetOpenCodeModelCache() {
   discoveryFolder = null;
-  lastSuccessfulCatalog.clear();
   freeModels.clear();
   paidModels.clear();
   paidPrices.clear();
