@@ -1108,6 +1108,37 @@ describe("PiDriver turns (fake CLI)", () => {
     expect(done).toMatchObject({ ok: true, stopReason: "cancelled" });
   });
 
+  // P1-07: two bots on one engine instance in one group thread each get a
+  // session key, so each runs in its own pi process and stops on its own.
+  it("runs two session keys on one thread in two processes, and stops only the key it is asked to", async () => {
+    const dump = join(mkdtempSync(join(tmpdir(), "omb-pi-two-keys-")), "dump.jsonl");
+    await create("permission", { FAKE_PI_DUMP: dump });
+    // every pi process this instance has started, in launch order (the model
+    // catalog probe included)
+    const pids = () => [...new Set(readFileSync(dump, "utf8").split("\n").filter(Boolean)
+      .map((line) => (JSON.parse(line) as { pid?: number }).pid).filter((pid) => pid !== undefined))];
+    const threadId = "t-pi-two-keys";
+    const a = await instance.adapter.sendTurn({ threadId, sessionKey: "run-a", text: "a" });
+    await recorder.until((e) => e.type === "request.opened" && e.turnId === a.turnId);
+    const afterA = pids();
+    const b = await instance.adapter.sendTurn({ threadId, sessionKey: "run-b", text: "b" });
+    const openedB = await recorder.until((e) => e.type === "request.opened" && e.turnId === b.turnId);
+    // b launched a process of its own instead of being refused or joining a's
+    expect(pids()).toHaveLength(afterA.length + 1);
+    expect(instance.adapter.hasSession(threadId)).toBe(false);
+
+    await instance.adapter.interruptTurn("run-a");
+    expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === a.turnId)).toMatchObject({ stopReason: "cancelled", threadId });
+    expect(instance.adapter.hasSession("run-a")).toBe(false);
+    expect(instance.adapter.hasSession("run-b")).toBe(true);
+    expect(recorder.events.some((e) => e.type === "turn.completed" && e.turnId === b.turnId)).toBe(false);
+
+    // b's ask is still answerable by its key, and names the thread
+    await expect(instance.adapter.respondToRequest("run-b", openedB.requestId!, { behavior: "allow" })).resolves.toBe("allowed-once");
+    expect(recorder.events.find((e) => e.type === "request.resolved" && e.turnId === b.turnId)).toMatchObject({ threadId });
+    expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === b.turnId)).toMatchObject({ ok: true, threadId });
+  });
+
   it("writes models.json and set_model for a host::model inject pick", async () => {
     const home = mkdtempSync(join(tmpdir(), "omb-pi-turn-inject-"));
     const dump = join(home, "dump.jsonl");
