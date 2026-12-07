@@ -15,28 +15,38 @@
 // requester's vendor, so the router's own top pick is vendor-neutral.
 //
 // Quota seam: QuotaHeadroom is the interface this module reads headroom
-// through. P1-12 (server/routing/quota.ts, lane E) provides the real one;
-// until it merges, UNKNOWN_HEADROOM says "unknown" for every account, which
-// excludes nothing and ranks every entry the same on headroom.
+// through. The spine adapts P1-12's ledger (quota.ts `routerHeadroom`) to it,
+// with the owner's thresholds already applied; UNKNOWN_HEADROOM says
+// "unknown" for every account, which excludes nothing and ranks every entry
+// the same on headroom.
 import type { SelectableInstance } from "../default-model-selection.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { modelPriceOf, type EngineCapability, type ModelPrice, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 
 // ── Inputs ──────────────────────────────────────────────────────────────
 
-/** An account's quota position for a model, as P1-12 reports it. Every
- * field is null when unknown, never a default (model-routing invariant 6). */
+/** Why an account refuses a worker run: a limit in force, or the last share
+ * of the lead's account window, which only the lead may use. `until` is
+ * null when no end is known (the refusal lifts only on new evidence). */
+export interface QuotaRefusal {
+  reason: "limit" | "lead-reserve";
+  until: number | null;
+}
+
+/** An account's quota position for a worker run, as P1-12 reports it. Every
+ * number is null when unknown, never a default (model-routing invariant 6). */
 export interface Headroom {
   /** Share of the current window already used, 0 to 100. */
   usedPercent: number | null;
   /** When the current window resets (epoch ms). */
   resetsAt: number | null;
-  /** The account refuses work until then (a limit error, epoch ms). */
-  limitedUntil: number | null;
+  /** Above the owner's avoid threshold for worker runs: ranks last. */
+  low: boolean;
+  refusal: QuotaRefusal | null;
   observedAt: number | null;
 }
 
-/** The quota seam. quota.ts (P1-12) implements it at merge. */
+/** The quota seam. quota.ts (P1-12) implements it through `routerHeadroom`. */
 export interface QuotaHeadroom {
   headroom(key: PoolKey): Headroom;
   /** When the quota data was last read, for the decision record; null when
@@ -45,7 +55,7 @@ export interface QuotaHeadroom {
 }
 
 export const UNKNOWN_HEADROOM: QuotaHeadroom = {
-  headroom: () => ({ usedPercent: null, resetsAt: null, limitedUntil: null, observedAt: null }),
+  headroom: () => ({ usedPercent: null, resetsAt: null, low: false, refusal: null, observedAt: null }),
   snapshotAt: () => null,
 };
 
@@ -138,10 +148,11 @@ export interface CandidateList {
   quotaSnapshotAt: number | null;
 }
 
-// ── Policy values (phase-1-slices section 7, point 3), in one place ─────
+// ── Policy values (phase-1-slices section 7, point 3) ────────────────────
+// The owner-editable quota thresholds (avoid above, the lead's reserve) live
+// in the quota ledger's policy and arrive here applied, as `low` and
+// `refusal`.
 
-/** Avoid an account above this share of its window (question 22). */
-export const AVOID_ABOVE_PERCENT = 80;
 /** A window that resets within this long counts as headroom (question 21). */
 export const RESET_SOON_MS = 15 * 60_000;
 /** Below this share used, headroom is ample. */
@@ -208,7 +219,7 @@ const byKey: Comparator = (a, b) => compareText(a.entry.instanceId, b.entry.inst
 function headroomClass(headroom: Headroom, now: number): HeadroomClass {
   if (headroom.resetsAt !== null && headroom.resetsAt - now <= RESET_SOON_MS) return "ample";
   if (headroom.usedPercent === null) return "unknown";
-  if (headroom.usedPercent >= AVOID_ABOVE_PERCENT) return "low";
+  if (headroom.low) return "low";
   return headroom.usedPercent < AMPLE_BELOW_PERCENT ? "ample" : "some";
 }
 
@@ -245,12 +256,19 @@ function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, fac
   if (constraints.approvalMode && !engine.approvalModes?.includes(constraints.approvalMode)) {
     return { code: "approval-incompatible", detail: `the engine has no ${constraints.approvalMode} approval mode` };
   }
-  if (headroom.limitedUntil !== null && headroom.limitedUntil > now) {
-    return { code: "quota-limited", detail: `the account is limited until ${new Date(headroom.limitedUntil).toISOString()}` };
-  }
+  const { refusal } = headroom;
+  if (refusal && (refusal.until === null || refusal.until > now)) return { code: "quota-limited", detail: refusalDetail(refusal, headroom.usedPercent) };
   const clash = diversityClash(entry, role, constraints, true);
   if (clash) return { code: "diversity", detail: clash };
   return null;
+}
+
+function refusalDetail(refusal: QuotaRefusal, usedPercent: number | null): string {
+  const until = refusal.until === null ? null : new Date(refusal.until).toISOString();
+  if (refusal.reason === "lead-reserve") {
+    return `the rest of the account's window${usedPercent === null ? "" : ` (${usedPercent}% used)`} is kept for the lead${until ? ` until it resets at ${until}` : ""}`;
+  }
+  return until ? `the account is limited until ${until}` : "the account is limited, with no reset known: a new allowance read or a run that succeeds there lifts it";
 }
 
 /** A diversity rule this entry breaks (required ones only, or preferred ones

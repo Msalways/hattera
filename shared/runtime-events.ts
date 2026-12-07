@@ -198,7 +198,10 @@ export type RuntimeEvent = RuntimeEventBase &
     // longer on this Cloud, paused for now, or too little left for this
     // request); its engine stops offering itself only when used up or gone
     // (server/cloud-credit-provider.ts).
-    | { type: "runtime.error"; message: string; setup?: boolean; terminal?: boolean; claudeUpdate?: boolean; trialCredit?: "used_up" | "ended" | "paused" | "too_low" }
+    // `quotaResetsAt`: the account's usage limit refused the turn and the
+    // engine reported when that window resets (epoch milliseconds); the
+    // quota ledger keeps the account limited until then (P1-12).
+    | { type: "runtime.error"; message: string; setup?: boolean; terminal?: boolean; claudeUpdate?: boolean; trialCredit?: "used_up" | "ended" | "paused" | "too_low"; quotaResetsAt?: number }
     /** Something the person should know that did not fail the turn — for
      * example, a saved model the engine no longer offers was replaced. */
     | { type: "runtime.notice"; message: string }

@@ -122,7 +122,7 @@ describe("router candidates (P1-13)", () => {
         capability("strict", { approvalModes: ["ask"] }), capability("limited"), capability("fine"),
       ],
       contextWindows: { "small/short": 8_000, "fine/ok": 200_000, "blind/no-images": 200_000, "bare/no-tools": 200_000, "strict/no-full": 200_000, "limited/out": 200_000 },
-      headroom: { limited: { limitedUntil: NOW + 60_000 }, fine: { limitedUntil: NOW - 60_000 } },
+      headroom: { limited: { refusal: { reason: "limit", until: NOW + 60_000 } }, fine: { refusal: { reason: "limit", until: NOW - 60_000 } } },
     }), role("builder", { required: { images: true, minContext: 100_000, toolScope: "mcp" } }), {}, { approvalMode: "full" });
     expect(Object.fromEntries(list.excluded.map((excluded) => [excluded.key.instanceId, excluded.code]))).toEqual({
       gone: "removed", empty: "no-models", blind: "capability", small: "capability", bare: "tool-scope", strict: "approval-incompatible", limited: "quota-limited",
@@ -147,7 +147,7 @@ describe("router candidates (P1-13)", () => {
     expect(order({ verified: ["acct-c/three"] })).toEqual(["acct-c", "acct-a", "acct-b"]);
     // Little left and a reset far away ranks below unknown; a reset within
     // the wait window counts as headroom.
-    expect(order({ headroom: { "acct-a": { usedPercent: 95, resetsAt: NOW + 3 * 3_600_000 }, "acct-b": { usedPercent: 95, resetsAt: NOW + 5 * 60_000 } } }))
+    expect(order({ headroom: { "acct-a": { usedPercent: 95, low: true, resetsAt: NOW + 3 * 3_600_000 }, "acct-b": { usedPercent: 95, low: true, resetsAt: NOW + 5 * 60_000 } } }))
       .toEqual(["acct-b", "acct-c", "acct-a"]);
     expect(order({ prices: { "acct-a/one": metered(3, 15), "acct-b/two": { basis: "free" } } })).toEqual(["acct-b", "acct-c", "acct-a"]);
     expect(order({ prices: { "acct-a/one": metered(3, 15), "acct-b/two": metered(1, 5), "acct-c/three": metered(3, 15) } })).toEqual(["acct-b", "acct-a", "acct-c"]);
@@ -229,11 +229,23 @@ describe("router decision (P1-13)", () => {
 
   it("an account limited until later is excluded with quota-limited", () => {
     const pool = world({ entries: [entry("acct-a", "a-mid", "vendor-a", "standard"), entry("acct-b", "b-mid", "vendor-b", "standard")],
-      headroom: { "acct-b": { limitedUntil: NOW + 3_600_000 } } });
+      headroom: { "acct-b": { refusal: { reason: "limit", until: NOW + 3_600_000 } } } });
     const decided = decide(pool, { role: role("builder"), ...lead({ requesterVendor: null }) });
     expect(decided.ok && decided.decision.chosen.instanceId).toBe("acct-a");
     expect(decided.ok && decided.decision.excluded).toEqual([expect.objectContaining({ key: { instanceId: "acct-b", model: "b-mid", variant: "" }, code: "quota-limited" })]);
     expect(decided.ok && decided.decision.quotaSnapshotAt).toBe(NOW - 1_000);
+  });
+
+  it("a limit with no known end, and the lead's reserve, exclude with quota-limited and say which", () => {
+    const list = candidates(world({
+      entries: [entry("acct-a", "a-mid", "vendor-a", "standard"), entry("acct-b", "b-mid", "vendor-b", "standard"), entry("acct-c", "c-mid", "vendor-c", "standard")],
+      headroom: { "acct-a": { refusal: { reason: "limit", until: null } }, "acct-b": { usedPercent: 85, refusal: { reason: "lead-reserve", until: NOW + 3_600_000 } } },
+    }), role("builder"));
+    expect(list.candidates.map((candidate) => candidate.key.instanceId)).toEqual(["acct-c"]);
+    expect(list.excluded).toEqual([
+      expect.objectContaining({ key: { instanceId: "acct-a", model: "a-mid", variant: "" }, code: "quota-limited", detail: expect.stringContaining("no reset known") }),
+      expect.objectContaining({ key: { instanceId: "acct-b", model: "b-mid", variant: "" }, code: "quota-limited", detail: expect.stringContaining("kept for the lead") }),
+    ]);
   });
 
   it("spreads two parallel builder decisions across two accounts when headroom is equal", () => {

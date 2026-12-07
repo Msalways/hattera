@@ -2,10 +2,14 @@
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { parseStoredConfig, routingSpineEnabled, type AppConfig } from "../config.ts";
-import { currentRoutingSpine, startRoutingSpine, stopRoutingSpine } from "./spine.ts";
+import type { SelectableInstance } from "../default-model-selection.ts";
+import type { PlanProviderRow, PlanWindow } from "../plan-usage.ts";
+import { engineCapability } from "./capabilities.ts";
+import { candidates } from "./router.ts";
+import { currentRoutingSpine, noteTurnError, startRoutingSpine, stopRoutingSpine } from "./spine.ts";
 
 afterEach(() => stopRoutingSpine());
 
@@ -53,5 +57,68 @@ describe("routing spine lifecycle", () => {
     const dataDir = mkdtempSync(join(tmpdir(), "omb-spine-"));
     startRoutingSpine({ dataDir, appVersion: "1.2.3" });
     expect(() => startRoutingSpine({ dataDir, appVersion: "1.2.3" })).toThrow(/already started/);
+  });
+});
+
+describe("routing spine quota hooks (P1-12)", () => {
+  const emptyRead = { fetchedAt: new Date().toISOString(), providers: [] };
+
+  it("reads allowance at start and again after a quota failure, and marks that account limited", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-spine-"));
+    const readAllowance = vi.fn(async () => emptyRead);
+    const spine = startRoutingSpine({ dataDir, appVersion: "1.2.3", readAllowance, allowanceMinGapMs: 0 });
+    await vi.waitFor(() => expect(readAllowance).toHaveBeenCalledTimes(1));
+    const resetsAt = Date.now() + 3_600_000;
+    noteTurnError("instance-a", "This account has reached its weekly limit, which resets tomorrow.", resetsAt);
+    expect(spine.quota.headroom("instance-a")).toMatchObject({ status: "limited", until: resetsAt });
+    await vi.waitFor(() => expect(readAllowance).toHaveBeenCalledTimes(2));
+  });
+
+  it("ignores errors that are not quota failures", () => {
+    const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-spine-")), appVersion: "1.2.3" });
+    noteTurnError("instance-a", "API Error: 400 invalid request", null);
+    expect(spine.quota.headroom("instance-a")).toMatchObject({ status: "unknown" });
+  });
+
+  it("does nothing while the spine is off", () => {
+    expect(() => noteTurnError("instance-a", "usage limit reached", null)).not.toThrow();
+  });
+});
+
+describe("routing spine: the router reads the quota ledger (P1-12 into P1-13)", () => {
+  // Neutral placeholders: routing code and its tests name no real engine.
+  const ACCOUNTS = ["account-ok", "account-low", "account-limited", "account-lead"];
+  const engines: SelectableInstance[] = ACCOUNTS.map((instanceId) => ({
+    instanceId, driverKind: `${instanceId}-driver`, snapshot: { state: "available", authenticated: true }, models: { default: "model-x", options: [{ id: "model-x", label: "model-x" }] },
+  }));
+  const closed: PlanWindow = { available: false, remainingPercent: null, usedPercent: null, resetsAt: null };
+  const fiveHour = (account: string, usedPercent: number, resetsAt: number): PlanProviderRow => ({
+    id: account, name: account, driver: "driver-a", plan: null, ok: true, error: null, extra: [], models: [], weekly: closed,
+    fiveHour: { available: true, usedPercent, remainingPercent: 100 - usedPercent, resetsAt: new Date(resetsAt).toISOString() },
+  });
+
+  it("excludes a limited account and the lead's reserved one with quota-limited, and ranks a low one after an ok one", () => {
+    const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-spine-")), appVersion: "1.2.3" });
+    spine.pool.sync(engines);
+    spine.pool.patch({ entries: ACCOUNTS.map((instanceId) => ({ instanceId, model: "model-x", tier: "standard" })) });
+    const pool = spine.pool.list(engines);
+    spine.roles.setLead({ selection: { instanceId: "account-lead", model: "model-x" } }, { pool, facts: () => ({ effortLevels: null, variants: [] }) });
+    const now = Date.now();
+    const resetsAt = now + 2 * 3_600_000;
+    spine.quota.recordVendorRead({ fetchedAt: new Date(now).toISOString(), providers: [
+      fiveHour("account-ok", 30, resetsAt), fiveHour("account-low", 85, resetsAt), fiveHour("account-lead", 85, resetsAt),
+    ] });
+    noteTurnError("account-limited", "You've hit your usage limit for this session.", null);
+
+    const builder = spine.roles.get("builder", { chiefBotIds: [] })!;
+    const list = candidates({
+      pool, engines: engines.map((engine) => engineCapability(engine, null)), models: () => null, quota: spine.headroom, now,
+    }, { ...builder, allowedTiers: ["standard"], required: {} });
+    expect(list.candidates.map((candidate) => [candidate.key.instanceId, candidate.headroom])).toEqual([["account-ok", "ample"], ["account-low", "low"]]);
+    expect(Object.fromEntries(list.excluded.map((excluded) => [excluded.key.instanceId, [excluded.code, excluded.detail]]))).toEqual({
+      "account-lead": ["quota-limited", expect.stringContaining("kept for the lead")],
+      "account-limited": ["quota-limited", expect.stringContaining("no reset known")],
+    });
+    expect(list.quotaSnapshotAt).toEqual(expect.any(Number));
   });
 });

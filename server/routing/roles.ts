@@ -12,6 +12,9 @@
 //   the owner route only; the router reads them and never writes them.
 // - A lead selection or backup must be an in-pool entry when it is set. If
 //   the owner later removes that entry, reads show it as out of the pool.
+// - Each change of the lead's selection or of a backup position is one
+//   `person` row in the ModelChange ledger (P1-09), scope `lead`, written in
+//   the same transaction as the change.
 import type { DatabaseSync } from "node:sqlite";
 
 import type {
@@ -27,6 +30,7 @@ import type {
   RolesResponse,
 } from "../../shared/routing.ts";
 import type { EngineFacts } from "./delegate.ts";
+import { LEAD_SELECTION_SCOPE_ID, leadBackupScopeId, type ModelChangeLedger, type NewModelChange } from "./model-changes.ts";
 import { inTransaction } from "./transaction.ts";
 
 /** The role the lead's constant selection belongs to. */
@@ -71,6 +75,9 @@ export interface RoleStore {
   edit(patch: RolesPatch, context: RoleEditContext & LeadEditContext): void;
   /** Every tier some role names, so the pool keeps those labels. */
   tiersInUse(): string[];
+  /** The accounts (engine instance ids) of the lead's selection and
+   * backups, whose last share of quota is kept for the lead. */
+  leadAccounts(): string[];
 }
 
 interface RoleRow {
@@ -105,8 +112,20 @@ function checkTierList(tiers: readonly string[], value: readonly string[], field
   return tiers.filter((tier) => value.includes(tier));
 }
 
-export function createRoleStore(hdb: { db: DatabaseSync }, now: () => number = Date.now): RoleStore {
+/** Only the owner route sets the lead's selection (the router never does). */
+const LEAD_EDIT_ORIGIN = { source: "person", actor: "person" } as const;
+
+export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<ModelChangeLedger, "append">, now: () => number = Date.now): RoleStore {
   const { db } = hdb;
+  const storedLead = () => {
+    const stored = db.prepare("SELECT selection_json, backups_json, updated_at FROM lead_selection WHERE id = 1").get() as
+      { selection_json: string | null; backups_json: string; updated_at: number | null };
+    return {
+      selection: stored.selection_json === null ? null : JSON.parse(stored.selection_json) as LeadSelection,
+      backups: JSON.parse(stored.backups_json) as LeadSelection[],
+      updatedAt: stored.updated_at === null ? null : Number(stored.updated_at),
+    };
+  };
   const rows = () => db.prepare("SELECT * FROM role_policy ORDER BY role_id").all() as unknown as RoleRow[];
   const row = (roleId: string) => db.prepare("SELECT * FROM role_policy WHERE role_id = ?").get(roleId) as RoleRow | undefined;
   const botsOf = (roleId: string) => (db.prepare("SELECT bot_id FROM bot_roles WHERE role_id = ? ORDER BY bot_id").all(roleId) as { bot_id: string }[]).map((bound) => bound.bot_id);
@@ -207,12 +226,11 @@ export function createRoleStore(hdb: { db: DatabaseSync }, now: () => number = D
       });
     },
     lead(pool) {
-      const stored = db.prepare("SELECT selection_json, backups_json, updated_at FROM lead_selection WHERE id = 1").get() as
-        { selection_json: string | null; backups_json: string; updated_at: number | null };
+      const stored = storedLead();
       return {
-        selection: stored.selection_json === null ? null : view(JSON.parse(stored.selection_json) as LeadSelection, pool),
-        backups: (JSON.parse(stored.backups_json) as LeadSelection[]).map((backup) => view(backup, pool)),
-        updatedAt: stored.updated_at === null ? null : Number(stored.updated_at),
+        selection: stored.selection === null ? null : view(stored.selection, pool),
+        backups: stored.backups.map((backup) => view(backup, pool)),
+        updatedAt: stored.updatedAt,
       };
     },
     setLead(lead, context) {
@@ -226,8 +244,19 @@ export function createRoleStore(hdb: { db: DatabaseSync }, now: () => number = D
       });
       if (!selection && backups.length) throw new RoleEditError(400, "backups need a lead selection to back up");
       inTransaction(db, () => {
+        const before = storedLead();
         db.prepare("UPDATE lead_selection SET selection_json = ?, backups_json = ?, updated_at = ? WHERE id = 1")
           .run(selection ? JSON.stringify(selection) : null, JSON.stringify(backups), now());
+        const changes: NewModelChange[] = [];
+        const compare = (scopeId: string, from: LeadSelection | null, to: LeadSelection | null) => {
+          if (JSON.stringify(from) === JSON.stringify(to)) return;
+          changes.push({ scope: "lead", scopeId, from, to, ...LEAD_EDIT_ORIGIN, reason: null, runId: null });
+        };
+        compare(LEAD_SELECTION_SCOPE_ID, before.selection, selection);
+        for (let index = 0; index < Math.max(before.backups.length, backups.length); index += 1) {
+          compare(leadBackupScopeId(index), before.backups[index] ?? null, backups[index] ?? null);
+        }
+        modelChanges.append(changes);
       });
     },
     edit(patch, context) {
@@ -244,6 +273,10 @@ export function createRoleStore(hdb: { db: DatabaseSync }, now: () => number = D
         for (const tier of JSON.parse(found.high_risk_tiers_json) as string[]) used.add(tier);
       }
       return [...used].sort();
+    },
+    leadAccounts() {
+      const { selection, backups } = storedLead();
+      return [...new Set((selection ? [selection, ...backups] : backups).map((chosen) => chosen.instanceId))];
     },
   };
 }

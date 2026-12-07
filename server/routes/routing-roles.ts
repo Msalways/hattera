@@ -15,6 +15,7 @@ import { syncedPool } from "./routing-pool.ts";
 import type { PoolContext, PoolStore } from "../routing/pool.ts";
 import { RoleEditError, type RoleStore } from "../routing/roles.ts";
 import type { RolesPatch, RolesResponse } from "../../shared/routing.ts";
+import { EFFORT_LEVELS } from "../../shared/wire.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface RoutingRolesDeps extends PoolContext {
@@ -35,7 +36,7 @@ const PATH = "/api/routing/roles";
 
 const label = z.string().trim().min(1).max(80);
 const tierList = z.array(label).max(12);
-const selection = z.strictObject({ instanceId: label, model: z.string().trim().min(1).max(200), variant: label.optional(), effort: label.optional() });
+const selection = z.strictObject({ instanceId: label, model: z.string().trim().min(1).max(200), variant: label.optional(), effort: z.enum(EFFORT_LEVELS).optional() });
 // Strict: a role names tiers, never a model, so a model field is refused.
 const rolePatch = z.strictObject({
   roleId: z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/),

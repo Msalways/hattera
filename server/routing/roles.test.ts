@@ -18,6 +18,7 @@ import type { RequestAuth } from "../request-auth.ts";
 import { dispatchRoutes } from "../routes/table.ts";
 import { createRoutingRolesRoutes } from "../routes/routing-roles.ts";
 import type { RolesResponse } from "../../shared/routing.ts";
+import { createModelChangeLedger, type ModelChangeLedger } from "./model-changes.ts";
 import { createPoolStore, PoolEditError, type PoolStore } from "./pool.ts";
 import { createRoleStore, type RoleStore } from "./roles.ts";
 
@@ -41,12 +42,14 @@ interface Fixture {
   base: string;
   pool: PoolStore;
   roles: RoleStore;
+  modelChanges: ModelChangeLedger;
 }
 
 async function serve(options: { scopes?: RequestAuth["scopes"]; spineOff?: boolean } = {}): Promise<Fixture> {
   const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-roles-")), appVersion: "9.9.9" });
   opened.push(hdb);
-  const roles = createRoleStore(hdb);
+  const modelChanges = createModelChangeLedger(hdb);
+  const roles = createRoleStore(hdb, modelChanges);
   const pool = createPoolStore(hdb, Date.now, { tiersNamedElsewhere: () => roles.tiersInUse() });
   pool.sync(ENGINES);
   const routes = [createRoutingRolesRoutes({
@@ -69,7 +72,7 @@ async function serve(options: { scopes?: RequestAuth["scopes"]; spineOff?: boole
   });
   servers.push(server);
   await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
-  return { base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, pool, roles };
+  return { base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, pool, roles, modelChanges };
 }
 
 const get = async (base: string): Promise<RolesResponse> => {
@@ -167,6 +170,38 @@ describe("role tiers, bot roles and the lead's selection (P1-11)", () => {
     expect(lead.selection).toEqual({ instanceId: "account-a", model: "a-two", effort: "high", poolStatus: "in_pool", available: true });
     expect(lead.backups.map((backup) => `${backup.instanceId}/${backup.model}`)).toEqual(["account-b/b-one", "account-a/a-one"]);
     expect(lead.updatedAt).toEqual(expect.any(Number));
+  });
+
+  it("records each change of the lead's selection or a backup position as one person row in the ModelChange ledger (P1-09)", async () => {
+    const { base, modelChanges } = await serve();
+    const A_ONE = { instanceId: "account-a", model: "a-one" };
+    const A_TWO = { instanceId: "account-a", model: "a-two" };
+    const B_ONE = { instanceId: "account-b", model: "b-one" };
+    expect((await patch(base, { lead: { selection: A_TWO, backups: [B_ONE] } })).status).toBe(200);
+    const rows = (from = 0) => modelChanges.list({ scope: "lead" }).slice(from).map(({ scopeId, from: before, to, source, actor }) => ({ scopeId, from: before, to, source, actor }));
+    expect(rows()).toEqual([
+      { scopeId: "selection", from: null, to: A_TWO, source: "person", actor: "person" },
+      { scopeId: "backup-1", from: null, to: B_ONE, source: "person", actor: "person" },
+    ]);
+    // The same lead again changes nothing and records nothing; a new
+    // selection with one more backup records the two positions that moved.
+    expect((await patch(base, { lead: { selection: A_TWO, backups: [B_ONE] } })).status).toBe(200);
+    expect(rows(2)).toEqual([]);
+    expect((await patch(base, { lead: { selection: A_ONE, backups: [B_ONE, A_TWO] } })).status).toBe(200);
+    expect(rows(2)).toEqual([
+      { scopeId: "selection", from: A_TWO, to: A_ONE, source: "person", actor: "person" },
+      { scopeId: "backup-2", from: null, to: A_TWO, source: "person", actor: "person" },
+    ]);
+    // Clearing the lead ends every position. A refused edit records nothing.
+    expect((await patch(base, { lead: { selection: null } })).status).toBe(200);
+    expect(rows(4)).toEqual([
+      { scopeId: "selection", from: A_ONE, to: null, source: "person", actor: "person" },
+      { scopeId: "backup-1", from: B_ONE, to: null, source: "person", actor: "person" },
+      { scopeId: "backup-2", from: A_TWO, to: null, source: "person", actor: "person" },
+    ]);
+    expect((await patch(base, { lead: { selection: { instanceId: "account-a", model: "not-a-model" } } })).status).toBe(409);
+    expect(modelChanges.list({ scope: "lead" })).toHaveLength(7);
+    expect(modelChanges.list().every((row) => row.scope === "lead")).toBe(true);
   });
 
   it("refuses a lead selection that is not in the pool, with the pool's alternatives", async () => {

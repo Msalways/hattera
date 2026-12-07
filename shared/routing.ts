@@ -182,7 +182,7 @@ export interface LeadSelection {
   instanceId: string;
   model: string;
   variant?: string;
-  effort?: string;
+  effort?: EffortLevel;
 }
 
 /** A stored lead selection with where it stands in the pool now. */

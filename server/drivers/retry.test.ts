@@ -131,6 +131,11 @@ describe("classifyError — usage limits", () => {
       "You've hit your team's shared budget. /model to switch models.",
       "You're out of usage credits. Contact your admin to add more.",
       "You're out of extra usage",
+      // the Claude driver's own sentence for a refused account
+      // (claudeLimitMessage); a delegated run and the quota ledger read it
+      "This Claude account has reached its weekly limit, which resets Oct 12, 2:30 PM (Asia/Calcutta). Until then, switch this bot to another engine or Claude account.",
+      "This Claude account has reached its 5-hour limit, which resets Oct 12, 9:00 AM (UTC). Until then, switch this bot to another engine or Claude account.",
+      "This Claude account has reached its weekly Opus limit. For now, choose another model for this bot.",
     ]) {
       expect(classifyError({ text }), text).toEqual({ transient: false, reason: "quota" });
       expect(classifyError({ exitCode: 1, stderr: text }), text).toEqual({ transient: false, reason: "quota" });
@@ -138,7 +143,7 @@ describe("classifyError — usage limits", () => {
   });
 
   it("keeps a per-minute rate limit transient, however it is worded", () => {
-    for (const text of ["You've hit your rate limit, retry in 5s", "You hit your API rate limit"]) {
+    for (const text of ["You've hit your rate limit, retry in 5s", "You hit your API rate limit", "The account has reached its rate limit, retry in 5s"]) {
       expect(classifyError({ text }), text).toEqual({ transient: true, reason: "rate_limited" });
     }
   });
