@@ -209,15 +209,26 @@ export function planRoomTurn(threadId: string, botId: string, botDefault: ModelS
   return guarded(`could not read the model override of thread ${threadId}`, fallback, (spine) => spine.roomTurns.plan(threadId, botId, botDefault));
 }
 
-/** The room turn is dispatched: the id of its run, frozen on the plan's
- * selection, or null while the spine is off. */
-export function startRoomRun(threadId: string, botId: string, plan: RoomTurnPlan): string | null {
-  return guarded(`could not start the room run of thread ${threadId}`, null, (spine) => spine.roomTurns.start(threadId, botId, plan)?.id ?? null);
+/** The room turn is dispatched: its run, frozen on the plan's selection,
+ * and the engine session it runs in (its own, keyed by the run id, with
+ * `ownSession`; else none, the thread's), or null while the spine is off. */
+export function startRoomRun(threadId: string, botId: string, plan: RoomTurnPlan, options: { ownSession: boolean }): { runId: string; sessionKey: string | null } | null {
+  return guarded(`could not start the room run of thread ${threadId}`, null, (spine) => {
+    const run = spine.roomTurns.start(threadId, botId, plan, options);
+    return run ? { runId: run.id, sessionKey: run.sessionKey } : null;
+  });
 }
 
-/** The room turn ended with this outcome. */
-export function endRoomRun(runId: string, outcome: string): void {
-  guarded(`could not end room run ${runId}`, null, (spine) => spine.roomTurns.end(runId, outcome));
+/** The room turn ended with this outcome (and why, when the outcome alone
+ * does not say). */
+export function endRoomRun(runId: string, outcome: string, reason?: string): void {
+  guarded(`could not end room run ${runId}`, null, (spine) => spine.roomTurns.end(runId, outcome, reason));
+}
+
+/** Per-bot capacity (P1-22): the sessions this bot's running runs hold. A
+ * waiting run holds none. Empty while the spine is off. */
+export function runningRunSessions(botId: string): string[] {
+  return guarded(`could not read the running runs of bot ${botId}`, [], (spine) => spine.runs.runningSessions(botId));
 }
 
 /** The selection a usage row of this bot's room turn is booked to: its

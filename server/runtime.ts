@@ -14682,7 +14682,7 @@ async function runGroupMemberTurn(
     });
     onProviderHandshakeStarted?.();
     providerDispatched = true;
-    roomRunId = startRoomRun(threadId, readyBot.id, turnPlan);
+    roomRunId = startRoomRun(threadId, readyBot.id, turnPlan, { ownSession: false })?.runId ?? null;
     turnPromptBytes.set(threadId, { stable: Buffer.byteLength(roomSystem.stable), volatile: Buffer.byteLength(roomSystem.volatile) });
     runningTurnEngines.set(threadId, instance);
     // notes only in a room: a private chat reaches a room through the
