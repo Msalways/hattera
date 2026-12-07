@@ -444,6 +444,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         high_risk: { type: "boolean", description: "Auth, money, migrations or concurrency: opens the role's high-risk tiers." },
         effort: { type: "string", description: "Optional reasoning effort the engine supports." },
         reason: { type: "string", description: "One line on why, when you pick other than the top candidate or above the role's default tier; stored with the route." },
+        previous_run: { type: "string", description: "The run id of a failed run this one redoes, after you re-split or sharpened its brief. A tier above the role's default on its first failure needs a reason saying why a better brief is not enough." },
       },
       required: ["title", "brief"],
     },

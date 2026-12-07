@@ -69,19 +69,19 @@ describe("routing spine quota hooks (P1-12)", () => {
     const spine = startRoutingSpine({ dataDir, appVersion: "1.2.3", readAllowance, allowanceMinGapMs: 0 });
     await vi.waitFor(() => expect(readAllowance).toHaveBeenCalledTimes(1));
     const resetsAt = Date.now() + 3_600_000;
-    noteTurnError("instance-a", "This account has reached its weekly limit, which resets tomorrow.", resetsAt);
+    noteTurnError({ instanceId: "instance-a", threadId: "thread-a", message: "This account has reached its weekly limit, which resets tomorrow.", resetsAt });
     expect(spine.quota.headroom("instance-a")).toMatchObject({ status: "limited", until: resetsAt });
     await vi.waitFor(() => expect(readAllowance).toHaveBeenCalledTimes(2));
   });
 
   it("ignores errors that are not quota failures", () => {
     const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-spine-")), appVersion: "1.2.3" });
-    noteTurnError("instance-a", "API Error: 400 invalid request", null);
+    noteTurnError({ instanceId: "instance-a", threadId: "thread-a", message: "API Error: 400 invalid request", resetsAt: null });
     expect(spine.quota.headroom("instance-a")).toMatchObject({ status: "unknown" });
   });
 
   it("does nothing while the spine is off", () => {
-    expect(() => noteTurnError("instance-a", "usage limit reached", null)).not.toThrow();
+    expect(() => noteTurnError({ instanceId: "instance-a", threadId: "thread-a", message: "usage limit reached", resetsAt: null })).not.toThrow();
   });
 });
 
@@ -108,7 +108,7 @@ describe("routing spine: the router reads the quota ledger (P1-12 into P1-13)", 
     spine.quota.recordVendorRead({ fetchedAt: new Date(now).toISOString(), providers: [
       fiveHour("account-ok", 30, resetsAt), fiveHour("account-low", 85, resetsAt), fiveHour("account-lead", 85, resetsAt),
     ] });
-    noteTurnError("account-limited", "You've hit your usage limit for this session.", null);
+    noteTurnError({ instanceId: "account-limited", threadId: "thread-a", message: "You've hit your usage limit for this session.", resetsAt: null });
 
     const builder = spine.roles.get("builder", { chiefBotIds: [] })!;
     const list = candidates({

@@ -113,11 +113,14 @@ export interface RouteConstraints {
   /** The vendor of the requester's own selection (the lead's), for
    * vendor neutrality. Null or absent when unknown. */
   requesterVendor?: string | null;
+  /** What earlier attempts of the same work failed on (P1-16): accounts
+   * that failed on sign-in or startup, entries an account did not know. */
+  avoid?: { accounts?: readonly string[]; entries?: readonly PoolKey[] };
 }
 
 // ── Outputs ─────────────────────────────────────────────────────────────
 
-export const EXCLUSION_CODES = ["removed", "not-ready", "no-models", "capability", "tool-scope", "approval-incompatible", "quota-limited", "diversity"] as const;
+export const EXCLUSION_CODES = ["removed", "not-ready", "no-models", "capability", "tool-scope", "approval-incompatible", "quota-limited", "diversity", "failed-before"] as const;
 export type ExclusionCode = (typeof EXCLUSION_CODES)[number];
 
 export type HeadroomClass = "ample" | "some" | "unknown" | "low";
@@ -267,6 +270,8 @@ function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, fac
   if (constraints.approvalMode && !engine.approvalModes?.includes(constraints.approvalMode)) {
     return { code: "approval-incompatible", detail: `the engine has no ${constraints.approvalMode} approval mode` };
   }
+  if (constraints.avoid?.accounts?.includes(entry.instanceId)) return { code: "failed-before", detail: "an earlier attempt of this work failed on this account" };
+  if (constraints.avoid?.entries?.some((avoided) => sameKey(avoided, entry))) return { code: "failed-before", detail: "an earlier attempt of this work found the account does not know this model" };
   const { refusal } = headroom;
   if (refusal && (refusal.until === null || refusal.until > now)) return { code: "quota-limited", detail: refusalDetail(refusal, headroom.usedPercent) };
   const clash = diversityClash(entry, role, constraints, true);

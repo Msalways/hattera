@@ -7,7 +7,8 @@
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import type { PlanUsageReport } from "../plan-usage.ts";
 import { actualModelOf, type ActualModel, type SessionStartedModel } from "./actual-model.ts";
-import { createDelegations, type Delegations, type EngineSignedOut, type WorkerOutcome } from "./delegate.ts";
+import { createDelegations, type Delegations, type EngineSignedOut, type Settled, type WorkerOutcome } from "./delegate.ts";
+import { createRunWaiter, type RunWaiter } from "./failures.ts";
 import { createModelChangeLedger, type ModelChangeLedger, type V1ModelState } from "./model-changes.ts";
 import { createPoolStore, type PoolStore } from "./pool.ts";
 import { createAllowanceReader, createQuotaLedger, isQuotaFailure, routerHeadroom, type AllowanceReader, type QuotaLedger } from "./quota.ts";
@@ -33,6 +34,8 @@ export interface RoutingSpine {
    * read from `roles` at each call. */
   readonly headroom: QuotaHeadroom;
   readonly modelChanges: ModelChangeLedger;
+  /** Delegated runs parked on quota, resumed at their reset (P1-16). */
+  readonly waiter: RunWaiter;
   /** Runtime hook for every session.started: keeps the engine's answer for
    * the bot's session in the thread and writes it to that bot's live run.
    * Returns the run it wrote to, if any. */
@@ -69,7 +72,16 @@ export function startRoutingSpine(options: {
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now);
     const pool = createPoolStore(hdb, options.now, { tiersNamedElsewhere: () => roles.tiersInUse() });
-    current = createSpine(hdb, runs, pool, roles, createDelegations(runs, options.engineSignedOut ?? (() => false)), quota, modelChanges);
+    const routeDecisions = createRouteDecisionStore(hdb);
+    // The failure table (P1-16) reads a worker's view of the account: the
+    // lead's reserve and the avoid threshold apply.
+    const delegations = createDelegations(runs, options.engineSignedOut ?? (() => false), options.now, {
+      headroom: (account) => quota.headroom(account, { purpose: "worker", leadAccounts: roles.leadAccounts() }),
+      decisions: routeDecisions,
+      modelChanges,
+      markUnavailable: (key, reason) => pool.markUnavailableForAccount(key, reason),
+    });
+    current = createSpine(hdb, runs, pool, roles, routeDecisions, delegations, quota, modelChanges, createRunWaiter(options.now));
     if (options.v1Models) {
       // The import is bookkeeping: a failure leaves the choices unimported
       // (the next start tries again), never the spine off.
@@ -152,8 +164,9 @@ export function noteRunTokens(threadId: string, botId: string, input: number, ou
 }
 
 /** A delegated worker's turn ended: what the lead reads instead of the raw
- * reply, or null when the thread is no delegated run. */
-export function settleDelegatedRun(threadId: string, outcome: WorkerOutcome): WorkerOutcome | null {
+ * reply, a recovery to carry out (P1-16), or null when the thread is no
+ * delegated run. */
+export function settleDelegatedRun(threadId: string, outcome: WorkerOutcome): Settled | null {
   return guarded(`could not finish the run of thread ${threadId}`, null, (spine) => spine.delegations.settle(threadId, outcome));
 }
 
@@ -162,13 +175,16 @@ export function noteHandoffEnded(handoffId: string, status: string, why: string 
   guarded(`could not end the run of handoff ${handoffId}`, null, (spine) => spine.delegations.handoffEnded(handoffId, status, why));
 }
 
-/** Runtime hook for a turn's error on an engine instance. A quota-class
- * error marks that account limited (until `resetsAt` when the engine
- * reported one) and asks for a fresh allowance read. */
-export function noteTurnError(instanceId: string, message: string, resetsAt: number | null | undefined): void {
-  guarded(`could not record the limit of ${instanceId}`, undefined, (spine) => {
-    if (!isQuotaFailure(message)) return;
-    spine.quota.recordLimitError(instanceId, { message, resetsAt: resetsAt ?? null });
+/** Runtime hook for a turn's error. A quota-class error on an engine
+ * instance marks that account limited (until `resetsAt` when the engine
+ * reported one) and asks for a fresh allowance read. A delegated run in the
+ * thread keeps the engine's words, and whether it could not even start
+ * (`setup`), for the failure table (P1-16). */
+export function noteTurnError(error: { instanceId?: string; threadId: string; message: string; resetsAt?: number | null; setup?: boolean }): void {
+  guarded(`could not record the error of thread ${error.threadId}`, undefined, (spine) => {
+    spine.delegations.noteError(error.threadId, { message: error.message, setup: error.setup === true });
+    if (!error.instanceId || !isQuotaFailure(error.message)) return;
+    spine.quota.recordLimitError(error.instanceId, { message: error.message, resetsAt: error.resetsAt ?? null });
     void allowanceReader?.readSoon();
   });
 }
@@ -178,10 +194,11 @@ export function stopRoutingSpine(): void {
   current = null;
   allowanceReader?.stop();
   allowanceReader = null;
+  spine?.waiter.stop();
   spine?.hdb.close();
 }
 
-function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger): RoutingSpine {
+function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, waiter: RunWaiter): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.
@@ -192,11 +209,12 @@ function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore
     runs,
     pool,
     roles,
-    routeDecisions: createRouteDecisionStore(hdb),
+    routeDecisions,
     delegations,
     quota,
     headroom: routerHeadroom(quota, () => roles.leadAccounts()),
     modelChanges,
+    waiter,
     onSessionStarted(event) {
       const actual = actualModelOf(event);
       sessions.set(key(event.threadId, event.botId), actual);

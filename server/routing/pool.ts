@@ -69,6 +69,11 @@ export interface PoolStore {
   patch(patch: PoolPatch): PoolResponse["version"];
   version(): number;
   tiers(): string[];
+  /** A run found that the account does not know this model (P1-16): the
+   * entry reads unavailable for that account from now on. Kept in process;
+   * the owner clears it by setting the entry's status again (PATCH), and a
+   * restart forgets it. */
+  markUnavailableForAccount(key: PoolKey, reason: string): void;
 }
 
 interface EntryRow {
@@ -156,6 +161,7 @@ export interface PoolStoreOptions {
 
 export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = Date.now, options: PoolStoreOptions = {}): PoolStore {
   const { db } = hdb;
+  const refusedByAccount = new Map<string, string>();
 
   const meta = () => db.prepare("SELECT version, tiers_json FROM pool_meta WHERE id = 1").get() as { version: number; tiers_json: string };
   const version = () => Number(meta().version);
@@ -181,6 +187,8 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
     if (!engine.models.options.some((option) => option.id === entry.model)) {
       return { available: false, unavailableReason: `engine ${entry.instance_id} no longer offers ${entry.model}` };
     }
+    const refused = refusedByAccount.get(keyOf(entry.instance_id, entry.model, entry.variant));
+    if (refused) return { available: false, unavailableReason: `unavailable for this account: ${refused}` };
     return { available: true, unavailableReason: null };
   }
 
@@ -280,6 +288,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           }
           if (edit.status !== undefined) {
             if (edit.status !== "in_pool" && edit.status !== "removed_by_owner") throw new PoolEditError(400, "status is in_pool or removed_by_owner");
+            refusedByAccount.delete(keyOf(key.instanceId, key.model, key.variant));
             if (edit.status !== entry.status) {
               db.prepare("UPDATE pool_entries SET status = ?, updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ?")
                 .run(edit.status, at, key.instanceId, key.model, key.variant);
@@ -293,5 +302,8 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
     },
     version,
     tiers,
+    markUnavailableForAccount(key, reason) {
+      if (row(key)) refusedByAccount.set(keyOf(key.instanceId, key.model, key.variant), reason.slice(0, 200));
+    },
   };
 }

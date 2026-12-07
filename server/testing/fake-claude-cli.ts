@@ -27,6 +27,12 @@
 //   FAKE_CLAUDE_RATE_LIMIT JSON rate_limit_info: each turn reports it in a
 //                      `rate_limit_event` after init, as the CLI does from the
 //                      API's headers ({status, rateLimitType, resetsAt, …}).
+//   FAKE_CLAUDE_MODE_FILE / FAKE_CLAUDE_RATE_LIMIT_FILE / FAKE_CLAUDE_API_ERROR_FILE
+//                      read at each turn when the file exists: its contents
+//                      replace FAKE_CLAUDE_MODE (usage-limit, api-error or
+//                      happy only), FAKE_CLAUDE_RATE_LIMIT or
+//                      FAKE_CLAUDE_API_ERROR for that turn, so a test can
+//                      make one account fail and later recover.
 //   FAKE_CLAUDE_RELEASE with hang: the turn ends normally once this file exists.
 //   FAKE_CLAUDE_DUMP   path to write {argv, env, cwd, prompt, systemPrompt,
 //                      mcpConfig} as JSON at each turn this process is given
@@ -171,6 +177,13 @@ const authFromFile = process.env.FAKE_CLAUDE_AUTH_FILE && existsSync(process.env
   ? readFileSync(process.env.FAKE_CLAUDE_AUTH_FILE, "utf8").trim()
   : undefined;
 const mode = authFromFile === "out" ? "not-logged-in" : process.env.FAKE_CLAUDE_MODE ?? "happy";
+/** A file's trimmed contents, or undefined when it is unset or missing. */
+const fileSwitch = (path: string | undefined): string | undefined => (path && existsSync(path) ? readFileSync(path, "utf8").trim() : undefined);
+/** The mode of the turn starting now: the mode file's, when it names one. */
+const turnMode = (): string => {
+  const switched = fileSwitch(process.env.FAKE_CLAUDE_MODE_FILE);
+  return switched === "usage-limit" || switched === "api-error" || switched === "happy" ? switched : mode;
+};
 
 // Concurrent bot/room turns share a capture path. Publish whole JSON in one
 // rename so neither another writer nor a test reader can see a partial dump.
@@ -689,7 +702,9 @@ const playTurn = (prompt: JsonValue, late = false) => {
 
   // the real CLI re-announces init on every turn of a live process
   out({ type: "system", subtype: "init", session_id: sessionId, ...initModelField, permissionMode, tools });
-  const rateLimit = process.env.FAKE_CLAUDE_RATE_LIMIT ? JSON.parse(process.env.FAKE_CLAUDE_RATE_LIMIT) : null;
+  const rateLimitText = fileSwitch(process.env.FAKE_CLAUDE_RATE_LIMIT_FILE) ?? process.env.FAKE_CLAUDE_RATE_LIMIT;
+  const rateLimit = rateLimitText ? JSON.parse(rateLimitText) : null;
+  const currentMode = turnMode();
   if (rateLimit) out({ type: "rate_limit_event", rate_limit_info: rateLimit, session_id: sessionId });
 
   // a continuation that announces itself and then never speaks again
@@ -709,9 +724,9 @@ const playTurn = (prompt: JsonValue, late = false) => {
 
   const resumedError = process.env.FAKE_CLAUDE_RESUMED_API_ERROR === "1" && argv.includes("--resume") && !resumedErrorPlayed;
   if (resumedError) resumedErrorPlayed = true;
-  if (mode === "usage-limit") {
+  if (currentMode === "usage-limit") {
     // captured from 2.1.295 for an account past its weekly limit
-    const text = process.env.FAKE_CLAUDE_API_ERROR ?? "You've hit your weekly limit \u00b7 resets Oct 12 at 2:30pm (Asia/Calcutta)";
+    const text = fileSwitch(process.env.FAKE_CLAUDE_API_ERROR_FILE) ?? process.env.FAKE_CLAUDE_API_ERROR ?? "You've hit your weekly limit \u00b7 resets Oct 12 at 2:30pm (Asia/Calcutta)";
     out({
       type: "assistant", message: { model: "<synthetic>", stop_reason: "stop_sequence", content: [{ type: "text", text }] },
       error: "rate_limit", is_api_error_message: true, api_error: "usage_limit_reached",
@@ -722,8 +737,8 @@ const playTurn = (prompt: JsonValue, late = false) => {
     finishIfDone();
     return;
   }
-  if (mode === "api-error" || resumedError) {
-    const text = process.env.FAKE_CLAUDE_API_ERROR ?? "API Error: 529 Overloaded. This is a server-side issue, usually temporary.";
+  if (currentMode === "api-error" || resumedError) {
+    const text = fileSwitch(process.env.FAKE_CLAUDE_API_ERROR_FILE) ?? process.env.FAKE_CLAUDE_API_ERROR ?? "API Error: 529 Overloaded. This is a server-side issue, usually temporary.";
     out({ type: "assistant", message: { model: "<synthetic>", content: [{ type: "text", text }] }, error: "unknown", is_api_error_message: true });
     out({ type: "result", is_error: true, stop_reason: "stop_sequence", terminal_reason: "api_error", result: text });
     turnRunning = false;
