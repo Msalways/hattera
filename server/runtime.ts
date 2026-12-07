@@ -555,7 +555,7 @@ import {
 } from "./skill-library.ts";
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
-import { startRoutingSpine, stopRoutingSpine } from "./routing/spine.ts";
+import { noteSessionStarted, spineUsageFields, startRoutingSpine, stopRoutingSpine } from "./routing/spine.ts";
 import { installedPlaybookInstructions } from "./installed-playbooks.ts";
 import { createBotPackageExport, createLibraryPackageExport, createTeamPackageExport, picture as sharedPicture, TeamExportError, type ExportablePackageSkill, type TeamExportSkip } from "./package-export.ts";
 import { importPackageDocument, importTeamManifest, PackageImportError, type PackageImportDeps, type PackageImportResult } from "./package-import.ts";
@@ -8406,6 +8406,7 @@ bus.subscribe((event: RuntimeEvent) => {
         store.setResumeCursor(bot.id, event.providerInstanceId, event.sessionId, event.threadId);
       }
       if (typeof event.model === "string" && event.model) sessionModelByThread.set(event.threadId, event.model);
+      noteSessionStarted({ threadId: event.threadId, botId: bot?.id ?? speaker?.botId, model: event.model, modelSource: event.modelSource });
       break;
     case "item.completed":
       if (event.itemType === "assistant_text") {
@@ -8916,6 +8917,7 @@ bus.subscribe((event: RuntimeEvent) => {
           ...(typeof tokens?.cachedInput === "number" ? { cachedInput: tokens.cachedInput } : {}),
           ...(promptBytes ? { promptBytes } : {}),
           costUsd: event.cost ?? null,
+          ...spineUsageFields(event.threadId, bot.id),
           trigger: routineRun
             ? { kind: "routine", routineId: routineRun.routineId, label: routineRun.routineName }
             : internal
@@ -9000,6 +9002,7 @@ bus.subscribe((event: RuntimeEvent) => {
           ...(typeof tokens?.cachedInput === "number" ? { cachedInput: tokens.cachedInput } : {}),
           ...(promptBytes ? { promptBytes } : {}),
           costUsd: event.cost ?? null,
+          ...spineUsageFields(event.threadId, speaker.botId),
           trigger: routineRun
             ? { kind: "routine", routineId: routineRun.routineId, label: routineRun.routineName }
             : turnTriggers.get(event.threadId) ?? { kind: "owner" },

@@ -260,6 +260,7 @@ describe("ACP turns (fake CLI)", () => {
     for (const name of Object.keys(CONTROL_PLANE_FIXTURE)) delete process.env[name];
     delete process.env.FAKE_ACP_MODELS;
     delete process.env.FAKE_ACP_MODEL_STICKS;
+    delete process.env.FAKE_ACP_NO_INIT_MODEL;
     delete process.env.FAKE_ACP_USAGE_ROOT;
     delete process.env.FAKE_ACP_LOAD_NULL;
     delete process.env.FAKE_ACP_REJECT_LIVE_LOAD_FILE;
@@ -1650,6 +1651,51 @@ describe("ACP turns (fake CLI)", () => {
     expect(started).toMatchObject({ model: "m-two" });
     const done = await recorder.until((e) => e.type === "turn.completed");
     expect(done).toMatchObject({ ok: true });
+  });
+
+  // P1-06 / SP-3: session.started says where its model came from, so a copy
+  // of the request is never recorded as the model that ran.
+  describe("session.started model source", () => {
+    const NoSwitchDriver = createAcpDriver({
+      ...SELECT_MODEL_SUPPORT,
+      driverKind: "noSwitchTest",
+      selectModel: undefined,
+      // Configures the session but never switches its model.
+      configureSession: async () => {},
+    });
+
+    it("engine: the session's own config names the model", async () => {
+      process.env.FAKE_ACP_MODELS = "m-one,m-two";
+      await create(SelectModelDriver);
+      await instance.adapter.sendTurn({ threadId: "t-source-engine", text: "go", model: "m-two" });
+      expect(await recorder.until((e) => e.type === "session.started")).toMatchObject({ model: "m-two", modelSource: "engine" });
+    });
+
+    it("switch_ack: session/set_model succeeded without echoing the model", async () => {
+      await create(GrokAgentDriver);
+      await instance.adapter.sendTurn({ threadId: "t-source-ack", text: "go", model: "model-x" });
+      expect(await recorder.until((e) => e.type === "session.started")).toMatchObject({ model: "model-x", modelSource: "switch_ack" });
+    });
+
+    it("requested: a configured session that made no switch reports the request as a copy", async () => {
+      process.env.FAKE_ACP_NO_INIT_MODEL = "1";
+      await create(NoSwitchDriver);
+      await instance.adapter.sendTurn({ threadId: "t-source-copy", text: "go", model: "m-two" });
+      expect(await recorder.until((e) => e.type === "session.started")).toMatchObject({ model: "m-two", modelSource: "requested" });
+    });
+
+    it("engine: initialize's currentModelId when nothing else named a model and nothing was switched", async () => {
+      await create(EnvPolicyDriver);
+      await instance.adapter.sendTurn({ threadId: "t-source-init", text: "go" });
+      expect(await recorder.until((e) => e.type === "session.started")).toMatchObject({ model: "fake-acp-model", modelSource: "engine" });
+    });
+
+    it("requested: no engine value at all falls back to the request, marked as a copy", async () => {
+      process.env.FAKE_ACP_NO_INIT_MODEL = "1";
+      await create(EnvPolicyDriver);
+      await instance.adapter.sendTurn({ threadId: "t-source-none", text: "go", model: "m-two" });
+      expect(await recorder.until((e) => e.type === "session.started")).toMatchObject({ model: "m-two", modelSource: "requested" });
+    });
   });
 
   it("a model the session does not advertise fails the turn instead of running another", async () => {

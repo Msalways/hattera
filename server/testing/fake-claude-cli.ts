@@ -431,6 +431,11 @@ if (["text", "json"].includes(argAfter("--output-format") ?? "")) {
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 const sessionId = argAfter("--resume") ?? argAfter("--session-id") ?? "fake-session";
 const model = argAfter("--model") ?? "claude-fake";
+// FAKE_CLAUDE_INIT_MODEL: the model init reports, when it differs from the
+// one asked for; empty omits it (P1-06 actual-model tests). Unset reports
+// the requested model, as the real CLI does.
+const initModel = process.env.FAKE_CLAUDE_INIT_MODEL === undefined ? model : process.env.FAKE_CLAUDE_INIT_MODEL;
+const initModelField = initModel ? { model: initModel } : {};
 // The mode init reports: what was asked for, unless auto is unavailable for
 // this model, in which case the real CLI silently runs Manual ("default").
 const requestedPermissionMode = argAfter("--permission-mode") ?? "default";
@@ -664,7 +669,7 @@ const playTurn = (prompt: JsonValue, late = false) => {
     } catch {}
     const quota = Number(process.env.FAKE_CLAUDE_TRANSIENTS) || 0;
     writeFileSync(process.env.FAKE_CLAUDE_STATE, String(launched + 1));
-    out({ type: "system", subtype: "init", session_id: sessionId, model, permissionMode, tools });
+    out({ type: "system", subtype: "init", session_id: sessionId, ...initModelField, permissionMode, tools });
     if (launched < quota) {
       if (process.env.FAKE_CLAUDE_PARTIAL_FAILS) {
         out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "half an answer" } } });
@@ -675,7 +680,7 @@ const playTurn = (prompt: JsonValue, late = false) => {
   }
 
   // the real CLI re-announces init on every turn of a live process
-  out({ type: "system", subtype: "init", session_id: sessionId, model, permissionMode, tools });
+  out({ type: "system", subtype: "init", session_id: sessionId, ...initModelField, permissionMode, tools });
   const rateLimit = process.env.FAKE_CLAUDE_RATE_LIMIT ? JSON.parse(process.env.FAKE_CLAUDE_RATE_LIMIT) : null;
   if (rateLimit) out({ type: "rate_limit_event", rate_limit_info: rateLimit, session_id: sessionId });
 

@@ -113,6 +113,8 @@
 //   FAKE_ACP_MODEL_STICKS  session/set_config_option succeeds but leaves the
 //                        model where it was, so the confirmation guard in
 //                        core.ts has something to catch
+//   FAKE_ACP_NO_INIT_MODEL  initialize carries no _meta.modelState, so the
+//                        engine names no model at all (P1-06 tests)
 //   FAKE_ACP_VARIANTS JSON map of model -> {id?, currentValue?, options} using
 //                        ACP select values/groups; never contacts a provider.
 //   FAKE_ACP_CONFIG_UPDATES JSON array of {after, sessionId?, configOptions,
@@ -675,7 +677,8 @@ function handle(msg: any) {
             }
           : undefined,
         _meta: {
-          modelState: { currentModelId: "fake-acp-model" },
+          // FAKE_ACP_NO_INIT_MODEL drops it: an engine that names no model.
+          ...(process.env.FAKE_ACP_NO_INIT_MODEL ? {} : { modelState: { currentModelId: "fake-acp-model" } }),
           ...(process.env.FAKE_ACP_GROK_VERSION ? { grokShell: true, agentVersion: process.env.FAKE_ACP_GROK_VERSION } : {}),
         },
       });

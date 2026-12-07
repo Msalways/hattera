@@ -1925,6 +1925,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             }
             approvalParams = withResolvedSandbox(approvalParams, resumed);
             codexThreadId = resumed?.thread?.id ?? cursor;
+            startedModel = typeof resumed?.model === "string" && resumed.model ? resumed.model : null;
             resumedNativeThread = true;
           } catch (error) {
             const failure = classifyResumeFailure({
@@ -1970,7 +1971,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           }
           approvalParams = withResolvedSandbox(approvalParams, started);
           codexThreadId = started?.thread?.id ?? null;
-          startedModel = started?.model ?? null;
+          startedModel = typeof started?.model === "string" && started.model ? started.model : null;
         }
         if (!codexThreadId) throw new Error("Codex did not return a native thread id");
         const { deliverVolatile, hadVolatile, commitVolatile } = await syncCodexInstructions(
@@ -1992,7 +1993,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             promptText,
           );
         }
-        emit({ ...base(threadId, turnId), type: "session.started", sessionId: codexThreadId, model: startedModel ?? turn.model ?? null, ...(rebuiltFromReplay ? { rebuilt: true } : {}) });
+        emit({ ...base(threadId, turnId), type: "session.started", sessionId: codexThreadId, model: startedModel ?? turn.model ?? null, modelSource: startedModel ? "engine" : "requested", ...(rebuiltFromReplay ? { rebuilt: true } : {}) });
         if (rebuiltFromReplay) emit({ ...base(threadId, turnId), type: "runtime.notice", message: rebuiltSessionNotice("Codex") });
         const turnInput = [
           ...(promptText ? [{ type: "text" as const, text: promptText }] : []),

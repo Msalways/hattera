@@ -9,6 +9,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
+import type { ActualModel } from "./actual-model.ts";
 
 export type RunKind = "delegation" | "room_turn" | "lead_turn";
 export type RunStatus = "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "interrupted";
@@ -101,6 +102,11 @@ export interface RunStore {
   list(filter: RunFilter): Run[];
   transition(id: string, to: RunStatus, details?: TransitionDetails): Run;
   transitions(id: string): RunTransition[];
+  /** The newest running or waiting run of `botId` in `threadId`. */
+  liveRunFor(threadId: string, botId: string): Run | null;
+  /** What the engine said it ran (P1-06). Only on a live run; a later
+   * session replaces an earlier answer, including with unknown. */
+  recordActual(id: string, actual: ActualModel): Run;
   /** A new run on another selection, after `previousId` ended. */
   retryWith(previousId: string, next: { requested: RequestedSelection; selectionSource: SelectionSource }): Run;
   /** Boot pass: unfinished runs from an earlier boot become interrupted. */
@@ -294,6 +300,22 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       return (db.prepare(`SELECT * FROM runs ${where} ORDER BY created_at, id`).all(...values) as unknown as RunRow[]).map(toRun);
     },
     transition,
+    liveRunFor(threadId, botId) {
+      const row = db.prepare("SELECT * FROM runs WHERE thread_id = ? AND bot_id = ? AND status IN ('running', 'waiting') ORDER BY created_at DESC, id DESC LIMIT 1")
+        .get(threadId, botId) as RunRow | undefined;
+      return row ? toRun(row) : null;
+    },
+    recordActual(id, actual) {
+      if ((actual.actualSource === "unknown") !== (actual.actualModel === null)) {
+        throw new Error("An actual model is stored only with an engine source, and unknown only without one.");
+      }
+      return inTransaction(db, () => {
+        const run = mustGet(id);
+        if (run.status !== "running" && run.status !== "waiting") throw new Error(`Run ${id} is ${run.status}; only a live run records the model it runs on.`);
+        db.prepare("UPDATE runs SET actual_model = ?, actual_source = ?, updated_at = ? WHERE id = ?").run(actual.actualModel, actual.actualSource, now(), id);
+        return mustGet(id);
+      });
+    },
     transitions(id) {
       return (db.prepare("SELECT * FROM run_transitions WHERE run_id = ? ORDER BY id").all(id) as unknown as TransitionRow[]).map((row) => ({
         id: Number(row.id),

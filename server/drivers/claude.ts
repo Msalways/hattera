@@ -2169,7 +2169,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                 }, STEERED_CONTINUATION_SILENCE_MS * steerSilenceScale());
                 held.continuationSilence.unref?.();
               }
-              emit({ ...base(threadId, currentTurnId()), type: "session.started", sessionId: o.session_id, model: o.model, ...(retry.rebuilt ? { rebuilt: true } : {}) });
+              // init.model is the CLI's own resolved model. A missing one, or
+              // the "<synthetic>" placeholder its error frames use, is no answer.
+              const initModel = typeof o.model === "string" && o.model && o.model !== "<synthetic>" ? o.model : null;
+              emit({ ...base(threadId, currentTurnId()), type: "session.started", sessionId: o.session_id, model: initModel, modelSource: initModel ? "engine" : "requested", ...(retry.rebuilt ? { rebuilt: true } : {}) });
               // the person reads what did not carry over; announced once: a
               // steered continuation's own init re-reports the same session,
               // which is no new rebuild

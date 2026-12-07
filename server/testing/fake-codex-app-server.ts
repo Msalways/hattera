@@ -28,6 +28,9 @@
 //                              confirms the reasoning delta was parsed
 //   FAKE_CODEX_ASK_HOLD        question modes: record the ask reply and hold the turn open, for
 //                              timeout tests that advance the clock
+//   FAKE_CODEX_START_MODEL  the model thread/start returns (default fake-codex-model);
+//                     empty omits it (P1-06 actual-model tests)
+//   FAKE_CODEX_RESUME_MODEL  a model thread/resume returns (default: none, as today)
 //   FAKE_CODEX_DUMP   path to write {pid, argv, env, calls, decision} as JSON
 //   FAKE_CODEX_IGNORE_FEATURES  "1": config/read reports no `-c features.*` override
 //                     (a Codex that did not take them)
@@ -142,6 +145,12 @@ let decision: unknown = null;
 let experimentalApi = false;
 
 const out = (obj: unknown) => process.stdout.write(JSON.stringify(obj) + "\n");
+/** thread/start's model: FAKE_CODEX_START_MODEL when set (empty omits it). */
+const startedModelField = (): { model?: string } => {
+  const configured = process.env.FAKE_CODEX_START_MODEL;
+  if (configured === undefined) return { model: "fake-codex-model" };
+  return configured ? { model: configured } : {};
+};
 let nativeThreadId = "codex-thread-1";
 const nativeTurnId = "turn-1";
 const notify = (method: string, params: any) => out({
@@ -509,7 +518,7 @@ process.stdin.on("data", (chunk) => {
           out({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "experimental API required for permissions" } });
         } else if (mode === "resume" || mode === "review-events" || mode === "helper-events" || mode === "instructions-unsupported" || mode === "config-profile" || mode === "config-profile-unsupported" ||
             (mode === "resume-then-missing" && !existsSync(process.env.FAKE_CODEX_STATE ?? ""))) {
-          threadReply({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: msg.params?.threadId }, sandbox: resolvedSandbox(msg.params ?? {}) } });
+          threadReply({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: msg.params?.threadId }, ...(process.env.FAKE_CODEX_RESUME_MODEL ? { model: process.env.FAKE_CODEX_RESUME_MODEL } : {}), sandbox: resolvedSandbox(msg.params ?? {}) } });
         } else {
           out({ jsonrpc: "2.0", id: msg.id, error: { code: -32600, message: `no rollout found for thread id ${msg.params?.threadId}` } });
         }
@@ -560,10 +569,10 @@ process.stdin.on("data", (chunk) => {
         } else if (process.env.FAKE_CODEX_MCP_START === "1") {
           // Codex starts its MCP servers with the thread; a server that fails
           // to start leaves the thread running without its tools.
-          const reply = { jsonrpc: "2.0", id: msg.id, result: { thread: { id: "codex-thread-1" }, model: "fake-codex-model", sandbox: resolvedSandbox(msg.params ?? {}) } };
+          const reply = { jsonrpc: "2.0", id: msg.id, result: { thread: { id: "codex-thread-1" }, ...startedModelField(), sandbox: resolvedSandbox(msg.params ?? {}) } };
           void startMcpServers().then((startup) => { mcpStartup = startup; dump(); threadReply(reply); });
         } else {
-          threadReply({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "codex-thread-1" }, model: "fake-codex-model", sandbox: resolvedSandbox(msg.params ?? {}) } });
+          threadReply({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "codex-thread-1" }, ...startedModelField(), sandbox: resolvedSandbox(msg.params ?? {}) } });
         }
         break;
       case "turn/start": {

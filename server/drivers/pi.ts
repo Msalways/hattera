@@ -1188,7 +1188,9 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           ...base(threadId, turnId),
           type: "session.started",
           sessionId: sessionFile ?? hs?.sessionId ?? null,
+          // Sent before set_model, whose answer is not read: a copy.
           model: turn.model ?? null,
+          modelSource: "requested",
         });
       } catch {
         // without a session we can still try a bare prompt; pi --no-session

@@ -378,6 +378,8 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     delete process.env.FAKE_CODEX_ASTRA;
     delete process.env.FAKE_CODEX_INSTRUCTIONS;
     delete process.env.FAKE_CODEX_RESUME_ERROR;
+    delete process.env.FAKE_CODEX_START_MODEL;
+    delete process.env.FAKE_CODEX_RESUME_MODEL;
     delete process.env.FAKE_CODEX_START_ERROR;
     delete process.env.FAKE_CODEX_RESOLVED_SANDBOX;
     delete process.env.FAKE_CODEX_MCP_START;
@@ -2761,6 +2763,32 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     const done = await recorder.until((e) => e.type === "turn.completed");
     expect(done).toMatchObject({ ok: false });
     expect(await instance.snapshot()).toMatchObject({ state: "unavailable" });
+  });
+
+  // P1-06 / SP-3: only a model the app server returned counts as reported;
+  // the request copied into session.started is marked as such.
+  it("marks the thread/start model as engine-reported", async () => {
+    await create();
+    await instance.adapter.sendTurn({ threadId: "t-start-model", text: "go", model: "model-y" });
+    expect(await recorder.until((e) => e.type === "session.started")).toMatchObject({ model: "fake-codex-model", modelSource: "engine" });
+  });
+
+  it("marks a copied request when thread/start returns no model", async () => {
+    process.env.FAKE_CODEX_START_MODEL = "";
+    await create();
+    await instance.adapter.sendTurn({ threadId: "t-start-no-model", text: "go", model: "model-y" });
+    expect(await recorder.until((e) => e.type === "session.started")).toMatchObject({ model: "model-y", modelSource: "requested" });
+  });
+
+  it("reads the model a resumed thread reports, and marks a resume without one as requested", async () => {
+    process.env.FAKE_CODEX_RESUME_MODEL = "model-x";
+    await create({ mode: "resume" });
+    await instance.adapter.sendTurn({ threadId: "t-resume-model", text: "go", model: "model-y", resumeCursor: "codex-thread-1" });
+    expect(await recorder.until((e) => e.type === "session.started")).toMatchObject({ model: "model-x", modelSource: "engine" });
+    await recorder.until((e) => e.type === "turn.completed");
+    delete process.env.FAKE_CODEX_RESUME_MODEL;
+    await instance.adapter.sendTurn({ threadId: "t-resume-no-model", text: "go", model: "model-y", resumeCursor: "codex-thread-1" });
+    expect(await recorder.until((e) => e.type === "session.started" && e.threadId === "t-resume-no-model")).toMatchObject({ model: "model-y", modelSource: "requested" });
   });
 
   it("reports whether the installed Codex CLI is signed in", async () => {
