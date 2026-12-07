@@ -15,8 +15,8 @@ import type { ProviderAdapter } from "../contracts.ts";
 /** Which session a per-session call means. */
 export type SessionResolver = (keyOrThread: string) => string;
 
-/** The adapter with interruptTurn, respondToRequest, steer, setApprovalMode
- * and hasSession resolved through `resolve`. Everything else is read from
+/** The adapter with interruptTurn, respondToRequest, steer, setApprovalMode,
+ * closeSession and hasSession resolved through `resolve`. Everything else is read from
  * the adapter itself (it is the prototype), so a later change to the driver's
  * adapter still shows. */
 export function routeSessions(adapter: ProviderAdapter, resolve: SessionResolver): ProviderAdapter {
@@ -28,6 +28,7 @@ export function routeSessions(adapter: ProviderAdapter, resolve: SessionResolver
   own("hasSession", (key: string) => adapter.hasSession(resolve(key)));
   if (adapter.steer) own("steer", (key: string, text: string) => adapter.steer!(resolve(key), text));
   if (adapter.setApprovalMode) own("setApprovalMode", (key: string, mode: "ask" | "edits" | "auto") => adapter.setApprovalMode!(resolve(key), mode));
+  if (adapter.closeSession) own("closeSession", (key: string) => adapter.closeSession!(resolve(key)));
   return routed;
 }
 
