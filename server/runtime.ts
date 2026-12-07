@@ -13951,7 +13951,8 @@ async function runGroupMemberTurn(
   const roomGuestConfined = cloudGuestDriven(threadId) || cloudGuestDrivenHandoff(orchestration?.roomHandoffId);
   const roomGuestRefusal = roomGuestConfined && instance?.adapter.capabilities.guestTurns !== "confined" ? guestEngineRefusal(threadId) : undefined;
   if (!instance || roomPolicyRefusal || roomGuestRefusal) {
-    const message = roomPolicyRefusal ?? roomGuestRefusal ?? `${bot.name}'s model is unavailable`;
+    const message = roomPolicyRefusal ?? roomGuestRefusal ??
+      (modelChoiceNeeded(bot.modelSelection) ? modelChoiceError(bot.name).message : `${bot.name}'s model is unavailable`);
     store.appendMessage(threadId, {
       role: "bot",
       kind: "activity",
