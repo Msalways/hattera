@@ -2220,6 +2220,51 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(dumpedPid(dump)).toBe(ownPid);
   });
 
+  // 1b-08: a room run's session is closed when the run ends, not left warm
+  // until the idle timeout; a 1:1 session on the same engine keeps its process.
+  it("closes a keyed session's warm process on request and leaves the 1:1 session running", async () => {
+    await create();
+    const dump = join(scratch, "close-keyed.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const threadId = "t-close-keyed";
+    const own = await instance.adapter.sendTurn({ threadId, text: "one" });
+    const ownStarted = await recorder.until((e) => e.type === "session.started" && e.turnId === own.turnId) as { sessionId: string };
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === own.turnId);
+    const ownPid = dumpedPid(dump);
+    const keyed = await instance.adapter.sendTurn({ threadId, sessionKey: "run-close", text: "two" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === keyed.turnId);
+    const keyedPid = dumpedPid(dump);
+    expect(keyedPid).not.toBe(ownPid);
+    expect(alive(keyedPid)).toBe(true);
+
+    await instance.adapter.closeSession!("run-close");
+    await expect.poll(() => alive(keyedPid), { timeout: 2_000 }).toBe(false);
+    expect(alive(ownPid)).toBe(true);
+    expect(readFileSync(join(NATIVE_DIR, `${threadId}.ndjson`), "utf8")).toContain('"close":"closed by the harness"');
+    // a key with no session left is a no-op
+    await instance.adapter.closeSession!("run-close");
+
+    const again = await instance.adapter.sendTurn({ threadId, text: "three", resumeCursor: ownStarted.sessionId });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === again.turnId);
+    expect(dumpedPid(dump)).toBe(ownPid);
+  });
+
+  it("closing a keyed session with a turn still running stops that turn", async () => {
+    const release = join(scratch, "close-running-release");
+    const dump = join(scratch, "close-running.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await create("hang", { FAKE_CLAUDE_RELEASE: release });
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const running = await instance.adapter.sendTurn({ threadId: "t-close-running", sessionKey: "run-busy", text: "go" });
+    await recorder.until((e) => e.type === "session.started" && e.turnId === running.turnId);
+    const pid = dumpedPid(dump);
+    await instance.adapter.closeSession!("run-busy");
+    expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === running.turnId)).toMatchObject({ ok: false, stopReason: "interrupted" });
+    await expect.poll(() => alive(pid), { timeout: 2_000 }).toBe(false);
+    expect(instance.adapter.hasSession("run-busy")).toBe(false);
+  });
+
   // A process kept warm between turns can end just before the next one is
   // written, and the driver learns of an exit only when its event loop gets
   // to it (later still on Windows). The write fails; nothing was submitted.

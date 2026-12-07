@@ -2910,6 +2910,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         steer,
         setApprovalMode,
         interruptTurn: async (key) => active.get(key)?.stop(),
+        // A running turn is stopped (its process killed); an idle warm
+        // process gets stdin EOF, its exit signal, with the usual kill grace.
+        closeSession: async (key) => {
+          active.get(key)?.stop();
+          closeSession(key, "closed by the harness");
+        },
         respondToRequest: async (key, requestId, decision) => {
           // fail-closed by construction: no broker, or an ask that already
           // timed out / settled, is `unavailable` — the caller denies
