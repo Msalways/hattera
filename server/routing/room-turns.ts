@@ -109,6 +109,49 @@ export function roomRunEnd(outcome: string): { status: "succeeded" | "cancelled"
   return { status: "failed", failureClass: outcome };
 }
 
+/** How a timed-out room run's stop is confirmed (P1-22). */
+export interface StopWatch {
+  /** The engine still has a turn running in the run's session. */
+  stillRunning(): boolean;
+  /** Calls `stopped` once the engine reports the turn ended; returns the
+   * unsubscribe. */
+  onStopped(stopped: () => void): () => void;
+  /** Ends the run: `confirmed` when the engine's turn is gone. */
+  end(confirmed: boolean): void;
+}
+
+export const TIMED_OUT_STOPPED = "timed out; the engine confirmed its stop";
+export const TIMED_OUT_STILL_STOPPING = "timed out; still stopping: the engine had not confirmed its stop when the room released the thread";
+
+/** A timed-out room turn was told to stop. Its run ends only once the engine
+ * confirms the stop (its turn is gone, now or when it reports the end), so
+ * the bot's slot is held while its process may still run. `giveUp` is the
+ * room's grace deadline: a stop confirmed by then ends the run as stopped,
+ * one still pending ends it with a reason that says so. Ends exactly once. */
+export function endWhenStopped(watch: StopWatch): { giveUp(): void } {
+  let ended = false;
+  let unsubscribe = () => {};
+  const end = (confirmed: boolean) => {
+    if (ended) return;
+    ended = true;
+    unsubscribe();
+    watch.end(confirmed);
+  };
+  if (!watch.stillRunning()) end(true);
+  else unsubscribe = watch.onStopped(() => end(true));
+  return { giveUp: () => end(!watch.stillRunning()) };
+}
+
+/** The outcome a room run ends with. A chat round reads a turn the engine
+ * ended early as settled (the room moves on), but the run records what
+ * happened: an interrupted turn was stopped, another early end failed with
+ * the engine's reason. */
+export function roomRunOutcome(outcome: string, engineEnd: { ok: boolean; stopReason?: string | null } | null): { outcome: string; reason?: string } {
+  if (outcome !== "settled" || !engineEnd || engineEnd.ok) return { outcome };
+  if (engineEnd.stopReason === "interrupted") return { outcome: "cancelled", reason: "stopped" };
+  return { outcome: "provider_failed", reason: engineEnd.stopReason || "the engine ended the turn early" };
+}
+
 export interface RoomTurns {
   /** The owner's override for this bot in this thread, or null. */
   override(threadId: string, botId: string): StoredOverride | null;
@@ -121,11 +164,15 @@ export interface RoomTurns {
   plan(threadId: string, botId: string, botDefault: ModelSelection, leadAsk?: LeadAsk | null): RoomTurnPlan;
   /** The turn is dispatched: its run, created on the plan's selection and
    * moved to running. Null when the plan has no model to freeze (a bot in
-   * the choose-a-model state never dispatches). */
-  start(threadId: string, botId: string, plan: RoomTurnPlan): Run | null;
+   * the choose-a-model state never dispatches). With `ownSession` the run is
+   * its own engine session, keyed by its id (P1-22), so two bots in one
+   * thread never share a process; without it (the fallback flag) the turn
+   * runs in the thread's session as before. */
+  start(threadId: string, botId: string, plan: RoomTurnPlan, options?: { ownSession?: boolean }): Run | null;
   /** The turn ended with this outcome. A run no longer running (ended,
-   * or interrupted by a restart) stays as it is. */
-  end(runId: string, outcome: string): Run | null;
+   * or interrupted by a restart) stays as it is. `reason` replaces the
+   * outcome as the transition's reason. */
+  end(runId: string, outcome: string, reason?: string): Run | null;
   /** The frozen selection of this bot's live room turn in the thread. */
   liveSelection(threadId: string, botId: string): ModelSelection | null;
 }
@@ -179,7 +226,7 @@ export function createRoomTurns(deps: { db: DatabaseSync; runs: RunStore; ledger
     plan(threadId, botId, botDefault, leadAsk) {
       return resolveRoomTurn({ override: override(threadId, botId)?.selection ?? null, leadAsk: leadAsk ?? null, botDefault });
     },
-    start(threadId, botId, plan) {
+    start(threadId, botId, plan, options) {
       if (!plan.selection.instanceId || !plan.selection.model) return null;
       return inTransaction(db, () => {
         const run = runs.create({
@@ -188,17 +235,18 @@ export function createRoomTurns(deps: { db: DatabaseSync; runs: RunStore; ledger
           selectionSource: plan.source,
           botId,
           threadId,
+          ...(options?.ownSession ? { ownSession: true } : {}),
           ...(plan.routeDecisionId ? { routeDecisionId: plan.routeDecisionId } : {}),
           ...(plan.reason ? { reason: plan.reason } : {}),
         });
         return runs.transition(run.id, "running");
       });
     },
-    end(runId, outcome) {
+    end(runId, outcome, reason) {
       const run = runs.get(runId);
       if (!run || run.status !== "running") return run;
       const { status, failureClass } = roomRunEnd(outcome);
-      return runs.transition(runId, status, { reason: outcome, ...(failureClass ? { failureClass } : {}) });
+      return runs.transition(runId, status, { reason: reason ?? outcome, ...(failureClass ? { failureClass } : {}) });
     },
     liveSelection(threadId, botId) {
       const run = runs.liveRunFor(threadId, botId);

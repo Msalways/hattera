@@ -861,7 +861,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         }
       }
       let autoAcceptPermissions = approvalMode === "full";
-      if (active.has(key)) throw new Error("a turn is already running on this thread");
+      if (active.has(key)) throw new Error("a turn is already running in this session");
       const turnId = newId();
       // a retry relaunches the whole app-server; the backoff is scaled down in
       // tests so a fake's transient failures don't stall real seconds

@@ -348,6 +348,10 @@ const featureConfigSchema = z.object({
    * explicitly enabled, so a live upgrade can be turned back; see
    * routingSpineEnabled. */
   routingSpine: z.boolean().optional(),
+  /** P1-22 fallback, for one release: restores the one-turn-per-bot guard
+   * (a room turn holds the bot, a busy bot waits in rooms) and room turns in
+   * the thread's session. Off by default; see legacyBotLockEnabled. */
+  legacyBotLock: z.boolean().optional(),
 });
 /** First-run progress. Kept in the workspace config rather than a browser so
  * it survives cleared site data and is shared by every paired client. Hint
@@ -666,7 +670,7 @@ export interface AppConfig {
    * seats shared by all conversations, with per-thread affinity (#1654). */
   localVm?: { mode?: "shared" | "per-bot" | "pool"; maxInstances?: number; idleTimeoutMinutes?: number };
   /** Opt-in product experiments. Every flag defaults to disabled. */
-  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; routingSpine?: boolean };
+  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; legacyBotLock?: boolean };
   /** First-run progress; see onboardingConfigSchema. */
   onboarding?: { completedAt?: string; version?: number; outcome?: "finished" | "skipped"; reelSeen?: boolean; hintsSeen?: string[]; firstTurnAt?: string };
   /** Named browser sessions any bot can be pointed at. */
@@ -950,6 +954,15 @@ export function skillsLibraryEnabled(cfg: AppConfig): boolean {
  * off, nothing opens or creates hattera.db and every turn routes as before. */
 export function routingSpineEnabled(cfg: AppConfig): boolean {
   return cfg.features?.routingSpine === true;
+}
+
+/** The P1-22 fallback flag (`{"features": {"legacyBotLock": true}}`), kept
+ * for one release. On: one turn per bot across rooms and direct chats, as
+ * before P1-22. Off (the default): a lock per engine session and a per-bot
+ * capacity, which needs the routing spine's runs; with the spine off the old
+ * guard applies whatever this says. */
+export function legacyBotLockEnabled(cfg: AppConfig): boolean {
+  return cfg.features?.legacyBotLock === true;
 }
 
 /** What each engine is launched with, as far as a config write can change

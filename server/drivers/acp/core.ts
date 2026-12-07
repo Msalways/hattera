@@ -1636,7 +1636,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         // Process, stop handle, remembered allows and retiring children all
         // belong to the session, so two keys on one thread never meet.
         const key = sessionKeyOf(turn);
-        if (active.has(key)) throw new Error("a turn is already running on this thread");
+        if (active.has(key)) throw new Error("a turn is already running in this session");
         // Provider-instance `fullAuto` predates per-bot approval levels. Every
         // harness turn now carries the bot's mode, so Ask/Auto must explicitly
         // put the native agent back into its interactive mode. Otherwise a

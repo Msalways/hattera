@@ -707,7 +707,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       const selection = parseToolScope(turn.toolScope);
       if (!selection.ok) throw new Error(selection.error);
       const toolScope = selection.scope;
-      if (active.has(key)) throw new Error("a turn is already running on this thread");
+      if (active.has(key)) throw new Error("a turn is already running in this session");
       // Per-bot Ask/Auto is authoritative for harness turns. Preserve the
       // legacy instance flag only for direct adapter callers that omit it.
       const fullAuto = turn.approvalMode === undefined ? config.fullAuto : false;

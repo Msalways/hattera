@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import type { PoolEntry, PoolResponse } from "../../shared/routing.ts";
 import { createModelChangeLedger, type ModelChangeLedger } from "./model-changes.ts";
-import { checkOverride, createRoomTurns, resolveRoomTurn, RoomOverrideError, roomRunEnd, type RoomTurns } from "./room-turns.ts";
+import { checkOverride, createRoomTurns, endWhenStopped, resolveRoomTurn, RoomOverrideError, roomRunEnd, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurns } from "./room-turns.ts";
 import { createRunStore, type RunStore } from "./runs.ts";
 
 const opened: Hdb[] = [];
@@ -140,3 +140,68 @@ describe("overrides and room runs", () => {
     expect(runs.list({})).toEqual([]);
   });
 });
+
+describe("room runs on their own sessions, and a timed-out run's stop (P1-22)", () => {
+  it("keys each room run's session by its id with ownSession: two bots in one thread, two sessions", () => {
+    const { rooms } = open();
+    const alpha = rooms.start("thread-t", "bot-a", rooms.plan("thread-t", "bot-a", botDefault), { ownSession: true })!;
+    const bravo = rooms.start("thread-t", "bot-b", rooms.plan("thread-t", "bot-b", botDefault), { ownSession: true })!;
+    expect(alpha.sessionKey).toBe(alpha.id);
+    expect(bravo.sessionKey).toBe(bravo.id);
+    expect(alpha.sessionKey).not.toBe(bravo.sessionKey);
+    expect(rooms.end(alpha.id, "timed_out", TIMED_OUT_STOPPED)).toMatchObject({ status: "failed", failureClass: "timed_out" });
+  });
+
+  it("ends a timed-out run at once when the engine's turn is already gone", () => {
+    const ends: boolean[] = [];
+    const settle = endWhenStopped({ stillRunning: () => false, onStopped: () => () => {}, end: (confirmed) => ends.push(confirmed) });
+    settle.giveUp();
+    expect(ends).toEqual([true]);
+  });
+
+  it("waits for the engine to report the stop, then ends once", () => {
+    const ends: boolean[] = [];
+    let stopped: (() => void) | undefined;
+    let unsubscribed = 0;
+    let running = true;
+    const settle = endWhenStopped({
+      stillRunning: () => running,
+      onStopped: (listener) => { stopped = listener; return () => { unsubscribed += 1; }; },
+      end: (confirmed) => ends.push(confirmed),
+    });
+    expect(ends).toEqual([]);
+    running = false;
+    stopped!();
+    settle.giveUp();
+    stopped!();
+    expect(ends).toEqual([true]);
+    expect(unsubscribed).toBe(1);
+  });
+
+  it("at the grace deadline: confirmed when the turn is gone by then, else still stopping", () => {
+    const ends: boolean[] = [];
+    // Never reported, still live at the deadline: still stopping.
+    endWhenStopped({ stillRunning: () => true, onStopped: () => () => {}, end: (confirmed) => ends.push(confirmed) }).giveUp();
+    // Never reported, but gone by the deadline: stopped.
+    let running = true;
+    const late = endWhenStopped({ stillRunning: () => running, onStopped: () => () => {}, end: (confirmed) => ends.push(confirmed) });
+    running = false;
+    late.giveUp();
+    expect(ends).toEqual([false, true]);
+    const { rooms, runs } = open();
+    const run = rooms.start("thread-t", "bot-a", rooms.plan("thread-t", "bot-a", botDefault), { ownSession: true })!;
+    rooms.end(run.id, "timed_out", TIMED_OUT_STILL_STOPPING);
+    expect(runs.transitions(run.id).at(-1)).toMatchObject({ toStatus: "failed", reason: TIMED_OUT_STILL_STOPPING });
+  });
+});
+
+describe("a room run's end records how the engine ended the turn (P1-22)", () => {
+  it("a stopped turn is cancelled and an early engine end fails, even when the round reads them as settled", () => {
+    expect(roomRunOutcome("settled", { ok: true })).toEqual({ outcome: "settled" });
+    expect(roomRunOutcome("settled", null)).toEqual({ outcome: "settled" });
+    expect(roomRunOutcome("settled", { ok: false, stopReason: "interrupted" })).toEqual({ outcome: "cancelled", reason: "stopped" });
+    expect(roomRunOutcome("settled", { ok: false, stopReason: "error" })).toEqual({ outcome: "provider_failed", reason: "error" });
+    expect(roomRunOutcome("timed_out", { ok: false, stopReason: "interrupted" })).toEqual({ outcome: "timed_out" });
+  });
+});
+

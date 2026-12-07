@@ -21,16 +21,20 @@ function openStore(dataDir = mkdtempSync(join(tmpdir(), "omb-runs-"))): { hdb: H
 
 // Neutral placeholders: routing code and its tests name no real engine.
 const selection = { instanceId: "instance-a", model: "model-y", effort: "high" } as const;
-const delegation = (overrides: Partial<NewRun> = {}): NewRun => ({
-  kind: "delegation",
-  requested: selection,
-  selectionSource: "router_top",
-  botId: "bot-1",
-  roleId: "worker",
-  threadId: "thread-1",
-  sessionKey: "bot-1:thread-1",
-  ...overrides,
-});
+// A run's session is its bot's thread unless the test names one: two bots
+// never share a session (P1-22).
+const delegation = (overrides: Partial<NewRun> = {}): NewRun => {
+  const run: NewRun = {
+    kind: "delegation",
+    requested: selection,
+    selectionSource: "router_top",
+    botId: "bot-1",
+    roleId: "worker",
+    threadId: "thread-1",
+    ...overrides,
+  };
+  return { ...run, sessionKey: overrides.sessionKey ?? `${run.botId}:${run.threadId}` };
+};
 
 describe("runs (P1-04)", () => {
   it("creates a queued run with a frozen selection, owner principal and host place", () => {
@@ -147,5 +151,52 @@ describe("runs (P1-04)", () => {
     expect(ids(runs.list({ status: "running" }))).toEqual([childB.id]);
     expect(ids(runs.list({ roleId: "worker", status: "queued" }))).toEqual(ids([childA, grandchild, unrelated]));
     expect(() => runs.create(delegation({ parentRunId: "missing" }))).toThrow(/no run missing/);
+  });
+});
+
+describe("per-session lock and running sessions (P1-22)", () => {
+  it("holds one live run per session key: queued, running and waiting runs hold it, an ended run frees it", () => {
+    const { runs } = openStore();
+    const first = runs.create(delegation({ sessionKey: "session-1" }));
+    expect(() => runs.create(delegation({ botId: "bot-2", sessionKey: "session-1" }))).toThrow(/session-1 already has live run .*queued/);
+    runs.transition(first.id, "running");
+    runs.transition(first.id, "waiting", { waitKind: "quota" });
+    expect(runs.liveOnSession("session-1")?.id).toBe(first.id);
+    expect(() => runs.create(delegation({ sessionKey: "session-1" }))).toThrow(/waiting/);
+    runs.transition(first.id, "cancelled");
+    expect(runs.liveOnSession("session-1")).toBeNull();
+    const next = runs.create(delegation({ sessionKey: "session-1" }));
+    expect(runs.liveOnSession("session-1")?.id).toBe(next.id);
+    // Runs with no session key take no lock.
+    runs.create({ kind: "lead_turn", requested: selection, selectionSource: "bot_default", botId: "lead" });
+    runs.create({ kind: "lead_turn", requested: selection, selectionSource: "bot_default", botId: "lead" });
+  });
+
+  it("a run on its own session keys it by its id, so two runs in one thread hold two sessions; a retry gets a session of its own", () => {
+    const { runs } = openStore();
+    const alpha = runs.create({ kind: "room_turn", requested: selection, selectionSource: "bot_default", botId: "alpha", threadId: "room-thread", ownSession: true });
+    const bravo = runs.create({ kind: "room_turn", requested: selection, selectionSource: "bot_default", botId: "bravo", threadId: "room-thread", ownSession: true });
+    expect(alpha.sessionKey).toBe(alpha.id);
+    expect(bravo.sessionKey).toBe(bravo.id);
+    expect(() => runs.create({ ...delegation(), ownSession: true, sessionKey: "x" })).toThrow(/no other session key/);
+    runs.transition(alpha.id, "failed", { failureClass: "timed_out" });
+    const retry = runs.retryWith(alpha.id, { requested: selection, selectionSource: "recovery" });
+    expect(retry.sessionKey).toBe(retry.id);
+  });
+
+  it("counts a bot's running sessions only: a waiting (quota) run and other bots' runs hold no slot", () => {
+    const { runs } = openStore();
+    const delegated = runs.create(delegation({ threadId: "slice-thread", sessionKey: "slice-thread" }));
+    const room = runs.create({ kind: "room_turn", requested: selection, selectionSource: "bot_default", botId: "bot-1", threadId: "room-thread", ownSession: true });
+    const parked = runs.create(delegation({ threadId: "parked-thread", sessionKey: "parked-thread" }));
+    const lead = runs.create({ kind: "lead_turn", requested: selection, selectionSource: "bot_default", botId: "bot-1", threadId: "lead-thread" });
+    runs.create(delegation({ botId: "bot-2", threadId: "other", sessionKey: "other" }));
+    expect(runs.runningSessions("bot-1")).toEqual([]);
+    for (const run of [delegated, room, parked, lead]) runs.transition(run.id, "running");
+    runs.transition(parked.id, "waiting", { waitKind: "quota" });
+    expect(runs.runningSessions("bot-1").sort()).toEqual(["lead-thread", room.id, "slice-thread"].sort());
+    expect(runs.runningSessions("bot-2")).toEqual([]);
+    runs.transition(parked.id, "running");
+    expect(runs.runningSessions("bot-1")).toContain("parked-thread");
   });
 });

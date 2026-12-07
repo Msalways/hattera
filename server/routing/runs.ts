@@ -39,7 +39,13 @@ export interface NewRun {
   botId?: string;
   roleId?: string;
   threadId?: string;
+  /** The engine session the run works in. At most one live run (queued,
+   * running or waiting) holds a session key at a time (P1-22). */
   sessionKey?: string;
+  /** The run is its own engine session: its session key is its id (a room
+   * turn, P1-22), so two bots in one thread never share a session. Not
+   * together with `sessionKey`. */
+  ownSession?: boolean;
   routeDecisionId?: string;
   /** Why this run was asked for (a lead's reason), kept on its first
    * transition. */
@@ -124,6 +130,13 @@ export interface RunStore {
   transitions(id: string): RunTransition[];
   /** The newest running or waiting run of `botId` in `threadId`. */
   liveRunFor(threadId: string, botId: string): Run | null;
+  /** The live run holding this session key, if any (the per-session lock,
+   * P1-22). */
+  liveOnSession(sessionKey: string): Run | null;
+  /** The sessions `botId`'s running runs hold: each run's session key, else
+   * its thread, else its id. A waiting run (on quota) holds no slot, so it
+   * is not here (per-bot capacity, P1-22). */
+  runningSessions(botId: string): string[];
   /** What the engine said it ran (P1-06). Only on a live run; a later
    * session replaces an earlier answer, including with unknown. */
   recordActual(id: string, actual: ActualModel): Run;
@@ -147,6 +160,7 @@ const MOVES: Record<RunStatus, readonly RunStatus[]> = {
   interrupted: [],
 };
 const UNFINISHED: readonly RunStatus[] = ["queued", "running", "waiting"];
+const UNFINISHED_SQL = UNFINISHED.map((status) => `'${status}'`).join(", ");
 const DETAIL_KEYS = new Set(["reason", "waitKind", "failureClass", "result"]);
 
 /** A runs row as SQLite returns it; toRun reads it. */
@@ -246,12 +260,23 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       .run(runId, from, to, reason, at, bootId);
   }
 
+  function liveOnSession(sessionKey: string): Run | null {
+    const row = db.prepare(`SELECT * FROM runs WHERE session_key = ? AND status IN (${UNFINISHED_SQL}) ORDER BY created_at, id LIMIT 1`)
+      .get(sessionKey) as RunRow | undefined;
+    return row ? toRun(row) : null;
+  }
+
   function insert(input: NewRun, previousRunId: string | null, rootOverride?: string): Run {
     const requested = freeze(input.requested);
+    if (input.ownSession && input.sessionKey !== undefined) throw new Error("A run on its own session takes no other session key.");
     return inTransaction(db, () => {
       const at = now();
       const id = ulid(at);
+      const sessionKey = input.ownSession ? id : input.sessionKey ?? null;
       const parent = input.parentRunId ? mustGet(input.parentRunId) : null;
+      // The per-session lock (P1-22): one live run per engine session.
+      const holder = sessionKey === null ? null : liveOnSession(sessionKey);
+      if (holder) throw new Error(`Session ${sessionKey} already has live run ${holder.id} (${holder.status}); a session holds one live run at a time.`);
       const rootRunId = rootOverride ?? parent?.rootRunId ?? id;
       db.prepare(`INSERT INTO runs (
         id, parent_run_id, root_run_id, previous_run_id, kind, bot_id, role_id, thread_id, session_key,
@@ -259,7 +284,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         status, boot_id, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?)`).run(
         id, parent?.id ?? null, rootRunId, previousRunId, input.kind, input.botId ?? null, input.roleId ?? null,
-        input.threadId ?? null, input.sessionKey ?? null, OWNER_PRINCIPAL, HOST_PLACE, JSON.stringify(requested),
+        input.threadId ?? null, sessionKey, OWNER_PRINCIPAL, HOST_PLACE, JSON.stringify(requested),
         input.routeDecisionId ?? null, input.selectionSource, bootId, at, at,
       );
       writeTransition(id, null, "queued", input.reason ?? null, at);
@@ -320,6 +345,12 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       return (db.prepare(`SELECT * FROM runs ${where} ORDER BY created_at, id`).all(...values) as unknown as RunRow[]).map(toRun);
     },
     transition,
+    liveOnSession,
+    runningSessions(botId) {
+      const rows = db.prepare("SELECT DISTINCT coalesce(session_key, thread_id, id) AS session FROM runs WHERE bot_id = ? AND status = 'running' ORDER BY session")
+        .all(botId) as { session: string }[];
+      return rows.map((row) => row.session);
+    },
     liveRunFor(threadId, botId) {
       const row = db.prepare("SELECT * FROM runs WHERE thread_id = ? AND bot_id = ? AND status IN ('running', 'waiting') ORDER BY created_at DESC, id DESC LIMIT 1")
         .get(threadId, botId) as RunRow | undefined;
@@ -351,7 +382,10 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       return inTransaction(db, () => {
         const previous = endedPrevious(previousId);
         const threadId = next.threadId ?? previous.threadId;
-        const sessionKey = next.sessionKey ?? previous.sessionKey;
+        // A run that was its own session hands its successor a session of
+        // its own, never the ended run's id.
+        const ownSession = next.sessionKey === undefined && previous.sessionKey === previous.id;
+        const sessionKey = next.sessionKey ?? (ownSession ? null : previous.sessionKey);
         return insert({
           kind: previous.kind,
           requested: next.requested,
@@ -361,6 +395,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
           ...(previous.roleId ? { roleId: previous.roleId } : {}),
           ...(threadId ? { threadId } : {}),
           ...(sessionKey ? { sessionKey } : {}),
+          ...(ownSession ? { ownSession: true } : {}),
           ...(next.routeDecisionId ? { routeDecisionId: next.routeDecisionId } : {}),
           ...(next.reason ? { reason: next.reason } : {}),
         }, previous.id, previous.rootRunId);

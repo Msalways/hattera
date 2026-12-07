@@ -27,7 +27,7 @@ export interface SpineHarness {
   api(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<{ status: number; body: any }>;
   /** Let a held turn on the gated engine finish. */
   release(key: string): void;
-  dumpOf(key: string): { argv?: string[]; mcpConfig?: any } | undefined;
+  dumpOf(key: string): { pid?: number; argv?: string[]; mcpConfig?: any } | undefined;
   proxyCall(threadId: string, name: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
   createBot(name: string, instanceId: string, model: string): Promise<{ id: string; threadId: string; name: string }>;
   botState(botId: string): Promise<any>;
@@ -43,11 +43,17 @@ export interface SpineHarness {
 
 /** Start the server with `instances` beside the gated fake Claude (id
  * `gated`). `prepare(home)` runs before the config is written, for files an
- * instance reads. Resolves once `seededInstances` have entries in the pool. */
+ * instance reads. Resolves once `seededInstances` have entries in the pool.
+ * `threads` and `features` add to the config's; `gateByBot` keys each
+ * launch's gate and dump by `<thread>.<bot>`, so two bots' turns in one
+ * thread are held and read apart. */
 export async function startSpineHarness(options: {
   prefix: string;
   instances: (home: string) => Record<string, unknown>;
   seededInstances: number;
+  threads?: Record<string, unknown>;
+  features?: Record<string, unknown>;
+  gateByBot?: boolean;
 }): Promise<SpineHarness> {
   chmodSync(FAKE_CLAUDE, 0o755);
   chmodSync(FAKE_ACP, 0o755);
@@ -64,12 +70,17 @@ export async function startSpineHarness(options: {
     'import { PassThrough } from "node:stream";',
     'const at = process.argv.indexOf("--mcp-config");',
     "let thread = null;",
+    "let bot = null;",
     "if (at >= 0) {",
     "  try {",
     '    const servers = JSON.parse(readFileSync(process.argv[at + 1], "utf8")).mcpServers ?? {};',
-    "    for (const server of Object.values(servers)) thread ??= server?.env?.OMB_THREAD_ID ?? null;",
+    "    for (const server of Object.values(servers)) {",
+    "      thread ??= server?.env?.OMB_THREAD_ID ?? null;",
+    "      bot ??= server?.env?.OMB_BOT_ID ?? null;",
+    "    }",
     "  } catch {}",
     "}",
+    `if (${options.gateByBot === true} && thread && bot) thread = thread + "." + bot;`,
     "const relay = new PassThrough();",
     "const real = process.stdin;",
     'Object.defineProperty(process, "stdin", { value: relay, configurable: true });',
@@ -93,8 +104,8 @@ export async function startSpineHarness(options: {
     `await import(${JSON.stringify(pathToFileURL(FAKE_CLAUDE).href)});`,
   ].join("\n"), { mode: 0o700 });
   writeFileSync(join(data, "config.json"), JSON.stringify({
-    threads: { maxConcurrentPerBot: 2 },
-    features: { routingSpine: true },
+    threads: { maxConcurrentPerBot: 2, ...options.threads },
+    features: { routingSpine: true, ...options.features },
     instances: { gated: { driver: "claudeAgent", displayName: "Gated fixture", config: { cli: gated } }, ...options.instances(home) },
   }));
   const port = await freePortBlock([0, 1]);

@@ -213,6 +213,7 @@ import {
   DATA_DIR,
   skillsLibraryEnabled,
   routingSpineEnabled,
+  legacyBotLockEnabled,
   EVENTS_DIR,
   NATIVE_DIR,
   customMcpServers,
@@ -343,6 +344,8 @@ import {
 } from "./send-idempotency.ts";
 import { EventBus } from "./harness/bus.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
+import { TurnSessions } from "./harness/session-routing.ts";
+import { RoomClaims } from "./room-claims.ts";
 import { ManagedDesktopProviders } from "./managed-desktop.ts";
 import { mainThread, oldestThread } from "./main-thread.ts";
 import { computerKindForResource, ManagedDesktopPolicy, type ComputerKind } from "./managed-policy.ts";
@@ -558,8 +561,9 @@ import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
   currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, stopRoutingSpine, type RoutingSpine,
-  endRoomRun, planRoomTurn, roomRunSelection, startRoomRun,
+  endRoomRun, planRoomTurn, roomRunSelection, runningRunSessions, startRoomRun,
 } from "./routing/spine.ts";
+import { endWhenStopped, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED } from "./routing/room-turns.ts";
 import { briefText, checkRedo, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type EngineFacts, type Recovery } from "./routing/delegate.ts";
 import { parsePreviewAsk, previewRoute, relatedRunOf, routerWorld } from "./routing/lead-routing.ts";
 import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
@@ -954,7 +958,15 @@ function customDomainStatus() {
     serverIpv4: DESKTOP_MANAGED ? null : customDomainIpv4(),
   };
 }
-const registry = new ProviderRegistry(BUILT_IN_DRIVERS);
+// A room turn runs in its run's own engine session (P1-22). Callers address
+// it by its thread; the registry's adapters resolve that thread to the
+// session key bound here, so stop, steer, answers and approval levels reach
+// the turn they mean (harness/session-routing.ts).
+const turnSessions = new TurnSessions();
+/** Room turns each bot holds, one per thread (room-claims.ts). The bot's
+ * legacy activity reads working while it holds any. */
+const roomClaims = new RoomClaims();
+const registry = new ProviderRegistry(BUILT_IN_DRIVERS, { sessions: (key) => turnSessions.resolve(key) });
 // The approval gates below hand this their model selection — or a driver
 // view they already hold — and let the registry resolve the driver, instead
 // of each site unwrapping registry.cliTarget(...)?.driverKind itself.
@@ -3011,10 +3023,67 @@ function parksBehindCoordination(botId: string, threadId: string): boolean {
   return (store.projectBotForTask(botId, threadId) ?? store.bot(botId))?.parkDirectMessages === true;
 }
 
-function botAtThreadCapacity(botId: string): boolean {
+/** P1-22: a lock per engine session and a per-bot capacity replace the
+ * one-turn-per-bot guard. A room turn then runs in its own session and takes
+ * one of the bot's slots like any thread, instead of holding the whole bot,
+ * and a bot busy elsewhere answers in a room while it has a free slot. It
+ * needs the routing spine (a room turn is a run only there, P1-21); with the
+ * spine off, or the fallback flag on (features.legacyBotLock), the old guard
+ * applies. */
+function perSessionLock(): boolean {
+  return currentRoutingSpine() !== null && !legacyBotLockEnabled(cfg);
+}
+
+/** The sessions a bot's work holds now. Under the old guard: its busy
+ * threads. With the per-session lock also each room turn it holds and each
+ * session its running runs hold elsewhere (a run waiting on quota holds
+ * none; a run in one of the bot's threads holds that thread's slot while the
+ * thread is busy), so the count is the bot's running runs plus the owner's
+ * chats, which have no run. */
+function botSessionsInUse(botId: string): number {
   // Setup/dispatch reservations still occupy a slot even if an early
   // completion event has already cleared the stored busy flag.
-  return store.tasks(botId).filter((task) => threadBusy(botId, task.threadId)).length >= maxConcurrentBotThreads(cfg);
+  const sessions = new Set(store.tasks(botId).filter((task) => threadBusy(botId, task.threadId)).map((task) => task.threadId));
+  if (!perSessionLock()) return sessions.size;
+  for (const session of roomClaims.sessions(botId)) sessions.add(session);
+  // A run in one of the bot's own threads takes its slot when that thread
+  // is busy: a delegated run is marked running just before its turn is
+  // admitted, and must not take the very slot it is admitted to.
+  for (const session of runningRunSessions(botId)) {
+    if (!store.taskByThread(botId, session)) sessions.add(session);
+  }
+  return sessions.size;
+}
+
+function botAtThreadCapacity(botId: string): boolean {
+  return botSessionsInUse(botId) >= maxConcurrentBotThreads(cfg);
+}
+
+/** A room turn holds the whole bot, blocking its direct work: only under the
+ * old guard. With the per-session lock it takes a slot instead
+ * (botSessionsInUse). */
+function groupTurnHoldsBot(botId: string): boolean {
+  return !perSessionLock() && Boolean(activeGroupTurnForBot(botId));
+}
+
+/** A room member cannot start a room turn now: busy anywhere under the old
+ * guard, out of slots with the per-session lock. */
+function roomMemberBusy(bot: BotRecord): boolean {
+  return perSessionLock() ? botAtThreadCapacity(bot.id) : bot.busy === true;
+}
+
+function claimRoomTurn(botId: string, threadId: string): void {
+  roomClaims.claim(botId, threadId);
+  store.setActivity(botId, "working");
+}
+
+/** This bot's room turn on the thread ended or was stopped. False when it
+ * held none there (another path released it first). The bot goes idle with
+ * its last room turn. */
+function releaseRoomTurn(botId: string, threadId: string): boolean {
+  const left = roomClaims.release(botId, threadId);
+  if (left === "last") store.setActivity(botId, "idle");
+  return left !== "none";
 }
 
 function hasDirectDispatch(botId: string): boolean {
@@ -3031,7 +3100,7 @@ function canAdmitDirectTurn(botId: string, threadId: string): boolean {
   return admit("peer", {}, {
     threadBusy: threadBusy(botId, threadId),
     atCapacity: botAtThreadCapacity(botId),
-    groupTurn: Boolean(activeGroupTurnForBot(botId)),
+    groupTurn: groupTurnHoldsBot(botId),
   }).action === "start";
 }
 
@@ -3046,7 +3115,7 @@ function unattendedDispatchState(botId: string): "ready" | "busy" | "missing" {
   const decision = admit("unattended", {}, {
     botPresent: Boolean(bot),
     atCapacity: Boolean(bot) && botAtThreadCapacity(botId),
-    groupTurn: Boolean(bot) && Boolean(activeGroupTurnForBot(botId)),
+    groupTurn: Boolean(bot) && groupTurnHoldsBot(botId),
   });
   if (decision.action === "refuse") return decision.code === "missing" ? "missing" : "busy";
   return "ready";
@@ -5811,11 +5880,12 @@ function groupMemberBotAvailability(botId: string, operation: GroupTurnOperation
   if (operation.cancelled || operation.cancellation.signal.aborted) return "cancelled";
   const bot = store.bot(botId);
   if (!bot || bot.hidden) return "unavailable";
-  return bot.busy ? "busy" : "ready";
+  return roomMemberBusy(bot) ? "busy" : "ready";
 }
 
 /** A room is patient with a member's work already in progress: a busy bot
- * is woken later, never dropped. Goal runs and ordinary chat rounds share
+ * (with the per-session lock, one with no free slot) is woken later, never
+ * dropped. Goal runs and ordinary chat rounds share
  * this wait; only the note they leave differs (`onWaiting` fires once, when
  * the wait actually begins). Store changes are the wake-up signal, so waiting
  * consumes neither a model turn nor a polling loop. The operation's abort
@@ -5852,7 +5922,7 @@ async function waitForGroupMemberBot(
       if (availability !== "busy") finish(availability);
     };
     const onAbort = () => finish("cancelled");
-    unsubscribe = store.onChange((change) => {
+    const unsubscribeStore = store.onChange((change) => {
       if (
         (change.type === "bot" && change.botId === bot.id) ||
         (change.type === "bot.deleted" && change.botId === bot.id)
@@ -5860,6 +5930,15 @@ async function waitForGroupMemberBot(
         check();
       }
     });
+    // A room turn that ends while the bot keeps others frees a slot without
+    // changing the bot's activity.
+    const unsubscribeClaims = roomClaims.onRelease((botId) => {
+      if (botId === bot.id) check();
+    });
+    unsubscribe = () => {
+      unsubscribeStore();
+      unsubscribeClaims();
+    };
     operation.cancellation.signal.addEventListener("abort", onAbort, { once: true });
     // Close the read→subscribe race: the bot may have settled between the
     // initial check and listener registration.
@@ -5997,24 +6076,54 @@ function groupProviderHandshakeSettled(operation: GroupTurnOperation): void {
 }
 
 function activeGroupTurnForBot(botId: string): { group: GroupRecord; threadId: string } | null {
+  return activeGroupTurnsForBot(botId)[0] ?? null;
+}
+
+/** Every room turn holding this bot, one per room thread, in the order
+ * activeGroupTurnForBot looks. Under the old guard there is at most one;
+ * with the per-session lock (P1-22) a bot may answer in several rooms at
+ * once, and stopping the bot stops each. */
+function activeGroupTurnsForBot(botId: string): { group: GroupRecord; threadId: string }[] {
+  const turns: { group: GroupRecord; threadId: string }[] = [];
+  const seen = new Set<string>();
+  const add = (group: GroupRecord, threadId: string) => {
+    if (seen.has(threadId)) return;
+    seen.add(threadId);
+    turns.push({ group, threadId });
+  };
   for (const group of store.groups) {
     for (const operation of groupTurnOperations.get(group.id) ?? []) {
-      if (!operation.cancelled && operation.botIds.has(botId)) {
-        return { group, threadId: operation.threadId };
-      }
+      if (!operation.cancelled && operation.botIds.has(botId)) add(group, operation.threadId);
     }
     for (const [threadId, speaker] of groupSpeakers) {
       if (speaker.botId !== botId) continue;
       const ownsThread = group.dm
         ? group.threadId === threadId
         : Boolean(store.groupTaskByThread(group.id, threadId));
-      if (ownsThread) return { group, threadId };
+      if (ownsThread) add(group, threadId);
     }
-    if (group.busyBotId === botId) {
-      return { group, threadId: group.threadId };
-    }
+    if (group.busyBotId === botId) add(group, group.threadId);
   }
-  return null;
+  return turns;
+}
+
+/** The room turns stopping the bot stops: every one with the per-session
+ * lock, the one that holds it under the old guard. */
+function groupTurnsToStop(botId: string): { group: GroupRecord; threadId: string }[] {
+  if (perSessionLock()) return activeGroupTurnsForBot(botId);
+  const turn = activeGroupTurnForBot(botId);
+  return turn ? [turn] : [];
+}
+
+/** Stop this bot's room turns: each one's room operation, capabilities,
+ * engine turn (reached by its session, session-routing.ts) and open asks. */
+async function stopGroupTurnsForBot(bot: BotRecord, turns = groupTurnsToStop(bot.id)): Promise<void> {
+  await Promise.all(turns.map(async (turn) => {
+    cancelGroupTurnOperations(turn.group.id, turn.threadId);
+    revokeInternalCapabilitiesForThread(turn.threadId);
+    await runningTurnInstance(bot, turn.threadId)?.adapter.interruptTurn(turn.threadId).catch(() => {});
+    closeOpenApprovals(turn.threadId);
+  }));
 }
 
 /** A room with its open thread's newest page, for HTTP replies and a
@@ -6943,7 +7052,7 @@ const watchdog = new TurnWatchdog({
         stopScreenPoller(currentBot.id, turn.threadId);
         vpsThreadEnded(currentBot.id, turn.threadId);
         if (store.taskByThread(currentBot.id, turn.threadId)) store.setTaskActivity(currentBot.id, turn.threadId, "idle");
-        else store.setActivity(currentBot.id, "idle");
+        else releaseRoomTurn(currentBot.id, turn.threadId);
         directTurnBots.delete(turn.threadId);
         retryDelegationsWaitingOn(currentBot.id);
         // The grace fallback replaces a missing turn.completed event. Release
@@ -9133,11 +9242,7 @@ bus.subscribe((event: RuntimeEvent) => {
         groupSpeakers.delete(event.threadId);
         const remaining = group ? activeGroupSpeaker(group.id) : undefined;
         if (group) store.patchGroup(group.id, { busyBotId: remaining?.botId ?? null, unread: true });
-        const speakingBot = store.bot(speaker.botId);
-        if (speakingBot?.busy) {
-          store.setActivity(speakingBot.id, "idle");
-          retryDelegationsWaitingOn(speakingBot.id);
-        }
+        if (releaseRoomTurn(speaker.botId, event.threadId)) retryDelegationsWaitingOn(speaker.botId);
       }
       // A delegated turn's terminal state belongs in the A⇄B channel:
       // the request was mirrored there when the delegation drained, and a
@@ -9288,7 +9393,7 @@ function wakeDelegationSource(source: BotRecord, threadId: string, targetName: s
   // delegated reply is already in the thread, so nothing is lost, and the
   // source processes it the moment it is free rather than only on a later
   // user nudge.
-  if (threadBusy(source.id, threadId) || botAtThreadCapacity(source.id) || activeGroupTurnForBot(source.id)) {
+  if (threadBusy(source.id, threadId) || botAtThreadCapacity(source.id) || groupTurnHoldsBot(source.id)) {
     pendingDelegationWakes.set(threadId, { botId: source.id, targetName, failureReason, routineRunId });
     return;
   }
@@ -9435,7 +9540,7 @@ function reportIncident(input: { kind: IncidentKind; bot: BotRecord; threadId: s
   const decision = admit("incident", {}, {
     threadBusy: threadBusy(chief.id, incidents.threadId),
     atCapacity: botAtThreadCapacity(chief.id),
-    groupTurn: Boolean(activeGroupTurnForBot(chief.id)),
+    groupTurn: groupTurnHoldsBot(chief.id),
   });
   if (decision.action === "queue") {
     queueSteeredMessage(chief.id, incidents.threadId, text, { reason: decision.reason, unattended: true, peerAsk });
@@ -9455,7 +9560,7 @@ function drainDelegationWakes(): void {
     // Completion can precede asynchronous digest/resource settlement. Keep
     // the wake parked until a slot is actually free; a rejected async start
     // could otherwise requeue after the last idle-release drain has run.
-    if (threadBusy(entry.botId, threadId) || botAtThreadCapacity(entry.botId) || activeGroupTurnForBot(entry.botId)) continue;
+    if (threadBusy(entry.botId, threadId) || botAtThreadCapacity(entry.botId) || groupTurnHoldsBot(entry.botId)) continue;
     pendingDelegationWakes.delete(threadId);
     dispatchDelegationWake(entry.botId, threadId, entry.targetName, entry.failureReason, entry.routineRunId, entry.budgetAcquired);
   }
@@ -9978,7 +10083,7 @@ function peerHandoffRefusal(from: BotRecord, target: BotRecord | null | undefine
  * threads and the fresh-thread handoffs already waiting for it (`except`
  * leaves one of those out). Zero or below: a new one waits in line. */
 function freeThreadSlots(botId: string, except?: string): number {
-  const running = store.tasks(botId).filter((candidate) => threadBusy(botId, candidate.threadId)).length;
+  const running = botSessionsInUse(botId);
   const ahead = pendingDelegationSnapshot().filter(
     (pending) => pending.toBotId === botId && pending.targetThreadId !== undefined && pending.targetThreadId !== except,
   ).length;
@@ -10184,7 +10289,7 @@ function drainQueuedSends() {
     // intact until that exact handshake releases its runtime-only claim.
     // Team incidents reports never park behind handed-on work (admission's
     // "incident" surface says why).
-    (botId, threadId, head) => threadBusy(botId, threadId) || botAtThreadCapacity(botId) || Boolean(activeGroupTurnForBot(botId))
+    (botId, threadId, head) => threadBusy(botId, threadId) || botAtThreadCapacity(botId) || groupTurnHoldsBot(botId)
       || (!head.peerAsk?.incident && parksBehindCoordination(botId, threadId)),
   );
   // Asides always drain after person follow-ups (see drainAsideLane): the
@@ -10236,7 +10341,7 @@ function drainAsideLane() {
           resolve();
         }).catch(reject);
       }),
-    isBlocked: (botId, threadId) => threadBusy(botId, threadId) || botAtThreadCapacity(botId) || Boolean(activeGroupTurnForBot(botId))
+    isBlocked: (botId, threadId) => threadBusy(botId, threadId) || botAtThreadCapacity(botId) || groupTurnHoldsBot(botId)
       || parksBehindCoordination(botId, threadId),
   }).catch((error) => console.warn("aside-queue: drain failed", error));
 }
@@ -10250,7 +10355,7 @@ async function startOrQueueDirectMessage(botId: string, threadId: string, text: 
     // here rather than bounce off startTurn's 409.
     atCapacity: botAtThreadCapacity(botId),
     threadBusy: threadBusy(botId, threadId),
-    groupTurn: Boolean(activeGroupTurnForBot(botId)),
+    groupTurn: groupTurnHoldsBot(botId),
     parksBehindCoordination: parksBehindCoordination(botId, threadId),
   });
   if (decision.action === "queue") {
@@ -10568,7 +10673,7 @@ async function startOrQueueOpenedThread(
     // one); the drain's own block check already waits for it, so the words
     // queue here rather than bounce.
     atCapacity: botAtThreadCapacity(botId),
-    groupTurn: Boolean(activeGroupTurnForBot(botId)),
+    groupTurn: groupTurnHoldsBot(botId),
   });
   if (decision.action === "queue") {
     queueSteeredMessage(botId, threadId, text, {
@@ -10906,7 +11011,7 @@ async function startTurn(
     computerSkipped ??= changing;
   }
   if (threadBusy(botId, threadId)) throw Object.assign(new Error("this thread is already working — interrupt it first"), { status: 409, code: "thread_busy" });
-  if (activeGroupTurnForBot(botId)) {
+  if (groupTurnHoldsBot(botId)) {
     throw Object.assign(new Error("the bot is already working in a channel — wait for it to finish"), { status: 409, code: "thread_busy" });
   }
   if (botAtThreadCapacity(botId)) {
@@ -12585,15 +12690,17 @@ async function stopBotForEmergencyApprovalDowngrade(botId: string): Promise<void
     return;
   }
 
-  const groupTurn = activeGroupTurnForBot(bot.id);
-  if (groupTurn) {
-    revokeInternalCapabilitiesForThread(groupTurn.threadId);
-    cancelGroupTurnOperations(groupTurn.group.id, groupTurn.threadId);
+  const groupTurns = groupTurnsToStop(bot.id);
+  if (groupTurns.length) {
+    for (const groupTurn of groupTurns) {
+      revokeInternalCapabilitiesForThread(groupTurn.threadId);
+      cancelGroupTurnOperations(groupTurn.group.id, groupTurn.threadId);
+    }
     const results = await Promise.allSettled([
       directStop,
-      runningTurnInstance(bot, groupTurn.threadId)?.adapter.interruptTurn(groupTurn.threadId),
+      ...groupTurns.map((groupTurn) => runningTurnInstance(bot, groupTurn.threadId)?.adapter.interruptTurn(groupTurn.threadId)),
     ]);
-    closeOpenApprovals(groupTurn.threadId);
+    for (const groupTurn of groupTurns) closeOpenApprovals(groupTurn.threadId);
     const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
     if (failure) throw failure.reason;
     return;
@@ -13362,7 +13469,7 @@ function dispatchTeamSetupResume(entry: TeamSetupResumeEntry): void {
       if (operation.cancelled || cancelled()) return;
       const current = connectorThread(request.botId, request.threadId);
       if (!current?.group) return;
-      if (current.bot.busy) { pendingTeamSetupResumes.set(request.requestId, entry); return; }
+      if (roomMemberBusy(current.bot)) { pendingTeamSetupResumes.set(request.requestId, entry); return; }
       await runGroupMemberTurn(groupId, request.threadId, request.botId, 0, new Set(), prompt, failed,
         () => operation.cancelled, () => groupProviderHandshakeStarted(operation), () => groupProviderHandshakeSettled(operation));
     });
@@ -13897,6 +14004,34 @@ const approvalBus: ApprovalBus = { store, broadcast, notify, autoApply: fullAcce
   if (stale) console.log(`peer approvals: dismissed ${stale} card(s) left by a previous run`);
 }
 
+/** A timed-out room turn's run ends once its engine confirms the stop: its
+ * session has no turn now, or the engine reports the turn's end. `giveUp`
+ * is the room's grace deadline (P1-22). */
+function endTimedOutRoomRun(turn: { runId: string; threadId: string; sessionKey: string | null; instance: ProviderInstance; turnId: string | undefined }): { giveUp(): void } {
+  const { runId, threadId, sessionKey, instance, turnId } = turn;
+  return endWhenStopped({
+    stillRunning: () => instance.adapter.hasSession(sessionKey ?? threadId),
+    // Raw bus events: the room retired this turn's id, so the runtime's own
+    // handlers ignore its end.
+    onStopped: (stopped) => bus.subscribe((event: RuntimeEvent) => {
+      if (event.type === "turn.completed" && event.threadId === threadId && (!turnId || event.turnId === turnId)) stopped();
+    }),
+    end: (confirmed) => {
+      endRoomRun(runId, "timed_out", confirmed ? TIMED_OUT_STOPPED : TIMED_OUT_STILL_STOPPING);
+      if (sessionKey) turnSessions.release(threadId, sessionKey);
+    },
+  });
+}
+
+/** The room line for a member skipped because it could not take the turn:
+ * busy elsewhere under the old guard, out of slots with the per-session
+ * lock. */
+function roomMemberBusyText(name: string, verb: "is" | "became"): string {
+  if (!perSessionLock()) return `${name} ${verb} busy in another conversation — skipped this round`;
+  const limit = `its limit of ${maxConcurrentBotThreads(cfg)} parallel conversations`;
+  return verb === "is" ? `${name} is at ${limit}, so it skipped this round` : `${name} reached ${limit} while starting, so it skipped this round`;
+}
+
 async function runGroupMemberTurn(
   groupId: string,
   threadId: string,
@@ -13974,19 +14109,21 @@ async function runGroupMemberTurn(
     onDispatchError?.(message);
     return true;
   }
-  // One turn per bot at a time, across BOTH engines. Without this a bot
-  // could run its 1:1 turn and a room turn concurrently — two provider
-  // processes, interleaved token spend, and an interrupt that only ever
-  // reached one of them. Callers wait for a busy member before getting here
-  // (waitForChatRoomMember / the goal wait), so this is the last-line guard
-  // for the narrow window in which a 1:1 re-claims the bot between that wait
-  // settling and this turn starting.
-  if (bot.busy) {
+  // Under the old guard (spine off, or features.legacyBotLock): one turn per
+  // bot at a time, across BOTH engines, because a 1:1 turn and a room turn
+  // shared the thread's session and an interrupt only ever reached one of
+  // them. With the per-session lock (P1-22) this turn runs in its run's own
+  // session and every stop reaches it by its key (session-routing.ts), so
+  // the bot only needs a free slot. Callers wait for a busy member before
+  // getting here (waitForChatRoomMember / the goal wait), so this is the
+  // last-line guard for the narrow window in which other work takes the
+  // bot between that wait settling and this turn starting.
+  if (roomMemberBusy(bot)) {
     if (orchestration) {
       orchestration.result.outcome = "busy";
       return true;
     }
-    const message = `${bot.name} is busy in another conversation — skipped this round`;
+    const message = roomMemberBusyText(bot.name, "is");
     store.appendMessage(threadId, {
       role: "bot",
       kind: "activity",
@@ -14033,6 +14170,12 @@ async function runGroupMemberTurn(
   let roomHandoffSourceSucceeded = false;
   // The run this turn's dispatch started (P1-21); null while the spine is off.
   let roomRunId: string | null = null;
+  // The engine session that run works in, its own (P1-22); null when the
+  // turn runs in the thread's session (spine off, or the fallback flag).
+  let roomSessionKey: string | null = null;
+  const releaseRoomSession = () => {
+    if (roomSessionKey) turnSessions.release(threadId, roomSessionKey);
+  };
   try {
   // A workspace at its monthly spend limit rechecks the cap at execution time
   // for every room, goal, queued, calendar, and chained-mention turn.
@@ -14214,7 +14357,7 @@ async function runGroupMemberTurn(
     onDispatchError?.(message);
     return true;
   }
-  if (readyBot.busy) {
+  if (roomMemberBusy(readyBot)) {
     if (orchestration) {
       // Connected-app discovery yields. A direct turn can legitimately win
       // the claim during that gap; tell goal mode to wait and retry instead
@@ -14222,7 +14365,7 @@ async function runGroupMemberTurn(
       orchestration.result.outcome = "busy";
       return true;
     }
-    const message = `${bot.name} became busy in another conversation — skipped this round`;
+    const message = roomMemberBusyText(bot.name, "became");
     store.appendMessage(threadId, {
       role: "bot",
       kind: "activity",
@@ -14232,7 +14375,7 @@ async function runGroupMemberTurn(
     onDispatchError?.(message);
     return true;
   }
-  store.setActivity(bot.id, "working");
+  claimRoomTurn(bot.id, threadId);
   // Claim cleanup ownership before browser preparation can yield or reject.
   // The finally block must release exactly this setup, never a newer turn.
   roomSpeaker = { botId: bot.id, name: bot.name, color: bot.color };
@@ -14297,8 +14440,7 @@ async function runGroupMemberTurn(
   // Stop/delete may land while browser state is being prepared. Capability
   // publication and this exact claim are both fenced; finally releases only
   // this setup, so a replacement turn's busy state is never cleared here.
-  const browserReadyBot = store.bot(readyBot.id);
-  if (isCancelled?.() || !browserReadyBot?.busy ||
+  if (isCancelled?.() || !roomClaims.held(readyBot.id, threadId) ||
       groupSpeakers.get(threadId) !== roomSpeaker ||
       activeInternalGenerationByThread.get(threadId) !== internalGeneration) {
     return false;
@@ -14411,7 +14553,7 @@ async function runGroupMemberTurn(
         groupSpeakers.get(threadId) === roomSpeaker &&
         activeInternalGenerationByThread.get(threadId) === internalGeneration &&
         store.group(readyGroup.id)?.memberIds.includes(readyBot.id) === true &&
-        store.bot(readyBot.id)?.busy === true &&
+        roomClaims.held(readyBot.id, threadId) &&
         store.group(readyGroup.id)?.busyBotId === readyBot.id;
       const vm = await readyLocalVmForTurn(readyBot.id, target, setupIsCurrent);
       if (!setupIsCurrent()) {
@@ -14585,20 +14727,19 @@ async function runGroupMemberTurn(
   if (
     isCancelled?.() ||
     store.group(group.id)?.busyBotId !== bot.id ||
-    store.bot(bot.id)?.busy !== true
+    !roomClaims.held(bot.id, threadId)
   ) {
     groupSpeakers.delete(threadId);
     const remaining = activeGroupSpeaker(group.id);
     store.patchGroup(group.id, { busyBotId: remaining?.botId ?? null, unread: true });
-    if (store.bot(bot.id)?.busy) {
-      store.setActivity(bot.id, "idle");
-      retryDelegationsWaitingOn(bot.id);
-    }
+    if (releaseRoomTurn(bot.id, threadId)) retryDelegationsWaitingOn(bot.id);
     watchdog.settle(threadId);
     return false;
   }
   let replyText = "";
   let providerTurnId: string | undefined;
+  // How the engine ended the turn, for its run's record.
+  let engineEnd: { ok: boolean; stopReason: string | null } | null = null;
   let abandoned = false;
   const retirementOwner = `room-abandoned:${randomUUID()}`;
   const abandonProviderTurn = () => {
@@ -14647,6 +14788,7 @@ async function runGroupMemberTurn(
       if (providerTurnId && e.turnId && e.turnId !== providerTurnId) return;
       if (e.type === "item.completed" && e.itemType === "assistant_text") replyText += `\n${e.text}`;
       else if (e.type === "turn.completed") {
+        engineEnd = { ok: e.ok, stopReason: e.stopReason ?? null };
         const end = roomTurnEnd(e, Boolean(orchestration), roomClaimFailure);
         // An assignment's requester hears the runtime's cause, not "error".
         if (orchestration && end.stopReason !== undefined) {
@@ -14682,7 +14824,15 @@ async function runGroupMemberTurn(
     });
     onProviderHandshakeStarted?.();
     providerDispatched = true;
-    roomRunId = startRoomRun(threadId, readyBot.id, turnPlan);
+    const roomRun = startRoomRun(threadId, readyBot.id, turnPlan, { ownSession: perSessionLock() });
+    roomRunId = roomRun?.runId ?? null;
+    roomSessionKey = roomRun?.sessionKey ?? null;
+    if (roomSessionKey) {
+      // From here every per-session call on this thread reaches this turn's
+      // own session, and the bot's slot is that session.
+      turnSessions.bind(threadId, roomSessionKey);
+      roomClaims.bindSession(readyBot.id, threadId, roomSessionKey);
+    }
     turnPromptBytes.set(threadId, { stable: Buffer.byteLength(roomSystem.stable), volatile: Buffer.byteLength(roomSystem.volatile) });
     runningTurnEngines.set(threadId, instance);
     // notes only in a room: a private chat reaches a room through the
@@ -14694,6 +14844,7 @@ async function runGroupMemberTurn(
     if (!done) releaseTurnLevel = roomTurnLevels.dispatched(threadId, readyBot.id, turnApprovalMode);
     guardTurnDispatch(instance.adapter.sendTurn({
         threadId,
+        ...(roomSessionKey ? { sessionKey: roomSessionKey } : {}),
         botId: readyBot.id,
         text: withTurnClock(turnClockLine(Date.now(), hostTimeZone()), withRecalled(roomRecalled, text)),
         ...(roomRecalled ? { recalled: roomRecalled } : {}),
@@ -14751,7 +14902,22 @@ async function runGroupMemberTurn(
       });
   });
   // turn.completed booked its usage to the live run before this line runs.
-  if (roomRunId) endRoomRun(roomRunId, outcome);
+  // A timed-out turn was only told to stop: its run ends once the engine
+  // confirms the stop, or at the room's grace deadline below, saying it was
+  // still stopping (P1-22).
+  let timedOutRun: { giveUp(): void } | null = null;
+  if (outcome === "timed_out" && roomRunId) {
+    timedOutRun = endTimedOutRoomRun({ runId: roomRunId, threadId, sessionKey: roomSessionKey, instance, turnId: providerTurnId });
+    // The settle owns the run and its session now; the finally below must
+    // not end or unbind them.
+    roomRunId = null;
+    roomSessionKey = null;
+  }
+  if (roomRunId) {
+    const ended = roomRunOutcome(outcome, engineEnd);
+    endRoomRun(roomRunId, ended.outcome, ended.reason);
+  }
+  releaseRoomSession();
   // The provider turn is terminal now. Revoke before any chained teammate
   // work so a retained proxy from this member cannot act during the next
   // member's generation.
@@ -14775,11 +14941,7 @@ async function runGroupMemberTurn(
     groupSpeakers.delete(threadId);
     const remaining = activeGroupSpeaker(group.id);
     store.patchGroup(currentGroup?.id ?? group.id, { busyBotId: remaining?.botId ?? null, unread: true });
-    const currentBot = store.bot(bot.id);
-    if (currentBot?.busy) {
-      store.setActivity(currentBot.id, "idle");
-      retryDelegationsWaitingOn(currentBot.id);
-    }
+    if (releaseRoomTurn(bot.id, threadId)) retryDelegationsWaitingOn(bot.id);
     watchdog.settle(threadId);
     drainQueuedSends();
     drainConnectorResumes();
@@ -14794,6 +14956,7 @@ async function runGroupMemberTurn(
     // same bounded cleanup as the stall watchdog. An unbound goal handshake
     // keeps the room closed until attribution becomes safe.
     const releaseOwnership = () => {
+      timedOutRun?.giveUp();
       if (turnResourceOwners.get(threadId)?.generation !== resourceOwner.generation) return;
       if (hasUnboundDiscardedGroupGoalTurn(threadId)) {
         const retry = setTimeout(releaseOwnership, 1_000);
@@ -14807,9 +14970,7 @@ async function runGroupMemberTurn(
         const remaining = activeGroupSpeaker(group.id);
         store.patchGroup(group.id, { busyBotId: remaining?.botId ?? null, unread: true });
       }
-      const currentBot = store.bot(bot.id);
-      if (currentBot?.busy) {
-        store.setActivity(bot.id, "idle");
+      if (releaseRoomTurn(bot.id, threadId)) {
         retryDelegationsWaitingOn(bot.id);
         drainQueuedSends();
         drainConnectorResumes();
@@ -14829,10 +14990,7 @@ async function runGroupMemberTurn(
   groupSpeakers.delete(threadId);
   const remaining = activeGroupSpeaker(group.id);
   store.patchGroup(group.id, { busyBotId: remaining?.botId ?? null, unread: true });
-  if (store.bot(bot.id)?.busy) {
-    store.setActivity(bot.id, "idle");
-    retryDelegationsWaitingOn(bot.id);
-  }
+  if (releaseRoomTurn(bot.id, threadId)) retryDelegationsWaitingOn(bot.id);
   if (outcome === "dispatch_failed") {
     if (skillAuthoring) skillAuthoringClaim.claimed = false;
     // No turn.completed follows a rejected room dispatch. Anything that was
@@ -14962,6 +15120,7 @@ async function runGroupMemberTurn(
     // A run still running here never reached its outcome (a throw after
     // dispatch); one that ended keeps its end.
     if (roomRunId) endRoomRun(roomRunId, "abandoned");
+    releaseRoomSession();
     revokeInternalCapabilityGeneration(threadId, internalGeneration);
     roomHandoffs.sourceSettled(internalGeneration, roomHandoffSourceSucceeded);
     if (!retainRoomVmLease) releaseRoomVmLease();
@@ -14970,10 +15129,7 @@ async function runGroupMemberTurn(
       watchdog.settle(threadId);
       const remaining = activeGroupSpeaker(group.id);
       store.patchGroup(group.id, { busyBotId: remaining?.botId ?? null });
-      if (store.bot(bot.id)?.busy) {
-        store.setActivity(bot.id, "idle");
-        retryDelegationsWaitingOn(bot.id);
-      }
+      if (releaseRoomTurn(bot.id, threadId)) retryDelegationsWaitingOn(bot.id);
       drainQueuedSends();
       drainConnectorResumes();
       drainComputerResumes();
@@ -16233,7 +16389,7 @@ function dispatchConnectorResume(entry: { botId: string; threadId: string; resum
       if (operation.cancelled) return;
       const current = connectorThread(entry.botId, entry.threadId);
       if (!current?.group) return;
-      if (current.bot.busy) {
+      if (roomMemberBusy(current.bot)) {
         pendingConnectorResumes.set(`${entry.threadId}:${entry.resumeKey}`, entry);
         return;
       }
@@ -16339,7 +16495,7 @@ function dispatchComputerResume(entry: ComputerResumeEntry): void {
       if (operation.cancelled) return;
       const current = connectorThread(entry.botId, entry.threadId);
       if (!current?.group) return;
-      if (current.bot.busy) {
+      if (roomMemberBusy(current.bot)) {
         pendingComputerResumes.set(entry.threadId, entry);
         return;
       }
@@ -16494,7 +16650,7 @@ function dispatchSecretResume(entry: SecretResumeEntry) {
       if (operation.cancelled) return;
       const current = connectorThread(entry.botId, entry.threadId);
       if (!current?.group) return;
-      if (current.bot.busy) {
+      if (roomMemberBusy(current.bot)) {
         pendingSecretResumes.set(`${entry.threadId}:${entry.messageId}`, entry);
         return;
       }
@@ -17133,7 +17289,7 @@ async function stopCompanyInstances(ids: string[]) {
     watchdog.settle(threadId); closeOpenApprovals(threadId);
     groupSpeakers.delete(threadId);
     if (group) store.patchGroup(group.id, { busyBotId: null });
-    store.setActivity(bot.id, "idle");
+    releaseRoomTurn(bot.id, threadId);
   }
   for (const id of ids) { providerAuthSessions.clearInstance(id); bus.detach(id); }
 }
@@ -17249,7 +17405,7 @@ async function reloadProviders(before: Record<string, unknown>) {
       groupSpeakers.delete(threadId);
       const group = store.groupByThread(threadId);
       if (group) store.patchGroup(group.id, { busyBotId: null });
-      store.setActivity(speaker.botId, "idle");
+      releaseRoomTurn(speaker.botId, threadId);
     }
     for (const id of changed) providerInstancesChanging.delete(id);
     providerFleetReloading = false;
@@ -17451,7 +17607,7 @@ function sharedBotFingerprint(botId: string): string {
 }
 sharedExecution = new CollaborationExecution({ dataDir: DATA_DIR, service: collaboration, runtime: {
   fingerprint: sharedBotFingerprint,
-  capacity: botId => !botAtThreadCapacity(botId) && !activeGroupTurnForBot(botId),
+  capacity: botId => !botAtThreadCapacity(botId) && !groupTurnHoldsBot(botId),
   describe: async (botId, cached = false) => {
     const bot = store.bot(botId); if (!bot) throw new Error("The shared bot was removed.");
     const fingerprint = sharedBotFingerprint(botId);
@@ -20895,7 +21051,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               tool: outboundTool, summary, decision: "card-shown", source: "outbound",
             });
             if (owner?.group) {
-              if (activeGroupTurnForBot(currentSender.id)?.threadId === threadId) store.setActivity(currentSender.id, "waiting-on-you");
+              if (roomClaims.held(currentSender.id, threadId)) store.setActivity(currentSender.id, "waiting-on-you");
             } else if (store.taskByThread(currentSender.id, threadId)?.busy) {
               store.setTaskActivity(currentSender.id, threadId, "waiting-on-you");
             }
@@ -20905,7 +21061,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             if (internalCapabilityIsActive(internalCapability)) {
               const waiting = store.bot(currentSender.id);
               if (owner?.group) {
-                if (activeGroupTurnForBot(currentSender.id)?.threadId === threadId && waiting?.activity === "waiting-on-you") store.setActivity(waiting.id, "working");
+                if (roomClaims.held(currentSender.id, threadId) && waiting?.activity === "waiting-on-you") store.setActivity(waiting.id, "working");
               } else if (store.taskByThread(currentSender.id, threadId)?.activity === "waiting-on-you") {
                 store.setTaskActivity(currentSender.id, threadId, "working");
               }
@@ -23789,13 +23945,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         await interruptAllDirectThreads(existingBot.id);
         const routine = routines!.activeBotRunForBot(existingBot.id);
         if (routine) await routines!.cancelRun(routine.id);
-        const groupTurn = activeGroupTurnForBot(existingBot.id);
-        if (groupTurn) {
-          cancelGroupTurnOperations(groupTurn.group.id, groupTurn.threadId);
-          revokeInternalCapabilitiesForThread(groupTurn.threadId);
-          await runningTurnInstance(existingBot, groupTurn.threadId)?.adapter.interruptTurn(groupTurn.threadId).catch(() => {});
-          closeOpenApprovals(groupTurn.threadId);
-        }
+        await stopGroupTurnsForBot(existingBot);
       }
       const chiefMovedSections =
         Boolean(existingBot?.chiefOfStaff) &&
@@ -23924,13 +24074,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               }
               await routines!.cancelRun(routineRun.id);
             }
-            const groupTurn = activeGroupTurnForBot(bot.id);
-            if (groupTurn) {
-              cancelGroupTurnOperations(groupTurn.group.id, groupTurn.threadId);
-              revokeInternalCapabilitiesForThread(groupTurn.threadId);
-              await runningTurnInstance(bot, groupTurn.threadId)?.adapter.interruptTurn(groupTurn.threadId).catch(() => {});
-              closeOpenApprovals(groupTurn.threadId);
-            }
+            await stopGroupTurnsForBot(bot);
           }),
       );
       return json(res, 200, { ok: true });
@@ -24446,7 +24590,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               threadBusy: threadBusy(bot.id, threadId),
               atCapacity: botAtThreadCapacity(bot.id),
               parksBehindCoordination: parksBehindCoordination(bot.id, threadId),
-              groupTurn: Boolean(activeGroupTurnForBot(bot.id)),
+              groupTurn: groupTurnHoldsBot(bot.id),
             });
             if (guardedAdmission.action === "refuse") {
               throw Object.assign(new Error("wait for a free thread slot before retrying this message"), { status: 409, code: "guarded_busy" });
@@ -24933,7 +25077,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const instance = registry.get((botForThread(bot.id, expectedThreadId ?? bot.threadId) ?? bot).modelSelection.instanceId);
       // a bot busy in a ROOM is running on the room's thread — stopping it
       // from its own chat must reach that turn, not just the 1:1 thread
-      const busyGroup = activeGroupTurnForBot(bot.id);
+      // With the per-session lock (P1-22) the bot may be in several rooms:
+      // a named room thread stops that turn only, no thread stops them all.
+      const roomTurns = perSessionLock() ? activeGroupTurnsForBot(bot.id) : [];
+      if (roomTurns.length) {
+        const named = expectedThreadId === undefined ? roomTurns : roomTurns.filter((turn) => turn.threadId === expectedThreadId);
+        if (!named.length) return json(res, 409, { error: `this bot is working in channel ${roomTurns[0]!.group.name}` });
+        await stopGroupTurnsForBot(bot, named);
+        return json(res, 200, { ok: true });
+      }
+      const busyGroup = perSessionLock() ? null : activeGroupTurnForBot(bot.id);
       if (busyGroup) {
         if (expectedThreadId !== undefined && busyGroup.threadId !== expectedThreadId) {
           return json(res, 409, { error: `this bot is working in channel ${busyGroup.group.name}` });
