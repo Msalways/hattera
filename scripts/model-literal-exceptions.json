@@ -1,0 +1,33 @@
+{
+  "about": "Engine-by-name ranking that scripts/check-model-literals.mjs still lets through. Each entry names the slice that removes it; a listed literal that no longer appears fails the check, so this list can only shrink. Lines are 1-based and inclusive.",
+  "exceptions": [
+    {
+      "file": "server/default-model-selection.ts",
+      "lines": [22, 23],
+      "literals": ["claudeAgent"],
+      "slice": "P1-10",
+      "why": "claudeFirst: a new bot's default engine is Claude when it is ready (model-routing F1)."
+    },
+    {
+      "file": "server/hosted-models.ts",
+      "lines": [21, 21],
+      "literals": ["anthropic", "codex", "openai", "opencode", "openrouter"],
+      "slice": "P1-10",
+      "why": "providerFor: its key order is the hosted provider order that select() takes the first assigned provider from (model-routing F3)."
+    },
+    {
+      "file": "src/lib/company-models.ts",
+      "lines": [48, 48],
+      "literals": ["claudeAgent"],
+      "slice": "P1-10",
+      "why": "planCompanySwitch: the Company switch target is Claude first (model-routing F4)."
+    },
+    {
+      "file": "server/cli-setup.ts",
+      "lines": [125, 128],
+      "literals": ["codex", "claudeAgent", "@anthropic-ai/claude-code"],
+      "slice": "P1-10",
+      "why": "NATIVE: first-run setup offers these two engines, in this order, and no other ready engine (model-routing F5)."
+    }
+  ]
+}
