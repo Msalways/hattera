@@ -2483,6 +2483,63 @@ describe("ACP turns (fake CLI)", () => {
       expect(rpc()).toContain("session/load");
     });
 
+    // P1-07: two bots on one engine instance in one group thread each get a
+    // session key, so each runs in its own process and stops on its own.
+    it("runs two session keys on one thread in two processes, and stops only the key it is asked to", async () => {
+      countFile = join(scratch, "launches");
+      const appendFile = join(scratch, "rpc-two-keys.jsonl");
+      process.env.FAKE_ACP_LAUNCH_COUNT_FILE = countFile;
+      process.env.FAKE_ACP_RPC_APPEND_FILE = appendFile;
+      await create(GrokAgentDriver, "hang");
+      const threadId = "t-two-keys";
+      const a = await instance.adapter.sendTurn({ threadId, sessionKey: "run-a", text: "a" });
+      await recorder.until((e) => e.type === "session.started" && e.turnId === a.turnId);
+      const b = await instance.adapter.sendTurn({ threadId, sessionKey: "run-b", text: "b" });
+      await recorder.until((e) => e.type === "session.started" && e.turnId === b.turnId);
+      expect(launches()).toBe(2);
+      const prompts = () => readFileSync(appendFile, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { pid: number; method: string })
+        .filter((c) => c.method === "session/prompt");
+      await expect.poll(() => prompts().length).toBe(2);
+      expect(new Set(prompts().map((c) => c.pid)).size).toBe(2);
+      expect(instance.adapter.hasSession(threadId)).toBe(false);
+
+      await instance.adapter.interruptTurn("run-a");
+      expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === a.turnId)).toMatchObject({ stopReason: "cancelled", threadId });
+      expect(instance.adapter.hasSession("run-a")).toBe(false);
+      expect(instance.adapter.hasSession("run-b")).toBe(true);
+      expect(recorder.events.some((e) => e.type === "turn.completed" && e.turnId === b.turnId)).toBe(false);
+
+      // b's own process still holds its prompt: its cancel is answered there
+      await instance.adapter.interruptTurn("run-b");
+      expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === b.turnId)).toMatchObject({ stopReason: "cancelled", threadId });
+      expect(launches()).toBe(2);
+    });
+
+    it("keeps a keyless 1:1 turn in its own pooled process, apart from a keyed one on the same thread", async () => {
+      countFile = join(scratch, "launches");
+      const appendFile = join(scratch, "rpc-keyed.jsonl");
+      process.env.FAKE_ACP_LAUNCH_COUNT_FILE = countFile;
+      process.env.FAKE_ACP_RPC_APPEND_FILE = appendFile;
+      await create();
+      const threadId = "t-keyed-pool";
+      const calls = () => readFileSync(appendFile, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { pid: number; method: string });
+      const promptPid = () => calls().filter((c) => c.method === "session/prompt").at(-1)!.pid;
+      const own = await instance.adapter.sendTurn({ threadId, text: "one" });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === own.turnId);
+      const ownPid = promptPid();
+
+      const keyed = await instance.adapter.sendTurn({ threadId, sessionKey: "run-x", text: "two" });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === keyed.turnId);
+      expect(launches()).toBe(2);
+      expect(promptPid()).not.toBe(ownPid);
+
+      // the 1:1 chat's next turn resumes on its own pooled process
+      const again = await instance.adapter.sendTurn({ threadId, text: "three", resumeCursor: "fake-acp-session" });
+      expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === again.turnId)).toMatchObject({ ok: true });
+      expect(launches()).toBe(2);
+      expect(promptPid()).toBe(ownPid);
+    });
+
     it("an interrupt that the agent honors keeps the process pooled", async () => {
       countFile = join(scratch, "launches");
       process.env.FAKE_ACP_LAUNCH_COUNT_FILE = countFile;
