@@ -10,6 +10,7 @@ import { t } from "@/lib/i18n";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { visibilityFromForm, type VisibilityMode } from "./bot-settings/VisibilitySection";
 import type { NewBotDefaults } from "../../shared/new-bot-defaults";
+import { modelChoiceNeeded } from "../../shared/wire";
 import type { Routine } from "@/lib/routines";
 import { IdentitySection } from "./bot-settings/IdentitySection";
 import { SoulSection } from "./bot-settings/SoulSection";
@@ -224,6 +225,13 @@ export function LocalNewBotDialog({ defaultsMode = false, onClose, section, onCr
           </fieldset>}
         </div>
       </div>
+      {ready && !defaultsMode && modelChoiceNeeded(bot.modelSelection) && (
+        <div role="status" data-model-choice-needed className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline/40 px-5 py-3 text-[13px] text-ink-secondary">
+          <p className="min-w-0 flex-1">{t("newBot.modelChoiceNeeded")}</p>
+          {active !== "Model" && <button type="button" onClick={() => setActive("Model")}
+            className="shrink-0 rounded-full bg-accent px-3 py-1 text-[13px] font-medium text-white">{t("chat.modelChoice.choose")}</button>}
+        </div>
+      )}
       {error && <p role="alert" className="max-h-24 overflow-y-auto border-t border-hairline/40 px-5 py-3 text-[13px] text-danger">{error}</p>}
       <div className="flex shrink-0 justify-end gap-2 border-t border-hairline/40 px-5 py-3">
         <button type="button" onClick={() => closeRef.current()} className="rounded-lg px-4 py-2 text-[13px] text-ink-secondary hover:bg-control">{t("common.cancel")}</button>

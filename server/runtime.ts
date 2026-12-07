@@ -131,7 +131,7 @@ import { createDataRoutes } from "./data/routes.ts";
 import { DataSheetRegistry } from "./data/sheet.ts";
 import { DataFailure } from "./data/types.ts";
 import { TeamComputers, teamComputerAssignment, teamComputerCreate, teamComputerOwner, type TeamComputerRecord } from "./team-computers.ts";
-import { isEffortLevel, type BotVisibility, type CardAnswerer, type ResolvedSender, type SteerQueueReason, type WireBot, type WireGroup, type WireTask } from "../shared/wire.ts";
+import { isEffortLevel, MODEL_CHOICE_NEEDED, modelChoiceNeeded, type BotVisibility, type CardAnswerer, type ResolvedSender, type SteerQueueReason, type WireBot, type WireGroup, type WireTask } from "../shared/wire.ts";
 import { isPersistentQuestionCard, QUESTION_DISMISS_MESSAGE, shouldSettleRequestCard } from "../shared/ask-question.ts";
 import { parseToolScope, toolScopeWidens } from "../shared/tool-scope.ts";
 import type { TeamComputersPayload } from "../shared/team-computer.ts";
@@ -3591,6 +3591,12 @@ async function defaultSelection(saved: ModelSelection | null = cfg.defaultModelS
     company: (instanceId) => managedDesktop.owns(instanceId) || cloudCredit?.owns(instanceId) === true,
     refusal: (instance) => policyModelRefusal(instance),
     pool: currentRoutingSpine()?.pool,
+  });
+}
+/** The refusal of a turn for a bot with no model chosen yet (modelChoiceNeeded). */
+function modelChoiceError(botName: string): Error & { status: number; code: string } {
+  return Object.assign(new Error(`${botName} has no model yet. Choose one in this bot's settings, under Model.`), {
+    status: 409, code: MODEL_CHOICE_NEEDED,
   });
 }
 /** Engines that are not the person's own: a Company one, and the trial's
@@ -10861,6 +10867,9 @@ async function startTurn(
   if (leadTurn?.notice) store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `notice: ${leadTurn.notice}`, ok: true } });
   if (leadTurn?.kind === "wait") throw Object.assign(new Error(leadTurn.error), { status: 409 });
   const bot = leadTurn?.kind === "run" ? { ...projected, modelSelection: leadTurn.selection } : projected;
+  // No model chosen yet (several engines could run and nothing chose one):
+  // the owner picks, and this says so instead of naming an empty engine.
+  if (modelChoiceNeeded(bot.modelSelection)) throw modelChoiceError(bot.name);
   // Routines and legacy peer delivery already have their own completion
   // owners. Only ordinary chats opt into this scheduler; its child turns
   // carry an exact node id rather than inheriting a routine's lifetime.
@@ -24590,6 +24599,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // A thread's own model that can't run gives way to the bot's when the
       // rerun starts (healThreadModel), so check the model it will run on.
       const rerunSelection = turnSelection(bot.id, bot.threadId) ?? bot.modelSelection;
+      if (modelChoiceNeeded(rerunSelection)) {
+        const refusal = modelChoiceError(bot.name);
+        return json(res, refusal.status, { error: refusal.message, code: refusal.code });
+      }
       if (!registry.get(rerunSelection.instanceId)) {
         return json(res, 409, {
           error: `provider instance "${rerunSelection.instanceId}" is unavailable — pick another model in settings`,
@@ -27502,7 +27515,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
   } catch (e) {
     const status = (e as any)?.status ?? 500;
     const candidateCode = (e as { code?: unknown })?.code;
-    const code = typeof candidateCode === "string" && ["guarded_busy", "guarded_branch", "guarded_permissions", "guarded_request_changed", "guarded_request_untracked", "outside_workspace"].includes(candidateCode)
+    const code = typeof candidateCode === "string" && ["guarded_busy", "guarded_branch", "guarded_permissions", "guarded_request_changed", "guarded_request_untracked", "outside_workspace", MODEL_CHOICE_NEEDED].includes(candidateCode)
       ? candidateCode : undefined;
     return json(res, status, { error: e instanceof Error ? e.message : String(e), ...(code ? { code } : {}) });
   } finally {
