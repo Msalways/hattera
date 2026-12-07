@@ -2540,6 +2540,60 @@ describe("ACP turns (fake CLI)", () => {
       expect(promptPid()).toBe(ownPid);
     });
 
+    // 1b-08: a room run's session is closed when the run ends, not left
+    // pooled until the idle timeout; the 1:1 session keeps its process.
+    it("closes a keyed session's pooled process on request and leaves the 1:1 session running", async () => {
+      countFile = join(scratch, "launches");
+      const appendFile = join(scratch, "rpc-close-keyed.jsonl");
+      process.env.FAKE_ACP_LAUNCH_COUNT_FILE = countFile;
+      process.env.FAKE_ACP_RPC_APPEND_FILE = appendFile;
+      await create();
+      const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+      const threadId = "t-close-keyed";
+      const calls = () => readFileSync(appendFile, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { pid: number; method: string });
+      const promptPid = () => calls().filter((c) => c.method === "session/prompt").at(-1)!.pid;
+      const own = await instance.adapter.sendTurn({ threadId, text: "one" });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === own.turnId);
+      const ownPid = promptPid();
+      const keyed = await instance.adapter.sendTurn({ threadId, sessionKey: "run-close", text: "two" });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === keyed.turnId);
+      const keyedPid = promptPid();
+      expect(keyedPid).not.toBe(ownPid);
+      expect(alive(keyedPid)).toBe(true);
+
+      await instance.adapter.closeSession!("run-close");
+      await expect.poll(() => alive(keyedPid), { timeout: 2_000 }).toBe(false);
+      expect(alive(ownPid)).toBe(true);
+      // a key with no session left is a no-op
+      await instance.adapter.closeSession!("run-close");
+
+      const again = await instance.adapter.sendTurn({ threadId, text: "three", resumeCursor: "fake-acp-session" });
+      expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === again.turnId)).toMatchObject({ ok: true });
+      expect(launches()).toBe(2);
+      expect(promptPid()).toBe(ownPid);
+    });
+
+    it("closing a keyed session with a turn still running stops that turn", async () => {
+      countFile = join(scratch, "launches");
+      const appendFile = join(scratch, "rpc-close-running.jsonl");
+      process.env.FAKE_ACP_LAUNCH_COUNT_FILE = countFile;
+      process.env.FAKE_ACP_RPC_APPEND_FILE = appendFile;
+      await create(GrokAgentDriver, "hang");
+      const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+      const running = await instance.adapter.sendTurn({ threadId: "t-close-running", sessionKey: "run-busy", text: "go" });
+      await recorder.until((e) => e.type === "session.started" && e.turnId === running.turnId);
+      const prompts = () => readFileSync(appendFile, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { pid: number; method: string })
+        .filter((c) => c.method === "session/prompt");
+      await expect.poll(() => prompts().length).toBe(1);
+      const pid = prompts()[0]!.pid;
+      await instance.adapter.closeSession!("run-busy");
+      expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === running.turnId)).toMatchObject({ ok: false });
+      expect(instance.adapter.hasSession("run-busy")).toBe(false);
+      // "hang" ignores stdin EOF, as a busy agent may: the driver's stop
+      // grace (5 s) then kills it, as for any stop
+      await expect.poll(() => alive(pid), { timeout: 7_000 }).toBe(false);
+    });
+
     it("an interrupt that the agent honors keeps the process pooled", async () => {
       countFile = join(scratch, "launches");
       process.env.FAKE_ACP_LAUNCH_COUNT_FILE = countFile;

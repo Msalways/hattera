@@ -2507,6 +2507,12 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           },
           sendTurn,
           interruptTurn: async (key) => active.get(key)?.interrupt(),
+          // A running turn is stopped (its session closed under it); a pooled
+          // idle process gets stdin EOF, killed after the usual grace.
+          closeSession: async (key) => {
+            active.get(key)?.stop();
+            closeSession(key, "closed by the harness");
+          },
           respondToRequest: async (key, requestId, decision) => {
             const turn = active.get(key);
             const finish = turn?.asks.get(requestId);
