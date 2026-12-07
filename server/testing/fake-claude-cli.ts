@@ -98,6 +98,11 @@
 //                      room-plan reply, for automatic compaction fixtures.
 //   FAKE_CLAUDE_AUTH   in (default) | out | unsupported | malformed |
 //                      inherited-api-key — what `auth status` reports
+//   FAKE_CLAUDE_AUTH_FILE path whose contents (in | out), when it exists,
+//                      replace FAKE_CLAUDE_AUTH, read by each process as it
+//                      starts: an account that signs out while Hattera runs.
+//                      A turn started while it says out answers as
+//                      not-logged-in does.
 //   FAKE_CLAUDE_AUTO_UNAVAILABLE_MODELS comma-separated --model values for
 //                      which `--permission-mode auto` starts in "default",
 //                      the way the real CLI (2.1.266) does for Haiku 4.5 and
@@ -162,7 +167,10 @@ import { appendFileSync, closeSync, existsSync, readFileSync, renameSync, statSy
 import { join } from "node:path";
 import { runRoomHandoffAgent } from "./room-handoff-agent.ts";
 
-const mode = process.env.FAKE_CLAUDE_MODE ?? "happy";
+const authFromFile = process.env.FAKE_CLAUDE_AUTH_FILE && existsSync(process.env.FAKE_CLAUDE_AUTH_FILE)
+  ? readFileSync(process.env.FAKE_CLAUDE_AUTH_FILE, "utf8").trim()
+  : undefined;
+const mode = authFromFile === "out" ? "not-logged-in" : process.env.FAKE_CLAUDE_MODE ?? "happy";
 
 // Concurrent bot/room turns share a capture path. Publish whole JSON in one
 // rename so neither another writer nor a test reader can see a partial dump.
@@ -343,7 +351,7 @@ if (argv[0] === "update") {
 }
 
 if (argv[0] === "auth" && argv[1] === "status") {
-  const auth = process.env.FAKE_CLAUDE_AUTH ?? "in";
+  const auth = authFromFile ?? process.env.FAKE_CLAUDE_AUTH ?? "in";
   if (auth === "unsupported") {
     process.stderr.write("error: unknown command 'auth'\n");
     process.exit(1);

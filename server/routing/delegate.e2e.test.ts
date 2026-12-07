@@ -1,0 +1,383 @@
+// P1-08 acceptance, end to end: the `delegate` tool on the real harness with
+// the routing spine on and fake engines.
+//
+// Every claim goes through the provider-mounted agents proxy of a live turn,
+// the way an engine's own tool call does. Turns on the gated fake Claude are
+// held open until the test writes their gate, so "two runs in flight" is
+// observed, not raced. Runs are read straight from hattera.db (read-only).
+//
+// Same POSIX gating as the other fake-engine e2e tests (shebang scripts).
+import { spawn, type ChildProcess } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { removeTempDir, waitForExit } from "../testing/cleanup.ts";
+import { freePortBlock } from "../testing/ports.ts";
+import type { PoolResponse } from "../../shared/routing.ts";
+
+const SERVER_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
+const ROOT = join(SERVER_DIR, "..");
+const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
+const FAKE_ACP = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
+const posixOnly = describe.skipIf(process.platform === "win32");
+const OPENCODE_MODELS = ["fixture/alpha-free", "fixture/beta-free"];
+
+let child: ChildProcess;
+let home = "";
+let gates = "";
+let base = "";
+let stderr = "";
+let authFile = "";
+let acpDump = "";
+
+const api = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: any }> => {
+  const response = await fetch(`${base}${path}`, {
+    method,
+    headers: { ...(body ? { "content-type": "application/json" } : {}), ...headers },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: response.status, body: response.status === 204 ? null : await response.json() };
+};
+const release = (key: string) => writeFileSync(join(gates, `${key}.gate`), "finish");
+const dumpOf = (key: string): { argv?: string[]; mcpConfig?: any } | undefined => {
+  try {
+    return JSON.parse(readFileSync(join(gates, `${key}.json`), "utf8"));
+  } catch {
+    return undefined;
+  }
+};
+const promptsOf = (key: string): string[] => {
+  try {
+    return readFileSync(join(gates, `${key}.prompts.jsonl`), "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.stringify(JSON.parse(line)));
+  } catch {
+    return [];
+  }
+};
+const liveToken = async (threadId: string): Promise<Record<string, string>> => {
+  await expect.poll(() => dumpOf(threadId)?.mcpConfig?.mcpServers?.agents?.env?.OMB_COMMS_TOKEN, { timeout: 15_000 }).toBeTruthy();
+  return { authorization: `Bearer ${dumpOf(threadId)!.mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN}` };
+};
+/** Call a tool through the agents proxy a live turn's engine was given. */
+const proxyCall = async (threadId: string, name: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> => {
+  await liveToken(threadId);
+  const server = dumpOf(threadId)!.mcpConfig.mcpServers.agents;
+  const proxy = spawn(server.command, server.args, { cwd: ROOT, env: { ...process.env, ...server.env }, stdio: ["pipe", "pipe", "pipe"] });
+  const lines = createInterface({ input: proxy.stdout });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await new Promise<any>((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(`Mounted proxy ${name} timed out`)), 15_000);
+      lines.on("line", (line) => {
+        try {
+          const response = JSON.parse(line);
+          if (response.error) { reject(new Error(JSON.stringify(response.error))); return; }
+          if (response.id === 1) {
+            proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+            proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } }) + "\n");
+          }
+          if (response.id === 2) resolve(response.result);
+        } catch { reject(new Error("Mounted proxy returned malformed JSON")); }
+      });
+      proxy.once("error", reject);
+      proxy.once("exit", (code, signal) => reject(new Error(`Mounted proxy exited before replying: ${signal ?? code}`)));
+      proxy.stdin.on("error", reject);
+      proxy.stderr.resume();
+      proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "delegate-fixture", version: "1" } } }) + "\n");
+    });
+    return { text: String(result?.content?.[0]?.text ?? ""), isError: result?.isError === true };
+  } finally {
+    clearTimeout(timer);
+    lines.close();
+    proxy.stdin.destroy();
+    await waitForExit(proxy, { signal: "SIGTERM" });
+  }
+};
+const toolNames = async (threadId: string): Promise<string[]> => {
+  await liveToken(threadId);
+  const server = dumpOf(threadId)!.mcpConfig.mcpServers.agents;
+  const proxy = spawn(server.command, server.args, { cwd: ROOT, env: { ...process.env, ...server.env }, stdio: ["pipe", "pipe", "pipe"] });
+  const lines = createInterface({ input: proxy.stdout });
+  try {
+    return await new Promise<string[]>((resolve, reject) => {
+      lines.on("line", (line) => {
+        const response = JSON.parse(line);
+        if (response.id === 1) proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) + "\n");
+        if (response.id === 2) resolve(response.result.tools.map((tool: { name: string }) => tool.name));
+      });
+      proxy.once("exit", (code) => reject(new Error(`proxy exited ${code}`)));
+      proxy.stderr.resume();
+      proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "delegate-fixture", version: "1" } } }) + "\n");
+    });
+  } finally {
+    lines.close();
+    proxy.stdin.destroy();
+    await waitForExit(proxy, { signal: "SIGTERM" });
+  }
+};
+
+const bots = async () => (await api("GET", "/api/bots?messages=0")).body.bots as any[];
+const botState = async (botId: string) => (await bots()).find((bot) => bot.id === botId);
+const taskOf = async (botId: string, threadId: string) => (await botState(botId))?.tasks.find((task: any) => task.threadId === threadId);
+const messages = async (threadId: string) => (await api("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as any[];
+const createBot = async (name: string, instanceId: string, model: string) => {
+  const created = (await api("POST", "/api/bots", {})).body.bot;
+  const patched = await api("PATCH", `/api/bots/${created.id}`, { name, notifications: true, modelSelection: { instanceId, model } });
+  expect(patched.status).toBe(200);
+  return patched.body.bot as { id: string; threadId: string; name: string };
+};
+/** Hold a turn open on the lead's own thread; its proxy is the lead's tools. */
+const holdLead = async (lead: { id: string; threadId: string }, text: string) => {
+  await expect.poll(async () => Boolean((await botState(lead.id))?.busy), { timeout: 15_000 }).toBe(false);
+  rmSync(join(gates, `${lead.threadId}.gate`), { force: true });
+  rmSync(join(gates, `${lead.threadId}.json`), { force: true });
+  const sent = await api("POST", `/api/bots/${lead.id}/messages`, { text, threadId: lead.threadId });
+  expect(sent.status).toBe(202);
+  await liveToken(lead.threadId);
+};
+const pool = async (): Promise<PoolResponse> => (await api("GET", "/api/routing/pool")).body;
+const runsOf = (botId: string): any[] => {
+  const db = new DatabaseSync(join(home, ".openmausbot", "hattera.db"), { readOnly: true });
+  try {
+    return (db.prepare("SELECT * FROM runs WHERE bot_id = ? ORDER BY created_at, id").all(botId) as any[]).map((row) => ({
+      ...row,
+      requested: JSON.parse(row.requested_json),
+      result: row.result_json ? JSON.parse(row.result_json) : null,
+    }));
+  } finally {
+    db.close();
+  }
+};
+const idsIn = (text: string) => ({
+  threadId: /\[thread id: ([\w-]+)\]/.exec(text)?.[1] ?? "",
+  runId: /\[run id: ([\w-]+)\]/.exec(text)?.[1] ?? "",
+});
+const brief = (goal: string) => ({ goal, scope_in: "the files named", scope_out: "everything else", files: ["src/a.ts"], done_check: "pnpm test passes" });
+
+beforeAll(async () => {
+  chmodSync(FAKE_CLAUDE, 0o755);
+  chmodSync(FAKE_ACP, 0o755);
+  home = mkdtempSync(join(tmpdir(), "omb-delegate-"));
+  gates = join(home, "gates");
+  authFile = join(home, "flaky-auth");
+  acpDump = join(home, "acp-dump.json");
+  const data = join(home, ".openmausbot");
+  mkdirSync(data, { recursive: true });
+  mkdirSync(gates, { recursive: true });
+  writeFileSync(authFile, "in");
+  // The gated Claude of thread-aware-bots.e2e.test.ts: every turn holds until
+  // <gates>/<key>.gate exists and dumps its launch under <key>, the key
+  // being the agents server's thread id.
+  const gated = join(home, "gated-claude.mjs");
+  writeFileSync(gated, [
+    "#!/usr/bin/env node",
+    'import { readFileSync } from "node:fs";',
+    'import { join } from "node:path";',
+    'import { PassThrough } from "node:stream";',
+    'const at = process.argv.indexOf("--mcp-config");',
+    "let thread = null;",
+    "if (at >= 0) {",
+    "  try {",
+    '    const servers = JSON.parse(readFileSync(process.argv[at + 1], "utf8")).mcpServers ?? {};',
+    "    for (const server of Object.values(servers)) thread ??= server?.env?.OMB_THREAD_ID ?? null;",
+    "  } catch {}",
+    "}",
+    "const relay = new PassThrough();",
+    "const real = process.stdin;",
+    'Object.defineProperty(process, "stdin", { value: relay, configurable: true });',
+    "let decided = false;",
+    'let held = "";',
+    'real.on("data", (chunk) => {',
+    "  if (decided) { relay.write(chunk); return; }",
+    "  held += chunk;",
+    '  const nl = held.indexOf("\\n");',
+    "  if (nl === -1) return;",
+    '  const key = thread ?? "peer";',
+    `  process.env.FAKE_CLAUDE_SLOW_FINISH_GATE = join(${JSON.stringify(gates)}, key + ".gate");`,
+    `  process.env.FAKE_CLAUDE_DUMP = join(${JSON.stringify(gates)}, key + ".json");`,
+    `  process.env.FAKE_CLAUDE_PROMPTS = join(${JSON.stringify(gates)}, key + ".prompts.jsonl");`,
+    "  decided = true;",
+    "  relay.write(held);",
+    '  held = "";',
+    "});",
+    'real.on("end", () => relay.end());',
+    'process.env.FAKE_CLAUDE_MODE = "slow";',
+    `await import(${JSON.stringify(pathToFileURL(FAKE_CLAUDE).href)});`,
+  ].join("\n"), { mode: 0o700 });
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    threads: { maxConcurrentPerBot: 2 },
+    features: { routingSpine: true },
+    instances: {
+      gated: { driver: "claudeAgent", displayName: "Gated fixture", config: { cli: gated } },
+      opencode: { driver: "opencodeGo", displayName: "No-login fixture", environment: { FAKE_ACP_MODELS: OPENCODE_MODELS.join(","), FAKE_ACP_DUMP: acpDump }, config: { cli: FAKE_ACP } },
+      // signed in until the test writes "out" to authFile
+      flaky: { driver: "claudeAgent", displayName: "Flaky fixture", environment: { FAKE_CLAUDE_AUTH_FILE: authFile }, config: { cli: FAKE_CLAUDE } },
+    },
+  }));
+  const port = await freePortBlock([0, 1]);
+  base = `http://127.0.0.1:${port}`;
+  child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
+    cwd: ROOT,
+    env: {
+      ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+      HOME: home,
+      USERPROFILE: home,
+      OMB_PORT: String(port),
+      OMB_WEBHOOK_PORT: String(port + 1),
+      OMB_LOOPBACK_TRUST: "owner",
+      OMB_TEST_HARNESS: "1",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stderr!.on("data", (chunk) => (stderr += chunk));
+  const deadline = Date.now() + 20_000;
+  for (;;) {
+    if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}: ${stderr}`);
+    try {
+      if ((await fetch(`${base}/api/health`)).status === 200) break;
+    } catch {}
+    if (Date.now() >= deadline) throw new Error(`server never became healthy: ${stderr}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  // Every engine's models are in the pool before anything is delegated.
+  const seeded = Date.now() + 30_000;
+  while (new Set(((await pool()).entries ?? []).filter((entry) => entry.available).map((entry) => entry.instanceId)).size < 3) {
+    if (Date.now() > seeded) throw new Error(`the pool never held all three engines: ${JSON.stringify(await pool())}`);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+}, 60_000);
+
+afterAll(async () => {
+  if (child) await waitForExit(child, { signal: "SIGTERM" });
+  if (home) await removeTempDir(home);
+});
+
+posixOnly("delegate (P1-08)", () => {
+  it("opens a fresh thread per run on the chosen in-pool model; two runs on one worker run together; submit_result returns a short result", async () => {
+    const gatedModels = (await pool()).entries.filter((entry) => entry.instanceId === "gated").map((entry) => entry.model);
+    const [home0, modelA, modelB] = gatedModels;
+    const lead = await createBot("Lead", "gated", home0!);
+    const worker = await createBot("Worker", "gated", home0!);
+    await holdLead(lead, "Split the feature in two.");
+    expect(await toolNames(lead.threadId)).toContain("delegate");
+
+    const first = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title: "Slice A", brief: brief("Build slice A."), selection: { instance_id: "gated", model: modelA }, reason: "slice A is small" });
+    expect(first.isError, first.text).toBe(false);
+    const second = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title: "Slice B", brief: brief(`Build slice B. ${"Detail. ".repeat(300)}`), selection: { instance_id: "gated", model: modelB } });
+    expect(second.isError, second.text).toBe(false);
+    const a = idsIn(first.text);
+    const b = idsIn(second.text);
+    expect(a.threadId && b.threadId && a.threadId !== b.threadId).toBeTruthy();
+
+    // Two runs, frozen on their own selections, each owning its own thread.
+    const queued = runsOf(worker.id);
+    expect(queued.map((run) => [run.id, run.thread_id, run.requested.model, run.kind, run.selection_source, run.status])).toEqual([
+      [a.runId, a.threadId, modelA, "delegation", "lead", "queued"],
+      [b.runId, b.threadId, modelB, "delegation", "lead", "queued"],
+    ]);
+    expect((await taskOf(worker.id, a.threadId))?.modelSelection).toMatchObject({ instanceId: "gated", model: modelA });
+    expect((await taskOf(worker.id, b.threadId))?.modelSelection).toMatchObject({ instanceId: "gated", model: modelB });
+
+    // Selection outside the pool: refused with in-pool alternatives.
+    const outside = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title: "Slice C", brief: brief("Build C."), selection: { instance_id: "gated", model: "no-such-model" } });
+    expect(outside.isError).toBe(true);
+    expect(outside.text).toContain("not in the model pool");
+    const alternatives = outside.text.split("\n").filter((line) => line.startsWith("- "));
+    expect(alternatives.length).toBeGreaterThan(0);
+    expect(alternatives.length).toBeLessThanOrEqual(5);
+    // Until P1-14 a selection is required; a role is accepted but not routed.
+    expect((await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title: "Slice D", brief: brief("Build D.") })).text).toContain("explicit selection");
+    expect((await proxyCall(lead.threadId, "delegate", { role: "builder", title: "Slice E", brief: brief("Build E."), selection: { instance_id: "gated", model: modelA } })).text).toContain("P1-14");
+    expect(runsOf(worker.id)).toHaveLength(2);
+
+    // The lead's turn ends: both runs start, on one worker, at the same time.
+    release(lead.threadId);
+    await expect.poll(async () => [(await taskOf(worker.id, a.threadId))?.busy, (await taskOf(worker.id, b.threadId))?.busy], { timeout: 20_000 }).toEqual([true, true]);
+    expect(runsOf(worker.id).map((run) => run.status)).toEqual(["running", "running"]);
+    // Each engine process was started on its run's model.
+    await expect.poll(() => dumpOf(a.threadId)?.argv, { timeout: 15_000 }).toBeTruthy();
+    const modelArg = (argv: string[] | undefined) => argv?.[argv.indexOf("--model") + 1];
+    expect(modelArg(dumpOf(a.threadId)?.argv)).toBe(modelA);
+    expect(modelArg(dumpOf(b.threadId)?.argv)).toBe(modelB);
+
+    // A worker sees only submit_result: it cannot delegate further.
+    expect(await toolNames(a.threadId)).toEqual(["submit_result"]);
+    await expect(proxyCall(a.threadId, "delegate", { bot_id: lead.id, title: "Deeper", brief: brief("x"), selection: { instance_id: "gated", model: modelA } })).rejects.toThrow("Unknown tool: delegate");
+    const deeper = await api("POST", "/api/internal/delegate", { toBotId: lead.id, title: "Deeper", brief: { goal: "x", doneCheck: "y" }, selection: { instanceId: "gated", model: modelA } }, await liveToken(a.threadId));
+    expect(deeper.status).toBe(403);
+
+    const submitted = await proxyCall(a.threadId, "submit_result", { status: "done", summary: "Slice A is built and tested.", artifacts: ["src/a.ts"], open_questions: ["Should A log?"] });
+    expect(submitted.isError, submitted.text).toBe(false);
+    release(a.threadId);
+    release(b.threadId);
+
+    await expect.poll(() => runsOf(worker.id).map((run) => run.status), { timeout: 20_000 }).toEqual(["succeeded", "succeeded"]);
+    const [runA, runB] = runsOf(worker.id);
+    expect(runA).toMatchObject({ actual_model: modelA, actual_source: "engine_reported" });
+    expect(runA.result).toMatchObject({ status: "done", summary: "Slice A is built and tested.", artifacts: ["src/a.ts"], openQuestions: ["Should A log?"] });
+    // Ended without submit_result: unstructured, its last message cut to 1,500 characters.
+    expect(runB.result.status).toBe("unstructured");
+    expect(runB.result.summary.length).toBe(1500);
+
+    // The lead gets the short result, stamped by the harness, in its thread
+    // and in the turn that wakes it.
+    const results = async () => (await messages(lead.threadId)).filter((message) => (message.text ?? "").startsWith("@Worker replied to the delegated task:"));
+    await expect.poll(async () => (await results()).length, { timeout: 20_000 }).toBe(2);
+    const reported = (await results()).find((message) => message.text.includes(a.runId))!.text as string;
+    expect(reported).toContain(`requested: gated · ${modelA}`);
+    expect(reported).toContain(`actual: ${modelA} (engine reported)`);
+    expect(reported).toContain("status: done");
+    expect(reported).toContain("Slice A is built and tested.");
+    expect(reported.length).toBeLessThan(2500);
+    await expect.poll(() => promptsOf(lead.threadId).some((prompt) => prompt.includes(a.runId)), { timeout: 20_000 }).toBe(true);
+  }, 120_000);
+
+  it("runs a no-login engine's model the worker never uses", async () => {
+    const gatedDefault = (await pool()).entries.find((entry) => entry.instanceId === "gated")!.model;
+    const lead = await createBot("Lead two", "gated", gatedDefault);
+    const worker = await createBot("Worker two", "gated", gatedDefault);
+    await holdLead(lead, "Hand this to the cheap model.");
+    const model = OPENCODE_MODELS[1]!;
+    const sent = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title: "Cheap slice", brief: brief("Rename a variable."), selection: { instance_id: "opencode", model } });
+    expect(sent.isError, sent.text).toBe(false);
+    const { threadId, runId } = idsIn(sent.text);
+    release(lead.threadId);
+    await expect.poll(() => runsOf(worker.id)[0]?.status, { timeout: 30_000 }).toBe("succeeded");
+    const run = runsOf(worker.id)[0];
+    expect(run).toMatchObject({ id: runId, thread_id: threadId });
+    expect(run.requested).toMatchObject({ instanceId: "opencode", model });
+    // The engine ran the prompt on that model.
+    const prompts = readFileSync(`${acpDump}.prompts.jsonl`, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(prompts.at(-1)).toMatchObject({ model });
+    expect((await taskOf(worker.id, threadId))?.modelSelection).toMatchObject({ instanceId: "opencode", model });
+  }, 90_000);
+
+  it("never heals a run's thread to the bot's model when its engine signs out; the run fails with class auth", async () => {
+    const entries = (await pool()).entries;
+    const gatedDefault = entries.find((entry) => entry.instanceId === "gated")!.model;
+    const flakyModel = entries.find((entry) => entry.instanceId === "flaky")!.model;
+    const lead = await createBot("Lead three", "gated", gatedDefault);
+    const worker = await createBot("Worker three", "gated", gatedDefault);
+    await holdLead(lead, "Use the flaky account.");
+    const sent = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title: "Flaky slice", brief: brief("Do it."), selection: { instance_id: "flaky", model: flakyModel } });
+    expect(sent.isError, sent.text).toBe(false);
+    const { threadId } = idsIn(sent.text);
+
+    // The worker's engine signs out before its run starts.
+    writeFileSync(authFile, "out");
+    await expect.poll(async () => (await api("GET", "/api/routing/engines")).body.engines.find((engine: any) => engine.instanceId === "flaky")?.state, { timeout: 15_000 }).toBe("signed-out");
+    release(lead.threadId);
+
+    await expect.poll(() => runsOf(worker.id)[0]?.status, { timeout: 30_000 }).toBe("failed");
+    expect(runsOf(worker.id)[0]).toMatchObject({ failure_class: "auth" });
+    // The thread still holds the run's selection, and nothing said it moved.
+    expect((await taskOf(worker.id, threadId))?.modelSelection).toMatchObject({ instanceId: "flaky", model: flakyModel });
+    expect((await messages(threadId)).some((message) => /isn't available, so it now uses/.test(message.tool?.name ?? ""))).toBe(false);
+    // The failure goes back to the lead.
+    await expect.poll(async () => (await messages(lead.threadId)).some((message) => (message.text ?? message.tool?.name ?? "").includes("auth")), { timeout: 20_000 }).toBe(true);
+  }, 90_000);
+});

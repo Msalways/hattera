@@ -39,6 +39,12 @@ export interface CatalogProfile {
   chief: boolean;
   /** Written into start_thread's schema in a coordinating turn. */
   botId: string;
+  /** The routing spine is on (server features.routingSpine): `delegate` is
+   * offered. Off by default, so the catalog stays as it was. */
+  routingSpine?: boolean;
+  /** This turn is a delegated run's worker (P1-08): it is shown only
+   * `submit_result`, and cannot delegate further. */
+  delegatedRun?: boolean;
 }
 
 /** The profile a spawned proxy was given. Everything is off unless the
@@ -56,6 +62,8 @@ export function catalogProfileFromEnv(env: NodeJS.ProcessEnv): CatalogProfile {
     memoryEnabled: env.OMB_MEMORY_ENABLED !== "0",
     chief: env.OMB_CHIEF_OF_STAFF === "1",
     botId: env.OMB_BOT_ID ?? "",
+    routingSpine: env.OMB_ROUTING_SPINE === "1",
+    delegatedRun: env.OMB_DELEGATED_RUN === "1",
   };
 }
 
@@ -373,6 +381,74 @@ const toolDefinitions = (externalRuntime: boolean) => [
       additionalProperties: false,
       properties: { thread_id: { type: "string", description: "The thread id from list_threads or start_thread." } },
       required: ["thread_id"],
+    },
+  },
+  {
+    name: "delegate",
+    description:
+      "Hand one slice of work to a teammate as a delegated run on a model you choose from the model pool. The run gets its own fresh thread and session, frozen on that model; it starts when your turn ends, and its short result (status, summary, artifacts, open questions, the model requested and the model that actually ran, tokens, duration) is delivered here automatically. Write the brief so a mid-tier model can finish alone: the goal, what is in and out of scope, the files, and how to check it is done. Until routing by tier or role arrives, give an explicit selection: the instance_id and model of an entry in the pool. A selection outside the pool is refused with alternatives. Several calls in one turn run in parallel, up to the teammate's capacity. Do not check or wait for a run in this turn.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        bot_id: { type: "string", description: "The teammate's id from list_bots." },
+        role: { type: "string", description: "Optional role the run serves, for the record. Delegating to a role without a bot_id is not routed yet." },
+        title: { type: "string", description: "The run's thread title: one short line, at most 80 characters." },
+        brief: {
+          type: "object",
+          additionalProperties: false,
+          description: "Everything the run needs; it does not see this conversation.",
+          properties: {
+            goal: { type: "string", description: "What to achieve." },
+            scope_in: { type: "string", description: "What is in scope." },
+            scope_out: { type: "string", description: "What must not be touched." },
+            files: { type: "array", items: { type: "string" }, description: "Files and interfaces involved." },
+            done_check: { type: "string", description: "How to check it is done: the tests or command that must pass." },
+          },
+          required: ["goal", "done_check"],
+        },
+        selection: {
+          type: "object",
+          additionalProperties: false,
+          description: "The pool entry to run on.",
+          properties: {
+            instance_id: { type: "string", description: "The engine instance of the pool entry." },
+            model: { type: "string", description: "The model of the pool entry." },
+            variant: { type: "string", description: "Optional model variant the engine offers." },
+          },
+          required: ["instance_id", "model"],
+        },
+        tier: { type: "string", description: "A pool tier instead of a selection (not routed yet)." },
+        effort: { type: "string", description: "Optional reasoning effort the engine supports." },
+        reason: { type: "string", description: "One line on why this model; stored on the run." },
+      },
+      required: ["title", "brief"],
+    },
+  },
+  {
+    name: "submit_result",
+    description:
+      "Finish this delegated run: report its outcome to the teammate who delegated it. Call it once, at the end. status: done (finished and checked), partial (part of it), blocked (cannot continue without an answer), too_big (should be split; propose the split), failed (could not do it). The summary is cut to 1,500 characters; your full transcript stays in this thread.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        status: { type: "string", enum: ["done", "partial", "blocked", "too_big", "failed"] },
+        summary: { type: "string", description: "What was done and what the delegator must know, at most 1,500 characters." },
+        artifacts: { type: "array", items: { type: "string" }, description: "Files changed or made, as paths or other references." },
+        open_questions: { type: "array", items: { type: "string" } },
+        proposed_split: {
+          type: "array",
+          description: "With too_big: the smaller slices to delegate instead.",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            properties: { title: { type: "string" }, goal: { type: "string" } },
+            required: ["title", "goal"],
+          },
+        },
+      },
+      required: ["status", "summary"],
     },
   },
   {
@@ -983,8 +1059,15 @@ export function availableTools(profile: CatalogProfile) {
     : tools;
 }
 
+// The routing spine's tools (P1-08): `delegate` only while the spine is on,
+// and `submit_result` only to a delegated run's worker, which gets nothing else.
+const DELEGATE_TOOL = "delegate";
+const SUBMIT_RESULT_TOOL = "submit_result";
+
 function catalogTools(profile: CatalogProfile) {
-  const TOOLS = toolDefinitions(profile.externalRuntime);
+  const ALL_TOOLS = toolDefinitions(profile.externalRuntime);
+  if (profile.delegatedRun && !profile.externalRuntime) return ALL_TOOLS.filter((tool) => tool.name === SUBMIT_RESULT_TOOL);
+  const TOOLS = ALL_TOOLS.filter((tool) => tool.name !== SUBMIT_RESULT_TOOL && (tool.name !== DELEGATE_TOOL || profile.routingSpine === true));
   const BOT_SCOPED_TOOLS = TOOLS.filter((tool) =>
     (profile.botId === WATCHER_OPTIONS_CARD_BOT_ID || !WATCHER_TOOL_NAMES.has(tool.name)) &&
     (profile.memoryEnabled !== false || (tool.name !== "memory_update" && tool.name !== "memory_log")));

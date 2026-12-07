@@ -358,7 +358,7 @@ import { holdIncludedServices, trialCreditCredential } from "./included-services
 import { CloudCreditProvider } from "./cloud-credit-provider.ts";
 import { TRIAL_CREDIT_OWN_AI } from "./trial-credit.ts";
 import type { ProviderInstance } from "./contracts.ts";
-import { readyToRun, selectDefaultModelSelection, withNewBotEffort, type SelectableInstance } from "./default-model-selection.ts";
+import { readyToRun, selectDefaultModelSelection, signedOut, withNewBotEffort, type SelectableInstance } from "./default-model-selection.ts";
 import { threadModelFallback, type ThreadEngine } from "./thread-model.ts";
 import { computerEngineMoveText, removedComputerInstanceIds, writeComputerEngineMoveLines } from "./computer-engine-removal.ts";
 import { cancelPeerApprovalsFor, cancelPeerApprovalsForThread, dismissStalePeerCards, peerApprovalFailure, requestPeerApproval, resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
@@ -555,7 +555,11 @@ import {
 } from "./skill-library.ts";
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
-import { currentRoutingSpine, noteSessionStarted, spineUsageFields, startRoutingSpine, stopRoutingSpine } from "./routing/spine.ts";
+import {
+  currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteSessionStarted, settleDelegatedRun,
+  spineOwnsThread, spineUsageFields, startRoutingSpine, stopRoutingSpine,
+} from "./routing/spine.ts";
+import { briefText, checkSelection, checkTarget, parseDelegateRequest, parseSubmittedResult } from "./routing/delegate.ts";
 import { installedPlaybookInstructions } from "./installed-playbooks.ts";
 import { createBotPackageExport, createLibraryPackageExport, createTeamPackageExport, picture as sharedPicture, TeamExportError, type ExportablePackageSkill, type TeamExportSkip } from "./package-export.ts";
 import { importPackageDocument, importTeamManifest, PackageImportError, type PackageImportDeps, type PackageImportResult } from "./package-import.ts";
@@ -2325,6 +2329,8 @@ type InternalCapability = {
    * waited on until a later turn, so the teammate gets to work first. */
   delegatedThisTurn?: Set<string>;
   externalRuntime?: ExternalRuntimeGrant;
+  /** A delegated run's worker turn (P1-08): it may only submit its result. */
+  delegatedRunId?: string;
 };
 const MAX_ATTACHED_FILES_PER_TURN = 10;
 const MAX_ROOM_POSTS_PER_TURN = 3;
@@ -2566,6 +2572,8 @@ function internalCapabilityIsActive(capability: InternalCapability): boolean {
 // a peer invoked via ask_bot runs at depth 1 and gets NO agents tool, so
 // A→B is allowed but B→C (and A→B→A loops) never start.
 const MAX_COMMS_DEPTH = 1;
+/** submit_result's route: the only one a delegated run's worker may call. */
+const DELEGATED_RESULT_PATH = "/api/internal/delegated-run/result";
 const MAX_WORKSPACE_BOTS = 100;
 const createSidebarSectionSchema = z.object({
   name: z.string(),
@@ -2646,6 +2654,34 @@ function agentsIntegration(
       // And for a role: team setup, bot creation and deletion, rooms and
       // retries are shown only to a Chief of Staff, whom their routes require.
       OMB_CHIEF_OF_STAFF: store.bot(botId)?.chiefOfStaff === true ? "1" : "0",
+      // The routing spine's delegate tool (P1-08), only while it is on.
+      ...(currentRoutingSpine() ? { OMB_ROUTING_SPINE: "1" } : {}),
+    },
+  };
+}
+
+/** A delegated run's worker gets one agents tool, submit_result, and no
+ * teammate tools: it runs past the comms depth limit, so it cannot delegate
+ * further (MAX_COMMS_DEPTH). Null when the thread holds no live run of this
+ * bot. */
+function delegatedRunIntegration(botId: string, threadId: string, generation: string) {
+  const runId = delegatedRunFor(threadId, botId);
+  if (!runId) return null;
+  const token = mintInternalCapability({
+    botId, threadId, generation, depth: MAX_COMMS_DEPTH, kind: "agents", skillAuthoring: false,
+    createdBots: 0, openedThreads: 0, roomCoordination: false, ownThreadCreation: false, delegatedRunId: runId,
+  });
+  return {
+    command: process.execPath,
+    args: [agentsProxyPath],
+    env: {
+      ...AGENTS_NODE_FLAG,
+      OMB_HARNESS_URL: `http://127.0.0.1:${PORT}`,
+      OMB_BOT_ID: botId,
+      OMB_THREAD_ID: threadId,
+      OMB_COMMS_TOKEN: token,
+      OMB_TURN_DEPTH: String(MAX_COMMS_DEPTH),
+      OMB_DELEGATED_RUN: "1",
     },
   };
 }
@@ -3828,6 +3864,9 @@ function healThreadModel(botId: string, threadId: string): void {
   const bot = store.bot(botId);
   const own = threadModelGivingWay(botId, threadId);
   if (!bot || !own || bot.approvalGrant || threadBusy(botId, threadId)) return;
+  // A delegated run's thread keeps the run's frozen selection; its failures
+  // end the run and go back to the lead (P1-08), never to the bot's model.
+  if (spineOwnsThread(threadId)) return;
   if (!store.followBotModel(botId, [threadId], (from, to) => hostedModels?.resetTask(from, to) ?? {}).length) return;
   store.appendMessage(threadId, { role: "bot", kind: "activity", tool: {
     name: `notice: This thread's model (${modelName(own)}) isn't available, so it now uses ${bot.name}'s model (${modelName(bot.modelSelection)}).`,
@@ -4078,7 +4117,10 @@ hostedModels?.reconcile(store);
 // and every turn routes as before; the reason is logged.
 if (routingSpineEnabled(cfg)) {
   try {
-    startRoutingSpine({ dataDir: DATA_DIR, appVersion: serverVersion() });
+    startRoutingSpine({ dataDir: DATA_DIR, appVersion: serverVersion(), engineSignedOut: (instanceId) => {
+      const engine = threadEngine(instanceId);
+      return engine ? signedOut(engine) : false;
+    } });
   } catch (error) {
     console.error(`[routing-spine] not started: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -8907,6 +8949,7 @@ bus.subscribe((event: RuntimeEvent) => {
           ? `${measuredSelection.instanceId}:${measuredSelection.model}` : undefined });
         const promptBytes = turnPromptBytes.get(event.threadId);
         turnPromptBytes.delete(event.threadId);
+        noteRunTokens(event.threadId, bot.id, tokens?.input ?? 0, tokens?.output ?? 0);
         bookTurnUsage({
           botId: bot.id,
           botName: bot.name,
@@ -9547,6 +9590,9 @@ function finalizeDelegationWatch(
   const watched = delegationWatch.get(threadId);
   if (!watched) return false;
   delegationWatch.delete(threadId);
+  // A delegated run (P1-08) reports its short structured result instead.
+  const settled = settleDelegatedRun(threadId, { ok, reply, failure: failureName });
+  if (settled) ({ ok, reply, failure: failureName } = settled);
   const target = store.bot(watched.toBotId);
   const targetName = target?.name ?? watched.toBotName ?? watched.toBotId;
   const source = watched.sourceBotId
@@ -9775,6 +9821,7 @@ const runDelegatedTurn: DelegationRunner = (toBotId, rawText, commsDepth, source
         tool: failedTurnTool(`delegation to @${bot?.name ?? toBotId} could not start — ${why}`),
       });
     };
+    if (targetThreadId) noteDelegatedRunStarting(targetThreadId);
     return startTurn(toBotId, text, {
       threadId: targetThreadId,
       commsDepth,
@@ -9790,6 +9837,102 @@ const runDelegatedTurn: DelegationRunner = (toBotId, rawText, commsDepth, source
       reportStartFailure(err);
     });
 };
+
+/** A handoff into a fresh thread on a teammate (start_thread with bot_id,
+ * send_to_bot, delegate): every gate the classic handoff has applies
+ * unchanged, here at queue time and again in the drain at dispatch time.
+ * `modelSelection` freezes the new thread on a model (a delegated run);
+ * without it the thread follows the target bot. `onThreadCreated` runs once
+ * the thread exists and before it is queued; `onQueueRefused` when the queue
+ * then refused it and the thread was taken back. */
+function openPeerHandoffThread(
+  capability: InternalCapability,
+  from: BotRecord,
+  fromThreadId: string,
+  owner: NonNullable<ReturnType<typeof connectorThread>>,
+  target: BotRecord,
+  opts: {
+    title: string;
+    /** The first message, or how to write it once the thread exists. */
+    message: string | ((task: TaskRecord) => string);
+    oneWay: boolean;
+    projectId?: string;
+    modelSelection?: ModelSelection;
+    onThreadCreated?: (task: TaskRecord) => void;
+    onQueueRefused?: (task: TaskRecord, error: string) => void;
+  },
+): { status: number; body: Record<string, unknown>; task?: TaskRecord } {
+  const { title, oneWay, projectId } = opts;
+  const depth = capability.depth;
+  if (!oneWay && depth >= MAX_COMMS_DEPTH) {
+    return { status: 200, body: { error: "thread chains are limited to one hop — open the thread on yourself, or do this one here" } };
+  }
+  if (!canAccessTeam(from, target.section) || target.hidden) {
+    return { status: 403, body: { error: `that bot belongs to a different section or is unavailable. ${PEER_ACCESS_HELP}` } };
+  }
+  if (!peerAllowed(from, target)) {
+    return { status: 403, body: { error: `that bot is not on this bot's allowed peers. ${PEER_ACCESS_HELP}` } };
+  }
+  const task = store.createTask(target.id, title, false, projectId, { botId: from.id, name: from.name, at: Date.now() },
+    undefined, opts.modelSelection);
+  if (!task) return { status: 500, body: { error: "couldn't create that thread" } };
+  // The work is still for the person whose request the opener is on.
+  threadStarters.set(task.threadId, openerFrom(fromThreadId));
+  applyDelegatedLevel(from, fromThreadId, target, task.threadId);
+  opts.onThreadCreated?.(task);
+  const message = typeof opts.message === "function" ? opts.message(task) : opts.message;
+  const sourceUrl = threadRefUrl({ botId: owner.group?.id ?? from.id, threadId: fromThreadId });
+  const queued = queueDelegation(
+    commsBus,
+    from,
+    { toBotId: target.id, message: oneWay
+      ? `${message}\n\n[Source conversation](${sourceUrl}). This link grants no additional access and contains no copied transcript.`
+      : message, depth, targetThreadId: task.threadId, oneWay, origin: turnOrigin(capability) },
+    MAX_COMMS_DEPTH,
+    fromThreadId,
+  );
+  if (queued.result !== "ok" || !queued.id) {
+    // nothing will ever run there: take the row back before the person
+    // sees a thread that goes nowhere
+    store.deleteTask(target.id, task.threadId);
+    const said: Record<Exclude<QueueResult, "ok">, string> = {
+      self: "a bot cannot hand a thread to itself this way — leave bot_id out",
+      too_deep: "thread chains are limited to one hop — open the thread on yourself, or do this one here",
+      no_target: "no such bot",
+      too_many: "too many handoffs queued on this turn — finish your turn and open the rest next time",
+    };
+    const error = said[queued.result === "ok" ? "no_target" : queued.result];
+    opts.onQueueRefused?.(task, error);
+    return { status: 200, body: { error } };
+  }
+  store.setTaskOpenedBy(target.id, task.threadId, { botId: from.id, name: from.name, delegationId: queued.id, at: task.openedBy?.at ?? Date.now() });
+  capability.openedThreads += 1;
+  (capability.delegatedThisTurn ??= new Set()).add(queued.id);
+  // An honest forecast, not a promise: the handoff starts when this
+  // turn ends, and by then the target's slots are taken by whatever is
+  // running there plus the threads this turn already opened ahead.
+  const limit = maxConcurrentBotThreads(cfg);
+  const running = store.tasks(target.id).filter((candidate) => threadBusy(target.id, candidate.threadId)).length;
+  const ahead = pendingDelegationSnapshot().filter(
+    (pending) => pending.toBotId === target.id && pending.targetThreadId !== undefined && pending.targetThreadId !== task.threadId,
+  ).length;
+  const position = running + ahead + 1;
+  return {
+    status: 201,
+    task,
+    body: {
+      threadId: task.threadId,
+      title: task.title,
+      botId: target.id,
+      botName: target.name,
+      self: false,
+      delegationId: queued.id,
+      approvalRequired: peerReviewRequired(from, fromThreadId),
+      limit,
+      ...(position > limit ? { state: "queued", position: position - limit } : { state: "pending" }),
+    },
+  };
+}
 
 function drainThreadDelegations(threadId: string): void {
   const routineRunId = activeRoutineRunForThread(threadId)?.id;
@@ -11646,6 +11789,14 @@ async function startTurn(
       const profilePrompt = integrations.agents ? PROFILE_PROMPT : "";
       const recallPrompt = integrations.agents && bot.memoryEnabled !== false ? SESSION_SEARCH_SYSTEM_PROMPT : "";
       const learnPrompt = skillAuthoring ? LEARN_PROMPT : "";
+      // Whether the teammate tools are mounted, before a delegated run's
+      // worker gets its one tool (the prompts above and below describe the
+      // full set, which that worker does not have).
+      const agentsToolsMounted = Boolean(integrations.agents);
+      if (!integrations.agents && instance.adapter.capabilities.agentsMcp === true) {
+        const delegated = delegatedRunIntegration(bot.id, threadId, dispatchClaimId);
+        if (delegated) integrations.agents = delegated;
+      }
 
       // (activeVpsThreads was already claimed above, before the provision or
       // reuse await, so the backend guards saw this turn the whole time.)
@@ -11752,7 +11903,7 @@ async function startTurn(
         // to a turn whose engine actually mounted them (setupMode is already
         // false when they are not — see agentsMounted above)
         { id: "setup", label: "Setup", text: setupSystemPrompt(setupMode, { skills: skillAuthoring, cwd: liveBot?.cwd ?? bot.cwd }) },
-        { id: "files", label: "File locations", text: worksInWorkspace ? workspaceLocationsPrompt(bot.id, cwd, liveBot?.cwd ?? bot.cwd, { attachFile: Boolean(integrations.agents) && !CLOUD_HOME && !HOSTED_WORKSPACE }) : "" },
+        { id: "files", label: "File locations", text: worksInWorkspace ? workspaceLocationsPrompt(bot.id, cwd, liveBot?.cwd ?? bot.cwd, { attachFile: agentsToolsMounted && !CLOUD_HOME && !HOSTED_WORKSPACE }) : "" },
         { id: "computer", label: "Computer", text: computerPrompt(computerPromptKind) },
         { id: "team-computer", label: "Team computer", text: teamComputerPrompt(teamComputer) },
         { id: "plan", label: "Surface", text: surfacePrompt({ computer: mountedComputer, browser: Boolean(integrations.browser) }, { pinned: plan.pinned, note: plan.note + vpsUnavailableNote + (computerSkipped && plan.computer !== "off" ? computerSkippedNote(redactSecretsInText(computerSkipped)) : ""), canSelect: computerSelectionTurns.has(threadId), cloudHome: Boolean(CLOUD_HOME) }) },
@@ -17907,6 +18058,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (internalCapability.generation === EXTERNAL_RUNTIME_GENERATION && !externalRuntimeMayCall(method, path)) {
         return json(res, 403, { error: "an external runtime can only list, ask and delegate to its peers and read its delegations" });
       }
+      if (internalCapability.delegatedRunId && !(method === "POST" && path === DELEGATED_RESULT_PATH)) {
+        return json(res, 403, { error: "a delegated run can only submit its result; it cannot delegate further" });
+      }
       const requiredCapabilityKind = path === "/api/internal/hook"
         ? "hooks"
         : path === "/api/internal/browser/mcp"
@@ -19928,69 +20082,73 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             ...outcome,
           });
         }
-        // A peer thread is a handoff into a fresh thread: every gate the
-        // classic handoff has applies unchanged, here at queue time and
-        // again in the drain at dispatch time.
-        const depth = internalCapability.depth;
-        if (!oneWay && depth >= MAX_COMMS_DEPTH) {
-          return json(res, 200, { error: "thread chains are limited to one hop — open the thread on yourself, or do this one here" });
+        const opened = openPeerHandoffThread(internalCapability, from, fromThreadId, owner, target, { title, message, oneWay, projectId });
+        return json(res, opened.status, opened.body);
+      }
+      // delegate (P1-08): a handoff into a fresh thread on a teammate, frozen
+      // on a model the lead chose from the pool, recorded as a run. The
+      // checks are routing's (server/routing/delegate.ts); the thread and
+      // the handoff queue are start_thread's.
+      if (method === "POST" && path === "/api/internal/delegate") {
+        const spine = currentRoutingSpine();
+        if (!spine) return json(res, 409, { error: "delegate needs the routing spine, which is off (features.routingSpine)" });
+        const parsed = parseDelegateRequest(await readInternalBody());
+        if (!parsed.ok) return json(res, 400, { error: parsed.error });
+        const request = parsed.value;
+        const from = internalSender;
+        const fromThreadId = internalCapability.threadId;
+        const owner = connectorThread(from.id, fromThreadId);
+        if (!owner) return json(res, 403, { error: "source conversation does not belong to sender" });
+        if (owner.group) return json(res, 409, { error: "delegate from a group thread arrives with P1-21; delegate from a one-to-one conversation" });
+        if (internalCapability.depth >= MAX_COMMS_DEPTH) return json(res, 403, { error: "a delegated run cannot delegate further" });
+        if (internalCapability.openedThreads >= MAX_THREADS_OPENED_PER_TURN) {
+          return json(res, 429, { error: `You have already opened ${MAX_THREADS_OPENED_PER_TURN} threads this turn, which is the limit. Do not retry: finish your turn and delegate the rest next time.` });
         }
-        if (!canAccessTeam(from, target.section) || target.hidden) {
-          return json(res, 403, { error: `that bot belongs to a different section or is unavailable. ${PEER_ACCESS_HELP}` });
-        }
-        if (!peerAllowed(from, target)) {
-          return json(res, 403, { error: `that bot is not on this bot's allowed peers. ${PEER_ACCESS_HELP}` });
-        }
-        const task = store.createTask(target.id, title, false, projectId, { botId: from.id, name: from.name, at: Date.now() });
-        if (!task) return json(res, 500, { error: "couldn't create that thread" });
-        // The work is still for the person whose request the opener is on.
-        threadStarters.set(task.threadId, openerFrom(fromThreadId));
-        applyDelegatedLevel(from, fromThreadId, target, task.threadId);
-        const sourceUrl = threadRefUrl({ botId: owner.group?.id ?? from.id, threadId: fromThreadId });
-        const queued = queueDelegation(
-          commsBus,
-          from,
-          { toBotId: target.id, message: oneWay
-            ? `${message}\n\n[Source conversation](${sourceUrl}). This link grants no additional access and contains no copied transcript.`
-            : message, depth, targetThreadId: task.threadId, oneWay, origin: turnOrigin(internalCapability) },
-          MAX_COMMS_DEPTH,
-          fromThreadId,
-        );
-        if (queued.result !== "ok" || !queued.id) {
-          // nothing will ever run there: take the row back before the person
-          // sees a thread that goes nowhere
-          store.deleteTask(target.id, task.threadId);
-          const said: Record<Exclude<QueueResult, "ok">, string> = {
-            self: "a bot cannot hand a thread to itself this way — leave bot_id out",
-            too_deep: "thread chains are limited to one hop — open the thread on yourself, or do this one here",
-            no_target: "no such bot",
-            too_many: "too many handoffs queued on this turn — finish your turn and open the rest next time",
+        const targetCheck = checkTarget(request);
+        if (!targetCheck.ok) return json(res, 400, { error: targetCheck.error });
+        const target = store.bot(targetCheck.value.botId);
+        if (!target) return json(res, 404, { error: "no such bot" });
+        if (target.id === from.id) return json(res, 409, { error: "delegate hands work to a teammate; open a job on yourself with start_thread" });
+        const engines = selectableInstances(await registry.describe());
+        spine.pool.sync(engines, selectionContext);
+        const checked = checkSelection(request, spine.pool.list(engines, selectionContext), (instanceId, model) => {
+          const instance = registry.get(instanceId);
+          if (!instance) return null;
+          return {
+            effortLevels: instance.adapter.capabilities.effortLevels ?? null,
+            variants: (instance.models.options.find((option) => option.id === model)?.variants ?? []).map((variant) => variant.id),
           };
-          return json(res, 200, { error: said[queued.result === "ok" ? "no_target" : queued.result] });
-        }
-        store.setTaskOpenedBy(target.id, task.threadId, { botId: from.id, name: from.name, delegationId: queued.id, at: task.openedBy?.at ?? Date.now() });
-        internalCapability.openedThreads += 1;
-        delegatedThisTurn(queued.id);
-        // An honest forecast, not a promise: the handoff starts when this
-        // turn ends, and by then the target's slots are taken by whatever is
-        // running there plus the threads this turn already opened ahead.
-        const limit = maxConcurrentBotThreads(cfg);
-        const running = store.tasks(target.id).filter((candidate) => threadBusy(target.id, candidate.threadId)).length;
-        const ahead = pendingDelegationSnapshot().filter(
-          (pending) => pending.toBotId === target.id && pending.targetThreadId !== undefined && pending.targetThreadId !== task.threadId,
-        ).length;
-        const position = running + ahead + 1;
-        return json(res, 201, {
-          threadId: task.threadId,
-          title: task.title,
-          botId: target.id,
-          botName: target.name,
-          self: false,
-          delegationId: queued.id,
-          approvalRequired: peerReviewRequired(from, fromThreadId),
-          limit,
-          ...(position > limit ? { state: "queued", position: position - limit } : { state: "pending" }),
         });
+        if (!checked.ok) return json(res, 409, { error: checked.error });
+        // Discovery can yield: the turn must still be live before anything is written.
+        if (!internalCapabilityIsActive(internalCapability)) return json(res, 401, { error: "the internal turn capability has expired" });
+        const canSubmit = registry.get(checked.value.instanceId)?.adapter.capabilities.agentsMcp === true;
+        let runId = "";
+        const opened = openPeerHandoffThread(internalCapability, from, fromThreadId, owner, target, {
+          title: request.title,
+          oneWay: false,
+          modelSelection: checked.value,
+          onThreadCreated: (task) => {
+            runId = spine.delegations.open({ botId: target.id, threadId: task.threadId, requested: checked.value,
+              ...(request.role ? { roleId: request.role } : {}), ...(request.reason ? { reason: request.reason } : {}) }).id;
+          },
+          message: () => briefText(request, runId, canSubmit),
+          onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
+        });
+        if (opened.status === 201 && typeof opened.body.delegationId === "string") spine.delegations.bindHandoff(runId, opened.body.delegationId);
+        return json(res, opened.status, opened.status === 201 ? { ...opened.body, runId, requested: checked.value } : opened.body);
+      }
+      if (method === "POST" && path === DELEGATED_RESULT_PATH) {
+        const spine = currentRoutingSpine();
+        if (!spine || !internalCapability.delegatedRunId) return json(res, 403, { error: "only a delegated run's worker can submit a result" });
+        const parsed = parseSubmittedResult(await readInternalBody());
+        if (!parsed.ok) return json(res, 400, { error: parsed.error });
+        if (spine.delegations.live(internalCapability.threadId, internalSender.id)?.id !== internalCapability.delegatedRunId) {
+          return json(res, 409, { error: "this run is no longer live" });
+        }
+        const accepted = spine.delegations.submit(internalCapability.threadId, internalSender.id, parsed.value);
+        if (!accepted.ok) return json(res, 409, { error: accepted.error });
+        return json(res, 200, { runId: accepted.value.id, status: parsed.value.status, ...(parsed.value.truncated ? { truncated: true } : {}) });
       }
       if (method === "POST" && path === "/api/internal/create-bot") {
         const body = await readInternalBody();
