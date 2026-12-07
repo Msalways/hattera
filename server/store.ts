@@ -1490,8 +1490,8 @@ export class Store {
   /** Name a channel task after its first message, once. Returns the task
    * it named so a caller can later replace exactly that machine-made
    * title. */
-  titleGroupTaskFromFirstMessage(groupId: string, text: string, threadId?: string): GroupTaskRecord | null {
-    const task = threadId ? this.groupTaskByThread(groupId, threadId) : this.activeGroupTask(groupId);
+  titleGroupTaskFromFirstMessage(groupId: string, text: string, threadId: string): GroupTaskRecord | null {
+    const task = this.groupTaskByThread(groupId, threadId);
     if (!task || task.titleFromFirstMessage || task.title !== UNTITLED_TASK) return null;
     task.title = titleFromMessage(text);
     task.titleFromFirstMessage = true;
@@ -2597,14 +2597,15 @@ export class Store {
    * lives on ONE thread forever — so changing the room's folder applies to
    * future rooms, never under a room that already started working
    * somewhere. Returns the pinned value: a path, or null = each member's
-   * own default. */
-  pinGroupCwd(groupId: string, threadId?: string): string | null {
+   * own default. `threadId` is the thread the turn runs in, never the one
+   * the owner happens to be looking at. */
+  pinGroupCwd(groupId: string, threadId: string): string | null {
     const group = this.group(groupId);
     if (!group) return null;
-    const task = threadId ? this.groupTaskByThread(groupId, threadId) : this.activeGroupTask(groupId);
+    const task = this.groupTaskByThread(groupId, threadId);
     // Direct-message channels retain the original single-thread contract.
     if (!task) {
-      if (!group.dm) return null;
+      if (!group.dm || group.threadId !== threadId) return null;
       if (group.pinnedCwd === undefined) {
         group.pinnedCwd = group.cwd ?? null;
         this.saveGroups();
