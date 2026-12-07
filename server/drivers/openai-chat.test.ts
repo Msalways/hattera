@@ -410,6 +410,43 @@ describe("createOpenAIChatRuntime mid-turn steer", () => {
     return { command: script, args: [], env: {} };
   };
 
+  // P1-07: two bots on one engine instance in one group thread each get a
+  // session key, so each runs its own loop and stops on its own.
+  it("runs two session keys on one thread side by side, and stops only the key it is asked to", async () => {
+    let requests = 0;
+    vi.stubGlobal("fetch", vi.fn((input: unknown, init?: RequestInit) => {
+      if (!String(input).endsWith("/chat/completions")) return Promise.resolve(new Response(JSON.stringify({ data: [] })));
+      requests += 1;
+      // the provider never answers: only the turn's own abort ends the call
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+      });
+    }));
+    const instance = await OpenAICompatDriver.create({
+      instanceId: "compat", displayName: "Compat", enabled: true,
+      config: OpenAICompatDriver.decodeConfig({ url: "https://api.example.com/v1", apiKeyEnv: "K", model: "m" }),
+      environment: { K: "secret" },
+    });
+    const events: RuntimeEvent[] = [];
+    instance.adapter.onEvent((event) => events.push(event));
+    try {
+      const threadId = "two-keys";
+      const a = await instance.adapter.sendTurn({ threadId, sessionKey: "run-a", text: "a" });
+      const b = await instance.adapter.sendTurn({ threadId, sessionKey: "run-b", text: "b" });
+      await vi.waitFor(() => expect(requests).toBe(2), { timeout: 10_000 });
+      expect(instance.adapter.hasSession(threadId)).toBe(false);
+
+      await instance.adapter.interruptTurn("run-a");
+      expect(events.find((e) => e.type === "turn.completed" && e.turnId === a.turnId)).toMatchObject({ threadId });
+      expect(instance.adapter.hasSession("run-a")).toBe(false);
+      expect(instance.adapter.hasSession("run-b")).toBe(true);
+      expect(events.some((e) => e.type === "turn.completed" && e.turnId === b.turnId)).toBe(false);
+
+      await instance.adapter.interruptTurn("run-b");
+      expect(events.find((e) => e.type === "turn.completed" && e.turnId === b.turnId)).toMatchObject({ threadId });
+    } finally { await instance.dispose(); }
+  }, 20_000);
+
   it("declares queueing and refuses steer with no running turn", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response('data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n', { status: 200, headers: { "content-type": "text/event-stream" } })));
     const instance = await OpenAICompatDriver.create({

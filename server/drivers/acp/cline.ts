@@ -137,14 +137,14 @@ export const ClineAgentDriver = {
           failure: () => "Cline sign-in did not finish. Check the server's connection to authkit.cline.bot and try again.",
           signedIn: (env) => authenticated({ ...env, CLINE_API_KEY: undefined, CLINE_PROVIDER: "cline" }, input.config),
         },
-        applyTurnEnv(env, { threadId, mcpServers }) {
-          const path = join(directory, `${createHash("sha256").update(threadId).digest("hex")}.json`);
+        applyTurnEnv(env, { sessionKey, mcpServers }) {
+          const path = join(directory, `${createHash("sha256").update(sessionKey).digest("hex")}.json`);
           const mcp = Object.fromEntries(mcpServers.map(({ name, command, args, env: serverEnv }) => [name, {
             transport: { type: "stdio", command, args, env: Object.fromEntries(serverEnv.map(({ name, value }) => [name, value])) },
           }]));
           const text = JSON.stringify({ mcpServers: mcp });
           let previous: string | undefined;
-          try { previous = readFileSync(path, "utf8"); } catch { /* first turn on this thread */ }
+          try { previous = readFileSync(path, "utf8"); } catch { /* first turn in this session */ }
           if (previous !== text) {
             writeFileSync(`${path}.next`, text, { mode: 0o600 });
             renameSync(`${path}.next`, path);

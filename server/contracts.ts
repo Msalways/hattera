@@ -115,6 +115,14 @@ export type RequestOutcome = "allowed-once" | "rejected" | "answered" | "unavail
 // carrying the provider-native continuation (e.g. a claude session id).
 export interface SendTurnInput {
   threadId: ThreadId;
+  /** Which engine session this turn runs in: the key a driver files its
+   * process, resume state, approvals and stop handle under. Absent = the
+   * thread id, so a 1:1 chat keeps one session per thread. A caller that runs
+   * two turns in one thread at once (two bots on one engine instance in a
+   * group thread) gives each its own key, and then names that key to
+   * interruptTurn, respondToRequest, steer, setApprovalMode and hasSession.
+   * Events still carry threadId. */
+  sessionKey?: string;
   /** The bot this turn belongs to. threadIds are meant to be unique per bot
    * task, but a driver's process-level resource maps (permission-broker
    * socket, CLI session) key off threadId alone — botId lets a driver namespace
@@ -248,6 +256,11 @@ export interface SendTurnInput {
   mcpCallTimeoutMs?: number;
 }
 
+/** The engine session a turn runs in: its sessionKey, else its thread. */
+export function sessionKeyOf(turn: Pick<SendTurnInput, "threadId" | "sessionKey">): string {
+  return turn.sessionKey ?? turn.threadId;
+}
+
 /** An MCP server this machine starts and talks to over stdio. */
 export interface StdioMcpSpec {
   command: string;
@@ -350,14 +363,17 @@ export interface ProviderAdapter {
     guestTurns?: "confined";
   };
   sendTurn(input: SendTurnInput): Promise<TurnStartResult>;
-  interruptTurn(threadId: ThreadId, turnId?: TurnId): Promise<void>;
+  /** Stop the turn running in this session (see SendTurnInput.sessionKey;
+   * the thread id when the turn was sent without one). Other sessions on
+   * the same thread keep running. */
+  interruptTurn(sessionKey: string, turnId?: TurnId): Promise<void>;
   /** Answer a pending ask. Resolves with what actually happened — never
    * throws for an ask that is no longer there: `unavailable` means nobody
    * could take the answer (the turn ended, the broker died, the driver
    * has no asks), and the caller treats it as a deny. Callers branch on the
    * outcome, not on prose. */
   respondToRequest(
-    threadId: ThreadId,
+    sessionKey: string,
     requestId: string,
     decision: {
       behavior: "allow" | "deny" | "answer";
@@ -369,7 +385,7 @@ export interface ProviderAdapter {
       always?: boolean;
     },
   ): Promise<RequestOutcome>;
-  /** Deliver a user message into the RUNNING turn on this thread. Only
+  /** Deliver a user message into the RUNNING turn in this session. Only
    * drivers with `capabilities.queueing` implement it.
    *
    * - "steered" — the engine accepted the input into the live turn.
@@ -380,8 +396,8 @@ export interface ProviderAdapter {
    *   timed out after accept, transport failed, or the turn settled while
    *   the answer was in flight). The caller must NOT re-queue: the words
    *   may already be running, and replaying them would execute them twice. */
-  steer?(threadId: ThreadId, text: string): Promise<SteerOutcome>;
-  /** Change the approval level of the turn running on this thread, without
+  steer?(sessionKey: string, text: string): Promise<SteerOutcome>;
+  /** Change the approval level of the turn running in this session, without
    * stopping it. Only an engine whose live session accepts a mode change
    * implements it (Claude: a set_permission_mode control request).
    *
@@ -392,8 +408,9 @@ export interface ProviderAdapter {
    *   level, which then takes effect at the next turn, and says so.
    * Only ask / edits / auto are ever sent: widening to full access is never a
    * live change. */
-  setApprovalMode?(threadId: ThreadId, mode: "ask" | "edits" | "auto"): Promise<"applied" | "unsupported">;
-  hasSession(threadId: ThreadId): boolean;
+  setApprovalMode?(sessionKey: string, mode: "ask" | "edits" | "auto"): Promise<"applied" | "unsupported">;
+  /** A turn is running in this session (by session key, as above). */
+  hasSession(sessionKey: string): boolean;
   stopAll(): Promise<void>;
   onEvent(listener: RuntimeEventListener): () => void;
 }
