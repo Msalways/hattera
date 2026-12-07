@@ -19,6 +19,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "../testing/cleanup.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import type { PoolResponse } from "../../shared/routing.ts";
+import { candidateId } from "./lead-routing.ts";
 
 const SERVER_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ROOT = join(SERVER_DIR, "..");
@@ -289,9 +290,8 @@ posixOnly("delegate (P1-08)", () => {
     const alternatives = outside.text.split("\n").filter((line) => line.startsWith("- "));
     expect(alternatives.length).toBeGreaterThan(0);
     expect(alternatives.length).toBeLessThanOrEqual(5);
-    // Until P1-14 a selection is required; a role is accepted but not routed.
-    expect((await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title: "Slice D", brief: brief("Build D.") })).text).toContain("explicit selection");
-    expect((await proxyCall(lead.threadId, "delegate", { role: "builder", title: "Slice E", brief: brief("Build E."), selection: { instance_id: "gated", model: modelA } })).text).toContain("P1-14");
+    // A teammate that serves no role needs a role to route by, or a selection (P1-14).
+    expect((await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title: "Slice D", brief: brief("Build D.") })).text).toContain("Name the role this run serves");
     expect(runsOf(worker.id)).toHaveLength(2);
 
     // The lead's turn ends: both runs start, on one worker, at the same time.
@@ -380,4 +380,152 @@ posixOnly("delegate (P1-08)", () => {
     // The failure goes back to the lead.
     await expect.poll(async () => (await messages(lead.threadId)).some((message) => (message.text ?? message.tool?.name ?? "").includes("auth")), { timeout: 20_000 }).toBe(true);
   }, 90_000);
+});
+
+posixOnly("route_preview and routing by role or tier (P1-14)", () => {
+  const idOf = (instanceId: string, model: string) => candidateId({ instanceId, model, variant: "" });
+  const [alpha, beta] = OPENCODE_MODELS as [string, string];
+
+  it("offers in-pool models nobody uses: route_preview lists them, propose_model and the team-setup catalog accept them, a removed one is refused", async () => {
+    const gatedDefault = (await pool()).entries.find((entry) => entry.instanceId === "gated")!.model;
+    const chief = await createBot("Chief four", "gated", gatedDefault);
+    expect((await api("PATCH", `/api/bots/${chief.id}`, { chiefOfStaff: true })).status).toBe(200);
+    const worker = await createBot("Worker four", "gated", gatedDefault);
+    await holdLead(chief, "Plan the team and route the work.");
+    const token = await liveToken(chief.threadId);
+    expect(await toolNames(chief.threadId)).toEqual(expect.arrayContaining(["delegate", "route_preview"]));
+
+    // No bot or thread uses alpha, yet it is a candidate (economy, below the builder's default tier).
+    const preview = await proxyCall(chief.threadId, "route_preview", { role: "builder" });
+    expect(preview.isError, preview.text).toBe(false);
+    expect(preview.text).toContain(idOf("opencode", alpha));
+    expect(preview.text).toContain(idOf("opencode", beta));
+    expect(preview.text).toMatch(/^Role builder, default tier \S+\. Candidates, best first/);
+    for (const brand of ["opencode", "gated", "fixture/", gatedDefault]) expect(preview.text).not.toContain(brand);
+    expect(preview.text.length).toBeLessThan(2_000);
+
+    // propose_model: an in-pool model no bot uses is accepted.
+    const propose = (model: string) => api("POST", "/api/internal/model-requests", {
+      fromBotId: chief.id, fromThreadId: chief.threadId, forBotId: worker.id, modelSelection: { instanceId: "opencode", model }, reason: "cheap work",
+    }, token);
+    const accepted = await propose(alpha);
+    expect(accepted.status, JSON.stringify(accepted.body)).toBe(201);
+
+    // The team-setup catalog lists every in-pool model of each ready engine.
+    const catalog = await api("GET", "/api/internal/team-setup-catalog", undefined, token);
+    expect(catalog.status).toBe(200);
+    const opencode = catalog.body.instances.find((instance: any) => instance.instanceId === "opencode");
+    expect(opencode).toMatchObject({ modelsChosen: true });
+    expect(opencode.models.options.map((option: any) => option.id).sort()).toEqual([...OPENCODE_MODELS].sort());
+
+    // The owner removes beta: it is refused, and leaves the catalog.
+    const removed = await api("PATCH", "/api/routing/pool", { entries: [{ instanceId: "opencode", model: beta, status: "removed_by_owner" }] });
+    expect(removed.status).toBe(200);
+    const refused = await propose(beta);
+    expect(refused.status).toBe(400);
+    expect(refused.body.error).toContain("removed from the model pool");
+    const after = (await api("GET", "/api/internal/team-setup-catalog", undefined, token)).body.instances.find((instance: any) => instance.instanceId === "opencode");
+    expect(after.models.options.map((option: any) => option.id)).toEqual([alpha]);
+    expect((await api("PATCH", "/api/routing/pool", { entries: [{ instanceId: "opencode", model: beta, status: "in_pool" }] })).status).toBe(200);
+    release(chief.threadId);
+  }, 90_000);
+
+  it("delegate with no selection takes the router's top candidate and records router_top; a tier routes within the role; a non-top pick needs a reason", async () => {
+    const gatedDefault = (await pool()).entries.find((entry) => entry.instanceId === "gated")!.model;
+    const lead = await createBot("Lead five", "gated", gatedDefault);
+    const worker = await createBot("Worker five", "gated", gatedDefault);
+    await holdLead(lead, "Route three slices.");
+
+    const preview = await proxyCall(lead.threadId, "route_preview", { bot_id: worker.id, role: "builder" });
+    const topId = /^1 ([0-9a-z]{5}) /m.exec(preview.text)?.[1];
+    expect(topId, preview.text).toBeTruthy();
+
+    const routed = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "builder", title: "Top pick", brief: brief("Build the top slice.") });
+    expect(routed.isError, routed.text).toBe(false);
+    const [top] = runsOf(worker.id);
+    expect(top).toMatchObject({ selection_source: "router_top", role_id: "builder" });
+    expect(top.route_decision_id).toBeTruthy();
+    expect(idOf(top.requested.instanceId, top.requested.model)).toBe(topId);
+
+    // A tier routes within the role: the economy tier's top is a no-login model.
+    const cheap = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "builder", tier: "economy", title: "Cheap pick", brief: brief("Rename a field.") });
+    expect(cheap.isError, cheap.text).toBe(false);
+    expect(runsOf(worker.id)[1]).toMatchObject({ selection_source: "router_top", requested: { instanceId: "opencode" } });
+
+    // A candidate id that is not the top needs a reason; the refusal names no brand.
+    const other = idOf("opencode", alpha);
+    const refused = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "builder", title: "Pick", brief: brief("x"), selection: { id: other } });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain(`id ${other} is not the top candidate`);
+    expect(refused.text).not.toContain("opencode");
+    expect(runsOf(worker.id)).toHaveLength(2);
+    release(lead.threadId);
+  }, 90_000);
+});
+
+posixOnly("delegate to a role (P1-15)", () => {
+  const runById = (runId: string) => {
+    const db = new DatabaseSync(join(home, ".openmausbot", "hattera.db"), { readOnly: true });
+    try {
+      return db.prepare("SELECT id, bot_id, thread_id, status, role_id, selection_source FROM runs WHERE id = ?").get(runId) as any;
+    } finally {
+      db.close();
+    }
+  };
+
+  it("picks a free bound bot, queues when every one is at capacity and starts the run when a slot frees; an unbound role is refused", async () => {
+    const gatedDefault = (await pool()).entries.find((entry) => entry.instanceId === "gated")!.model;
+    // Every run here holds on the gated engine until the test releases it.
+    const held = { selection: { instance_id: "gated", model: gatedDefault }, reason: "the fixture engine that holds a run open" };
+    const lead = await createBot("Lead six", "gated", gatedDefault);
+    const busy = await createBot("Builder busy", "gated", gatedDefault);
+    const free = await createBot("Builder free", "gated", gatedDefault);
+    const unbound = await createBot("Helper six", "gated", gatedDefault);
+    const bound = await api("PATCH", "/api/routing/roles", { roles: [{ roleId: "builder", bots: [busy.id, free.id] }] });
+    expect(bound.status, JSON.stringify(bound.body)).toBe(200);
+
+    // The busy builder fills both its slots (capacity 2).
+    await holdLead(lead, "Two slices for the busy builder.");
+    const filling: { threadId: string; runId: string }[] = [];
+    for (const title of ["Busy one", "Busy two"]) {
+      const sent = await proxyCall(lead.threadId, "delegate", { bot_id: busy.id, role: "builder", title, brief: brief(title), ...held });
+      expect(sent.isError, sent.text).toBe(false);
+      filling.push(idsIn(sent.text));
+    }
+    release(lead.threadId);
+    await expect.poll(async () => Promise.all(filling.map(async ({ threadId }) => (await taskOf(busy.id, threadId))?.busy)), { timeout: 20_000 }).toEqual([true, true]);
+
+    await holdLead(lead, "Hand the rest to whichever builder is free.");
+    // Role with no bound bot: refused with what to do and the role id.
+    const nobody = await proxyCall(lead.threadId, "delegate", { role: "designer", title: "Mock", brief: brief("Draw it.") });
+    expect(nobody.isError).toBe(true);
+    expect(nobody.text).toContain("Assign a bot to this role first");
+    expect(nobody.text).toContain("designer");
+    // Naming a bot needs no role binding.
+    const direct = await proxyCall(lead.threadId, "delegate", { bot_id: unbound.id, role: "builder", title: "Direct", brief: brief("Help."), ...held });
+    expect(direct.isError, direct.text).toBe(false);
+
+    // One builder at capacity: the run goes to the other.
+    const toFree = await proxyCall(lead.threadId, "delegate", { role: "builder", title: "Free one", brief: brief("Build free one."), ...held });
+    expect(toFree.isError, toFree.text).toBe(false);
+    expect(runById(idsIn(toFree.text).runId)).toMatchObject({ bot_id: free.id, role_id: "builder" });
+    const toFreeAgain = await proxyCall(lead.threadId, "delegate", { role: "builder", title: "Free two", brief: brief("Build free two."), ...held });
+    expect(runById(idsIn(toFreeAgain.text).runId)).toMatchObject({ bot_id: free.id });
+
+    // Both at capacity: the run is queued on the shortest line.
+    const waiting = await proxyCall(lead.threadId, "delegate", { role: "builder", title: "Waiting", brief: brief("Build when a slot frees."), ...held });
+    expect(waiting.isError, waiting.text).toBe(false);
+    expect(waiting.text).toContain("waits");
+    const queued = idsIn(waiting.text);
+    const queuedRun = runById(queued.runId);
+    expect([busy.id, free.id]).toContain(queuedRun.bot_id);
+    release(lead.threadId);
+    const holders = queuedRun.bot_id === busy.id ? filling.map(({ threadId }) => threadId) : [idsIn(toFree.text).threadId, idsIn(toFreeAgain.text).threadId];
+    await expect.poll(async () => Promise.all(holders.map(async (threadId) => (await taskOf(queuedRun.bot_id, threadId))?.busy)), { timeout: 20_000 }).toEqual([true, true]);
+    expect(runById(queued.runId).status).toBe("queued");
+
+    // One of that bot's runs finishes: the queued run starts.
+    release(holders[0]!);
+    await expect.poll(() => runById(queued.runId).status, { timeout: 20_000 }).toBe("running");
+  }, 120_000);
 });

@@ -731,17 +731,33 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     if (r.error) return { text: `Couldn't close that thread: ${String(r.error)}`, isError: true };
     return { text: `Closed #${String(r.title)}${r.botName ? ` on @${String(r.botName)}` : ""}. It stays in the person's sidebar, idle, with a note that you closed it.` };
   }
+  if (name === "route_preview") {
+    const profile = (args.profile && typeof args.profile === "object" && !Array.isArray(args.profile) ? args.profile : {}) as Record<string, unknown>;
+    const body: Record<string, unknown> = {
+      ...(typeof args.role === "string" ? { role: args.role } : {}),
+      ...(typeof args.bot_id === "string" ? { toBotId: args.bot_id } : {}),
+      ...(typeof profile.tier === "string" ? { tier: profile.tier } : {}),
+      ...(profile.high_risk === true ? { highRisk: true } : {}),
+    };
+    const { ok, body: r } = await apiResponse("/api/internal/route-preview", { method: "POST", body: JSON.stringify(body) });
+    if (!ok || r.error) return { text: `Couldn't preview that route: ${String(r.error ?? "unknown reason")}`, isError: true };
+    return { text: String(r.text) };
+  }
   if (name === "delegate") {
     const brief = (args.brief && typeof args.brief === "object" && !Array.isArray(args.brief) ? args.brief : {}) as Record<string, Json>;
-    const selection = args.selection && typeof args.selection === "object" && !Array.isArray(args.selection)
-      ? args.selection as Record<string, Json>
-      : undefined;
+    // A bare candidate id is taken as { id }.
+    const selection: Record<string, unknown> | undefined = typeof args.selection === "string"
+      ? { id: args.selection }
+      : args.selection && typeof args.selection === "object" && !Array.isArray(args.selection)
+        ? args.selection as Record<string, unknown>
+        : undefined;
     const body: Record<string, unknown> = {
       fromBotId: BOT_ID, fromThreadId: THREAD_ID, depth: DEPTH,
       title: args.title,
       brief: { goal: brief.goal, scopeIn: brief.scope_in, scopeOut: brief.scope_out, files: brief.files, doneCheck: brief.done_check },
       ...(typeof args.bot_id === "string" ? { toBotId: args.bot_id } : {}),
-      ...(selection ? { selection: { instanceId: selection.instance_id, model: selection.model, variant: selection.variant } } : {}),
+      ...(selection ? { selection: { id: selection.id, instanceId: selection.instance_id, model: selection.model, variant: selection.variant } } : {}),
+      ...(typeof args.high_risk === "boolean" ? { highRisk: args.high_risk } : {}),
     };
     for (const key of ["role", "tier", "effort", "reason"] as const) if (typeof args[key] === "string") body[key] = args[key];
     const { ok, body: r } = await apiResponse("/api/internal/delegate", { method: "POST", body: JSON.stringify(body) });
