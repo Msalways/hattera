@@ -564,6 +564,7 @@ import {
   endRoomRun, planRoomTurn, roomRunSelection, runningRunSessions, startRoomRun,
 } from "./routing/spine.ts";
 import { endWhenStopped, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED } from "./routing/room-turns.ts";
+import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
 import { briefText, checkRedo, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type EngineFacts, type Recovery } from "./routing/delegate.ts";
 import { parsePreviewAsk, previewRoute, relatedRunOf, routerWorld } from "./routing/lead-routing.ts";
 import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
@@ -14006,19 +14007,27 @@ const approvalBus: ApprovalBus = { store, broadcast, notify, autoApply: fullAcce
 
 /** A timed-out room turn's run ends once its engine confirms the stop: its
  * session has no turn now, or the engine reports the turn's end. `giveUp`
- * is the room's grace deadline (P1-22). */
+ * is the room's grace deadline (P1-22). Its own session is closed once the
+ * stop is confirmed, after the run ends if it was still stopping (1b-08). */
 function endTimedOutRoomRun(turn: { runId: string; threadId: string; sessionKey: string | null; instance: ProviderInstance; turnId: string | undefined }): { giveUp(): void } {
   const { runId, threadId, sessionKey, instance, turnId } = turn;
-  return endWhenStopped({
+  const signal: StopSignal = {
     stillRunning: () => instance.adapter.hasSession(sessionKey ?? threadId),
     // Raw bus events: the room retired this turn's id, so the runtime's own
     // handlers ignore its end.
     onStopped: (stopped) => bus.subscribe((event: RuntimeEvent) => {
       if (event.type === "turn.completed" && event.threadId === threadId && (!turnId || event.turnId === turnId)) stopped();
     }),
+  };
+  return endWhenStopped({
+    ...signal,
     end: (confirmed) => {
       endRoomRun(runId, "timed_out", confirmed ? TIMED_OUT_STOPPED : TIMED_OUT_STILL_STOPPING);
-      if (sessionKey) turnSessions.release(threadId, sessionKey);
+      if (!sessionKey) return;
+      turnSessions.release(threadId, sessionKey);
+      const close = () => closeRoomRunSession(instance.adapter, threadId, sessionKey);
+      if (confirmed) close();
+      else closeWhenStopped(signal, close);
     },
   });
 }
@@ -14173,8 +14182,12 @@ async function runGroupMemberTurn(
   // The engine session that run works in, its own (P1-22); null when the
   // turn runs in the thread's session (spine off, or the fallback flag).
   let roomSessionKey: string | null = null;
+  // The run has ended: unbind its session and close it (1b-08), once.
   const releaseRoomSession = () => {
-    if (roomSessionKey) turnSessions.release(threadId, roomSessionKey);
+    if (!roomSessionKey) return;
+    turnSessions.release(threadId, roomSessionKey);
+    closeRoomRunSession(instance.adapter, threadId, roomSessionKey);
+    roomSessionKey = null;
   };
   try {
   // A workspace at its monthly spend limit rechecks the cap at execution time
