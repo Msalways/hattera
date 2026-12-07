@@ -15,7 +15,8 @@
 // named bot serves) is routed by the router: the top candidate when the lead
 // gives no selection, its tier when it gives one, or its pick with a reason.
 // A run for a bot that serves no role needs an explicit in-pool selection,
-// as in P1-08.
+// as in P1-08. A run for a role alone goes to a bot Hattera picks
+// (role-target.ts, P1-15).
 import { classifyError } from "../drivers/retry.ts";
 import type { PoolEntry, PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import { isEffortLevel, type ModelSelection } from "../../shared/wire.ts";
@@ -142,15 +143,12 @@ function alternatives(pool: PoolResponse, instanceId: string | undefined): strin
     : "The pool has no entry that can run now.";
 }
 
-/** Who and what the run is for, before anything is created. Refusals carry
- * what the lead can do instead. */
-export function checkTarget(request: DelegateRequest): Parsed<{ botId: string }> {
-  if (!request.toBotId) {
-    return { ok: false, error: request.role
-      ? `Picking a teammate for a role (${request.role}) arrives with P1-15. Name the teammate with bot_id; the role still routes the model.`
-      : "bot_id is required: name the teammate from list_bots." };
-  }
-  return { ok: true, value: { botId: request.toBotId } };
+/** Who the run is for, before anything is created: a named teammate, or a
+ * role for Hattera to pick a teammate for (P1-15). */
+export function checkTarget(request: DelegateRequest): Parsed<{ botId: string } | { role: string }> {
+  if (request.toBotId) return { ok: true, value: { botId: request.toBotId } };
+  if (request.role) return { ok: true, value: { role: request.role } };
+  return { ok: false, error: "Name the teammate with bot_id (from list_bots), or the role the run serves." };
 }
 
 type EngineFactsOf = (instanceId: string, model: string) => EngineFacts | null;

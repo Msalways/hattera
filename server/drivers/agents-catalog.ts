@@ -408,13 +408,13 @@ const toolDefinitions = (externalRuntime: boolean) => [
   {
     name: "delegate",
     description:
-      "Hand one slice of work to a teammate as a delegated run on a model from the model pool. The run gets its own fresh thread and session, frozen on that model; it starts when your turn ends, and its short result (status, summary, artifacts, open questions, the model requested and the model that actually ran, tokens, duration) is delivered here automatically. Write the brief so a mid-tier model can finish alone: the goal, what is in and out of scope, the files, and how to check it is done. Hattera routes by the role the run serves (role, or the one role bot_id serves): with no selection it takes the top candidate of route_preview; a tier picks within that tier; selection with a candidate id picks that one. Any pick but the top, or a tier above the role's default, needs a reason. Several calls in one turn run in parallel, up to the teammate's capacity. Do not check or wait for a run in this turn.",
+      "Hand one slice of work to a teammate as a delegated run on a model from the model pool. The run gets its own fresh thread and session, frozen on that model; it starts when your turn ends, and its short result (status, summary, artifacts, open questions, the model requested and the model that actually ran, tokens, duration) is delivered here automatically. Write the brief so a mid-tier model can finish alone: the goal, what is in and out of scope, the files, and how to check it is done. Name the teammate with bot_id, or give only role and Hattera hands it to a free teammate that serves the role (it waits in line when none is free). Hattera routes the model by the role the run serves (role, or the one role bot_id serves): with no selection it takes the top candidate of route_preview; a tier picks within that tier; selection with a candidate id picks that one. Any pick but the top, or a tier above the role's default, needs a reason. Several calls in one turn run in parallel, up to the teammate's capacity. Do not check or wait for a run in this turn.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
-        bot_id: { type: "string", description: "The teammate's id from list_bots." },
-        role: { type: "string", description: "The role the run serves; routes the model. Required when bot_id serves no role or several." },
+        bot_id: { type: "string", description: "The teammate's id from list_bots. Omit it to let Hattera pick a free teammate that serves role." },
+        role: { type: "string", description: "The role the run serves; routes the model, and picks the teammate when bot_id is omitted. Required when bot_id serves no role or several." },
         title: { type: "string", description: "The run's thread title: one short line, at most 80 characters." },
         brief: {
           type: "object",

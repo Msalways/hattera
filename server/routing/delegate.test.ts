@@ -51,9 +51,10 @@ describe("delegate input (P1-08)", () => {
     expect(parseDelegateRequest({ title: "T", brief: { goal: "g", doneCheck: "d" }, selection: { model: "m" } })).toMatchObject({ ok: false });
   });
 
-  it("names a bot; a role alone waits for role routing", () => {
+  it("names a bot, or a role for Hattera to pick a bot for (P1-15)", () => {
     expect(checkTarget(request())).toEqual({ ok: true, value: { botId: "worker" } });
-    expect(checkTarget(request({ toBotId: undefined, role: "builder" }))).toMatchObject({ ok: false, error: expect.stringContaining("P1-15") });
+    expect(checkTarget(request({ toBotId: undefined, role: "builder" }))).toEqual({ ok: true, value: { role: "builder" } });
+    expect(checkTarget(request({ toBotId: undefined }))).toMatchObject({ ok: false });
   });
 });
 

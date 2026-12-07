@@ -462,3 +462,70 @@ posixOnly("route_preview and routing by role or tier (P1-14)", () => {
     release(lead.threadId);
   }, 90_000);
 });
+
+posixOnly("delegate to a role (P1-15)", () => {
+  const runById = (runId: string) => {
+    const db = new DatabaseSync(join(home, ".openmausbot", "hattera.db"), { readOnly: true });
+    try {
+      return db.prepare("SELECT id, bot_id, thread_id, status, role_id, selection_source FROM runs WHERE id = ?").get(runId) as any;
+    } finally {
+      db.close();
+    }
+  };
+
+  it("picks a free bound bot, queues when every one is at capacity and starts the run when a slot frees; an unbound role is refused", async () => {
+    const gatedDefault = (await pool()).entries.find((entry) => entry.instanceId === "gated")!.model;
+    // Every run here holds on the gated engine until the test releases it.
+    const held = { selection: { instance_id: "gated", model: gatedDefault }, reason: "the fixture engine that holds a run open" };
+    const lead = await createBot("Lead six", "gated", gatedDefault);
+    const busy = await createBot("Builder busy", "gated", gatedDefault);
+    const free = await createBot("Builder free", "gated", gatedDefault);
+    const unbound = await createBot("Helper six", "gated", gatedDefault);
+    const bound = await api("PATCH", "/api/routing/roles", { roles: [{ roleId: "builder", bots: [busy.id, free.id] }] });
+    expect(bound.status, JSON.stringify(bound.body)).toBe(200);
+
+    // The busy builder fills both its slots (capacity 2).
+    await holdLead(lead, "Two slices for the busy builder.");
+    const filling: { threadId: string; runId: string }[] = [];
+    for (const title of ["Busy one", "Busy two"]) {
+      const sent = await proxyCall(lead.threadId, "delegate", { bot_id: busy.id, role: "builder", title, brief: brief(title), ...held });
+      expect(sent.isError, sent.text).toBe(false);
+      filling.push(idsIn(sent.text));
+    }
+    release(lead.threadId);
+    await expect.poll(async () => Promise.all(filling.map(async ({ threadId }) => (await taskOf(busy.id, threadId))?.busy)), { timeout: 20_000 }).toEqual([true, true]);
+
+    await holdLead(lead, "Hand the rest to whichever builder is free.");
+    // Role with no bound bot: refused with what to do and the role id.
+    const nobody = await proxyCall(lead.threadId, "delegate", { role: "designer", title: "Mock", brief: brief("Draw it.") });
+    expect(nobody.isError).toBe(true);
+    expect(nobody.text).toContain("Assign a bot to this role first");
+    expect(nobody.text).toContain("designer");
+    // Naming a bot needs no role binding.
+    const direct = await proxyCall(lead.threadId, "delegate", { bot_id: unbound.id, role: "builder", title: "Direct", brief: brief("Help."), ...held });
+    expect(direct.isError, direct.text).toBe(false);
+
+    // One builder at capacity: the run goes to the other.
+    const toFree = await proxyCall(lead.threadId, "delegate", { role: "builder", title: "Free one", brief: brief("Build free one."), ...held });
+    expect(toFree.isError, toFree.text).toBe(false);
+    expect(runById(idsIn(toFree.text).runId)).toMatchObject({ bot_id: free.id, role_id: "builder" });
+    const toFreeAgain = await proxyCall(lead.threadId, "delegate", { role: "builder", title: "Free two", brief: brief("Build free two."), ...held });
+    expect(runById(idsIn(toFreeAgain.text).runId)).toMatchObject({ bot_id: free.id });
+
+    // Both at capacity: the run is queued on the shortest line.
+    const waiting = await proxyCall(lead.threadId, "delegate", { role: "builder", title: "Waiting", brief: brief("Build when a slot frees."), ...held });
+    expect(waiting.isError, waiting.text).toBe(false);
+    expect(waiting.text).toContain("waits");
+    const queued = idsIn(waiting.text);
+    const queuedRun = runById(queued.runId);
+    expect([busy.id, free.id]).toContain(queuedRun.bot_id);
+    release(lead.threadId);
+    const holders = queuedRun.bot_id === busy.id ? filling.map(({ threadId }) => threadId) : [idsIn(toFree.text).threadId, idsIn(toFreeAgain.text).threadId];
+    await expect.poll(async () => Promise.all(holders.map(async (threadId) => (await taskOf(queuedRun.bot_id, threadId))?.busy)), { timeout: 20_000 }).toEqual([true, true]);
+    expect(runById(queued.runId).status).toBe("queued");
+
+    // One of that bot's runs finishes: the queued run starts.
+    release(holders[0]!);
+    await expect.poll(() => runById(queued.runId).status, { timeout: 20_000 }).toBe("running");
+  }, 120_000);
+});

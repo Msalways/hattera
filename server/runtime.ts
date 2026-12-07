@@ -562,6 +562,7 @@ import {
 import { briefText, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type EngineFacts } from "./routing/delegate.ts";
 import { parsePreviewAsk, previewRoute, routerWorld } from "./routing/lead-routing.ts";
 import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
+import { pickRoleBot, runsTodayOf } from "./routing/role-target.ts";
 import type { RouterWorld } from "./routing/router.ts";
 import { createModelChanges } from "./routing/model-changes.ts";
 import { installedPlaybookInstructions } from "./installed-playbooks.ts";
@@ -9852,6 +9853,25 @@ const runDelegatedTurn: DelegationRunner = (toBotId, rawText, commsDepth, source
     });
 };
 
+/** Why `from` may not hand a fresh thread to `target` (section, visibility,
+ * allowed peers), or null when it may. */
+function peerHandoffRefusal(from: BotRecord, target: BotRecord | null | undefined): string | null {
+  if (!target || !canAccessTeam(from, target.section) || target.hidden) return "that bot belongs to a different section or is unavailable";
+  if (!peerAllowed(from, target)) return "that bot is not on this bot's allowed peers";
+  return null;
+}
+
+/** Thread slots a bot has left for a new handoff: its limit less its busy
+ * threads and the fresh-thread handoffs already waiting for it (`except`
+ * leaves one of those out). Zero or below: a new one waits in line. */
+function freeThreadSlots(botId: string, except?: string): number {
+  const running = store.tasks(botId).filter((candidate) => threadBusy(botId, candidate.threadId)).length;
+  const ahead = pendingDelegationSnapshot().filter(
+    (pending) => pending.toBotId === botId && pending.targetThreadId !== undefined && pending.targetThreadId !== except,
+  ).length;
+  return maxConcurrentBotThreads(cfg) - running - ahead;
+}
+
 /** A handoff into a fresh thread on a teammate (start_thread with bot_id,
  * send_to_bot, delegate): every gate the classic handoff has applies
  * unchanged, here at queue time and again in the drain at dispatch time.
@@ -9881,12 +9901,8 @@ function openPeerHandoffThread(
   if (!oneWay && depth >= MAX_COMMS_DEPTH) {
     return { status: 200, body: { error: "thread chains are limited to one hop — open the thread on yourself, or do this one here" } };
   }
-  if (!canAccessTeam(from, target.section) || target.hidden) {
-    return { status: 403, body: { error: `that bot belongs to a different section or is unavailable. ${PEER_ACCESS_HELP}` } };
-  }
-  if (!peerAllowed(from, target)) {
-    return { status: 403, body: { error: `that bot is not on this bot's allowed peers. ${PEER_ACCESS_HELP}` } };
-  }
+  const refused = peerHandoffRefusal(from, target);
+  if (refused) return { status: 403, body: { error: `${refused}. ${PEER_ACCESS_HELP}` } };
   const task = store.createTask(target.id, title, false, projectId, { botId: from.id, name: from.name, at: Date.now() },
     undefined, opts.modelSelection);
   if (!task) return { status: 500, body: { error: "couldn't create that thread" } };
@@ -9926,11 +9942,7 @@ function openPeerHandoffThread(
   // turn ends, and by then the target's slots are taken by whatever is
   // running there plus the threads this turn already opened ahead.
   const limit = maxConcurrentBotThreads(cfg);
-  const running = store.tasks(target.id).filter((candidate) => threadBusy(target.id, candidate.threadId)).length;
-  const ahead = pendingDelegationSnapshot().filter(
-    (pending) => pending.toBotId === target.id && pending.targetThreadId !== undefined && pending.targetThreadId !== task.threadId,
-  ).length;
-  const position = running + ahead + 1;
+  const position = limit - freeThreadSlots(target.id, task.threadId) + 1;
   return {
     status: 201,
     task,
@@ -20170,7 +20182,19 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
         const targetCheck = checkTarget(request);
         if (!targetCheck.ok) return json(res, 400, { error: targetCheck.error });
-        const target = store.bot(targetCheck.value.botId);
+        let targetId: string;
+        if ("botId" in targetCheck.value) targetId = targetCheck.value.botId;
+        else {
+          // A role: Hattera picks a bound bot the lead may reach, by free capacity (P1-15).
+          const roleId = targetCheck.value.role;
+          const role = spineRoles(spine).find((candidate) => candidate.roleId === roleId);
+          if (!role) return json(res, 404, { error: `There is no role ${roleId}; the roles are ${spineRoles(spine).map((candidate) => candidate.roleId).join(", ")}.` });
+          const picked = pickRoleBot({ role, leadBotId: from.id, access: (botId) => peerHandoffRefusal(from, store.bot(botId)),
+            free: (botId) => freeThreadSlots(botId), runsToday: runsTodayOf(spine.runs.list({ kind: "delegation" }), Date.now()) });
+          if (!picked.ok) return json(res, 409, { error: picked.error });
+          targetId = picked.value.botId;
+        }
+        const target = store.bot(targetId);
         if (!target) return json(res, 404, { error: "no such bot" });
         if (target.id === from.id) return json(res, 409, { error: "delegate hands work to a teammate; open a job on yourself with start_thread" });
         const routed = routeSelection(request, await spineRouterWorld(spine), spineRoles(spine), { botId: from.id, selection: leadOwnSelection(from, fromThreadId) }, engineFactsOf);
