@@ -88,6 +88,7 @@
     "hattera": "node --experimental-strip-types server/hattera.ts",
     "build:icons": "node scripts/build-hattera-icons.mjs",
     "check:brand": "node scripts/check-hattera-brand.mjs",
+    "check:model-literals": "node scripts/check-model-literals.mjs",
     "control:omb": "node --experimental-strip-types scripts/control-hattera.ts"
   },
   "dependencies": {

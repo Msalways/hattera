@@ -1,0 +1,187 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { EXCEPTIONS_PATH, GUARDS, checkModelLiterals, loadExceptions, loadVocabulary } from "./check-model-literals.mjs";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+let vocabulary;
+const fixtures = [];
+
+beforeAll(async () => {
+  vocabulary = await loadVocabulary(root);
+});
+
+afterEach(() => {
+  for (const dir of fixtures.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+/** A throwaway tree: { "relative/path.ts": "source" }. */
+function fixture(files) {
+  const dir = mkdtempSync(join(tmpdir(), "model-literals-"));
+  fixtures.push(dir);
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+  return dir;
+}
+
+const routingGuard = [{ name: "routing modules", paths: ["server/routing/"] }];
+const ranking = `export function pick(instances) {\n  return instances.find((instance) => instance.driverKind === "claudeAgent");\n}\n`;
+
+describe("vocabulary", () => {
+  it("reads driver kinds from the driver registry and vendors from the model catalog", () => {
+    expect(vocabulary.driverKinds).toEqual(expect.arrayContaining(["claudeAgent", "codex", "opencodeGo", "openai-compat"]));
+    expect(vocabulary.vendors).toEqual(expect.arrayContaining(["anthropic", "openai", "openrouter", "google"]));
+  });
+
+  it("recognises model ids by shape, including ones newer than the catalog", () => {
+    for (const id of ["claude-opus-4-5", "anthropic/claude-sonnet-4", "gpt-5.1-codex", "gemini-3-pro", "o3", "o4-mini", "opus", "sonnet", "haiku", "qwen3-coder", "deepseek-v4"]) {
+      expect(vocabulary.modelId.test(id), id).toBe(true);
+    }
+    for (const text of ["corpus", "Claude Code", "ChatGPT / Codex", "pool order", "o3d", "command-line", "default"]) {
+      expect(vocabulary.modelId.test(text), text).toBe(false);
+    }
+  });
+});
+
+describe("guarded files", () => {
+  it("fails a driver kind literal in a guarded path with its file and line", () => {
+    const dir = fixture({ "server/routing/pick.ts": ranking });
+    const result = checkModelLiterals({ root: dir, guards: routingGuard, exceptions: [], vocabulary });
+    expect(result.ok).toBe(false);
+    expect(result.violations).toEqual([expect.objectContaining({ file: "server/routing/pick.ts", line: 2, literal: "claudeAgent", kind: "driver kind" })]);
+    expect(result.messages.join("\n")).toContain("server/routing/pick.ts:2");
+  });
+
+  it("flags vendor names, model ids and vendor or driver keys used as ranking data", () => {
+    const dir = fixture({
+      "server/routing/order.ts": [
+        `const rank = { claudeAgent: 0, codex: 1 };`,
+        `export const vendor = "anthropic";`,
+        `export const fallback = \`anthropic/\${"claude-sonnet-4-5"}\`;`,
+        `export const first = (pool) => pool.byVendor.openai[0];`,
+        `export type Tier = "haiku" | "sonnet";`,
+      ].join("\n"),
+    });
+    const result = checkModelLiterals({ root: dir, guards: routingGuard, exceptions: [], vocabulary });
+    expect(result.violations.map((v) => [v.line, v.literal, v.kind])).toEqual([
+      [1, "claudeAgent", "driver kind"],
+      [1, "codex", "driver kind"],
+      [2, "anthropic", "vendor"],
+      [3, "claude-sonnet-4-5", "model id"],
+      [4, "openai", "vendor"],
+      [5, "haiku", "model id"],
+      [5, "sonnet", "model id"],
+    ]);
+  });
+
+  it("passes the same text in a test file, a driver's own folder and a test helper folder", () => {
+    const dir = fixture({
+      "server/routing/pick.test.ts": ranking,
+      "server/routing/pick.node-test.mjs": ranking,
+      "server/routing/drivers/claude.ts": ranking,
+      "server/routing/testing/fake-pool.ts": ranking,
+      "server/drivers/claude.ts": ranking,
+    });
+    const guards = [...routingGuard, { name: "drivers", paths: ["server/drivers/"] }];
+    expect(checkModelLiterals({ root: dir, guards, exceptions: [], vocabulary })).toMatchObject({ ok: true, violations: [] });
+  });
+
+  it("passes engine, vendor and model names inside comments", () => {
+    const dir = fixture({
+      "server/routing/pick.ts": `// Never rank "claudeAgent" first.\n/* anthropic, gpt-5, opus */\n/** codex */\nexport const none = 1;\n`,
+    });
+    expect(checkModelLiterals({ root: dir, guards: routingGuard, exceptions: [], vocabulary })).toMatchObject({ ok: true, violations: [] });
+  });
+
+  it("passes neutral strings that only mention a product in prose", () => {
+    const dir = fixture({ "server/routing/text.ts": `export const hint = "Sign in to Claude Code or ChatGPT / Codex first.";\n` });
+    expect(checkModelLiterals({ root: dir, guards: routingGuard, exceptions: [], vocabulary }).ok).toBe(true);
+  });
+
+  it("treats an absent guarded directory as empty, but an absent guarded file or symbol as an error", () => {
+    const dir = fixture({ "server/selection.ts": `export const other = 1;\n` });
+    expect(checkModelLiterals({ root: dir, guards: routingGuard, exceptions: [], vocabulary }).ok).toBe(true);
+    const missingFile = checkModelLiterals({ root: dir, guards: [{ name: "gone", paths: ["server/gone.ts"] }], exceptions: [], vocabulary });
+    expect(missingFile.ok).toBe(false);
+    expect(missingFile.messages.join("\n")).toContain("server/gone.ts");
+    const missingSymbol = checkModelLiterals({ root: dir, guards: [{ name: "order", paths: ["server/selection.ts"], symbols: ["NATIVE"] }], exceptions: [], vocabulary });
+    expect(missingSymbol.ok).toBe(false);
+    expect(missingSymbol.messages.join("\n")).toContain("NATIVE");
+  });
+
+  it("guards only the named declarations when a guard lists symbols", () => {
+    const dir = fixture({
+      "server/setup.ts": `const NATIVE = [\n  { driver: "codex" },\n] as const;\nexport const wiring = { driver: "claudeAgent" };\nexport { NATIVE };\n`,
+    });
+    const result = checkModelLiterals({ root: dir, guards: [{ name: "setup order", paths: ["server/setup.ts"], symbols: ["NATIVE"] }], exceptions: [], vocabulary });
+    expect(result.violations.map((v) => [v.line, v.literal])).toEqual([[2, "codex"]]);
+  });
+});
+
+describe("exceptions", () => {
+  const listed = { file: "server/routing/pick.ts", lines: [1, 3], literals: ["claudeAgent"], slice: "P1-10", why: "fixture" };
+
+  it("lets a listed literal through only inside its line range", () => {
+    const dir = fixture({ "server/routing/pick.ts": ranking });
+    expect(checkModelLiterals({ root: dir, guards: routingGuard, exceptions: [listed], vocabulary })).toMatchObject({ ok: true, violations: [], stale: [] });
+    const moved = checkModelLiterals({ root: dir, guards: routingGuard, exceptions: [{ ...listed, lines: [3, 3] }], vocabulary });
+    expect(moved.ok).toBe(false);
+    expect(moved.violations).toHaveLength(1);
+  });
+
+  it("fails a stale exception whose literal is gone, so the list can only shrink", () => {
+    const dir = fixture({ "server/routing/pick.ts": `export const pick = (instances) => instances[0];\n` });
+    const result = checkModelLiterals({ root: dir, guards: routingGuard, exceptions: [listed], vocabulary });
+    expect(result.ok).toBe(false);
+    expect(result.stale).toEqual([expect.objectContaining({ file: "server/routing/pick.ts", literal: "claudeAgent" })]);
+    expect(result.messages.join("\n")).toMatch(/stale.*server\/routing\/pick\.ts:1-3.*claudeAgent/i);
+  });
+
+  it("rejects an exception without a slice id that removes it", () => {
+    expect(() => loadExceptions(JSON.stringify({ exceptions: [{ ...listed, slice: "" }] }))).toThrow(/slice/);
+    expect(() => loadExceptions(JSON.stringify({ exceptions: [{ ...listed, lines: [3, 1] }] }))).toThrow(/lines/);
+  });
+});
+
+describe("today's tree", () => {
+  const exceptions = loadExceptions(readFileSync(EXCEPTIONS_PATH, "utf8"));
+
+  it("lists exactly the engine-by-name ranking sites, each removed by P1-10", () => {
+    expect(exceptions.map(({ file, lines, literals, slice }) => ({ file, lines, literals, slice }))).toEqual([
+      { file: "server/default-model-selection.ts", lines: [22, 23], literals: ["claudeAgent"], slice: "P1-10" },
+      { file: "server/hosted-models.ts", lines: [21, 21], literals: ["anthropic", "codex", "openai", "opencode", "openrouter"], slice: "P1-10" },
+      { file: "src/lib/company-models.ts", lines: [48, 48], literals: ["claudeAgent"], slice: "P1-10" },
+      { file: "server/cli-setup.ts", lines: [125, 128], literals: ["codex", "claudeAgent", "@anthropic-ai/claude-code"], slice: "P1-10" },
+    ]);
+  });
+
+  it("passes only because of the exception list", () => {
+    expect(checkModelLiterals({ root, guards: GUARDS, exceptions, vocabulary })).toMatchObject({ ok: true, violations: [], stale: [] });
+    const bare = checkModelLiterals({ root, guards: GUARDS, exceptions: [], vocabulary });
+    expect(bare.ok).toBe(false);
+    const sites = new Set(bare.violations.map((v) => `${v.file}:${v.line}`));
+    expect([...sites]).toEqual([
+      "server/default-model-selection.ts:23",
+      "server/hosted-models.ts:21",
+      "src/lib/company-models.ts:48",
+      "server/cli-setup.ts:126",
+      "server/cli-setup.ts:127",
+    ]);
+  });
+
+  it("keeps a named, empty entry for role seed data until P1-11 adds some", () => {
+    expect(GUARDS.find((guard) => guard.name === "role seed data")).toEqual(expect.objectContaining({ paths: [] }));
+  });
+
+  it("runs as a command and exits 0 on today's tree", () => {
+    const run = spawnSync(process.execPath, [join(root, "scripts/check-model-literals.mjs")], { cwd: root, encoding: "utf8", timeout: 60_000 });
+    expect(run.stderr).not.toMatch(/Error/);
+    expect(run.status).toBe(0);
+    expect(run.stdout).toMatch(/4 listed exceptions/);
+  });
+});
