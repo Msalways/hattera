@@ -1246,7 +1246,8 @@ export type Action =
       text: string;
       sendId?: string;
       replyToId?: string;
-      threadId?: string;
+      /** The room thread the words go to: always named (1b-03). */
+      threadId: string;
       mode?: "chat" | "goal";
       onError?: () => void;
     }
@@ -1262,7 +1263,7 @@ export type Action =
   | { type: "pinGroupTask"; groupId: string; threadId: string; pinned: boolean; title: string }
   | { type: "setConversationTurnLimit"; groupId: string; threadId: string; minutes: number | null; dm: boolean }
   | { type: "deleteGroupTask"; groupId: string; threadId: string }
-  | { type: "interruptGroup"; groupId: string; threadId?: string; onError?: () => void }
+  | { type: "interruptGroup"; groupId: string; threadId: string; onError?: () => void }
   | { type: "instances"; instances: InstanceInfo[] }
   | { type: "configStatus"; config: ConfigStatus }
   | { type: "liveCall"; call: LiveCallState | null }
@@ -1288,7 +1289,7 @@ export type Action =
   | { type: "cancelQueued"; botId: string; queueId: string; threadId?: string; onCancelled?: () => void }
   | { type: "steerQueued"; botId: string; queueId: string; threadId?: string; onError?: () => void; onSettled?: () => void }
   | { type: "cancelGroupQueued"; groupId: string; threadId: string; queueId: string; onCancelled?: () => void }
-  | { type: "steerGroupQueued"; groupId: string; queueId: string; threadId?: string; onError?: () => void; onSettled?: () => void }
+  | { type: "steerGroupQueued"; groupId: string; queueId: string; threadId: string; onError?: () => void; onSettled?: () => void }
   | { type: "editMessage"; botId: string; messageId: string; text: string; threadId?: string; sendId?: string }
   | { type: "switchBranch"; botId: string; messageId: string; threadId?: string }
   | { type: "threadActive"; threadId: string; activeLeafId: string }
@@ -2708,7 +2709,7 @@ export function reducer(state: AppState, action: Action): AppState {
       if (!action.sendId) return state;
       const group = state.groups.find((candidate) => candidate.id === action.groupId);
       if (!group) return state;
-      const threadId: string = action.threadId ?? group.threadId;
+      const threadId = action.threadId;
       if (threadId === group.threadId && group.messages.some((message) => message.sendId === action.sendId)) return state;
       const message = optimisticUserMessage(
         action.text,
@@ -3807,8 +3808,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "sendGroup": {
-          const threadId =
-            action.threadId ?? stateRef.current.groups.find((group) => group.id === action.groupId)?.threadId;
+          const threadId = action.threadId;
           const sendId = action.sendId ?? crypto.randomUUID();
           void waitForExecutionSettings(executionBotsBeforeAction)
             .then(() => api(`/api/groups/${action.groupId}/messages`, {
@@ -4037,7 +4037,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "interruptGroup":
           api(`/api/groups/${action.groupId}/interrupt`, {
             method: "POST",
-            body: action.threadId ? JSON.stringify({ threadId: action.threadId }) : undefined,
+            body: JSON.stringify({ threadId: action.threadId }),
           }).catch((error) => {
             showError(error);
             action.onError?.();
