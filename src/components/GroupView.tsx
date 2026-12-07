@@ -50,6 +50,7 @@ import { ConversationTurnLimit } from "./ConversationTurnLimit";
 import { GroupTaskPicker } from "./TaskPicker";
 import { GroupUsageChip } from "./GroupUsageChip";
 import { RoomModelOverrides } from "./RoomModelOverrides";
+import { roomThreadFields, TaskCardPanel } from "./TaskCardPanel";
 import { GroupSharing } from "./GroupSharing";
 import { GroupExecution } from "./GroupExecution";
 import { isPureLeakedSystemHarnessMessage, stripLeakedSystemHarnessMessages } from "../../shared/system-message-guard.ts";
@@ -1441,6 +1442,13 @@ export function GroupView({ group }: { group: Group }) {
           </div>
         </div>
       )}
+
+      {/* 1b-01: the shown thread's kind and card, while task threads are on. */}
+      {!remoteClient && !setupPending && !group.dm && (() => {
+        const fields = roomThreadFields(group.tasks?.find((task) => task.threadId === group.threadId));
+        if (!fields || (fields.kind === "overview" && fields.status === "open")) return null;
+        return <TaskCardPanel key={group.threadId} groupId={group.id} threadId={group.threadId} fields={fields} />;
+      })()}
 
       {/* Pinned message banner — resolves against the room's full transcript */}
       {(() => {

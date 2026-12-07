@@ -39,6 +39,8 @@ export const GUARDS = [
   { name: "routing settings UI", paths: ["src/components/ModelRoutingSettings.tsx", "src/components/ModelPoolSettings.tsx", "src/components/RoutingRolesSettings.tsx", "src/components/RoutingRunsSettings.tsx", "server/routes/routing-runs.ts"] },
   // P1-25: the routing report's route and section name nothing either.
   { name: "routing report", paths: ["src/components/RoutingReportSettings.tsx", "server/routes/routing-report.ts"] },
+  // Phase 1b: room thread records, their owner route, migration and UI.
+  { name: "task threads", paths: ["server/routes/routing-room-threads.ts", "server/hdb/migrations/0009_room_threads.ts", "src/components/TaskCardPanel.tsx"] },
 ];
 
 /** Model ids by shape, so an id newer than the bundled catalog is still
