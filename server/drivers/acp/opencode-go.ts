@@ -27,6 +27,8 @@ const lastSuccessfulCatalog = new Map<string, ModelCatalog>();
  * metadata, so an id ending in `-free` is the fallback signal. */
 const freeModels = new Set<string>();
 const paidModels = new Set<string>();
+/** Zen's per-million-token prices for paid models, when V1 printed them. */
+const paidPrices = new Map<string, { input: number; output: number }>();
 
 // OpenCode's first ACP session can take over a minute on a 0.1 CPU host.
 const DISCOVERY_TIMEOUT_MS = 180_000;
@@ -95,6 +97,7 @@ interface ParsedModels {
   options: ModelCatalog["options"];
   free: string[];
   paid: string[];
+  prices: Map<string, { input: number; output: number }>;
 }
 
 /** Parse the metadata printed by `opencode models --verbose` (V1 only).
@@ -107,6 +110,7 @@ function parseOpenCodeModels(stdout: string): ParsedModels {
   const options: ModelCatalog["options"] = [];
   const free: string[] = [];
   const paid: string[] = [];
+  const prices = new Map<string, { input: number; output: number }>();
   const seen = new Set<string>();
   let slug: string | null = null;
   let jsonLines: string[] = [];
@@ -134,6 +138,7 @@ function parseOpenCodeModels(stdout: string): ParsedModels {
       : null;
     if (cost && typeof cost.input === "number" && typeof cost.output === "number") {
       (cost.input === 0 && cost.output === 0 ? free : paid).push(slug);
+      if (cost.input > 0 || cost.output > 0) prices.set(slug, { input: cost.input, output: cost.output });
     }
     const name = typeof record.name === "string" && record.name.trim()
       ? record.name.trim()
@@ -171,18 +176,34 @@ function parseOpenCodeModels(stdout: string): ParsedModels {
     if (slug) jsonLines.push(line);
   }
   flush();
-  return { options, free, paid };
+  return { options, free, paid, prices };
 }
 
-function rememberPrices(parsed: Pick<ParsedModels, "free" | "paid">) {
+function rememberPrices(parsed: Pick<ParsedModels, "free" | "paid" | "prices">) {
   for (const id of parsed.free) {
     freeModels.add(id);
     paidModels.delete(id);
+    paidPrices.delete(id);
   }
   for (const id of parsed.paid) {
     paidModels.add(id);
     freeModels.delete(id);
+    const price = parsed.prices.get(id);
+    if (price) paidPrices.set(id, price);
+    else paidPrices.delete(id);
   }
+}
+
+/** What each model costs, as far as OpenCode said (isFreeOpenCodeModel): free,
+ * or metered with Zen's price when V1 printed one. A model it said nothing
+ * about carries no price. */
+function withPrices(options: ModelCatalog["options"]): ModelCatalog["options"] {
+  return options.map((option) => {
+    if (isFreeOpenCodeModel(option.id)) return { ...option, price: { basis: "free" as const } };
+    if (!paidModels.has(option.id)) return option;
+    const usdPerMTok = paidPrices.get(option.id);
+    return { ...option, price: { basis: "metered" as const, ...(usdPerMTok ? { usdPerMTok } : {}) } };
+  });
 }
 
 /** The `models --verbose` inventory as a catalog (V1). Discovery prefers the
@@ -192,7 +213,7 @@ export function parseOpenCodeModelsOutput(stdout: string): ModelCatalog | null {
   const parsed = parseOpenCodeModels(stdout);
   if (!parsed.options.length) return null;
   rememberPrices(parsed);
-  return { default: preferredOpenCodeModel(parsed.options.map((option) => option.id)), options: parsed.options };
+  return { default: preferredOpenCodeModel(parsed.options.map((option) => option.id)), options: withPrices(parsed.options) };
 }
 
 /** The catalog OpenCode itself offers a session, from the `model` select in
@@ -402,7 +423,7 @@ export async function discoverOpenCodeModels(
   }
   let catalog: ModelCatalog | null = live && {
     default: preferredOpenCodeModel(live.options.map((option) => option.id), live.current),
-    options: live.options,
+    options: withPrices(live.options),
   };
   if (!catalog && !timedOut) {
     try { catalog = parseOpenCodeModelsOutput(await runOpenCodeModelsVerbose(cli, environment)); } catch { /* keep last good list */ }
@@ -417,6 +438,7 @@ export function resetOpenCodeModelCache() {
   lastSuccessfulCatalog.clear();
   freeModels.clear();
   paidModels.clear();
+  paidPrices.clear();
 }
 
 /** Compatibility export for older tests/imports while the product migrates

@@ -506,6 +506,9 @@ export interface ModelCatalog {
     variants?: ModelVariantOption[];
     /** Optional evidence-bearing routing row; absence is never authorization. */
     routing?: import("../shared/provider-policy.ts").RoutingRow;
+    /** What running the model costs, when the engine's catalog says (P1-05
+     * suggests a pool tier from it). Absent when the catalog does not say. */
+    price?: import("../shared/routing.ts").ModelPrice;
   }>;
 }
 

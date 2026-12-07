@@ -10,6 +10,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
 import type { ActualModel } from "./actual-model.ts";
+import { inTransaction } from "./transaction.ts";
 
 export type RunKind = "delegation" | "room_turn" | "lead_turn";
 export type RunStatus = "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "interrupted";
@@ -204,20 +205,6 @@ function freeze(requested: RequestedSelection): FrozenSelection {
     ...(requested.effort !== undefined ? { effort: requested.effort } : {}),
     frozen: true,
   };
-}
-
-/** Runs `work` in one write transaction, or inside the caller's. */
-function inTransaction<T>(db: DatabaseSync, work: () => T): T {
-  if (db.isTransaction) return work();
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const result = work();
-    db.exec("COMMIT");
-    return result;
-  } catch (error) {
-    if (db.isTransaction) db.exec("ROLLBACK");
-    throw error;
-  }
 }
 
 export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: () => number = Date.now): RunStore {

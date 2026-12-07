@@ -555,7 +555,7 @@ import {
 } from "./skill-library.ts";
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
-import { noteSessionStarted, spineUsageFields, startRoutingSpine, stopRoutingSpine } from "./routing/spine.ts";
+import { currentRoutingSpine, noteSessionStarted, spineUsageFields, startRoutingSpine, stopRoutingSpine } from "./routing/spine.ts";
 import { installedPlaybookInstructions } from "./installed-playbooks.ts";
 import { createBotPackageExport, createLibraryPackageExport, createTeamPackageExport, picture as sharedPicture, TeamExportError, type ExportablePackageSkill, type TeamExportSkip } from "./package-export.ts";
 import { importPackageDocument, importTeamManifest, PackageImportError, type PackageImportDeps, type PackageImportResult } from "./package-import.ts";
@@ -685,6 +685,7 @@ import { findAntigravityLeftovers, removeAntigravityLeftovers } from "./drivers/
 import { createLiveRoutes } from "./routes/live.ts";
 import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
+import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts";
 import { createTokenLedgerRoutes } from "./routes/token-ledger.ts";
 import { createUsageRoutes } from "./routes/usage.ts";
@@ -17187,6 +17188,8 @@ ROUTES.push(createCollaborationRoutes(collaboration, collaborationGroups, store,
 ROUTES.push(createAwarenessRoutes({ describe: () => registry.describe(), allowance: (refresh) => loadPlanUsage({ accounts: planAccountsFromInstances(instanceConfigs(cfg)), refresh }) }));
 ROUTES.push(createRoutingEngineRoutes({ describe: async () => selectableInstances(await registry.describe()),
   declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, refusal: selectionContext.refusal }));
+ROUTES.push(createRoutingPoolRoutes({ pool: () => currentRoutingSpine()?.pool ?? null,
+  describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal }));
 ROUTES.push(createTokenLedgerRoutes({ dataDir: DATA_DIR }));
 ROUTES.push(createUsageRoutes({
   accountName: (id) => instanceConfigs(cfg)[id]?.displayName,

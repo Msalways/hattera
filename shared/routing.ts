@@ -61,3 +61,76 @@ export type CapabilityFact = Exclude<keyof EngineCapability, "instanceId" | "dri
 export interface EngineCapabilitiesResponse {
   engines: EngineCapability[];
 }
+
+/** What running a model costs, as an engine's catalog reports it: nothing,
+ * a subscription's quota, or metered per token (with the price when the
+ * catalog gives one, in US dollars per million tokens). */
+export interface ModelPrice {
+  basis: "free" | "subscription" | "metered";
+  usdPerMTok?: { input: number; output: number };
+}
+
+const PRICE_BASES: readonly ModelPrice["basis"][] = ["free", "subscription", "metered"];
+
+/** A stored or reported price, or null when it is not one. */
+export function modelPriceOf(value: unknown): ModelPrice | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as { basis?: unknown; usdPerMTok?: unknown };
+  if (!PRICE_BASES.includes(raw.basis as ModelPrice["basis"])) return null;
+  const basis = raw.basis as ModelPrice["basis"];
+  const vector = raw.usdPerMTok as { input?: unknown; output?: unknown } | undefined;
+  const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
+  return vector && finite(vector.input) && finite(vector.output)
+    ? { basis, usdPerMTok: { input: vector.input, output: vector.output } }
+    : { basis };
+}
+
+// ── Model pool (P1-05) ─────────────────────────────────────────────────
+
+/** Why a suggested tier is what it is: a free model, a reported price, or no
+ * price at all (a guess the owner should check). `owner` once they set it. */
+export type PoolTierBasis = "free" | "price" | "no_price" | "owner";
+export type PoolTierSource = "suggested" | "owner";
+export type PoolEntryStatus = "in_pool" | "removed_by_owner";
+export type PoolAddedReason = "seed" | "catalog_new" | "migration";
+
+/** The selection a pool entry stands for. `variant` is "" for the model
+ * itself. */
+export interface PoolKey {
+  instanceId: string;
+  model: string;
+  variant: string;
+}
+
+export interface PoolEntry extends PoolKey {
+  /** The upstream provider the catalog names, or null. Data, never ranked. */
+  vendor: string | null;
+  tier: string;
+  tierSource: PoolTierSource;
+  tierBasis: PoolTierBasis;
+  /** A suggestion the owner has not confirmed yet. */
+  check: boolean;
+  status: PoolEntryStatus;
+  place: EnginePlace;
+  addedAt: number;
+  addedReason: PoolAddedReason;
+  updatedAt: number;
+  /** Whether the entry can run now: its engine is ready and still offers the
+   * model. Never stored; an entry is never deleted for being unavailable. */
+  available: boolean;
+  /** Why not, when it is not available. */
+  unavailableReason: string | null;
+}
+
+/** GET /api/routing/pool */
+export interface PoolResponse {
+  version: number;
+  tiers: string[];
+  entries: PoolEntry[];
+}
+
+/** PATCH /api/routing/pool: owner edits. Each entry change names its key. */
+export interface PoolPatch {
+  tiers?: string[];
+  entries?: Array<Partial<Pick<PoolKey, "variant">> & Pick<PoolKey, "instanceId" | "model"> & { tier?: string; status?: PoolEntryStatus }>;
+}
