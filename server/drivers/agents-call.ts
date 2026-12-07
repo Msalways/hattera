@@ -265,6 +265,13 @@ function ordinal(n: number): string {
   return `${n}${rem10 === 1 ? "st" : rem10 === 2 ? "nd" : rem10 === 3 ? "rd" : "th"}`;
 }
 
+/** A listed room's threads, one indented line each, for list_rooms. */
+function roomThreadLines(threads: unknown): string {
+  if (!Array.isArray(threads)) return "";
+  return threads.filter(jsonRecord).map((thread) =>
+    `\n  - thread "${String(thread.title)}" [thread_id: ${String(thread.id)}]${typeof thread.kind === "string" ? ` (${thread.kind})` : ""}`).join("");
+}
+
 function jsonRecord(value: unknown): value is Json {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -482,19 +489,22 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     const canonical: Json = { ...args };
     delete canonical.botIds;
     delete canonical.groupId;
+    delete canonical.threadId;
     if (canonical.bot_ids === undefined) canonical.bot_ids = args.botIds;
     if (canonical.group_id === undefined) canonical.group_id = args.groupId;
+    if (canonical.thread_id === undefined) canonical.thread_id = args.threadId;
     const ids = canonical.bot_ids;
     const usable = Array.isArray(ids) && ids.length > 0 && ids.every((id) => typeof id === "string")
       && typeof canonical.message === "string" && canonical.message.trim().length > 0;
     if (!usable) {
       return {
-        text: `coordinate_bots takes snake_case arguments: bot_ids (an array of 1-4 teammate ids) and message are required; group_id and rework are optional. Received: ${Object.keys(args).join(", ") || "none"}.`,
+        text: `coordinate_bots takes snake_case arguments: bot_ids (an array of 1-4 teammate ids) and message are required; group_id, thread_id and rework are optional. Received: ${Object.keys(args).join(", ") || "none"}.`,
         isError: true,
       };
     }
     const r = await api("/api/internal/coordinate-bots", { method: "POST", body: JSON.stringify({
       groupId: canonical.group_id, botIds: ids, message: canonical.message,
+      ...(typeof canonical.thread_id === "string" && canonical.thread_id.trim() ? { roomThreadId: canonical.thread_id.trim() } : {}),
       rework: canonical.rework,
     }) });
     return { text: JSON.stringify(r), ...(r.error ? { isError: true } : {}) };
@@ -559,26 +569,28 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     }
     const lines = rooms.map((room) => {
       const members = Array.isArray(room.members) ? room.members.map(String).join(", ") : "";
-      return `- ${String(room.name)} [id: ${String(room.id)}]${members ? ` — members: ${members}` : ""}`;
+      return `- ${String(room.name)} [id: ${String(room.id)}]${members ? ` — members: ${members}` : ""}${roomThreadLines(room.threads)}`;
     });
     return {
-      text: `Rooms you can post into:\n${lines.join("\n")}\n\nUse post_to_room with one of these ids. A post adds one message to the room; it does not start anyone's turn, so nobody replies to it automatically.${blocked}`,
+      text: `Rooms you can post into:\n${lines.join("\n")}\n\nUse post_to_room with one of these room ids and the thread_id of the thread to post in. A post adds one message to that thread; it does not start anyone's turn, so nobody replies to it automatically.${blocked}`,
     };
   }
   if (name === "post_to_room") {
     const groupId = String(args.group_id ?? "").trim();
     const message = String(args.message ?? "").trim();
+    const threadId = typeof args.thread_id === "string" && args.thread_id.trim() ? args.thread_id.trim() : undefined;
     const attachVoiceNote = args.attach_voice_note === true;
     if (!groupId || !message) {
       return { text: "post_to_room needs group_id (from list_rooms) and message.", isError: true };
     }
     const r = await api("/api/internal/post-to-room", {
       method: "POST",
-      body: JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, groupId, message, attachVoiceNote }),
+      body: JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, groupId, ...(threadId ? { roomThreadId: threadId } : {}), message, attachVoiceNote }),
     });
     if (r.error) return { text: String(r.error), isError: true };
+    const where = typeof r.threadTitle === "string" ? `${r.roomName ?? "the room"}, thread "${r.threadTitle}"` : String(r.roomName ?? "the room");
     return {
-      text: `Posted in ${r.roomName ?? "the room"}${r.attachedVoiceNote ? " with the voice note attached" : ""}. Nobody's turn was started, so expect no reply — tell the user it is posted.`,
+      text: `Posted in ${where}${r.attachedVoiceNote ? " with the voice note attached" : ""}. Nobody's turn was started, so expect no reply. Tell the user it is posted.`,
     };
   }
   if (name === "ask_bot") {

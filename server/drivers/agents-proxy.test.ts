@@ -835,6 +835,30 @@ describe("agents-proxy MCP surface", () => {
     expect(lastRoomsQuery).toContain("fromThreadId=thread-asker-routine");
   });
 
+  it("lists each room's threads with the id post_to_room takes", async () => {
+    roomsResponse = { rooms: [{ id: "room-launch", name: "Launch", members: ["Asker"], threads: [
+      { id: "thread-plan", title: "Plan the launch" },
+      { id: "thread-copy", title: "Write the copy", kind: "task" },
+    ] }] };
+    const text = (await callTool("list_rooms", {})).result.content[0].text;
+    expect(text).toContain(`thread "Plan the launch" [thread_id: thread-plan]`);
+    expect(text).toContain(`thread "Write the copy" [thread_id: thread-copy] (task)`);
+    expect(text).toContain("thread_id");
+    roomsResponse = { rooms: [{ id: "room-launch", name: "Launch", members: ["Asker", "Helper"] }] };
+  });
+
+  it("post_to_room forwards the thread it names and reports where it posted", async () => {
+    const previous = postResponse;
+    postResponse = { ok: true, messageId: "m1", roomName: "Launch", roomThreadId: "thread-copy", threadTitle: "Write the copy" };
+    try {
+      const res = await callTool("post_to_room", { group_id: "room-launch", thread_id: "thread-copy", message: "copy is in" });
+      expect(res.result.content[0].text).toContain(`Posted in Launch, thread "Write the copy"`);
+      expect(lastPostBody).toMatchObject({ groupId: "room-launch", roomThreadId: "thread-copy", message: "copy is in" });
+    } finally {
+      postResponse = previous;
+    }
+  });
+
   it("tells the model to fall back to the user when it is in no postable room", async () => {
     roomsResponse = { rooms: [] };
     const res = await callTool("list_rooms", {});

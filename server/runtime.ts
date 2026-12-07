@@ -119,6 +119,7 @@ import {
 } from "./avatar-image.ts";
 import { fitsOnOneLine, parseBotProfilePatch } from "./bot-profile.ts";
 import { groupTurnCwd } from "./room-cwd.ts";
+import { botRoomThread, roomOwnsThread, roomThreadIds, roomThreadListing, shownThreadForDisplay, shownThreadForLegacyClient, type RoomThreadListing } from "./room-thread-address.ts";
 import { RoomTurnDeadline, RoomTurnStallRegistry, effectiveRoomTurnTimeoutMinutes, parseConversationTurnTimeout, roomTurnTimeoutMessage } from "./room-turn-timeout.ts";
 import { roomTurnEnd, type RoomClaimEnd } from "./room-turn-end.ts";
 import { pickComputer } from "./computer-selection.ts";
@@ -1130,6 +1131,13 @@ function cloudThreadStarters(threadId: string): (string | undefined)[] {
   return [threadStarters.get(threadId), ...(room && room.threadId !== threadId ? [threadStarters.get(room.threadId)] : [])];
 }
 
+/** On a Cloud home: why this person may not rename a room or change its
+ * bulletin, or null. The room's opener is keyed by the thread it opened
+ * with (see POST /api/groups), read here as cloudThreadStarters does. */
+function cloudRoomRefusal(auth: RequestAuth, room: GroupRecord): string | null {
+  return cloudThreadRefusal(auth, room.threadId);
+}
+
 /** On a Cloud home: a turn that may use the owner's lent Mac, as far as its
  * conversation goes. Such a turn reads only the owner's own conversations
  * (session_search, session_read, list_threads). */
@@ -1702,8 +1710,7 @@ function autoRecallPrompt(bot: BotRecord, threadId: string, message: string, opt
   if (opts.conversations) {
     for (const group of store.groups) {
       if (!group.memberIds.includes(bot.id) || !roomFeedsBot(group, bot)) continue;
-      roomByThread.set(group.threadId, group);
-      for (const task of group.tasks ?? []) roomByThread.set(task.threadId, group);
+      for (const threadId of roomThreadIds(group)) roomByThread.set(threadId, group);
     }
   }
   const threadIds = opts.conversations
@@ -5149,15 +5156,16 @@ function groupThreadIsWorking(groupId: string, threadId: string): boolean {
   return false;
 }
 
+/** A speaker of the room, for its room-level busyBotId mirror: the shown
+ * thread's first, for display, then any other thread's. The mirror says only
+ * that the room has a speaker; code about one thread reads that thread's
+ * entry in groupSpeakers instead. */
 function activeGroupSpeaker(groupId: string): { botId: string; name: string; color: string } | undefined {
   const group = store.group(groupId);
   if (!group) return undefined;
-  const activeSpeaker = groupSpeakers.get(group.threadId);
-  if (activeSpeaker) return activeSpeaker;
-  const tasks = store.groupTasks(groupId);
-  for (const task of tasks) {
-    const s = groupSpeakers.get(task.threadId);
-    if (s) return s;
+  for (const threadId of roomThreadIds(group)) {
+    const speaker = groupSpeakers.get(threadId);
+    if (speaker) return speaker;
   }
   return undefined;
 }
@@ -5741,7 +5749,7 @@ function publicGroupState(record: GroupRecord): WireGroup {
   // The organization library's part hashes stay server-side.
   const { installedPackage: _installedPackage, ...group } = record;
   let usage: WireGroup["usage"];
-  try { usage = groupUsageReader.forThread(group.threadId); } catch { /* accounting must not block chat */ }
+  try { usage = groupUsageReader.forThread(shownThreadForDisplay(group)); } catch { /* accounting must not block chat */ }
   const openHandoffs = [...roomHandoffs.nodes.values()].filter(n => n.groupId === group.id && !["completed", "failed", "cancelled"].includes(n.status));
   // A task works while a turn runs in it or its hand-offs are still out: its
   // composer locks on this, so another task stays free to talk in.
@@ -5754,8 +5762,9 @@ function publicGroupState(record: GroupRecord): WireGroup {
       busyBotId: speaker?.botId ?? null,
     };
   });
-  const currentSpeaker = groupSpeakers.get(group.threadId);
-  const activeWorking = groupThreadIsWorking(record.id, group.threadId);
+  const shownThread = shownThreadForDisplay(group);
+  const currentSpeaker = groupSpeakers.get(shownThread);
+  const activeWorking = groupThreadIsWorking(record.id, shownThread);
   // 1b-01: each thread's kind, status and card state while task threads are on.
   const threads = record.dm ? null : withRoomThreadFields(roomThreadHost.records(), record.id, tasks);
   return {
@@ -5879,9 +5888,7 @@ function finishGroupGoalRun(
     }
   }
   const group = store.group(groupId);
-  const ownsThread = group?.dm
-    ? group.threadId === operation.threadId
-    : Boolean(group && store.groupTaskByThread(group.id, operation.threadId));
+  const ownsThread = Boolean(group && roomOwnsThread(group, operation.threadId));
   if (!ownsThread) return;
   const fallbackState = status === "completed"
     ? "completed"
@@ -6142,12 +6149,9 @@ function activeGroupTurnsForBot(botId: string): { group: GroupRecord; threadId: 
     }
     for (const [threadId, speaker] of groupSpeakers) {
       if (speaker.botId !== botId) continue;
-      const ownsThread = group.dm
-        ? group.threadId === threadId
-        : Boolean(store.groupTaskByThread(group.id, threadId));
+      const ownsThread = roomOwnsThread(group, threadId);
       if (ownsThread) add(group, threadId);
     }
-    if (group.busyBotId === botId) add(group, group.threadId);
   }
   return turns;
 }
@@ -6177,7 +6181,7 @@ const groupWithThread = (group: GroupRecord) => {
   const state = publicGroupState(group);
   return {
     ...state,
-    ...messagePage(group.threadId, DEFAULT_PAGE),
+    ...messagePage(shownThreadForDisplay(group), DEFAULT_PAGE),
     ...(group.dm ? {} : { tasks: state.tasks ?? store.groupTasks(group.id) }),
   };
 };
@@ -6194,7 +6198,8 @@ const groupWithThread = (group: GroupRecord) => {
 // composer locked until a page arrives). Every other frame stays slim, and
 // clients keep the transcript they hold when a frame carries none.
 const sentThreads = new Map<string, string>();
-for (const record of [...store.bots, ...store.groups]) sentThreads.set(record.id, record.threadId);
+for (const bot of store.bots) sentThreads.set(bot.id, bot.threadId);
+for (const group of store.groups) sentThreads.set(group.id, shownThreadForDisplay(group));
 function pageIfThreadChanged(id: string, threadId: string) {
   if (sentThreads.get(id) === threadId) return {};
   sentThreads.set(id, threadId);
@@ -6246,7 +6251,7 @@ store.onChange((change) => {
       break;
     case "group": {
       const group = store.group(change.groupId);
-      if (group) broadcast({ kind: "group", group: { ...publicGroupState(group), ...pageIfThreadChanged(group.id, group.threadId) } });
+      if (group) broadcast({ kind: "group", group: { ...publicGroupState(group), ...pageIfThreadChanged(group.id, shownThreadForDisplay(group)) } });
       if (group) settleRoomFloor(group);
       break;
     }
@@ -10625,9 +10630,7 @@ async function deliverLateQuestionAnswer(
 ): Promise<{ queued: boolean }> {
   const group = store.groupByThread(threadId);
   const roomTarget = group
-    ? group.dm
-      ? group.threadId === threadId
-      : Boolean(store.groupTaskByThread(group.id, threadId))
+    ? roomOwnsThread(group, threadId)
     : false;
   if (group && (!roomTarget || !group.memberIds.includes(owner.id))) {
     throw Object.assign(new Error("the bot that asked this question is no longer in this conversation"), { status: 409 });
@@ -10681,7 +10684,7 @@ async function deliverLateQuestionAnswer(
         });
         return { queued: true, queueId: queued.id };
       }
-      startGroupTurn(current.id, text, cardMessage, sendId, "chat", undefined, { threadId, sender, trigger });
+      startGroupTurn(current.id, threadId, text, cardMessage, sendId, "chat", undefined, { sender, trigger });
       return { queued: false };
     }
     const direct = await startOrQueueDirectMessage(owner.id, threadId, text, cardMessage, sendId, sender, trigger, via);
@@ -12858,8 +12861,7 @@ routines = new RoutineManager({
     await startTurn(botId, prompt, { threadId, runOn, automationSource: triggerSource, onDispatchError });
   },
   startGoal: async (groupId, threadId, prompt, coordinatorBotId, runId, _onDispatchError) => {
-    startGroupTurn(groupId, prompt, undefined, undefined, "goal", undefined, {
-      threadId,
+    startGroupTurn(groupId, threadId, prompt, undefined, undefined, "goal", undefined, {
       goalCoordinatorBotId: coordinatorBotId,
       goalRunId: runId,
     });
@@ -12937,7 +12939,7 @@ if (CLOUD_HOME && CLOUD_OWNER_KEY && cloudRoutineAuthors) {
     lines: () => {
       const senders = new Set<string>(), answerers = new Set<string>();
       const approvals: Array<[string, string, string]> = [];
-      const threads = new Set([...store.bots.flatMap((bot) => store.tasks(bot.id).map((task) => task.threadId)), ...store.groups.map((group) => group.threadId)]);
+      const threads = new Set([...store.bots.flatMap((bot) => store.tasks(bot.id).map((task) => task.threadId)), ...store.groups.flatMap(roomThreadIds)]);
       for (const threadId of threads) {
         for (const line of store.messagesFor(threadId)) {
           const sender = linePersonKey(line);
@@ -14115,9 +14117,7 @@ async function runGroupMemberTurn(
   if (isCancelled?.()) return false;
   const group = store.group(groupId);
   const bot = store.bot(botId);
-  const ownsThread = group?.dm
-    ? group.threadId === threadId
-    : Boolean(group && store.groupTaskByThread(group.id, threadId));
+  const ownsThread = Boolean(group && roomOwnsThread(group, threadId));
   if (!group || !bot || !ownsThread) return false;
   if (bot.approvalGrant) {
     onDispatchError?.(`${bot.name}'s approval level is still being confirmed — skipped this round`);
@@ -14338,9 +14338,7 @@ async function runGroupMemberTurn(
   if (!readyBot) return false;
   toolScopeForTurn(readyBot.id);
   const readyGroup = store.group(group.id);
-  const stillOwnsThread = readyGroup?.dm
-    ? readyGroup.threadId === threadId
-    : Boolean(readyGroup && store.groupTaskByThread(readyGroup.id, threadId));
+  const stillOwnsThread = Boolean(readyGroup && roomOwnsThread(readyGroup, threadId));
   if (!readyGroup || !stillOwnsThread || !readyGroup.memberIds.includes(readyBot.id)) return false;
   const setupChanged =
     registry.get(preparedSelection.instanceId) !== instance ||
@@ -14520,7 +14518,7 @@ async function runGroupMemberTurn(
   // A lazily claimed desktop (the VPS, the member's Boat) shows in the room
   // from the moment its first computer call claims it.
   const showClaimedScreen = (capture: () => Promise<{ png: string; format: string }>) => {
-    if (roomSetupIsCurrent() && store.group(readyGroup.id)?.busyBotId === readyBot.id) {
+    if (roomSetupIsCurrent()) {
       roomScreenBotId = readyBot.id;
       startScreenPoller(readyBot.id, threadId, { computer: capture });
     }
@@ -14610,8 +14608,7 @@ async function runGroupMemberTurn(
         groupSpeakers.get(threadId) === roomSpeaker &&
         activeInternalGenerationByThread.get(threadId) === internalGeneration &&
         store.group(readyGroup.id)?.memberIds.includes(readyBot.id) === true &&
-        roomClaims.held(readyBot.id, threadId) &&
-        store.group(readyGroup.id)?.busyBotId === readyBot.id;
+        roomClaims.held(readyBot.id, threadId);
       const vm = await readyLocalVmForTurn(readyBot.id, target, setupIsCurrent);
       if (!setupIsCurrent()) {
         return false;
@@ -14783,7 +14780,7 @@ async function runGroupMemberTurn(
   await pendingCancelledProviderHandshakes.waitForClear(threadId);
   if (
     isCancelled?.() ||
-    store.group(group.id)?.busyBotId !== bot.id ||
+    groupSpeakers.get(threadId) !== roomSpeaker ||
     !roomClaims.held(bot.id, threadId)
   ) {
     groupSpeakers.delete(threadId);
@@ -15543,8 +15540,6 @@ async function runGroupGoalOperation(args: {
 }
 
 type StartGroupTurnOptions = {
-  /** Run against an existing background room task instead of the active UI task. */
-  threadId?: string;
   /** Internal routine goals choose their lead explicitly rather than by @mention/default. */
   goalCoordinatorBotId?: string;
   /** Correlates a room goal card with its durable RoutineRun receipt. */
@@ -15565,6 +15560,7 @@ type StartGroupTurnOptions = {
 
 function startGroupTurn(
   groupId: string,
+  threadId: string,
   text: string,
   replyTo?: Message,
   sendId?: string,
@@ -15577,12 +15573,9 @@ function startGroupTurn(
   if (roomSetupPending(group)) {
     throw Object.assign(new Error("finish room setup before sending the first message"), { status: 409 });
   }
-  // Capture the chosen thread once. Manual sends use the active task; a
-  // scheduled team goal supplies its detached background task explicitly.
-  const threadId = options.threadId ?? group.threadId;
-  const ownsThread = group.dm
-    ? group.threadId === threadId
-    : Boolean(store.groupTaskByThread(group.id, threadId));
+  // Every caller names the thread: the owner's send, a queued burst, a
+  // scheduled goal's background task, a calendar call's own thread.
+  const ownsThread = roomOwnsThread(group, threadId);
   if (!ownsThread) {
     throw Object.assign(new Error("no such room task"), { status: 404 });
   }
@@ -15858,9 +15851,7 @@ function drainQueuedChannelSends(): void {
     (groupId, threadId) => groupThreadIsWorking(groupId, threadId),
     ({ groupId, threadId, items }) => {
       const group = store.group(groupId);
-      const ownsThread = group?.dm
-        ? group.threadId === threadId
-        : Boolean(group && store.groupTaskByThread(group.id, threadId));
+      const ownsThread = Boolean(group && roomOwnsThread(group, threadId));
       if (!group || !ownsThread) return;
       // The burst runs as ONE room turn: the joined text routes responders
       // and titles the task, while every queued line still lands under its
@@ -15869,8 +15860,7 @@ function drainQueuedChannelSends(): void {
       const last = items[items.length - 1]!;
       const joined = items.map((item) => item.text).join("\n\n");
       try {
-        startGroupTurn(groupId, joined, resolveReplyTarget(threadId, last.replyToId), last.sendId, last.mode, last.id, {
-          threadId,
+        startGroupTurn(groupId, threadId, joined, resolveReplyTarget(threadId, last.replyToId), last.sendId, last.mode, last.id, {
           sender: head.sender,
           trigger: queuedTurnTrigger({ trigger: head.trigger, sender: head.sender }),
           queuedGroup: items,
@@ -15901,7 +15891,10 @@ function sameCalendarRoster(group: GroupRecord, botIds: readonly string[]): bool
   return group.memberIds.every((id) => wanted.has(id));
 }
 
-function ensureCalendarCallRoom(call: CalendarCall): GroupRecord {
+/** A calendar call's room and the thread it posts into: the thread it was
+ * linked with while that thread lasts, else the room's oldest one. Never the
+ * thread the owner is looking at. */
+function ensureCalendarCallRoom(call: CalendarCall): { group: GroupRecord; threadId: string } {
   const linked = call.roomId ? store.group(call.roomId) : undefined;
   let group = linked && sameCalendarRoster(linked, call.botIds) && !roomSetupPending(linked)
     ? linked
@@ -15914,17 +15907,21 @@ function ensureCalendarCallRoom(call: CalendarCall): GroupRecord {
     defaultResponder: { kind: "everyone" },
     completed: true,
   });
-  if (call.roomId !== group.id) calendarCalls!.linkRoom(call.id, group.id);
-  return group;
+  const linkedThread = call.roomThreadId && roomOwnsThread(group, call.roomThreadId) ? call.roomThreadId : undefined;
+  // A room made just now has one thread; a room linked before calls named
+  // their thread keeps the one it opened with.
+  const threadId = linkedThread ?? oldestThread(store.groupTasks(group.id)) ?? roomThreadIds(group)[0]!;
+  if (call.roomId !== group.id || call.roomThreadId !== threadId) calendarCalls!.linkRoom(call.id, group.id, threadId);
+  return { group, threadId };
 }
 
 function deliverCalendarCall(call: CalendarCall, scheduledFor: number): void {
   // A one-bot calendar entry remains a reminder that opens that bot's chat.
   // Multi-bot entries are rooms and begin with the shared event prompt.
   if (call.botIds.length < 2) return;
-  let group: GroupRecord;
+  let room: ReturnType<typeof ensureCalendarCallRoom>;
   try {
-    group = ensureCalendarCallRoom(call);
+    room = ensureCalendarCallRoom(call);
   } catch (error) {
     console.warn(`calendar call "${call.name}" did not start: ${error instanceof Error ? error.message : String(error)}`);
     return;
@@ -15936,10 +15933,9 @@ function deliverCalendarCall(call: CalendarCall, scheduledFor: number): void {
     ),
   ].join("\n\n");
   const sendId = `calendar_${call.id}_${scheduledFor}`;
-  const threadIds = new Set([group.threadId, ...(group.tasks ?? []).map((task) => task.threadId)]);
-  const messages = [...threadIds].flatMap((threadId) => store.messagesFor(threadId));
+  const messages = roomThreadIds(room.group).flatMap((threadId) => store.messagesFor(threadId));
   if (messages.some((message) => message.sendId === sendId)) return;
-  startGroupTurn(group.id, text, undefined, sendId);
+  startGroupTurn(room.group.id, room.threadId, text, undefined, sendId);
 }
 
 function roomSetupPending(group: GroupRecord): boolean {
@@ -15951,7 +15947,7 @@ function roomSetupPending(group: GroupRecord): boolean {
     hasMarker &&
     group.setupCompletedAt == null &&
     group.setupSkippedAt == null &&
-    store.messagesFor(group.threadId).length === 0
+    roomThreadIds(group).every((threadId) => store.messagesFor(threadId).length === 0)
   );
 }
 
@@ -15984,7 +15980,7 @@ function messageFileRootsForThread(senderId: string, threadId: string): string[]
     configuredCwd = directBot.cwd;
   } else if (group) {
     const task = store.groupTaskByThread(group.id, threadId);
-    pinnedCwd = task ? task.pinnedCwd : group.threadId === threadId ? group.pinnedCwd : undefined;
+    pinnedCwd = task ? task.pinnedCwd : roomOwnsThread(group, threadId) ? group.pinnedCwd : undefined;
     configuredCwd = group.cwd;
   }
   return messageFileRoots({
@@ -16018,7 +16014,7 @@ function connectorThread(botId: string, threadId: string) {
   return null;
 }
 
-/** When a person last wrote into the room's current conversation, if one
+/** When a person last wrote into this room thread, if one
  * ever has. The posting budget's ceiling counts only the bot posts nobody
  * has answered since, so this is read fresh on every attempt rather than
  * remembered — the room's transcript is already the record of who spoke
@@ -16031,8 +16027,8 @@ function connectorThread(botId: string, threadId: string) {
  * with no session behind it, stamps what it lets in (Message.via), and a
  * line so stamped does not count here — so a bot cannot re-arm the ceiling
  * it just spent. */
-function lastHumanRoomMessageAt(group: GroupRecord): number | undefined {
-  const messages = store.messagesFor(group.threadId);
+function lastHumanRoomMessageAt(threadId: string): number | undefined {
+  const messages = store.messagesFor(threadId);
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
     if (message.role === "user" && message.kind === "text" && !message.via) return message.at;
@@ -19028,7 +19024,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!connectorThread(from.id, fromThreadId)) {
           return json(res, 403, { error: "source conversation does not belong to sender" });
         }
-        const rooms: Array<{ id: string; name: string; members: string[] }> = [];
+        const rooms: Array<{ id: string; name: string; members: string[]; threads: RoomThreadListing[] }> = [];
         const unpostable: Array<{ name: string; reason: string }> = [];
         for (const group of store.groups) {
           if (group.dm || !group.memberIds.includes(from.id)) continue;
@@ -19044,6 +19040,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               .map((id) => store.bot(id))
               .filter((member): member is BotRecord => Boolean(member))
               .map((member) => member.name),
+            threads: roomThreadListing(group),
           });
         }
         return json(res, 200, { rooms: rooms.slice(0, 50), unpostable: unpostable.slice(0, 50) });
@@ -19387,8 +19384,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           // A room fewer people can see than this bot stays out of its recall
           // (bot-visibility.ts roomFeeds): its lines would otherwise reach them.
           if (!group.memberIds.includes(from.id) || !roomFeedsBot(group, from)) continue;
-          roomByThread.set(group.threadId, group);
-          for (const task of group.tasks ?? []) roomByThread.set(task.threadId, group);
+          for (const threadId of roomThreadIds(group)) roomByThread.set(threadId, group);
         }
         const ownThreads = [...new Set([from.threadId, ...(from.tasks ?? []).map((task) => task.threadId), ...roomByThread.keys()])]
           // On a Cloud home a turn that may use the lent Mac searches only the
@@ -20131,12 +20127,18 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const problem = roomHandoffProblem(address);
         if (problem) return json(res, 403, { error: problem });
         if (method === "GET" && path === "/api/internal/room-targets") {
-          const rooms = store.groups.filter(g => !g.dm).map(g => ({
-            id: g.id, name: g.name, workingFolder: g.cwd || null,
-            members: g.memberIds.map(id => store.bot(id)).filter(b => b && b.id !== internalSender.id &&
-              !roomHandoffProblem({ groupId: g.id, threadId: g.id === source?.id ? address.threadId : g.threadId, botId: b.id }, address))
-              .map(b => ({ id: b!.id, name: b!.name, title: b!.title, busy: b!.busy })),
-          })).filter(g => g.members.length);
+          const rooms = store.groups.filter(g => !g.dm).map(g => {
+            // In this room, work stays in this conversation. In another, who
+            // may be asked does not depend on the thread, only on one existing.
+            const probe = g.id === source?.id ? address.threadId : roomThreadIds(g)[0]!;
+            return {
+              id: g.id, name: g.name, workingFolder: g.cwd || null,
+              threads: g.id === source?.id ? roomThreadListing(g).filter(thread => thread.id === address.threadId) : roomThreadListing(g),
+              members: g.memberIds.map(id => store.bot(id)).filter(b => b && b.id !== internalSender.id &&
+                !roomHandoffProblem({ groupId: g.id, threadId: probe, botId: b.id }, address))
+                .map(b => ({ id: b!.id, name: b!.name, title: b!.title, busy: b!.busy })),
+            };
+          }).filter(g => g.members.length);
           return json(res, 200, { currentRoom: source ? { id: source.id, name: source.name, workingFolder: source.cwd || null } : null,
             bots: reachablePeers(store.bots, internalSender).map(bot => ({ id: bot.id, name: bot.name, title: bot.title, section: bot.section, busy: bot.busy })),
             rooms, note: "Each bot uses its own environment and permissions. Files are not transferred: pass absolute paths only when accessible to the recipient, otherwise pass the content." });
@@ -20144,6 +20146,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (method === "POST" && path === "/api/internal/coordinate-bots") {
           const parsed = z.object({
             groupId: z.string().min(1).max(128).optional(),
+            // threadId on an internal body is the sender's own conversation.
+            roomThreadId: z.string().min(1).max(128).optional(),
             botIds: z.array(z.string().min(1).max(128)).min(1).max(4).refine(ids => new Set(ids).size === ids.length),
             message: z.string().trim().min(1).max(4000),
             rework: z.boolean().default(false),
@@ -20152,6 +20156,19 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           const groupId = parsed.data.groupId ?? source?.id;
           const destination = groupId ? store.group(groupId) : undefined;
           if (groupId && !destination) return json(res, 404, { error: "No such room; use list_room_targets." });
+          if (parsed.data.roomThreadId !== undefined && !destination) {
+            return json(res, 400, { error: "thread_id names a room's thread; give the room's group_id too." });
+          }
+          // This room: the conversation the ask comes from (a different thread
+          // of it is refused below). Another room: the thread the ask names.
+          let destinationThread: string | undefined;
+          if (destination && destination.id === source?.id) {
+            destinationThread = parsed.data.roomThreadId ?? address.threadId;
+          } else if (destination) {
+            const addressed = botRoomThread(destination, parsed.data.roomThreadId, { taskThreads: taskThreadsEnabled(cfg), listTool: "list_room_targets" });
+            if (!addressed.ok) return json(res, addressed.status, { error: addressed.error });
+            destinationThread = addressed.threadId;
+          }
           // A slot may carry a teammate's name instead of its id — the
           // roster shows both, list_bots shows both, and a Chief reading its
           // prompt reaches for the name. A unique reachable name resolves;
@@ -20165,7 +20182,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           }
           if (new Set(botIds).size !== botIds.length) return json(res, 400, { error: "bot_ids name the same teammate twice — send each teammate once" });
           const targets = botIds.map(botId => ({ groupId: destination?.id,
-            threadId: destination ? destination.id === source?.id ? address.threadId : destination.threadId : store.bot(botId)?.threadId ?? "", botId,
+            threadId: destinationThread ?? store.bot(botId)?.threadId ?? "", botId,
           }));
           for (const target of targets) {
             // roomHandoffProblem's "no longer exists" is written for a route
@@ -20307,6 +20324,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (body.attachVoiceNote !== undefined && typeof body.attachVoiceNote !== "boolean") {
           return json(res, 400, { error: "attachVoiceNote must be true or false" });
         }
+        // The room thread travels as roomThreadId: threadId on an internal
+        // body is the sender's own conversation (checked above).
+        if (body.roomThreadId !== undefined && typeof body.roomThreadId !== "string") {
+          return json(res, 400, { error: "thread_id must be a thread id from list_rooms" });
+        }
+        const requestedThread = typeof body.roomThreadId === "string" && body.roomThreadId.trim() ? body.roomThreadId.trim() : undefined;
         if (!groupId || !message) {
           return json(res, 400, { error: "post_to_room needs group_id (from list_rooms) and message" });
         }
@@ -20331,6 +20354,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
         const eligibility = roomPostEligibility(from, room);
         if (!eligibility.ok) return json(res, eligibility.status, { error: eligibility.error });
+        const addressed = botRoomThread(room, requestedThread, { taskThreads: taskThreadsEnabled(cfg), listTool: "list_rooms" });
+        if (!addressed.ok) return json(res, addressed.status, { error: addressed.error });
+        const threadId = addressed.threadId;
         // The budget is read BEFORE any approval card and CHARGED only on
         // the path that actually appends. Reading it early is what stops a
         // bot in a loop turning that loop into a queue of cards for a person
@@ -20354,7 +20380,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           // there. A room-sourced post has no such person; its room is the
           // conversation, and what a person wrote in it is already counted.
           const askedAt = owner.group ? undefined : personAskAt.get(fromThreadId);
-          const spokeAt = Math.max(lastHumanRoomMessageAt(group) ?? -Infinity, askedAt ?? -Infinity);
+          const spokeAt = Math.max(lastHumanRoomMessageAt(threadId) ?? -Infinity, askedAt ?? -Infinity);
           if (Number.isFinite(spokeAt)) attempt.lastHumanAt = spokeAt;
           return decideRoomPost(roomPostBudgets.get(group.id) ?? emptyRoomPostBudget(), attempt);
         };
@@ -20391,6 +20417,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           if (!freshFrom || !freshRoom) return json(res, 404, { error: "that bot or room no longer exists" });
           const stillEligible = roomPostEligibility(freshFrom, freshRoom);
           if (!stillEligible.ok) return json(res, stillEligible.status, { error: stillEligible.error });
+          if (!roomOwnsThread(freshRoom, threadId)) return json(res, 404, { error: "that room thread no longer exists" });
           poster = freshFrom;
           room = freshRoom;
         }
@@ -20440,7 +20467,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               parked.filter((attachment) => attachment.kind !== "audio"),
             );
         }
-        const posted = store.appendMessage(room.threadId, {
+        const posted = store.appendMessage(threadId, {
           role: "bot",
           kind: "text",
           text: message,
@@ -20461,11 +20488,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           role: "bot",
           kind: "activity",
           tool: { name: `Posted in ${room.name}`, ok: true },
-          comm: { groupId: room.id, withBotId: poster.id, withName: room.name, withColor: poster.color },
+          comm: { groupId: room.id, threadId, withBotId: poster.id, withName: room.name, withColor: poster.color },
         };
         if (owner.group) chip.from = { botId: poster.id, name: poster.name, color: poster.color };
         store.appendMessage(fromThreadId, chip);
-        return json(res, 201, { ok: true, messageId: posted.id, roomName: room.name, attachedVoiceNote });
+        return json(res, 201, { ok: true, messageId: posted.id, roomName: room.name, roomThreadId: threadId, threadTitle: store.groupTaskByThread(room.id, threadId)?.title, attachedVoiceNote });
       }
       // start_thread: a bot opens a real thread — on itself for separate
       // work, or on a teammate as a handoff that should run on its own.
@@ -21349,7 +21376,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         .map((group) => ({
           groupId: group.id,
           botIds: [group.memberIds[0], group.memberIds[1]] as [string, string],
-          lastAt: store.messagesFor(group.threadId).at(-1)?.at ?? group.createdAt,
+          lastAt: store.messagesFor(shownThreadForDisplay(group)).at(-1)?.at ?? group.createdAt,
         }))
         .sort((a, b) => b.lastAt - a.lastAt);
       const queued = pendingDelegationSnapshot().flatMap((item) => {
@@ -21497,8 +21524,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (call.botIds.length < 2) {
         return json(res, 400, { error: "single-bot events open that bot's chat directly" });
       }
-      const group = ensureCalendarCallRoom(call);
-      return json(res, 200, { group: { ...publicGroupState(group), messages: store.messagesFor(group.threadId) } });
+      const { group } = ensureCalendarCallRoom(call);
+      return json(res, 200, { group: { ...publicGroupState(group), messages: store.messagesFor(shownThreadForDisplay(group)) } });
     }
     const calendarCallMatch = path.match(/^\/api\/calendar-calls\/([\w-]+)$/);
     if (calendarCallMatch && method === "PATCH") {
@@ -21731,7 +21758,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         botQueuedMessages: visible.everything ? queued : Object.fromEntries(Object.entries(queued).filter(([threadId]) => visible.thread(threadId))),
         sections: visible.sections(store.sections),
         groups: store.groups.filter((g) => visible.group(g.id)).map((g) => {
-          const room = { ...publicGroupState(g), ...messagePage(g.threadId, limit) };
+          const room = { ...publicGroupState(g), ...messagePage(shownThreadForDisplay(g), limit) };
           return visible.everything ? room : memberGroup(room);
         }),
         computerControl: Object.fromEntries(
@@ -22193,7 +22220,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (hiddenMember) return json(res, 400, { error: `unknown channel member: ${String(hiddenMember)}` });
       const group = createChannel(body);
       // On a Cloud home whoever opens a room names it (cloudThreadRefusal).
-      if (CLOUD_HOME && auth.kind === "session") threadStarters.set(group.threadId, actorKey(auth));
+      // A new room has one thread: its opener's key names the room.
+      if (CLOUD_HOME && auth.kind === "session") for (const threadId of roomThreadIds(group)) threadStarters.set(threadId, actorKey(auth));
       return json(res, 201, { group: { ...publicGroupState(group), messages: [] } });
     }
     if (method === "POST" && path === "/api/teams/export") {
@@ -22562,7 +22590,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (group.setupCompletedAt != null || group.setupSkippedAt != null) {
         return json(res, 200, { group: publicGroupState(group) });
       }
-      if (store.messagesFor(group.threadId).length > 0) {
+      if (roomThreadIds(group).some((threadId) => store.messagesFor(threadId).length > 0)) {
         return json(res, 409, { error: "room setup must be finished before the first message" });
       }
 
@@ -22637,7 +22665,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // materialises it.
       const responseGroup = requestedMessages === "0"
         ? switchedSettings
-        : { ...switchedSettings, ...messagePage(switched.threadId, switchLimit) };
+        : { ...switchedSettings, ...messagePage(shownThreadForDisplay(switched), switchLimit) };
       return json(res, 200, { group: responseGroup });
     }
     if (m && method === "PATCH") {
@@ -22726,7 +22754,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const renamed = store.group(m[1]);
       if (renamed && body && typeof body === "object" &&
         ((body.name !== undefined && body.name !== renamed.name) || (body.bulletin !== undefined && body.bulletin !== (renamed.bulletin ?? "")))) {
-        const notYours = cloudThreadRefusal(auth, renamed.threadId);
+        const notYours = cloudRoomRefusal(auth, renamed);
         if (notYours) return json(res, 403, { error: notYours });
       }
       const group = updateChannel(m[1], body);
@@ -22736,7 +22764,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (m && method === "POST") {
       const room = store.group(m[1]);
       if (!room) return json(res, 404, { error: "no such room" });
-      const group = store.patchGroup(room.id, { unread: false, ...readCursor(room.threadId) })!;
+      const group = store.patchGroup(room.id, { unread: false, ...readCursor(shownThreadForDisplay(room)) })!;
       broadcast({ kind: "group", group: publicGroupState(group) });
       return json(res, 200, { group: publicGroupState(group) });
     }
@@ -22750,7 +22778,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (groupIsWorking(group)) {
         return json(res, 409, { error: "this channel is working — stop that turn first" });
       }
-      const threadIds = new Set([group.threadId, ...(group.tasks ?? []).map((task) => task.threadId)]);
+      const threadIds = new Set(roomThreadIds(group));
       const stagedSkillCleanups = [...threadIds].flatMap(stagedSkillCleanupsForThread);
       for (const threadId of threadIds) {
         cancelTeamSetupResumesForThread(threadId);
@@ -22782,16 +22810,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (body.threadId !== undefined && (typeof body.threadId !== "string" || !/^[\w-]+$/.test(body.threadId))) {
         return json(res, 400, { error: "threadId must be a task id" });
       }
-      const threadId = body.threadId ?? group.threadId;
+      // An older client that names no thread means the one it shows.
+      const threadId: string = body.threadId ?? shownThreadForLegacyClient(group);
       const trigger = usageTriggerFor(auth);
       try {
         if (!group.sharedGroupId || group.memberIds.length) assertWithinBudget(cfg, DATA_DIR);
       } catch (error) {
         return json(res, 409, { error: error instanceof Error ? error.message : String(error), code: "spend_cap" });
       }
-      const ownsThread = group.dm
-        ? group.threadId === threadId
-        : Boolean(store.groupTaskByThread(group.id, threadId));
+      const ownsThread = roomOwnsThread(group, threadId);
       if (!ownsThread) {
         return json(res, 409, { error: "the channel switched tasks before it could receive the message" });
       }
@@ -22840,7 +22867,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           }
           const current = store.group(group.id);
           if (!current) throw Object.assign(new Error("no such group"), { status: 404 });
-          const ownsTarget = current.threadId === threadId || store.groupTasks(current.id).some((task) => task.threadId === threadId);
+          const ownsTarget = roomOwnsThread(current, threadId);
           if (!ownsTarget) {
             throw Object.assign(new Error("no such thread in channel"), {
               status: 404,
@@ -22863,7 +22890,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             });
             return { ok: true as const, queued: true as const, queueId: queued.id, threadId };
           }
-          const message = startGroupTurn(current.id, text, replyTo, sendId, channelMode, undefined, { via, sender: messageSender(auth), trigger, threadId });
+          const message = startGroupTurn(current.id, threadId, text, replyTo, sendId, channelMode, undefined, { via, sender: messageSender(auth), trigger });
           return { ok: true as const, threadId, message };
         },
       );
@@ -22896,10 +22923,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       const group = store.group(m[1]);
       if (!group) return json(res, 404, { error: "no such room" });
-      const targetThreadId = threadId ?? group.threadId;
-      const ownsThread = group.dm
-        ? group.threadId === targetThreadId
-        : Boolean(store.groupTaskByThread(group.id, targetThreadId));
+      // An older client that names no thread means the one it shows.
+      const targetThreadId = threadId ?? shownThreadForLegacyClient(group);
+      const ownsThread = roomOwnsThread(group, targetThreadId);
       if (!ownsThread) {
         return json(res, 409, { error: "the channel switched tasks before it could receive the message" });
       }
@@ -22908,11 +22934,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const current = store.group(group.id);
       if (!current) return json(res, 404, { error: "no such room" });
       // Which engine owns the running room turn on this thread? The same
-      // resolution the room's own Stop uses: the live speaker, else the busy
-      // bot on the channel's main thread.
-      const speakerBotId =
-        groupSpeakers.get(targetThreadId)?.botId ??
-        (targetThreadId === current.threadId ? current.busyBotId : undefined);
+      // resolution the room's own Stop uses: this thread's live speaker.
+      const speakerBotId = groupSpeakers.get(targetThreadId)?.botId;
       const speaker = speakerBotId ? store.bot(speakerBotId) : undefined;
       const instance = speaker ? runningTurnInstance(speaker, targetThreadId) : undefined;
       // Lift the queue atomically: the room settling can drain it as the
@@ -22984,10 +23007,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // speaker change, a channel switch, or a settled room restores the
       // queue instead of recording words the new turn never saw.
       const after = store.group(current.id);
-      const afterSpeakerBotId = after
-        ? groupSpeakers.get(targetThreadId)?.botId ??
-          (targetThreadId === after.threadId ? after.busyBotId : undefined)
-        : undefined;
+      const afterSpeakerBotId = after ? groupSpeakers.get(targetThreadId)?.botId : undefined;
       // "indeterminate" (timeout after delivery, lost transport, a settle
       // race) never restores: the words may already be folded into the turn
       // that was live when they were sent, and replaying them into a new
@@ -23041,31 +23061,25 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return json(res, 400, { error: "threadId must be a task id" });
       }
       if (body.threadId !== undefined) {
-        const ownsThread = group.dm
-          ? body.threadId === group.threadId
-          : Boolean(store.groupTaskByThread(group.id, body.threadId));
+        const ownsThread = roomOwnsThread(group, body.threadId);
         if (!ownsThread) {
           return json(res, 409, { error: "the channel switched tasks before it could be interrupted" });
         }
       }
       const activeOperations = [...(groupTurnOperations.get(group.id) ?? [])]
         .filter((operation) => !operation.cancelled);
-      // Without an explicit task, Stop means the room's live operation—not
-      // merely whichever task the UI was showing when a detached routine
-      // began. There is normally one operation; cancel every active thread
-      // defensively so no queued handoff survives a room-level stop.
+      // Without an explicit task, Stop means the whole room: every thread
+      // with a live operation or a speaker, never whichever task the UI was
+      // showing. Cancel each so no queued handoff survives a room-level stop.
       const targetThreadIds = body.threadId !== undefined
         ? [body.threadId]
-        : activeOperations.length > 0
-          ? [...new Set(activeOperations.map((operation) => operation.threadId))]
-          : [group.threadId];
+        : [...new Set([
+          ...activeOperations.map((operation) => operation.threadId),
+          ...roomThreadIds(group).filter((threadId) => groupSpeakers.has(threadId)),
+        ])];
       const interruptTargets = targetThreadIds.map((threadId) => {
         const speaker = groupSpeakers.get(threadId);
-        const busy = speaker
-          ? store.bot(speaker.botId)
-          : threadId === group.threadId && group.busyBotId
-            ? store.bot(group.busyBotId)
-            : undefined;
+        const busy = speaker ? store.bot(speaker.botId) : undefined;
         return {
           threadId,
           instance: busy ? runningTurnInstance(busy, threadId) : undefined,
@@ -25077,7 +25091,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           return json(res, 200, { ok: true, outcome: behavior === "allow" ? "allowed-once" : "rejected" });
         }
         const group = store.groupByThread(threadId);
-        // busyBotId is in-memory only, so an approval that outlives its turn — or
+        // The thread's speaker is in-memory only, so an approval that outlives its turn — or
         // the process — leaves a durable card with no speaker behind it. Fall back
         // to the member that raised it, and answer even when that member is gone:
         // answerRequest closes an unreachable card, and a pending approval owns
@@ -25092,10 +25106,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           return json(res, 200, { ok: true, dismissed: true });
         }
         const persistentQuestion = isPersistentQuestionCard(pending?.card);
+        const speaker = groupSpeakers.get(threadId);
         const owner = group
           ? persistentQuestion
             ? (pending?.from ? store.bot(pending.from.botId) : undefined)
-            : (group.busyBotId ? store.bot(group.busyBotId) : undefined) ??
+            : (speaker ? store.bot(speaker.botId) : undefined) ??
               (pending?.from ? store.bot(pending.from.botId) : undefined)
           : store.botByThread(threadId);
         // A surviving question belongs to its original asker, never a later speaker.
