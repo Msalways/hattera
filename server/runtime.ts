@@ -3036,16 +3036,22 @@ function perSessionLock(): boolean {
 
 /** The sessions a bot's work holds now. Under the old guard: its busy
  * threads. With the per-session lock also each room turn it holds and each
- * session its running runs hold (a run waiting on quota holds none), so the
- * count is the bot's running runs plus the owner's chats, which have no
- * run. */
+ * session its running runs hold elsewhere (a run waiting on quota holds
+ * none; a run in one of the bot's threads holds that thread's slot while the
+ * thread is busy), so the count is the bot's running runs plus the owner's
+ * chats, which have no run. */
 function botSessionsInUse(botId: string): number {
   // Setup/dispatch reservations still occupy a slot even if an early
   // completion event has already cleared the stored busy flag.
   const sessions = new Set(store.tasks(botId).filter((task) => threadBusy(botId, task.threadId)).map((task) => task.threadId));
   if (!perSessionLock()) return sessions.size;
   for (const session of roomClaims.sessions(botId)) sessions.add(session);
-  for (const session of runningRunSessions(botId)) sessions.add(session);
+  // A run in one of the bot's own threads takes its slot when that thread
+  // is busy: a delegated run is marked running just before its turn is
+  // admitted, and must not take the very slot it is admitted to.
+  for (const session of runningRunSessions(botId)) {
+    if (!store.taskByThread(botId, session)) sessions.add(session);
+  }
   return sessions.size;
 }
 
