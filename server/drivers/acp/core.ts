@@ -72,6 +72,7 @@ import type {
   RuntimeEvent,
   RuntimeEventListener,
   SendTurnInput,
+  SessionModelSource,
   ProviderErrorCode,
   RequestOutcome,
   TextGenerationOptions,
@@ -2003,16 +2004,27 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             // every establishment path leaves a native session id behind
             const sessionId = session.sessionId;
             if (sessionId === null) throw new Error("session/new returned no sessionId");
+            // selectedModel and where it came from (rnd/spikes/SP-3): the
+            // session's own config (engine), a session/set_model the engine
+            // accepted (switch_ack), or a copy of the request (requested).
             let selectedModel: string | null = null;
+            let selectedSource: SessionModelSource = "requested";
             let sessionStarted = false;
             const emitSessionStarted = () => {
               if (sessionStarted) return;
               sessionStarted = true;
+              // initialize's currentModelId is the process default: the
+              // engine's word only when nothing session-level was selected.
+              const initModel = init?._meta?.modelState?.currentModelId;
+              const processModel = typeof initModel === "string" && initModel ? initModel : null;
+              const model = selectedModel ?? processModel ?? cliTurn.model ?? null;
+              const modelSource: SessionModelSource = selectedModel ? selectedSource : processModel ? "engine" : "requested";
               emit({
                 ...base(threadId, turnId),
                 type: "session.started",
                 sessionId,
-                model: selectedModel ?? init?._meta?.modelState?.currentModelId ?? cliTurn.model ?? null,
+                model,
+                modelSource,
                 ...(rebuiltFromReplay ? { rebuilt: true } : {}),
               });
             };
@@ -2021,6 +2033,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               if (support.selectModel) {
                 const { configId } = support.selectModel;
                 selectedModel = modelOf(session.sessionConfigResult);
+                selectedSource = "engine";
                 const wanted = cliTurn.model;
                 const offered = offeredModels(session.sessionConfigResult, configId);
                 // A process started without a default model lists exactly
@@ -2077,11 +2090,14 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
 
               if (support.configureSession) {
                 approvalUnconfirmed = support.sessionScopedApproval === true;
+                // the model id of the last session/set_model the engine accepted
+                let acknowledgedModel = null as string | null;
                 await support.configureSession({
                   request: async (method, params, timeoutMs) => {
                     const result = await request(method, params, timeoutMs ?? SESSION_CONFIG_TIMEOUT);
                     if (method === "session/set_model" && params && typeof params === "object" &&
                         "modelId" in params && typeof params.modelId === "string") {
+                      acknowledgedModel = params.modelId;
                       session.sessionConfigResult = {
                         ...session.sessionConfigResult,
                         models: { ...session.sessionConfigResult?.models, currentModelId: params.modelId },
@@ -2107,7 +2123,14 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 // initialize's currentModelId is the CLI default,
                 // not the model this turn asked for. After a successful pin,
                 // report the slug we set so the UI does not claim otherwise.
-                if (!selectedModel && cliTurn.model) selectedModel = cliTurn.model;
+                // Without one, the requested slug is shown but marked a copy.
+                if (!selectedModel && acknowledgedModel) {
+                  selectedModel = acknowledgedModel;
+                  selectedSource = "switch_ack";
+                } else if (!selectedModel && cliTurn.model) {
+                  selectedModel = cliTurn.model;
+                  selectedSource = "requested";
+                }
               }
               if (variant !== undefined) {
                 const option = requestedVariantOption();

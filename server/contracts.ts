@@ -22,7 +22,7 @@ export type { CloudBackend, EffortLevel, ModelSelection } from "../shared/wire.t
 // the wire model); re-exported here so existing importers keep working.
 export type {
   DriverKind, InstanceId, ModelVariantOption, ModelVariantState, RuntimeEvent,
-  RuntimeEventBase, RuntimeEventListener, ThreadId, TurnId,
+  RuntimeEventBase, RuntimeEventListener, SessionModelSource, ThreadId, TurnId,
 } from "../shared/runtime-events.ts";
 
 

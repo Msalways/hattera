@@ -2106,6 +2106,30 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     ]);
   });
 
+  // P1-06 / SP-3: init.model is the engine's own answer; a missing or
+  // synthetic one is no answer, and is never replaced by the request.
+  it.each([
+    ["reports a different model", "model-x", { model: "model-x", modelSource: "engine" }],
+    ["omits the model", "", { model: null, modelSource: "requested" }],
+    ["sends a synthetic model", "<synthetic>", { model: null, modelSource: "requested" }],
+  ])("marks where session.started's model came from when init %s", async (_label, initModel, expected) => {
+    process.env.FAKE_CLAUDE_INIT_MODEL = initModel;
+    try {
+      await create("echo");
+      await instance.adapter.sendTurn({ threadId: `t-init-model-${initModel || "none"}`, text: "hi", model: "model-y" });
+      const started = await recorder.until((e) => e.type === "session.started");
+      expect(started).toMatchObject(expected);
+    } finally {
+      delete process.env.FAKE_CLAUDE_INIT_MODEL;
+    }
+  });
+
+  it("marks init.model as engine-reported when it names the requested model", async () => {
+    await create("echo");
+    await instance.adapter.sendTurn({ threadId: "t-init-model-same", text: "hi", model: "model-y" });
+    expect(await recorder.until((e) => e.type === "session.started")).toMatchObject({ model: "model-y", modelSource: "engine" });
+  });
+
   it("rejects a second turn while one is in flight", async () => {
     await create("hang");
     await instance.adapter.sendTurn({ threadId: "t-busy", text: "one" });

@@ -660,7 +660,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     const turnEntry = { abort, turnId, done, approval, asides: [] as string[] };
     active.set(turn.threadId, turnEntry);
     emit({ ...base(turn.threadId, turnId), type: "turn.started" });
-    emit({ ...base(turn.threadId, turnId), type: "session.started", sessionId: null, model });
+    emit({ ...base(turn.threadId, turnId), type: "session.started", sessionId: null, model, modelSource: "requested" });
 
     void (async () => {
       let tools: ChatToolSession | undefined;

@@ -411,6 +411,8 @@ describe("PiDriver turns (fake CLI)", () => {
 
     const session = recorder.events.find((e) => e.type === "session.started")!;
     expect((session as { sessionId: string }).sessionId).toMatch(/\/fake\/pi-session-\d+\.json/);
+    // Emitted before set_model and never read back: a copy of the request (P1-06).
+    expect(session).toMatchObject({ model: "ollama-cloud/glm-5.2", modelSource: "requested" });
 
     const text = recorder.events.find(
       (e) => e.type === "item.completed" && (e as { itemType: string }).itemType === "assistant_text",

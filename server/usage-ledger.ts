@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { appendStructuredFile } from "./atomic.ts";
 import type { CostSource } from "./model-prices.ts";
 import { billableFor, type PriceList } from "./prices.ts";
+import type { ActualSource } from "./routing/runs.ts";
 
 /** Who asked for the turn. A person is named by the email they signed in
  * with when the server knows it (email sign-in), else by their device
@@ -50,6 +51,12 @@ export interface UsageRow {
    * existed, which read as reported when they carry a cost. */
   costSource?: CostSource;
   trigger: UsageTrigger;
+  /** Routing spine rows only (P1-06); absent on rows written before it or
+   * with it off. `model` stays the requested selection. */
+  runId?: string;
+  /** What the engine said it ran; null when it did not say. */
+  actualModel?: string | null;
+  actualSource?: ActualSource;
 }
 
 export type UsageGroupBy = "bot" | "model" | "user" | "day" | "engine" | "routine" | "account";

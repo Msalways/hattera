@@ -39,10 +39,19 @@ export interface RuntimeEventBase {
   synthetic?: boolean;
 }
 
+/** `engine`: the engine's own message named the model. `switch_ack`: the
+ * engine accepted an explicit model switch without echoing the model, which
+ * is then the id that was sent. `requested`: no engine answer; `model` is a
+ * copy of what was asked, or absent. */
+export type SessionModelSource = "engine" | "switch_ack" | "requested";
+
 export type RuntimeEvent = RuntimeEventBase &
   (
     | {
         type: "session.started"; sessionId: string | null; model?: string | null;
+        /** Where `model` came from (rnd/spikes/SP-3-actual-model.md). Absent
+         * from a driver that does not say: read it as `requested`. */
+        modelSource?: SessionModelSource;
         /** the provider refused the turn's resumeCursor and this new session
          * was started from the turn's recoveryText */
         rebuilt?: boolean;
