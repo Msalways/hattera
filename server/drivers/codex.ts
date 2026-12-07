@@ -2184,7 +2184,21 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     adapter: {
       provider: DRIVER_KIND,
       capabilities: {
-        sessionModelSwitch: "unsupported",
+        // The app-server protocol takes `model` (and `effort`) on turn/start,
+        // sticky for later turns; no provider change and no clearing back to
+        // the default (TurnStartParams, rust-v0.160.1). This driver itself
+        // switches by thread/resume with `model` each turn. Nothing branches
+        // on this flag; it feeds the capability registry only.
+        sessionModelSwitch: "in-session",
+        provenance: {
+          sessionModelSwitch: {
+            source: "protocol-schema",
+            liveCheck: "pending",
+            ref: "codex app-server TurnStartParams model/effort at rust-v0.160.1; Hattera v2 spike SP-2 (owner live check not run)",
+          },
+        },
+        // Turns need a Codex sign-in (device code or ChatGPT plan login).
+        login: "account",
         // A guest's turn runs with no environment and the shell off (guestConfined).
         guestTurns: "confined",
         queueing: true,

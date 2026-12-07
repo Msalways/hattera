@@ -80,6 +80,7 @@ import type {
 import { newEventId, newId, TurnNotStartedError } from "../../contracts.ts";
 import { augmentedPath } from "../../env-path.ts";
 import { supportsApprovalMode } from "../../../shared/approval-mode.ts";
+import type { LoginNeed } from "../../../shared/routing.ts";
 import { MAX_QUESTION_TEXT, parseAskQuestions, parseChoices, questionAnswersByQuestion } from "../../../shared/ask-question.ts";
 
 import { appendNative } from "../native.ts";
@@ -392,6 +393,10 @@ export interface AcpSupport {
    * "fail-request": cached API credentials need no method, but a requested
    * OAuth login must succeed. "continue": proceed on an ambient login. */
   authFailure: "fail" | "fail-request" | "continue";
+  /** What a person must do before a turn can run, declared beside
+   * isAuthenticated so the two agree (ProviderAdapter capabilities.login).
+   * Omit when undecided: the capability registry then reports unknown. */
+  login?: LoginNeed;
   /** snapshot(): can this harness actually run a turn? (env already carries the
    *  merged config). May be async for harnesses that have to ask the CLI. */
   isAuthenticated(
@@ -2433,6 +2438,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           provider: DRIVER_KIND,
           capabilities: {
             sessionModelSwitch: "unsupported",
+            ...(support.login ? { login: support.login } : {}),
             agentsMcp: true,
         customMcp: true,
             computerMcp: true,
