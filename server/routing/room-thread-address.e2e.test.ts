@@ -45,6 +45,12 @@ posixOnly("every room path names its thread (1b-03)", () => {
   const groupState = async (groupId: string) =>
     ((await h.api("GET", "/api/bots?messages=0")).body.groups as any[]).find((group) => group.id === groupId);
   const texts = async (threadId: string) => (await h.messages(threadId)).map((message) => String(message.text ?? ""));
+  /** A line typed by a person (a browser origin): a script's line is
+   * stamped and does not answer bot posts. */
+  const personSays = async (groupId: string, threadId: string, text: string) => {
+    const sent = await h.api("POST", `/api/groups/${groupId}/messages`, { text, threadId }, { origin: "http://localhost" });
+    expect(sent.status, JSON.stringify(sent.body)).toBeLessThan(300);
+  };
   const quietRoom = async (groupId: string) => {
     await expect.poll(async () => {
       const group = await groupState(groupId);
@@ -174,5 +180,131 @@ posixOnly("every room path names its thread (1b-03)", () => {
     h.release(key(shown, bravo.id));
     await quietRoom(group.id);
     expect(runs(shown)).toEqual([[bravo.id, "succeeded"]]);
+  }, 90_000);
+
+  it("post_to_room posts into the thread it names, and the ceiling reads that thread's person", async () => {
+    const alpha = await h.createBot("Post Alpha", "gated", model);
+    const poster = await h.createBot("Poster", "gated", model);
+    const { group, working, shown } = await twoThreads("Post room", [alpha, poster]);
+    for (const threadId of [working, shown]) h.release(key(threadId, alpha.id));
+    // The poster's own chat turn, held open, is where its tool calls come from.
+    const sent = await h.api("POST", `/api/bots/${poster.id}/messages`, { text: "Keep the room posted.", threadId: poster.threadId });
+    expect(sent.status).toBe(202);
+    const post = (args: Record<string, unknown>) => h.proxyCall(key(poster.threadId, poster.id), "post_to_room", { group_id: group.id, ...args });
+
+    const listed = await h.proxyCall(key(poster.threadId, poster.id), "list_rooms", {});
+    expect(listed.text).toContain(`[thread_id: ${working}]`);
+    expect(listed.text).toContain(`[thread_id: ${shown}]`);
+
+    const first = await post({ thread_id: working, message: "first update" });
+    expect(first.isError, first.text).toBe(false);
+    expect(first.text).toContain(`thread "Post room work"`);
+    expect(await texts(working)).toContain("first update");
+    expect(await texts(shown)).not.toContain("first update");
+    // With task threads off, an omitted thread is the shown one, as before.
+    const legacy = await post({ message: "second update" });
+    expect(legacy.isError, legacy.text).toBe(false);
+    expect(await texts(shown)).toContain("second update");
+    expect((await post({ thread_id: "no-such-thread", message: "lost" })).text).toContain("that room has no such thread");
+
+    // Two unanswered posts fill the room's ceiling. The person writing in
+    // the shown thread does not answer posts in the working one.
+    await personSays(group.id, shown, "I am reading the other thread");
+    await quietRoom(group.id);
+    const refused = await post({ thread_id: working, message: "third update" });
+    expect(refused.isError, refused.text).toBe(true);
+    expect(await texts(working)).not.toContain("third update");
+    await personSays(group.id, working, "go on here");
+    await quietRoom(group.id);
+    const answered = await post({ thread_id: working, message: "fourth update" });
+    expect(answered.isError, answered.text).toBe(false);
+    expect(await texts(working)).toContain("fourth update");
+    h.release(key(poster.threadId, poster.id));
+  }, 120_000);
+
+  it("coordinate_bots into another room asks in the thread it names", async () => {
+    const lead = await h.createBot("Ask Lead", "gated", model);
+    const helper = await h.createBot("Ask Helper", "gated", model);
+    const { group, working, shown } = await twoThreads("Ask room", [helper, lead]);
+    const sent = await h.api("POST", `/api/bots/${lead.id}/messages`, { text: "Ask the room.", threadId: lead.threadId });
+    expect(sent.status).toBe(202);
+    const call = (name: string, args: Record<string, unknown>) => h.proxyCall(key(lead.threadId, lead.id), name, args);
+
+    const targets = JSON.parse((await call("list_room_targets", {})).text);
+    const listed = targets.rooms.find((candidate: any) => candidate.id === group.id);
+    expect(listed.threads.map((thread: any) => thread.id).slice(0, 2)).toEqual([shown, working]);
+    expect(listed.threads.find((thread: any) => thread.id === working)).toEqual({ id: working, title: "Ask room work" });
+
+    const asked = await call("coordinate_bots", { group_id: group.id, thread_id: working, bot_ids: [helper.id], message: "Check the working thread." });
+    expect(asked.isError, asked.text).toBe(false);
+    await expect.poll(() => h.dumpOf(key(working, helper.id))?.pid, { timeout: 20_000 }).toBeTruthy();
+    expect(h.dumpOf(key(shown, helper.id))).toBeUndefined();
+    h.release(key(working, helper.id));
+    const wrong = await call("coordinate_bots", { group_id: group.id, thread_id: "no-such-thread", bot_ids: [helper.id], message: "Lost?" });
+    expect(wrong.isError).toBe(true);
+    expect(wrong.text).toContain("that room has no such thread: list_room_targets shows each room's threads");
+    h.release(key(lead.threadId, lead.id));
+    await quietRoom(group.id);
+  }, 120_000);
+});
+
+posixOnly("with task threads on, a bot's room tools must name the thread (1b-03)", () => {
+  let h: SpineHarness;
+  let model = "";
+
+  beforeAll(async () => {
+    h = await startSpineHarness({
+      prefix: "omb-room-thread-named-",
+      seededInstances: 1,
+      threads: { maxConcurrentPerBot: 3 },
+      features: { taskThreads: true },
+      gateByBot: true,
+      instances: () => ({}),
+    });
+    h.release("peer");
+    model = (await h.pool()).entries.find((entry: any) => entry.instanceId === "gated").model;
+  }, 60_000);
+
+  afterAll(async () => {
+    await h?.stop();
+  });
+
+  it("post_to_room without a thread is refused with where to find one", async () => {
+    const alpha = await h.createBot("Alpha", "gated", model);
+    const poster = await h.createBot("Poster", "gated", model);
+    const created = await h.api("POST", "/api/groups", {
+      name: "Named room", memberIds: [alpha.id, poster.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: alpha.id } },
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const group = created.body.group as { id: string; threadId: string };
+    const sent = await h.api("POST", `/api/bots/${poster.id}/messages`, { text: "Tell the room.", threadId: poster.threadId });
+    expect(sent.status).toBe(202);
+    const post = (args: Record<string, unknown>) => h.proxyCall(key(poster.threadId, poster.id), "post_to_room", { group_id: group.id, ...args });
+
+    const refused = await post({ message: "where does this go?" });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("name the thread: list_rooms shows each room's threads");
+    expect((await h.messages(group.threadId)).map((message) => message.text)).not.toContain("where does this go?");
+    const named = await post({ thread_id: group.threadId, message: "here it goes" });
+    expect(named.isError, named.text).toBe(false);
+    expect((await h.messages(group.threadId)).map((message) => message.text)).toContain("here it goes");
+    h.release(key(poster.threadId, poster.id));
+  }, 90_000);
+
+  it("coordinate_bots into another room without a thread is refused", async () => {
+    const lead = await h.createBot("Lead", "gated", model);
+    const helper = await h.createBot("Helper", "gated", model);
+    const created = await h.api("POST", "/api/groups", {
+      name: "Ask room", memberIds: [helper.id, lead.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: helper.id } },
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const group = created.body.group as { id: string; threadId: string };
+    const sent = await h.api("POST", `/api/bots/${lead.id}/messages`, { text: "Ask the room.", threadId: lead.threadId });
+    expect(sent.status).toBe(202);
+    const refused = await h.proxyCall(key(lead.threadId, lead.id), "coordinate_bots", { group_id: group.id, bot_ids: [helper.id], message: "Which thread?" });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("name the thread: list_room_targets shows each room's threads");
+    expect(h.dumpOf(key(group.threadId, helper.id))).toBeUndefined();
+    h.release(key(lead.threadId, lead.id));
   }, 90_000);
 });

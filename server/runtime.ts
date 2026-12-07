@@ -119,7 +119,7 @@ import {
 } from "./avatar-image.ts";
 import { fitsOnOneLine, parseBotProfilePatch } from "./bot-profile.ts";
 import { groupTurnCwd } from "./room-cwd.ts";
-import { roomOwnsThread, roomThreadIds, shownThreadForDisplay, shownThreadForLegacyClient } from "./room-thread-address.ts";
+import { botRoomThread, roomOwnsThread, roomThreadIds, roomThreadListing, shownThreadForDisplay, shownThreadForLegacyClient, type RoomThreadListing } from "./room-thread-address.ts";
 import { RoomTurnDeadline, RoomTurnStallRegistry, effectiveRoomTurnTimeoutMinutes, parseConversationTurnTimeout, roomTurnTimeoutMessage } from "./room-turn-timeout.ts";
 import { roomTurnEnd, type RoomClaimEnd } from "./room-turn-end.ts";
 import { pickComputer } from "./computer-selection.ts";
@@ -214,6 +214,7 @@ import {
   DATA_DIR,
   skillsLibraryEnabled,
   routingSpineEnabled,
+  taskThreadsEnabled,
   legacyBotLockEnabled,
   EVENTS_DIR,
   NATIVE_DIR,
@@ -15957,7 +15958,7 @@ function connectorThread(botId: string, threadId: string) {
   return null;
 }
 
-/** When a person last wrote into the room's current conversation, if one
+/** When a person last wrote into this room thread, if one
  * ever has. The posting budget's ceiling counts only the bot posts nobody
  * has answered since, so this is read fresh on every attempt rather than
  * remembered — the room's transcript is already the record of who spoke
@@ -15970,8 +15971,8 @@ function connectorThread(botId: string, threadId: string) {
  * with no session behind it, stamps what it lets in (Message.via), and a
  * line so stamped does not count here — so a bot cannot re-arm the ceiling
  * it just spent. */
-function lastHumanRoomMessageAt(group: GroupRecord): number | undefined {
-  const messages = store.messagesFor(group.threadId);
+function lastHumanRoomMessageAt(threadId: string): number | undefined {
+  const messages = store.messagesFor(threadId);
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
     if (message.role === "user" && message.kind === "text" && !message.via) return message.at;
@@ -18945,7 +18946,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!connectorThread(from.id, fromThreadId)) {
           return json(res, 403, { error: "source conversation does not belong to sender" });
         }
-        const rooms: Array<{ id: string; name: string; members: string[] }> = [];
+        const rooms: Array<{ id: string; name: string; members: string[]; threads: RoomThreadListing[] }> = [];
         const unpostable: Array<{ name: string; reason: string }> = [];
         for (const group of store.groups) {
           if (group.dm || !group.memberIds.includes(from.id)) continue;
@@ -18961,6 +18962,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               .map((id) => store.bot(id))
               .filter((member): member is BotRecord => Boolean(member))
               .map((member) => member.name),
+            threads: roomThreadListing(group),
           });
         }
         return json(res, 200, { rooms: rooms.slice(0, 50), unpostable: unpostable.slice(0, 50) });
@@ -20047,12 +20049,18 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const problem = roomHandoffProblem(address);
         if (problem) return json(res, 403, { error: problem });
         if (method === "GET" && path === "/api/internal/room-targets") {
-          const rooms = store.groups.filter(g => !g.dm).map(g => ({
-            id: g.id, name: g.name, workingFolder: g.cwd || null,
-            members: g.memberIds.map(id => store.bot(id)).filter(b => b && b.id !== internalSender.id &&
-              !roomHandoffProblem({ groupId: g.id, threadId: g.id === source?.id ? address.threadId : g.threadId, botId: b.id }, address))
-              .map(b => ({ id: b!.id, name: b!.name, title: b!.title, busy: b!.busy })),
-          })).filter(g => g.members.length);
+          const rooms = store.groups.filter(g => !g.dm).map(g => {
+            // In this room, work stays in this conversation. In another, who
+            // may be asked does not depend on the thread, only on one existing.
+            const probe = g.id === source?.id ? address.threadId : roomThreadIds(g)[0]!;
+            return {
+              id: g.id, name: g.name, workingFolder: g.cwd || null,
+              threads: g.id === source?.id ? roomThreadListing(g).filter(thread => thread.id === address.threadId) : roomThreadListing(g),
+              members: g.memberIds.map(id => store.bot(id)).filter(b => b && b.id !== internalSender.id &&
+                !roomHandoffProblem({ groupId: g.id, threadId: probe, botId: b.id }, address))
+                .map(b => ({ id: b!.id, name: b!.name, title: b!.title, busy: b!.busy })),
+            };
+          }).filter(g => g.members.length);
           return json(res, 200, { currentRoom: source ? { id: source.id, name: source.name, workingFolder: source.cwd || null } : null,
             bots: reachablePeers(store.bots, internalSender).map(bot => ({ id: bot.id, name: bot.name, title: bot.title, section: bot.section, busy: bot.busy })),
             rooms, note: "Each bot uses its own environment and permissions. Files are not transferred: pass absolute paths only when accessible to the recipient, otherwise pass the content." });
@@ -20060,6 +20068,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (method === "POST" && path === "/api/internal/coordinate-bots") {
           const parsed = z.object({
             groupId: z.string().min(1).max(128).optional(),
+            // threadId on an internal body is the sender's own conversation.
+            roomThreadId: z.string().min(1).max(128).optional(),
             botIds: z.array(z.string().min(1).max(128)).min(1).max(4).refine(ids => new Set(ids).size === ids.length),
             message: z.string().trim().min(1).max(4000),
             rework: z.boolean().default(false),
@@ -20068,6 +20078,19 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           const groupId = parsed.data.groupId ?? source?.id;
           const destination = groupId ? store.group(groupId) : undefined;
           if (groupId && !destination) return json(res, 404, { error: "No such room; use list_room_targets." });
+          if (parsed.data.roomThreadId !== undefined && !destination) {
+            return json(res, 400, { error: "thread_id names a room's thread; give the room's group_id too." });
+          }
+          // This room: the conversation the ask comes from (a different thread
+          // of it is refused below). Another room: the thread the ask names.
+          let destinationThread: string | undefined;
+          if (destination && destination.id === source?.id) {
+            destinationThread = parsed.data.roomThreadId ?? address.threadId;
+          } else if (destination) {
+            const addressed = botRoomThread(destination, parsed.data.roomThreadId, { taskThreads: taskThreadsEnabled(cfg), listTool: "list_room_targets" });
+            if (!addressed.ok) return json(res, addressed.status, { error: addressed.error });
+            destinationThread = addressed.threadId;
+          }
           // A slot may carry a teammate's name instead of its id — the
           // roster shows both, list_bots shows both, and a Chief reading its
           // prompt reaches for the name. A unique reachable name resolves;
@@ -20081,7 +20104,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           }
           if (new Set(botIds).size !== botIds.length) return json(res, 400, { error: "bot_ids name the same teammate twice — send each teammate once" });
           const targets = botIds.map(botId => ({ groupId: destination?.id,
-            threadId: destination ? destination.id === source?.id ? address.threadId : destination.threadId : store.bot(botId)?.threadId ?? "", botId,
+            threadId: destinationThread ?? store.bot(botId)?.threadId ?? "", botId,
           }));
           for (const target of targets) {
             // roomHandoffProblem's "no longer exists" is written for a route
@@ -20223,6 +20246,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (body.attachVoiceNote !== undefined && typeof body.attachVoiceNote !== "boolean") {
           return json(res, 400, { error: "attachVoiceNote must be true or false" });
         }
+        // The room thread travels as roomThreadId: threadId on an internal
+        // body is the sender's own conversation (checked above).
+        if (body.roomThreadId !== undefined && typeof body.roomThreadId !== "string") {
+          return json(res, 400, { error: "thread_id must be a thread id from list_rooms" });
+        }
+        const requestedThread = typeof body.roomThreadId === "string" && body.roomThreadId.trim() ? body.roomThreadId.trim() : undefined;
         if (!groupId || !message) {
           return json(res, 400, { error: "post_to_room needs group_id (from list_rooms) and message" });
         }
@@ -20247,6 +20276,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
         const eligibility = roomPostEligibility(from, room);
         if (!eligibility.ok) return json(res, eligibility.status, { error: eligibility.error });
+        const addressed = botRoomThread(room, requestedThread, { taskThreads: taskThreadsEnabled(cfg), listTool: "list_rooms" });
+        if (!addressed.ok) return json(res, addressed.status, { error: addressed.error });
+        const threadId = addressed.threadId;
         // The budget is read BEFORE any approval card and CHARGED only on
         // the path that actually appends. Reading it early is what stops a
         // bot in a loop turning that loop into a queue of cards for a person
@@ -20270,7 +20302,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           // there. A room-sourced post has no such person; its room is the
           // conversation, and what a person wrote in it is already counted.
           const askedAt = owner.group ? undefined : personAskAt.get(fromThreadId);
-          const spokeAt = Math.max(lastHumanRoomMessageAt(group) ?? -Infinity, askedAt ?? -Infinity);
+          const spokeAt = Math.max(lastHumanRoomMessageAt(threadId) ?? -Infinity, askedAt ?? -Infinity);
           if (Number.isFinite(spokeAt)) attempt.lastHumanAt = spokeAt;
           return decideRoomPost(roomPostBudgets.get(group.id) ?? emptyRoomPostBudget(), attempt);
         };
@@ -20307,6 +20339,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           if (!freshFrom || !freshRoom) return json(res, 404, { error: "that bot or room no longer exists" });
           const stillEligible = roomPostEligibility(freshFrom, freshRoom);
           if (!stillEligible.ok) return json(res, stillEligible.status, { error: stillEligible.error });
+          if (!roomOwnsThread(freshRoom, threadId)) return json(res, 404, { error: "that room thread no longer exists" });
           poster = freshFrom;
           room = freshRoom;
         }
@@ -20356,7 +20389,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               parked.filter((attachment) => attachment.kind !== "audio"),
             );
         }
-        const posted = store.appendMessage(room.threadId, {
+        const posted = store.appendMessage(threadId, {
           role: "bot",
           kind: "text",
           text: message,
@@ -20377,11 +20410,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           role: "bot",
           kind: "activity",
           tool: { name: `Posted in ${room.name}`, ok: true },
-          comm: { groupId: room.id, withBotId: poster.id, withName: room.name, withColor: poster.color },
+          comm: { groupId: room.id, threadId, withBotId: poster.id, withName: room.name, withColor: poster.color },
         };
         if (owner.group) chip.from = { botId: poster.id, name: poster.name, color: poster.color };
         store.appendMessage(fromThreadId, chip);
-        return json(res, 201, { ok: true, messageId: posted.id, roomName: room.name, attachedVoiceNote });
+        return json(res, 201, { ok: true, messageId: posted.id, roomName: room.name, roomThreadId: threadId, threadTitle: store.groupTaskByThread(room.id, threadId)?.title, attachedVoiceNote });
       }
       // start_thread: a bot opens a real thread — on itself for separate
       // work, or on a teammate as a handoff that should run on its own.
