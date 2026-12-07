@@ -152,4 +152,27 @@ posixOnly("every room path names its thread (1b-03)", () => {
       .toEqual([[alpha.id, "cancelled"], [bravo.id, "cancelled"]]);
     await quietRoom(group.id);
   }, 120_000);
+
+  it("stopping a bot stops its own room turns, not the thread the room shows", async () => {
+    const alpha = await h.createBot("Mirror Alpha", "gated", model);
+    const bravo = await h.createBot("Mirror Bravo", "gated", model);
+    const { group, working, shown } = await twoThreads("Mirror room", [alpha, bravo]);
+    const runs = (threadId: string) => h.query("SELECT bot_id, status FROM runs WHERE kind = 'room_turn' AND thread_id = ? ORDER BY created_at, id", threadId)
+      .map((row) => [row.bot_id, row.status]);
+
+    // Bravo speaks in the shown thread first, then Alpha in the working one:
+    // the room's busy mirror names Alpha, the last to start.
+    await h.api("POST", `/api/groups/${group.id}/messages`, { text: "@Mirror Bravo in view", threadId: shown });
+    await expect.poll(() => runs(shown), { timeout: 20_000 }).toEqual([[bravo.id, "running"]]);
+    await h.api("POST", `/api/groups/${group.id}/messages`, { text: "@Mirror Alpha at work", threadId: working });
+    await expect.poll(() => runs(working), { timeout: 20_000 }).toEqual([[alpha.id, "running"]]);
+
+    expect((await h.api("POST", `/api/bots/${alpha.id}/interrupt`, {})).status).toBe(200);
+    await expect.poll(() => runs(working), { timeout: 20_000 }).toEqual([[alpha.id, "cancelled"]]);
+    expect(runs(shown)).toEqual([[bravo.id, "running"]]);
+    expect((await groupState(group.id)).busyBotId).toBe(bravo.id);
+    h.release(key(shown, bravo.id));
+    await quietRoom(group.id);
+    expect(runs(shown)).toEqual([[bravo.id, "succeeded"]]);
+  }, 90_000);
 });

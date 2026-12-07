@@ -5114,15 +5114,16 @@ function groupThreadIsWorking(groupId: string, threadId: string): boolean {
   return false;
 }
 
+/** A speaker of the room, for its room-level busyBotId mirror: the shown
+ * thread's first, for display, then any other thread's. The mirror says only
+ * that the room has a speaker; code about one thread reads that thread's
+ * entry in groupSpeakers instead. */
 function activeGroupSpeaker(groupId: string): { botId: string; name: string; color: string } | undefined {
   const group = store.group(groupId);
   if (!group) return undefined;
-  const activeSpeaker = groupSpeakers.get(group.threadId);
-  if (activeSpeaker) return activeSpeaker;
-  const tasks = store.groupTasks(groupId);
-  for (const task of tasks) {
-    const s = groupSpeakers.get(task.threadId);
-    if (s) return s;
+  for (const threadId of roomThreadIds(group)) {
+    const speaker = groupSpeakers.get(threadId);
+    if (speaker) return speaker;
   }
   return undefined;
 }
@@ -6106,7 +6107,6 @@ function activeGroupTurnsForBot(botId: string): { group: GroupRecord; threadId: 
       const ownsThread = roomOwnsThread(group, threadId);
       if (ownsThread) add(group, threadId);
     }
-    if (group.busyBotId === botId) add(group, group.threadId);
   }
   return turns;
 }
@@ -14461,7 +14461,7 @@ async function runGroupMemberTurn(
   // A lazily claimed desktop (the VPS, the member's Boat) shows in the room
   // from the moment its first computer call claims it.
   const showClaimedScreen = (capture: () => Promise<{ png: string; format: string }>) => {
-    if (roomSetupIsCurrent() && store.group(readyGroup.id)?.busyBotId === readyBot.id) {
+    if (roomSetupIsCurrent()) {
       roomScreenBotId = readyBot.id;
       startScreenPoller(readyBot.id, threadId, { computer: capture });
     }
@@ -14551,8 +14551,7 @@ async function runGroupMemberTurn(
         groupSpeakers.get(threadId) === roomSpeaker &&
         activeInternalGenerationByThread.get(threadId) === internalGeneration &&
         store.group(readyGroup.id)?.memberIds.includes(readyBot.id) === true &&
-        roomClaims.held(readyBot.id, threadId) &&
-        store.group(readyGroup.id)?.busyBotId === readyBot.id;
+        roomClaims.held(readyBot.id, threadId);
       const vm = await readyLocalVmForTurn(readyBot.id, target, setupIsCurrent);
       if (!setupIsCurrent()) {
         return false;
@@ -14724,7 +14723,7 @@ async function runGroupMemberTurn(
   await pendingCancelledProviderHandshakes.waitForClear(threadId);
   if (
     isCancelled?.() ||
-    store.group(group.id)?.busyBotId !== bot.id ||
+    groupSpeakers.get(threadId) !== roomSpeaker ||
     !roomClaims.held(bot.id, threadId)
   ) {
     groupSpeakers.delete(threadId);
@@ -24976,7 +24975,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           return json(res, 200, { ok: true, outcome: behavior === "allow" ? "allowed-once" : "rejected" });
         }
         const group = store.groupByThread(threadId);
-        // busyBotId is in-memory only, so an approval that outlives its turn — or
+        // The thread's speaker is in-memory only, so an approval that outlives its turn — or
         // the process — leaves a durable card with no speaker behind it. Fall back
         // to the member that raised it, and answer even when that member is gone:
         // answerRequest closes an unreachable card, and a pending approval owns
@@ -24991,10 +24990,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           return json(res, 200, { ok: true, dismissed: true });
         }
         const persistentQuestion = isPersistentQuestionCard(pending?.card);
+        const speaker = groupSpeakers.get(threadId);
         const owner = group
           ? persistentQuestion
             ? (pending?.from ? store.bot(pending.from.botId) : undefined)
-            : (group.busyBotId ? store.bot(group.busyBotId) : undefined) ??
+            : (speaker ? store.bot(speaker.botId) : undefined) ??
               (pending?.from ? store.bot(pending.from.botId) : undefined)
           : store.botByThread(threadId);
         // A surviving question belongs to its original asker, never a later speaker.
