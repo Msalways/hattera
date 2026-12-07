@@ -827,6 +827,8 @@ const support = (loadCatalog: OpenCodeCatalogLoader): AcpSupport => ({
   // unavailable, which says nothing about whether sign-in is required.
   // Account errors are reported from the actual turn instead.
   isAuthenticated: async () => true,
+  // Same fact as isAuthenticated above: nothing to sign in to first.
+  login: "none",
   classifyError: classifyOpenCodeError,
   describeAccountError: describeOpenCodeAccountError,
   resolveModels: async (environment, config) => mergeLocalInject(

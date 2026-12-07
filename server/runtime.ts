@@ -682,6 +682,7 @@ import { PROFILE_DRIVERS, profileConfig, publicAccountSetup } from "./provider-p
 import { findAntigravityLeftovers, removeAntigravityLeftovers } from "./drivers/antigravity-temp.ts";
 import { createLiveRoutes } from "./routes/live.ts";
 import { createAwarenessRoutes } from "./routes/awareness.ts";
+import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts";
 import { createTokenLedgerRoutes } from "./routes/token-ledger.ts";
 import { createUsageRoutes } from "./routes/usage.ts";
@@ -17168,6 +17169,8 @@ sharedExecution = new CollaborationExecution({ dataDir: DATA_DIR, service: colla
 } });
 ROUTES.push(createCollaborationRoutes(collaboration, collaborationGroups, store, collaborationAllowed, sharedExecution));
 ROUTES.push(createAwarenessRoutes({ describe: () => registry.describe(), allowance: (refresh) => loadPlanUsage({ accounts: planAccountsFromInstances(instanceConfigs(cfg)), refresh }) }));
+ROUTES.push(createRoutingEngineRoutes({ describe: async () => selectableInstances(await registry.describe()),
+  declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, refusal: selectionContext.refusal }));
 ROUTES.push(createTokenLedgerRoutes({ dataDir: DATA_DIR }));
 ROUTES.push(createUsageRoutes({
   accountName: (id) => instanceConfigs(cfg)[id]?.displayName,

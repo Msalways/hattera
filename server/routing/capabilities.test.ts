@@ -1,0 +1,133 @@
+// P1-03: the engine capability registry is a pure read of what each driver
+// declares and what its snapshot says. These cases pin the rules the router
+// will lean on: an undeclared fact is null (never a default), sign-in need
+// comes from the driver's declaration, and a fact resting on a protocol
+// schema says so.
+import { describe, expect, it } from "vitest";
+
+import type { ProviderAdapter } from "../contracts.ts";
+import type { SelectableInstance } from "../default-model-selection.ts";
+import { APPROVAL_MODES, supportsApprovalMode } from "../../shared/approval-mode.ts";
+import { TOOL_SCOPE_SUPPORT } from "../../shared/tool-scope-support.ts";
+import { engineCapability } from "./capabilities.ts";
+
+type Declared = ProviderAdapter["capabilities"];
+
+const engine = (over: Partial<SelectableInstance> = {}): SelectableInstance => ({
+  instanceId: "engine-1",
+  driverKind: "opencodeGo",
+  snapshot: { state: "available", authenticated: true },
+  models: { default: "", options: [] },
+  ...over,
+});
+
+describe("engineCapability", () => {
+  it("returns null for every fact the driver does not declare, never a default", () => {
+    const declared: Declared = { sessionModelSwitch: "unsupported" };
+    const record = engineCapability(engine(), declared);
+    expect(record).toMatchObject({
+      sessionModelSwitch: "unsupported",
+      needsLogin: null,
+      images: null,
+      agentsMcp: null,
+      effortLevels: null,
+      variants: null,
+      contextWindow: null,
+      vendors: null,
+      provenance: {},
+    });
+  });
+
+  it("has no adapter facts at all for an instance with no live driver", () => {
+    const record = engineCapability(
+      engine({ driverKind: "someRetiredDriver", snapshot: { state: "unavailable", reason: "unknown driver" } }),
+      null,
+    );
+    expect(record).toEqual({
+      instanceId: "engine-1",
+      driverKind: "someRetiredDriver",
+      vendors: null,
+      needsLogin: null,
+      state: "unavailable",
+      reason: "unknown driver",
+      sessionModelSwitch: null,
+      effortLevels: null,
+      variants: null,
+      toolScopeSupport: null,
+      approvalModes: null,
+      images: null,
+      contextWindow: null,
+      agentsMcp: null,
+      place: "host",
+      provenance: {},
+    });
+  });
+
+  it("passes declared facts through as declared", () => {
+    const declared: Declared = {
+      sessionModelSwitch: "in-session",
+      login: "account",
+      images: false,
+      agentsMcp: true,
+      effortLevels: ["low", "high"],
+      modelVariants: true,
+    };
+    expect(engineCapability(engine({ driverKind: "claudeAgent" }), declared)).toMatchObject({
+      sessionModelSwitch: "in-session",
+      needsLogin: "account",
+      images: false,
+      agentsMcp: true,
+      effortLevels: ["low", "high"],
+      variants: true,
+    });
+  });
+
+  it("reads tool-scope support and approval modes from the shared tables, by data", () => {
+    for (const driverKind of ["opencodeGo", "codex", "grok", "claudeAgent"]) {
+      const record = engineCapability(engine({ driverKind }), { sessionModelSwitch: "unsupported" });
+      expect(record.toolScopeSupport).toBe(TOOL_SCOPE_SUPPORT[driverKind as keyof typeof TOOL_SCOPE_SUPPORT]);
+      expect(record.approvalModes).toEqual(APPROVAL_MODES.filter((mode) => supportsApprovalMode(driverKind, mode)));
+    }
+    expect(engineCapability(engine({ driverKind: "notInTheTable" }), { sessionModelSwitch: "unsupported" }).toolScopeSupport).toBeNull();
+  });
+
+  it("an engine declaring no sign-in is ready, not signed out", () => {
+    const record = engineCapability(engine(), { sessionModelSwitch: "unsupported", login: "none" });
+    expect(record.needsLogin).toBe("none");
+    expect(record.state).toBe("ready");
+    expect(record.reason).toBeNull();
+  });
+
+  it("says signed-out, refused, disabled or unavailable with the reason", () => {
+    const declared: Declared = { sessionModelSwitch: "in-session", login: "account" };
+    expect(engineCapability(engine({ snapshot: { state: "available", authenticated: false, reason: "Sign in first." } }), declared))
+      .toMatchObject({ state: "signed-out", reason: "Sign in first." });
+    expect(engineCapability(engine(), declared, { refusal: () => "Your organisation does not allow this engine." }))
+      .toMatchObject({ state: "refused", reason: "Your organisation does not allow this engine." });
+    expect(engineCapability(engine({ enabled: false }), declared)).toMatchObject({ state: "disabled" });
+    expect(engineCapability(engine({ snapshot: { state: "unavailable", reason: "CLI not found" } }), declared))
+      .toMatchObject({ state: "unavailable", reason: "CLI not found" });
+  });
+
+  it("takes vendors and the context window from the catalog", () => {
+    const record = engineCapability(engine({
+      models: {
+        default: "b/model-two",
+        options: [
+          { id: "a/model-one", label: "One", provider: "vendor-b" },
+          { id: "b/model-two", label: "Two", provider: "vendor-a", contextWindow: 200_000 },
+          { id: "c/model-three", label: "Three", provider: "vendor-b" },
+          { id: "d/model-four", label: "Four" },
+        ],
+      },
+    }), { sessionModelSwitch: "unsupported" });
+    expect(record.vendors).toEqual(["vendor-a", "vendor-b"]);
+    expect(record.contextWindow).toBe(200_000);
+  });
+
+  it("carries a fact's provenance when the driver declares one", () => {
+    const provenance = { sessionModelSwitch: { source: "protocol-schema", liveCheck: "pending", ref: "schema v1" } } as const;
+    const record = engineCapability(engine(), { sessionModelSwitch: "in-session", provenance });
+    expect(record.provenance).toEqual(provenance);
+  });
+});

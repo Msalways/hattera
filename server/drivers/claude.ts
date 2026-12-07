@@ -2862,6 +2862,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         provider: DRIVER_KIND,
         capabilities: {
           sessionModelSwitch: "in-session",
+          // Turns need the CLI's account sign-in (the login flow above).
+          login: "account",
           // A guest's turn runs with no command-running tool and no read
           // outside its folder (guestConfined, GUEST_CLAUDE_TOOLS).
           guestTurns: "confined",

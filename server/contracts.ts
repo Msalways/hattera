@@ -7,6 +7,7 @@
 
 import type { AllowanceCapability } from "./awareness/allowance-kit.ts";
 import type { ApprovalMode } from "../shared/approval-mode.ts";
+import type { CapabilityFact, FactProvenance, LoginNeed } from "../shared/routing.ts";
 import type { ToolScope } from "../shared/tool-scope.ts";
 import type { EffortLevel } from "../shared/wire.ts";
 import type {
@@ -273,6 +274,14 @@ export interface ProviderAdapter {
   readonly provider: DriverKind;
   readonly capabilities: {
     sessionModelSwitch: "in-session" | "unsupported";
+    /** What a person must do before this engine can run a turn: nothing,
+     * sign in to an account, or save an API key. Declared beside the
+     * driver's own sign-in check so the two agree; absent = not declared,
+     * and the capability registry reports it as unknown. */
+    login?: LoginNeed;
+    /** Facts above that rest on the provider's protocol schema rather than
+     * a run seen working, with what would confirm them. Absent: none. */
+    provenance?: Partial<Record<CapabilityFact, FactProvenance>>;
     /** True when the driver mounts turn.integrations.agents as MCP tools —
      * the harness only offers agents tooling (and prompts about it) to
      * drivers that can actually hand it to the agent. */
