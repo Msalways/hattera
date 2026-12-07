@@ -14,18 +14,65 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, read
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, extname, join } from "node:path";
 
-/** nvm keeps every node version's bin dir separately; newest first so a
- * CLI installed under the latest node wins. */
-function nvmBinDirs(): string[] {
+import type { DetectionPlace, DetectionPlaceKind, DetectionReport } from "../shared/routing.ts";
+
+/** A folder the PATH scan searches, and the install method it belongs to.
+ * `searchable: false` stands for a version manager with nothing installed:
+ * it is reported, never put on PATH. */
+interface KnownPlace {
+  dir: string;
+  label: string;
+  searchable: boolean;
+}
+
+/** Every version's bin folder under a version manager's root, newest first so
+ * a CLI installed under the latest node wins; the root itself, unsearchable,
+ * when it holds no version. */
+function versionBinPlaces(root: string, binOf: (version: string) => string, label: string): KnownPlace[] {
   try {
-    const base = join(homedir(), ".nvm", "versions", "node");
-    return readdirSync(base)
+    const versions = readdirSync(root)
       .filter((v) => v.startsWith("v"))
-      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
-      .map((v) => join(base, v, "bin"));
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+    if (versions.length) return versions.map((v) => ({ dir: binOf(v), label: `${label} (node ${v})`, searchable: true }));
   } catch {
-    return [];
+    // no such folder: reported below
   }
+  return [{ dir: root, label, searchable: false }];
+}
+
+/** nvm keeps every node version's bin dir separately. */
+function nvmPlaces(home: string): KnownPlace[] {
+  const base = join(home, ".nvm", "versions", "node");
+  return versionBinPlaces(base, (v) => join(base, v, "bin"), "nvm");
+}
+
+/** fnm keeps each node version under <root>/node-versions/<v>/installation,
+ * the root being $FNM_DIR, else its XDG folder, its macOS folder, or the
+ * older ~/.fnm. The `default` alias points at one of those versions. */
+function fnmPlaces(home: string): KnownPlace[] {
+  const fromEnv = sealedFixture() ? undefined : process.env.FNM_DIR;
+  const roots = fromEnv ? [fromEnv] : [
+    join(home, ".local", "share", "fnm"),
+    ...(process.platform === "darwin" ? [join(home, "Library", "Application Support", "fnm")] : []),
+    join(home, ".fnm"),
+  ];
+  return roots.flatMap((root) => {
+    const versions = join(root, "node-versions");
+    const alias = join(root, "aliases", "default", "bin");
+    return [
+      ...(existsSync(alias) ? [{ dir: alias, label: "fnm (default alias)", searchable: true }] : []),
+      ...versionBinPlaces(versions, (v) => join(versions, v, "installation", "bin"), "fnm"),
+    ];
+  });
+}
+
+/** pnpm links global binaries straight into $PNPM_HOME; without it, into
+ * its per-platform default. A sealed fixture keeps to its own home. */
+function pnpmPlace(home: string): KnownPlace {
+  const fromEnv = sealedFixture() ? undefined : process.env.PNPM_HOME;
+  if (fromEnv) return { dir: fromEnv, label: "pnpm global ($PNPM_HOME)", searchable: true };
+  const dir = process.platform === "darwin" ? join(home, "Library", "pnpm") : join(home, ".local", "share", "pnpm");
+  return { dir, label: "pnpm global", searchable: true };
 }
 
 /** A sealed test fixture finds CLIs only where it was granted them: its own
@@ -38,31 +85,34 @@ function sealedFixture(): boolean {
   return process.env.OMB_TEST_SEALED_PATH === "1";
 }
 
-function knownDirs(): string[] {
+function knownPlaces(): KnownPlace[] {
   const home = homedir();
+  const place = (dir: string, label: string): KnownPlace => ({ dir, label, searchable: true });
   return [
-    join(home, ".local", "bin"), // claude installer default
-    join(home, ".npm-global", "bin"), // npm prefix ~/.npm-global (claude, opencode)
-    join(home, ".kimi-code", "bin"), // kimi-code installer
-    join(home, ".grok", "bin"), // x.ai installer
-    join(home, ".opencode", "bin"), // opencode installer
-    join(home, ".claude", "local"), // claude "local install"
+    place(join(home, ".local", "bin"), "claude installer"),
+    place(join(home, ".npm-global", "bin"), "npm prefix ~/.npm-global"),
+    place(join(home, ".kimi-code", "bin"), "kimi-code installer"),
+    place(join(home, ".grok", "bin"), "x.ai installer"),
+    place(join(home, ".opencode", "bin"), "opencode installer"),
+    place(join(home, ".claude", "local"), "claude local install"),
     // Machine-wide rather than under the (possibly temporary) home.
     ...(sealedFixture() ? [] : [
-      "/opt/homebrew/bin", // brew, Apple silicon
-      "/usr/local/bin", // brew Intel / classic installs
+      place("/opt/homebrew/bin", "Homebrew (Apple silicon)"),
+      place("/usr/local/bin", "Homebrew (Intel) or a classic install"),
     ]),
-    join(home, ".volta", "bin"),
-    join(home, ".bun", "bin"),
-    join(home, ".asdf", "shims"),
-    join(home, ".local", "share", "mise", "shims"), // mise installer
-    join(home, ".deno", "bin"),
-    join(home, "bin"),
-    ...nvmBinDirs(),
+    place(join(home, ".volta", "bin"), "Volta"),
+    place(join(home, ".bun", "bin"), "Bun"),
+    place(join(home, ".asdf", "shims"), "asdf"),
+    place(join(home, ".local", "share", "mise", "shims"), "mise"),
+    place(join(home, ".deno", "bin"), "Deno"),
+    place(join(home, "bin"), "~/bin"),
+    pnpmPlace(home),
+    ...nvmPlaces(home),
+    ...fnmPlaces(home),
   ];
 }
 
-/** Windows equivalents of knownDirs. A GUI app inherits the user PATH at
+/** Windows equivalents of knownPlaces. A GUI app inherits the user PATH at
  * launch, but only at launch: a CLI installed while the app is running is
  * invisible until it restarts, because Windows never pushes PATH changes
  * into a live process. Scanning the standard install locations recovers
@@ -70,26 +120,30 @@ function knownDirs(): string[] {
  * `%APPDATA%\npm` (global npm shims), plus `%LOCALAPPDATA%\agy\bin` and
  * `%LOCALAPPDATA%\cursor-agent`, cover every engine we ship an install
  * command for. */
-function windowsKnownDirs(): string[] {
+function windowsKnownPlaces(): KnownPlace[] {
   const home = homedir();
   const appData = process.env.APPDATA ?? join(home, "AppData", "Roaming");
   const localAppData = process.env.LOCALAPPDATA ?? join(home, "AppData", "Local");
+  const place = (dir: string, label: string): KnownPlace => ({ dir, label, searchable: true });
   return [
-    join(appData, "npm"), // npm -g shims: claude, codex
-    join(home, ".kimi-code", "bin"), // recover Kimi installs after a GUI launch too
-    join(home, ".grok", "bin"), // x.ai installer
-    join(localAppData, "agy", "bin"), // Antigravity installer
+    place(join(appData, "npm"), "npm global"), // npm -g shims: claude, codex
+    place(join(home, ".kimi-code", "bin"), "kimi-code installer"), // recover Kimi installs after a GUI launch too
+    place(join(home, ".grok", "bin"), "x.ai installer"),
+    place(join(localAppData, "agy", "bin"), "Antigravity installer"),
     // Cursor installer: cursor-agent.* and its `agent` copies (MOCA-272)
-    join(localAppData, "cursor-agent"),
-    join(home, ".local", "bin"), // claude native installer
-    join(home, ".claude", "local"),
-    join(home, "bin"), // Factory droid installer (%USERPROFILE%\bin)
-    join(home, ".bun", "bin"),
-    join(home, ".deno", "bin"),
-    join(home, "go", "bin"),
-    join(process.env.ProgramFiles ?? "C:\\Program Files", "Docker", "Docker", "resources", "bin"), // Docker Desktop installer
+    place(join(localAppData, "cursor-agent"), "Cursor installer"),
+    place(join(home, ".local", "bin"), "claude native installer"),
+    place(join(home, ".claude", "local"), "claude local install"),
+    place(join(home, "bin"), "Factory droid installer"), // %USERPROFILE%\bin
+    place(join(home, ".bun", "bin"), "Bun"),
+    place(join(home, ".deno", "bin"), "Deno"),
+    place(join(home, "go", "bin"), "Go"),
+    place(join(process.env.ProgramFiles ?? "C:\\Program Files", "Docker", "Docker", "resources", "bin"), "Docker Desktop installer"),
+    ...(process.env.PNPM_HOME && !sealedFixture() ? [place(process.env.PNPM_HOME, "pnpm global ($PNPM_HOME)")] : []),
   ];
 }
+
+const platformKnownPlaces = (): KnownPlace[] => (process.platform === "win32" ? windowsKnownPlaces() : knownPlaces());
 
 let cached: string | null = null;
 let probed = false;
@@ -119,22 +173,42 @@ export function resetPathCache(): void {
   probed = false;
 }
 
+/** One folder in the order a bare CLI name is looked up. */
+interface SearchedFolder {
+  dir: string;
+  kind: Exclude<DetectionPlaceKind, "set-by-you" | "login-shell">;
+  label: string;
+  searchable: boolean;
+}
+
+/** Every folder a spawn searches, in PATH order, each with where it came
+ * from. Folders that do not exist are kept here (the detection report shows
+ * them); augmentedPath() drops the app's and the well-known ones that do not. */
+function searchOrder(): SearchedFolder[] {
+  const folders = (dirs: readonly string[], kind: SearchedFolder["kind"], label: string) =>
+    dirs.filter(Boolean).map((dir): SearchedFolder => ({ dir, kind, label, searchable: true }));
+  return [
+    ...folders(registeredDirs, "app", "installed by Hattera"),
+    ...folders(process.env.OMB_EXTRA_PATH ? process.env.OMB_EXTRA_PATH.split(delimiter) : [], "path", "OMB_EXTRA_PATH"),
+    ...folders(process.env.PATH ? process.env.PATH.split(delimiter) : [], "path", "the app's PATH"),
+    // Keep the last successful login-shell result while a rescan starts a
+    // fresh asynchronous probe. Otherwise resetPathCache() would make
+    // rc-only CLIs disappear again for the response that triggered it.
+    ...folders(loginShellPath ? loginShellPath.split(delimiter) : [], "path", "your login shell's PATH"),
+    ...folders(loginShellDirs, "path", "found by your login shell"),
+    // Both platforms scan their standard install locations; only the
+    // login-shell probe below stays unix-only, since Windows has no
+    // equivalent rc file to source.
+    ...platformKnownPlaces().map((place): SearchedFolder => ({ ...place, kind: "known" })),
+  ];
+}
+
 /** Current best PATH, synchronously. Cheap after the first call. */
 export function augmentedPath(): string {
   if (cached === null) {
-    cached = mergePaths([
-      ...registeredDirs.filter((d) => existsSync(d)),
-      ...(process.env.OMB_EXTRA_PATH ? process.env.OMB_EXTRA_PATH.split(delimiter) : []),
-      ...(process.env.PATH ? process.env.PATH.split(delimiter) : []),
-      // Keep the last successful login-shell result while a rescan starts a
-      // fresh asynchronous probe. Otherwise resetPathCache() would make
-      // rc-only CLIs disappear again for the response that triggered it.
-      ...(loginShellPath ? loginShellPath.split(delimiter) : []),
-      // Both platforms scan their standard install locations; only the
-      // login-shell probe below stays unix-only, since Windows has no
-      // equivalent rc file to source.
-      ...(process.platform === "win32" ? windowsKnownDirs() : knownDirs()).filter((d) => existsSync(d)),
-    ]);
+    cached = mergePaths(searchOrder()
+      .filter((folder) => folder.searchable && (folder.kind === "path" || existsSync(folder.dir)))
+      .map((folder) => folder.dir));
   }
   // belt-and-braces: fold in the login shell's PATH once, in the
   // background — catches anything the known-dirs list doesn't (custom
@@ -168,11 +242,181 @@ function probeLoginShellPath(): void {
   );
 }
 
+// Engine detection (P1-18) ─────────────────────────────────────────────
+// A detection pass reports every place an engine's binary was looked for
+// and what each gave. The login shell is asked by name (`command -v`) once
+// per pass, with a timeout, and only for names no other place found: it can
+// be slow, so it never runs per turn.
+
+/** How long a detection pass waits for the login shell. */
+export const LOGIN_SHELL_LOOKUP_TIMEOUT_MS = 5000;
+
+/** What the last login-shell lookup answered. */
+export interface LoginShellLookup {
+  shell: string;
+  at: number;
+  outcome: "answered" | "timed-out" | "failed" | "skipped";
+  /** Why it did not answer; null when it did. */
+  reason: string | null;
+  timeoutMs: number;
+  /** Each name asked, with the absolute path `command -v` gave, or null. */
+  found: Record<string, string | null>;
+}
+
+let loginShellLookup: LoginShellLookup | null = null;
+/** Folders only the login shell's `command -v` knew; on PATH from then on. */
+const loginShellDirs: string[] = [];
+
+const LOOKUP_NAME = /^[\w.+-]+$/;
+
+/** Ask the owner's login shell where each name is (`command -v`), once, with
+ * a timeout. What it finds goes on the augmented PATH, so a turn runs the
+ * binary the report names. */
+export async function lookUpInLoginShell(names: readonly string[], timeoutMs = LOGIN_SHELL_LOOKUP_TIMEOUT_MS): Promise<LoginShellLookup> {
+  const shell = process.env.SHELL || "/bin/zsh";
+  const asked = [...new Set(names.filter((name) => LOOKUP_NAME.test(name)))];
+  const done = (outcome: LoginShellLookup["outcome"], reason: string | null, found: Record<string, string | null> = {}): LoginShellLookup => {
+    loginShellLookup = { shell, at: Date.now(), outcome, reason, timeoutMs, found };
+    return loginShellLookup;
+  };
+  if (process.platform === "win32") return done("skipped", "Windows has no login shell to ask.");
+  if (sealedFixture()) return done("skipped", "A sealed test fixture does not ask this computer's login shell.");
+  if (!asked.length) return done("skipped", "Nothing to look up.");
+  const stdout = await new Promise<{ out: string } | { timedOut: boolean; message: string }>((resolve) => {
+    // -l -i, as probeLoginShellPath: version managers set PATH in rc files
+    // only interactive shells read. Names arrive as positional arguments,
+    // never inside the script text.
+    execFile(
+      shell,
+      ["-l", "-i", "-c", 'for n in "$@"; do printf "__OMB_CMD__%s=%s\\n" "$n" "$(command -v -- "$n" 2>/dev/null)"; done', "hattera", ...asked],
+      { timeout: timeoutMs },
+      (err, out) => {
+        const failure = err as (NodeJS.ErrnoException & { killed?: boolean }) | null;
+        if (failure && failure.killed) resolve({ timedOut: true, message: "" });
+        else if (failure && !out) resolve({ timedOut: false, message: failure.message });
+        else resolve({ out: String(out) });
+      },
+    );
+  });
+  if (!("out" in stdout)) {
+    return stdout.timedOut
+      ? done("timed-out", `Your login shell (${shell}) did not answer within ${timeoutMs / 1000} seconds.`)
+      : done("failed", `Your login shell (${shell}) could not be asked: ${stdout.message}`);
+  }
+  const found: Record<string, string | null> = Object.fromEntries(asked.map((name) => [name, null]));
+  for (const match of stdout.out.matchAll(/__OMB_CMD__([\w.+-]+)=([^\n]*)/g)) {
+    const [, name, path] = match;
+    // An alias or a function is not a binary Hattera can spawn.
+    if (name! in found && path!.startsWith("/") && isFile(path!)) found[name!] = path!;
+  }
+  let added = false;
+  for (const path of Object.values(found)) {
+    const dir = path && dirname(path);
+    if (dir && !loginShellDirs.includes(dir)) {
+      loginShellDirs.push(dir);
+      added = true;
+    }
+  }
+  if (added) cached = null;
+  return done("answered", null, found);
+}
+
+/** The last login-shell lookup, if a detection pass has run one. */
+export function lastLoginShellLookup(): LoginShellLookup | null {
+  return loginShellLookup;
+}
+
+const isPathish = (cli: string) => /[/\\]/.test(cli) || /^[a-zA-Z]:/.test(cli);
+
+/** The command word a `cli` setting runs: an existing file with spaces as
+ * itself, else the first token (wrapper strings carry fixed arguments). */
+function commandWord(cli: string): string {
+  const trimmed = cli.trim();
+  if (trimmed.includes(" ") && existsSync(trimmed)) return trimmed;
+  return splitCliString(trimmed)[0] ?? trimmed;
+}
+
+/** The binary `name` in one folder, PATHEXT-aware, or null. */
+function binaryIn(dir: string, name: string): string | null {
+  const exts = process.platform === "win32" ? (process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean) : [""];
+  for (const ext of exts) {
+    const p = join(dir, name + ext);
+    if (existsSync(p)) return p;
+  }
+  return null;
+}
+
+/** The absolute path a spawn of `cli` would run, or null when nothing is
+ * there. Used to name the binary in a failed version check. */
+export function locateCli(cli: string): string | null {
+  const word = commandWord(cli);
+  if (!word) return null;
+  if (isPathish(word)) return isFile(word) ? word : null;
+  return findCliCandidates(word)[0] ?? null;
+}
+
+/** Every place a detection pass searched for `cli`, in the order a spawn
+ * searches them, with what each gave. `setByYou`: the owner pointed Hattera
+ * at this binary (Set CLI), so it leads the report. */
+export function detectCli(cli: string, options: { setByYou?: boolean } = {}): Pick<DetectionReport, "places" | "chosen"> & { name: string } {
+  const word = commandWord(cli);
+  const places: DetectionPlace[] = [];
+  if (options.setByYou && isPathish(word)) {
+    // An explicit path is run as it is: nothing else is searched.
+    const found = isFile(word);
+    places.push({ kind: "set-by-you", place: word, label: "set by you", result: found ? "found" : "not-found", path: found ? word : null,
+      reason: found ? null : "No file at this path." });
+    return { places, chosen: found ? word : null, name: word };
+  }
+  const seen = new Set<string>();
+  for (const folder of searchOrder()) {
+    if (seen.has(folder.dir)) continue;
+    seen.add(folder.dir);
+    const exists = folder.searchable && existsSync(folder.dir);
+    const path = exists ? binaryIn(folder.dir, word) : null;
+    places.push({
+      kind: folder.kind,
+      place: folder.dir,
+      label: folder.label,
+      result: path ? "found" : exists ? "not-found" : "no-folder",
+      path,
+      reason: path ? null : exists ? `No ${word} here.` : folder.searchable ? "This folder does not exist." : "Nothing is installed here.",
+    });
+  }
+  const chosen = places.find((place) => place.path)?.path ?? null;
+  for (const place of places) {
+    if (place.path && place.path !== chosen) place.reason = `Found, but ${chosen} comes first.`;
+  }
+  if (process.platform !== "win32") places.push(loginShellPlace(word, chosen));
+  if (options.setByYou) {
+    places.unshift({ kind: "set-by-you", place: cli, label: "set by you", result: chosen ? "found" : "not-found", path: chosen,
+      reason: chosen ? null : `No ${word} in any place below.` });
+  }
+  return { places, chosen, name: word };
+}
+
+function loginShellPlace(name: string, chosen: string | null): DetectionPlace {
+  const lookup = loginShellLookup;
+  const base = { kind: "login-shell" as const, place: lookup?.shell ?? (process.env.SHELL || "/bin/zsh"), label: "your login shell (command -v)" };
+  if (!lookup || !(name in lookup.found) && lookup.outcome === "answered") {
+    return { ...base, result: "skipped", path: null,
+      reason: chosen ? "Not asked: an earlier place has it." : "Not asked yet; the next detection pass asks it." };
+  }
+  if (lookup.outcome !== "answered") {
+    return { ...base, result: lookup.outcome === "timed-out" ? "timed-out" : lookup.outcome === "failed" ? "not-found" : "skipped", path: null, reason: lookup.reason };
+  }
+  const path = lookup.found[name] ?? null;
+  return { ...base, result: path ? "found" : "not-found", path,
+    reason: path ? (path === chosen ? null : `Found, but ${chosen} comes first.`) : `command -v ${name} found nothing.` };
+}
+
 /** Test hook — the cache is process-wide otherwise. */
 export function resetPathCacheForTests(): void {
   cached = null;
   probed = false;
   loginShellPath = null;
+  loginShellLookup = null;
+  loginShellDirs.length = 0;
   registeredDirs.length = 0;
 }
 

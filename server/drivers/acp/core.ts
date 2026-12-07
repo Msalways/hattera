@@ -79,7 +79,7 @@ import type {
   TurnImageInput,
 } from "../../contracts.ts";
 import { newEventId, newId, TurnNotStartedError } from "../../contracts.ts";
-import { augmentedPath } from "../../env-path.ts";
+import { augmentedPath, locateCli } from "../../env-path.ts";
 import { supportsApprovalMode } from "../../../shared/approval-mode.ts";
 import type { LoginNeed } from "../../../shared/routing.ts";
 import { MAX_QUESTION_TEXT, parseAskQuestions, parseChoices, questionAnswersByQuestion } from "../../../shared/ask-question.ts";
@@ -2364,6 +2364,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const env = childEnv();
         if (support.snapshot) return support.snapshot(env, config, instanceId);
         const versionProbeTimeoutMs = support.versionProbeTimeoutMs ?? 8_000;
+        // Name the binary that ran, not only the setting: a bare name can
+        // resolve to any of several installs (P1-18).
+        const located = locateCli(config.cli);
+        const ran = located && located !== config.cli.trim() ? `${config.cli}\` (${located})` : `${config.cli}\``;
         const probe = await new Promise<{ version?: string; reason?: string }>((resolve) => {
           execCli(config.cli, ["--version"], { timeout: versionProbeTimeoutMs, env }, (err, stdout, stderr) => {
             if (err) {
@@ -2371,16 +2375,16 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               const reason = failure.code === "ENOENT"
                 ? `\`${config.cli}\` isn't installed, or isn't on this app's PATH. Install it for the user running Hattera or use Set CLI, then check again.`
                 : failure.code === "EACCES" || failure.code === "EPERM"
-                  ? `\`${config.cli}\` isn't executable. Check its file permissions, then check again.`
+                  ? `\`${ran} isn't executable. Check its file permissions, then check again.`
                   : failure.killed && failure.code == null
-                    ? `\`${config.cli}\` version check timed out after ${versionProbeTimeoutMs / 1000} seconds. Check it in a terminal on the server, then try again.`
-                    : `\`${config.cli}\` version check failed. Run it with --version on the server to diagnose the installation, then check again.`;
+                    ? `\`${ran} version check timed out after ${versionProbeTimeoutMs / 1000} seconds. Check it in a terminal on the server, then try again.`
+                    : `\`${ran} version check failed. Run it with --version on the server to diagnose the installation, then check again.`;
               // Do not echo arbitrary CLI output or its environment into Settings.
               resolve({ reason });
               return;
             }
             const version = versionFromProbe(stdout, stderr);
-            resolve(version ? { version } : { reason: `\`${config.cli}\` returned no version. Check the configured executable with --version, then try again.` });
+            resolve(version ? { version } : { reason: `\`${ran} returned no version. Check the configured executable with --version, then try again.` });
           });
         });
         if (!probe.version) return { state: "unavailable", reason: probe.reason };

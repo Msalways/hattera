@@ -926,6 +926,9 @@ export interface InstanceInfo {
   cliDefault?: string;
   /** Absolute paths of every default binary found on PATH, PATH order. */
   cliCandidates?: string[];
+  /** Where the engine's binary was looked for and what each place gave
+   * (P1-18). Absent for an engine without a binary. */
+  detection?: import("../../shared/routing").DetectionReport;
   /** Server-owned Claude profile; a saved directory does not prove sign-in. */
   claudeAccount?: { configDir: string; signInCommand: string; signInShell: "powershell" | "sh"; isDefault: boolean };
   /** This engine can leave large temporary files behind on this server

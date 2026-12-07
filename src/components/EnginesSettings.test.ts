@@ -440,3 +440,65 @@ describe("Settings → Engines → Claude accounts", () => {
     expect(renderClaude(claude(true))).toContain("credentials and files stay on disk");
   });
 });
+
+// P1-18: an engine's row shows where its binary was looked for, what each
+// place gave and why, and keeps Set CLI at hand to point at a binary.
+describe("Settings → Engines → detection report", () => {
+  const report = {
+    cli: "opencode", setByYou: false, chosen: null, checkedAt: 1,
+    places: [
+      { kind: "path", place: "/fixture/bare-path", label: "the app's PATH", result: "no-folder", path: null, reason: "This folder does not exist." },
+      { kind: "known", place: "/fixture/home/Library/pnpm", label: "pnpm global", result: "not-found", path: null, reason: "No opencode here." },
+      { kind: "login-shell", place: "/bin/zsh", label: "your login shell (command -v)", result: "timed-out", path: null, reason: "Your login shell (/bin/zsh) did not answer within 5 seconds." },
+    ],
+  } satisfies NonNullable<InstanceInfo["detection"]>;
+  const advancedTag = (html: string) => /<details[^>]*data-engine-advanced[^>]*>/.exec(html)?.[0] ?? "";
+  const renderRow = (instance: Partial<InstanceInfo>) => {
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("navigator", { userAgent: "Linux" });
+    fixture.bots = [];
+    fixture.instances = [{
+      instanceId: "opencode", driverKind: "opencodeGo", displayName: "OpenCode", cliDefault: "opencode",
+      snapshot: { state: "unavailable", reason: "`opencode` isn't installed, or isn't on this app's PATH." },
+      models: { default: "", options: [] }, detection: report, ...instance,
+    }];
+    // Static markup escapes quotes; the text a person reads has them.
+    return renderToStaticMarkup(createElement(EnginesSettings)).replaceAll("&#x27;", "'");
+  };
+
+  it("lists every place searched with its result and reason, open while the engine is unavailable", () => {
+    const html = renderRow({});
+    expect(html).toContain("Where Hattera looked for opencode");
+    for (const place of report.places) {
+      expect(html).toContain(place.place);
+      expect(html).toContain(place.label);
+    }
+    expect(html).toContain("No such folder");
+    expect(html).toContain("No opencode here.");
+    expect(html).toContain("Timed out");
+    expect(html).toContain("did not answer within 5 seconds");
+    expect(html).toContain("Not found in any of these places.");
+    expect(advancedTag(html)).toContain(' open=""');
+    expect(html).toContain("Set CLI");
+  });
+
+  it("names the binary a turn runs and why its check failed, and a binary the owner set", () => {
+    const hanging = "/fixture/own/opencode";
+    const html = renderRow({
+      cli: hanging,
+      snapshot: { state: "unavailable", reason: `\`${hanging}\` version check timed out after 30 seconds.` },
+      detection: { cli: hanging, setByYou: true, chosen: hanging, checkedAt: 1, places: [
+        { kind: "set-by-you", place: hanging, label: "set by you", result: "found", path: hanging, reason: `\`${hanging}\` version check timed out after 30 seconds.` },
+      ] },
+    });
+    expect(html).toContain("Set by you");
+    expect(html).toContain(`Runs ${hanging}`);
+    expect(html).toContain("version check timed out after 30 seconds");
+  });
+
+  it("keeps the report folded away for an engine that works", () => {
+    const html = renderRow({ snapshot: { state: "available", version: "1.0.0" }, detection: { ...report, chosen: "/fixture/opencode" } });
+    expect(html).toContain("Where Hattera looked for opencode");
+    expect(advancedTag(html)).not.toContain(' open=""');
+  });
+});
