@@ -11,9 +11,9 @@
 // Comments are never code, so they are never read. Test files, test helper
 // folders and drivers' own folders are never guarded: a driver names itself.
 //
-// Known sites wait in scripts/model-literal-exceptions.json, each with the
-// slice that removes it. A listed literal that no longer appears fails the
-// check too, so that list can only shrink.
+// Known sites would wait in scripts/model-literal-exceptions.json, each with
+// the slice that removes it (P1-10 emptied it). A listed literal that no
+// longer appears fails the check too, so that list can only shrink.
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -30,9 +30,9 @@ export const EXCEPTIONS_PATH = join(root, "scripts", "model-literal-exceptions.j
 export const GUARDS = [
   { name: "routing modules", paths: ["server/routing/"] },
   { name: "default engine for new bots", paths: ["server/default-model-selection.ts"] },
-  { name: "hosted provider order", paths: ["server/hosted-models.ts"], symbols: ["providerFor", "select"] },
+  { name: "hosted provider order", paths: ["server/hosted-models.ts"], symbols: ["providerOrder", "select"] },
   { name: "Company switch target", paths: ["src/lib/company-models.ts"], symbols: ["planCompanySwitch"] },
-  { name: "CLI setup order", paths: ["server/cli-setup.ts"], symbols: ["NATIVE"] },
+  { name: "CLI setup order", paths: ["server/cli-setup.ts"], symbols: ["setupOffers"] },
   // P1-11 seeds the roles in their migration, outside server/routing/.
   { name: "role seed data", paths: ["server/hdb/migrations/0006_roles.ts"] },
 ];

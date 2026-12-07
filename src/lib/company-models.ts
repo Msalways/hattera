@@ -34,7 +34,8 @@ export function selectionCanRun(selection: ModelSelection, instances: readonly I
 }
 
 export interface CompanySwitchPlan {
-  /** The Company instance to use: one that can run, Claude first. */
+  /** The Company instance to use: the first that can run, in the owner's
+   * order (the order the instances are listed in). */
   target?: InstanceInfo;
   /** Bots that cannot run and can move to the target as they are. */
   bots: Bot[];
@@ -45,7 +46,7 @@ export interface CompanySwitchPlan {
 
 export function planCompanySwitch(bots: readonly Bot[], instances: readonly InstanceInfo[]): CompanySwitchPlan {
   const runnable = instances.filter((instance) => isCompanyInstance(instance) && instanceCanRun(instance));
-  const target = runnable.find((instance) => instance.driverKind === "claudeAgent") ?? runnable[0];
+  const target = runnable[0];
   if (!target) return { bots: [], needsAsk: [] };
   const plan: CompanySwitchPlan = { target, bots: [], needsAsk: [] };
   const driverOf = (instanceId: string) => instances.find((instance) => instance.instanceId === instanceId)?.driverKind;

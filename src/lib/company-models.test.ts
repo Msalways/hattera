@@ -35,9 +35,20 @@ describe("Company switch planning", () => {
       bot("already-company", companyRouter.instanceId), bot("archived", "deleted-instance", { hidden: true }),
     ];
     const plan = planCompanySwitch(bots, instances);
-    expect(plan.target).toBe(companyClaude);
+    expect(plan.target).toBe(companyRouter);
     expect(plan.bots.map((row) => row.id)).toEqual(["signed-out", "missing", "setup", "unavailable"]);
     expect(plan.needsAsk).toEqual([]);
+  });
+
+  // P1-10 (invariant 1): the owner's order, never a driver name.
+  it("targets the first Company instance that can run, in the owner's order", () => {
+    const stuck = [bot("signed-out", "claude")];
+    expect(planCompanySwitch(stuck, [signedOutClaude, companyRouter, companyClaude]).target).toBe(companyRouter);
+    expect(planCompanySwitch(stuck, [signedOutClaude, companyClaude, companyRouter]).target).toBe(companyClaude);
+    // Which driver an instance runs on changes nothing.
+    const routerOnClaude = { ...companyRouter, driverKind: "claudeAgent" };
+    const claudeOnRouter = { ...companyClaude, driverKind: "openai-compat" };
+    expect(planCompanySwitch(stuck, [signedOutClaude, claudeOnRouter, routerOnClaude]).target).toBe(claudeOnRouter);
   });
 
   it("leaves a bot alone when its selected thread still runs, because the PATCH moves both", () => {

@@ -3572,9 +3572,11 @@ function selectableInstances<T extends SelectableInstance>(instances: readonly T
 }
 
 // New bots honor setup's saved choice; without one, an engine that can run a
-// turn now (Claude first). While enrolled, a Company model that can run beats
-// a signed-out personal engine, and the organisation's policy is respected;
-// otherwise inert. `null` leaves the saved choice out (moveOffComputerEngine).
+// turn now, in the owner's pool order while the routing spine is on, and only
+// when it is the one such engine while it is off (several: setup asks). While
+// enrolled, a Company model that can run beats a signed-out personal engine,
+// and the organisation's policy is respected; otherwise inert. `null` leaves
+// the saved choice out (moveOffComputerEngine).
 // On a Cloud home, the trial's Claude credit counts like a Company engine: a
 // working engine of the person's own wins over it.
 async function defaultSelection(saved: ModelSelection | null = cfg.defaultModelSelection ?? null, instances?: readonly SelectableInstance[]) {
@@ -3582,6 +3584,7 @@ async function defaultSelection(saved: ModelSelection | null = cfg.defaultModelS
   return selectDefaultModelSelection(selectableInstances<SelectableInstance>(instances ?? await registry.describe()), saved ?? undefined, {
     company: (instanceId) => managedDesktop.owns(instanceId) || cloudCredit?.owns(instanceId) === true,
     refusal: (instance) => policyModelRefusal(instance),
+    pool: currentRoutingSpine()?.pool,
   });
 }
 /** Engines that are not the person's own: a Company one, and the trial's
@@ -3617,7 +3620,7 @@ function moveOffTrialCredit(instances: readonly SelectableInstance[]): void {
   const defaults = onCredit(cfg.defaultModelSelection) || onCredit(cfg.newBotDefaults?.profile.modelSelection);
   if (!defaults && !onCredit(bootSelection) && !store.bots.some(bot => onCredit(bot.modelSelection) || store.tasks(bot.id).some(task => onCredit(task.modelSelection)))) return;
   const own = instances.filter(instance => !selectionContext.company(instance.instanceId) && readyToRun(instance, selectionContext));
-  const replacement = own.length ? selectDefaultModelSelection(own, undefined, selectionContext) : null;
+  const replacement = own.length ? selectDefaultModelSelection(own, undefined, { ...selectionContext, pool: currentRoutingSpine()?.pool }) : null;
   if (!replacement?.instanceId) return;
   const moved = { source: "policy", actor: "trial-credit-move", reason: "the person's own engine can run here, so nothing runs on the trial credit" } as const;
   if (defaults) modelChanges.change(moved, () => {
@@ -4139,6 +4142,13 @@ for (const pending of startupCatalogs) {
 }
 store.seedIfEmpty();
 modelChanges.change({ source: "migration", actor: "hosted-reconcile", reason: "the hosted workspace assigns its own models" }, () => hostedModels?.reconcile(store));
+// The hosted Claude tier pin is a model choice too: recorded while the spine
+// is on. A row that cannot be written is logged, as for every model change.
+const hostedPinSpine = currentRoutingSpine();
+if (hostedModels && hostedPinSpine) {
+  try { hostedModels.recordTierPin(hostedPinSpine.modelChanges); }
+  catch (error) { console.error(`[routing-spine] could not record the hosted tier pin: ${error instanceof Error ? error.message : String(error)}`); }
+}
 // Skills library boot sweep (features.skillsLibrary): migrate per-bot
 // copies into the shared library and apply assignments. Flag-off boots
 // never enter this block, keeping per-bot behavior byte-identical.
