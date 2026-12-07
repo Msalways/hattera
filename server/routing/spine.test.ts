@@ -39,6 +39,16 @@ describe("routing spine lifecycle", () => {
     expect(again.hdb.db.prepare("SELECT clean_exit FROM boots WHERE id = ?").get(bootId)).toEqual({ clean_exit: 1 });
   });
 
+  it("runs the boot pass on start: runs left running by an earlier boot are interrupted", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-spine-"));
+    const first = startRoutingSpine({ dataDir, appVersion: "1.2.3" });
+    const run = first.runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-a" }, selectionSource: "lead", botId: "bot-1" });
+    first.runs.transition(run.id, "running");
+    stopRoutingSpine();
+    const second = startRoutingSpine({ dataDir, appVersion: "1.2.3" });
+    expect(second.runs.get(run.id)?.status).toBe("interrupted");
+  });
+
   it("refuses a second start while one is running", () => {
     const dataDir = mkdtempSync(join(tmpdir(), "omb-spine-"));
     startRoutingSpine({ dataDir, appVersion: "1.2.3" });
