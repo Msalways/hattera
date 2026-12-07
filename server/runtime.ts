@@ -560,7 +560,7 @@ import {
   spineOwnsThread, spineUsageFields, startRoutingSpine, stopRoutingSpine, type RoutingSpine,
 } from "./routing/spine.ts";
 import { briefText, checkRedo, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type EngineFacts, type Recovery } from "./routing/delegate.ts";
-import { parsePreviewAsk, previewRoute, routerWorld } from "./routing/lead-routing.ts";
+import { parsePreviewAsk, previewRoute, relatedRunOf, routerWorld } from "./routing/lead-routing.ts";
 import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
 import { pickRoleBot, runsTodayOf } from "./routing/role-target.ts";
 import type { RouterWorld } from "./routing/router.ts";
@@ -20243,7 +20243,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!parsed.ok) return json(res, 400, { error: parsed.error });
         const from = internalSender;
         if (!connectorThread(from.id, internalCapability.threadId)) return json(res, 403, { error: "source conversation does not belong to sender" });
-        const preview = previewRoute(await spineRouterWorld(spine), spineRoles(spine), parsed.value, leadOwnSelection(from, internalCapability.threadId));
+        const world = await spineRouterWorld(spine);
+        const related = parsed.value.relatedRun ? relatedRunOf(parsed.value.relatedRun, spine.runs.get(parsed.value.relatedRun), world.pool) : null;
+        if (related && !related.ok) return json(res, 409, { error: related.error });
+        const preview = previewRoute(world, spineRoles(spine), parsed.value, leadOwnSelection(from, internalCapability.threadId), related?.value);
         return preview.ok ? json(res, 200, { text: preview.value }) : json(res, 409, { error: preview.error });
       }
       if (method === "POST" && path === "/api/internal/delegate") {
@@ -20280,7 +20283,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (target.id === from.id) return json(res, 409, { error: "delegate hands work to a teammate; open a job on yourself with start_thread" });
         const redo = request.previousRun ? checkRedo(request.previousRun, spine.runs) : null;
         if (redo && !redo.ok) return json(res, 409, { error: redo.error });
-        const routed = routeSelection(request, await spineRouterWorld(spine), spineRoles(spine), { botId: from.id, selection: leadOwnSelection(from, fromThreadId) }, engineFactsOf, redo?.value);
+        const world = await spineRouterWorld(spine);
+        const related = request.relatedRun ? relatedRunOf(request.relatedRun, spine.runs.get(request.relatedRun), world.pool) : null;
+        if (related && !related.ok) return json(res, 409, { error: related.error });
+        const routed = routeSelection(request, world, spineRoles(spine), { botId: from.id, selection: leadOwnSelection(from, fromThreadId) }, engineFactsOf, redo?.value, related?.value);
         if (!routed.ok) return json(res, 409, { error: routed.error });
         const selection = routed.value.selection;
         // Discovery can yield: the turn must still be live before anything is written.

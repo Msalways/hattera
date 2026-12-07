@@ -463,6 +463,49 @@ posixOnly("route_preview and routing by role or tier (P1-14)", () => {
   }, 90_000);
 });
 
+posixOnly("verifier diversity from the lead (related_run)", () => {
+  // The fixture catalogs name no vendor, and an unknown vendor matches no
+  // rule, so the owner's verifier rule here compares accounts: the same
+  // related run and the same rule code, one level down.
+  it("route_preview and delegate for a verifier with the builder's run apply the verifier's diversity rule", async () => {
+    const rule = (level: string) => api("PATCH", "/api/routing/roles", { roles: [{ roleId: "verifier", diversity: [{ differentFrom: "builder", level, required: false }] }] });
+    expect((await rule("account")).status).toBe(200);
+    const entries = (await pool()).entries;
+    const gatedDefault = entries.find((entry) => entry.instanceId === "gated")!.model;
+    const lead = await createBot("Lead seven", "gated", gatedDefault);
+    const worker = await createBot("Worker seven", "gated", gatedDefault);
+    await holdLead(lead, "Build, then verify on another vendor.");
+    const built = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "builder", tier: "economy", title: "Build", brief: brief("Build it.") });
+    expect(built.isError, built.text).toBe(false);
+    const builderRun = idsIn(built.text).runId;
+    expect(runsOf(worker.id).find((run) => run.id === builderRun)?.requested.instanceId).toBe("opencode");
+    const opencodeIds = entries.filter((entry) => entry.instanceId === "opencode").map((entry) => candidateId(entry));
+    const marked = (text: string) => text.split("\n").filter((line) => line.endsWith(" diversity")).map((line) => line.split(" ")[1]);
+
+    const plain = await proxyCall(lead.threadId, "route_preview", { role: "verifier", profile: { tier: "economy" } });
+    expect(marked(plain.text)).toEqual([]);
+    const diverse = await proxyCall(lead.threadId, "route_preview", { role: "verifier", profile: { tier: "economy" }, related_run: builderRun });
+    expect(diverse.isError, diverse.text).toBe(false);
+    expect(marked(diverse.text).sort()).toEqual([...opencodeIds].sort());
+    const unknown = await proxyCall(lead.threadId, "route_preview", { role: "verifier", related_run: "no-such-run" });
+    expect(unknown).toMatchObject({ isError: true, text: expect.stringContaining("There is no delegated run no-such-run") });
+
+    const verify = await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "verifier", title: "Verify", brief: brief("Verify it."), related_run: builderRun });
+    expect(verify.isError, verify.text).toBe(false);
+    const run = runsOf(worker.id).find((candidate) => candidate.id === idsIn(verify.text).runId)!;
+    expect(run).toMatchObject({ role_id: "verifier", selection_source: "router_top" });
+    const db = new DatabaseSync(join(home, ".openmausbot", "hattera.db"), { readOnly: true });
+    try {
+      const decision = db.prepare("SELECT constraints_json FROM route_decisions WHERE id = ?").get(run.route_decision_id) as { constraints_json: string };
+      expect(JSON.parse(decision.constraints_json).related).toEqual([{ roleId: "builder", instanceId: "opencode", model: runsOf(worker.id)[0].requested.model, vendor: null }]);
+    } finally {
+      db.close();
+    }
+    expect((await rule("vendor")).status).toBe(200);
+    release(lead.threadId);
+  }, 90_000);
+});
+
 posixOnly("delegate to a role (P1-15)", () => {
   const runById = (runId: string) => {
     const db = new DatabaseSync(join(home, ".openmausbot", "hattera.db"), { readOnly: true });

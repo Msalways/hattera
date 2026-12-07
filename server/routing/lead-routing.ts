@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import type { SelectableInstance } from "../default-model-selection.ts";
 import type { PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import { engineCapability, type CapabilityContext, type DeclaredCapabilities } from "./capabilities.ts";
-import { candidates, catalogModelFacts, tierRefusal, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { candidates, catalogModelFacts, tierRefusal, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import type { Run, SelectionSource } from "./runs.ts";
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -64,6 +64,16 @@ export function policyFor(ask: { role?: string; botId?: string }, roles: readonl
   }
   const served = ask.botId ? roles.filter((role) => role.bots.includes(ask.botId!)) : [];
   return { ok: true, value: served.length === 1 ? served[0]! : null };
+}
+
+/** The run a lead names as related to the slice it routes (related_run):
+ * another role's delegated run on the same slice, so the role's diversity
+ * rules apply (for example a verifier on a different vendor from the
+ * builder's run). Its vendor is its pool entry's, null when unknown. */
+export function relatedRunOf(runId: string, run: Run | null, pool: PoolResponse): Parsed<RelatedRun> {
+  if (!run || run.kind !== "delegation") return { ok: false, error: `There is no delegated run ${runId}; related_run takes the run id from a delegated run's result.` };
+  if (!run.roleId) return { ok: false, error: `Run ${runId} serves no role, so no diversity rule compares with it; leave related_run out.` };
+  return { ok: true, value: { roleId: run.roleId, instanceId: run.requested.instanceId, model: run.requested.model, vendor: requesterVendorOf(pool, run.requested) } };
 }
 
 /** The vendor of the lead's own selection, for vendor neutrality: its pool
@@ -200,6 +210,8 @@ export interface PreviewAsk {
   toBotId?: string;
   tier?: string;
   highRisk?: boolean;
+  /** Another role's run on the same slice (relatedRunOf). */
+  relatedRun?: string;
 }
 
 /** The internal route's body (camelCase, as agents-call.ts sends it). */
@@ -207,7 +219,7 @@ export function parsePreviewAsk(body: unknown): Parsed<PreviewAsk> {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "send a JSON object" };
   const raw = body as Record<string, unknown>;
   const ask: PreviewAsk = {};
-  for (const key of ["role", "toBotId", "tier"] as const) {
+  for (const key of ["role", "toBotId", "tier", "relatedRun"] as const) {
     if (raw[key] === undefined) continue;
     if (typeof raw[key] !== "string" || !raw[key].trim() || raw[key].length > 128) return { ok: false, error: `${key} must be a short string` };
     ask[key] = raw[key].trim();
@@ -218,8 +230,9 @@ export function parsePreviewAsk(body: unknown): Parsed<PreviewAsk> {
 }
 
 /** route_preview: the ranked candidates for the role an ask names, as the
- * lead reads them. `requesterSelection` is the lead's own selection. */
-export function previewRoute(world: RouterWorld, roles: readonly RolePolicy[], ask: PreviewAsk, requesterSelection: { instanceId: string; model: string } | undefined): Parsed<string> {
+ * lead reads them. `requesterSelection` is the lead's own selection;
+ * `related` the run the ask's related_run names. */
+export function previewRoute(world: RouterWorld, roles: readonly RolePolicy[], ask: PreviewAsk, requesterSelection: { instanceId: string; model: string } | undefined, related?: RelatedRun): Parsed<string> {
   const policy = policyFor({ ...(ask.role ? { role: ask.role } : {}), ...(ask.toBotId ? { botId: ask.toBotId } : {}) }, roles);
   if (!policy.ok) return policy;
   if (!policy.value) {
@@ -229,5 +242,5 @@ export function previewRoute(world: RouterWorld, roles: readonly RolePolicy[], a
   const refused = tierRefusal(policy.value, profile, world.pool.tiers);
   if (refused) return { ok: false, error: refused };
   const requesterVendor = requesterVendorOf(world.pool, requesterSelection);
-  return { ok: true, value: previewText(world, policy.value, profile, candidates(world, policy.value, profile, { requesterVendor }), requesterVendor) };
+  return { ok: true, value: previewText(world, policy.value, profile, candidates(world, policy.value, profile, { requesterVendor, ...(related ? { related: [related] } : {}) }), requesterVendor) };
 }

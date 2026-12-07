@@ -28,7 +28,7 @@ import { leadLabel, policyFor, refusalText, requesterVendorOf, resolvePick, sele
 import type { ModelChangeLedger } from "./model-changes.ts";
 import type { Headroom } from "./quota.ts";
 import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
-import { decide, type RouteDecisionDraft, type RouterWorld } from "./router.ts";
+import { decide, type RelatedRun, type RouteDecisionDraft, type RouterWorld } from "./router.ts";
 import type { RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
 
 /** The harness enforces this; the model is told, not trusted. */
@@ -65,6 +65,8 @@ export interface DelegateRequest {
   /** The failed run this one redoes (P1-16): a re-delegation after the
    * worker reported failed, too_big or blocked. */
   previousRun?: string;
+  /** Another role's run on the same slice, for the role's diversity rules. */
+  relatedRun?: string;
 }
 
 export interface DelegatedResult {
@@ -132,6 +134,7 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
       ...optional("effort"),
       ...optional("reason"),
       ...optional("previousRun"),
+      ...optional("relatedRun"),
     },
   };
 }
@@ -239,8 +242,9 @@ function firstFailureText(redo: Redo, role: RolePolicy): string {
  * explicit pick is checked against the pool. Refusals are written for the
  * lead: entries by candidate id, no brand. A re-delegation (`redo`) of work
  * that failed once on the worker's report may not go above the role's
- * default tier without a reason, whoever picked the tier. */
-export function routeSelection(request: DelegateRequest, world: RouterWorld, roles: readonly RolePolicy[], requester: RouteRequesterInfo, facts: EngineFactsOf, redo?: Redo): Parsed<RoutedSelection> {
+ * default tier without a reason, whoever picked the tier. `related` is the
+ * run the request's related_run names (lead-routing relatedRunOf). */
+export function routeSelection(request: DelegateRequest, world: RouterWorld, roles: readonly RolePolicy[], requester: RouteRequesterInfo, facts: EngineFactsOf, redo?: Redo, related?: RelatedRun): Parsed<RoutedSelection> {
   const policy = policyFor({ ...(request.role ? { role: request.role } : {}), ...(request.toBotId ? { botId: request.toBotId } : {}) }, roles);
   if (!policy.ok) return policy;
   let pick: PoolKey | undefined;
@@ -260,6 +264,7 @@ export function routeSelection(request: DelegateRequest, world: RouterWorld, rol
   const decided = decide(world, {
     role: policy.value,
     profile: { ...(request.highRisk ? { highRisk: true } : {}), ...(request.tier ? { tier: request.tier } : {}) },
+    ...(related ? { constraints: { related: [related] } } : {}),
     requestedBy: { kind: "lead", botId: requester.botId },
     requesterVendor: requesterVendorOf(world.pool, requester.selection),
     ...(pick ? { pick } : {}),

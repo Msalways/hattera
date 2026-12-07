@@ -393,6 +393,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
       properties: {
         role: { type: "string", description: "The role the slice serves, for example builder or verifier." },
         bot_id: { type: "string", description: "A teammate from list_bots; its role is used when no role is given." },
+        related_run: { type: "string", description: "The run id of another role's run on the same slice (for a verifier, the builder's run), so the role's diversity rule ranks that run's vendor lower." },
         profile: {
           type: "object",
           additionalProperties: false,
@@ -444,6 +445,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         high_risk: { type: "boolean", description: "Auth, money, migrations or concurrency: opens the role's high-risk tiers." },
         effort: { type: "string", description: "Optional reasoning effort the engine supports." },
         reason: { type: "string", description: "One line on why, when you pick other than the top candidate or above the role's default tier; stored with the route." },
+        related_run: { type: "string", description: "The run id of another role's run on the same slice (for a verifier, the builder's run), so the role's diversity rule applies." },
         previous_run: { type: "string", description: "The run id of a failed run this one redoes, after you re-split or sharpened its brief. A tier above the role's default on its first failure needs a reason saying why a better brief is not enough." },
       },
       required: ["title", "brief"],

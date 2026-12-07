@@ -133,6 +133,18 @@ describe("routing a delegated run (P1-14)", () => {
     expect(route({ toBotId: "other", selection: { instanceId: "engine-c", model: "free-c" } })).toEqual({ ok: true, value: { selection: { instanceId: "engine-c", model: "free-c" }, source: "lead", roleId: null, decision: null } });
   });
 
+  it("related_run: a verifier routes away from the builder run's vendor, and the decision keeps the related run", () => {
+    const verifier = policy("verifier");
+    verifier.diversity = [{ differentFrom: "builder", level: "vendor", required: false }];
+    const related = { roleId: "builder", instanceId: "engine-b", model: "mid-b", vendor: "vendor-b" };
+    const plain = routeSelection(request({ selection: undefined, toBotId: "other", role: "verifier" }), world, [...roles, verifier], lead, facts);
+    expect(plain).toMatchObject({ ok: true, value: { selection: { instanceId: "engine-b" } } });
+    const diverse = routeSelection(request({ selection: undefined, toBotId: "other", role: "verifier", relatedRun: "run-b" }), world, [...roles, verifier], lead, facts, undefined, related);
+    expect(diverse).toMatchObject({ ok: true, value: { selection: { instanceId: "engine-a", model: "mid-a" } } });
+    expect(diverse.ok && diverse.value.decision?.constraints.related).toEqual([related]);
+    expect(parseDelegateRequest({ title: "T", role: "verifier", brief: { goal: "g", doneCheck: "d" }, relatedRun: "run-b" })).toMatchObject({ ok: true, value: { relatedRun: "run-b" } });
+  });
+
   it("refuses an effort the chosen engine does not take", () => {
     expect(route({ effort: "max" })).toMatchObject({ ok: false, error: expect.stringContaining("does not take effort max") });
   });
