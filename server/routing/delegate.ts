@@ -20,8 +20,15 @@
 import { classifyError } from "../drivers/retry.ts";
 import type { PoolEntry, PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import { isEffortLevel, type ModelSelection } from "../../shared/wire.ts";
+import {
+  avoidedBy, continuationNote, ENGINE_STARTUP_CLASS, failureAction, NO_CANDIDATE_CLASS, reportHint, rerouteDecision, resumeNote,
+  WORKER_FAILURE_CLASSES, type FailureAction, type ReportReason,
+} from "./failures.ts";
 import { leadLabel, policyFor, refusalText, requesterVendorOf, resolvePick, selectionSourceOf, type PickInput } from "./lead-routing.ts";
-import { decide, type RouteDecisionDraft, type RouterWorld } from "./router.ts";
+import type { ModelChangeLedger } from "./model-changes.ts";
+import type { Headroom } from "./quota.ts";
+import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
+import { decide, type RelatedRun, type RouteDecisionDraft, type RouterWorld } from "./router.ts";
 import type { RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
 
 /** The harness enforces this; the model is told, not trusted. */
@@ -55,6 +62,11 @@ export interface DelegateRequest {
   highRisk?: boolean;
   effort?: string;
   reason?: string;
+  /** The failed run this one redoes (P1-16): a re-delegation after the
+   * worker reported failed, too_big or blocked. */
+  previousRun?: string;
+  /** Another role's run on the same slice, for the role's diversity rules. */
+  relatedRun?: string;
 }
 
 export interface DelegatedResult {
@@ -121,6 +133,8 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
       ...(raw.highRisk === true ? { highRisk: true } : {}),
       ...optional("effort"),
       ...optional("reason"),
+      ...optional("previousRun"),
+      ...optional("relatedRun"),
     },
   };
 }
@@ -201,11 +215,36 @@ export interface RouteRequesterInfo {
   selection?: { instanceId: string; model: string };
 }
 
+/** A re-delegation of an ended run (P1-16), and how many times the work
+ * it belongs to failed on the worker's own report. */
+export interface Redo {
+  run: Run;
+  workerFailures: number;
+}
+
+const WORKER_CLASSES: readonly string[] = Object.values(WORKER_FAILURE_CLASSES);
+
+/** The run a re-delegation names: a delegated run that has ended. */
+export function checkRedo(previousRunId: string, runs: Pick<RunStore, "get" | "list">): Parsed<Redo> {
+  const run = runs.get(previousRunId);
+  if (!run || run.kind !== "delegation") return { ok: false, error: `There is no delegated run ${previousRunId}; previous_run takes the run id from a delegated run's result.` };
+  if (run.status === "queued" || run.status === "running" || run.status === "waiting") return { ok: false, error: `Run ${previousRunId} is still ${run.status}; delegate it again only after it ends.` };
+  const workerFailures = runs.list({ rootRunId: run.rootRunId }).filter((candidate) => candidate.failureClass !== null && WORKER_CLASSES.includes(candidate.failureClass)).length;
+  return { ok: true, value: { run, workerFailures } };
+}
+
+function firstFailureText(redo: Redo, role: RolePolicy): string {
+  return `Run ${redo.run.id} failed once (${redo.run.failureClass ?? redo.run.status}). Re-split the task or sharpen the brief first: a tier above the ${role.roleId} role's default (${role.defaultTier}) on a first failure needs a reason that says why a better brief is not enough.`;
+}
+
 /** The selection a delegated run is frozen on. A role (named, or the one
  * role the bot serves) routes through the router; otherwise the lead's
  * explicit pick is checked against the pool. Refusals are written for the
- * lead: entries by candidate id, no brand. */
-export function routeSelection(request: DelegateRequest, world: RouterWorld, roles: readonly RolePolicy[], requester: RouteRequesterInfo, facts: EngineFactsOf): Parsed<RoutedSelection> {
+ * lead: entries by candidate id, no brand. A re-delegation (`redo`) of work
+ * that failed once on the worker's report may not go above the role's
+ * default tier without a reason, whoever picked the tier. `related` is the
+ * run the request's related_run names (lead-routing relatedRunOf). */
+export function routeSelection(request: DelegateRequest, world: RouterWorld, roles: readonly RolePolicy[], requester: RouteRequesterInfo, facts: EngineFactsOf, redo?: Redo, related?: RelatedRun): Parsed<RoutedSelection> {
   const policy = policyFor({ ...(request.role ? { role: request.role } : {}), ...(request.toBotId ? { botId: request.toBotId } : {}) }, roles);
   if (!policy.ok) return policy;
   let pick: PoolKey | undefined;
@@ -225,13 +264,22 @@ export function routeSelection(request: DelegateRequest, world: RouterWorld, rol
   const decided = decide(world, {
     role: policy.value,
     profile: { ...(request.highRisk ? { highRisk: true } : {}), ...(request.tier ? { tier: request.tier } : {}) },
+    ...(related ? { constraints: { related: [related] } } : {}),
     requestedBy: { kind: "lead", botId: requester.botId },
     requesterVendor: requesterVendorOf(world.pool, requester.selection),
     ...(pick ? { pick } : {}),
     ...(request.reason ? { reason: request.reason } : {}),
     brandFree: leadLabel,
   });
-  if (!decided.ok) return { ok: false, error: refusalText(world, decided, requesterVendorOf(world.pool, requester.selection)) };
+  const firstFailure = redo?.workerFailures === 1;
+  if (!decided.ok) {
+    const text = refusalText(world, decided, requesterVendorOf(world.pool, requester.selection));
+    return { ok: false, error: firstFailure && decided.code === "reason-required" ? `${firstFailureText(redo!, policy.value)}\n${text}` : text };
+  }
+  const tiers = world.pool.tiers;
+  if (firstFailure && !request.reason?.trim() && tiers.indexOf(decided.decision.chosen.tier) > tiers.indexOf(policy.value.defaultTier)) {
+    return { ok: false, error: firstFailureText(redo!, policy.value) };
+  }
   const frozen = freeze(decided.decision.chosen, request.effort, facts);
   if (!frozen.ok) return frozen;
   return { ok: true, value: { selection: frozen.value, source: selectionSourceOf(decided.decision), roleId: policy.value.roleId, decision: decided.decision } };
@@ -307,13 +355,13 @@ const selectionText = (run: Run) => `${run.requested.instanceId} · ${run.reques
 const actualText = (run: Run) => run.actualModel === null ? "unknown" : `${run.actualModel} (${run.actualSource === "engine_reported" ? "engine reported" : "switch acknowledged"})`;
 
 /** What the lead reads: short, structured, and stamped by the harness. */
-export function leadReport(run: Run, outcome: { result: DelegatedResult } | { failureClass: string; failure: string }, figures: RunFigures): string {
+export function leadReport(run: Run, outcome: { result: DelegatedResult } | { failureClass: string; failure: string }, figures: RunFigures, hint?: string): string {
   const head = "result" in outcome
     ? `Delegated run finished [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`
     : `Delegated run failed (${outcome.failureClass}) [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`;
   const tokens = figures.tokens ? `${figures.tokens.input} in, ${figures.tokens.output} out` : "not reported";
   const duration = figures.durationMs === null ? "not started" : `${Math.round(figures.durationMs / 1000)}s`;
-  const lines = [head, `requested: ${selectionText(run)} · actual: ${actualText(run)}`, `tokens: ${tokens} · duration: ${duration}`];
+  const lines = [head, ...(run.previousRunId ? [`replaces run ${run.previousRunId}`] : []), `requested: ${selectionText(run)} · actual: ${actualText(run)}`, `tokens: ${tokens} · duration: ${duration}`];
   if ("result" in outcome) {
     const { result } = outcome;
     lines.push(`status: ${result.status}${result.status === "unstructured" ? " (the worker ended without submit_result; its last message, cut)" : ""}`);
@@ -324,6 +372,7 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
   } else {
     lines.push(`failure: ${outcome.failure.slice(0, RESULT_SUMMARY_LIMIT)}`);
   }
+  if (hint) lines.push(hint);
   lines.push("The full transcript stays in the run's thread.");
   return lines.join("\n");
 }
@@ -333,11 +382,43 @@ export interface WorkerOutcome {
   ok: boolean;
   reply: string;
   failure: string;
+  /** The worker's last message in the run's thread, when the turn failed:
+   * quoted in the next run's continuation note when the run made progress. */
+  lastText?: string;
+}
+
+/** A failed run the failure table keeps going (P1-16): parked until its
+ * account resets, or moving to the router's next candidate. */
+export type Recovery = { kind: "wait"; runId: string; until: number } | { kind: "reroute"; runId: string };
+
+/** What settle returns: the lead's report, or a recovery for the runtime to
+ * carry out (and nothing for the lead yet). */
+export type Settled = WorkerOutcome & { recovery?: Recovery };
+
+/** The router's next candidate for a failed run, before its thread exists. */
+export interface ReroutePlan {
+  runId: string;
+  botId: string;
+  title: string;
+  selection: ModelSelection;
+  decision: RouteDecisionDraft;
+}
+
+/** What the failure table needs beyond the runs: the account's quota
+ * headroom, the route each run was decided on, the ModelChange ledger and
+ * the pool's per-account marks. Without it every failure goes back to the
+ * lead. */
+export interface RecoveryDeps {
+  headroom(account: string): Headroom;
+  decisions: Pick<RouteDecisionStore, "get" | "record">;
+  modelChanges: Pick<ModelChangeLedger, "append">;
+  markUnavailable(key: PoolKey, reason: string): void;
 }
 
 export interface Delegations {
-  /** A queued run for a new delegated thread. */
-  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string }): Run;
+  /** A queued run for a new delegated thread. `request` is kept in process
+   * so a recovery can brief the next run the same way. */
+  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string }): Run;
   /** The handoff that will start the run, so a handoff that never starts
    * ends its run. */
   bindHandoff(runId: string, handoffId: string): void;
@@ -345,45 +426,93 @@ export interface Delegations {
   abandon(runId: string, why: string): void;
   /** The delegation run that owns this thread, in any status. */
   owning(threadId: string): Run | null;
-  /** The worker's turn is about to start. */
+  /** The worker's turn is about to start (a queued run, or a waiting one
+   * resuming). */
   starting(threadId: string): Run | null;
   /** The live run of this worker in this thread, if any. */
   live(threadId: string, botId: string): Run | null;
   /** The worker's submit_result. Refused unless its run is live. */
   submit(threadId: string, botId: string, result: DelegatedResult): Parsed<Run>;
   noteTokens(threadId: string, botId: string, input: number, output: number): void;
-  /** The worker's turn ended: finish the run, and what the lead reads in
-   * place of the raw reply. Null when the thread is no delegated run. */
-  settle(threadId: string, outcome: WorkerOutcome): WorkerOutcome | null;
+  /** What the engine said when the run's turn failed: its own words, and
+   * whether it could not even start. Read by settle. */
+  noteError(threadId: string, error: { message: string; setup: boolean }): void;
+  /** The worker's turn ended: finish the run and say what the lead reads in
+   * place of the raw reply, or keep it going (`recovery`). Null when the
+   * thread is no delegated run. */
+  settle(threadId: string, outcome: WorkerOutcome): Settled | null;
   /** A handoff ended without its turn running (dropped, expired, refused). */
   handoffEnded(handoffId: string, status: string, why: string | undefined): Run | null;
+  /** The router's next candidate for a run settle sent to reroute, or the
+   * lead's report when there is none (the run is then failed). */
+  planReroute(runId: string, world: RouterWorld, roles: readonly RolePolicy[]): { ok: true; plan: ReroutePlan } | { ok: false; report: string };
+  /** The rerouted run's thread exists: end the failed run, open the new one
+   * in that thread, record the decision and one `recovery` ModelChange of
+   * scope run. Returns the new run and its worker's first message. */
+  commitReroute(plan: ReroutePlan, threadId: string, canSubmit: boolean): { run: Run; message: string };
+  /** A waiting run's account has reset: the line its worker reads. */
+  resumeText(runId: string): string;
+  /** A recovery could not be carried out: the run fails with its class and
+   * the lead reads why. */
+  failRecovery(runId: string, why: string): string | null;
 }
 
 /** Whether an engine instance is signed out right now (the registry's last
  * snapshot); false when nothing says so. */
 export type EngineSignedOut = (instanceId: string) => boolean;
 
-export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedOut, now: () => number = Date.now): Delegations {
+/** What settle learned about a failure that recovery still needs. */
+interface PendingFailure {
+  failureClass: string;
+  failure: string;
+  progress: boolean;
+  lastText: string | null;
+}
+
+export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedOut, now: () => number = Date.now, recovery?: RecoveryDeps): Delegations {
   // In process only: a restart marks every unfinished run interrupted (the
   // runs boot pass), so nothing here has to outlive the process.
   const submitted = new Map<string, DelegatedResult>();
   const tokens = new Map<string, { input: number; output: number }>();
   const handoffs = new Map<string, string>();
+  const requests = new Map<string, DelegateRequest>();
+  const errors = new Map<string, { message: string; setup: boolean }>();
+  const pending = new Map<string, PendingFailure>();
 
   const owning = (threadId: string): Run | null => runs.list({ threadId, kind: "delegation" }).at(-1) ?? null;
   const forget = (runId: string) => {
     submitted.delete(runId);
     tokens.delete(runId);
+    requests.delete(runId);
+    errors.delete(runId);
+    pending.delete(runId);
     for (const [handoff, run] of handoffs) if (run === runId) handoffs.delete(handoff);
   };
   const durationOf = (run: Run): number | null => {
     const started = runs.transitions(run.id).find((transition) => transition.toStatus === "running");
     return started ? now() - started.at : null;
   };
+  const figuresOf = (run: Run): RunFigures => ({ tokens: tokens.get(run.id) ?? null, durationMs: durationOf(run) });
+  const keyOf = (run: Run): PoolKey => ({ instanceId: run.requested.instanceId, model: run.requested.model, variant: run.requested.variant ?? "" });
+
+  /** The failure table's action for a run that failed with this class. */
+  function actionFor(run: Run, failureClass: string): FailureAction {
+    const routed = run.roleId !== null && run.routeDecisionId !== null;
+    if (!recovery) return failureAction({ failureClass, headroom: null, routed: false });
+    const action = failureAction({ failureClass, headroom: recovery.headroom(run.requested.instanceId), routed });
+    // Only a run that ran can park; one that never started moves on.
+    return action.kind === "wait" && run.status !== "running" ? { kind: "reroute" } : action;
+  }
+
+  /** End a run as failed and write what the lead reads. */
+  function failWith(run: Run, failureClass: string, failure: string, reason: ReportReason | null, result?: DelegatedResult): string {
+    const failed = runs.transition(run.id, "failed", { failureClass, reason: failure.slice(0, 500), ...(result ? { result } : {}) });
+    return leadReport(failed, { failureClass, failure }, figuresOf(run), reason ? reportHint(reason, failed) : undefined);
+  }
 
   return {
-    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason }) {
-      return runs.create({
+    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId }) {
+      const run = runs.create({
         kind: "delegation",
         requested,
         selectionSource: selectionSource ?? "lead",
@@ -395,7 +524,10 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         sessionKey: threadId,
         ...(roleId ? { roleId } : {}),
         ...(reason ? { reason } : {}),
+        ...(previousRunId ? { previousRunId } : {}),
       });
+      if (request) requests.set(run.id, request);
+      return run;
     },
     bindHandoff(runId, handoffId) {
       handoffs.set(handoffId, runId);
@@ -408,7 +540,9 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
     owning,
     starting(threadId) {
       const run = owning(threadId);
-      return run?.status === "queued" ? runs.transition(run.id, "running", { reason: "dispatched" }) : null;
+      if (run?.status === "queued") return runs.transition(run.id, "running", { reason: "dispatched" });
+      if (run?.status === "waiting") return runs.transition(run.id, "running", { reason: "resumed after the quota reset" });
+      return null;
     },
     live(threadId, botId) {
       const run = runs.liveRunFor(threadId, botId);
@@ -427,37 +561,135 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       const sum = tokens.get(run.id) ?? { input: 0, output: 0 };
       tokens.set(run.id, { input: sum.input + input, output: sum.output + output });
     },
+    noteError(threadId, error) {
+      const run = owning(threadId);
+      if (run && (run.status === "running" || run.status === "queued")) errors.set(run.id, { message: error.message, setup: error.setup });
+    },
     settle(threadId, outcome) {
       const run = owning(threadId);
       if (!run || (run.status !== "running" && run.status !== "queued")) return null;
-      const figures: RunFigures = { tokens: tokens.get(run.id) ?? null, durationMs: durationOf(run) };
+      let keep = false;
       try {
         if (!outcome.ok) {
-          const failureClass = failureClassOf(outcome.failure, engineSignedOut(run.requested.instanceId));
+          const noted = errors.get(run.id);
+          // The engine's own words decide; a setup error they do not explain
+          // (no sign-in, quota or model problem) is an engine that could not start.
+          const said = failureClassOf(noted?.message ?? outcome.failure, engineSignedOut(run.requested.instanceId));
+          const failureClass = noted?.setup && (said === "unknown" || said === "terminal_exit") ? ENGINE_STARTUP_CLASS : said;
+          const failure = noted?.message ? `${outcome.failure}\n${noted.message}` : outcome.failure;
           const partial = submitted.get(run.id);
-          const failed = runs.transition(run.id, "failed", { failureClass, reason: outcome.failure.slice(0, 500), ...(partial ? { result: partial } : {}) });
-          return { ok: false, reply: "", failure: leadReport(failed, { failureClass, failure: outcome.failure }, figures) };
+          const action = actionFor(run, failureClass);
+          if (action.kind === "report") return { ok: false, reply: "", failure: failWith(run, failureClass, failure, action.reason, partial) };
+          keep = true;
+          // The handoff that started this turn is over; a later one (the
+          // resume, or the next run's) is bound when it is queued.
+          for (const [handoff, bound] of handoffs) if (bound === run.id) handoffs.delete(handoff);
+          // Progress is what the worker produced: a submitted result or
+          // output tokens. An engine's own error text in the thread is not.
+          const progress = Boolean(partial) || (tokens.get(run.id)?.output ?? 0) > 0;
+          pending.set(run.id, { failureClass, failure, progress, lastText: partial?.summary ?? (outcome.lastText?.trim() || null) });
+          if (action.kind === "wait") {
+            runs.transition(run.id, "waiting", { waitKind: "quota", reason: `quota: resumes at ${new Date(action.until).toISOString()}` });
+            return { ok: false, reply: "", failure, recovery: { kind: "wait", runId: run.id, until: action.until } };
+          }
+          if (failureClass === "unknown_model") recovery?.markUnavailable(keyOf(run), `the engine did not know ${run.requested.model} (run ${run.id})`);
+          return { ok: false, reply: "", failure, recovery: { kind: "reroute", runId: run.id } };
         }
         const result = submitted.get(run.id) ?? unstructuredResult(outcome.reply);
-        const finished = result.status === "failed"
-          ? runs.transition(run.id, "failed", { failureClass: "worker_reported", reason: "the worker reported failed", result })
-          : runs.transition(run.id, "succeeded", { result });
-        return { ok: true, reply: leadReport(finished, { result }, figures), failure: outcome.failure };
+        const workerClass = result.status === "failed" || result.status === "too_big" || result.status === "blocked" ? WORKER_FAILURE_CLASSES[result.status] : null;
+        if (workerClass) {
+          const failed = runs.transition(run.id, "failed", { failureClass: workerClass, reason: `the worker reported ${result.status}`, result });
+          return { ok: true, reply: leadReport(failed, { result }, figuresOf(run), reportHint("worker", failed)), failure: outcome.failure };
+        }
+        const finished = runs.transition(run.id, "succeeded", { result });
+        return { ok: true, reply: leadReport(finished, { result }, figuresOf(run)), failure: outcome.failure };
       } finally {
-        forget(run.id);
+        if (!keep) forget(run.id);
       }
     },
     handoffEnded(handoffId, status, why) {
       const runId = handoffs.get(handoffId);
       if (!runId) return null;
       const run = runs.get(runId);
+      // A handoff that resumes a waiting run ends that run too.
+      if (run?.status !== "queued" && run?.status !== "waiting") {
+        handoffs.delete(handoffId);
+        return null;
+      }
       forget(runId);
-      if (run?.status !== "queued") return null;
       if (status === "error") {
         const failure = why ?? "the handoff could not start";
         return runs.transition(runId, "failed", { failureClass: failureClassOf(failure, engineSignedOut(run.requested.instanceId)), reason: failure.slice(0, 500) });
       }
       return runs.transition(runId, "cancelled", { reason: `handoff ${status}${why ? `: ${why.slice(0, 400)}` : ""}` });
+    },
+    planReroute(runId, world, roles) {
+      const run = runs.get(runId);
+      const failed = pending.get(runId);
+      if (!run || !failed || (run.status !== "running" && run.status !== "queued")) return { ok: false, report: `run ${runId} has nothing to recover` };
+      const decision: RouteDecision | null = run.routeDecisionId ? recovery?.decisions.get(run.routeDecisionId) ?? null : null;
+      const role = roles.find((candidate) => candidate.roleId === run.roleId);
+      if (!decision || !role) {
+        const report = failWith(run, failed.failureClass, failed.failure, "no-role", submitted.get(runId));
+        forget(runId);
+        return { ok: false, report };
+      }
+      const chain = runs.list({ rootRunId: run.rootRunId }).filter((candidate) => candidate.id !== run.id);
+      const avoid = avoidedBy([...chain, { failureClass: failed.failureClass, requested: run.requested }]);
+      const rerouted = rerouteDecision(world, { failed: run, failureClass: failed.failureClass, role, profile: decision.profile, constraints: decision.constraints.related ? { related: decision.constraints.related } : {}, avoid });
+      if (!rerouted.ok) {
+        const report = failWith(run, NO_CANDIDATE_CLASS, `${failed.failure}\n${failed.failureClass}, then ${rerouted.text}`, null, submitted.get(runId));
+        forget(runId);
+        return { ok: false, report };
+      }
+      const chosen = rerouted.decision.chosen;
+      return {
+        ok: true,
+        plan: {
+          runId,
+          botId: run.botId ?? "",
+          title: requests.get(runId)?.title ?? `Run ${runId}`,
+          selection: { instanceId: chosen.instanceId, model: chosen.model, ...(chosen.variant ? { variant: chosen.variant } : {}) },
+          decision: rerouted.decision,
+        },
+      };
+    },
+    commitReroute(plan, threadId, canSubmit) {
+      const run = runs.get(plan.runId);
+      const failed = pending.get(plan.runId);
+      if (!run || !failed) throw new Error(`Run ${plan.runId} has no recovery in progress.`);
+      const request = requests.get(run.id);
+      runs.transition(run.id, "failed", { failureClass: failed.failureClass, reason: failed.failure.slice(0, 500), ...(submitted.has(run.id) ? { result: submitted.get(run.id) } : {}) });
+      const recorded = recovery?.decisions.record(plan.decision) ?? null;
+      const reason = `recovery: run ${run.id} failed (${failed.failureClass})`;
+      const next = runs.retryWith(run.id, {
+        requested: plan.selection,
+        selectionSource: "recovery",
+        threadId,
+        sessionKey: threadId,
+        ...(recorded ? { routeDecisionId: recorded.id } : {}),
+        reason,
+      });
+      const { frozen: _frozen, effort, ...was } = run.requested;
+      const from = { ...was, ...(effort !== undefined && isEffortLevel(effort) ? { effort } : {}) };
+      recovery?.modelChanges.append([{ scope: "run", scopeId: run.rootRunId, from, to: plan.selection, source: "recovery", actor: "failure-table", reason, runId: next.id }]);
+      if (request) requests.set(next.id, request);
+      const brief = request ? briefText(request, next.id, canSubmit) : `[Delegated run ${next.id}: ${plan.title}] Carry on with the work of run ${run.id}; its thread holds the brief.`;
+      const message = failed.progress ? `${brief}\n\n${continuationNote(run, failed.failureClass, failed.lastText)}` : brief;
+      forget(run.id);
+      return { run: next, message };
+    },
+    resumeText(runId) {
+      return resumeNote({ id: runId });
+    },
+    failRecovery(runId, why) {
+      const run = runs.get(runId);
+      if (!run || (run.status !== "running" && run.status !== "queued" && run.status !== "waiting")) return null;
+      const failed = pending.get(runId);
+      const failureClass = failed?.failureClass ?? (run.status === "waiting" ? "quota" : "unknown");
+      const report = failWith(run, failureClass, `${failed?.failure ?? ""}\n${why}`.trim(), null, submitted.get(runId));
+      forget(runId);
+      return report;
     },
   };
 }

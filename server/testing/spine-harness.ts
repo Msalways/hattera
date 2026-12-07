@@ -1,0 +1,224 @@
+// The real harness with the routing spine on and fake engines, for the
+// routing e2e suites (P1-16, P1-17). The same moves as delegate.e2e.test.ts:
+// a gated fake Claude holds every turn until the test writes
+// <gates>/<thread>.gate and dumps its launch under that thread id; tool calls
+// go through the agents proxy a live turn's engine was given; runs and
+// ledgers are read straight from hattera.db, read-only.
+import { spawn, type ChildProcess } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { expect } from "vitest";
+
+import { removeTempDir, waitForExit } from "./cleanup.ts";
+import { freePortBlock } from "./ports.ts";
+
+const SERVER_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
+const ROOT = join(SERVER_DIR, "..");
+export const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
+export const FAKE_ACP = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
+
+export interface SpineHarness {
+  home: string;
+  gates: string;
+  api(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<{ status: number; body: any }>;
+  /** Let a held turn on the gated engine finish. */
+  release(key: string): void;
+  dumpOf(key: string): { argv?: string[]; mcpConfig?: any } | undefined;
+  proxyCall(threadId: string, name: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }>;
+  createBot(name: string, instanceId: string, model: string): Promise<{ id: string; threadId: string; name: string }>;
+  botState(botId: string): Promise<any>;
+  taskOf(botId: string, threadId: string): Promise<any>;
+  messages(threadId: string): Promise<any[]>;
+  /** Send the lead a message and hold its turn open on the gated engine. */
+  holdLead(lead: { id: string; threadId: string }, text: string): Promise<void>;
+  pool(): Promise<any>;
+  /** Rows of hattera.db, read-only. */
+  query(sql: string, ...values: (string | number)[]): any[];
+  stop(): Promise<void>;
+}
+
+/** Start the server with `instances` beside the gated fake Claude (id
+ * `gated`). `prepare(home)` runs before the config is written, for files an
+ * instance reads. Resolves once `seededInstances` have entries in the pool. */
+export async function startSpineHarness(options: {
+  prefix: string;
+  instances: (home: string) => Record<string, unknown>;
+  seededInstances: number;
+}): Promise<SpineHarness> {
+  chmodSync(FAKE_CLAUDE, 0o755);
+  chmodSync(FAKE_ACP, 0o755);
+  const home = mkdtempSync(join(tmpdir(), options.prefix));
+  const gates = join(home, "gates");
+  const data = join(home, ".openmausbot");
+  mkdirSync(data, { recursive: true });
+  mkdirSync(gates, { recursive: true });
+  const gated = join(home, "gated-claude.mjs");
+  writeFileSync(gated, [
+    "#!/usr/bin/env node",
+    'import { readFileSync } from "node:fs";',
+    'import { join } from "node:path";',
+    'import { PassThrough } from "node:stream";',
+    'const at = process.argv.indexOf("--mcp-config");',
+    "let thread = null;",
+    "if (at >= 0) {",
+    "  try {",
+    '    const servers = JSON.parse(readFileSync(process.argv[at + 1], "utf8")).mcpServers ?? {};',
+    "    for (const server of Object.values(servers)) thread ??= server?.env?.OMB_THREAD_ID ?? null;",
+    "  } catch {}",
+    "}",
+    "const relay = new PassThrough();",
+    "const real = process.stdin;",
+    'Object.defineProperty(process, "stdin", { value: relay, configurable: true });',
+    "let decided = false;",
+    'let held = "";',
+    'real.on("data", (chunk) => {',
+    "  if (decided) { relay.write(chunk); return; }",
+    "  held += chunk;",
+    '  const nl = held.indexOf("\\n");',
+    "  if (nl === -1) return;",
+    '  const key = thread ?? "peer";',
+    `  process.env.FAKE_CLAUDE_SLOW_FINISH_GATE = join(${JSON.stringify(gates)}, key + ".gate");`,
+    `  process.env.FAKE_CLAUDE_DUMP = join(${JSON.stringify(gates)}, key + ".json");`,
+    `  process.env.FAKE_CLAUDE_PROMPTS = join(${JSON.stringify(gates)}, key + ".prompts.jsonl");`,
+    "  decided = true;",
+    "  relay.write(held);",
+    '  held = "";',
+    "});",
+    'real.on("end", () => relay.end());',
+    'process.env.FAKE_CLAUDE_MODE = "slow";',
+    `await import(${JSON.stringify(pathToFileURL(FAKE_CLAUDE).href)});`,
+  ].join("\n"), { mode: 0o700 });
+  writeFileSync(join(data, "config.json"), JSON.stringify({
+    threads: { maxConcurrentPerBot: 2 },
+    features: { routingSpine: true },
+    instances: { gated: { driver: "claudeAgent", displayName: "Gated fixture", config: { cli: gated } }, ...options.instances(home) },
+  }));
+  const port = await freePortBlock([0, 1]);
+  const base = `http://127.0.0.1:${port}`;
+  let stderr = "";
+  const child: ChildProcess = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
+    cwd: ROOT,
+    env: {
+      ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+      HOME: home,
+      USERPROFILE: home,
+      OMB_PORT: String(port),
+      OMB_WEBHOOK_PORT: String(port + 1),
+      OMB_LOOPBACK_TRUST: "owner",
+      OMB_TEST_HARNESS: "1",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  child.stderr!.on("data", (chunk) => (stderr += chunk));
+
+  const api: SpineHarness["api"] = async (method, path, body, headers = {}) => {
+    const response = await fetch(`${base}${path}`, body
+      ? { method, headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }
+      : { method, headers });
+    return { status: response.status, body: response.status === 204 ? null : await response.json() };
+  };
+  const dumpOf: SpineHarness["dumpOf"] = (key) => {
+    try {
+      return JSON.parse(readFileSync(join(gates, `${key}.json`), "utf8"));
+    } catch {
+      return undefined;
+    }
+  };
+  const liveToken = async (threadId: string) => {
+    await expect.poll(() => dumpOf(threadId)?.mcpConfig?.mcpServers?.agents?.env?.OMB_COMMS_TOKEN, { timeout: 15_000 }).toBeTruthy();
+  };
+  const proxyCall: SpineHarness["proxyCall"] = async (threadId, name, args) => {
+    await liveToken(threadId);
+    const server = dumpOf(threadId)!.mcpConfig.mcpServers.agents;
+    const proxy = spawn(server.command, server.args, { cwd: ROOT, env: { ...process.env, ...server.env }, stdio: ["pipe", "pipe", "pipe"] });
+    const lines = createInterface({ input: proxy.stdout });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await new Promise<any>((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`Mounted proxy ${name} timed out`)), 15_000);
+        lines.on("line", (line) => {
+          try {
+            const response = JSON.parse(line);
+            if (response.error) { reject(new Error(JSON.stringify(response.error))); return; }
+            if (response.id === 1) {
+              proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+              proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } }) + "\n");
+            }
+            if (response.id === 2) resolve(response.result);
+          } catch { reject(new Error("Mounted proxy returned malformed JSON")); }
+        });
+        proxy.once("error", reject);
+        proxy.once("exit", (code, signal) => reject(new Error(`Mounted proxy exited before replying: ${signal ?? code}`)));
+        proxy.stdin.on("error", reject);
+        proxy.stderr.resume();
+        proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "spine-fixture", version: "1" } } }) + "\n");
+      });
+      return { text: String(result?.content?.[0]?.text ?? ""), isError: result?.isError === true };
+    } finally {
+      clearTimeout(timer);
+      lines.close();
+      proxy.stdin.destroy();
+      await waitForExit(proxy, { signal: "SIGTERM" });
+    }
+  };
+  const bots = async () => (await api("GET", "/api/bots?messages=0")).body.bots as any[];
+  const botState = async (botId: string) => (await bots()).find((bot) => bot.id === botId);
+  const harness: SpineHarness = {
+    home,
+    gates,
+    api,
+    release: (key) => writeFileSync(join(gates, `${key}.gate`), "finish"),
+    dumpOf,
+    proxyCall,
+    async createBot(name, instanceId, model) {
+      const created = (await api("POST", "/api/bots", {})).body.bot;
+      const patched = await api("PATCH", `/api/bots/${created.id}`, { name, notifications: true, modelSelection: { instanceId, model } });
+      expect(patched.status).toBe(200);
+      return patched.body.bot as { id: string; threadId: string; name: string };
+    },
+    botState,
+    taskOf: async (botId, threadId) => (await botState(botId))?.tasks.find((task: any) => task.threadId === threadId),
+    messages: async (threadId) => (await api("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages as any[],
+    async holdLead(lead, text) {
+      await expect.poll(async () => Boolean((await botState(lead.id))?.busy), { timeout: 15_000 }).toBe(false);
+      rmSync(join(gates, `${lead.threadId}.gate`), { force: true });
+      rmSync(join(gates, `${lead.threadId}.json`), { force: true });
+      const sent = await api("POST", `/api/bots/${lead.id}/messages`, { text, threadId: lead.threadId });
+      expect(sent.status).toBe(202);
+      await liveToken(lead.threadId);
+    },
+    pool: async () => (await api("GET", "/api/routing/pool")).body,
+    query(sql, ...values) {
+      const db = new DatabaseSync(join(data, "hattera.db"), { readOnly: true });
+      try {
+        return db.prepare(sql).all(...values) as any[];
+      } finally {
+        db.close();
+      }
+    },
+    async stop() {
+      await waitForExit(child, { signal: "SIGTERM" });
+      await removeTempDir(home);
+    },
+  };
+
+  const deadline = Date.now() + 20_000;
+  for (;;) {
+    if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}: ${stderr}`);
+    try {
+      if ((await fetch(`${base}/api/health`)).status === 200) break;
+    } catch {}
+    if (Date.now() >= deadline) throw new Error(`server never became healthy: ${stderr}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const seeded = Date.now() + 30_000;
+  while (new Set(((await harness.pool()).entries ?? []).filter((entry: any) => entry.available).map((entry: any) => entry.instanceId)).size < options.seededInstances) {
+    if (Date.now() > seeded) throw new Error(`the pool never held ${options.seededInstances} engines: ${JSON.stringify(await harness.pool())}`);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  return harness;
+}

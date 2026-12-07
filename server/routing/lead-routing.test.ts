@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { EngineCapability, ModelPrice, PoolEntry, PoolKey, RolePolicy } from "../../shared/routing.ts";
-import { candidateId, leadLabel, policyFor, previewText, refusalText, requesterVendorOf, resolvePick, selectionSourceOf, verifiedKeys } from "./lead-routing.ts";
+import { candidateId, leadLabel, parsePreviewAsk, policyFor, previewRoute, previewText, refusalText, relatedRunOf, requesterVendorOf, resolvePick, selectionSourceOf, verifiedKeys } from "./lead-routing.ts";
 import { candidates, decide, UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import type { Run } from "./runs.ts";
 
@@ -191,5 +191,31 @@ describe("routed decisions for the lead (P1-14)", () => {
     expect(verified({ instanceId: "work-account", model: "house-mid", variant: "" })).toBe(true);
     expect(verified({ instanceId: "work-account", model: "house-top", variant: "" })).toBe(false);
     expect(verified({ instanceId: "work-account", model: "free-small", variant: "" })).toBe(false);
+  });
+});
+
+describe("verifier diversity from the lead (related_run, phase-1-slices section 10)", () => {
+  const verifier = role("verifier", { diversity: [{ differentFrom: "builder", level: "vendor", required: false }] });
+  const builderRun = (instanceId: string, model: string, overrides: Partial<Run> = {}) =>
+    ({ id: "run-b", kind: "delegation", roleId: "builder", requested: { instanceId, model, frozen: true }, ...overrides }) as Run;
+
+  it("names the related run's role, selection and vendor from the pool", () => {
+    const pool = fixture().pool;
+    expect(relatedRunOf("run-b", builderRun("work-account", "house-mid"), pool)).toEqual({ ok: true, value: { roleId: "builder", instanceId: "work-account", model: "house-mid", vendor: "vendor-a" } });
+    expect(relatedRunOf("run-x", null, pool)).toMatchObject({ ok: false, error: expect.stringContaining("There is no delegated run run-x") });
+    expect(relatedRunOf("run-b", builderRun("work-account", "house-mid", { roleId: null }), pool)).toMatchObject({ ok: false, error: expect.stringContaining("serves no role") });
+    expect(parsePreviewAsk({ role: "verifier", relatedRun: "run-b" })).toEqual({ ok: true, value: { role: "verifier", relatedRun: "run-b" } });
+  });
+
+  it("the builder run's vendor ranks below the others for the verifier, with a diversity note", () => {
+    const view = fixture();
+    const related = relatedRunOf("run-b", builderRun("work-account", "house-mid"), view.pool);
+    if (!related.ok) throw new Error(related.error);
+    const plain = previewRoute(view, [verifier], { role: "verifier" }, undefined);
+    const diverse = previewRoute(view, [verifier], { role: "verifier" }, undefined, related.value);
+    const top = (text: string) => /^1 ([0-9a-z]{5}) /m.exec(text)?.[1];
+    expect(plain.ok && top(plain.value)).toBe(candidateId({ instanceId: "work-account", model: "house-mid", variant: "" }));
+    expect(diverse.ok && top(diverse.value)).toBe(candidateId({ instanceId: "api-key", model: "metered-mid", variant: "" }));
+    expect(diverse.ok && diverse.value).toMatch(new RegExp(`${candidateId({ instanceId: "work-account", model: "house-mid", variant: "" })} .* diversity$`, "m"));
   });
 });

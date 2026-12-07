@@ -738,6 +738,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       ...(typeof args.bot_id === "string" ? { toBotId: args.bot_id } : {}),
       ...(typeof profile.tier === "string" ? { tier: profile.tier } : {}),
       ...(profile.high_risk === true ? { highRisk: true } : {}),
+      ...(typeof args.related_run === "string" ? { relatedRun: args.related_run } : {}),
     };
     const { ok, body: r } = await apiResponse("/api/internal/route-preview", { method: "POST", body: JSON.stringify(body) });
     if (!ok || r.error) return { text: `Couldn't preview that route: ${String(r.error ?? "unknown reason")}`, isError: true };
@@ -760,6 +761,8 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       ...(typeof args.high_risk === "boolean" ? { highRisk: args.high_risk } : {}),
     };
     for (const key of ["role", "tier", "effort", "reason"] as const) if (typeof args[key] === "string") body[key] = args[key];
+    if (typeof args.previous_run === "string") body.previousRun = args.previous_run;
+    if (typeof args.related_run === "string") body.relatedRun = args.related_run;
     const { ok, body: r } = await apiResponse("/api/internal/delegate", { method: "POST", body: JSON.stringify(body) });
     if (!ok || r.error) return { text: `Couldn't delegate that: ${String(r.error ?? "unknown reason")}`, isError: true };
     const requested = (r.requested ?? {}) as Record<string, Json>;

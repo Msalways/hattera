@@ -44,6 +44,20 @@ export interface NewRun {
   /** Why this run was asked for (a lead's reason), kept on its first
    * transition. */
   reason?: string;
+  /** The ended run this one redoes (a lead's re-delegation after a
+   * failure): linked as previous_run_id, in the same root. */
+  previousRunId?: string;
+}
+
+/** What a run on another selection may set beyond its selection: a fresh
+ * thread and session (P1-16 recovery), the decision that chose it, and why. */
+export interface NextSelection {
+  requested: RequestedSelection;
+  selectionSource: SelectionSource;
+  threadId?: string;
+  sessionKey?: string;
+  routeDecisionId?: string;
+  reason?: string;
 }
 
 export interface Run {
@@ -114,7 +128,7 @@ export interface RunStore {
    * session replaces an earlier answer, including with unknown. */
   recordActual(id: string, actual: ActualModel): Run;
   /** A new run on another selection, after `previousId` ended. */
-  retryWith(previousId: string, next: { requested: RequestedSelection; selectionSource: SelectionSource }): Run;
+  retryWith(previousId: string, next: NextSelection): Run;
   /** Boot pass: unfinished runs from an earlier boot become interrupted. */
   interruptStale(): Run[];
 }
@@ -275,8 +289,21 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     });
   }
 
+  /** The run a new one redoes, which must have ended. */
+  function endedPrevious(previousId: string): Run {
+    const previous = mustGet(previousId);
+    if (UNFINISHED.includes(previous.status)) throw new Error(`Run ${previousId} is still ${previous.status}; end it before starting a run on another selection.`);
+    return previous;
+  }
+
   return {
-    create: (input) => insert(input, null),
+    create(input) {
+      if (!input.previousRunId) return insert(input, null);
+      return inTransaction(db, () => {
+        const previous = endedPrevious(input.previousRunId!);
+        return insert(input, previous.id, previous.rootRunId);
+      });
+    },
     get,
     list(filter) {
       const clauses: string[] = [];
@@ -321,8 +348,9 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     },
     retryWith(previousId, next) {
       return inTransaction(db, () => {
-        const previous = mustGet(previousId);
-        if (UNFINISHED.includes(previous.status)) throw new Error(`Run ${previousId} is still ${previous.status}; end it before starting a run on another selection.`);
+        const previous = endedPrevious(previousId);
+        const threadId = next.threadId ?? previous.threadId;
+        const sessionKey = next.sessionKey ?? previous.sessionKey;
         return insert({
           kind: previous.kind,
           requested: next.requested,
@@ -330,8 +358,10 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
           ...(previous.parentRunId ? { parentRunId: previous.parentRunId } : {}),
           ...(previous.botId ? { botId: previous.botId } : {}),
           ...(previous.roleId ? { roleId: previous.roleId } : {}),
-          ...(previous.threadId ? { threadId: previous.threadId } : {}),
-          ...(previous.sessionKey ? { sessionKey: previous.sessionKey } : {}),
+          ...(threadId ? { threadId } : {}),
+          ...(sessionKey ? { sessionKey } : {}),
+          ...(next.routeDecisionId ? { routeDecisionId: next.routeDecisionId } : {}),
+          ...(next.reason ? { reason: next.reason } : {}),
         }, previous.id, previous.rootRunId);
       });
     },

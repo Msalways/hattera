@@ -559,13 +559,14 @@ import {
   currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, stopRoutingSpine, type RoutingSpine,
 } from "./routing/spine.ts";
-import { briefText, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type EngineFacts } from "./routing/delegate.ts";
-import { parsePreviewAsk, previewRoute, routerWorld } from "./routing/lead-routing.ts";
+import { briefText, checkRedo, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type EngineFacts, type Recovery } from "./routing/delegate.ts";
+import { parsePreviewAsk, previewRoute, relatedRunOf, routerWorld } from "./routing/lead-routing.ts";
 import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
 import { pickRoleBot, runsTodayOf } from "./routing/role-target.ts";
 import type { RouterWorld } from "./routing/router.ts";
 import { createModelChanges } from "./routing/model-changes.ts";
 import { createCatalogRefresher, registryCatalogSource } from "./routing/catalog-refresh.ts";
+import type { LeadTurn } from "./routing/lead.ts";
 import { installedPlaybookInstructions } from "./installed-playbooks.ts";
 import { createBotPackageExport, createLibraryPackageExport, createTeamPackageExport, picture as sharedPicture, TeamExportError, type ExportablePackageSkill, type TeamExportSkip } from "./package-export.ts";
 import { importPackageDocument, importTeamManifest, PackageImportError, type PackageImportDeps, type PackageImportResult } from "./package-import.ts";
@@ -8805,7 +8806,7 @@ bus.subscribe((event: RuntimeEvent) => {
       pushMessage({ role: "bot", kind: "activity", tool: { name: `notice: ${event.message.slice(0, 240)}`, ok: true } });
       break;
     case "runtime.error":
-      if (event.providerInstanceId) noteTurnError(event.providerInstanceId, event.message, event.quotaResetsAt);
+      noteTurnError({ instanceId: event.providerInstanceId, threadId: event.threadId, message: event.message, resetsAt: event.quotaResetsAt, setup: event.setup });
       if (errorTranscript(event.message).kind === "stopped") {
         pushStoppedTurn(event.turnId);
         break;
@@ -9163,6 +9164,8 @@ const delegationWatch = new Map<string, {
   oneWay?: boolean;
   /** An external runtime's handoff: record the receipt, never wake the source. */
   completionOwner?: "external";
+  /** Where the handed work started, for a delegated run's recovery (P1-16). */
+  origin?: WorkOrigin;
 }>();
 
 /** The card in this thread that is waiting on the person: an approval, a
@@ -9634,8 +9637,14 @@ function finalizeDelegationWatch(
   const watched = delegationWatch.get(threadId);
   if (!watched) return false;
   delegationWatch.delete(threadId);
-  // A delegated run (P1-08) reports its short structured result instead.
-  const settled = settleDelegatedRun(threadId, { ok, reply, failure: failureName });
+  // A delegated run (P1-08) reports its short structured result instead,
+  // or the failure table keeps it going (P1-16) and the lead hears later.
+  const lastText = ok ? undefined : store.activePath(threadId).findLast((m) => m.role === "bot" && m.kind === "text" && !m.from)?.text;
+  const settled = settleDelegatedRun(threadId, { ok, reply, failure: failureName, ...(lastText ? { lastText } : {}) });
+  if (settled?.recovery) {
+    recoverDelegatedRun(threadId, watched, settled.recovery);
+    return true;
+  }
   if (settled) ({ ok, reply, failure: failureName } = settled);
   const target = store.bot(watched.toBotId);
   const targetName = target?.name ?? watched.toBotName ?? watched.toBotId;
@@ -9771,6 +9780,68 @@ function finalizeDelegationWatch(
   return true;
 }
 
+/** P1-16: a delegated run the failure table keeps going, parked until its
+ * account resets or moved to the router's next candidate in a fresh thread
+ * on the same teammate. The handoff goes through the same queue as the
+ * lead's own delegate call. When the recovery cannot go on, the run fails
+ * and the lead reads why through this thread's watch, as for any failure. */
+function recoverDelegatedRun(threadId: string, watched: NonNullable<ReturnType<typeof delegationWatch.get>>, recovery: Recovery): void {
+  const spine = currentRoutingSpine();
+  const report = (text: string | null) => {
+    delegationWatch.set(threadId, watched);
+    finalizeDelegationWatch(threadId, false, "", text ?? "Delegated run could not recover");
+  };
+  const lead = watched.sourceBotId ? store.bot(watched.sourceBotId) : undefined;
+  const leadThreadId = watched.sourceThreadId;
+  if (!spine || !lead || !leadThreadId || !store.taskByThread(lead.id, leadThreadId)) {
+    return report(spine?.delegations.failRecovery(recovery.runId, "the delegating lead's conversation is gone") ?? null);
+  }
+  // The old handoff is over; check_delegation on it says where the work went.
+  if (watched.taskId) {
+    recordDelegationReceipt({ id: watched.taskId, sourceThreadId: leadThreadId, toBotId: watched.toBotId, toBotName: watched.toBotName ?? watched.toBotId,
+      status: "failed", result: recovery.kind === "wait" ? `Run ${recovery.runId} waits for its account's quota reset and resumes in the same thread.` : `Run ${recovery.runId} failed and continues as a new run; its result comes back when that run ends.` });
+  }
+  /** Queue the worker's turn in `targetThreadId` as a handoff from the lead's
+   * conversation, and start it now unless the lead is mid-turn. */
+  const handOff = (worker: BotRecord, targetThreadId: string, message: string): string | null => {
+    const queued = queueDelegation(commsBus, lead, { toBotId: worker.id, message, depth: 0, targetThreadId, oneWay: false, ...(watched.origin ? { origin: watched.origin } : {}) },
+      MAX_COMMS_DEPTH, leadThreadId);
+    if (queued.result !== "ok" || !queued.id) return null;
+    if (!threadBusy(lead.id, leadThreadId)) drainThreadDelegations(leadThreadId);
+    return queued.id;
+  };
+  if (recovery.kind === "wait") {
+    spine.waiter.schedule(recovery.runId, recovery.until, () => {
+      const worker = store.bot(watched.toBotId);
+      const handoff = worker && store.taskByThread(worker.id, threadId) ? handOff(worker, threadId, spine.delegations.resumeText(recovery.runId)) : null;
+      if (handoff) spine.delegations.bindHandoff(recovery.runId, handoff);
+      else report(spine.delegations.failRecovery(recovery.runId, "the run could not resume after its quota reset"));
+    });
+    return;
+  }
+  void (async () => {
+    const planned = spine.delegations.planReroute(recovery.runId, await spineRouterWorld(spine), spineRoles(spine));
+    if (!planned.ok) return report(planned.report);
+    const { plan } = planned;
+    const worker = store.bot(plan.botId);
+    const task = worker && !peerHandoffRefusal(lead, worker)
+      ? store.createTask(worker.id, plan.title, false, undefined, { botId: lead.id, name: lead.name, at: Date.now() }, undefined, plan.selection)
+      : null;
+    if (!worker || !task) return report(spine.delegations.failRecovery(recovery.runId, "the teammate can no longer take the run"));
+    threadStarters.set(task.threadId, openerFrom(leadThreadId));
+    applyDelegatedLevel(lead, leadThreadId, worker, task.threadId);
+    const canSubmit = registry.get(plan.selection.instanceId)?.adapter.capabilities.agentsMcp === true;
+    const next = spine.delegations.commitReroute(plan, task.threadId, canSubmit);
+    const handoff = handOff(worker, task.threadId, next.message);
+    if (!handoff) {
+      store.deleteTask(worker.id, task.threadId);
+      return report(spine.delegations.failRecovery(next.run.id, "the next run could not be queued"));
+    }
+    store.setTaskOpenedBy(worker.id, task.threadId, { botId: lead.id, name: lead.name, delegationId: handoff, at: Date.now() });
+    spine.delegations.bindHandoff(next.run.id, handoff);
+  })().catch((error) => report(spine.delegations.failRecovery(recovery.runId, error instanceof Error ? error.message : String(error))));
+}
+
 // A bot going in circles — the same call with the same arguments, over and
 // over in one turn — gets a chip at 5, 10 and 20 repeats. Observe and say
 // so; the human has Stop. Keyed on tool + arguments, so a bare tool name
@@ -9840,6 +9911,7 @@ const runDelegatedTurn: DelegationRunner = (toBotId, rawText, commsDepth, source
         startedAtMs: Date.now(),
         ...(oneWay ? { oneWay: true } : {}),
         ...(completionOwner ? { completionOwner } : {}),
+        origin,
       });
     }
     let failureReported = false;
@@ -10781,8 +10853,14 @@ async function startTurn(
   }
   // A thread whose own model can't run runs on its bot's from now on.
   healThreadModel(botId, threadId);
-  const bot = store.projectBotForTask(botId, threadId);
-  if (!bot) throw Object.assign(new Error("no such task"), { status: 404 });
+  const projected = store.projectBotForTask(botId, threadId);
+  if (!projected) throw Object.assign(new Error("no such task"), { status: 404 });
+  // The lead runs on its constant selection or a backup (P1-17), for this
+  // turn only: the bot's and the thread's models stay.
+  const leadTurn = leadTurnFor(botId, threadId);
+  if (leadTurn?.notice) store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `notice: ${leadTurn.notice}`, ok: true } });
+  if (leadTurn?.kind === "wait") throw Object.assign(new Error(leadTurn.error), { status: 409 });
+  const bot = leadTurn?.kind === "run" ? { ...projected, modelSelection: leadTurn.selection } : projected;
   // Routines and legacy peer delivery already have their own completion
   // owners. Only ordinary chats opt into this scheduler; its child turns
   // carry an exact node id rather than inheriting a routine's lifetime.
@@ -12032,7 +12110,7 @@ async function startTurn(
       const dispatch = await guardTurnDispatch(instance.adapter.sendTurn({
         threadId,
         botId: bot.id,
-        startupRecovery: cfg.automaticRecovery?.enabled === true &&
+        startupRecovery: cfg.automaticRecovery?.enabled === true && !spineSelectsTurn(bot.id, threadId) &&
           (opts?.automaticRecoveryIndex ?? 0) < ((liveBot ?? bot).fallback?.length || (cfg.automaticRecovery.backup ? 1 : 0)),
         text: withTurnClock(clock, withRecalled(recalled, dispatchContext.turnText)),
         ...(recalled ? { recalled } : {}),
@@ -12207,7 +12285,7 @@ async function startTurn(
         registry.get(candidate.instanceId)?.enabled &&
         (candidate.instanceId !== instanceId || candidate.model !== model));
       const backup = backups[nextIndex];
-      if (mayRecover && backup && current && (!opts?.cardContinuation || opts.coordination) &&
+      if (mayRecover && backup && current && !spineSelectsTurn(bot.id, threadId) && (!opts?.cardContinuation || opts.coordination) &&
           !directRequestOwners.get(threadId)?.stopped && !hasQueuedSteeredMessages(bot.id, threadId) &&
           JSON.stringify(current.modelSelection) === JSON.stringify(bot.modelSelection) &&
           (backup.instanceId !== instanceId || backup.model !== model) &&
@@ -17426,6 +17504,26 @@ async function spineRouterWorld(spine: RoutingSpine): Promise<RouterWorld> {
     pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now() });
 }
 const spineRoles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id) });
+const chiefBotIds = () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id);
+/** P1-17: what a lead's turn runs on (its constant or a backup), or null
+ * when the spine does not choose this turn's model. Bookkeeping never fails
+ * the turn: a store failure is logged and the turn runs as before. */
+function leadTurnFor(botId: string, threadId: string): LeadTurn | null {
+  const spine = currentRoutingSpine();
+  if (!spine || spineOwnsThread(threadId)) return null;
+  try {
+    return spine.leadTurns.forTurn(botId, syncedSpinePool(spine), { chiefBotIds: chiefBotIds() });
+  } catch (error) {
+    console.error(`[routing-spine] could not choose the lead's model for thread ${threadId}: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
+}
+/** The spine chooses this turn's model (a delegated run's frozen selection,
+ * or the lead's), so no bot fallback chain or automatic recovery applies. */
+function spineSelectsTurn(botId: string, threadId: string): boolean {
+  const spine = currentRoutingSpine();
+  return Boolean(spine) && (spineOwnsThread(threadId) || spine!.leadTurns.routes(botId, { chiefBotIds: chiefBotIds() }));
+}
 /** The selection a lead runs on in its conversation, for vendor neutrality. */
 const leadOwnSelection = (bot: BotRecord, threadId: string) => store.taskByThread(bot.id, threadId)?.modelSelection ?? bot.modelSelection;
 ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
@@ -20196,7 +20294,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!parsed.ok) return json(res, 400, { error: parsed.error });
         const from = internalSender;
         if (!connectorThread(from.id, internalCapability.threadId)) return json(res, 403, { error: "source conversation does not belong to sender" });
-        const preview = previewRoute(await spineRouterWorld(spine), spineRoles(spine), parsed.value, leadOwnSelection(from, internalCapability.threadId));
+        const world = await spineRouterWorld(spine);
+        const related = parsed.value.relatedRun ? relatedRunOf(parsed.value.relatedRun, spine.runs.get(parsed.value.relatedRun), world.pool) : null;
+        if (related && !related.ok) return json(res, 409, { error: related.error });
+        const preview = previewRoute(world, spineRoles(spine), parsed.value, leadOwnSelection(from, internalCapability.threadId), related?.value);
         return preview.ok ? json(res, 200, { text: preview.value }) : json(res, 409, { error: preview.error });
       }
       if (method === "POST" && path === "/api/internal/delegate") {
@@ -20231,7 +20332,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const target = store.bot(targetId);
         if (!target) return json(res, 404, { error: "no such bot" });
         if (target.id === from.id) return json(res, 409, { error: "delegate hands work to a teammate; open a job on yourself with start_thread" });
-        const routed = routeSelection(request, await spineRouterWorld(spine), spineRoles(spine), { botId: from.id, selection: leadOwnSelection(from, fromThreadId) }, engineFactsOf);
+        const redo = request.previousRun ? checkRedo(request.previousRun, spine.runs) : null;
+        if (redo && !redo.ok) return json(res, 409, { error: redo.error });
+        const world = await spineRouterWorld(spine);
+        const related = request.relatedRun ? relatedRunOf(request.relatedRun, spine.runs.get(request.relatedRun), world.pool) : null;
+        if (related && !related.ok) return json(res, 409, { error: related.error });
+        const routed = routeSelection(request, world, spineRoles(spine), { botId: from.id, selection: leadOwnSelection(from, fromThreadId) }, engineFactsOf, redo?.value, related?.value);
         if (!routed.ok) return json(res, 409, { error: routed.error });
         const selection = routed.value.selection;
         // Discovery can yield: the turn must still be live before anything is written.
@@ -20246,7 +20352,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
             const roleId = routed.value.roleId ?? request.role;
             runId = spine.delegations.open({ botId: target.id, threadId: task.threadId, requested: selection, selectionSource: routed.value.source,
-              ...(decision ? { routeDecisionId: decision.id } : {}), ...(roleId ? { roleId } : {}), ...(request.reason ? { reason: request.reason } : {}) }).id;
+              ...(decision ? { routeDecisionId: decision.id } : {}), ...(roleId ? { roleId } : {}), ...(request.reason ? { reason: request.reason } : {}),
+              request, ...(redo?.value ? { previousRunId: redo.value.run.id } : {}) }).id;
           },
           message: () => briefText(request, runId, canSubmit),
           onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
