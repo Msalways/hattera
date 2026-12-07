@@ -565,6 +565,7 @@ import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./
 import { pickRoleBot, runsTodayOf } from "./routing/role-target.ts";
 import type { RouterWorld } from "./routing/router.ts";
 import { createModelChanges } from "./routing/model-changes.ts";
+import type { LeadTurn } from "./routing/lead.ts";
 import { installedPlaybookInstructions } from "./installed-playbooks.ts";
 import { createBotPackageExport, createLibraryPackageExport, createTeamPackageExport, picture as sharedPicture, TeamExportError, type ExportablePackageSkill, type TeamExportSkip } from "./package-export.ts";
 import { importPackageDocument, importTeamManifest, PackageImportError, type PackageImportDeps, type PackageImportResult } from "./package-import.ts";
@@ -10833,8 +10834,14 @@ async function startTurn(
   }
   // A thread whose own model can't run runs on its bot's from now on.
   healThreadModel(botId, threadId);
-  const bot = store.projectBotForTask(botId, threadId);
-  if (!bot) throw Object.assign(new Error("no such task"), { status: 404 });
+  const projected = store.projectBotForTask(botId, threadId);
+  if (!projected) throw Object.assign(new Error("no such task"), { status: 404 });
+  // The lead runs on its constant selection or a backup (P1-17), for this
+  // turn only: the bot's and the thread's models stay.
+  const leadTurn = leadTurnFor(botId, threadId);
+  if (leadTurn?.notice) store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `notice: ${leadTurn.notice}`, ok: true } });
+  if (leadTurn?.kind === "wait") throw Object.assign(new Error(leadTurn.error), { status: 409 });
+  const bot = leadTurn?.kind === "run" ? { ...projected, modelSelection: leadTurn.selection } : projected;
   // Routines and legacy peer delivery already have their own completion
   // owners. Only ordinary chats opt into this scheduler; its child turns
   // carry an exact node id rather than inheriting a routine's lifetime.
@@ -12084,7 +12091,7 @@ async function startTurn(
       const dispatch = await guardTurnDispatch(instance.adapter.sendTurn({
         threadId,
         botId: bot.id,
-        startupRecovery: cfg.automaticRecovery?.enabled === true &&
+        startupRecovery: cfg.automaticRecovery?.enabled === true && !spineSelectsTurn(bot.id, threadId) &&
           (opts?.automaticRecoveryIndex ?? 0) < ((liveBot ?? bot).fallback?.length || (cfg.automaticRecovery.backup ? 1 : 0)),
         text: withTurnClock(clock, withRecalled(recalled, dispatchContext.turnText)),
         ...(recalled ? { recalled } : {}),
@@ -12259,7 +12266,7 @@ async function startTurn(
         registry.get(candidate.instanceId)?.enabled &&
         (candidate.instanceId !== instanceId || candidate.model !== model));
       const backup = backups[nextIndex];
-      if (mayRecover && backup && current && (!opts?.cardContinuation || opts.coordination) &&
+      if (mayRecover && backup && current && !spineSelectsTurn(bot.id, threadId) && (!opts?.cardContinuation || opts.coordination) &&
           !directRequestOwners.get(threadId)?.stopped && !hasQueuedSteeredMessages(bot.id, threadId) &&
           JSON.stringify(current.modelSelection) === JSON.stringify(bot.modelSelection) &&
           (backup.instanceId !== instanceId || backup.model !== model) &&
@@ -17475,6 +17482,26 @@ async function spineRouterWorld(spine: RoutingSpine): Promise<RouterWorld> {
     pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now() });
 }
 const spineRoles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id) });
+const chiefBotIds = () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id);
+/** P1-17: what a lead's turn runs on (its constant or a backup), or null
+ * when the spine does not choose this turn's model. Bookkeeping never fails
+ * the turn: a store failure is logged and the turn runs as before. */
+function leadTurnFor(botId: string, threadId: string): LeadTurn | null {
+  const spine = currentRoutingSpine();
+  if (!spine || spineOwnsThread(threadId)) return null;
+  try {
+    return spine.leadTurns.forTurn(botId, syncedSpinePool(spine), { chiefBotIds: chiefBotIds() });
+  } catch (error) {
+    console.error(`[routing-spine] could not choose the lead's model for thread ${threadId}: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
+}
+/** The spine chooses this turn's model (a delegated run's frozen selection,
+ * or the lead's), so no bot fallback chain or automatic recovery applies. */
+function spineSelectsTurn(botId: string, threadId: string): boolean {
+  const spine = currentRoutingSpine();
+  return Boolean(spine) && (spineOwnsThread(threadId) || spine!.leadTurns.routes(botId, { chiefBotIds: chiefBotIds() }));
+}
 /** The selection a lead runs on in its conversation, for vendor neutrality. */
 const leadOwnSelection = (bot: BotRecord, threadId: string) => store.taskByThread(bot.id, threadId)?.modelSelection ?? bot.modelSelection;
 ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),

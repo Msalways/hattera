@@ -9,6 +9,7 @@ import type { PlanUsageReport } from "../plan-usage.ts";
 import { actualModelOf, type ActualModel, type SessionStartedModel } from "./actual-model.ts";
 import { createDelegations, type Delegations, type EngineSignedOut, type Settled, type WorkerOutcome } from "./delegate.ts";
 import { createRunWaiter, type RunWaiter } from "./failures.ts";
+import { createLeadTurns, type LeadTurns } from "./lead.ts";
 import { createModelChangeLedger, type ModelChangeLedger, type V1ModelState } from "./model-changes.ts";
 import { createPoolStore, type PoolStore } from "./pool.ts";
 import { createAllowanceReader, createQuotaLedger, isQuotaFailure, routerHeadroom, type AllowanceReader, type QuotaLedger } from "./quota.ts";
@@ -36,6 +37,8 @@ export interface RoutingSpine {
   readonly modelChanges: ModelChangeLedger;
   /** Delegated runs parked on quota, resumed at their reset (P1-16). */
   readonly waiter: RunWaiter;
+  /** The lead's turns on its constant selection or its backups (P1-17). */
+  readonly leadTurns: LeadTurns;
   /** Runtime hook for every session.started: keeps the engine's answer for
    * the bot's session in the thread and writes it to that bot's live run.
    * Returns the run it wrote to, if any. */
@@ -215,6 +218,7 @@ function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore
     headroom: routerHeadroom(quota, () => roles.leadAccounts()),
     modelChanges,
     waiter,
+    leadTurns: createLeadTurns({ roles, quota, modelChanges }),
     onSessionStarted(event) {
       const actual = actualModelOf(event);
       sessions.set(key(event.threadId, event.botId), actual);
