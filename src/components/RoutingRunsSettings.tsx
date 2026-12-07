@@ -1,0 +1,106 @@
+// P1-20: the runs list. Each run shows what it asked for and what the engine
+// reported it ran; an engine that did not say shows "unknown", never the
+// requested model. Read from GET /api/routing/runs.
+import { useCallback, useEffect, useState } from "react";
+import { api, useStore } from "@/state/store";
+import { t } from "@/lib/i18n";
+import type { LocaleKey } from "@/locales";
+import { RUN_STATUSES, type RunActualSource, type RunSelectionSource, type RunStatusView, type RunsResponse, type RunView } from "../../shared/routing";
+import { errorText, useSelectionLabel } from "./ModelPoolSettings";
+import { Card } from "./SettingsPrimitives";
+
+const STATUS_KEYS: Record<RunStatusView, LocaleKey> = {
+  queued: "settings.routing.runs.status.queued",
+  running: "settings.routing.runs.status.running",
+  waiting: "settings.routing.runs.status.waiting",
+  succeeded: "settings.routing.runs.status.succeeded",
+  failed: "settings.routing.runs.status.failed",
+  cancelled: "settings.routing.runs.status.cancelled",
+  interrupted: "settings.routing.runs.status.interrupted",
+};
+const SOURCE_KEYS: Record<RunSelectionSource, LocaleKey> = {
+  lead: "settings.routing.runs.source.lead",
+  router_top: "settings.routing.runs.source.router_top",
+  owner_override: "settings.routing.runs.source.owner_override",
+  bot_default: "settings.routing.runs.source.bot_default",
+  recovery: "settings.routing.runs.source.recovery",
+};
+const ACTUAL_SOURCE_KEYS: Record<Exclude<RunActualSource, "unknown">, LocaleKey> = {
+  engine_reported: "settings.routing.runs.actualSource.engine_reported",
+  switch_acknowledged: "settings.routing.runs.actualSource.switch_acknowledged",
+};
+
+function Field({ name, children }: { name: string; children: React.ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <span className="text-ink-secondary">{name}: </span>
+      <span className="text-ink">{children}</span>
+    </div>
+  );
+}
+
+function RunRow({ run }: { run: RunView }) {
+  const { state } = useStore();
+  const label = useSelectionLabel();
+  const bot = run.botId ? state.bots.find((candidate) => candidate.id === run.botId)?.name ?? run.botId : null;
+  return (
+    <li data-run={run.id} className="rounded-lg bg-inset px-3 py-2 text-[12px]">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-medium text-ink">{t(STATUS_KEYS[run.status])}{run.failureClass ? ` (${run.failureClass})` : ""}</span>
+        <time className="text-ink-secondary" dateTime={new Date(run.createdAt).toISOString()}>{new Date(run.createdAt).toLocaleString()}</time>
+      </div>
+      <div className="mt-1 grid grid-cols-1 gap-x-4 gap-y-0.5 sm:grid-cols-2">
+        <Field name={t("settings.routing.runs.requested")}><span data-run-requested="" className="font-mono">{label(run.requested)}</span></Field>
+        <Field name={t("settings.routing.runs.actual")}>
+          <span data-run-actual="" className="font-mono">{run.actualSource === "unknown" || run.actualModel === null ? t("settings.routing.runs.unknown") : run.actualModel}</span>
+          {run.actualSource !== "unknown" && run.actualModel !== null && <span className="text-ink-secondary"> ({t(ACTUAL_SOURCE_KEYS[run.actualSource])})</span>}
+        </Field>
+        {bot && <Field name={t("settings.routing.runs.bot")}>{bot}</Field>}
+        {run.roleId && <Field name={t("settings.routing.runs.role")}>{run.roleId}</Field>}
+        <Field name={t("settings.routing.runs.selection")}>{t(SOURCE_KEYS[run.selectionSource])}</Field>
+        <Field name={t("settings.routing.runs.tokens")}>
+          {run.tokens ? t("settings.routing.runs.tokensValue", { input: run.tokens.input, output: run.tokens.output }) : t("settings.routing.runs.notReported")}
+        </Field>
+        {run.routeReason && <Field name={t("settings.routing.runs.reason")}>{run.routeReason}</Field>}
+        {run.failureClass && <Field name={t("settings.routing.runs.failure")}>{run.failureClass}</Field>}
+      </div>
+    </li>
+  );
+}
+
+export function RoutingRunsSettings() {
+  const [status, setStatus] = useState<RunStatusView | "">("");
+  const [runs, setRuns] = useState<RunView[] | null>(null);
+  const [error, setError] = useState("");
+  const load = useCallback(async (filter: RunStatusView | "") => {
+    setError("");
+    try {
+      const query = filter ? `?${new URLSearchParams({ status: filter })}` : "";
+      setRuns((await api<RunsResponse>(`/api/routing/runs${query}`)).runs);
+    } catch (cause) {
+      setError(errorText(cause));
+    }
+  }, []);
+  useEffect(() => {
+    void load(status);
+  }, [load, status]);
+  return (
+    <Card title={t("settings.routing.runs.title")} subtitle={t("settings.routing.runs.subtitle")}>
+      <div className="flex flex-wrap items-center gap-2">
+        <select value={status} aria-label={t("settings.routing.runs.status")}
+          onChange={(event) => setStatus(event.target.value as RunStatusView | "")}
+          className="cursor-pointer rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-[12px] text-ink">
+          <option value="">{t("settings.routing.runs.allStatuses")}</option>
+          {RUN_STATUSES.map((value) => <option key={value} value={value}>{t(STATUS_KEYS[value])}</option>)}
+        </select>
+        <button type="button" className="ui-button ui-button-sm rounded-lg" onClick={() => void load(status)}>{t("settings.routing.runs.refresh")}</button>
+      </div>
+      {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
+      {runs === null
+        ? !error && <p className="mt-3 text-[12px] text-ink-secondary">{t("settings.routing.runs.loading")}</p>
+        : runs.length === 0
+          ? <p className="mt-3 text-[12px] text-ink-secondary">{t("settings.routing.runs.empty")}</p>
+          : <ul className="mt-3 space-y-2">{runs.map((run) => <RunRow key={run.id} run={run} />)}</ul>}
+    </Card>
+  );
+}

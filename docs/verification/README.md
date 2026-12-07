@@ -42,6 +42,14 @@ Start a fixture in one terminal:
 node --experimental-strip-types scripts/control-hattera.ts launch
 ```
 
+To try the routing spine (Settings, Model routing: pool, roles and runs), add
+`--routing-spine`, and `--engines codex,opencode` for fake engines beside the
+fake Claude:
+
+```sh
+node --experimental-strip-types scripts/control-hattera.ts launch --routing-spine --engines codex,opencode
+```
+
 Run the foreground launcher directly rather than through `pnpm`; this ensures
 it receives Ctrl-C and can stop its child before removing the temporary data.
 

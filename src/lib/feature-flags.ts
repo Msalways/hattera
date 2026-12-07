@@ -1,7 +1,7 @@
 import { t } from "./i18n";
 
 export interface FeatureFlagConfig {
-  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; routinesInConversation?: boolean; llmThreadTitles?: boolean; skillsLibrary?: boolean };
+  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; routinesInConversation?: boolean; llmThreadTitles?: boolean; skillsLibrary?: boolean; routingSpine?: boolean };
   browserEngine?: { kind: "engine" | "unavailable"; reason?: string; installable?: boolean; installing?: boolean; installError?: string };
 }
 
@@ -71,4 +71,11 @@ export function llmThreadTitlesEnabled(config: FeatureFlagConfig | null | undefi
  * mirroring the server's skillsLibraryEnabled. */
 export function skillsLibraryEnabled(config: FeatureFlagConfig | null | undefined): boolean {
   return config?.features?.skillsLibrary === true;
+}
+
+/** The routing spine runs on this server (features.routingSpine in its
+ * config.json, read at boot): Settings offers Model routing only then, since
+ * its pool, roles and runs routes answer only then. */
+export function routingSpineRunning(config: FeatureFlagConfig | null | undefined): boolean {
+  return config?.features?.routingSpine === true;
 }
