@@ -61,6 +61,10 @@ export interface PoolStore {
   list(engines: readonly SelectableInstance[], context?: PoolContext): PoolResponse;
   /** The stored entry for a key, or null. */
   get(key: PoolKey): Omit<PoolEntry, "available" | "unavailableReason"> | null;
+  /** A selection v1 already used (P1-09's import): added with
+   * `added_reason = migration` and the unchecked middle tier when the pool
+   * has no entry for it. Returns whether it was added. */
+  addMigrated(key: PoolKey): boolean;
   /** Owner edits: tier labels, an entry's tier, removing or restoring one. */
   patch(patch: PoolPatch): PoolResponse["version"];
   version(): number;
@@ -182,7 +186,8 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         const found = offered(engines, context);
         const suggested = suggestTiers(found, current);
         const known = new Map(rows().map((entry) => [keyOf(entry.instance_id, entry.model, entry.variant), entry]));
-        const seededInstances = new Set([...known.values()].map((entry) => entry.instance_id));
+        // An entry the v1 import added does not count as the engine's seed.
+        const seededInstances = new Set([...known.values()].filter((entry) => entry.added_reason !== "migration").map((entry) => entry.instance_id));
         const added: PoolKey[] = [];
         const retiered: PoolKey[] = [];
         for (const { key, instanceId, option } of found) {
@@ -222,6 +227,23 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
     get(key) {
       const found = row(key);
       return found ? toEntry(found) : null;
+    },
+    addMigrated(key) {
+      if (!key.instanceId || !key.model) return false;
+      return inTransaction(db, () => {
+        if (row(key)) return false;
+        const at = now();
+        const labels = tiers();
+        // No catalog data here, so the tier is the unchecked middle one, as
+        // for a catalog model with no price.
+        const middle = labels[Math.floor((labels.length - 1) / 2)]!;
+        db.prepare(`INSERT INTO pool_entries (instance_id, model, variant, vendor, tier, tier_source, tier_basis, status, place,
+          added_at, added_reason, updated_at) VALUES (?, ?, ?, NULL, ?, 'suggested', 'no_price', 'in_pool', ?, ?, 'migration', ?)`)
+          .run(key.instanceId, key.model, key.variant, middle, HOST_PLACE, at, at);
+        // The pool's contents changed, but no catalog was seeded.
+        db.prepare("UPDATE pool_meta SET version = version + 1 WHERE id = 1").run();
+        return true;
+      });
     },
     patch(patch) {
       return inTransaction(db, () => {

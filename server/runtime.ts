@@ -560,6 +560,7 @@ import {
   spineOwnsThread, spineUsageFields, startRoutingSpine, stopRoutingSpine,
 } from "./routing/spine.ts";
 import { briefText, checkSelection, checkTarget, parseDelegateRequest, parseSubmittedResult } from "./routing/delegate.ts";
+import { createModelChanges } from "./routing/model-changes.ts";
 import { installedPlaybookInstructions } from "./installed-playbooks.ts";
 import { createBotPackageExport, createLibraryPackageExport, createTeamPackageExport, picture as sharedPicture, TeamExportError, type ExportablePackageSkill, type TeamExportSkip } from "./package-export.ts";
 import { importPackageDocument, importTeamManifest, PackageImportError, type PackageImportDeps, type PackageImportResult } from "./package-import.ts";
@@ -3595,7 +3596,7 @@ async function refreshUnsetModelSelections(instances?: readonly SelectableInstan
   const selection = withNewBotEffort(bootSelection, cfg.newBots?.effort,
     registry.get(bootSelection.instanceId)?.adapter.capabilities.effortLevels);
   for (const bot of store.bots) {
-    if (!bot.modelSelection.instanceId && !bot.modelSelection.model) store.applyModelDefault(bot.id, selection);
+    if (!bot.modelSelection.instanceId && !bot.modelSelection.model) modelChanges.change({ source: "policy", actor: "unset-model-fill", reason: "the bot had no model yet; the new-bot default filled it" }, () => store.applyModelDefault(bot.id, selection));
   }
 }
 
@@ -3613,7 +3614,8 @@ function moveOffTrialCredit(instances: readonly SelectableInstance[]): void {
   const own = instances.filter(instance => !selectionContext.company(instance.instanceId) && readyToRun(instance, selectionContext));
   const replacement = own.length ? selectDefaultModelSelection(own, undefined, selectionContext) : null;
   if (!replacement?.instanceId) return;
-  if (defaults) {
+  const moved = { source: "policy", actor: "trial-credit-move", reason: "the person's own engine can run here, so nothing runs on the trial credit" } as const;
+  if (defaults) modelChanges.change(moved, () => {
     // One write keeps both saved defaults on it (saveConfig syncs them), as moveOffComputerEngine does.
     const newBotDefaults = cfg.newBotDefaults && newBotDefaultsSchema.parse({
       ...cfg.newBotDefaults, profile: { ...cfg.newBotDefaults.profile, modelSelection: replacement },
@@ -3621,7 +3623,7 @@ function moveOffTrialCredit(instances: readonly SelectableInstance[]): void {
     saveConfig(newBotDefaults ? { newBotDefaults } : { defaultModelSelection: replacement });
     cfg.defaultModelSelection = replacement;
     if (newBotDefaults) cfg.newBotDefaults = newBotDefaults;
-  }
+  });
   if (onCredit(bootSelection)) bootSelection = replacement;
   const engine = registry.get(replacement.instanceId)?.displayName ?? replacement.instanceId;
   const line = (threadId: string) => store.appendMessage(threadId, { role: "bot", kind: "activity",
@@ -3631,9 +3633,9 @@ function moveOffTrialCredit(instances: readonly SelectableInstance[]): void {
     const moving = tasks.filter(task => onCredit(task.modelSelection ?? bot.modelSelection));
     if (!moving.length && !onCredit(bot.modelSelection)) continue;
     if (moving.some(task => threadBusy(bot.id, task.threadId))) continue;
-    if (onCredit(bot.modelSelection)) store.applyModelDefault(bot.id, replacement);
+    if (onCredit(bot.modelSelection)) modelChanges.change(moved, () => store.applyModelDefault(bot.id, replacement));
     const own = moving.filter(task => task.modelSelection !== undefined).map(task => task.threadId);
-    if (own.length) store.followBotModel(bot.id, own);
+    if (own.length) modelChanges.followBot(moved, bot.id, own);
     for (const task of moving) line(task.threadId);
   }
 }
@@ -3668,7 +3670,8 @@ async function moveOffComputerEngine(): Promise<void> {
     console.warn("[engines] the Computer engine was removed and no other engine is available yet; its bots move when one is");
     return;
   }
-  if (defaults) {
+  const retired = { source: "migration", actor: "computer-engine-removal", reason: "the Computer engine was removed" } as const;
+  if (defaults) modelChanges.change(retired, () => {
     // One write keeps both saved defaults on the replacement (saveConfig
     // syncs them), and the copies in memory follow at once, so a bot made
     // before the next start never lands on the removed engine.
@@ -3678,14 +3681,14 @@ async function moveOffComputerEngine(): Promise<void> {
     saveConfig(newBotDefaults ? { newBotDefaults } : { defaultModelSelection: replacement });
     cfg.defaultModelSelection = replacement;
     if (newBotDefaults) cfg.newBotDefaults = newBotDefaults;
-  }
+  });
   const instance = registry.get(replacement.instanceId);
   const engine = instance?.displayName ?? instance?.driverKind ?? replacement.instanceId;
-  const moves = store.retireInstances(removed, replacement, {
+  const moves = modelChanges.change(retired, () => store.retireInstances(removed, replacement, {
     driverKind: instance?.driverKind,
     canWorkOnCloud: canWorkOnCloud(cloudEngine(instance)),
     keepCloud: (bot) => boat.boatConfigured(cfg) && bot.cloudBackend !== "vps" && !inheritedTeamComputer(bot),
-  });
+  }));
   writeComputerEngineMoveLines(moves, (move) => {
     const bot = store.bot(move.botId);
     if (bot) store.appendMessage(move.threadId, { role: "bot", kind: "activity", tool: { name: computerEngineMoveText(move, bot.name, engine), ok: true } });
@@ -3867,7 +3870,8 @@ function healThreadModel(botId: string, threadId: string): void {
   // A delegated run's thread keeps the run's frozen selection; its failures
   // end the run and go back to the lead (P1-08), never to the bot's model.
   if (spineOwnsThread(threadId)) return;
-  if (!store.followBotModel(botId, [threadId], (from, to) => hostedModels?.resetTask(from, to) ?? {}).length) return;
+  if (!modelChanges.followBot({ source: "heal", actor: "healThreadModel", reason: `${modelName(own)} is not available here` },
+    botId, [threadId], (from, to) => hostedModels?.resetTask(from, to) ?? {}).length) return;
   store.appendMessage(threadId, { role: "bot", kind: "activity", tool: {
     name: `notice: This thread's model (${modelName(own)}) isn't available, so it now uses ${bot.name}'s model (${modelName(bot.modelSelection)}).`,
     ok: true,
@@ -4079,6 +4083,25 @@ const store = new Store(
   (selection) => withNewBotEffort(selection, cfg.newBots?.effort, registry.get(selection.instanceId)?.adapter.capabilities.effortLevels),
   (instanceId) => registry.cliTarget(instanceId)?.driverKind,
 );
+// Every model change goes through here (P1-09): recorded while the routing
+// spine is on, exactly as before while it is off.
+const modelChanges = createModelChanges({ store, workspaceDefault: () => cfg.defaultModelSelection, ledger: () => currentRoutingSpine()?.modelChanges ?? null });
+// Routing spine (features.routingSpine): hattera.db, its boot pass and the
+// v1 import, before any startup pass changes a model, so each is recorded.
+// Off boots never open or create hattera.db. A database this build cannot open
+// (newer schema, edited migration, failed migration) leaves the spine off
+// and every turn routes as before; the reason is logged.
+if (routingSpineEnabled(cfg)) {
+  try {
+    startRoutingSpine({ dataDir: DATA_DIR, appVersion: serverVersion(), engineSignedOut: (instanceId) => {
+      const engine = threadEngine(instanceId);
+      return engine ? signedOut(engine) : false;
+    }, readAllowance: () => loadPlanUsage({ accounts: planAccountsFromInstances(instanceConfigs(cfg)), refresh: true }),
+    v1Models: () => ({ bots: store.bots, workspaceDefault: cfg.defaultModelSelection, newBotDefault: cfg.newBotDefaults?.profile.modelSelection }) });
+  } catch (error) {
+    console.error(`[routing-spine] not started: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
 const teamComputers = new TeamComputers(join(DATA_DIR, "team-computers.json"), ENVIRONMENT_ID);
 let followupsReady = false;
 const sendSequencer = new SendSequencer();
@@ -4110,21 +4133,7 @@ for (const pending of startupCatalogs) {
   }, () => {});
 }
 store.seedIfEmpty();
-hostedModels?.reconcile(store);
-// Routing spine (features.routingSpine): hattera.db and its boot pass. Off
-// boots never open or create hattera.db. A database this build cannot open
-// (newer schema, edited migration, failed migration) leaves the spine off
-// and every turn routes as before; the reason is logged.
-if (routingSpineEnabled(cfg)) {
-  try {
-    startRoutingSpine({ dataDir: DATA_DIR, appVersion: serverVersion(), engineSignedOut: (instanceId) => {
-      const engine = threadEngine(instanceId);
-      return engine ? signedOut(engine) : false;
-    }, readAllowance: () => loadPlanUsage({ accounts: planAccountsFromInstances(instanceConfigs(cfg)), refresh: true }) });
-  } catch (error) {
-    console.error(`[routing-spine] not started: ${error instanceof Error ? error.message : String(error)}`);
-  }
-}
+modelChanges.change({ source: "migration", actor: "hosted-reconcile", reason: "the hosted workspace assigns its own models" }, () => hostedModels?.reconcile(store));
 // Skills library boot sweep (features.skillsLibrary): migrate per-bot
 // copies into the shared library and apply assignments. Flag-off boots
 // never enter this block, keeping per-bot behavior byte-identical.
@@ -4836,7 +4845,7 @@ function handleDesktopTrustedApprovalMessage(raw: unknown): boolean {
     const checked = checkedTaskModelSwitch(target, message.modelSelection, message.updateBotDefault, true, false, true);
     if (!checked.ok) { respond({ ok: false, error: checked.error }); return true; }
     try {
-      store.switchTaskModel(botId, threadId as string, checked.selection, message.updateBotDefault, true,
+      modelChanges.switchThreadModel({ source: "person", actor: "person" }, botId, threadId as string, checked.selection, message.updateBotDefault, true,
         hostedModels?.resetTask(target.modelSelection, checked.selection));
       const fresh = { ...wireBot(store.bot(botId)!), approvalMode: approvalModeFor(store.bot(botId)!) };
       broadcast({ kind: "bot", bot: fresh });
@@ -12172,9 +12181,8 @@ async function startTurn(
         if (!refusal && checked.ok && target) {
           try {
             assertWithinBudget(cfg, DATA_DIR);
-            store.switchTaskModel(bot.id, threadId, checked.selection, false, false, {
-              ...hostedModels?.resetTask(current.modelSelection, checked.selection), rewound: true,
-            });
+            modelChanges.switchThreadModel({ source: "recovery", actor: "automatic-recovery", reason: `${instance.displayName || instance.driverKind} could not start` },
+              bot.id, threadId, checked.selection, false, false, { ...hostedModels?.resetTask(current.modelSelection, checked.selection), rewound: true });
             store.appendMessage(threadId, { role: "bot", kind: "activity", tool: {
               name: `recovery: Automatic recovery: ${instance.displayName || instance.driverKind} could not start. Trying ${target.displayName || target.driverKind} · ${checked.selection.model} once in this thread.`, ok: true,
             } });
@@ -17354,7 +17362,7 @@ ROUTES.push(createUsageRoutes({
 ROUTES.push(createThreadModelRoutes({
   bot: (id) => store.bot(id),
   busy: (botId, threadId) => threadBusy(botId, threadId),
-  follow: (botId, threadIds) => store.followBotModel(botId, threadIds, (from, to) => hostedModels?.resetTask(from, to) ?? {}),
+  follow: (botId, threadIds) => modelChanges.followBot({ source: "person", actor: "person" }, botId, threadIds, (from, to) => hostedModels?.resetTask(from, to) ?? {}),
   // Like updateBotDefault on a thread: on a Cloud home, the owner's alone.
   mayChangeModel: (auth) => !CLOUD_HOME || cloudOwnerSession(auth),
   reply: (botId) => publicBot(store.bot(botId)!),
@@ -24963,7 +24971,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       const wasBusy = patch.approvalMode !== undefined && threadBusy(current.id, current.threadId);
       const task = patch.modelSelection
-        ? store.switchTaskModel(m[1], m[2], patch.modelSelection, body.updateBotDefault === true, body.resetApprovalToAsk === true,
+        ? modelChanges.switchThreadModel({ source: "person", actor: "person" }, m[1], m[2], patch.modelSelection, body.updateBotDefault === true, body.resetApprovalToAsk === true,
           { ...patch, ...hostedModels?.resetTask(current.modelSelection, patch.modelSelection) })!
         : store.patchTask(m[1], m[2], patch)!;
       // A level changed under a running turn is handed to the engine at once
