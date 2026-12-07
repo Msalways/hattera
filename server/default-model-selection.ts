@@ -60,7 +60,12 @@ const defaultModel = (instance: SelectableInstance) => instance.models.default.t
  * No engine is ever ranked by its name (invariant 1). With the owner's pool,
  * the candidates follow pool order (ownerOrder), then their configured
  * order. Without a pool there is no owner order: one candidate is the
- * choice, and with several, setup asks (an empty selection). */
+ * choice, and with several, setup asks. The configured order is not an
+ * owner order without a pool: the default fleet's order is the product's
+ * own list of engine ids, so choosing by it would rank engines by name.
+ * "Setup asks" is the empty selection, a state of its own
+ * (modelChoiceNeeded in shared/wire.ts): turns refuse it with
+ * MODEL_CHOICE_NEEDED and the app asks the owner for a model. */
 export function selectDefaultModelSelection(
   instances: readonly SelectableInstance[],
   preferred?: ModelSelection,

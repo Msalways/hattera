@@ -52,6 +52,17 @@ export interface ModelSelection {
   variant?: string;
 }
 
+/** The refusal code of a turn asked of a bot with no model chosen yet. */
+export const MODEL_CHOICE_NEEDED = "model_choice_needed";
+
+/** No engine chosen yet: a bot made while several engines could run and the
+ * owner had saved no default and set no pool order. Nothing ranks engines
+ * by name (invariant 1), so the owner picks; until then every turn is
+ * refused with MODEL_CHOICE_NEEDED and the app asks for a model. */
+export function modelChoiceNeeded(selection: ModelSelection | null | undefined): boolean {
+  return !selection?.instanceId.trim();
+}
+
 /** Which cloud computer backs computer: "cloud"; absent means Boat. */
 export type CloudBackend = "box" | "vps";
 

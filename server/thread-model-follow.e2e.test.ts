@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb, verificationServerEnvironment } from "../scripts/control-hattera.ts";
 import { waitForExit } from "./testing/cleanup.ts";
+import { STATIC_CLAUDE_MODELS } from "./drivers/claude.ts";
 
 const SPARE = "spare";
 const FAKE_CLI = fileURLToPath(new URL("./testing/fake-claude-cli.ts", import.meta.url));
@@ -50,6 +51,9 @@ async function withEngines(check: (fixture: Fixture) => Promise<void>) {
       FAKE_CLAUDE_PROMPTS: promptFile("claude"), ...(engines.claude === "signed-out" ? signedOut : {}),
     } };
     delete config.instances[SPARE];
+    // Several engines are ready and none is ranked by its name (P1-10): the
+    // fixture saves its default the way a person would, the fake Claude.
+    config.defaultModelSelection = { instanceId: "claude", model: STATIC_CLAUDE_MODELS.default };
     if (engines.spare !== "missing") {
       const configDir = join(dataDir, "spare-claude");
       mkdirSync(configDir, { recursive: true });

@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb, verificationServerEnvironment } from "../scripts/control-hattera.ts";
 import { waitForExit } from "./testing/cleanup.ts";
+import { STATIC_CLAUDE_MODELS } from "./drivers/claude.ts";
 
 const primary = { instanceId: "opencodeGo", model: "fixture/recovery" };
 const backup = { instanceId: "claude", model: "claude-sonnet-5" };
@@ -77,6 +78,10 @@ async function withRecoveryFixture(
       FAKE_CLAUDE_MODE: options.backupFails ? "not-logged-in" : "happy",
     };
     config.automaticRecovery = { enabled: options.enabled !== false, backup };
+    // Four engines are ready now and none is ranked by its name (P1-10):
+    // the fixture saves its default the way a person would, as
+    // launchVerificationServer does when it adds engines: the fake Claude.
+    config.defaultModelSelection = { instanceId: "claude", model: STATIC_CLAUDE_MODELS.default };
     writeFileSync(configPath, JSON.stringify(config));
     const log = openSync(logPath, "a", 0o600);
     server = spawn(process.execPath, ["--experimental-strip-types", fileURLToPath(new URL("./index.ts", import.meta.url))], {

@@ -9,6 +9,7 @@ import { readyToRun, selectDefaultModelSelection, withNewBotEffort, type Selecta
 import { ManagedDesktopPolicy } from "./managed-policy.ts";
 import { openHdb, type Hdb } from "./hdb/open.ts";
 import { createPoolStore, type PoolStore } from "./routing/pool.ts";
+import { modelChoiceNeeded } from "../shared/wire.ts";
 
 const codex = {
   instanceId: "codex",
@@ -92,6 +93,16 @@ describe("new bot default model selection", () => {
     // No owner order without the pool: setup asks instead of ranking engines.
     expect(selectDefaultModelSelection([codex, claude])).toEqual({ instanceId: "", model: "" });
     expect(selectDefaultModelSelection([claude, codex])).toEqual({ instanceId: "", model: "" });
+  });
+
+  it("leaves a bot in the choose-a-model state, never an engine picked by its place in the list", () => {
+    // The state turns refuse with MODEL_CHOICE_NEEDED and the app asks about.
+    expect(modelChoiceNeeded(selectDefaultModelSelection([codex, claude]))).toBe(true);
+    expect(modelChoiceNeeded(selectDefaultModelSelection([]))).toBe(true);
+    expect(modelChoiceNeeded(selectDefaultModelSelection([codex]))).toBe(false);
+    // A model id without an engine cannot route either.
+    expect(modelChoiceNeeded({ instanceId: " ", model: "codex-default" })).toBe(true);
+    expect(modelChoiceNeeded(undefined)).toBe(true);
   });
 
   it("treats a fully empty saved default as unset, but keeps incomplete choices intentional", () => {
