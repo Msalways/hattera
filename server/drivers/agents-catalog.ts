@@ -13,6 +13,7 @@
 import { CREDENTIAL_TARGETS } from "../../shared/credential-request.ts";
 import { OPTIONS_CARD_LIMITS, WATCHER_OPTIONS_CARD_BOT_ID } from "../../shared/options-card.ts";
 import { agentToolAnnotations } from "../agent-tool-policy.ts";
+import { roomThreadTools } from "./room-thread-tools.ts";
 
 /** Which tools a turn is shown. The harness decides each of these when it
  * builds the integration (server/index.ts agentsIntegration); the server
@@ -42,6 +43,9 @@ export interface CatalogProfile {
   /** The routing spine is on (server features.routingSpine): `delegate` is
    * offered. Off by default, so the catalog stays as it was. */
   routingSpine?: boolean;
+  /** Phase 1b: the lead's room thread tools are shown (features.taskThreads
+   * with the spine on, and the bot is bound to the lead role). */
+  taskThreads?: boolean;
   /** This turn is a delegated run's worker (P1-08): it is shown only
    * `submit_result`, and cannot delegate further. */
   delegatedRun?: boolean;
@@ -63,6 +67,7 @@ export function catalogProfileFromEnv(env: NodeJS.ProcessEnv): CatalogProfile {
     chief: env.OMB_CHIEF_OF_STAFF === "1",
     botId: env.OMB_BOT_ID ?? "",
     routingSpine: env.OMB_ROUTING_SPINE === "1",
+    taskThreads: env.OMB_TASK_THREADS === "1",
     delegatedRun: env.OMB_DELEGATED_RUN === "1",
   };
 }
@@ -1092,7 +1097,7 @@ const ROUTE_PREVIEW_TOOL = "route_preview";
 const SUBMIT_RESULT_TOOL = "submit_result";
 
 function catalogTools(profile: CatalogProfile) {
-  const ALL_TOOLS = toolDefinitions(profile.externalRuntime);
+  const ALL_TOOLS = [...toolDefinitions(profile.externalRuntime), ...roomThreadTools(profile)];
   if (profile.delegatedRun && !profile.externalRuntime) return ALL_TOOLS.filter((tool) => tool.name === SUBMIT_RESULT_TOOL);
   const TOOLS = ALL_TOOLS.filter((tool) => tool.name !== SUBMIT_RESULT_TOOL && ((tool.name !== DELEGATE_TOOL && tool.name !== ROUTE_PREVIEW_TOOL) || profile.routingSpine === true));
   const BOT_SCOPED_TOOLS = TOOLS.filter((tool) =>

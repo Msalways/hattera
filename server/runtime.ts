@@ -707,6 +707,8 @@ import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-overrides.ts";
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
 import { withRoomThreadFields, type RoomThreadHost } from "./routing/room-threads.ts";
+import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
+import { LEAD_ROLE } from "./routing/roles.ts";
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
 import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts";
@@ -2686,6 +2688,8 @@ function agentsIntegration(
       OMB_CHIEF_OF_STAFF: store.bot(botId)?.chiefOfStaff === true ? "1" : "0",
       // The routing spine's delegate tool (P1-08), only while it is on.
       ...(currentRoutingSpine() ? { OMB_ROUTING_SPINE: "1" } : {}),
+      // The lead's room thread tools (1b-02), only while task threads are on.
+      ...(roomThreadToolsMounted(botId) ? { OMB_TASK_THREADS: "1" } : {}),
     },
   };
 }
@@ -17764,6 +17768,26 @@ ROUTES.push(createRoutingRoomOverridesRoutes({ spine: () => currentRoutingSpine(
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createRoutingRoomThreadsRoutes({ host: roomThreadHost,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+/** 1b-02: the bots bound to the lead role. Throws when the roles cannot be read. */
+function roomLeadBots(): readonly string[] {
+  const spine = currentRoutingSpine();
+  return spine ? spineRoles(spine).find((role) => role.roleId === LEAD_ROLE)?.bots ?? [] : [];
+}
+/** The lead's room thread tools are shown to a bot bound to the lead role
+ * while task threads are on. Roles that cannot be read are logged and the
+ * tools are shown: each call then answers with the store's error, so the
+ * failure reaches the lead instead of the tools quietly going missing. */
+function roomThreadToolsMounted(botId: string): boolean {
+  if (!roomThreadHost.records()) return false;
+  try {
+    return roomLeadBots().includes(botId);
+  } catch (error) {
+    console.error(`[routing-spine] could not read the lead role for the room thread tools: ${error instanceof Error ? error.message : String(error)}`);
+    return true;
+  }
+}
+const roomThreadInternal = createRoomThreadInternal({ host: roomThreadHost, leadBots: roomLeadBots,
+  sourceOk: (botId, threadId) => Boolean(connectorThread(botId, threadId)) });
 ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createRoutingReportRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range), chiefBotIds,
@@ -20517,6 +20541,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const opened = openPeerHandoffThread(internalCapability, from, fromThreadId, owner, target, { title, message, oneWay, projectId });
         return json(res, opened.status, opened.body);
       }
+      // create_room_thread, update_task_card, close_room_thread (1b-02).
+      const roomThreadReply = await roomThreadInternal(method, path, readInternalBody, internalCapability);
+      if (roomThreadReply) return json(res, roomThreadReply.status, roomThreadReply.body);
       // delegate (P1-08): a handoff into a fresh thread on a teammate, frozen
       // on a model the lead chose from the pool, recorded as a run. The
       // checks are routing's (server/routing/delegate.ts); the thread and

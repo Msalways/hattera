@@ -1,7 +1,7 @@
-// Phase 1b acceptance, end to end: room thread records (1b-01) on the real
-// harness with the routing spine and features.taskThreads on, and a fake
-// engine. A second server with task threads off answers 409 and sends no
-// new fields.
+// Phase 1b acceptance, end to end: room thread records (1b-01) and the
+// lead's thread tools (1b-02) on the real harness with the routing spine and
+// features.taskThreads on, and a fake engine. A second server with task
+// threads off answers 409, sends no new fields and mounts no thread tools.
 //
 // Turns on the gated fake Claude are held open until the test writes their
 // gate (keyed by the room thread), so "a live run" is observed, not raced.
@@ -31,10 +31,10 @@ afterAll(async () => {
 });
 
 /** A room of two bots with two threads, the second one shown. */
-async function fixtureRoom(h: SpineHarness) {
+async function fixtureRoom(h: SpineHarness, names: [string, string] = ["Alpha", "Bravo"]) {
   const model = ((await h.pool()).entries as any[]).find((entry) => entry.instanceId === "gated" && entry.status === "in_pool").model as string;
-  const alpha = await h.createBot("Alpha", "gated", model);
-  const bravo = await h.createBot("Bravo", "gated", model);
+  const alpha = await h.createBot(names[0], "gated", model);
+  const bravo = await h.createBot(names[1], "gated", model);
   const created = await h.api("POST", "/api/groups", {
     name: "Feature room", memberIds: [alpha.id, bravo.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: alpha.id } },
   });
@@ -44,6 +44,19 @@ async function fixtureRoom(h: SpineHarness) {
   expect(second.status).toBe(201);
   return { groupId, alpha, bravo, shown: second.body.group.threadId as string };
 }
+/** A room turn of `name` held open in the thread; its agents proxy is that bot's tools. */
+async function holdRoomTurn(h: SpineHarness, groupId: string, threadId: string, name: string) {
+  rmSync(join(h.gates, `${threadId}.gate`), { force: true });
+  rmSync(join(h.gates, `${threadId}.json`), { force: true });
+  const sent = await h.api("POST", `/api/groups/${groupId}/messages`, { text: `@${name} plan the work`, threadId });
+  expect(sent.status, JSON.stringify(sent.body)).toBeLessThan(300);
+  await expect.poll(() => h.dumpOf(threadId)?.mcpConfig?.mcpServers?.agents?.env?.OMB_COMMS_TOKEN, { timeout: 20_000 }).toBeTruthy();
+  return h.dumpOf(threadId)!.mcpConfig.mcpServers.agents.env as Record<string, string>;
+}
+const bindLead = async (h: SpineHarness, botId: string) => {
+  const bound = await h.api("PATCH", "/api/routing/roles", { roles: [{ roleId: "lead", bots: [botId] }] });
+  expect(bound.status, JSON.stringify(bound.body)).toBe(200);
+};
 const groupOf = async (h: SpineHarness, groupId: string) => ((await h.api("GET", "/api/bots?messages=0")).body.groups as any[]).find((group) => group.id === groupId);
 
 posixOnly("room thread records (1b-01)", () => {
@@ -115,5 +128,56 @@ posixOnly("room thread records (1b-01)", () => {
     expect((await off.api("POST", `/api/routing/rooms/${groupId}/threads`, { kind: "task", title: "Export", card: CARD })).status).toBe(409);
     expect((await groupOf(off, groupId)).tasks).toHaveLength(2);
     expect(off.query("SELECT * FROM room_threads")).toEqual([]);
+  }, 60_000);
+});
+
+posixOnly("the lead's room thread tools (1b-02)", () => {
+  it("the lead opens a task thread with a card through its tools: row written, shown thread unchanged, no turn; a non-lead member is refused", async () => {
+    const { groupId, alpha: lead, shown } = await fixtureRoom(on, ["Lead", "Helper"]);
+    await bindLead(on, lead.id);
+    const env = await holdRoomTurn(on, groupId, shown, "Lead");
+    expect(env.OMB_TASK_THREADS).toBe("1");
+    const runsBefore = on.query("SELECT id FROM runs WHERE kind = 'room_turn'").length;
+
+    const opened = await on.proxyCall(shown, "create_room_thread", { kind: "task", title: "Export", card: { brief: "Add the export button", done_check: "pnpm test passes", open_questions: ["Which formats?"] } });
+    expect(opened.isError, opened.text).toBe(false);
+    const threadId = /\[thread id: ([\w-]+)\]/.exec(opened.text)?.[1] ?? "";
+    expect(opened.text).toBe(`Opened task thread #Export [thread id: ${threadId}]. No turn started; ask teammates there when it needs them.`);
+    expect(on.query("SELECT kind, status, created_by, card_version FROM room_threads WHERE thread_id = ?", threadId)).toEqual([{ kind: "task", status: "open", created_by: lead.id, card_version: 1 }]);
+    const room = await groupOf(on, groupId);
+    expect(room.threadId).toBe(shown);
+    expect(room.tasks.find((task: any) => task.threadId === threadId)).toMatchObject({ kind: "task", status: "open", hasCard: true, working: false });
+    expect((await on.messages(threadId)).map((message) => [message.kind, message.tool?.name, message.from?.botId])).toEqual([["activity", "Lead opened this task thread", lead.id]]);
+    expect(on.query("SELECT id FROM runs WHERE kind = 'room_turn' AND thread_id = ?", threadId)).toEqual([]);
+    expect(on.query("SELECT id FROM runs WHERE kind = 'room_turn'")).toHaveLength(runsBefore);
+
+    // A card edit and a close through the tools; then a closed card refuses an edit.
+    expect((await on.proxyCall(shown, "update_task_card", { thread_id: threadId, card: { brief: "CSV export", done_check: "pnpm test passes" } })).text).toBe("Card of #Export updated (version 2).");
+    expect((await on.proxyCall(shown, "close_room_thread", { thread_id: threadId, note: "shipped" })).isError).toBe(false);
+    const refused = await on.proxyCall(shown, "update_task_card", { thread_id: threadId, card: { brief: "again", done_check: "x" } });
+    expect(refused).toEqual({ isError: true, text: "Couldn't update that card: This thread is closed. Reopen it before editing its card." });
+    on.release(shown);
+    on.release("peer");
+
+    // A member not bound to the lead role: the tools are not shown, and the route refuses it with 403.
+    const other = await on.api("POST", `/api/groups/${groupId}/tasks`, { title: "Helper's thread" });
+    const helperThread = other.body.group.threadId as string;
+    const helperEnv = await holdRoomTurn(on, groupId, helperThread, "Helper");
+    expect(helperEnv.OMB_TASK_THREADS).toBeUndefined();
+    await expect(on.proxyCall(helperThread, "create_room_thread", { kind: "task", title: "Mine", card: { brief: "b", done_check: "d" } })).rejects.toThrow(/Unknown tool/);
+    const direct = await on.api("POST", "/api/internal/room-threads", { kind: "task", title: "Mine", card: { brief: "b", doneCheck: "d" } }, { authorization: `Bearer ${helperEnv.OMB_COMMS_TOKEN}` });
+    expect(direct.status).toBe(403);
+    expect(direct.body.error).toMatch(/Only the room's lead/);
+    on.release(helperThread);
+  }, 120_000);
+
+  it("with task threads off, the tools are not mounted", async () => {
+    const { groupId, alpha: lead, shown } = await fixtureRoom(off, ["Lead", "Helper"]);
+    await bindLead(off, lead.id);
+    const env = await holdRoomTurn(off, groupId, shown, "Lead");
+    expect(env.OMB_TASK_THREADS).toBeUndefined();
+    await expect(off.proxyCall(shown, "create_room_thread", { kind: "task", title: "Export", card: { brief: "b", done_check: "d" } })).rejects.toThrow(/Unknown tool/);
+    off.release(shown);
+    off.release("peer");
   }, 60_000);
 });
