@@ -142,6 +142,16 @@ export function endWhenStopped(watch: StopWatch): { giveUp(): void } {
   return { giveUp: () => end(!watch.stillRunning()) };
 }
 
+/** The outcome a room run ends with. A chat round reads a turn the engine
+ * ended early as settled (the room moves on), but the run records what
+ * happened: an interrupted turn was stopped, another early end failed with
+ * the engine's reason. */
+export function roomRunOutcome(outcome: string, engineEnd: { ok: boolean; stopReason?: string | null } | null): { outcome: string; reason?: string } {
+  if (outcome !== "settled" || !engineEnd || engineEnd.ok) return { outcome };
+  if (engineEnd.stopReason === "interrupted") return { outcome: "cancelled", reason: "stopped" };
+  return { outcome: "provider_failed", reason: engineEnd.stopReason || "the engine ended the turn early" };
+}
+
 export interface RoomTurns {
   /** The owner's override for this bot in this thread, or null. */
   override(threadId: string, botId: string): StoredOverride | null;

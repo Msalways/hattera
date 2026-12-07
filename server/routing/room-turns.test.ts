@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import type { PoolEntry, PoolResponse } from "../../shared/routing.ts";
 import { createModelChangeLedger, type ModelChangeLedger } from "./model-changes.ts";
-import { checkOverride, createRoomTurns, endWhenStopped, resolveRoomTurn, RoomOverrideError, roomRunEnd, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurns } from "./room-turns.ts";
+import { checkOverride, createRoomTurns, endWhenStopped, resolveRoomTurn, RoomOverrideError, roomRunEnd, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurns } from "./room-turns.ts";
 import { createRunStore, type RunStore } from "./runs.ts";
 
 const opened: Hdb[] = [];
@@ -192,6 +192,16 @@ describe("room runs on their own sessions, and a timed-out run's stop (P1-22)", 
     const run = rooms.start("thread-t", "bot-a", rooms.plan("thread-t", "bot-a", botDefault), { ownSession: true })!;
     rooms.end(run.id, "timed_out", TIMED_OUT_STILL_STOPPING);
     expect(runs.transitions(run.id).at(-1)).toMatchObject({ toStatus: "failed", reason: TIMED_OUT_STILL_STOPPING });
+  });
+});
+
+describe("a room run's end records how the engine ended the turn (P1-22)", () => {
+  it("a stopped turn is cancelled and an early engine end fails, even when the round reads them as settled", () => {
+    expect(roomRunOutcome("settled", { ok: true })).toEqual({ outcome: "settled" });
+    expect(roomRunOutcome("settled", null)).toEqual({ outcome: "settled" });
+    expect(roomRunOutcome("settled", { ok: false, stopReason: "interrupted" })).toEqual({ outcome: "cancelled", reason: "stopped" });
+    expect(roomRunOutcome("settled", { ok: false, stopReason: "error" })).toEqual({ outcome: "provider_failed", reason: "error" });
+    expect(roomRunOutcome("timed_out", { ok: false, stopReason: "interrupted" })).toEqual({ outcome: "timed_out" });
   });
 });
 
