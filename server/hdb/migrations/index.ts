@@ -1,0 +1,6 @@
+// Every hattera.db migration, in order. Numbers are reserved per slice
+// (rnd/phase-1-slices.md section 3); never edit one that has shipped.
+import type { HdbMigration } from "../migrate.ts";
+import { migration0001Meta } from "./0001_meta.ts";
+
+export const HDB_MIGRATIONS: readonly HdbMigration[] = [migration0001Meta];

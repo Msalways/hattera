@@ -212,6 +212,7 @@ import {
   browserEngineAttachCdpUrl,
   DATA_DIR,
   skillsLibraryEnabled,
+  routingSpineEnabled,
   EVENTS_DIR,
   NATIVE_DIR,
   customMcpServers,
@@ -554,6 +555,7 @@ import {
 } from "./skill-library.ts";
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
+import { startRoutingSpine, stopRoutingSpine } from "./routing/spine.ts";
 import { installedPlaybookInstructions } from "./installed-playbooks.ts";
 import { createBotPackageExport, createLibraryPackageExport, createTeamPackageExport, picture as sharedPicture, TeamExportError, type ExportablePackageSkill, type TeamExportSkip } from "./package-export.ts";
 import { importPackageDocument, importTeamManifest, PackageImportError, type PackageImportDeps, type PackageImportResult } from "./package-import.ts";
@@ -4068,6 +4070,17 @@ for (const pending of startupCatalogs) {
 }
 store.seedIfEmpty();
 hostedModels?.reconcile(store);
+// Routing spine (features.routingSpine): hattera.db and its boot pass. Off
+// boots never open or create hattera.db. A database this build cannot open
+// (newer schema, edited migration, failed migration) leaves the spine off
+// and every turn routes as before; the reason is logged.
+if (routingSpineEnabled(cfg)) {
+  try {
+    startRoutingSpine({ dataDir: DATA_DIR, appVersion: serverVersion() });
+  } catch (error) {
+    console.error(`[routing-spine] not started: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
 // Skills library boot sweep (features.skillsLibrary): migrate per-bot
 // copies into the shared library and apply assignments. Flag-off boots
 // never enter this block, keeping per-bot behavior byte-identical.
@@ -27395,6 +27408,7 @@ const gracefulShutdown = createGracefulShutdown({
         exitCode = 1;
       }
       closeMessageDb();
+      stopRoutingSpine();
       if (PG_RUNTIME) {
         try {
           await PG_RUNTIME.bridge.close();
