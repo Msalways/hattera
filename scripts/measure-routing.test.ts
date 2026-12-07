@@ -15,8 +15,9 @@ import { DATA_DIR } from "../server/config.ts";
 import { appendMessage, closeMessageDb } from "../server/message-db.ts";
 import type { Message } from "../server/store.ts";
 import { appendUsage, flushUsageLedger, type UsageRow } from "../server/usage-ledger.ts";
+import { buildReportFixture, expectedReport, LEAD_BOT, WINDOW, type ReportFixture } from "../server/testing/routing-report-fixture.ts";
 import { failedTurnTool } from "../shared/failed-turn.ts";
-import { MeasureRoutingError, measureRouting, renderMarkdown } from "./measure-routing.ts";
+import { MeasureRoutingError, measureRouting, renderMarkdown, runCli } from "./measure-routing.ts";
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "measure-routing.ts");
 
@@ -235,6 +236,13 @@ describe("measure-routing on a fixture data folder", () => {
     expect(() => measureRouting({ dataDir: DATA_DIR, leadBots: ["nobody"] })).toThrow(MeasureRoutingError);
   });
 
+  it("has no routing report without a hattera.db, and keeps the baseline title", () => {
+    const report = measureRouting({ dataDir: DATA_DIR });
+    expect(report.routing).toBeNull();
+    expect(report.window).toBeNull();
+    expect(renderMarkdown(report).split("\n")[0]).toBe("# Hattera routing baseline");
+  });
+
   it("renders every metric in the Markdown report", () => {
     const text = renderMarkdown(measureRouting({ dataDir: DATA_DIR, factoryDir: factory.root }));
     for (const heading of ["Lead prefix tokens", "Tokens per dispatch", "Vendor share", "Context and quota limit hits per week"]) {
@@ -272,5 +280,59 @@ describe("measure-routing refuses", () => {
     const bare = mkdtempSync(join(tmpdir(), "measure-bare-"));
     writeFileSync(join(bare, "bots.json"), JSON.stringify(BOTS.map(({ chiefOfStaff: _chief, ...bot }) => bot)));
     expect(() => measureRouting({ dataDir: bare })).toThrow(/--lead-bot/);
+  });
+});
+
+// P1-25: the same script on a data folder with a hattera.db gives the routing
+// report, figure for figure the table the report's own test checks.
+describe("measure-routing on a data folder with a hattera.db", () => {
+  let folder: string;
+  let fixture: ReportFixture;
+
+  beforeAll(async () => {
+    folder = mkdtempSync(join(tmpdir(), "measure-routing-v2-"));
+    fixture = buildReportFixture(folder);
+    for (const usage of fixture.usage) void appendUsage(folder, usage);
+    await flushUsageLedger(folder);
+    writeFileSync(join(folder, "bots.json"), JSON.stringify([
+      { id: LEAD_BOT, name: "Lead", chiefOfStaff: true },
+      ...["builder-1", "builder-2", "verifier-1", "mech-1", "loose-bot"].map((id) => ({ id, name: id })),
+    ]));
+  });
+
+  it("reports the routing figures over the window given", () => {
+    const report = measureRouting({ dataDir: folder, since: WINDOW.since, until: WINDOW.until });
+    expect(report.routing).toEqual(expectedReport(fixture));
+    // The baseline metrics read the same window.
+    expect(report.window).toEqual({ since: WINDOW.since, until: WINDOW.until });
+    expect(report.usage.rows).toBe(fixture.usage.length - 1);
+    expect(report.leadPrefix).toMatchObject({ leadTurns: 5, turnsWithPromptBytes: 4, meanStableBytes: 8_000 });
+  });
+
+  it("without --since, the routing report starts at hattera.db's first boot", () => {
+    const report = measureRouting({ dataDir: folder });
+    expect(report.window).toBeNull();
+    expect(report.routing?.window.sinceSource).toBe("first_boot");
+    expect(report.routing?.delegations).toEqual({ runs: 32, briefs: 28 });
+  });
+
+  it("prints every section from the command line, reads nothing it should not change, and writes no em dash", () => {
+    const before = snapshot(folder);
+    const cli = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", SCRIPT, folder, "--since", "2026-11-02", "--until", String(WINDOW.until)], { encoding: "utf8" });
+    expect(cli.status, cli.stderr).toBe(0);
+    for (const heading of ["# Hattera routing measurement", "Window for metrics 1 to 4", "# Routing report (hattera.db)", "Quota limit hits per week (exact)",
+      "Runs per role per tier", "Premium runs (top)", "Lead overrides of the top candidate", "Vendor share per role", "first try `done`"]) {
+      expect(cli.stdout).toContain(heading);
+    }
+    expect(cli.stdout).toContain("| unknown | 1 | 20.0% |");
+    expect(cli.stdout).toContain("**rate 62.5%**");
+    expect(cli.stdout).toContain("needs the long context");
+    expect(cli.stdout).not.toContain("\u2014");
+    expect(snapshot(folder)).toEqual(before);
+  });
+
+  it("refuses a window bound it cannot read, and a window that ends before it starts", () => {
+    expect(runCli([folder, "--since", "last week"])).toMatchObject({ code: 2, stderr: expect.stringContaining("--since takes a date") });
+    expect(runCli([folder, "--since", "2026-11-10", "--until", "2026-11-01"])).toMatchObject({ code: 2, stderr: expect.stringContaining("--since is after --until") });
   });
 });

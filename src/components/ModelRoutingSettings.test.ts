@@ -1,14 +1,15 @@
 // @vitest-environment happy-dom
 // P1-20: the Model routing page. Pool entries grouped by tier with the
 // suggestions to check first, remove and restore, tier edits, the roles
-// editor, the lead's selection and backup list, and the runs list. Every
+// editor, the lead's selection and backup list, the runs list and the
+// routing report (P1-25). Every
 // request goes to an in-process fake of the routing API; names of engines,
 // models and bots are neutral placeholders from that fake, never the UI's.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { PoolEntry, PoolResponse, RolePolicy, RolesResponse, RunView, RunsResponse } from "../../shared/routing";
+import type { PoolEntry, PoolResponse, RolePolicy, RolesResponse, RoutingReportResponse, RunView, RunsResponse } from "../../shared/routing";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -51,6 +52,7 @@ const runView = (overrides: Partial<RunView> & Pick<RunView, "id">): RunView => 
 let pool: PoolResponse;
 let roles: RolesResponse;
 let runs: RunsResponse;
+let report: RoutingReportResponse;
 
 function fakeServer(path: string, method: string, body: any): unknown {
   if (path === "/api/routing/pool" && method === "GET") return pool;
@@ -75,6 +77,7 @@ function fakeServer(path: string, method: string, body: any): unknown {
     return roles;
   }
   if (path.startsWith("/api/routing/runs")) return runs;
+  if (path.startsWith("/api/routing/report")) return report;
   throw new Error(`unexpected ${method} ${path}`);
 }
 
@@ -108,6 +111,26 @@ beforeEach(async () => {
       runView({ id: "run-known", requested: { instanceId: "engine-2", model: "model-free" }, actualModel: "model-free-reported", actualSource: "engine_reported",
         selectionSource: "lead", chosenBy: "lead-override", routeReason: "bigger context", status: "failed", failureClass: "quota", tokens: { input: 1200, output: 34 } }),
     ],
+  };
+  const select = (instanceId: string, model: string, tier: string | null) => ({ instanceId, model, variant: "", tier });
+  report = {
+    window: { since: Date.UTC(2026, 10, 2), until: Date.UTC(2026, 10, 16), sinceSource: "first_boot" },
+    tiers: pool.tiers,
+    premiumTier: "premium",
+    leadBots: ["bot-a"],
+    leadPrefix: { leadTurns: 5, turnsWithPromptBytes: 4, meanStableBytes: 8_000, meanStableTokens: 2_000 },
+    delegations: { runs: 30, briefs: 26 },
+    limits: [{ week: "2026-11-02", quotaLimitErrors: 3, quotaFailedRuns: 2 }],
+    runsByRoleTier: [{ roleId: "builder", tier: "standard", runs: 11, succeeded: 7, failed: 3, other: 1 }, { roleId: null, tier: null, runs: 1, succeeded: 1, failed: 0, other: 0 }],
+    premiumRuns: [{ runId: "run-p", roleId: "builder", botId: "bot-a", selection: select("engine-2", "model-mine", "premium"), selectionSource: "lead",
+      reason: "large refactor", createdAt: 1, status: "failed", failureClass: "worker_reported", resultStatus: "failed" }],
+    overrides: { decisions: 27, overridden: [{ decisionId: "d-1", roleId: "verifier", decidedAt: 1, chosen: select("engine-2", "model-mine", "premium"),
+      top: select("engine-1", "model-priced", "standard"), reason: "high-risk auth change", runId: "run-o", outcome: { status: "succeeded", failureClass: null, resultStatus: "done" } }] },
+    vendorShare: [{ roleId: "lead", total: { turns: 5, tokens: 7_500 }, vendors: [
+      { vendor: "vendor-x", turns: 4, input: 5_000, output: 1_500, cachedInput: 0, tokens: 6_500, turnShare: 0.8, tokenShare: 6_500 / 7_500 },
+      { vendor: null, turns: 1, input: 1_000, output: 0, cachedInput: 0, tokens: 1_000, turnShare: 0.2, tokenShare: 1_000 / 7_500 },
+    ] }],
+    workerSuccess: { briefs: 26, finished: 24, firstTryDone: 15, rate: 15 / 24, byRole: [{ roleId: "builder", briefs: 11, finished: 9, firstTryDone: 5, rate: 5 / 9 }] },
   };
   server.calls.length = 0;
   server.handle = fakeServer;
@@ -226,6 +249,28 @@ describe("Model routing settings", () => {
   it("filters runs by status through the runs API", async () => {
     await choose(q<HTMLSelectElement>('select[aria-label="Run status"]')!, "failed");
     expect(server.calls.filter((call) => call.path.startsWith("/api/routing/runs")).at(-1)!.path).toBe("/api/routing/runs?status=failed");
+  });
+
+  it("shows the routing report from the report API, with its window and an unnamed vendor as unknown", () => {
+    const section = q("[data-report]")!;
+    expect(section.querySelector("[data-report-window]")!.textContent).toContain("when model routing first ran");
+    expect(section.querySelector("[data-report-success]")!.textContent).toBe("Done on the first try: 15 of 24 ended briefs (62.5%).");
+    const cells = (name: string) => [...section.querySelectorAll(`[data-report-table="${name}"] tbody tr`)].map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent));
+    expect(cells("vendors")).toEqual([["lead", "vendor-x", "4", "80.0%", "86.7%"], ["lead", "unknown", "1", "20.0%", "13.3%"]]);
+    expect(cells("role-tier")).toEqual([["builder", "standard", "11", "7", "3", "1"], ["no role", "unknown", "1", "1", "0", "0"]]);
+    expect(cells("premium")).toEqual([["builder", "Engine Two · model-mine (premium)", "large refactor", "failed, worker_reported, worker said failed"]]);
+    expect(cells("overrides")).toEqual([["verifier", "Engine One · model-priced (standard)", "Engine Two · model-mine (premium)", "high-risk auth change", "succeeded, worker said done"]]);
+    expect(cells("limits")).toEqual([["2026-11-02", "3", "2"]]);
+  });
+
+  it("asks for the report from the date the owner picks", async () => {
+    const input = q<HTMLInputElement>('input[type="date"]')!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, "2026-11-09");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(server.calls.filter((call) => call.path.startsWith("/api/routing/report")).at(-1)!.path).toBe("/api/routing/report?since=2026-11-09");
   });
 
   it("shows a server refusal instead of changing the view", async () => {

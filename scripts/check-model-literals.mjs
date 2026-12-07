@@ -37,6 +37,8 @@ export const GUARDS = [
   { name: "role seed data", paths: ["server/hdb/migrations/0006_roles.ts"] },
   // P1-20: every engine, vendor and model name on these pages comes from the APIs.
   { name: "routing settings UI", paths: ["src/components/ModelRoutingSettings.tsx", "src/components/ModelPoolSettings.tsx", "src/components/RoutingRolesSettings.tsx", "src/components/RoutingRunsSettings.tsx", "server/routes/routing-runs.ts"] },
+  // P1-25: the routing report's route and section name nothing either.
+  { name: "routing report", paths: ["src/components/RoutingReportSettings.tsx", "server/routes/routing-report.ts"] },
 ];
 
 /** Model ids by shape, so an id newer than the bundled catalog is still

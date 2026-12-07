@@ -15,7 +15,8 @@ export interface RouteDecisionStore {
   get(id: string): RouteDecision | null;
 }
 
-interface DecisionRow {
+/** A route_decisions row as SQLite returns it; toDecision reads it. */
+export interface DecisionRow {
   id: string;
   decided_at: number;
   role_id: string;
@@ -37,7 +38,7 @@ interface DecisionRow {
   concerns_json: string;
 }
 
-function toDecision(row: DecisionRow): RouteDecision {
+export function toDecision(row: DecisionRow): RouteDecision {
   return {
     id: row.id,
     roleId: row.role_id,

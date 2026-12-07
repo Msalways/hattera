@@ -149,7 +149,8 @@ const MOVES: Record<RunStatus, readonly RunStatus[]> = {
 const UNFINISHED: readonly RunStatus[] = ["queued", "running", "waiting"];
 const DETAIL_KEYS = new Set(["reason", "waitKind", "failureClass", "result"]);
 
-interface RunRow {
+/** A runs row as SQLite returns it; toRun reads it. */
+export interface RunRow {
   id: string;
   parent_run_id: string | null;
   root_run_id: string;
@@ -185,7 +186,7 @@ interface TransitionRow {
   boot_id: string;
 }
 
-function toRun(row: RunRow): Run {
+export function toRun(row: RunRow): Run {
   return {
     id: row.id,
     parentRunId: row.parent_run_id,

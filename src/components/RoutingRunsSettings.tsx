@@ -1,12 +1,14 @@
 // P1-20: the runs list. Each run shows what it asked for and what the engine
 // reported it ran; an engine that did not say shows "unknown", never the
-// requested model. Read from GET /api/routing/runs.
+// requested model. Read from GET /api/routing/runs. Below the list, the
+// routing report over a window (P1-25, RoutingReportSettings).
 import { useCallback, useEffect, useState } from "react";
 import { api, useStore } from "@/state/store";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { RUN_STATUSES, type RunActualSource, type RunSelectionSource, type RunStatusView, type RunsResponse, type RunView } from "../../shared/routing";
 import { errorText, useSelectionLabel } from "./ModelPoolSettings";
+import { RoutingReportSettings } from "./RoutingReportSettings";
 import { Card } from "./SettingsPrimitives";
 
 const STATUS_KEYS: Record<RunStatusView, LocaleKey> = {
@@ -85,22 +87,25 @@ export function RoutingRunsSettings() {
     void load(status);
   }, [load, status]);
   return (
-    <Card title={t("settings.routing.runs.title")} subtitle={t("settings.routing.runs.subtitle")}>
-      <div className="flex flex-wrap items-center gap-2">
-        <select value={status} aria-label={t("settings.routing.runs.status")}
-          onChange={(event) => setStatus(event.target.value as RunStatusView | "")}
-          className="cursor-pointer rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-[12px] text-ink">
-          <option value="">{t("settings.routing.runs.allStatuses")}</option>
-          {RUN_STATUSES.map((value) => <option key={value} value={value}>{t(STATUS_KEYS[value])}</option>)}
-        </select>
-        <button type="button" className="ui-button ui-button-sm rounded-lg" onClick={() => void load(status)}>{t("settings.routing.runs.refresh")}</button>
-      </div>
-      {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
-      {runs === null
-        ? !error && <p className="mt-3 text-[12px] text-ink-secondary">{t("settings.routing.runs.loading")}</p>
-        : runs.length === 0
-          ? <p className="mt-3 text-[12px] text-ink-secondary">{t("settings.routing.runs.empty")}</p>
-          : <ul className="mt-3 space-y-2">{runs.map((run) => <RunRow key={run.id} run={run} />)}</ul>}
-    </Card>
+    <>
+      <Card title={t("settings.routing.runs.title")} subtitle={t("settings.routing.runs.subtitle")}>
+        <div className="flex flex-wrap items-center gap-2">
+          <select value={status} aria-label={t("settings.routing.runs.status")}
+            onChange={(event) => setStatus(event.target.value as RunStatusView | "")}
+            className="cursor-pointer rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-[12px] text-ink">
+            <option value="">{t("settings.routing.runs.allStatuses")}</option>
+            {RUN_STATUSES.map((value) => <option key={value} value={value}>{t(STATUS_KEYS[value])}</option>)}
+          </select>
+          <button type="button" className="ui-button ui-button-sm rounded-lg" onClick={() => void load(status)}>{t("settings.routing.runs.refresh")}</button>
+        </div>
+        {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
+        {runs === null
+          ? !error && <p className="mt-3 text-[12px] text-ink-secondary">{t("settings.routing.runs.loading")}</p>
+          : runs.length === 0
+            ? <p className="mt-3 text-[12px] text-ink-secondary">{t("settings.routing.runs.empty")}</p>
+            : <ul className="mt-3 space-y-2">{runs.map((run) => <RunRow key={run.id} run={run} />)}</ul>}
+      </Card>
+      <RoutingReportSettings />
+    </>
   );
 }

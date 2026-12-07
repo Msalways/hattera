@@ -267,6 +267,125 @@ export interface RunsResponse {
   runs: RunView[];
 }
 
+// ── The routing report (P1-25) ─────────────────────────────────────────
+
+/** Where a report's window starts: the date asked for, hattera.db's first
+ * boot (when the routing spine first ran), or nowhere (all records). */
+export type ReportSinceSource = "given" | "first_boot" | "none";
+
+export interface ReportWindow {
+  /** Inclusive, ms since the epoch; null means from the first record. */
+  since: number | null;
+  /** Inclusive, ms since the epoch. */
+  until: number;
+  sinceSource: ReportSinceSource;
+}
+
+/** Turns and tokens one group (an engine, or a vendor) had of a whole. */
+export interface ShareFigures {
+  turns: number;
+  input: number;
+  output: number;
+  cachedInput: number;
+  tokens: number;
+  turnShare: number;
+  tokenShare: number;
+}
+
+/** A selection as the report names it: the pool key, and the tier it ran
+ * on; null tier when neither its route decision nor the pool knows it. */
+export interface ReportSelection {
+  instanceId: string;
+  model: string;
+  variant: string;
+  tier: string | null;
+}
+
+/** How one run ended, for the report. `resultStatus` is the worker's own
+ * submit_result status (or `unstructured`), null when there is none. */
+export interface ReportOutcome {
+  status: RunStatusView;
+  failureClass: string | null;
+  resultStatus: string | null;
+}
+
+export interface ReportRoleTier {
+  /** Null: the run served no role. */
+  roleId: string | null;
+  /** Null: neither the run's decision nor the pool names its tier. */
+  tier: string | null;
+  runs: number;
+  succeeded: number;
+  failed: number;
+  /** Queued, running, waiting, cancelled or interrupted. */
+  other: number;
+}
+
+export interface ReportPremiumRun extends ReportOutcome {
+  runId: string;
+  roleId: string | null;
+  botId: string | null;
+  selection: ReportSelection;
+  selectionSource: RunSelectionSource;
+  /** The decision's reason, else the reason the run was asked for. */
+  reason: string | null;
+  createdAt: number;
+}
+
+export interface ReportOverride {
+  decisionId: string;
+  roleId: string;
+  decidedAt: number;
+  chosen: ReportSelection;
+  /** The router's rank-1 candidate the lead passed over. */
+  top: ReportSelection | null;
+  reason: string;
+  /** The run made on this decision, and how it ended; null without one. */
+  runId: string | null;
+  outcome: ReportOutcome | null;
+}
+
+export interface ReportVendorShare extends ShareFigures {
+  /** Null: the catalog names no vendor for the model (shown as unknown). */
+  vendor: string | null;
+}
+
+export interface ReportSuccess {
+  /** Briefs: delegated runs that are the first try of their work. */
+  briefs: number;
+  /** First tries that have ended. */
+  finished: number;
+  /** First tries that succeeded with the worker's status `done`. */
+  firstTryDone: number;
+  /** firstTryDone / finished; null when none has ended. */
+  rate: number | null;
+}
+
+/** GET /api/routing/report?since=&until= (the owner's), and the v2 part of
+ * scripts/measure-routing.ts: one computation, server/routing/report.ts. */
+export interface RoutingReportResponse {
+  window: ReportWindow;
+  /** The pool's tiers, cheapest first. */
+  tiers: string[];
+  /** The pool's highest tier; null when the pool names no tier. */
+  premiumTier: string | null;
+  /** The bots counted as the lead. */
+  leadBots: string[];
+  /** Metric 1 without the factory reading (the script adds it). */
+  leadPrefix: { leadTurns: number; turnsWithPromptBytes: number; meanStableBytes: number | null; meanStableTokens: number | null };
+  /** Delegated runs created in the window, and how many were first tries. */
+  delegations: { runs: number; briefs: number };
+  /** Metric 4, exact: limit errors the quota ledger recorded, and runs that
+   * failed with class quota, per week (Monday, UTC). */
+  limits: Array<{ week: string; quotaLimitErrors: number; quotaFailedRuns: number }>;
+  runsByRoleTier: ReportRoleTier[];
+  premiumRuns: ReportPremiumRun[];
+  overrides: { decisions: number; overridden: ReportOverride[] };
+  /** Metric 3 by vendor: usage turns and tokens per role. */
+  vendorShare: Array<{ roleId: string | null; total: { turns: number; tokens: number }; vendors: ReportVendorShare[] }>;
+  workerSuccess: ReportSuccess & { byRole: Array<ReportSuccess & { roleId: string | null }> };
+}
+
 // ── Engine detection (P1-18) ───────────────────────────────────────────
 
 /** What kind of place a detection pass searched for an engine's binary:
