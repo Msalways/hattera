@@ -1,0 +1,315 @@
+// The routing report (P1-25): what the routing spine did over a window, from
+// hattera.db's runs, route decisions and quota observations plus the usage
+// ledger. One computation for both readers: GET /api/routing/report reads
+// the live database, and scripts/measure-routing.ts reads a copy of a data
+// folder. The baseline's shared maths (turn and token shares, the lead's
+// stable prompt bytes, weeks) live here too, so the before and after
+// numbers come from the same code.
+//
+// Nothing here names an engine, vendor or model: tiers are the pool's own
+// labels (cheapest first, so "premium" is the pool's highest tier), and a
+// vendor is what the catalog recorded for the entry, or unknown. A vendor is
+// never guessed from an engine's name.
+import type { DatabaseSync } from "node:sqlite";
+
+import type { TerminalReason } from "../drivers/retry.ts";
+import type { UsageRow } from "../usage-ledger.ts";
+import type {
+  ReportOutcome, ReportOverride, ReportPremiumRun, ReportRoleTier, ReportSelection, ReportSuccess, ReportWindow, RoutingReportResponse,
+  ShareFigures,
+} from "../../shared/routing.ts";
+import { LEAD_ROLE, createRoleStore } from "./roles.ts";
+import { toDecision, type DecisionRow, type RouteDecision } from "./route-decisions.ts";
+import { toRun, type Run, type RunRow } from "./runs.ts";
+
+// ── Shared maths (the baseline uses these too) ─────────────────────────
+
+export const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
+export const tokensOf = (row: Pick<UsageRow, "input" | "output">) => row.input + row.output;
+
+/** Turns and tokens per group, largest by turns first (ties by name). */
+export function shares<K extends string | null>(rows: readonly UsageRow[], keyOf: (row: UsageRow) => K): Array<{ key: K } & ShareFigures> {
+  const groups = new Map<K, UsageRow[]>();
+  for (const row of rows) {
+    const key = keyOf(row);
+    groups.set(key, [...(groups.get(key) ?? []), row]);
+  }
+  const allTokens = sum(rows.map(tokensOf));
+  return [...groups].map(([key, groupRows]) => {
+    const tokens = sum(groupRows.map(tokensOf));
+    return {
+      key,
+      turns: groupRows.length,
+      input: sum(groupRows.map((row) => row.input)),
+      output: sum(groupRows.map((row) => row.output)),
+      cachedInput: sum(groupRows.map((row) => row.cachedInput ?? 0)),
+      tokens,
+      turnShare: groupRows.length / rows.length,
+      tokenShare: allTokens ? tokens / allTokens : 0,
+    };
+  }).sort((a, b) => b.turns - a.turns || (a.key ?? "").localeCompare(b.key ?? ""));
+}
+
+/** Metric 1 without the factory reading: the lead turns' stable prompt
+ * bytes, and a rough token figure (bytes / 4). Turns with no prompt bytes
+ * recorded are left out of the mean. */
+export function leadPrefixFigures(leadRows: readonly UsageRow[]) {
+  const withBytes = leadRows.filter((row) => row.promptBytes);
+  const stableBytesTotal = sum(withBytes.map((row) => row.promptBytes!.stable));
+  const meanStableBytes = withBytes.length ? stableBytesTotal / withBytes.length : null;
+  return {
+    leadTurns: leadRows.length,
+    turnsWithPromptBytes: withBytes.length,
+    stableBytesTotal,
+    volatileBytesTotal: sum(withBytes.map((row) => row.promptBytes!.volatile)),
+    meanStableBytes,
+    meanStableTokens: meanStableBytes === null ? null : meanStableBytes / 4,
+  };
+}
+
+/** The Monday (UTC) that starts the week of a moment, as YYYY-MM-DD. */
+export function weekOf(at: number): string {
+  const day = new Date(at);
+  const monday = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
+  return new Date(monday).toISOString().slice(0, 10);
+}
+
+export const inWindow = (at: number, window: ReportWindow) => (window.since === null || at >= window.since) && at <= window.until;
+
+/** A window bound as given by a person: milliseconds since the epoch, or a
+ * date or time Date.parse reads ("2026-12-01", "2026-12-01T09:00:00Z").
+ * Null when it is neither. */
+export function parseReportTime(value: string): number | null {
+  const text = value.trim();
+  if (!text) return null;
+  const at = /^\d+$/.test(text) ? Number(text) : Date.parse(text);
+  return Number.isFinite(at) ? at : null;
+}
+
+/** The window a report covers: the given start, else hattera.db's first
+ * boot (the routing spine's first day), else every record. */
+export function reportWindow(given: { since?: number; until?: number }, firstBootAt: number | null, now: number): ReportWindow {
+  const until = given.until ?? now;
+  if (given.since !== undefined) return { since: given.since, until, sinceSource: "given" };
+  return firstBootAt === null ? { since: null, until, sinceSource: "none" } : { since: firstBootAt, until, sinceSource: "first_boot" };
+}
+
+// ── Reading hattera.db ─────────────────────────────────────────────────
+
+interface PoolFacts {
+  instanceId: string;
+  model: string;
+  variant: string;
+  vendor: string | null;
+  tier: string;
+}
+
+/** Everything the report reads from hattera.db, all of it: the window is
+ * applied by the computation, so a usage row in the window still finds a
+ * run created just before it. */
+export interface HdbRecords {
+  firstBootAt: number | null;
+  /** The pool's tiers, cheapest first. */
+  tiers: string[];
+  pool: PoolFacts[];
+  runs: Run[];
+  /** Each run's first transition reason: why it was asked for. */
+  firstReasons: Map<string, string | null>;
+  decisions: Map<string, RouteDecision>;
+  /** When each limit error was observed (quota_observations). */
+  limitErrors: number[];
+  /** The roles the owner bound each bot to. */
+  botRoles: Map<string, string[]>;
+  /** The bots serving the lead role (the Chief of Staff until the owner
+   * binds it). */
+  leadBots: string[];
+}
+
+/** Reads only: nothing here writes, and the role store's writer is refused. */
+export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonly string[] }): HdbRecords {
+  const firstBoot = db.prepare("SELECT min(started_at) AS at FROM boots").get() as { at: number | null };
+  const meta = db.prepare("SELECT tiers_json FROM pool_meta WHERE id = 1").get() as { tiers_json: string } | undefined;
+  const pool = (db.prepare("SELECT instance_id, model, variant, vendor, tier FROM pool_entries").all() as Array<{ instance_id: string; model: string; variant: string; vendor: string | null; tier: string }>)
+    .map((row) => ({ instanceId: row.instance_id, model: row.model, variant: row.variant, vendor: row.vendor, tier: row.tier }));
+  const runs = (db.prepare("SELECT * FROM runs ORDER BY created_at, id").all() as unknown as RunRow[]).map(toRun);
+  const firstReasons = new Map((db.prepare("SELECT run_id, reason FROM run_transitions WHERE from_status IS NULL").all() as Array<{ run_id: string; reason: string | null }>)
+    .map((row) => [row.run_id, row.reason]));
+  const decisions = new Map((db.prepare("SELECT * FROM route_decisions").all() as unknown as DecisionRow[]).map((row) => [row.id, toDecision(row)]));
+  const limitErrors = (db.prepare("SELECT observed_at FROM quota_observations WHERE source = 'limit_error' ORDER BY observed_at").all() as Array<{ observed_at: number }>)
+    .map((row) => Number(row.observed_at));
+  const botRoles = new Map<string, string[]>();
+  for (const row of db.prepare("SELECT bot_id, role_id FROM bot_roles ORDER BY role_id").all() as Array<{ bot_id: string; role_id: string }>) {
+    botRoles.set(row.bot_id, [...(botRoles.get(row.bot_id) ?? []), row.role_id]);
+  }
+  const roles = createRoleStore({ db }, { append: () => { throw new Error("The routing report only reads hattera.db."); } });
+  return {
+    firstBootAt: firstBoot.at === null ? null : Number(firstBoot.at),
+    tiers: meta ? JSON.parse(meta.tiers_json) as string[] : [],
+    pool,
+    runs,
+    firstReasons,
+    decisions,
+    limitErrors,
+    botRoles,
+    leadBots: roles.get(LEAD_ROLE, context)?.bots ?? [],
+  };
+}
+
+// ── The report ─────────────────────────────────────────────────────────
+
+/** retry.ts's class for a used-up subscription window. */
+const QUOTA_CLASS: Extract<TerminalReason, "quota"> = "quota";
+const ENDED = new Set<Run["status"]>(["succeeded", "failed", "cancelled", "interrupted"]);
+
+function resultStatusOf(run: Run): string | null {
+  const status = (run.result as { status?: unknown } | null)?.status;
+  return typeof status === "string" ? status : null;
+}
+
+const outcomeOf = (run: Run): ReportOutcome => ({ status: run.status, failureClass: run.failureClass, resultStatus: resultStatusOf(run) });
+const firstTryDone = (run: Run) => run.status === "succeeded" && resultStatusOf(run) === "done";
+
+function success(firstTries: readonly Run[]): ReportSuccess {
+  const finished = firstTries.filter((run) => ENDED.has(run.status));
+  const done = finished.filter(firstTryDone).length;
+  return { briefs: firstTries.length, finished: finished.length, firstTryDone: done, rate: finished.length ? done / finished.length : null };
+}
+
+const byRoleName = (a: string | null, b: string | null) => (a === null ? 1 : 0) - (b === null ? 1 : 0) || (a ?? "").localeCompare(b ?? "");
+
+/**
+ * The report over `window`. `usage` may hold rows outside it; they are left
+ * out here. `leadBots` replaces the lead role's bots (the script's
+ * --lead-bot).
+ */
+export function computeRoutingReport(records: HdbRecords, usage: readonly UsageRow[], window: ReportWindow, options: { leadBots?: readonly string[] } = {}): RoutingReportResponse {
+  const { tiers } = records;
+  const premiumTier = tiers.at(-1) ?? null;
+  const leadBots = [...(options.leadBots ?? records.leadBots)];
+  const leadIds = new Set(leadBots);
+  const runsById = new Map(records.runs.map((run) => [run.id, run]));
+
+  /** Tier and vendor as the run's decision recorded them, else as the pool
+   * has them now; null when neither knows. */
+  const facts = (run: Run): { tier: string | null; vendor: string | null } => {
+    const decision = run.routeDecisionId ? records.decisions.get(run.routeDecisionId) : undefined;
+    if (decision) return { tier: decision.chosen.tier, vendor: decision.chosen.vendor };
+    const entry = records.pool.find((item) => item.instanceId === run.requested.instanceId && item.model === run.requested.model && item.variant === (run.requested.variant ?? ""));
+    return { tier: entry?.tier ?? null, vendor: entry?.vendor ?? null };
+  };
+  const selectionOf = (run: Run): ReportSelection => ({ instanceId: run.requested.instanceId, model: run.requested.model, variant: run.requested.variant ?? "", tier: facts(run).tier });
+
+  /** A usage row's role: its run's, else the lead's for a lead bot, else the
+   * one role the owner bound the bot to; null otherwise. */
+  const roleOfRow = (row: UsageRow): string | null => {
+    const run = row.runId ? runsById.get(row.runId) : undefined;
+    if (run) return run.roleId;
+    if (leadIds.has(row.botId)) return LEAD_ROLE;
+    const bound = records.botRoles.get(row.botId) ?? [];
+    return bound.length === 1 ? bound[0]! : null;
+  };
+  /** A usage row's vendor: its run's, else the pool's for the model on that
+   * engine instance when every entry of it agrees; null (unknown) otherwise. */
+  const vendorOfRow = (row: UsageRow): string | null => {
+    const run = row.runId ? runsById.get(row.runId) : undefined;
+    if (run) return facts(run).vendor;
+    const vendors = new Set(records.pool.filter((entry) => entry.instanceId === row.instanceId && entry.model === row.model).map((entry) => entry.vendor));
+    return vendors.size === 1 ? [...vendors][0]! : null;
+  };
+
+  const rows = usage.filter((row) => inWindow(Date.parse(row.at), window));
+  const runs = records.runs.filter((run) => inWindow(run.createdAt, window));
+  const delegations = runs.filter((run) => run.kind === "delegation");
+  const firstTries = delegations.filter((run) => run.id === run.rootRunId);
+
+  // Metric 4, exact.
+  const weeks = new Map<string, { week: string; quotaLimitErrors: number; quotaFailedRuns: number }>();
+  const week = (at: number) => {
+    const key = weekOf(at);
+    if (!weeks.has(key)) weeks.set(key, { week: key, quotaLimitErrors: 0, quotaFailedRuns: 0 });
+    return weeks.get(key)!;
+  };
+  for (const at of records.limitErrors) if (inWindow(at, window)) week(at).quotaLimitErrors += 1;
+  for (const run of records.runs) if (run.failureClass === QUOTA_CLASS && inWindow(run.updatedAt, window)) week(run.updatedAt).quotaFailedRuns += 1;
+
+  // Runs per role per tier.
+  const cells = new Map<string, ReportRoleTier>();
+  for (const run of runs) {
+    const tier = facts(run).tier;
+    const key = JSON.stringify([run.roleId, tier]);
+    const cell = cells.get(key) ?? { roleId: run.roleId, tier, runs: 0, succeeded: 0, failed: 0, other: 0 };
+    cell.runs += 1;
+    if (run.status === "succeeded") cell.succeeded += 1;
+    else if (run.status === "failed") cell.failed += 1;
+    else cell.other += 1;
+    cells.set(key, cell);
+  }
+  const tierOrder = (tier: string | null) => (tier === null || !tiers.includes(tier) ? tiers.length : tiers.indexOf(tier));
+  const runsByRoleTier = [...cells.values()].sort((a, b) => byRoleName(a.roleId, b.roleId) || tierOrder(a.tier) - tierOrder(b.tier) || (a.tier ?? "").localeCompare(b.tier ?? ""));
+
+  const premiumRuns: ReportPremiumRun[] = premiumTier === null ? [] : runs.filter((run) => facts(run).tier === premiumTier).map((run) => {
+    const decision = run.routeDecisionId ? records.decisions.get(run.routeDecisionId) : undefined;
+    return {
+      runId: run.id,
+      roleId: run.roleId,
+      botId: run.botId,
+      selection: selectionOf(run),
+      selectionSource: run.selectionSource,
+      reason: decision?.reason ?? records.firstReasons.get(run.id) ?? null,
+      createdAt: run.createdAt,
+      ...outcomeOf(run),
+    };
+  });
+
+  const decisions = [...records.decisions.values()].filter((decision) => inWindow(decision.decidedAt, window)).sort((a, b) => a.decidedAt - b.decidedAt);
+  const overridden: ReportOverride[] = decisions.filter((decision) => decision.chosenBy === "lead-override").map((decision) => {
+    const top = decision.candidates.find((candidate) => candidate.rank === 1);
+    const run = records.runs.find((candidate) => candidate.routeDecisionId === decision.id);
+    return {
+      decisionId: decision.id,
+      roleId: decision.roleId,
+      decidedAt: decision.decidedAt,
+      chosen: { instanceId: decision.chosen.instanceId, model: decision.chosen.model, variant: decision.chosen.variant, tier: decision.chosen.tier },
+      top: top ? { ...top.key, tier: top.tier } : null,
+      // An override always carries one (route_decisions CHECK).
+      reason: decision.reason ?? "",
+      runId: run?.id ?? null,
+      outcome: run ? outcomeOf(run) : null,
+    };
+  });
+
+  const byRole = new Map<string | null, UsageRow[]>();
+  for (const row of rows) {
+    const role = roleOfRow(row);
+    byRole.set(role, [...(byRole.get(role) ?? []), row]);
+  }
+  const vendorShare = [...byRole].sort(([roleA, rowsA], [roleB, rowsB]) => rowsB.length - rowsA.length || byRoleName(roleA, roleB))
+    .map(([roleId, roleRows]) => ({
+      roleId,
+      total: { turns: roleRows.length, tokens: sum(roleRows.map(tokensOf)) },
+      vendors: shares(roleRows, vendorOfRow).map(({ key, ...figures }) => ({ vendor: key, ...figures })),
+    }));
+
+  const firstTriesByRole = new Map<string | null, Run[]>();
+  for (const run of firstTries) firstTriesByRole.set(run.roleId, [...(firstTriesByRole.get(run.roleId) ?? []), run]);
+
+  return {
+    window,
+    tiers: [...tiers],
+    premiumTier,
+    leadBots,
+    leadPrefix: (({ leadTurns, turnsWithPromptBytes, meanStableBytes, meanStableTokens }) => ({ leadTurns, turnsWithPromptBytes, meanStableBytes, meanStableTokens }))(
+      leadPrefixFigures(rows.filter((row) => leadIds.has(row.botId))),
+    ),
+    delegations: { runs: delegations.length, briefs: firstTries.length },
+    limits: [...weeks.values()].sort((a, b) => a.week.localeCompare(b.week)),
+    runsByRoleTier,
+    premiumRuns,
+    overrides: { decisions: decisions.length, overridden },
+    vendorShare,
+    workerSuccess: {
+      ...success(firstTries),
+      byRole: [...firstTriesByRole].sort(([a], [b]) => byRoleName(a, b)).map(([roleId, roleRuns]) => ({ roleId, ...success(roleRuns) })),
+    },
+  };
+}

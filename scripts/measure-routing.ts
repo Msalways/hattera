@@ -1,25 +1,35 @@
 #!/usr/bin/env -S node --experimental-strip-types
-// Baseline measurement for Hattera v2 phase 1 (slice P1-00): the four
-// numbers the owner asked to compare before and after the routing spine.
+// Routing measurement for Hattera v2 phase 1: the four numbers the owner
+// asked to compare before and after the routing spine (P1-00, the baseline),
+// and, when the folder has a hattera.db, the routing report over a window
+// (P1-25: exact quota limit hits, runs per role and tier, premium runs,
+// lead overrides, vendor share per role, first-try success per brief). The
+// report's maths is server/routing/report.ts, which GET /api/routing/report
+// uses as well.
 //
-//   pnpm measure:routing <data folder> [--factory <software-factory>] [--lead-bot <id or name>]... [--json]
+//   pnpm measure:routing <data folder> [--factory <software-factory>] [--lead-bot <id or name>]... [--since <date>] [--until <date>] [--json]
 //
 // Strictly read-only. It is meant to run on a COPY of a data folder, and it
 // never writes into the folder it is given: usage JSONL and bots.json are
-// read with readFileSync, and messages.db is copied (with its -wal file) to
-// a temporary folder elsewhere and opened there, because SQLite may write a
-// -shm or -wal file beside any database it opens, even read-only.
+// read with readFileSync, and messages.db and hattera.db are copied (with
+// their -wal files) to a temporary folder elsewhere and opened there,
+// because SQLite may write a -shm or -wal file beside any database it opens,
+// even read-only.
 //
 // What each metric is, and where its limits are, is printed with the report.
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, posix, resolve } from "node:path";
+import { basename, join, posix, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
+import {
+  computeRoutingReport, leadPrefixFigures, parseReportTime, readHdbRecords, reportWindow, shares, sum, tokensOf, weekOf,
+} from "../server/routing/report.ts";
 import { readUsage, type UsageRow } from "../server/usage-ledger.ts";
 import { failedTurnCause } from "../shared/failed-turn.ts";
+import type { ReportSelection, ReportWindow, RoutingReportResponse } from "../shared/routing.ts";
 
 export class MeasureRoutingError extends Error {}
 
@@ -29,6 +39,11 @@ export interface MeasureOptions {
   factoryDir?: string;
   /** Ids or names of the bots to treat as the lead. */
   leadBots?: string[];
+  /** Window bounds, ms since the epoch, inclusive. Without them the
+   * baseline metrics read every record, and the routing report starts at
+   * hattera.db's first boot. */
+  since?: number;
+  until?: number;
 }
 
 interface BotRecord {
@@ -69,6 +84,9 @@ export interface WeekLimits {
 
 export interface RoutingReport {
   dataDir: string;
+  /** The window the baseline metrics were read over; null when they read
+   * every record. */
+  window: { since: number | null; until: number | null } | null;
   lead: { source: "flag" | "chiefOfStaff"; bots: Array<{ id: string; name: string }> };
   usage: { rows: number; months: string[]; first: string | null; last: string | null };
   leadPrefix: {
@@ -100,12 +118,15 @@ export interface RoutingReport {
     byRole: Array<{ role: string; engines: EngineShare[] }>;
   };
   limits: { transcripts: boolean; approximate: true; weeks: WeekLimits[] };
+  /** The routing report (P1-25), when the folder has a hattera.db. */
+  routing: RoutingReportResponse | null;
 }
 
-/** The four tools that hand work to another bot or thread
- * (server/drivers/agents-catalog.ts). ask_bot is a consultation, and its raw
- * tool row is not even stored (server/runtime.ts, item.started). */
-export const DISPATCH_TOOLS = ["delegate_bot", "coordinate_bots", "send_to_bot", "start_thread"] as const;
+/** The tools that hand work to another bot or thread
+ * (server/drivers/agents-catalog.ts): v1's four and v2's `delegate`. ask_bot
+ * is a consultation, and its raw tool row is not even stored
+ * (server/runtime.ts, item.started). */
+export const DISPATCH_TOOLS = ["delegate_bot", "coordinate_bots", "send_to_bot", "start_thread", "delegate"] as const;
 // Claude names an MCP tool mcp__<server>__<tool>, Codex stores the bare
 // tool name, ACP agents vary; a separator or the start must precede it.
 const DISPATCH_PATTERN = new RegExp(`(?:^|[_./:\\s])(?:${DISPATCH_TOOLS.join("|")})$`);
@@ -122,22 +143,42 @@ export function measureRouting(options: MeasureOptions): RoutingReport {
   if (!existsSync(dataDir)) throw new MeasureRoutingError(`The data folder ${dataDir} does not exist. Point the script at a copy of your data folder.`);
   if (!statSync(dataDir).isDirectory()) throw new MeasureRoutingError(`${dataDir} is not a folder.`);
 
+  if (options.since !== undefined && options.until !== undefined && options.since > options.until) {
+    throw new MeasureRoutingError("--since is after --until.");
+  }
+
   const bots = readBots(dataDir);
   const lead = resolveLead(bots, options.leadBots ?? []);
   const leadIds = new Set(lead.bots.map((bot) => bot.id));
-  const { rows, months } = readAllUsage(dataDir);
+  const { rows: allRows, months } = readAllUsage(dataDir);
+  const allTranscripts = readTranscripts(dataDir);
+  const windowed = options.since !== undefined || options.until !== undefined;
+  const within = (at: number) => (options.since === undefined || at >= options.since) && (options.until === undefined || at <= options.until);
+  const rows = windowed ? allRows.filter((row) => within(Date.parse(row.at))) : allRows;
+  const transcripts = windowed && allTranscripts ? allTranscripts.filter((row) => within(row.at)) : allTranscripts;
   const leadRows = rows.filter((row) => leadIds.has(row.botId));
-  const transcripts = readTranscripts(dataDir);
 
   return {
     dataDir,
+    window: windowed ? { since: options.since ?? null, until: options.until ?? null } : null,
     lead,
     usage: { rows: rows.length, months, first: rows[0]?.at ?? null, last: rows.at(-1)?.at ?? null },
     leadPrefix: leadPrefix(leadRows, options.factoryDir),
     dispatch: dispatchCost(leadRows, leadIds, threadOwners(bots, rows), transcripts),
     vendorShare: vendorShare(rows, bots, leadIds),
     limits: { transcripts: transcripts !== null, approximate: true, weeks: limitHits(transcripts ?? []) },
+    routing: routingReport(dataDir, allRows, bots, lead, options),
   };
+}
+
+/** The routing report from a copy of hattera.db, or null when the folder
+ * has none. A lead named with --lead-bot replaces the lead role's bots. */
+function routingReport(dataDir: string, rows: UsageRow[], bots: BotRecord[], lead: RoutingReport["lead"], options: MeasureOptions): RoutingReportResponse | null {
+  return withDatabaseCopy(join(dataDir, "hattera.db"), (db) => {
+    const records = readHdbRecords(db, { chiefBotIds: bots.filter((bot) => bot.chiefOfStaff === true).map((bot) => bot.id) });
+    const window = reportWindow({ since: options.since, until: options.until }, records.firstBootAt, Date.now());
+    return computeRoutingReport(records, rows, window, lead.source === "flag" ? { leadBots: lead.bots.map((bot) => bot.id) } : {});
+  });
 }
 
 function readBots(dataDir: string): BotRecord[] {
@@ -199,34 +240,20 @@ interface TranscriptRow {
   compactionBy?: string;
 }
 
-/** The activity and compaction rows of messages.db, every branch included
- * (a rewound branch still spent its tokens). Null when there is no database. */
-function readTranscripts(dataDir: string): TranscriptRow[] | null {
-  const source = join(dataDir, "messages.db");
+/** Opens a copy of a SQLite database in a temporary folder elsewhere, so
+ * nothing is ever written beside the original. Null when it does not exist. */
+function withDatabaseCopy<T>(source: string, read: (db: DatabaseSync) => T): T | null {
   if (!existsSync(source)) return null;
   const scratch = mkdtempSync(join(tmpdir(), "measure-routing-"));
   try {
-    const copy = join(scratch, "messages.db");
+    const copy = join(scratch, basename(source));
     copyFileSync(source, copy);
     // Rows not yet checkpointed live in the -wal file; SQLite replays it
     // when it opens the copy. The -shm index is rebuilt, never copied.
     if (existsSync(`${source}-wal`)) copyFileSync(`${source}-wal`, `${copy}-wal`);
     const db = new DatabaseSync(copy);
     try {
-      const rows = db.prepare("SELECT thread_id, at, kind, role, json FROM messages WHERE kind IN ('activity', 'compaction') ORDER BY at")
-        .all() as Array<{ thread_id: string; at: number; kind: string; role: string; json: string }>;
-      return rows.map((row) => {
-        const message = JSON.parse(row.json) as { tool?: { name?: unknown }; from?: { botId?: unknown }; compaction?: { by?: unknown } };
-        return {
-          threadId: row.thread_id,
-          at: row.at,
-          kind: row.kind,
-          role: row.role,
-          ...(typeof message.tool?.name === "string" ? { toolName: message.tool.name } : {}),
-          ...(typeof message.from?.botId === "string" ? { fromBotId: message.from.botId } : {}),
-          ...(typeof message.compaction?.by === "string" ? { compactionBy: message.compaction.by } : {}),
-        };
-      });
+      return read(db);
     } finally {
       db.close();
     }
@@ -235,23 +262,34 @@ function readTranscripts(dataDir: string): TranscriptRow[] | null {
   }
 }
 
-const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
-const tokensOf = (row: UsageRow) => row.input + row.output;
+/** The activity and compaction rows of messages.db, every branch included
+ * (a rewound branch still spent its tokens). Null when there is no database. */
+function readTranscripts(dataDir: string): TranscriptRow[] | null {
+  return withDatabaseCopy(join(dataDir, "messages.db"), (db) => {
+    const rows = db.prepare("SELECT thread_id, at, kind, role, json FROM messages WHERE kind IN ('activity', 'compaction') ORDER BY at")
+      .all() as Array<{ thread_id: string; at: number; kind: string; role: string; json: string }>;
+    return rows.map((row) => {
+      const message = JSON.parse(row.json) as { tool?: { name?: unknown }; from?: { botId?: unknown }; compaction?: { by?: unknown } };
+      return {
+        threadId: row.thread_id,
+        at: row.at,
+        kind: row.kind,
+        role: row.role,
+        ...(typeof message.tool?.name === "string" ? { toolName: message.tool.name } : {}),
+        ...(typeof message.from?.botId === "string" ? { fromBotId: message.from.botId } : {}),
+        ...(typeof message.compaction?.by === "string" ? { compactionBy: message.compaction.by } : {}),
+      };
+    });
+  });
+}
 
 function leadPrefix(leadRows: UsageRow[], factoryDir: string | undefined): RoutingReport["leadPrefix"] {
-  const withBytes = leadRows.filter((row) => row.promptBytes);
-  const stable = sum(withBytes.map((row) => row.promptBytes!.stable));
-  const meanStableBytes = withBytes.length ? stable / withBytes.length : null;
-  const meanStableTokens = meanStableBytes === null ? null : meanStableBytes / 4;
+  const figures = leadPrefixFigures(leadRows);
+  const { meanStableTokens } = figures;
   const factory = factoryDir ? factoryReading(factoryDir) : null;
   const factoryTokens = factory ? factory.totalBytes / 4 : null;
   return {
-    leadTurns: leadRows.length,
-    turnsWithPromptBytes: withBytes.length,
-    stableBytesTotal: stable,
-    volatileBytesTotal: sum(withBytes.map((row) => row.promptBytes!.volatile)),
-    meanStableBytes,
-    meanStableTokens,
+    ...figures,
     factory,
     factoryTokens,
     prefixTokens: meanStableTokens === null && factoryTokens === null ? null : (meanStableTokens ?? 0) + (factoryTokens ?? 0),
@@ -364,22 +402,7 @@ function roleOf(bot: BotRecord | undefined, leadIds: Set<string>): string {
 }
 
 function engineShares(rows: UsageRow[]): EngineShare[] {
-  const byEngine = new Map<string, UsageRow[]>();
-  for (const row of rows) byEngine.set(row.driverKind, [...(byEngine.get(row.driverKind) ?? []), row]);
-  const allTokens = sum(rows.map(tokensOf));
-  return [...byEngine].map(([driverKind, engineRows]) => {
-    const tokens = sum(engineRows.map(tokensOf));
-    return {
-      driverKind,
-      turns: engineRows.length,
-      input: sum(engineRows.map((row) => row.input)),
-      output: sum(engineRows.map((row) => row.output)),
-      cachedInput: sum(engineRows.map((row) => row.cachedInput ?? 0)),
-      tokens,
-      turnShare: engineRows.length / rows.length,
-      tokenShare: allTokens ? tokens / allTokens : 0,
-    };
-  }).sort((a, b) => b.turns - a.turns || a.driverKind.localeCompare(b.driverKind));
+  return shares(rows, (row) => row.driverKind).map(({ key, ...figures }) => ({ driverKind: key, ...figures }));
 }
 
 function vendorShare(rows: UsageRow[], bots: BotRecord[], leadIds: Set<string>): RoutingReport["vendorShare"] {
@@ -400,13 +423,6 @@ function vendorShare(rows: UsageRow[], bots: BotRecord[], leadIds: Set<string>):
     byRole: [...byRole].sort(([roleA, rowsA], [roleB, rowsB]) => rowsB.length - rowsA.length || roleA.localeCompare(roleB))
       .map(([role, roleRows]) => ({ role, engines: engineShares(roleRows) })),
   };
-}
-
-/** The Monday (UTC) that starts the week of a moment, as YYYY-MM-DD. */
-function weekOf(at: number): string {
-  const day = new Date(at);
-  const monday = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
-  return new Date(monday).toISOString().slice(0, 10);
 }
 
 /** Bot-side rows only: a person writing "usage limit" is not a hit. */
@@ -447,9 +463,10 @@ function engineTable(engines: EngineShare[]): string[] {
 export function renderMarkdown(report: RoutingReport): string {
   const { leadPrefix: prefix, dispatch, vendorShare: share, limits } = report;
   const lines: string[] = [
-    "# Hattera routing baseline",
+    report.window || report.routing ? "# Hattera routing measurement" : "# Hattera routing baseline",
     "",
     `Data folder: \`${report.dataDir}\``,
+    ...(report.window ? [`Window for metrics 1 to 4: ${moment(report.window.since) ?? "the first record"} to ${moment(report.window.until) ?? "the last record"} (--since, --until).`] : []),
     `Usage rows: ${report.usage.rows} (${report.usage.first ?? "none"} to ${report.usage.last ?? "none"}; months ${report.usage.months.join(", ") || "none"})`,
     `Lead: ${report.lead.bots.map((bot) => `${bot.name} (${bot.id})`).join(", ")}, ${report.lead.source === "flag" ? "named with --lead-bot" : "every bot marked Chief of Staff in bots.json"}.`,
     "",
@@ -505,10 +522,114 @@ export function renderMarkdown(report: RoutingReport): string {
     "Approximate: v1 persists no failure class. Harness compactions are `compaction` transcript rows (the harness or a person folded the context). Engine compactions are the \"context compaction started\" rows Claude Code's hook writes; Codex and ACP engines compact without a stored notice and are not counted. Failures are bot-side `error:` rows whose text matches context-limit words (prompt is too long, context window or length, token limit) or, failing that, quota words (usage limit, rate limit, quota, reached its, 429, credits). A limit an engine sent as ordinary reply text is not counted.",
     "",
   );
+  if (report.routing) lines.push(...renderRouting(report.routing));
   return lines.join("\n");
 }
 
-const USAGE = "Usage: pnpm measure:routing <data folder> [--factory <software-factory checkout>] [--lead-bot <id or name>]... [--json]";
+const moment = (at: number | null) => at === null ? null : new Date(at).toISOString();
+const rate = (value: number | null) => value === null ? "n/a" : percent(value);
+const roleName = (roleId: string | null) => roleId ?? "(no role)";
+const tierName = (tier: string | null) => tier ?? "unknown";
+const selectionName = (selection: ReportSelection) => `${selection.instanceId} · ${selection.model}${selection.variant ? ` (${selection.variant})` : ""}, tier ${tierName(selection.tier)}`;
+const cell = (text: string) => text.replace(/\|/g, "\\|").replace(/\s+/g, " ");
+
+function windowText(window: ReportWindow): string {
+  const start = window.since === null ? "the first record" : moment(window.since)!;
+  const why = window.sinceSource === "given" ? "from --since" : window.sinceSource === "first_boot" ? "hattera.db's first boot, when the routing spine first ran" : "hattera.db records no boot";
+  return `${start} (${why}) to ${moment(window.until)}`;
+}
+
+/** The routing report (P1-25): the same figures GET /api/routing/report gives. */
+function renderRouting(routing: RoutingReportResponse): string[] {
+  const lines = [
+    "# Routing report (hattera.db)",
+    "",
+    `Window: ${windowText(routing.window)}. Runs and decisions count by when they were made, usage by when it was booked. A short window says little: about a month of use is needed before weekly figures settle.`,
+    `Pool tiers, cheapest first: ${routing.tiers.join(", ") || "none"}; premium is the highest, ${routing.premiumTier ?? "none"}.`,
+    `Lead bots (the lead role's, or --lead-bot): ${routing.leadBots.join(", ") || "none"}.`,
+    "",
+    "## R1. Lead prefix and dispatches",
+    "",
+    `- Lead turns in the window: ${routing.leadPrefix.leadTurns}; with prompt bytes recorded: ${routing.leadPrefix.turnsWithPromptBytes}`,
+    `- Stable prompt bytes per lead turn (mean): ${integer(routing.leadPrefix.meanStableBytes)}, about ${integer(routing.leadPrefix.meanStableTokens)} tokens (bytes / 4; metric 1 adds the factory reading)`,
+    `- Delegated runs: ${routing.delegations.runs}, of which first tries of a brief: ${routing.delegations.briefs} (exact; metric 2 above splits the lead's tokens over the dispatch tool calls)`,
+    "",
+    "## R2. Quota limit hits per week (exact)",
+    "",
+    "| Week (Monday, UTC) | Limit errors recorded | Runs failed with class quota |",
+    "|---|---:|---:|",
+    ...routing.limits.map((week) => `| ${week.week} | ${week.quotaLimitErrors} | ${week.quotaFailedRuns} |`),
+    "",
+    "Limit errors are the quota ledger's `limit_error` observations, one per turn whose error the classifier read as quota, delegated or not. Runs failed with class quota are delegated runs whose `failure_class` is `quota`, by when they ended. hattera.db records no context-limit class: context limits and compactions stay approximate (metric 4).",
+    "",
+    "## R3. Runs per role per tier",
+    "",
+    "| Role | Tier | Runs | Succeeded | Failed | Other |",
+    "|---|---|---:|---:|---:|---:|",
+    ...routing.runsByRoleTier.map((row) => `| ${roleName(row.roleId)} | ${tierName(row.tier)} | ${row.runs} | ${row.succeeded} | ${row.failed} | ${row.other} |`),
+    "",
+    "A run's tier is the one its route decision chose; a run without a decision takes its pool entry's tier now; unknown when neither exists. Other is queued, running, waiting, cancelled or interrupted.",
+    "",
+    `## R4. Premium runs (${routing.premiumTier ?? "no tier"})`,
+    "",
+  ];
+  if (!routing.premiumRuns.length) lines.push("None in the window.", "");
+  else {
+    lines.push("| Run | Role | Selection | Chosen by | Reason | Status | Failure | Worker status |", "|---|---|---|---|---|---|---|---|");
+    for (const run of routing.premiumRuns) {
+      lines.push(`| \`${run.runId}\` | ${roleName(run.roleId)} | ${cell(selectionName(run.selection))} | ${run.selectionSource} | ${cell(run.reason ?? "none given")} | ${run.status} | ${run.failureClass ?? ""} | ${run.resultStatus ?? ""} |`);
+    }
+    lines.push("");
+  }
+  lines.push(
+    "## R5. Lead overrides of the top candidate",
+    "",
+    `Route decisions in the window: ${routing.overrides.decisions}; the lead overrode the router's top candidate in ${routing.overrides.overridden.length}.`,
+    "",
+  );
+  if (routing.overrides.overridden.length) {
+    lines.push("| Decision | Role | Top candidate | Chosen | Reason | Run outcome |", "|---|---|---|---|---|---|");
+    for (const item of routing.overrides.overridden) {
+      const outcome = item.outcome ? `${item.outcome.status}${item.outcome.failureClass ? ` (${item.outcome.failureClass})` : ""}${item.outcome.resultStatus ? `, worker ${item.outcome.resultStatus}` : ""}` : "no run";
+      lines.push(`| \`${item.decisionId}\` | ${item.roleId} | ${item.top ? cell(selectionName(item.top)) : "none"} | ${cell(selectionName(item.chosen))} | ${cell(item.reason)} | ${outcome} |`);
+    }
+    lines.push("");
+  }
+  lines.push(
+    "## R6. Vendor share per role",
+    "",
+    "Usage turns and tokens (input + output) booked in the window. A row's role is its run's, else `lead` for a lead bot, else the one role the bot is bound to. Its vendor is what the pool's catalog recorded for the model; unknown when the catalog names none, never guessed from the engine.",
+    "",
+  );
+  for (const role of routing.vendorShare) {
+    lines.push(`**${roleName(role.roleId)}** (${role.total.turns} turns, ${integer(role.total.tokens)} tokens)`, "",
+      "| Vendor | Turns | Turn share | Input | Output | Cached input | Token share |", "|---|---:|---:|---:|---:|---:|---:|",
+      ...role.vendors.map((vendor) => `| ${vendor.vendor ?? "unknown"} | ${vendor.turns} | ${percent(vendor.turnShare)} | ${integer(vendor.input)} | ${integer(vendor.output)} | ${integer(vendor.cachedInput)} | ${percent(vendor.tokenShare)} |`),
+      "");
+  }
+  const success = routing.workerSuccess;
+  lines.push(
+    "## R7. Worker success per brief (first try `done`)",
+    "",
+    `- Briefs (first tries of delegated work): ${success.briefs}; ended: ${success.finished}; done on the first try: ${success.firstTryDone}; **rate ${rate(success.rate)}**`,
+    "",
+    "| Role | Briefs | Ended | First-try done | Rate |",
+    "|---|---:|---:|---:|---:|",
+    ...success.byRole.map((role) => `| ${roleName(role.roleId)} | ${role.briefs} | ${role.finished} | ${role.firstTryDone} | ${rate(role.rate)} |`),
+    "",
+    "A brief is a delegated run that starts its work (not a recovery or a re-delegation of earlier work). It counts as done on the first try when that run succeeded and the worker's submit_result status was `done`; partial or unstructured results, failures and re-delegations do not. The rate is over briefs that have ended.",
+    "",
+  );
+  return lines;
+}
+
+const USAGE = "Usage: pnpm measure:routing <data folder> [--factory <software-factory checkout>] [--lead-bot <id or name>]... [--since <date>] [--until <date>] [--json]";
+
+/** A --since or --until value, or an error for the person. */
+function windowBound(name: string, value: string | undefined): number | undefined | string {
+  if (value === undefined) return undefined;
+  return parseReportTime(value) ?? `--${name} takes a date or time (2026-12-01, 2026-12-01T09:00:00Z) or milliseconds since 1970, not "${value}".`;
+}
 
 export function runCli(argv: string[]): { code: number; stdout: string; stderr: string } {
   let parsed;
@@ -516,15 +637,24 @@ export function runCli(argv: string[]): { code: number; stdout: string; stderr: 
     parsed = parseArgs({
       args: argv,
       allowPositionals: true,
-      options: { factory: { type: "string" }, "lead-bot": { type: "string", multiple: true }, json: { type: "boolean" }, help: { type: "boolean" } },
+      options: {
+        factory: { type: "string" }, "lead-bot": { type: "string", multiple: true }, since: { type: "string" }, until: { type: "string" },
+        json: { type: "boolean" }, help: { type: "boolean" },
+      },
     });
   } catch (error) {
     return { code: 2, stdout: "", stderr: `${error instanceof Error ? error.message : String(error)}\n${USAGE}\n` };
   }
   if (parsed.values.help) return { code: 0, stdout: `${USAGE}\n`, stderr: "" };
   if (parsed.positionals.length !== 1) return { code: 2, stdout: "", stderr: `Give exactly one data folder (a copy, never the live one).\n${USAGE}\n` };
+  const since = windowBound("since", parsed.values.since);
+  const until = windowBound("until", parsed.values.until);
+  for (const bound of [since, until]) if (typeof bound === "string") return { code: 2, stdout: "", stderr: `${bound}\n${USAGE}\n` };
   try {
-    const report = measureRouting({ dataDir: parsed.positionals[0], factoryDir: parsed.values.factory, leadBots: parsed.values["lead-bot"] });
+    const report = measureRouting({
+      dataDir: parsed.positionals[0], factoryDir: parsed.values.factory, leadBots: parsed.values["lead-bot"],
+      ...(typeof since === "number" ? { since } : {}), ...(typeof until === "number" ? { until } : {}),
+    });
     return { code: 0, stdout: parsed.values.json ? `${JSON.stringify(report, null, 2)}\n` : renderMarkdown(report), stderr: "" };
   } catch (error) {
     if (error instanceof MeasureRoutingError) return { code: 2, stdout: "", stderr: `${error.message}\n` };
