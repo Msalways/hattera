@@ -115,4 +115,41 @@ posixOnly("every room path names its thread (1b-03)", () => {
     expect((await linked()).roomThreadId).toBe(roomThreadId);
     await quietRoom(roomId);
   }, 90_000);
+
+  it("stop and steer act on the thread they name, never on the shown one", async () => {
+    const alpha = await h.createBot("Stop Alpha", "gated", model);
+    const bravo = await h.createBot("Stop Bravo", "gated", model);
+    const { group, working, shown } = await twoThreads("Stop room", [alpha, bravo]);
+    const runs = (threadId: string) => h.query("SELECT bot_id, status FROM runs WHERE kind = 'room_turn' AND thread_id = ? ORDER BY created_at, id", threadId)
+      .map((row) => [row.bot_id, row.status]);
+
+    await h.api("POST", `/api/groups/${group.id}/messages`, { text: "@Stop Alpha work here", threadId: working });
+    await h.api("POST", `/api/groups/${group.id}/messages`, { text: "@Stop Bravo look here", threadId: shown });
+    await expect.poll(() => runs(working), { timeout: 20_000 }).toEqual([[alpha.id, "running"]]);
+    await expect.poll(() => runs(shown), { timeout: 20_000 }).toEqual([[bravo.id, "running"]]);
+
+    // A queued line in the working thread steers only with that thread named.
+    const queued = await h.api("POST", `/api/groups/${group.id}/messages`, { text: "and check the tests", threadId: working });
+    expect(queued.body, JSON.stringify(queued.body)).toMatchObject({ queued: true, threadId: working });
+    const legacySteer = await h.api("POST", `/api/groups/${group.id}/queue/${queued.body.queueId}/steer`, {});
+    expect(legacySteer.status, JSON.stringify(legacySteer.body)).toBe(404);
+    const steered = await h.api("POST", `/api/groups/${group.id}/queue/${queued.body.queueId}/steer`, { threadId: working });
+    expect(steered.status, JSON.stringify(steered.body)).toBe(200);
+    expect(steered.body).toMatchObject({ steered: true, threadId: working });
+    await expect.poll(async () => (await texts(working)).includes("and check the tests"), { timeout: 10_000 }).toBe(true);
+    expect(await texts(shown)).not.toContain("and check the tests");
+
+    // Stopping the working thread stops Alpha there; Bravo keeps running in the shown thread.
+    expect((await h.api("POST", `/api/groups/${group.id}/interrupt`, { threadId: working })).status).toBe(200);
+    await expect.poll(() => runs(working), { timeout: 20_000 }).toEqual([[alpha.id, "cancelled"]]);
+    expect(runs(shown)).toEqual([[bravo.id, "running"]]);
+
+    // A room-level Stop from an older client stops every thread that works.
+    await h.api("POST", `/api/groups/${group.id}/messages`, { text: "@Stop Alpha once more", threadId: working });
+    await expect.poll(() => runs(working).at(-1), { timeout: 20_000 }).toEqual([alpha.id, "running"]);
+    expect((await h.api("POST", `/api/groups/${group.id}/interrupt`, {})).status).toBe(200);
+    await expect.poll(() => [runs(working).at(-1), runs(shown).at(-1)], { timeout: 20_000 })
+      .toEqual([[alpha.id, "cancelled"], [bravo.id, "cancelled"]]);
+    await quietRoom(group.id);
+  }, 120_000);
 });

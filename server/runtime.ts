@@ -22808,7 +22808,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       const group = store.group(m[1]);
       if (!group) return json(res, 404, { error: "no such room" });
-      const targetThreadId = threadId ?? group.threadId;
+      // An older client that names no thread means the one it shows.
+      const targetThreadId = threadId ?? shownThreadForLegacyClient(group);
       const ownsThread = roomOwnsThread(group, targetThreadId);
       if (!ownsThread) {
         return json(res, 409, { error: "the channel switched tasks before it could receive the message" });
@@ -22818,11 +22819,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const current = store.group(group.id);
       if (!current) return json(res, 404, { error: "no such room" });
       // Which engine owns the running room turn on this thread? The same
-      // resolution the room's own Stop uses: the live speaker, else the busy
-      // bot on the channel's main thread.
-      const speakerBotId =
-        groupSpeakers.get(targetThreadId)?.botId ??
-        (targetThreadId === current.threadId ? current.busyBotId : undefined);
+      // resolution the room's own Stop uses: this thread's live speaker.
+      const speakerBotId = groupSpeakers.get(targetThreadId)?.botId;
       const speaker = speakerBotId ? store.bot(speakerBotId) : undefined;
       const instance = speaker ? runningTurnInstance(speaker, targetThreadId) : undefined;
       // Lift the queue atomically: the room settling can drain it as the
@@ -22894,10 +22892,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // speaker change, a channel switch, or a settled room restores the
       // queue instead of recording words the new turn never saw.
       const after = store.group(current.id);
-      const afterSpeakerBotId = after
-        ? groupSpeakers.get(targetThreadId)?.botId ??
-          (targetThreadId === after.threadId ? after.busyBotId : undefined)
-        : undefined;
+      const afterSpeakerBotId = after ? groupSpeakers.get(targetThreadId)?.botId : undefined;
       // "indeterminate" (timeout after delivery, lost transport, a settle
       // race) never restores: the words may already be folded into the turn
       // that was live when they were sent, and replaying them into a new
@@ -22958,22 +22953,18 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       const activeOperations = [...(groupTurnOperations.get(group.id) ?? [])]
         .filter((operation) => !operation.cancelled);
-      // Without an explicit task, Stop means the room's live operation—not
-      // merely whichever task the UI was showing when a detached routine
-      // began. There is normally one operation; cancel every active thread
-      // defensively so no queued handoff survives a room-level stop.
+      // Without an explicit task, Stop means the whole room: every thread
+      // with a live operation or a speaker, never whichever task the UI was
+      // showing. Cancel each so no queued handoff survives a room-level stop.
       const targetThreadIds = body.threadId !== undefined
         ? [body.threadId]
-        : activeOperations.length > 0
-          ? [...new Set(activeOperations.map((operation) => operation.threadId))]
-          : [group.threadId];
+        : [...new Set([
+          ...activeOperations.map((operation) => operation.threadId),
+          ...roomThreadIds(group).filter((threadId) => groupSpeakers.has(threadId)),
+        ])];
       const interruptTargets = targetThreadIds.map((threadId) => {
         const speaker = groupSpeakers.get(threadId);
-        const busy = speaker
-          ? store.bot(speaker.botId)
-          : threadId === group.threadId && group.busyBotId
-            ? store.bot(group.busyBotId)
-            : undefined;
+        const busy = speaker ? store.bot(speaker.botId) : undefined;
         return {
           threadId,
           instance: busy ? runningTurnInstance(busy, threadId) : undefined,
