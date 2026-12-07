@@ -776,8 +776,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       }
       const active = new Map<string, Turn>();
       // One live agent process per session key (the thread unless the turn
-      // names another, SendTurnInput.sessionKey), kept across turns — the Claude
-      // driver's pool. The ACP handshake (initialize, authenticate) and the
+      // names another, SendTurnInput.sessionKey), kept across turns, like the
+      // Claude driver's pool. The ACP handshake (initialize, authenticate) and the
       // native session are established once; a later turn on the same spawn
       // contract prompts the live session instead of paying the handshake
       // again. An idle session closes after SESSION_IDLE_MS of quiet.
