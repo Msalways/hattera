@@ -1,0 +1,276 @@
+// The baseline measurement (phase 1 slice P1-00) reads a copy of a data
+// folder and must never change it. The fixture is written through the same
+// code the app uses where that is cheap: usage rows through appendUsage,
+// transcript rows through message-db's appendMessage (which writes into this
+// test file's throwaway DATA_DIR, see server/testing/setup.ts). bots.json is
+// written by hand: building it through Store would boot half the server.
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { beforeAll, describe, expect, it } from "vitest";
+
+import { DATA_DIR } from "../server/config.ts";
+import { appendMessage, closeMessageDb } from "../server/message-db.ts";
+import type { Message } from "../server/store.ts";
+import { appendUsage, flushUsageLedger, type UsageRow } from "../server/usage-ledger.ts";
+import { failedTurnTool } from "../shared/failed-turn.ts";
+import { MeasureRoutingError, measureRouting, renderMarkdown } from "./measure-routing.ts";
+
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "measure-routing.ts");
+
+const CLAUDE = { instanceId: "claude-main", driverKind: "claudeAgent", model: "claude-sonnet" };
+const CODEX = { instanceId: "codex-main", driverKind: "codex", model: "gpt-5" };
+const LEAD = { botId: "bot-lead", botName: "Atlas" };
+const DEV = { botId: "bot-dev", botName: "Forge" };
+const QA = { botId: "bot-qa", botName: "Vera" };
+
+type Row = Omit<UsageRow, "costUsd" | "trigger"> & { costUsd?: number | null };
+const row = (bot: typeof LEAD, engine: typeof CLAUDE, threadId: string, at: string, input: number, output: number,
+  promptBytes?: { stable: number; volatile: number }): Row => ({
+  ...bot, ...engine, threadId, at, input, output, ...(promptBytes ? { promptBytes } : {}),
+});
+
+// 20 rows: 8 lead, 7 dev, 5 qa; two engines; two UTC weeks (2026-11-02 and
+// 2026-11-09 are Mondays).
+const ROWS: Row[] = [
+  row(LEAD, CLAUDE, "t-lead-1", "2026-11-02T10:00:00.000Z", 1000, 200, { stable: 8000, volatile: 400 }),
+  row(LEAD, CLAUDE, "t-lead-1", "2026-11-02T10:10:00.000Z", 2000, 400, { stable: 8000, volatile: 800 }),
+  row(LEAD, CLAUDE, "t-lead-1", "2026-11-02T10:20:00.000Z", 3000, 600, { stable: 8000, volatile: 0 }),
+  row(LEAD, CLAUDE, "t-lead-1", "2026-11-02T10:30:00.000Z", 1500, 500, { stable: 8000, volatile: 400 }),
+  row(LEAD, CODEX, "t-lead-2", "2026-11-10T09:00:00.000Z", 4000, 1000, { stable: 12000, volatile: 400 }),
+  row(LEAD, CODEX, "t-lead-2", "2026-11-10T09:10:00.000Z", 2000, 0),
+  row(LEAD, CLAUDE, "t-lead-2", "2026-11-10T09:20:00.000Z", 1000, 1000, { stable: 12000, volatile: 0 }),
+  row(LEAD, CLAUDE, "t-lead-2", "2026-11-10T09:30:00.000Z", 600, 400, { stable: 14000, volatile: 0 }),
+  row(DEV, CLAUDE, "t-dev", "2026-11-02T10:05:00.000Z", 500, 100),
+  row(DEV, CLAUDE, "t-dev", "2026-11-02T10:15:00.000Z", 500, 100),
+  row(DEV, CODEX, "t-dev", "2026-11-02T10:25:00.000Z", 1000, 200),
+  row(DEV, CLAUDE, "t-dev", "2026-11-10T09:05:00.000Z", 700, 300),
+  row(DEV, CODEX, "t-dev", "2026-11-10T09:15:00.000Z", 800, 200),
+  row(DEV, CODEX, "t-dev", "2026-11-10T09:25:00.000Z", 200, 100),
+  row(DEV, CLAUDE, "t-dev", "2026-11-10T09:35:00.000Z", 300, 100),
+  row(QA, CODEX, "t-qa", "2026-11-03T08:00:00.000Z", 400, 100),
+  row(QA, CODEX, "t-qa", "2026-11-03T08:10:00.000Z", 400, 100),
+  row(QA, CODEX, "t-qa", "2026-11-03T08:20:00.000Z", 400, 100),
+  row(QA, CODEX, "t-qa", "2026-11-11T08:00:00.000Z", 400, 100),
+  row(QA, CODEX, "t-qa", "2026-11-11T08:10:00.000Z", 400, 100),
+];
+
+const BOTS = [
+  { id: "bot-lead", name: "Atlas", title: "Chief", threadId: "t-lead-1", chiefOfStaff: true, modelSelection: { instanceId: "claude-main", model: "claude-sonnet" },
+    tasks: [{ threadId: "t-lead-1", title: "One" }, { threadId: "t-lead-2", title: "Two" }] },
+  { id: "bot-dev", name: "Forge", title: "Developer", threadId: "t-dev", modelSelection: { instanceId: "claude-main", model: "claude-sonnet" },
+    installedPackage: { id: "software-factory", name: "Software Factory", release: "1.4.0", requiredApps: [], agentKey: "implementer" },
+    tasks: [{ threadId: "t-dev", title: "Dev" }] },
+  { id: "bot-qa", name: "Vera", title: "QA", threadId: "t-qa", modelSelection: { instanceId: "codex-main", model: "gpt-5" },
+    tasks: [{ threadId: "t-qa", title: "QA" }] },
+];
+
+let counter = 0;
+const at = (iso: string) => Date.parse(iso);
+function message(threadId: string, iso: string, fields: Partial<Message>): void {
+  appendMessage(threadId, { id: `m${++counter}`, role: "bot", kind: "activity", at: at(iso), ...fields } as Message);
+}
+const tool = (name: string) => ({ tool: { name, ok: true } });
+const failure = (cause: string) => ({ tool: failedTurnTool(cause) });
+
+function writeTranscripts(): void {
+  // Lead thread 1: two dispatches in the second turn, one in the fourth.
+  message("t-lead-1", "2026-11-02T10:02:00.000Z", tool("Bash"));
+  message("t-lead-1", "2026-11-02T10:04:00.000Z", tool("mcp__hattera-agents__list_bots"));
+  message("t-lead-1", "2026-11-02T10:05:00.000Z", tool("mcp__hattera-agents__delegate_bot"));
+  message("t-lead-1", "2026-11-02T10:05:01.000Z", tool("Delegated to @Forge: build it"));
+  message("t-lead-1", "2026-11-02T10:08:00.000Z", tool("mcp__hattera-agents__coordinate_bots"));
+  message("t-lead-1", "2026-11-02T10:25:00.000Z", tool("mcp__hattera-agents__send_to_bot"));
+  message("t-lead-1", "2026-11-02T11:00:00.000Z", { kind: "compaction", compaction: { summary: "s", firstKeptId: "m1", foldedThroughId: "m2", tokensBefore: 1000, by: "harness" } });
+  message("t-lead-1", "2026-11-02T11:05:00.000Z", { role: "user", kind: "text", text: "we hit a usage limit yesterday, and the prompt is too long" });
+  // Lead thread 2: a Codex-style bare tool name, then one after the last booked turn.
+  message("t-lead-2", "2026-11-10T09:15:00.000Z", tool("start_thread"));
+  message("t-lead-2", "2026-11-10T09:16:00.000Z", failure("API Error: 400 prompt is too long: 210000 tokens > 200000 maximum"));
+  message("t-lead-2", "2026-11-10T09:50:00.000Z", tool("delegate_bot"));
+  // A worker's own delegation is not the lead's dispatch.
+  message("t-dev", "2026-11-02T10:12:00.000Z", tool("mcp__hattera-agents__delegate_bot"));
+  message("t-dev", "2026-11-03T12:00:00.000Z", tool("context compaction started (auto)"));
+  message("t-dev", "2026-11-03T12:01:00.000Z", tool("context compacted \u2014 re-sent the last 2 digests"));
+  message("t-dev", "2026-11-11T12:00:00.000Z", failure("Rate limit exceeded (429). Try again later."));
+  message("t-qa", "2026-11-03T09:00:00.000Z", failure("This Claude account has reached its 5-hour limit, which resets Nov 3, 2:00 PM (UTC). Until then, switch this bot to another engine or Claude account."));
+  message("t-qa", "2026-11-11T09:00:00.000Z", failure("The engine crashed."));
+}
+
+function factoryFixture(): { root: string; sizes: number[] } {
+  const root = mkdtempSync(join(tmpdir(), "measure-factory-"));
+  const files: Record<string, string> = {
+    "hattera/agents/lead.md": [
+      "You are Atlas. Read shared/standards/gates.md first (the pipeline), then alpha.md and beta.md as relevant, plus docs/project-memory.md for records. Files do not grant permissions.",
+      "",
+      "Route each slice per dynamic-execution.md.",
+      "",
+    ].join("\n"),
+    "shared/standards/gates.md": "g".repeat(1000),
+    "shared/standards/alpha.md": "a".repeat(2345),
+    "shared/standards/beta.md": "b".repeat(17),
+    "shared/standards/dynamic-execution.md": "not on the required list".repeat(10),
+    "docs/project-memory.md": "m".repeat(400),
+  };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  const required = ["hattera/agents/lead.md", "shared/standards/gates.md", "shared/standards/alpha.md", "shared/standards/beta.md", "docs/project-memory.md"];
+  return { root, sizes: required.map((path) => statSync(join(root, path)).size) };
+}
+
+function snapshot(dir: string): Map<string, string> {
+  const files = new Map<string, string>();
+  const walk = (current: string) => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const path = join(current, entry.name);
+      if (entry.isDirectory()) walk(path);
+      const stat = statSync(path);
+      files.set(path, `${stat.mtimeMs}:${stat.size}:${stat.mode}`);
+    }
+  };
+  walk(dir);
+  return files;
+}
+
+let factory: { root: string; sizes: number[] };
+
+beforeAll(async () => {
+  for (const usage of ROWS) void appendUsage(DATA_DIR, { costUsd: null, trigger: { kind: "owner" }, ...usage });
+  await flushUsageLedger(DATA_DIR);
+  writeFileSync(join(DATA_DIR, "bots.json"), JSON.stringify(BOTS));
+  writeTranscripts();
+  closeMessageDb();
+  factory = factoryFixture();
+});
+
+describe("measure-routing on a fixture data folder", () => {
+  it("picks the Chief of Staff as the lead when no flag names one", () => {
+    const report = measureRouting({ dataDir: DATA_DIR });
+    expect(report.lead).toEqual({ source: "chiefOfStaff", bots: [{ id: "bot-lead", name: "Atlas" }] });
+    expect(report.usage.rows).toBe(20);
+  });
+
+  it("metric 1: stable prompt bytes of lead turns over 4, plus the factory reading", () => {
+    const report = measureRouting({ dataDir: DATA_DIR, factoryDir: factory.root });
+    const factoryBytes = factory.sizes.reduce((sum, size) => sum + size, 0);
+    expect(report.leadPrefix).toMatchObject({
+      leadTurns: 8,
+      turnsWithPromptBytes: 7,
+      stableBytesTotal: 70_000,
+      volatileBytesTotal: 2_000,
+      meanStableBytes: 10_000,
+      meanStableTokens: 2_500,
+      factoryTokens: factoryBytes / 4,
+      prefixTokens: 2_500 + factoryBytes / 4,
+    });
+  });
+
+  it("metric 1: the factory reading equals the sum of the named files' sizes", () => {
+    const report = measureRouting({ dataDir: DATA_DIR, factoryDir: factory.root });
+    expect(report.leadPrefix.factory?.files.map((file) => file.path)).toEqual([
+      "hattera/agents/lead.md", "shared/standards/gates.md", "shared/standards/alpha.md", "shared/standards/beta.md", "docs/project-memory.md",
+    ]);
+    expect(report.leadPrefix.factory?.files.map((file) => file.bytes)).toEqual(factory.sizes);
+    expect(report.leadPrefix.factory?.totalBytes).toBe(factory.sizes.reduce((sum, size) => sum + size, 0));
+    expect(report.leadPrefix.factory?.missing).toEqual([]);
+  });
+
+  it("metric 2: lead tokens between delegation calls, turn by turn", () => {
+    const { dispatch } = measureRouting({ dataDir: DATA_DIR });
+    expect(dispatch).toMatchObject({
+      leadTurns: 8,
+      leadTokens: 19_200,
+      dispatches: 4,
+      unbookedDispatches: 1,
+      attributedTokens: 18_200,
+      tokensAfterLastDispatch: 1_000,
+      perDispatch: [1_800, 1_800, 5_600, 9_000],
+      meanTokensPerDispatch: 4_550,
+      medianTokensPerDispatch: 3_700,
+    });
+  });
+
+  it("metric 3: turns and tokens by engine per bot and per role", () => {
+    const { vendorShare } = measureRouting({ dataDir: DATA_DIR });
+    const engines = (botId: string) => vendorShare.byBot.find((bot) => bot.botId === botId)?.engines;
+    expect(engines("bot-lead")).toEqual([
+      { driverKind: "claudeAgent", turns: 6, input: 9_100, output: 3_100, cachedInput: 0, tokens: 12_200, turnShare: 0.75, tokenShare: 12_200 / 19_200 },
+      { driverKind: "codex", turns: 2, input: 6_000, output: 1_000, cachedInput: 0, tokens: 7_000, turnShare: 0.25, tokenShare: 7_000 / 19_200 },
+    ]);
+    expect(engines("bot-dev")).toEqual([
+      { driverKind: "claudeAgent", turns: 4, input: 2_000, output: 600, cachedInput: 0, tokens: 2_600, turnShare: 4 / 7, tokenShare: 2_600 / 5_100 },
+      { driverKind: "codex", turns: 3, input: 2_000, output: 500, cachedInput: 0, tokens: 2_500, turnShare: 3 / 7, tokenShare: 2_500 / 5_100 },
+    ]);
+    expect(engines("bot-qa")).toEqual([
+      { driverKind: "codex", turns: 5, input: 2_000, output: 500, cachedInput: 0, tokens: 2_500, turnShare: 1, tokenShare: 1 },
+    ]);
+    expect(vendorShare.byBot.map((bot) => [bot.botId, bot.role])).toEqual([
+      ["bot-lead", "lead"], ["bot-dev", "implementer"], ["bot-qa", "QA"],
+    ]);
+    expect(vendorShare.byRole.map((role) => [role.role, role.engines.map((engine) => [engine.driverKind, engine.turns, engine.tokens])])).toEqual([
+      ["lead", [["claudeAgent", 6, 12_200], ["codex", 2, 7_000]]],
+      ["implementer", [["claudeAgent", 4, 2_600], ["codex", 3, 2_500]]],
+      ["QA", [["codex", 5, 2_500]]],
+    ]);
+  });
+
+  it("metric 4: compaction and limit notices per week, never from what people typed", () => {
+    const { limits } = measureRouting({ dataDir: DATA_DIR });
+    expect(limits.approximate).toBe(true);
+    expect(limits.weeks).toEqual([
+      { week: "2026-11-02", harnessCompactions: 1, engineCompactions: 1, contextFailures: 0, quotaFailures: 1 },
+      { week: "2026-11-09", harnessCompactions: 0, engineCompactions: 0, contextFailures: 1, quotaFailures: 1 },
+    ]);
+  });
+
+  it("a lead named on the command line replaces the default, by id or name", () => {
+    const byName = measureRouting({ dataDir: DATA_DIR, leadBots: ["vera"] });
+    expect(byName.lead).toEqual({ source: "flag", bots: [{ id: "bot-qa", name: "Vera" }] });
+    expect(byName.leadPrefix.leadTurns).toBe(5);
+    expect(byName.dispatch.dispatches).toBe(0);
+    expect(measureRouting({ dataDir: DATA_DIR, leadBots: ["bot-dev"] }).dispatch.dispatches).toBe(1);
+    expect(() => measureRouting({ dataDir: DATA_DIR, leadBots: ["nobody"] })).toThrow(MeasureRoutingError);
+  });
+
+  it("renders every metric in the Markdown report", () => {
+    const text = renderMarkdown(measureRouting({ dataDir: DATA_DIR, factoryDir: factory.root }));
+    for (const heading of ["Lead prefix tokens", "Tokens per dispatch", "Vendor share", "Context and quota limit hits per week"]) {
+      expect(text).toContain(heading);
+    }
+    expect(text).not.toContain("\u2014");
+  });
+
+  it("changes nothing in the data folder: no new file, no changed mtime", () => {
+    const before = snapshot(DATA_DIR);
+    measureRouting({ dataDir: DATA_DIR, factoryDir: factory.root });
+    const cli = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", SCRIPT, DATA_DIR, "--json"], { encoding: "utf8" });
+    expect(cli.status, cli.stderr).toBe(0);
+    expect(JSON.parse(cli.stdout).usage.rows).toBe(20);
+    expect(snapshot(DATA_DIR)).toEqual(before);
+  });
+});
+
+describe("measure-routing refuses", () => {
+  it("a data folder that does not exist", () => {
+    const missing = join(tmpdir(), "measure-routing-no-such-folder");
+    expect(() => measureRouting({ dataDir: missing })).toThrow(/does not exist/);
+    const cli = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", SCRIPT, missing], { encoding: "utf8" });
+    expect(cli.status).toBe(2);
+    expect(cli.stderr).toMatch(/does not exist/);
+  });
+
+  it("to run without a data folder argument", () => {
+    const cli = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", SCRIPT], { encoding: "utf8" });
+    expect(cli.status).toBe(2);
+    expect(cli.stderr).toMatch(/data folder/);
+  });
+
+  it("to guess a lead when no bot carries the Chief of Staff marker", () => {
+    const bare = mkdtempSync(join(tmpdir(), "measure-bare-"));
+    writeFileSync(join(bare, "bots.json"), JSON.stringify(BOTS.map(({ chiefOfStaff: _chief, ...bot }) => bot)));
+    expect(() => measureRouting({ dataDir: bare })).toThrow(/--lead-bot/);
+  });
+});
