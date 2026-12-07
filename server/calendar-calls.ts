@@ -31,6 +31,9 @@ export interface CalendarCall {
   durationMinutes: number;
   attachments: CalendarCallAttachment[];
   roomId?: string;
+  /** The room thread the call posts into: the thread the room opened with,
+   * never whichever one the owner last looked at. */
+  roomThreadId?: string;
   nextRunAt: number | null;
   createdAt: number;
   updatedAt: number;
@@ -86,6 +89,7 @@ const callSchema = z.object({
   durationMinutes: z.number().int().min(5).max(240),
   attachments: z.array(attachmentSchema).max(MAX_ATTACHMENTS),
   roomId: z.string().min(1).optional(),
+  roomThreadId: z.string().min(1).optional(),
   nextRunAt: z.number().finite().nonnegative().nullable().optional(),
   createdAt: z.number().finite().nonnegative(),
   updatedAt: z.number().finite().nonnegative(),
@@ -145,7 +149,7 @@ function cleanAttachments(value: CalendarCallAttachment[] | undefined): Calendar
 function cleanInput(
   input: CalendarCallInput,
   botExists: CalendarCallManagerOptions["botExists"],
-): Omit<CalendarCall, "id" | "roomId" | "nextRunAt" | "createdAt" | "updatedAt"> {
+): Omit<CalendarCall, "id" | "roomId" | "roomThreadId" | "nextRunAt" | "createdAt" | "updatedAt"> {
   const name = String(input.name ?? "").trim().slice(0, 120);
   const description = String(input.description ?? "").trim().slice(0, 20_000);
   if (!name) throw new Error("Give the call a title");
@@ -247,10 +251,12 @@ export class CalendarCallManager {
       durationMinutes: patch.durationMinutes ?? previous.durationMinutes,
       attachments: patch.attachments ?? previous.attachments,
     }, this.botExists);
+    const keepsRoom = !patch.botIds || sameRoster(clean.botIds, previous.botIds);
     const updated: CalendarCall = {
       id: previous.id,
       ...clean,
-      roomId: patch.botIds && !sameRoster(clean.botIds, previous.botIds) ? undefined : previous.roomId,
+      roomId: keepsRoom ? previous.roomId : undefined,
+      roomThreadId: keepsRoom ? previous.roomThreadId : undefined,
       nextRunAt: this.initialOccurrence(clean.schedule, this.now()),
       createdAt: previous.createdAt,
       updatedAt: this.now(),
@@ -262,12 +268,13 @@ export class CalendarCallManager {
     return cloneCall(updated);
   }
 
-  linkRoom(id: string, roomId: string): CalendarCall {
+  linkRoom(id: string, roomId: string, roomThreadId: string): CalendarCall {
     const call = this.calls.find((candidate) => candidate.id === id);
     if (!call) throw new Error("Call not found");
-    if (call.roomId === roomId) return cloneCall(call);
+    if (call.roomId === roomId && call.roomThreadId === roomThreadId) return cloneCall(call);
     this.commit(() => {
       call.roomId = roomId;
+      call.roomThreadId = roomThreadId;
     });
     return cloneCall(call);
   }

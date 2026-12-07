@@ -119,7 +119,7 @@ import {
 } from "./avatar-image.ts";
 import { fitsOnOneLine, parseBotProfilePatch } from "./bot-profile.ts";
 import { groupTurnCwd } from "./room-cwd.ts";
-import { roomOwnsThread, roomThreadIds, shownThreadForDisplay } from "./room-thread-address.ts";
+import { roomOwnsThread, roomThreadIds, shownThreadForDisplay, shownThreadForLegacyClient } from "./room-thread-address.ts";
 import { RoomTurnDeadline, RoomTurnStallRegistry, effectiveRoomTurnTimeoutMinutes, parseConversationTurnTimeout, roomTurnTimeoutMessage } from "./room-turn-timeout.ts";
 import { roomTurnEnd, type RoomClaimEnd } from "./room-turn-end.ts";
 import { pickComputer } from "./computer-selection.ts";
@@ -10639,7 +10639,7 @@ async function deliverLateQuestionAnswer(
         });
         return { queued: true, queueId: queued.id };
       }
-      startGroupTurn(current.id, text, cardMessage, sendId, "chat", undefined, { threadId, sender, trigger });
+      startGroupTurn(current.id, threadId, text, cardMessage, sendId, "chat", undefined, { sender, trigger });
       return { queued: false };
     }
     const direct = await startOrQueueDirectMessage(owner.id, threadId, text, cardMessage, sendId, sender, trigger, via);
@@ -12816,8 +12816,7 @@ routines = new RoutineManager({
     await startTurn(botId, prompt, { threadId, runOn, automationSource: triggerSource, onDispatchError });
   },
   startGoal: async (groupId, threadId, prompt, coordinatorBotId, runId, _onDispatchError) => {
-    startGroupTurn(groupId, prompt, undefined, undefined, "goal", undefined, {
-      threadId,
+    startGroupTurn(groupId, threadId, prompt, undefined, undefined, "goal", undefined, {
       goalCoordinatorBotId: coordinatorBotId,
       goalRunId: runId,
     });
@@ -15485,8 +15484,6 @@ async function runGroupGoalOperation(args: {
 }
 
 type StartGroupTurnOptions = {
-  /** Run against an existing background room task instead of the active UI task. */
-  threadId?: string;
   /** Internal routine goals choose their lead explicitly rather than by @mention/default. */
   goalCoordinatorBotId?: string;
   /** Correlates a room goal card with its durable RoutineRun receipt. */
@@ -15507,6 +15504,7 @@ type StartGroupTurnOptions = {
 
 function startGroupTurn(
   groupId: string,
+  threadId: string,
   text: string,
   replyTo?: Message,
   sendId?: string,
@@ -15519,9 +15517,8 @@ function startGroupTurn(
   if (roomSetupPending(group)) {
     throw Object.assign(new Error("finish room setup before sending the first message"), { status: 409 });
   }
-  // Capture the chosen thread once. Manual sends use the active task; a
-  // scheduled team goal supplies its detached background task explicitly.
-  const threadId = options.threadId ?? group.threadId;
+  // Every caller names the thread: the owner's send, a queued burst, a
+  // scheduled goal's background task, a calendar call's own thread.
   const ownsThread = roomOwnsThread(group, threadId);
   if (!ownsThread) {
     throw Object.assign(new Error("no such room task"), { status: 404 });
@@ -15807,8 +15804,7 @@ function drainQueuedChannelSends(): void {
       const last = items[items.length - 1]!;
       const joined = items.map((item) => item.text).join("\n\n");
       try {
-        startGroupTurn(groupId, joined, resolveReplyTarget(threadId, last.replyToId), last.sendId, last.mode, last.id, {
-          threadId,
+        startGroupTurn(groupId, threadId, joined, resolveReplyTarget(threadId, last.replyToId), last.sendId, last.mode, last.id, {
           sender: head.sender,
           trigger: queuedTurnTrigger({ trigger: head.trigger, sender: head.sender }),
           queuedGroup: items,
@@ -15839,7 +15835,10 @@ function sameCalendarRoster(group: GroupRecord, botIds: readonly string[]): bool
   return group.memberIds.every((id) => wanted.has(id));
 }
 
-function ensureCalendarCallRoom(call: CalendarCall): GroupRecord {
+/** A calendar call's room and the thread it posts into: the thread it was
+ * linked with while that thread lasts, else the room's oldest one. Never the
+ * thread the owner is looking at. */
+function ensureCalendarCallRoom(call: CalendarCall): { group: GroupRecord; threadId: string } {
   const linked = call.roomId ? store.group(call.roomId) : undefined;
   let group = linked && sameCalendarRoster(linked, call.botIds) && !roomSetupPending(linked)
     ? linked
@@ -15852,17 +15851,21 @@ function ensureCalendarCallRoom(call: CalendarCall): GroupRecord {
     defaultResponder: { kind: "everyone" },
     completed: true,
   });
-  if (call.roomId !== group.id) calendarCalls!.linkRoom(call.id, group.id);
-  return group;
+  const linkedThread = call.roomThreadId && roomOwnsThread(group, call.roomThreadId) ? call.roomThreadId : undefined;
+  // A room made just now has one thread; a room linked before calls named
+  // their thread keeps the one it opened with.
+  const threadId = linkedThread ?? oldestThread(store.groupTasks(group.id)) ?? roomThreadIds(group)[0]!;
+  if (call.roomId !== group.id || call.roomThreadId !== threadId) calendarCalls!.linkRoom(call.id, group.id, threadId);
+  return { group, threadId };
 }
 
 function deliverCalendarCall(call: CalendarCall, scheduledFor: number): void {
   // A one-bot calendar entry remains a reminder that opens that bot's chat.
   // Multi-bot entries are rooms and begin with the shared event prompt.
   if (call.botIds.length < 2) return;
-  let group: GroupRecord;
+  let room: ReturnType<typeof ensureCalendarCallRoom>;
   try {
-    group = ensureCalendarCallRoom(call);
+    room = ensureCalendarCallRoom(call);
   } catch (error) {
     console.warn(`calendar call "${call.name}" did not start: ${error instanceof Error ? error.message : String(error)}`);
     return;
@@ -15874,10 +15877,9 @@ function deliverCalendarCall(call: CalendarCall, scheduledFor: number): void {
     ),
   ].join("\n\n");
   const sendId = `calendar_${call.id}_${scheduledFor}`;
-  const threadIds = new Set(roomThreadIds(group));
-  const messages = [...threadIds].flatMap((threadId) => store.messagesFor(threadId));
+  const messages = roomThreadIds(room.group).flatMap((threadId) => store.messagesFor(threadId));
   if (messages.some((message) => message.sendId === sendId)) return;
-  startGroupTurn(group.id, text, undefined, sendId);
+  startGroupTurn(room.group.id, room.threadId, text, undefined, sendId);
 }
 
 function roomSetupPending(group: GroupRecord): boolean {
@@ -21409,7 +21411,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (call.botIds.length < 2) {
         return json(res, 400, { error: "single-bot events open that bot's chat directly" });
       }
-      const group = ensureCalendarCallRoom(call);
+      const { group } = ensureCalendarCallRoom(call);
       return json(res, 200, { group: { ...publicGroupState(group), messages: store.messagesFor(shownThreadForDisplay(group)) } });
     }
     const calendarCallMatch = path.match(/^\/api\/calendar-calls\/([\w-]+)$/);
@@ -22693,7 +22695,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (body.threadId !== undefined && (typeof body.threadId !== "string" || !/^[\w-]+$/.test(body.threadId))) {
         return json(res, 400, { error: "threadId must be a task id" });
       }
-      const threadId = body.threadId ?? group.threadId;
+      // An older client that names no thread means the one it shows.
+      const threadId: string = body.threadId ?? shownThreadForLegacyClient(group);
       const trigger = usageTriggerFor(auth);
       try {
         if (!group.sharedGroupId || group.memberIds.length) assertWithinBudget(cfg, DATA_DIR);
@@ -22772,7 +22775,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             });
             return { ok: true as const, queued: true as const, queueId: queued.id, threadId };
           }
-          const message = startGroupTurn(current.id, text, replyTo, sendId, channelMode, undefined, { via, sender: messageSender(auth), trigger, threadId });
+          const message = startGroupTurn(current.id, threadId, text, replyTo, sendId, channelMode, undefined, { via, sender: messageSender(auth), trigger });
           return { ok: true as const, threadId, message };
         },
       );
