@@ -151,27 +151,18 @@ describe("exceptions", () => {
 describe("today's tree", () => {
   const exceptions = loadExceptions(readFileSync(EXCEPTIONS_PATH, "utf8"));
 
-  it("lists exactly the engine-by-name ranking sites, each removed by P1-10", () => {
-    expect(exceptions.map(({ file, lines, literals, slice }) => ({ file, lines, literals, slice }))).toEqual([
-      { file: "server/default-model-selection.ts", lines: [22, 23], literals: ["claudeAgent"], slice: "P1-10" },
-      { file: "server/hosted-models.ts", lines: [21, 21], literals: ["anthropic", "codex", "openai", "opencode", "openrouter"], slice: "P1-10" },
-      { file: "src/lib/company-models.ts", lines: [48, 48], literals: ["claudeAgent"], slice: "P1-10" },
-      { file: "server/cli-setup.ts", lines: [125, 128], literals: ["codex", "claudeAgent", "@anthropic-ai/claude-code"], slice: "P1-10" },
-    ]);
+  // P1-10 removed every engine-by-name ranking: nothing is excepted any more.
+  it("lists no exceptions after P1-10", () => {
+    expect(exceptions).toEqual([]);
   });
 
-  it("passes only because of the exception list", () => {
-    expect(checkModelLiterals({ root, guards: GUARDS, exceptions, vocabulary })).toMatchObject({ ok: true, violations: [], stale: [] });
-    const bare = checkModelLiterals({ root, guards: GUARDS, exceptions: [], vocabulary });
-    expect(bare.ok).toBe(false);
-    const sites = new Set(bare.violations.map((v) => `${v.file}:${v.line}`));
-    expect([...sites]).toEqual([
-      "server/default-model-selection.ts:23",
-      "server/hosted-models.ts:21",
-      "src/lib/company-models.ts:48",
-      "server/cli-setup.ts:126",
-      "server/cli-setup.ts:127",
-    ]);
+  it("passes with no exceptions", () => {
+    expect(checkModelLiterals({ root, guards: GUARDS, exceptions: [], vocabulary })).toMatchObject({ ok: true, violations: [], stale: [] });
+  });
+
+  it("guards the declarations that order engines in hosted selection and first-run setup", () => {
+    expect(GUARDS.find((guard) => guard.name === "hosted provider order")).toEqual(expect.objectContaining({ symbols: ["providerOrder", "select"] }));
+    expect(GUARDS.find((guard) => guard.name === "CLI setup order")).toEqual(expect.objectContaining({ symbols: ["setupOffers"] }));
   });
 
   it("guards the role seed data P1-11 keeps in its migration", () => {
@@ -182,6 +173,6 @@ describe("today's tree", () => {
     const run = spawnSync(process.execPath, [join(root, "scripts/check-model-literals.mjs")], { cwd: root, encoding: "utf8", timeout: 60_000 });
     expect(run.stderr).not.toMatch(/Error/);
     expect(run.status).toBe(0);
-    expect(run.stdout).toMatch(/4 listed exceptions/);
+    expect(run.stdout).toMatch(/0 listed exceptions/);
   });
 });

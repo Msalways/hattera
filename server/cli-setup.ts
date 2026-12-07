@@ -8,7 +8,7 @@ import {
   DATA_DIR, instanceConfigs, loadConfig, parseStoredConfig, saveConfig,
   stripWorkspaceCredentialEnv, PROVIDER_CREDENTIAL_ENV, type AppConfig,
 } from "./config.ts";
-import type { InstanceConfig, ModelCatalog, ProviderSnapshot } from "./contracts.ts";
+import type { InstanceConfig, InstanceConfigMap, ModelCatalog, ProviderSnapshot } from "./contracts.ts";
 import { acquireDataDirLease } from "./data-dir-lease.ts";
 import { augmentedPath, resetPathCache } from "./env-path.ts";
 import { resolveCli } from "./procs.ts";
@@ -16,10 +16,15 @@ import { ProviderRegistry } from "./harness/registry.ts";
 import { BUILT_IN_DRIVERS } from "./drivers/builtIn.ts";
 import { defaultSetupIo, SetupCancelled, type SetupIo } from "./cli-prompts.ts";
 import { API_ENDPOINTS, fetchSetupModels, normalizeApiUrl, verifySetupCompletion } from "./cli-api-setup.ts";
+import { readyToRun } from "./default-model-selection.ts";
 
 type Inspection = { snapshot: ProviderSnapshot; models: ModelCatalog };
+type Detected = "ready" | "installed";
 interface SetupDependencies {
   inspect(id: string, entry: InstanceConfig): Promise<Inspection>;
+  /** Which of the given engines can run a turn now (`ready`) or are
+   * installed but not yet signed in (`installed`). Others are left out. */
+  detect(instances: InstanceConfigMap): Promise<Map<string, Detected>>;
   runCli(cli: string, args: string[], environment?: Record<string, string>): Promise<void>;
   models: typeof fetchSetupModels;
   verify: typeof verifySetupCompletion;
@@ -36,6 +41,23 @@ async function inspect(id: string, entry: InstanceConfig): Promise<Inspection> {
   } finally {
     await registry.disposeAll();
   }
+}
+
+/** Whether an inspected engine can run a turn now (the server's ready rule). */
+function inspectedReady(id: string, entry: InstanceConfig, { snapshot, models }: Inspection): boolean {
+  return readyToRun({ instanceId: id, driverKind: entry.driver, snapshot, models, enabled: entry.enabled, access: entry.access });
+}
+
+async function detect(instances: InstanceConfigMap): Promise<Map<string, Detected>> {
+  const found = await Promise.all(Object.entries(instances).map(async ([id, entry]): Promise<[string, Detected] | undefined> => {
+    try {
+      const inspection = await inspect(id, entry);
+      if (inspectedReady(id, entry, inspection)) return [id, "ready"];
+      return inspection.snapshot.state === "available" ? [id, "installed"] : undefined;
+    // An engine that cannot even be inspected is not found.
+    } catch { return undefined; }
+  }));
+  return new Map(found.filter((row) => row !== undefined));
 }
 
 /** Native CLIs own their OAuth flow; no tokens pass through our prompts. */
@@ -58,7 +80,7 @@ export async function runSetupCli(cli: string, args: string[], environment: Reco
   resetPathCache();
 }
 
-const dependencies: SetupDependencies = { inspect, runCli: runSetupCli, models: fetchSetupModels, verify: verifySetupCompletion };
+const dependencies: SetupDependencies = { inspect, detect, runCli: runSetupCli, models: fetchSetupModels, verify: verifySetupCompletion };
 
 function assertDataDir(dataDir: string): void {
   if (resolve(dataDir) !== resolve(DATA_DIR)) throw new Error("Setup data directory mismatch. Restart the CLI with --data-dir.");
@@ -122,13 +144,54 @@ async function chooseModel(io: SetupIo, models: ModelCatalog): Promise<string> {
   }
 }
 
-const NATIVE = [
-  { id: "codex", driver: "codex", label: "ChatGPT / Codex — sign in with your account", cli: "codex", pkg: "@openai/codex" },
-  { id: "claude", driver: "claudeAgent", label: "Claude Code — sign in with your account", cli: "claude", pkg: "@anthropic-ai/claude-code" },
-] as const;
+interface NativeSignIn {
+  /** The instance id a new connection gets. */
+  id: string;
+  driver: string;
+  label: string;
+  cli: string;
+  pkg: string;
+  /** Sign-in can use a device code, for SSH and remote servers. */
+  deviceAuth?: boolean;
+}
+
+/** Wiring, not an order: how setup installs and signs in to the engines
+ * whose CLI owns an account sign-in. setupOffers decides the order. */
+const NATIVE_SIGN_IN: Readonly<Record<string, NativeSignIn>> = {
+  codex: { id: "codex", driver: "codex", label: "ChatGPT / Codex — sign in with your account", cli: "codex", pkg: "@openai/codex", deviceAuth: true },
+  claudeAgent: { id: "claude", driver: "claudeAgent", label: "Claude Code — sign in with your account", cli: "claude", pkg: "@anthropic-ai/claude-code" },
+};
+
+/** The driver an API connection runs on (wiring for the API key offer). */
+const API_DRIVER = "openai-compat";
+
+type SetupOffer =
+  | { kind: "engine"; id: string; label: string }
+  | { kind: "sign-in"; signIn: NativeSignIn; label: string }
+  | { kind: "api-key"; label: string };
+
+/** What first-run setup offers, in this order (invariant 1: no engine is
+ * ranked or hidden by its name): the engines found on this computer and
+ * the saved API connections, in detection order (the configured instance
+ * order); then a new account sign-in for each engine that has one, in the
+ * driver registry's order; then a new API key. */
+function setupOffers(
+  engines: readonly { id: string; entry: InstanceConfig; current: boolean }[],
+  signIns: readonly NativeSignIn[],
+): SetupOffer[] {
+  return [
+    ...engines.map(({ id, entry, current }) => ({
+      kind: "engine" as const, id, label: `Use existing: ${entry.displayName ?? driverName(entry.driver) ?? id}${current ? " — current" : ""}`,
+    })),
+    ...signIns.map((signIn) => ({ kind: "sign-in" as const, signIn, label: signIn.label })),
+    { kind: "api-key", label: "API key — OpenAI, OpenRouter, Groq or a compatible service (chat only)" },
+  ];
+}
+
+const driverName = (driver: string) => BUILT_IN_DRIVERS.find((d) => d.driverKind === driver)?.metadata.displayName;
 
 async function connectNative(
-  choice: typeof NATIVE[number], id: string, entry: InstanceConfig, io: SetupIo, deps: SetupDependencies,
+  choice: NativeSignIn, id: string, entry: InstanceConfig, io: SetupIo, deps: SetupDependencies,
 ): Promise<ModelCatalog> {
   const cli = typeof rawObject(entry.config).cli === "string" ? rawObject(entry.config).cli as string : choice.cli;
   io.log("Connecting your account…");
@@ -143,7 +206,7 @@ async function connectNative(
   }
   if (!state.snapshot.authenticated) {
     let args = ["auth", "login"];
-    if (choice.id === "codex") {
+    if (choice.deviceAuth) {
       const method = await io.choose("How would you like to sign in?", [
         "Open a browser on this computer", "Use a device code (SSH / remote server)",
       ], process.env.SSH_CONNECTION ? 1 : 0);
@@ -174,34 +237,57 @@ export async function runSetup(
     checkStoredConfig(options.dataDir);
     const cfg = loadConfig();
     const runtime = instanceConfigs(cfg);
-    const existing = Object.entries(runtime).filter(([id, entry]) =>
-      !!cfg.instances?.[id] && ["codex", "claudeAgent", "openai-compat"].includes(entry.driver) && entry.enabled !== false);
+    const enabled = Object.fromEntries(Object.entries(runtime).filter(([, entry]) => entry.enabled !== false));
+    // Saved configuration only: instanceConfigs(cfg) carries environment
+    // secrets, and an empty config's defaults do not.
+    const baseEntry = (id: string): InstanceConfig => {
+      if (cfg.instances?.[id]) return cfg.instances[id];
+      const { environment, ...builtIn } = instanceConfigs({})[id] ?? { driver: runtime[id]!.driver };
+      return environment && Object.keys(environment).length ? { ...builtIn, environment } : builtIn;
+    };
     io.log("\nWelcome to Hattera\n");
     io.log("Let's connect your AI. Choose a provider, then a model.");
     io.log("Existing bots and conversations stay untouched. Ctrl-C cancels.");
     io.log("You can add integrations and change settings later.\n");
-    const existingDefault = existing.findIndex(([id]) => id === cfg.defaultModelSelection?.instanceId);
-    const providerOptions = [
-      ...NATIVE.map((n) => n.label),
-      "API key — OpenAI, OpenRouter, Groq or a compatible service (chat only)",
-      ...existing.map(([id, entry]) => `Use existing: ${entry.displayName ?? id}${id === cfg.defaultModelSelection?.instanceId ? " — current" : ""}`),
-    ];
+    io.log("Looking for engines on this computer…");
+    const detected = await deps.detect(enabled);
+    // Every engine found here, and every API connection the person saved
+    // (setup can ask for its key); never an engine left out by its name.
+    const offers = setupOffers(
+      Object.entries(enabled).filter(([id, entry]) => detected.has(id) || (!!cfg.instances?.[id] && entry.driver === API_DRIVER))
+        .map(([id, entry]) => ({ id, entry, current: id === cfg.defaultModelSelection?.instanceId })),
+      BUILT_IN_DRIVERS.flatMap((driver) => NATIVE_SIGN_IN[driver.driverKind] ?? []),
+    );
+    const providerOptions = offers.map((offer) => offer.label);
+    const currentOffer = offers.findIndex((offer) => offer.kind === "engine" && offer.id === cfg.defaultModelSelection?.instanceId);
     let pick: number | undefined;
 
     let id: string;
     let entry: InstanceConfig;
     let model: string;
     for (;;) {
-      pick ??= await io.choose("Choose your AI connection", providerOptions, existingDefault < 0 ? 0 : existingDefault + 3);
-      const prior = pick >= 3 ? existing[pick - 3] : undefined;
-      const native = pick < 2 ? NATIVE[pick] : NATIVE.find((n) => n.driver === prior?.[1].driver);
+      pick ??= await io.choose("Choose your AI connection", providerOptions, currentOffer < 0 ? 0 : currentOffer);
+      const offer = offers[pick]!;
+      const prior: [string, InstanceConfig] | undefined = offer.kind === "engine" ? [offer.id, runtime[offer.id]!] : undefined;
+      const native = offer.kind === "sign-in" ? offer.signIn : prior ? NATIVE_SIGN_IN[prior[1].driver] : undefined;
       try {
-        if (native) {
+        if (prior && !native && prior[1].driver !== API_DRIVER) {
+          // Any other engine: it must be ready now; setup only picks its model.
+          id = prior[0];
+          entry = { ...baseEntry(id), enabled: true };
+          const name = entry.displayName ?? driverName(entry.driver) ?? id;
+          const inspection = await deps.inspect(id, entry);
+          if (!inspectedReady(id, entry, inspection)) {
+            throw new Error(`${name} is not ready${inspection.snapshot.reason ? `: ${inspection.snapshot.reason}` : ""}. Install it or sign in, then run setup again.`);
+          }
+          const saved = cfg.defaultModelSelection;
+          model = await chooseModel(io, { ...inspection.models, default: saved?.instanceId === id ? saved.model : inspection.models.default });
+        } else if (native) {
           // Reuse native provider settings, including custom CLI paths. If a user
           // repurposed the familiar ID, do not overwrite their connection.
           id = prior?.[0] ?? native.id;
           if (!prior && runtime[id] && runtime[id]!.driver !== native.driver) id = `${native.id}-${randomUUID().slice(0, 8)}`;
-          entry = { ...(cfg.instances?.[id] ?? { driver: native.driver }), enabled: true };
+          entry = { ...(prior ? baseEntry(id) : cfg.instances?.[id] ?? { driver: native.driver }), enabled: true };
           const models = await connectNative(native, id, entry, io, deps);
           const saved = cfg.defaultModelSelection;
           model = await chooseModel(io, {
@@ -219,7 +305,7 @@ export async function runSetup(
           let routingProvider: string | undefined;
           if (prior) {
             const config = rawObject(prior[1].config);
-            const decoded = BUILT_IN_DRIVERS.find((d) => d.driverKind === "openai-compat")!.decodeConfig(config);
+            const decoded = BUILT_IN_DRIVERS.find((d) => d.driverKind === API_DRIVER)!.decodeConfig(config);
             url = normalizeApiUrl(decoded.url);
             key = decoded.key ?? prior[1].environment?.[decoded.apiKeyEnv]
               ?? prior[1].environment?.OPENAI_COMPAT_API_KEY
@@ -261,8 +347,8 @@ export async function runSetup(
           // isolated instance also avoids inherited global URL/key overrides.
           id = reuse && prior ? prior[0] : `api-${randomUUID().slice(0, 8)}`;
           entry = reuse && prior
-            ? { ...cfg.instances![id]!, config: { ...rawObject(cfg.instances![id]!.config), model } }
-            : { driver: "openai-compat", displayName: label, config: { url, key, model, provider: routingProvider ?? "" } };
+            ? { ...baseEntry(id), config: { ...rawObject(baseEntry(id).config), model } }
+            : { driver: API_DRIVER, displayName: label, config: { url, key, model, provider: routingProvider ?? "" } };
           if (!reuse) io.log("The key will be stored in your private config.json (plaintext, owner-only permissions on Unix). Never share this file.");
         }
         break;

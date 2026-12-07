@@ -2,7 +2,9 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { hostedModelPolicy } from "./hosted-models.ts";
+import { HOSTED_TIER_PIN_SCOPE_ID, hostedModelPolicy } from "./hosted-models.ts";
+import { openHdb } from "./hdb/open.ts";
+import { createModelChangeLedger } from "./routing/model-changes.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
 import { ClaudeDriver } from "./drivers/claude.ts";
 import { CodexDriver } from "./drivers/codex.ts";
@@ -99,4 +101,49 @@ it("sends a hosted Claude turn and helper through the approved model with synthe
   await claude.generateText!("Synthetic title");
   spawned = JSON.parse(readFileSync(dump, "utf8"));
   expect(spawned.argv[spawned.argv.indexOf("--model") + 1]).toBe("claude-fixture");
+});
+
+// P1-10 (invariant 1): the admin's catalog order is the hosted provider order,
+// never a fixed engine order.
+it("takes the provider for an unassigned choice from the admin catalog's order", () => {
+  const ordered = (catalog: Record<string, string[]>) => hostedModelPolicy(directory(), { ...env(), OMB_HOSTED_MODELS: JSON.stringify(catalog) })!;
+  const routerFirst = ordered({ openrouter: ["provider/fixture"], openai: ["gpt-fixture"], anthropic: ["claude-fixture"] });
+  expect(routerFirst.select({ instanceId: "other", model: "personal" })).toEqual({ instanceId: "opencode", model: "provider/fixture" });
+  expect(routerFirst.select()).toEqual({ instanceId: "opencode", model: "provider/fixture" });
+  expect(Object.keys(routerFirst.configs())).toEqual(["opencode", "codex", "claude"]);
+  const openaiFirst = ordered({ openai: ["gpt-fixture"], anthropic: ["claude-fixture"], openrouter: ["provider/fixture"] });
+  expect(openaiFirst.select({ instanceId: "other", model: "personal" })).toEqual({ instanceId: "codex", model: "gpt-fixture" });
+  // An empty provider is skipped, whatever its place.
+  const emptyFirst = ordered({ openai: [], anthropic: ["claude-fixture"], openrouter: ["provider/fixture"] });
+  expect(emptyFirst.select()).toEqual({ instanceId: "claude", model: "claude-fixture" });
+});
+
+it("records the Claude tier pin as one migration ModelChange, again only when it changes", () => {
+  const hdb = openHdb({ dataDir: directory(), appVersion: "9.9.9" });
+  try {
+    const ledger = createModelChangeLedger(hdb);
+    const pinned = (anthropic: string[]) => hostedModelPolicy(directory(), { ...env(), OMB_HOSTED_MODELS: JSON.stringify({ anthropic, openai: [], openrouter: [] }) })!;
+    pinned(["claude-fixture"]).recordTierPin(ledger);
+    pinned(["claude-fixture"]).recordTierPin(ledger);
+    let rows = ledger.list({ scope: "workspace", scopeId: HOSTED_TIER_PIN_SCOPE_ID });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ source: "migration", from: null, to: { instanceId: "claude", model: "claude-fixture" } });
+    expect(rows[0]!.reason).toContain("one Anthropic model");
+    // Several models but no tier field in the catalog: still pinned, and the
+    // reason says why.
+    pinned(["claude-other", "claude-fixture"]).recordTierPin(ledger);
+    rows = ledger.list({ scope: "workspace", scopeId: HOSTED_TIER_PIN_SCOPE_ID });
+    expect(rows).toHaveLength(2);
+    expect(rows[1]).toMatchObject({ source: "migration", from: { instanceId: "claude", model: "claude-fixture" }, to: { instanceId: "claude", model: "claude-other" } });
+    expect(rows[1]!.reason).toContain("no tier");
+    // No Anthropic models: nothing is pinned any more, and that is recorded too.
+    pinned([]).recordTierPin(ledger);
+    rows = ledger.list({ scope: "workspace", scopeId: HOSTED_TIER_PIN_SCOPE_ID });
+    expect(rows.at(-1)).toMatchObject({ from: { instanceId: "claude", model: "claude-other" }, to: null });
+    pinned([]).recordTierPin(ledger);
+    expect(ledger.list({ scope: "workspace", scopeId: HOSTED_TIER_PIN_SCOPE_ID })).toHaveLength(3);
+    expect(pinned(["claude-fixture"]).configs().claude!.environment).toMatchObject({ ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-fixture", ANTHROPIC_SMALL_FAST_MODEL: "claude-fixture" });
+  } finally {
+    hdb.close();
+  }
 });
