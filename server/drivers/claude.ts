@@ -1326,7 +1326,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       return read.done;
     };
     const listeners = new Set<RuntimeEventListener>();
-    // one active turn per thread; a second send while busy is a caller bug
+    // one active turn per session key; a second send while busy is a caller bug
     const active = new Map<string, { stop: () => void; turnId: string; broker?: Awaited<ReturnType<typeof createPermissionBroker>> }>();
 
     // One live CLI process per session key (the thread unless the turn names
@@ -1524,7 +1524,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         const stopped = sessions.get(key);
         if (stopped?.turn?.stopRequested && active.get(key)?.turnId === stopped.turn.turnId &&
             await killCliTree(stopped.child)) await stopped.closed;
-        if (active.has(key)) throw new Error("a turn is already running on this thread");
+        if (active.has(key)) throw new Error("a turn is already running in this session");
       }
       // A bot-level mode is authoritative for this turn. In particular, an
       // old provider instance may still be configured with

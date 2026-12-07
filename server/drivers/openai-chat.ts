@@ -597,7 +597,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     // The turn's loop, abort and asks belong to its session key, so two keys
     // on one thread run side by side and stop separately.
     const key = sessionKeyOf(turn);
-    if (active.has(key)) throw new Error("a turn is already running on this thread");
+    if (active.has(key)) throw new Error("a turn is already running in this session");
     if (options.computerUse && (turn.images?.length || turn.integrations?.localComputer || turn.integrations?.browser)) assertImageTransport(options.apiUrl);
 
     const turnId = newId();

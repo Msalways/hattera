@@ -9,6 +9,7 @@ import type { CatalogState, DetectionReport } from "../../shared/routing.ts";
 import { clearObservedMetrics } from "../account-metrics.ts";
 import { installNpmEngine, npmAvailable, serverInstallFor } from "../engine-install.ts";
 import { installOfficialEngine, officialEngineFor } from "../official-engine-install.ts";
+import { routeSessions, type SessionResolver } from "./session-routing.ts";
 import { engineRuntime, engineRemoved, hasOwnedEngineFiles, markEngineRemoved, removeEngineFiles, restoreEngine, type EngineRuntime } from "../engine-removal.ts";
 import type {
   AnyProviderDriver,
@@ -83,10 +84,13 @@ export class ProviderRegistry {
   /** Whether npm is on this machine; injectable because the PATH scan also
    * looks in standard install locations, which tests cannot empty. */
   private readonly npmPresent: () => boolean;
+  /** Which session a per-session adapter call means (session-routing.ts). */
+  private readonly sessions: SessionResolver | undefined;
 
-  constructor(drivers: readonly AnyProviderDriver[], options: { enginesBaseDir?: string; npmAvailable?: () => boolean } = {}) {
+  constructor(drivers: readonly AnyProviderDriver[], options: { enginesBaseDir?: string; npmAvailable?: () => boolean; sessions?: SessionResolver } = {}) {
     this.enginesBaseDir = options.enginesBaseDir;
     this.npmPresent = options.npmAvailable ?? npmAvailable;
+    this.sessions = options.sessions;
     this.driversByKind = new Map(drivers.map((d) => [d.driverKind, d]));
   }
 
@@ -162,7 +166,10 @@ export class ProviderRegistry {
         enabled: entry.enabled ?? true,
         config,
       });
-      return { instanceId, live: decorate ? decorate(live) : live };
+      const ready = decorate ? decorate(live) : live;
+      // In place: an instance's getters (its live catalog) must stay live.
+      if (this.sessions) (ready as { adapter: ProviderInstance["adapter"] }).adapter = routeSessions(ready.adapter, this.sessions);
+      return { instanceId, live: ready };
     } catch (e) {
       return {
         instanceId,
