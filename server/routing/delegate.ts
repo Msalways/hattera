@@ -11,12 +11,17 @@
 // What stays in runtime.ts: the thread itself and the handoff queue, which
 // are shared with start_thread.
 //
-// Until the router lands (P1-13, P1-14) an explicit in-pool selection is
-// required; a tier or a role alone is refused with what is missing.
+// Routing (P1-14): a run for a role (the one named, or the one role the
+// named bot serves) is routed by the router: the top candidate when the lead
+// gives no selection, its tier when it gives one, or its pick with a reason.
+// A run for a bot that serves no role needs an explicit in-pool selection,
+// as in P1-08.
 import { classifyError } from "../drivers/retry.ts";
-import type { PoolEntry, PoolResponse } from "../../shared/routing.ts";
+import type { PoolEntry, PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import { isEffortLevel, type ModelSelection } from "../../shared/wire.ts";
-import type { RequestedSelection, Run, RunStore } from "./runs.ts";
+import { leadLabel, policyFor, refusalText, requesterVendorOf, resolvePick, selectionSourceOf, type PickInput } from "./lead-routing.ts";
+import { decide, type RouteDecisionDraft, type RouterWorld } from "./router.ts";
+import type { RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
 
 /** The harness enforces this; the model is told, not trusted. */
 export const RESULT_SUMMARY_LIMIT = 1_500;
@@ -42,8 +47,11 @@ export interface DelegateRequest {
   role?: string;
   title: string;
   brief: DelegateBrief;
-  selection?: { instanceId: string; model: string; variant?: string };
+  /** A candidate id from route_preview, or an instance and model. */
+  selection?: PickInput;
   tier?: string;
+  /** The brief is marked high-risk: the role's high-risk tiers open up. */
+  highRisk?: boolean;
   effort?: string;
   reason?: string;
 }
@@ -91,12 +99,14 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
   let selection: DelegateRequest["selection"];
   if (raw.selection !== undefined) {
     const sel = raw.selection as Record<string, unknown>;
+    const id = text(sel?.id);
     const instanceId = text(sel?.instanceId);
     const model = text(sel?.model);
-    if (!instanceId || !model) return { ok: false, error: "selection needs instance_id and model" };
+    if (!id && (!instanceId || !model)) return { ok: false, error: "selection needs a candidate id from route_preview, or instance_id and model" };
     const variant = text(sel.variant);
-    selection = { instanceId, model, ...(variant ? { variant } : {}) };
+    selection = id ? { id } : { instanceId, model, ...(variant ? { variant } : {}) };
   }
+  if (raw.highRisk !== undefined && typeof raw.highRisk !== "boolean") return { ok: false, error: "high_risk is true or false" };
   const optional = (key: string) => (text(raw[key]) ? { [key]: text(raw[key]) } : {});
   return {
     ok: true,
@@ -107,6 +117,7 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
       ...(text(raw.toBotId) ? { toBotId: text(raw.toBotId) } : {}),
       ...optional("role"),
       ...optional("tier"),
+      ...(raw.highRisk === true ? { highRisk: true } : {}),
       ...optional("effort"),
       ...optional("reason"),
     },
@@ -136,32 +147,34 @@ function alternatives(pool: PoolResponse, instanceId: string | undefined): strin
 export function checkTarget(request: DelegateRequest): Parsed<{ botId: string }> {
   if (!request.toBotId) {
     return { ok: false, error: request.role
-      ? `Delegating to a role (${request.role}) needs role routing, which arrives with P1-14 and P1-15. Name the teammate with bot_id for now.`
+      ? `Picking a teammate for a role (${request.role}) arrives with P1-15. Name the teammate with bot_id; the role still routes the model.`
       : "bot_id is required: name the teammate from list_bots." };
   }
   return { ok: true, value: { botId: request.toBotId } };
 }
 
-/** The frozen selection, if the pool allows it. `pool` is freshly synced. */
-export function checkSelection(request: DelegateRequest, pool: PoolResponse, facts: (instanceId: string, model: string) => EngineFacts | null): Parsed<ModelSelection> {
-  const chosen = request.selection;
-  if (!chosen) {
-    const asked = request.tier ? `Routing by tier (${request.tier}) arrives with P1-14. ` : "";
-    return { ok: false, error: `${asked}Until the router lands, delegate needs an explicit selection: the instance_id and model of a pool entry.\n${alternatives(pool, undefined)}` };
-  }
+type EngineFactsOf = (instanceId: string, model: string) => EngineFacts | null;
+
+/** The frozen selection for an explicit pick, if the pool allows it. `pool`
+ * is freshly synced. */
+export function checkSelection(chosen: { instanceId: string; model: string; variant?: string }, effort: string | undefined, pool: PoolResponse, facts: EngineFactsOf): Parsed<ModelSelection> {
   const entry = pool.entries.find((candidate) => candidate.instanceId === chosen.instanceId && candidate.model === chosen.model && candidate.variant === "");
   const refuse = (why: string): Parsed<ModelSelection> => ({ ok: false, error: `${chosen.instanceId} · ${chosen.model} ${why}.\n${alternatives(pool, chosen.instanceId)}` });
   if (!entry) return refuse("is not in the model pool");
   if (entry.status !== "in_pool") return refuse("is not in the model pool: the owner removed it");
   if (!entry.available) return refuse(`cannot run now (${entry.unavailableReason ?? "unavailable"})`);
+  return freeze(chosen, effort, facts);
+}
+
+/** A pool key with the effort asked for, if the engine takes both. */
+function freeze(chosen: { instanceId: string; model: string; variant?: string }, effort: string | undefined, facts: EngineFactsOf): Parsed<ModelSelection> {
   const engine = facts(chosen.instanceId, chosen.model);
-  if (!engine) return refuse("cannot run now");
+  if (!engine) return { ok: false, error: `${chosen.instanceId} · ${chosen.model} cannot run now.` };
   if (chosen.variant && !engine.variants.includes(chosen.variant)) {
     return { ok: false, error: `${chosen.model} has no variant ${chosen.variant}${engine.variants.length ? `; it offers ${engine.variants.join(", ")}` : ""}.` };
   }
-  const effort = request.effort;
   if (effort !== undefined && (!isEffortLevel(effort) || !engine.effortLevels?.includes(effort))) {
-    return { ok: false, error: `${chosen.instanceId} does not take effort ${request.effort}${engine.effortLevels?.length ? `; it takes ${engine.effortLevels.join(", ")}` : ""}.` };
+    return { ok: false, error: `${chosen.instanceId} does not take effort ${effort}${engine.effortLevels?.length ? `; it takes ${engine.effortLevels.join(", ")}` : ""}.` };
   }
   return {
     ok: true,
@@ -172,6 +185,58 @@ export function checkSelection(request: DelegateRequest, pool: PoolResponse, fac
       ...(effort !== undefined && isEffortLevel(effort) ? { effort } : {}),
     },
   };
+}
+
+/** How a run's selection was made: the router's decision when a role
+ * routed it, null for a bot's explicit pick outside any role. */
+export interface RoutedSelection {
+  selection: ModelSelection;
+  source: SelectionSource;
+  roleId: string | null;
+  decision: RouteDecisionDraft | null;
+}
+
+/** The lead asking, and the selection it runs on itself (for vendor
+ * neutrality). */
+export interface RouteRequesterInfo {
+  botId: string;
+  selection?: { instanceId: string; model: string };
+}
+
+/** The selection a delegated run is frozen on. A role (named, or the one
+ * role the bot serves) routes through the router; otherwise the lead's
+ * explicit pick is checked against the pool. Refusals are written for the
+ * lead: entries by candidate id, no brand. */
+export function routeSelection(request: DelegateRequest, world: RouterWorld, roles: readonly RolePolicy[], requester: RouteRequesterInfo, facts: EngineFactsOf): Parsed<RoutedSelection> {
+  const policy = policyFor({ ...(request.role ? { role: request.role } : {}), ...(request.toBotId ? { botId: request.toBotId } : {}) }, roles);
+  if (!policy.ok) return policy;
+  let pick: PoolKey | undefined;
+  if (request.selection) {
+    const resolved = resolvePick(world.pool, request.selection);
+    if (!resolved.ok) return resolved;
+    pick = resolved.value;
+  }
+  if (!policy.value) {
+    if (!pick) {
+      return { ok: false, error: `Name the role this run serves (role: ${roles.map((role) => role.roleId).join(", ")}) so Hattera can route it${request.toBotId ? "; this teammate serves no role, or more than one" : ""}. Or pass a selection.` };
+    }
+    if (request.tier) return { ok: false, error: `A tier routes within a role: name the role this run serves (role: ${roles.map((role) => role.roleId).join(", ")}).` };
+    const checked = checkSelection(pick, request.effort, world.pool, facts);
+    return checked.ok ? { ok: true, value: { selection: checked.value, source: "lead", roleId: null, decision: null } } : checked;
+  }
+  const decided = decide(world, {
+    role: policy.value,
+    profile: { ...(request.highRisk ? { highRisk: true } : {}), ...(request.tier ? { tier: request.tier } : {}) },
+    requestedBy: { kind: "lead", botId: requester.botId },
+    requesterVendor: requesterVendorOf(world.pool, requester.selection),
+    ...(pick ? { pick } : {}),
+    ...(request.reason ? { reason: request.reason } : {}),
+    brandFree: leadLabel,
+  });
+  if (!decided.ok) return { ok: false, error: refusalText(world, decided, requesterVendorOf(world.pool, requester.selection)) };
+  const frozen = freeze(decided.decision.chosen, request.effort, facts);
+  if (!frozen.ok) return frozen;
+  return { ok: true, value: { selection: frozen.value, source: selectionSourceOf(decided.decision), roleId: policy.value.roleId, decision: decided.decision } };
 }
 
 /** The worker's first message: the brief, and how to report back when the
@@ -274,7 +339,7 @@ export interface WorkerOutcome {
 
 export interface Delegations {
   /** A queued run for a new delegated thread. */
-  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; reason?: string }): Run;
+  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string }): Run;
   /** The handoff that will start the run, so a handoff that never starts
    * ends its run. */
   bindHandoff(runId: string, handoffId: string): void;
@@ -319,11 +384,12 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
   };
 
   return {
-    open({ botId, roleId, threadId, requested, reason }) {
+    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason }) {
       return runs.create({
         kind: "delegation",
         requested,
-        selectionSource: "lead",
+        selectionSource: selectionSource ?? "lead",
+        ...(routeDecisionId ? { routeDecisionId } : {}),
         botId,
         threadId,
         // Today's drivers key sessions by thread; a fresh thread is a fresh

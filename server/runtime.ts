@@ -557,9 +557,12 @@ import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
   currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteSessionStarted, noteTurnError, settleDelegatedRun,
-  spineOwnsThread, spineUsageFields, startRoutingSpine, stopRoutingSpine,
+  spineOwnsThread, spineUsageFields, startRoutingSpine, stopRoutingSpine, type RoutingSpine,
 } from "./routing/spine.ts";
-import { briefText, checkSelection, checkTarget, parseDelegateRequest, parseSubmittedResult, type EngineFacts } from "./routing/delegate.ts";
+import { briefText, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type EngineFacts } from "./routing/delegate.ts";
+import { parsePreviewAsk, previewRoute, routerWorld } from "./routing/lead-routing.ts";
+import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
+import type { RouterWorld } from "./routing/router.ts";
 import { createModelChanges } from "./routing/model-changes.ts";
 import { installedPlaybookInstructions } from "./installed-playbooks.ts";
 import { createBotPackageExport, createLibraryPackageExport, createTeamPackageExport, picture as sharedPicture, TeamExportError, type ExportablePackageSkill, type TeamExportSkip } from "./package-export.ts";
@@ -13059,7 +13062,12 @@ const validateModelProposal = (selection: ModelSelection, current?: BotRecord): 
   if (!registry.lastSnapshot(selection.instanceId) || !engine || !readyToRun(selectableInstances([engine])[0]!, selectionContext)) {
     return `model instance "${selection.instanceId}" is not ready to run; sign in or choose a ready engine`;
   }
-  if (!configuredBotModels().get(selection.instanceId)?.has(selection.model)) {
+  // With the routing spine on, the owner's model pool is the gate (P1-14).
+  const spine = currentRoutingSpine();
+  if (spine) {
+    const refused = poolProposalRefusal(syncedSpinePool(spine), selection);
+    if (refused) return refused;
+  } else if (!configuredBotModels().get(selection.instanceId)?.has(selection.model)) {
     return `model "${selection.model}" on instance "${selection.instanceId}" has not been configured in app settings or on a bot`;
   }
   if (current?.approvalGrant) return "Wait for the approval-level confirmation before changing this bot's model";
@@ -17361,6 +17369,21 @@ function engineFactsOf(instanceId: string, model: string): EngineFacts | null {
     variants: (instance.models.options.find((option) => option.id === model)?.variants ?? []).map((variant) => variant.id),
   };
 }
+/** The pool synced with the engines as they stand (P1-14 gates). `engines`
+ * defaults to every live instance's last-known state. */
+function syncedSpinePool(spine: RoutingSpine, engines: readonly SelectableInstance[] = selectableInstances(registry.instances().flatMap((instance) => threadEngine(instance.instanceId) ?? []))) {
+  spine.pool.sync(engines, selectionContext);
+  return spine.pool.list(engines, selectionContext);
+}
+/** The router's world now: engines described, the pool synced (P1-14). */
+async function spineRouterWorld(spine: RoutingSpine): Promise<RouterWorld> {
+  const engines = selectableInstances(await registry.describe());
+  return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: selectionContext,
+    pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now() });
+}
+const spineRoles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id) });
+/** The selection a lead runs on in its conversation, for vendor neutrality. */
+const leadOwnSelection = (bot: BotRecord, threadId: string) => store.taskByThread(bot.id, threadId)?.modelSelection ?? bot.modelSelection;
 ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
   describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal,
   facts: (instanceId, model) => engineFactsOf(instanceId, model), botExists: (botId) => Boolean(store.bot(botId)),
@@ -18832,8 +18855,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         let chief = store.bot(internalCapability.botId)!;
         if (!chief.chiefOfStaff || chief.hidden) return json(res, 403, { error: "Only an active Chief may plan team setup" });
         const configured = configuredBotModels();
-        const instances = selectableInstances(await registry.describe()).flatMap((instance) => {
+        const described = selectableInstances(await registry.describe());
+        // With the routing spine on, the owner's model pool decides what is offered (P1-14).
+        const spine = currentRoutingSpine();
+        const pool = spine ? syncedSpinePool(spine, described) : null;
+        const instances = described.flatMap((instance) => {
           if (!readyToRun(instance, selectionContext)) return [];
+          if (pool) return [poolCatalogInstance(instance, pool)];
           // Every ready engine is listed, chosen model or not: an engine nobody selected yet is still a
           // real option to point the Chief at. Models stay gated: only chosen ones are offered, and
           // validateModelProposal still refuses any the owner has not configured.
@@ -18852,7 +18880,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             .map((bot) => ({ id: bot.id, name: bot.name, title: bot.title, section: bot.section ?? "", modelSelection: bot.modelSelection, chiefOfStaff: Boolean(bot.chiefOfStaff) })),
           instances: instances.map((instance) => ({ instanceId: instance.instanceId, driverKind: instance.driverKind, displayName: instance.displayName,
             state: instance.snapshot.state, ready: readyToRun(instance, selectionContext), modelsChosen: instance.modelsChosen, models: instance.models, effortLevels: instance.capabilities?.effortLevels ?? [] })),
-          scope: "Every ready engine is listed. Only models chosen in app settings or on a bot are offered; an engine with modelsChosen false has none chosen yet, so its models cannot be requested until the owner chooses one. Bot model defaults apply to groups and new threads; existing threads retain their models. Full Access applies requested team setup immediately; other modes return a review card. Existing unauthorized teams remain outside this Chief's scope.",
+          scope: pool ? POOL_CATALOG_SCOPE : "Every ready engine is listed. Only models chosen in app settings or on a bot are offered; an engine with modelsChosen false has none chosen yet, so its models cannot be requested until the owner chooses one. Bot model defaults apply to groups and new threads; existing threads retain their models. Full Access applies requested team setup immediately; other modes return a review card. Existing unauthorized teams remain outside this Chief's scope.",
         });
       }
       if (method === "POST" && path === "/api/internal/team-setup-requests") {
@@ -20114,6 +20142,17 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // on a model the lead chose from the pool, recorded as a run. The
       // checks are routing's (server/routing/delegate.ts); the thread and
       // the handoff queue are start_thread's.
+      // route_preview (P1-14): the ranked candidates for a slice, as the lead reads them.
+      if (method === "POST" && path === "/api/internal/route-preview") {
+        const spine = currentRoutingSpine();
+        if (!spine) return json(res, 409, { error: "route_preview needs the routing spine, which is off (features.routingSpine)" });
+        const parsed = parsePreviewAsk(await readInternalBody());
+        if (!parsed.ok) return json(res, 400, { error: parsed.error });
+        const from = internalSender;
+        if (!connectorThread(from.id, internalCapability.threadId)) return json(res, 403, { error: "source conversation does not belong to sender" });
+        const preview = previewRoute(await spineRouterWorld(spine), spineRoles(spine), parsed.value, leadOwnSelection(from, internalCapability.threadId));
+        return preview.ok ? json(res, 200, { text: preview.value }) : json(res, 409, { error: preview.error });
+      }
       if (method === "POST" && path === "/api/internal/delegate") {
         const spine = currentRoutingSpine();
         if (!spine) return json(res, 409, { error: "delegate needs the routing spine, which is off (features.routingSpine)" });
@@ -20134,27 +20173,28 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const target = store.bot(targetCheck.value.botId);
         if (!target) return json(res, 404, { error: "no such bot" });
         if (target.id === from.id) return json(res, 409, { error: "delegate hands work to a teammate; open a job on yourself with start_thread" });
-        const engines = selectableInstances(await registry.describe());
-        spine.pool.sync(engines, selectionContext);
-        const checked = checkSelection(request, spine.pool.list(engines, selectionContext), engineFactsOf);
-        if (!checked.ok) return json(res, 409, { error: checked.error });
+        const routed = routeSelection(request, await spineRouterWorld(spine), spineRoles(spine), { botId: from.id, selection: leadOwnSelection(from, fromThreadId) }, engineFactsOf);
+        if (!routed.ok) return json(res, 409, { error: routed.error });
+        const selection = routed.value.selection;
         // Discovery can yield: the turn must still be live before anything is written.
         if (!internalCapabilityIsActive(internalCapability)) return json(res, 401, { error: "the internal turn capability has expired" });
-        const canSubmit = registry.get(checked.value.instanceId)?.adapter.capabilities.agentsMcp === true;
+        const canSubmit = registry.get(selection.instanceId)?.adapter.capabilities.agentsMcp === true;
         let runId = "";
         const opened = openPeerHandoffThread(internalCapability, from, fromThreadId, owner, target, {
           title: request.title,
           oneWay: false,
-          modelSelection: checked.value,
+          modelSelection: selection,
           onThreadCreated: (task) => {
-            runId = spine.delegations.open({ botId: target.id, threadId: task.threadId, requested: checked.value,
-              ...(request.role ? { roleId: request.role } : {}), ...(request.reason ? { reason: request.reason } : {}) }).id;
+            const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
+            const roleId = routed.value.roleId ?? request.role;
+            runId = spine.delegations.open({ botId: target.id, threadId: task.threadId, requested: selection, selectionSource: routed.value.source,
+              ...(decision ? { routeDecisionId: decision.id } : {}), ...(roleId ? { roleId } : {}), ...(request.reason ? { reason: request.reason } : {}) }).id;
           },
           message: () => briefText(request, runId, canSubmit),
           onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
         });
         if (opened.status === 201 && typeof opened.body.delegationId === "string") spine.delegations.bindHandoff(runId, opened.body.delegationId);
-        return json(res, opened.status, opened.status === 201 ? { ...opened.body, runId, requested: checked.value } : opened.body);
+        return json(res, opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection } : opened.body);
       }
       if (method === "POST" && path === DELEGATED_RESULT_PATH) {
         const spine = currentRoutingSpine();

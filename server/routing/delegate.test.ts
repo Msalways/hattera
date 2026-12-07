@@ -6,11 +6,13 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
-import type { PoolEntry, PoolResponse } from "../../shared/routing.ts";
+import type { EngineCapability, PoolEntry, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import {
   briefText, checkSelection, checkTarget, createDelegations, leadReport, parseDelegateRequest, parseSubmittedResult,
-  RESULT_SUMMARY_LIMIT, unstructuredResult, type DelegateRequest,
+  RESULT_SUMMARY_LIMIT, routeSelection, unstructuredResult, type DelegateRequest,
 } from "./delegate.ts";
+import { candidateId } from "./lead-routing.ts";
+import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import { createRunStore } from "./runs.ts";
 
 const opened: Hdb[] = [];
@@ -43,11 +45,15 @@ describe("delegate input (P1-08)", () => {
     expect(parseDelegateRequest({ title: "T\nT", brief: { goal: "g", doneCheck: "d" } })).toMatchObject({ ok: false });
     expect(parseDelegateRequest({ title: "T", toBotId: "w", brief: { goal: "g", doneCheck: "d", files: ["a.ts"] }, selection: { instanceId: "i", model: "m" }, reason: "why" }))
       .toEqual({ ok: true, value: { title: "T", toBotId: "w", brief: { goal: "g", doneCheck: "d", files: ["a.ts"] }, selection: { instanceId: "i", model: "m" }, reason: "why" } });
+    // P1-14: a candidate id, a tier and a high-risk mark.
+    expect(parseDelegateRequest({ title: "T", role: "builder", brief: { goal: "g", doneCheck: "d" }, selection: { id: "k3f9a" }, tier: "economy", highRisk: true }))
+      .toEqual({ ok: true, value: { title: "T", role: "builder", brief: { goal: "g", doneCheck: "d" }, selection: { id: "k3f9a" }, tier: "economy", highRisk: true } });
+    expect(parseDelegateRequest({ title: "T", brief: { goal: "g", doneCheck: "d" }, selection: { model: "m" } })).toMatchObject({ ok: false });
   });
 
   it("names a bot; a role alone waits for role routing", () => {
     expect(checkTarget(request())).toEqual({ ok: true, value: { botId: "worker" } });
-    expect(checkTarget(request({ toBotId: undefined, role: "builder" }))).toMatchObject({ ok: false, error: expect.stringContaining("P1-14") });
+    expect(checkTarget(request({ toBotId: undefined, role: "builder" }))).toMatchObject({ ok: false, error: expect.stringContaining("P1-15") });
   });
 });
 
@@ -59,13 +65,13 @@ describe("selection against the pool (P1-08)", () => {
   ];
 
   it("freezes an in-pool, available entry with its effort and variant", () => {
-    expect(checkSelection(request({ effort: "high", selection: { instanceId: "engine-a", model: "model-1", variant: "fast" } }), pool(entries), facts))
+    expect(checkSelection({ instanceId: "engine-a", model: "model-1", variant: "fast" }, "high", pool(entries), facts))
       .toEqual({ ok: true, value: { instanceId: "engine-a", model: "model-1", variant: "fast", effort: "high" } });
   });
 
   it("refuses outside the pool, removed and unavailable entries, with at most five runnable alternatives, the same engine's first", () => {
     for (const model of ["no-such", "model-removed", "model-gone"]) {
-      const checked = checkSelection(request({ selection: { instanceId: "engine-a", model } }), pool(entries), facts);
+      const checked = checkSelection({ instanceId: "engine-a", model }, undefined, pool(entries), facts);
       expect(checked.ok).toBe(false);
       const lines = (checked as { error: string }).error.split("\n").filter((line) => line.startsWith("- "));
       expect(lines).toHaveLength(5);
@@ -74,10 +80,60 @@ describe("selection against the pool (P1-08)", () => {
     }
   });
 
-  it("requires an explicit selection until the router lands, and refuses an effort or variant the engine lacks", () => {
-    expect(checkSelection(request({ selection: undefined, tier: "standard" }), pool(entries), facts)).toMatchObject({ ok: false, error: expect.stringContaining("explicit selection") });
-    expect(checkSelection(request({ effort: "max" }), pool(entries), facts)).toMatchObject({ ok: false });
-    expect(checkSelection(request({ selection: { instanceId: "engine-a", model: "model-1", variant: "slow" } }), pool(entries), facts)).toMatchObject({ ok: false });
+  it("refuses an effort or variant the engine lacks", () => {
+    expect(checkSelection({ instanceId: "engine-a", model: "model-1" }, "max", pool(entries), facts)).toMatchObject({ ok: false });
+    expect(checkSelection({ instanceId: "engine-a", model: "model-1", variant: "slow" }, undefined, pool(entries), facts)).toMatchObject({ ok: false });
+  });
+});
+
+describe("routing a delegated run (P1-14)", () => {
+  const entries = [
+    entry("engine-a", "mid-a", { vendor: "vendor-a" }), entry("engine-b", "mid-b", { vendor: "vendor-b" }),
+    entry("engine-c", "free-c", { vendor: "vendor-c", tier: "economy" }), entry("engine-a", "top-a", { vendor: "vendor-a", tier: "premium" }),
+  ];
+  const capability = (instanceId: string): EngineCapability => ({
+    instanceId, driverKind: "d", vendors: null, needsLogin: "none", state: "ready", reason: null, sessionModelSwitch: null, effortLevels: null, variants: null,
+    toolScopeSupport: "native-and-mcp", approvalModes: null, images: true, contextWindow: null, agentsMcp: true, place: "host", provenance: {},
+  });
+  const world: RouterWorld = {
+    pool: pool(entries), engines: ["engine-a", "engine-b", "engine-c"].map(capability),
+    models: (key) => ({ price: key.instanceId === "engine-c" ? { basis: "free" } : { basis: "subscription" }, contextWindow: null, verified: false }),
+    quota: UNKNOWN_HEADROOM, now: 1,
+  };
+  const policy = (roleId: string, bots: string[] = []): RolePolicy => ({
+    roleId, defaultTier: "standard", allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {}, bots,
+    botsSource: bots.length ? "owner" : "none", source: "seed", updatedAt: 1,
+  });
+  const roles = [policy("builder", ["worker"]), policy("mechanical")];
+  const lead = { botId: "lead", selection: { instanceId: "engine-a", model: "top-a" } };
+  const route = (overrides: Partial<DelegateRequest>) => routeSelection(request({ selection: undefined, ...overrides }), world, roles, lead, facts);
+
+  it("no selection: the router's top candidate for the bot's one role, recorded as router_top", () => {
+    const routed = route({});
+    expect(routed).toMatchObject({ ok: true, value: { source: "router_top", roleId: "builder", selection: { instanceId: "engine-b", model: "mid-b" } } });
+    expect(routed.ok && routed.value.decision?.chosenBy).toBe("router-top");
+  });
+
+  it("a named role routes even for a bot bound to none, and a tier narrows it", () => {
+    expect(route({ toBotId: "other", role: "mechanical", tier: "economy" })).toMatchObject({ ok: true, value: { roleId: "mechanical", selection: { instanceId: "engine-c", model: "free-c" } } });
+  });
+
+  it("a candidate id from route_preview picks that entry; one that is not the top needs a reason", () => {
+    const id = candidateId({ instanceId: "engine-c", model: "free-c", variant: "" });
+    const refused = route({ selection: { id } });
+    expect(refused).toMatchObject({ ok: false, error: expect.stringContaining(`id ${id} is not the top candidate`) });
+    expect(!refused.ok && refused.error).not.toContain("engine-");
+    expect(route({ selection: { id }, reason: "a rename only" })).toMatchObject({ ok: true, value: { source: "lead", selection: { instanceId: "engine-c", model: "free-c" } } });
+  });
+
+  it("a bot that serves no role needs a role or an explicit selection; a selection is checked against the pool as before", () => {
+    expect(route({ toBotId: "other" })).toMatchObject({ ok: false, error: expect.stringContaining("Name the role this run serves (role: builder, mechanical)") });
+    expect(route({ toBotId: "other", tier: "economy", selection: { instanceId: "engine-c", model: "free-c" } })).toMatchObject({ ok: false, error: expect.stringContaining("A tier routes within a role") });
+    expect(route({ toBotId: "other", selection: { instanceId: "engine-c", model: "free-c" } })).toEqual({ ok: true, value: { selection: { instanceId: "engine-c", model: "free-c" }, source: "lead", roleId: null, decision: null } });
+  });
+
+  it("refuses an effort the chosen engine does not take", () => {
+    expect(route({ effort: "max" })).toMatchObject({ ok: false, error: expect.stringContaining("does not take effort max") });
   });
 });
 

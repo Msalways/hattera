@@ -261,6 +261,30 @@ describe("router decision (P1-13)", () => {
   });
 });
 
+describe("routing by tier (P1-14)", () => {
+  it("a requested tier narrows the candidates to that tier", () => {
+    const decided = decide(threeVendors(), { role: role("builder"), profile: { tier: "economy" }, ...lead() });
+    expect(decided.ok && decided.decision.chosen).toMatchObject({ instanceId: "acct-b", model: "b-low", tier: "economy" });
+    expect(candidates(threeVendors(), role("builder"), { tier: "economy" }).candidates.map((candidate) => keyText(candidate.key))).toEqual(["acct-b/b-low"]);
+  });
+
+  it("a requested tier above the role's default needs a reason, even for the top candidate", () => {
+    const refused = decide(threeVendors(), { role: role("builder"), profile: { tier: "premium" }, ...lead() });
+    expect(refused).toMatchObject({ ok: false, code: "reason-required" });
+    expect(!refused.ok && refused.error).toContain("above the builder role's default tier (standard)");
+    const accepted = decide(threeVendors(), { role: role("builder"), profile: { tier: "premium" }, ...lead({ reason: "the migration touches every table" }) });
+    expect(accepted.ok && [accepted.decision.chosenBy, accepted.decision.concerns, accepted.decision.chosen.tier]).toEqual(["router-top", ["above-default-tier"], "premium"]);
+  });
+
+  it("refuses a tier the role may not run on, and names the high-risk rule", () => {
+    const verifier = role("verifier", { allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"] });
+    const refused = decide(threeVendors(), { role: verifier, profile: { tier: "premium" }, ...lead({ reason: "x" }) });
+    expect(refused).toMatchObject({ ok: false, code: "tier-not-allowed" });
+    expect(!refused.ok && refused.error).toBe("The verifier role does not run on tier premium unless the brief is marked high-risk; it runs on economy, standard.");
+    expect(decide(threeVendors(), { role: verifier, profile: { tier: "premium", highRisk: true }, ...lead({ reason: "auth change" }) }).ok).toBe(true);
+  });
+});
+
 describe("catalog model facts (P1-13)", () => {
   it("reads price and context window from the catalog, unknown when it says nothing", () => {
     const facts = catalogModelFacts([{

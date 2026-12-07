@@ -92,6 +92,10 @@ export interface RouteProfile {
   /** The brief is marked high-risk (auth, money, migrations, concurrency):
    * the role's high-risk tiers join its allowed tiers. */
   highRisk?: boolean;
+  /** The requester asked for this one tier (P1-14): candidates come from it
+   * only. It must be one the role may run on for this brief, and one above
+   * the role's default tier needs a reason, as an override does. */
+  tier?: string;
 }
 
 /** A run of another role on the same slice, for diversity rules. */
@@ -228,9 +232,16 @@ const keyText = (key: PoolKey) => `${key.instanceId} · ${key.model}${key.varian
 const sameKey = (a: PoolKey, b: PoolKey) => a.instanceId === b.instanceId && a.model === b.model && a.variant === b.variant;
 
 /** The tiers a role may run on for this brief, in the pool's order. */
-function tiersFor(role: RolePolicy, profile: RouteProfile, poolTiers: readonly string[]): string[] {
+function allowedTiersFor(role: RolePolicy, profile: RouteProfile, poolTiers: readonly string[]): string[] {
   const allowed = new Set([...role.allowedTiers, ...(profile.highRisk ? role.highRiskTiers : [])]);
   return poolTiers.filter((tier) => allowed.has(tier));
+}
+
+/** The tiers candidates come from: the allowed ones, or only the requested
+ * tier when the profile names one (none when the role may not run on it). */
+function tiersFor(role: RolePolicy, profile: RouteProfile, poolTiers: readonly string[]): string[] {
+  const allowed = allowedTiersFor(role, profile, poolTiers);
+  return profile.tier === undefined ? allowed : allowed.filter((tier) => tier === profile.tier);
 }
 
 /** The first reason an entry cannot serve the role, or null. */
@@ -350,6 +361,15 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
   };
 }
 
+/** Why the role may not run on the tier the profile asks for; null when it
+ * asks none or the role may. */
+export function tierRefusal(role: RolePolicy, profile: RouteProfile, poolTiers: readonly string[]): string | null {
+  if (profile.tier === undefined || tiersFor(role, profile, poolTiers).length) return null;
+  const allowed = allowedTiersFor(role, profile, poolTiers);
+  const highRiskOnly = !profile.highRisk && role.highRiskTiers.includes(profile.tier);
+  return `The ${role.roleId} role does not run on tier ${profile.tier}${highRiskOnly ? " unless the brief is marked high-risk" : ""}; it runs on ${allowed.join(", ") || "no tier of this pool"}.`;
+}
+
 const NO_USES = { accounts: new Map<string, number>(), vendors: new Map<string, number>() };
 
 /** Ranked candidates for one run of `role`, with every exclusion's code. */
@@ -374,6 +394,10 @@ export interface DecideRequest {
   /** An explicit choice; the top candidate when absent. */
   pick?: PoolKey;
   reason?: string;
+  /** For a refusal the lead reads (P1-14): name each entry by this label
+   * and name no vendor, engine or exclusion detail, so the text carries no
+   * brand. Absent, refusals name entries by instance and model. */
+  brandFree?: (key: PoolKey) => string;
 }
 
 /** What an override's reason has to answer. */
@@ -398,7 +422,7 @@ export interface RouteDecisionDraft {
   decidedAt: number;
 }
 
-export type RouteRefusalCode = "no-candidates" | "not-a-candidate" | "reason-required";
+export type RouteRefusalCode = "tier-not-allowed" | "no-candidates" | "not-a-candidate" | "reason-required";
 
 export type Decided =
   | { ok: true; decision: RouteDecisionDraft }
@@ -413,23 +437,33 @@ function decideOne(world: RouterWorld, request: DecideRequest, uses: { accounts:
   const alternatives = list.candidates.slice(0, MAX_ALTERNATIVES);
   const refuse = (code: RouteRefusalCode, error: string): Decided => ({ ok: false, code, error, alternatives, excluded: list.excluded });
   const roleName = `the ${request.role.roleId} role`;
+  const brandFree = request.brandFree;
+  const name = brandFree ?? keyText;
+  const tierRefused = tierRefusal(request.role, profile, world.pool.tiers);
+  if (tierRefused) return refuse("tier-not-allowed", tierRefused);
   if (!scored.length) {
-    return refuse("no-candidates", `No pool entry can serve ${roleName} now${list.excluded.length ? `: ${list.excluded.map((excluded) => `${keyText(excluded.key)} (${excluded.code})`).join(", ")}` : ""}.`);
+    return refuse("no-candidates", `No pool entry can serve ${roleName} now${list.excluded.length ? `: ${list.excluded.map((excluded) => `${name(excluded.key)} (${excluded.code})`).join(", ")}` : ""}.`);
   }
   const pickIndex = request.pick ? scored.findIndex((item) => sameKey(item.entry, request.pick!)) : 0;
   if (pickIndex < 0) {
     const pick = request.pick!;
     const out = list.excluded.find((excluded) => sameKey(excluded.key, pick));
     return refuse("not-a-candidate", out
-      ? `${keyText(pick)} is excluded (${out.code}: ${out.detail}). Pick one of the candidates.`
-      : `${keyText(pick)} is not in the pool for ${roleName}'s tiers (${tiersFor(request.role, profile, world.pool.tiers).join(", ")}). Pick one of the candidates.`);
+      ? `${name(pick)} is excluded (${brandFree ? out.code : `${out.code}: ${out.detail}`}). Pick one of the candidates.`
+      : `${name(pick)} is not in the pool for ${roleName}'s tiers (${tiersFor(request.role, profile, world.pool.tiers).join(", ")}). Pick one of the candidates.`);
   }
   const chosen = scored[pickIndex]!;
   const concerns: RouteConcern[] = [];
   const explain: string[] = [];
+  // A tier the requester asked for is their choice too: above the role's
+  // default it needs the same reason as an override.
+  if (pickIndex === 0 && profile.tier !== undefined && chosen.tierIndex > context.defaultTierIndex) {
+    concerns.push("above-default-tier");
+    explain.push(`tier ${profile.tier} is above ${roleName}'s default tier (${request.role.defaultTier}): say why a better brief on the default tier is not enough`);
+  }
   if (pickIndex > 0) {
     concerns.push("override");
-    explain.push(`${keyText(keyOf(chosen.entry))} is not the top candidate (${keyText(keyOf(scored[0]!.entry))})`);
+    explain.push(`${name(keyOf(chosen.entry))} is not the top candidate (${name(keyOf(scored[0]!.entry))})`);
     if (chosen.tierIndex > context.defaultTierIndex) {
       concerns.push("above-default-tier");
       explain.push(`its tier ${chosen.entry.tier} is above ${roleName}'s default tier (${request.role.defaultTier}): say why a better brief on the default tier is not enough`);
@@ -440,12 +474,16 @@ function decideOne(world: RouterWorld, request: DecideRequest, uses: { accounts:
         && item.entry.tier === chosen.entry.tier && cheaperOrEqual(item, chosen));
       if (rival) {
         concerns.push("own-vendor");
-        explain.push(`it is your own vendor (${chosen.entry.vendor}), while ${keyText(keyOf(rival.entry))} of ${rival.entry.vendor} is in the same tier, cheaper or equal, and ranks higher`);
+        explain.push(brandFree
+          ? `it is your own vendor, while ${name(keyOf(rival.entry))} of another vendor is in the same tier, cheaper or equal, and ranks higher`
+          : `it is your own vendor (${chosen.entry.vendor}), while ${keyText(keyOf(rival.entry))} of ${rival.entry.vendor} is in the same tier, cheaper or equal, and ranks higher`);
       }
     }
   }
   const reason = request.reason?.trim() || null;
-  if (concerns.length && !reason) return refuse("reason-required", `A pick other than the top candidate needs a reason: ${explain.join("; ")}.`);
+  if (concerns.length && !reason) {
+    return refuse("reason-required", `${pickIndex > 0 ? "A pick other than the top candidate" : "This choice"} needs a reason: ${explain.join("; ")}.`);
+  }
   uses.accounts.set(chosen.entry.instanceId, (uses.accounts.get(chosen.entry.instanceId) ?? 0) + 1);
   uses.vendors.set(chosen.entry.vendor ?? "", (uses.vendors.get(chosen.entry.vendor ?? "") ?? 0) + 1);
   const { bots: _bots, botsSource: _botsSource, ...policy } = request.role;

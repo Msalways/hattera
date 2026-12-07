@@ -384,15 +384,37 @@ const toolDefinitions = (externalRuntime: boolean) => [
     },
   },
   {
+    name: "route_preview",
+    description:
+      "The ranked model candidates for one slice, before you delegate it: by tier, best first, each with a short id, its cost, context window, image input, quota headroom and account letter. Give the role the slice serves, or a bot_id that serves exactly one role. Read it, then call delegate: with no selection it takes rank 1; any other pick, or a tier above the role's default, needs a one-line reason.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        role: { type: "string", description: "The role the slice serves, for example builder or verifier." },
+        bot_id: { type: "string", description: "A teammate from list_bots; its role is used when no role is given." },
+        profile: {
+          type: "object",
+          additionalProperties: false,
+          description: "What the slice needs.",
+          properties: {
+            tier: { type: "string", description: "Only this tier's candidates." },
+            high_risk: { type: "boolean", description: "Auth, money, migrations or concurrency: opens the role's high-risk tiers." },
+          },
+        },
+      },
+    },
+  },
+  {
     name: "delegate",
     description:
-      "Hand one slice of work to a teammate as a delegated run on a model you choose from the model pool. The run gets its own fresh thread and session, frozen on that model; it starts when your turn ends, and its short result (status, summary, artifacts, open questions, the model requested and the model that actually ran, tokens, duration) is delivered here automatically. Write the brief so a mid-tier model can finish alone: the goal, what is in and out of scope, the files, and how to check it is done. Until routing by tier or role arrives, give an explicit selection: the instance_id and model of an entry in the pool. A selection outside the pool is refused with alternatives. Several calls in one turn run in parallel, up to the teammate's capacity. Do not check or wait for a run in this turn.",
+      "Hand one slice of work to a teammate as a delegated run on a model from the model pool. The run gets its own fresh thread and session, frozen on that model; it starts when your turn ends, and its short result (status, summary, artifacts, open questions, the model requested and the model that actually ran, tokens, duration) is delivered here automatically. Write the brief so a mid-tier model can finish alone: the goal, what is in and out of scope, the files, and how to check it is done. Hattera routes by the role the run serves (role, or the one role bot_id serves): with no selection it takes the top candidate of route_preview; a tier picks within that tier; selection with a candidate id picks that one. Any pick but the top, or a tier above the role's default, needs a reason. Several calls in one turn run in parallel, up to the teammate's capacity. Do not check or wait for a run in this turn.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
         bot_id: { type: "string", description: "The teammate's id from list_bots." },
-        role: { type: "string", description: "Optional role the run serves, for the record. Delegating to a role without a bot_id is not routed yet." },
+        role: { type: "string", description: "The role the run serves; routes the model. Required when bot_id serves no role or several." },
         title: { type: "string", description: "The run's thread title: one short line, at most 80 characters." },
         brief: {
           type: "object",
@@ -410,17 +432,18 @@ const toolDefinitions = (externalRuntime: boolean) => [
         selection: {
           type: "object",
           additionalProperties: false,
-          description: "The pool entry to run on.",
+          description: "Optional pool entry to run on: a candidate id from route_preview, or instance_id and model. Omit it to take the top candidate.",
           properties: {
+            id: { type: "string", description: "A candidate id from route_preview." },
             instance_id: { type: "string", description: "The engine instance of the pool entry." },
             model: { type: "string", description: "The model of the pool entry." },
             variant: { type: "string", description: "Optional model variant the engine offers." },
           },
-          required: ["instance_id", "model"],
         },
-        tier: { type: "string", description: "A pool tier instead of a selection (not routed yet)." },
+        tier: { type: "string", description: "Optional: route within this tier of the role." },
+        high_risk: { type: "boolean", description: "Auth, money, migrations or concurrency: opens the role's high-risk tiers." },
         effort: { type: "string", description: "Optional reasoning effort the engine supports." },
-        reason: { type: "string", description: "One line on why this model; stored on the run." },
+        reason: { type: "string", description: "One line on why, when you pick other than the top candidate or above the role's default tier; stored with the route." },
       },
       required: ["title", "brief"],
     },
@@ -1059,15 +1082,16 @@ export function availableTools(profile: CatalogProfile) {
     : tools;
 }
 
-// The routing spine's tools (P1-08): `delegate` only while the spine is on,
+// The routing spine's tools (P1-08, P1-14): `delegate` and `route_preview` only while the spine is on,
 // and `submit_result` only to a delegated run's worker, which gets nothing else.
 const DELEGATE_TOOL = "delegate";
+const ROUTE_PREVIEW_TOOL = "route_preview";
 const SUBMIT_RESULT_TOOL = "submit_result";
 
 function catalogTools(profile: CatalogProfile) {
   const ALL_TOOLS = toolDefinitions(profile.externalRuntime);
   if (profile.delegatedRun && !profile.externalRuntime) return ALL_TOOLS.filter((tool) => tool.name === SUBMIT_RESULT_TOOL);
-  const TOOLS = ALL_TOOLS.filter((tool) => tool.name !== SUBMIT_RESULT_TOOL && (tool.name !== DELEGATE_TOOL || profile.routingSpine === true));
+  const TOOLS = ALL_TOOLS.filter((tool) => tool.name !== SUBMIT_RESULT_TOOL && ((tool.name !== DELEGATE_TOOL && tool.name !== ROUTE_PREVIEW_TOOL) || profile.routingSpine === true));
   const BOT_SCOPED_TOOLS = TOOLS.filter((tool) =>
     (profile.botId === WATCHER_OPTIONS_CARD_BOT_ID || !WATCHER_TOOL_NAMES.has(tool.name)) &&
     (profile.memoryEnabled !== false || (tool.name !== "memory_update" && tool.name !== "memory_log")));
