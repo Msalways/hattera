@@ -6,5 +6,6 @@ import { migration0001Meta } from "./0001_meta.ts";
 import { migration0002Runs } from "./0002_runs.ts";
 import { migration0003Pool } from "./0003_pool.ts";
 import { migration0006Roles } from "./0006_roles.ts";
+import { migration0008RouteDecisions } from "./0008_route_decisions.ts";
 
-export const HDB_MIGRATIONS: readonly HdbMigration[] = [migration0001Meta, migration0002Runs, migration0003Pool, migration0006Roles];
+export const HDB_MIGRATIONS: readonly HdbMigration[] = [migration0001Meta, migration0002Runs, migration0003Pool, migration0006Roles, migration0008RouteDecisions];

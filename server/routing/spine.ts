@@ -1,5 +1,5 @@
 // The routing spine's process-wide handle: hattera.db and the records kept in
-// it (runs, the model pool, roles). The server starts it at boot only when features.routingSpine is
+// it (runs, the model pool, roles, route decisions). The server starts it at boot only when features.routingSpine is
 // on (config.ts routingSpineEnabled) and stops it at exit; starting it runs
 // the boot pass. While it is not started, currentRoutingSpine() is null and
 // every hook is a no-op.
@@ -8,6 +8,8 @@ import { actualModelOf, type ActualModel, type SessionStartedModel } from "./act
 import { createDelegations, type Delegations, type EngineSignedOut, type WorkerOutcome } from "./delegate.ts";
 import { createPoolStore, type PoolStore } from "./pool.ts";
 import { createRoleStore, type RoleStore } from "./roles.ts";
+import { createRouteDecisionStore, type RouteDecisionStore } from "./route-decisions.ts";
+import { UNKNOWN_HEADROOM, type QuotaHeadroom } from "./router.ts";
 import { createRunStore, type Run, type RunStore } from "./runs.ts";
 
 /** What a usage row records about the model that ran (P1-06). */
@@ -20,6 +22,10 @@ export interface RoutingSpine {
   readonly runs: RunStore;
   readonly pool: PoolStore;
   readonly roles: RoleStore;
+  readonly routeDecisions: RouteDecisionStore;
+  /** Quota headroom the router reads. Every account reads "unknown" until
+   * P1-12's quota.ts (lane E) is wired here at merge. */
+  readonly quota: QuotaHeadroom;
   readonly delegations: Delegations;
   /** Runtime hook for every session.started: keeps the engine's answer for
    * the bot's session in the thread and writes it to that bot's live run.
@@ -139,6 +145,8 @@ function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore
     runs,
     pool,
     roles,
+    routeDecisions: createRouteDecisionStore(hdb),
+    quota: UNKNOWN_HEADROOM,
     delegations,
     onSessionStarted(event) {
       const actual = actualModelOf(event);
