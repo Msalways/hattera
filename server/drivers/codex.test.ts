@@ -2584,6 +2584,35 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     await recorder.until((e) => e.type === "turn.completed");
   });
 
+  // P1-07: two bots on one engine instance in one group thread each get a
+  // session key, so each runs in its own app-server and stops on its own.
+  it("runs two session keys on one thread in two processes, and stops only the key it is asked to", async () => {
+    const dump = join(scratch, "codex-two-keys.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    await create({ mode: "approval" }); // approval mode parks each turn open
+    const threadId = "t-codex-two-keys";
+    const a = await instance.adapter.sendTurn({ threadId, sessionKey: "run-a", text: "a" });
+    await recorder.until((e) => e.type === "request.opened" && e.turnId === a.turnId);
+    const pidA = JSON.parse(readFileSync(dump, "utf8")).pid as number;
+    const b = await instance.adapter.sendTurn({ threadId, sessionKey: "run-b", text: "b" });
+    const openedB = await recorder.until((e) => e.type === "request.opened" && e.turnId === b.turnId);
+    const pidB = JSON.parse(readFileSync(dump, "utf8")).pid as number;
+    expect(pidB).not.toBe(pidA);
+    expect(instance.adapter.hasSession(threadId)).toBe(false);
+
+    await instance.adapter.interruptTurn("run-a");
+    expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === a.turnId)).toMatchObject({ ok: false, stopReason: "interrupted", threadId });
+    await expect.poll(() => processIsAlive(pidA), { timeout: 5_000 }).toBe(false);
+    expect(processIsAlive(pidB)).toBe(true);
+    expect(instance.adapter.hasSession("run-a")).toBe(false);
+    expect(instance.adapter.hasSession("run-b")).toBe(true);
+    expect(recorder.events.some((e) => e.type === "turn.completed" && e.turnId === b.turnId)).toBe(false);
+
+    // b's ask is still answerable by its key, and its turn settles normally
+    await expect(instance.adapter.respondToRequest("run-b", openedB.requestId!, { behavior: "deny" })).resolves.toBe("rejected");
+    expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === b.turnId)).toMatchObject({ ok: true, threadId });
+  }, 20_000);
+
   it("steers the running turn through turn/steer without killing the child", async () => {
     const dump = join(scratch, "codex-steer.json");
     process.env.FAKE_CODEX_DUMP = dump;
