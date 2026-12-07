@@ -558,6 +558,7 @@ import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
   currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, stopRoutingSpine, type RoutingSpine,
+  endRoomRun, planRoomTurn, roomRunSelection, startRoomRun,
 } from "./routing/spine.ts";
 import { briefText, checkRedo, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type EngineFacts, type Recovery } from "./routing/delegate.ts";
 import { parsePreviewAsk, previewRoute, relatedRunOf, routerWorld } from "./routing/lead-routing.ts";
@@ -698,6 +699,7 @@ import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
+import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-overrides.ts";
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts";
 import { createTokenLedgerRoutes } from "./routes/token-ledger.ts";
@@ -9083,7 +9085,10 @@ bus.subscribe((event: RuntimeEvent) => {
         // against the workspace cap and the ledger. Book it under the speaker.
         const tokens = event.usage ?? lastReported;
         const speakingBot = store.bot(speaker.botId);
-        const selection = speakingBot?.modelSelection;
+        // P1-21: booked to the room run's frozen selection (its id and the
+        // actual model come with spineUsageFields); the bot's default only
+        // while the spine is off.
+        const selection = roomRunSelection(event.threadId, speaker.botId) ?? speakingBot?.modelSelection;
         const promptBytes = turnPromptBytes.get(event.threadId);
         turnPromptBytes.delete(event.threadId);
         bookTurnUsage({
@@ -13936,11 +13941,17 @@ async function runGroupMemberTurn(
   // such room turn then reads as "settings changed", retries once, and
   // settles as busy without ever dispatching.
   const preparedApprovalMode = roomTurnApprovalMode(bot, threadId, orchestration);
-  const preparedSelection = { ...bot.modelSelection };
+  // P1-21: the turn runs on its run's selection, read once here: the
+  // owner's override for this bot in this thread, else the bot's default
+  // (always the default while the routing spine is off). A later override
+  // change applies from the next turn; the bot record is never written.
+  const turnPlan = planRoomTurn(threadId, bot.id, bot.modelSelection);
+  const preparedSelection = turnPlan.selection;
+  const preparedDefault = { ...bot.modelSelection };
   const preparedComposio = bot.composio;
-  const instance = registry.get(bot.modelSelection.instanceId);
+  const instance = registry.get(preparedSelection.instanceId);
   const userName = cfg.profile?.name?.trim() || "User";
-  if (providerInstancesChanging.has(bot.modelSelection.instanceId)) {
+  if (providerInstancesChanging.has(preparedSelection.instanceId)) {
     onDispatchError?.(`${bot.name}'s provider account is being updated — try again shortly`);
     return true;
   }
@@ -13952,7 +13963,7 @@ async function runGroupMemberTurn(
   const roomGuestRefusal = roomGuestConfined && instance?.adapter.capabilities.guestTurns !== "confined" ? guestEngineRefusal(threadId) : undefined;
   if (!instance || roomPolicyRefusal || roomGuestRefusal) {
     const message = roomPolicyRefusal ?? roomGuestRefusal ??
-      (modelChoiceNeeded(bot.modelSelection) ? modelChoiceError(bot.name).message : `${bot.name}'s model is unavailable`);
+      (modelChoiceNeeded(preparedSelection) ? modelChoiceError(bot.name).message : `${bot.name}'s model is unavailable`);
     store.appendMessage(threadId, {
       role: "bot",
       kind: "activity",
@@ -14019,6 +14030,8 @@ async function runGroupMemberTurn(
     releaseTurnResources(resourceOwner);
   };
   let roomHandoffSourceSucceeded = false;
+  // The run this turn's dispatch started (P1-21); null while the spine is off.
+  let roomRunId: string | null = null;
   try {
   // A workspace at its monthly spend limit rechecks the cap at execution time
   // for every room, goal, queued, calendar, and chained-mention turn.
@@ -14129,12 +14142,12 @@ async function runGroupMemberTurn(
     : Boolean(readyGroup && store.groupTaskByThread(readyGroup.id, threadId));
   if (!readyGroup || !stillOwnsThread || !readyGroup.memberIds.includes(readyBot.id)) return false;
   const setupChanged =
-    registry.get(readyBot.modelSelection.instanceId) !== instance ||
+    registry.get(preparedSelection.instanceId) !== instance ||
     roomTurnApprovalMode(readyBot, threadId, orchestration) !== preparedApprovalMode ||
-    readyBot.modelSelection.instanceId !== preparedSelection.instanceId ||
-    readyBot.modelSelection.model !== preparedSelection.model ||
-    readyBot.modelSelection.effort !== preparedSelection.effort ||
-    readyBot.modelSelection.variant !== preparedSelection.variant ||
+    readyBot.modelSelection.instanceId !== preparedDefault.instanceId ||
+    readyBot.modelSelection.model !== preparedDefault.model ||
+    readyBot.modelSelection.effort !== preparedDefault.effort ||
+    readyBot.modelSelection.variant !== preparedDefault.variant ||
     readyBot.composio !== preparedComposio;
   if (setupChanged) {
     if (setupRetry === 0) {
@@ -14265,7 +14278,7 @@ async function runGroupMemberTurn(
   // The same one rule as a bot thread, before anything is provisioned: an
   // engine that cannot use the cloud computer is refused, never swapped.
   if (!roomTeamComputer && roomPlan.computer === "cloud") {
-    const unsupported = cloudPlaceRefusal(cloudEngine(instance, readyBot.modelSelection.model), "room", readyBot.name)
+    const unsupported = cloudPlaceRefusal(cloudEngine(instance, preparedSelection.model), "room", readyBot.name)
       ?? computerToolsRefusal(readyBot.toolScope, "room", readyBot.name);
     if (unsupported) throw unsupported;
   }
@@ -14377,7 +14390,7 @@ async function runGroupMemberTurn(
     // Claim the same lease as direct turns before asynchronous VM setup.
     if (readyBot.computer === "vm") {
       if (instance.adapter.capabilities.computerMcp !== true) {
-        throw placeUnavailable("vm", { state: "vm-cannot", params: { bot: readyBot.name, model: cloudEngine(instance, readyBot.modelSelection.model).name }, source: "room" }, Boolean(CLOUD_HOME));
+        throw placeUnavailable("vm", { state: "vm-cannot", params: { bot: readyBot.name, model: cloudEngine(instance, preparedSelection.model).name }, source: "room" }, Boolean(CLOUD_HOME));
       }
       // A distinct identity fences cleanup even in shared mode on the same room thread.
       const target = { ...localVmTargetForThread(readyBot.id, threadId) };
@@ -14668,6 +14681,7 @@ async function runGroupMemberTurn(
     });
     onProviderHandshakeStarted?.();
     providerDispatched = true;
+    roomRunId = startRoomRun(threadId, readyBot.id, turnPlan);
     turnPromptBytes.set(threadId, { stable: Buffer.byteLength(roomSystem.stable), volatile: Buffer.byteLength(roomSystem.volatile) });
     runningTurnEngines.set(threadId, instance);
     // notes only in a room: a private chat reaches a room through the
@@ -14694,8 +14708,8 @@ async function runGroupMemberTurn(
         ...(integrations.browser && browserIsThePlace(roomPlan) ? { preloadBrowserTools: true } : {}),
         mcpFromUserConfig: claudeUserMcpEnabled(cfg) && !managedPolicy.restrictsMcp(),
         mcpCallTimeoutMs: mcpCallTimeoutMinutes(cfg) * 60_000,
-        ...(instance.instanceId === readyBot.modelSelection.instanceId
-          ? memberTurnSelection(readyBot.modelSelection)
+        ...(instance.instanceId === preparedSelection.instanceId
+          ? memberTurnSelection(preparedSelection)
           : { model: instance.models.default }),
       }), () => abandoned || Boolean(isCancelled?.()), async () => {
         // Stop may have landed while the adapter was authenticating, before
@@ -14735,6 +14749,8 @@ async function runGroupMemberTurn(
         finish("dispatch_failed");
       });
   });
+  // turn.completed booked its usage to the live run before this line runs.
+  if (roomRunId) endRoomRun(roomRunId, outcome);
   // The provider turn is terminal now. Revoke before any chained teammate
   // work so a retained proxy from this member cannot act during the next
   // member's generation.
@@ -14942,6 +14958,9 @@ async function runGroupMemberTurn(
     // Covers connector/setup failures, cancellation before dispatch, and all
     // other early returns that never produce a provider terminal event.
     unregisterSetupStall();
+    // A run still running here never reached its outcome (a throw after
+    // dispatch); one that ended keeps its end.
+    if (roomRunId) endRoomRun(roomRunId, "abandoned");
     revokeInternalCapabilityGeneration(threadId, internalGeneration);
     roomHandoffs.sourceSettled(internalGeneration, roomHandoffSourceSucceeded);
     if (!retainRoomVmLease) releaseRoomVmLease();
@@ -17540,6 +17559,11 @@ ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
   describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal,
   facts: (instanceId, model) => engineFactsOf(instanceId, model), botExists: (botId) => Boolean(store.bot(botId)),
   chiefBotIds: () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id),
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+ROUTES.push(createRoutingRoomOverridesRoutes({ spine: () => currentRoutingSpine(),
+  describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal,
+  facts: (instanceId, model) => engineFactsOf(instanceId, model),
+  roomMembers: (threadId) => store.groupByThread(threadId)?.memberIds ?? null,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));

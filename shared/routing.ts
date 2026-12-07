@@ -267,6 +267,24 @@ export interface RunsResponse {
   runs: RunView[];
 }
 
+// ── Room thread overrides (P1-21) ──────────────────────────────────────
+
+/** The owner's model for one bot in one group thread, with where it stands
+ * in the pool now. A room turn reads it when it starts. */
+export interface RoomOverrideView {
+  botId: string;
+  selection: LeadSelection;
+  poolStatus: PoolEntryStatus | "not_in_pool";
+  available: boolean;
+  setAt: number;
+}
+
+/** GET /api/routing/rooms/:threadId/overrides */
+export interface RoomOverridesResponse {
+  threadId: string;
+  overrides: RoomOverrideView[];
+}
+
 // ── Engine detection (P1-18) ───────────────────────────────────────────
 
 /** What kind of place a detection pass searched for an engine's binary:
