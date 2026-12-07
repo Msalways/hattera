@@ -192,9 +192,36 @@ describe("hattera.db open and migrate (P1-01)", () => {
     expect((error as Error).message).toContain("0002_fake_notes");
   });
 
-  it("refuses migration lists with gaps or duplicate numbers", () => {
-    expect(() => openHdb({ dataDir: tempDataDir(), appVersion: "1.0.0", migrations: [fakeOne, fakeThree] })).toThrow(/numbered 1, 2, 3/);
-    expect(() => openHdb({ dataDir: tempDataDir(), appVersion: "1.0.0", migrations: [fakeOne, { ...fakeTwo, number: 1 }] })).toThrow(/numbered 1, 2, 3/);
+  it("refuses migration lists out of order or with duplicate numbers", () => {
+    expect(() => openHdb({ dataDir: tempDataDir(), appVersion: "1.0.0", migrations: [fakeOne, fakeThree, fakeTwo] })).toThrow(/increasing order/);
+    expect(() => openHdb({ dataDir: tempDataDir(), appVersion: "1.0.0", migrations: [fakeOne, { ...fakeTwo, number: 1 }] })).toThrow(/increasing order/);
+    expect(() => openHdb({ dataDir: tempDataDir(), appVersion: "1.0.0", migrations: [{ ...fakeOne, number: 0 }] })).toThrow(/increasing order/);
+  });
+
+  // Numbers are reserved per slice (phase-1-slices section 3), so a branch
+  // may hold 1, 2, 3 and 6 while 4 and 5 are still being written elsewhere.
+  it("accepts reserved gaps: the schema version is the highest number", () => {
+    const dataDir = tempDataDir();
+    const hdb = open(dataDir, [fakeOne, fakeThree]);
+    expect(hdb.schemaVersion).toBe(3);
+    expect(hdb.db.prepare("SELECT number FROM migrations ORDER BY number").all()).toEqual([{ number: 1 }, { number: 3 }]);
+    hdb.close();
+    expect(open(dataDir, [fakeOne, fakeThree]).schemaVersion).toBe(3);
+  });
+
+  it("refuses a database where a lower-numbered migration arrived after a higher one was applied", () => {
+    const dataDir = tempDataDir();
+    openHdb({ dataDir, appVersion: "1.0.0", migrations: [fakeOne, fakeThree] }).close();
+    let error: unknown;
+    try {
+      openHdb({ dataDir, appVersion: "1.0.0", migrations: [fakeOne, fakeTwo, fakeThree] });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(HdbOpenError);
+    expect((error as HdbOpenError).code).toBe("out_of_order");
+    expect((error as Error).message).toContain("0002_fake_notes");
+    expect(userVersion(join(dataDir, "hattera.db"))).toBe(3);
   });
 
   it("makes a table append-only: UPDATE and DELETE are rejected, INSERT still works", () => {

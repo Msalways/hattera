@@ -17,7 +17,7 @@ export interface RoutingPoolDeps extends PoolContext {
 const SPINE_OFF = "The routing spine is off. Turn on features.routingSpine in config.json and restart Hattera to use the model pool.";
 
 /** The pool as it stands after a sync with the engines' current catalogs. */
-export async function syncedPool(deps: RoutingPoolDeps, pool: PoolStore): Promise<PoolResponse> {
+export async function syncedPool(deps: Omit<RoutingPoolDeps, "pool">, pool: PoolStore): Promise<PoolResponse> {
   const engines = await deps.describe();
   pool.sync(engines, deps);
   return pool.list(engines, deps);

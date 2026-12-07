@@ -33,10 +33,8 @@ export const GUARDS = [
   { name: "hosted provider order", paths: ["server/hosted-models.ts"], symbols: ["providerFor", "select"] },
   { name: "Company switch target", paths: ["src/lib/company-models.ts"], symbols: ["planCompanySwitch"] },
   { name: "CLI setup order", paths: ["server/cli-setup.ts"], symbols: ["NATIVE"] },
-  // No role seed data exists yet. P1-11 seeds roles in server/routing/roles.ts,
-  // which "routing modules" already guards; list its seed file here if it
-  // lives anywhere else.
-  { name: "role seed data", paths: [] },
+  // P1-11 seeds the roles in their migration, outside server/routing/.
+  { name: "role seed data", paths: ["server/hdb/migrations/0006_roles.ts"] },
 ];
 
 /** Model ids by shape, so an id newer than the bundled catalog is still

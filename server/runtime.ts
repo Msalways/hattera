@@ -559,7 +559,7 @@ import {
   currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteSessionStarted, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, stopRoutingSpine,
 } from "./routing/spine.ts";
-import { briefText, checkSelection, checkTarget, parseDelegateRequest, parseSubmittedResult } from "./routing/delegate.ts";
+import { briefText, checkSelection, checkTarget, parseDelegateRequest, parseSubmittedResult, type EngineFacts } from "./routing/delegate.ts";
 import { installedPlaybookInstructions } from "./installed-playbooks.ts";
 import { createBotPackageExport, createLibraryPackageExport, createTeamPackageExport, picture as sharedPicture, TeamExportError, type ExportablePackageSkill, type TeamExportSkip } from "./package-export.ts";
 import { importPackageDocument, importTeamManifest, PackageImportError, type PackageImportDeps, type PackageImportResult } from "./package-import.ts";
@@ -690,6 +690,7 @@ import { createLiveRoutes } from "./routes/live.ts";
 import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
+import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts";
 import { createTokenLedgerRoutes } from "./routes/token-ledger.ts";
 import { createUsageRoutes } from "./routes/usage.ts";
@@ -17341,6 +17342,21 @@ ROUTES.push(createRoutingEngineRoutes({ describe: async () => selectableInstance
   declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, refusal: selectionContext.refusal }));
 ROUTES.push(createRoutingPoolRoutes({ pool: () => currentRoutingSpine()?.pool ?? null,
   describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal }));
+/** What a pool selection check needs to know about an engine: the effort
+ * levels its driver takes and the variants its catalog offers for a model. */
+function engineFactsOf(instanceId: string, model: string): EngineFacts | null {
+  const instance = registry.get(instanceId);
+  if (!instance) return null;
+  return {
+    effortLevels: instance.adapter.capabilities.effortLevels ?? null,
+    variants: (instance.models.options.find((option) => option.id === model)?.variants ?? []).map((variant) => variant.id),
+  };
+}
+ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
+  describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal,
+  facts: (instanceId, model) => engineFactsOf(instanceId, model), botExists: (botId) => Boolean(store.bot(botId)),
+  chiefBotIds: () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id),
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createTokenLedgerRoutes({ dataDir: DATA_DIR }));
 ROUTES.push(createUsageRoutes({
   accountName: (id) => instanceConfigs(cfg)[id]?.displayName,
@@ -20111,14 +20127,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (target.id === from.id) return json(res, 409, { error: "delegate hands work to a teammate; open a job on yourself with start_thread" });
         const engines = selectableInstances(await registry.describe());
         spine.pool.sync(engines, selectionContext);
-        const checked = checkSelection(request, spine.pool.list(engines, selectionContext), (instanceId, model) => {
-          const instance = registry.get(instanceId);
-          if (!instance) return null;
-          return {
-            effortLevels: instance.adapter.capabilities.effortLevels ?? null,
-            variants: (instance.models.options.find((option) => option.id === model)?.variants ?? []).map((variant) => variant.id),
-          };
-        });
+        const checked = checkSelection(request, spine.pool.list(engines, selectionContext), engineFactsOf);
         if (!checked.ok) return json(res, 409, { error: checked.error });
         // Discovery can yield: the turn must still be live before anything is written.
         if (!internalCapabilityIsActive(internalCapability)) return json(res, 401, { error: "the internal turn capability has expired" });

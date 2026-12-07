@@ -1,8 +1,11 @@
 // Every hattera.db migration, in order. Numbers are reserved per slice
-// (rnd/phase-1-slices.md section 3); never edit one that has shipped.
+// (rnd/phase-1-slices.md section 3), so the list may skip a number another
+// branch has not merged yet; never edit one that has shipped.
 import type { HdbMigration } from "../migrate.ts";
 import { migration0001Meta } from "./0001_meta.ts";
 import { migration0002Runs } from "./0002_runs.ts";
 import { migration0003Pool } from "./0003_pool.ts";
+import { migration0006Roles } from "./0006_roles.ts";
+import { migration0008RouteDecisions } from "./0008_route_decisions.ts";
 
-export const HDB_MIGRATIONS: readonly HdbMigration[] = [migration0001Meta, migration0002Runs, migration0003Pool];
+export const HDB_MIGRATIONS: readonly HdbMigration[] = [migration0001Meta, migration0002Runs, migration0003Pool, migration0006Roles, migration0008RouteDecisions];
