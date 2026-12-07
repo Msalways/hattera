@@ -6,8 +6,9 @@
 // - At capacity, the room turn waits, then runs when a slot frees.
 // - A delegated run waiting on quota holds no slot.
 // - Two bots on one engine instance in one group thread run as two
-//   processes and two sessions; stopping one leaves the other; the group's
-//   Stop stops the run it started.
+//   processes and two sessions (each closed when its run ends, 1b-08);
+//   stopping one leaves the other's run; the group's Stop stops the run it
+//   started.
 // - With features.legacyBotLock the old guard returns: a busy bot waits in
 //   rooms and a room turn runs in the thread's session.
 //
@@ -212,12 +213,14 @@ posixOnly("per-session lock and per-bot capacity (P1-22)", () => {
     expect(alphaRun.session_key).toBe(alphaRun.id);
     expect(bravoRun.session_key).toBe(bravoRun.id);
     expect(bravoPid).not.toBe(alphaPid);
-    expect(alive(alphaPid)).toBe(true);
+    // Alpha's process ended with its run (1b-08), not taken over by Bravo's turn.
+    await expect.poll(() => alive(alphaPid), { timeout: 2_000 }).toBe(false);
+    expect(alive(bravoPid)).toBe(true);
 
     // Stopping Bravo stops Bravo's turn only.
     expect((await h.api("POST", `/api/bots/${bravo.id}/interrupt`, {})).status).toBe(200);
     await expect.poll(() => d.run(bravoRun.id)?.status, { timeout: 20_000 }).toBe("cancelled");
-    expect(alive(alphaPid)).toBe(true);
+    expect(d.run(alphaRun.id).status).toBe("succeeded");
     await d.quietRoom(group.id);
 
     // The group's Stop: Alpha's turn is stopped and Bravo, next in the round, never starts.

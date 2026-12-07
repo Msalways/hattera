@@ -16,6 +16,7 @@ function recordingAdapter() {
     respondToRequest: async (key: string) => { calls.push(["respondToRequest", key]); return "answered" as const; },
     steer: async (key: string) => { calls.push(["steer", key]); return "steered" as const; },
     setApprovalMode: async (key: string) => { calls.push(["setApprovalMode", key]); return "applied" as const; },
+    closeSession: async (key: string) => { calls.push(["closeSession", key]); },
     hasSession: (key: string) => { calls.push(["hasSession", key]); return key === "run-b"; },
     stopAll: async () => {},
     onEvent: () => () => {},
@@ -33,12 +34,13 @@ describe("session routing (P1-22)", () => {
     await routed.respondToRequest("room-thread", "ask-1", { behavior: "allow" });
     await routed.steer!("room-thread", "more");
     await routed.setApprovalMode!("room-thread", "ask");
+    await routed.closeSession!("room-thread");
     expect(routed.hasSession("room-thread")).toBe(true);
     // A direct thread, and a key named outright, pass through.
     await routed.interruptTurn("direct-thread");
     await routed.interruptTurn("run-a");
     expect(calls).toEqual([
-      ["interruptTurn", "run-b"], ["respondToRequest", "run-b"], ["steer", "run-b"], ["setApprovalMode", "run-b"], ["hasSession", "run-b"],
+      ["interruptTurn", "run-b"], ["respondToRequest", "run-b"], ["steer", "run-b"], ["setApprovalMode", "run-b"], ["closeSession", "run-b"], ["hasSession", "run-b"],
       ["interruptTurn", "direct-thread"], ["interruptTurn", "run-a"],
     ]);
     // Everything else is the adapter's own, read live.
@@ -58,12 +60,13 @@ describe("session routing (P1-22)", () => {
     expect(sessions.resolve("t")).toBe("t");
   });
 
-  it("offers no steer or approval change the engine does not have", () => {
+  it("offers no steer, approval change or session close the engine does not have", () => {
     const { adapter } = recordingAdapter();
-    const bare = { ...adapter, steer: undefined, setApprovalMode: undefined } as ProviderAdapter;
+    const bare = { ...adapter, steer: undefined, setApprovalMode: undefined, closeSession: undefined } as ProviderAdapter;
     const routed = routeSessions(bare, (key) => key);
     expect(routed.steer).toBeUndefined();
     expect(routed.setApprovalMode).toBeUndefined();
+    expect(routed.closeSession).toBeUndefined();
   });
 
   it("the registry hands out routed adapters, keeping the instance's own fields", async () => {

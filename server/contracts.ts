@@ -120,8 +120,8 @@ export interface SendTurnInput {
    * thread id, so a 1:1 chat keeps one session per thread. A caller that runs
    * two turns in one thread at once (two bots on one engine instance in a
    * group thread) gives each its own key, and then names that key to
-   * interruptTurn, respondToRequest, steer, setApprovalMode and hasSession.
-   * Events still carry threadId. */
+   * interruptTurn, respondToRequest, steer, setApprovalMode, closeSession and
+   * hasSession. Events still carry threadId. */
   sessionKey?: string;
   /** The bot this turn belongs to. threadIds are meant to be unique per bot
    * task, but a driver's process-level resource maps (permission-broker
@@ -367,6 +367,14 @@ export interface ProviderAdapter {
    * the thread id when the turn was sent without one). Other sessions on
    * the same thread keep running. */
   interruptTurn(sessionKey: string, turnId?: TurnId): Promise<void>;
+  /** End this session's engine process now instead of at the driver's idle
+   * timeout; a turn still running in it is stopped first. Resolves once the
+   * close has started; the process then exits on its own or is killed after
+   * the driver's grace. Its resume state goes with it, so only a caller that
+   * will never resume this session calls it (a room run on its own key,
+   * 1b-08). Absent: the driver keeps no process between turns, or leaves
+   * idle ones to its own timeout. */
+  closeSession?(sessionKey: string): Promise<void>;
   /** Answer a pending ask. Resolves with what actually happened — never
    * throws for an ask that is no longer there: `unavailable` means nobody
    * could take the answer (the turn ended, the broker died, the driver

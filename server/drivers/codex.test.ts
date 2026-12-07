@@ -2613,6 +2613,20 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === b.turnId)).toMatchObject({ ok: true, threadId });
   }, 20_000);
 
+  // 1b-08: a room run's session needs no close. The app-server is per turn:
+  // a keyed turn's process is gone once its turn settles, so the driver
+  // offers no closeSession and the room's call is a no-op.
+  it("ends a keyed turn's app-server with the turn, so it has no session to close", async () => {
+    const dump = join(scratch, "codex-keyed-exit.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    await create();
+    const keyed = await instance.adapter.sendTurn({ threadId: "t-codex-keyed-exit", sessionKey: "run-done", text: "a" });
+    expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === keyed.turnId)).toMatchObject({ ok: true });
+    expect(processIsAlive(JSON.parse(readFileSync(dump, "utf8")).pid)).toBe(false);
+    expect(instance.adapter.hasSession("run-done")).toBe(false);
+    expect(instance.adapter.closeSession).toBeUndefined();
+  });
+
   it("steers the running turn through turn/steer without killing the child", async () => {
     const dump = join(scratch, "codex-steer.json");
     process.env.FAKE_CODEX_DUMP = dump;

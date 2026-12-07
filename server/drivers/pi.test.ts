@@ -1139,6 +1139,22 @@ describe("PiDriver turns (fake CLI)", () => {
     expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === b.turnId)).toMatchObject({ ok: true, threadId });
   });
 
+  // 1b-08: a room run's session needs no close. pi runs one process per
+  // turn: a keyed turn's process is gone once its turn settles, so the driver
+  // offers no closeSession and the room's call is a no-op.
+  it("ends a keyed turn's process with the turn, so it has no session to close", async () => {
+    const dump = join(mkdtempSync(join(tmpdir(), "omb-pi-keyed-exit-")), "dump.jsonl");
+    await create(undefined, { FAKE_PI_DUMP: dump });
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const keyed = await instance.adapter.sendTurn({ threadId: "t-pi-keyed-exit", sessionKey: "run-done", text: "a" });
+    expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === keyed.turnId)).toMatchObject({ ok: true });
+    const pids = readFileSync(dump, "utf8").split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { pid?: number }).pid).filter((pid): pid is number => pid !== undefined);
+    const turnPid = pids.at(-1)!;
+    await expect.poll(() => alive(turnPid), { timeout: 2_000 }).toBe(false);
+    expect(instance.adapter.hasSession("run-done")).toBe(false);
+    expect(instance.adapter.closeSession).toBeUndefined();
+  });
+
   it("writes models.json and set_model for a host::model inject pick", async () => {
     const home = mkdtempSync(join(tmpdir(), "omb-pi-turn-inject-"));
     const dump = join(home, "dump.jsonl");
