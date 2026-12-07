@@ -348,6 +348,10 @@ const featureConfigSchema = z.object({
    * explicitly enabled, so a live upgrade can be turned back; see
    * routingSpineEnabled. */
   routingSpine: z.boolean().optional(),
+  /** Phase 1b task threads: room threads with a kind, status and task card,
+   * and the lead's thread tools. Effective only while routingSpine is on;
+   * see taskThreadsEnabled. */
+  taskThreads: z.boolean().optional(),
   /** P1-22 fallback, for one release: restores the one-turn-per-bot guard
    * (a room turn holds the bot, a busy bot waits in rooms) and room turns in
    * the thread's session. Off by default; see legacyBotLockEnabled. */
@@ -670,7 +674,7 @@ export interface AppConfig {
    * seats shared by all conversations, with per-thread affinity (#1654). */
   localVm?: { mode?: "shared" | "per-bot" | "pool"; maxInstances?: number; idleTimeoutMinutes?: number };
   /** Opt-in product experiments. Every flag defaults to disabled. */
-  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; legacyBotLock?: boolean };
+  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; taskThreads?: boolean; legacyBotLock?: boolean };
   /** First-run progress; see onboardingConfigSchema. */
   onboarding?: { completedAt?: string; version?: number; outcome?: "finished" | "skipped"; reelSeen?: boolean; hintsSeen?: string[]; firstTurnAt?: string };
   /** Named browser sessions any bot can be pointed at. */
@@ -954,6 +958,15 @@ export function skillsLibraryEnabled(cfg: AppConfig): boolean {
  * off, nothing opens or creates hattera.db and every turn routes as before. */
 export function routingSpineEnabled(cfg: AppConfig): boolean {
   return cfg.features?.routingSpine === true;
+}
+
+/** Phase 1b task threads (`{"features": {"routingSpine": true, "taskThreads":
+ * true}}`): room threads have a kind, a status and a task card, and the lead
+ * gets its thread tools. The records live in hattera.db, so the flag takes
+ * effect only while the routing spine is on; off, every room behaves as it
+ * does after phase 1. */
+export function taskThreadsEnabled(cfg: AppConfig): boolean {
+  return routingSpineEnabled(cfg) && cfg.features?.taskThreads === true;
 }
 
 /** The P1-22 fallback flag (`{"features": {"legacyBotLock": true}}`), kept

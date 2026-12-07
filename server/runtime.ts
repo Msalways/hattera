@@ -213,6 +213,7 @@ import {
   DATA_DIR,
   skillsLibraryEnabled,
   routingSpineEnabled,
+  taskThreadsEnabled,
   legacyBotLockEnabled,
   EVENTS_DIR,
   NATIVE_DIR,
@@ -704,6 +705,10 @@ import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-overrides.ts";
+import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
+import { withRoomThreadFields, type RoomThreadHost } from "./routing/room-threads.ts";
+import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
+import { LEAD_ROLE } from "./routing/roles.ts";
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
 import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts";
@@ -2683,6 +2688,8 @@ function agentsIntegration(
       OMB_CHIEF_OF_STAFF: store.bot(botId)?.chiefOfStaff === true ? "1" : "0",
       // The routing spine's delegate tool (P1-08), only while it is on.
       ...(currentRoutingSpine() ? { OMB_ROUTING_SPINE: "1" } : {}),
+      // The lead's room thread tools (1b-02), only while task threads are on.
+      ...(roomThreadToolsMounted(botId) ? { OMB_TASK_THREADS: "1" } : {}),
     },
   };
 }
@@ -4194,6 +4201,40 @@ if (routingSpineEnabled(cfg)) {
     console.error(`[routing-spine] not started: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
+// Room thread records (phase 1b, features.taskThreads): what each room
+// thread is for, its status and its task card, kept in hattera.db beside the
+// GroupTask in groups.json. The owner's routes and the lead's tools share
+// these hooks; while the flag or the spine is off, records() is null and
+// every room behaves as after phase 1.
+const roomThreadHost: RoomThreadHost = {
+  records: () => {
+    const spine = currentRoutingSpine();
+    return spine && taskThreadsEnabled(cfg) ? spine.roomThreads : null;
+  },
+  room: (groupId) => {
+    const group = store.group(groupId);
+    return group && !group.dm ? { id: group.id, memberIds: group.memberIds, tasks: store.groupTasks(group.id) } : null;
+  },
+  roomOfThread: (threadId) => {
+    const group = store.groupByThread(threadId);
+    return group && !group.dm ? { id: group.id, memberIds: group.memberIds, tasks: store.groupTasks(group.id) } : null;
+  },
+  createTask: (groupId, title) => store.createGroupTask(groupId, title, false),
+  removeTask: (groupId, threadId) => {
+    if (!store.deleteGroupTask(groupId, threadId)) throw new Error(`room ${groupId} kept thread ${threadId}`);
+  },
+  working: (groupId, threadId) => groupThreadIsWorking(groupId, threadId)
+    || [...roomHandoffs.nodes.values()].some((node) => node.groupId === groupId && node.threadId === threadId && !["completed", "failed", "cancelled"].includes(node.status)),
+  postActivity: (threadId, text, by) => {
+    const bot = store.bot(by);
+    store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: text, ok: true },
+      ...(bot ? { from: { botId: bot.id, name: bot.name, color: bot.color } } : {}) });
+  },
+  changed: (groupId) => {
+    const group = store.group(groupId);
+    if (group) broadcast({ kind: "group", group: publicGroupState(group) });
+  },
+};
 // Detection passes and catalog re-probes (P1-18, P1-19): a pass every few
 // minutes notices an engine that became available and probes its model list
 // then and on a schedule, so a catalog that timed out at boot fills without a
@@ -5714,9 +5755,12 @@ function publicGroupState(record: GroupRecord): WireGroup {
   });
   const currentSpeaker = groupSpeakers.get(group.threadId);
   const activeWorking = groupThreadIsWorking(record.id, group.threadId);
+  // 1b-01: each thread's kind, status and card state while task threads are on.
+  const threads = record.dm ? null : withRoomThreadFields(roomThreadHost.records(), record.id, tasks);
   return {
     ...group,
-    tasks: record.dm ? undefined : tasks,
+    tasks: threads?.tasks,
+    ...(threads?.error ? { roomThreadsError: threads.error } : {}),
     // Always present so a client can tell "back to the group default"
     // apart from a partial patch that did not mention the field.
     turnTimeoutMinutes: record.turnTimeoutMinutes ?? null,
@@ -17722,6 +17766,28 @@ ROUTES.push(createRoutingRoomOverridesRoutes({ spine: () => currentRoutingSpine(
   facts: (instanceId, model) => engineFactsOf(instanceId, model),
   roomMembers: (threadId) => store.groupByThread(threadId)?.memberIds ?? null,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+ROUTES.push(createRoutingRoomThreadsRoutes({ host: roomThreadHost,
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+/** 1b-02: the bots bound to the lead role. Throws when the roles cannot be read. */
+function roomLeadBots(): readonly string[] {
+  const spine = currentRoutingSpine();
+  return spine ? spineRoles(spine).find((role) => role.roleId === LEAD_ROLE)?.bots ?? [] : [];
+}
+/** The lead's room thread tools are shown to a bot bound to the lead role
+ * while task threads are on. Roles that cannot be read are logged and the
+ * tools are shown: each call then answers with the store's error, so the
+ * failure reaches the lead instead of the tools quietly going missing. */
+function roomThreadToolsMounted(botId: string): boolean {
+  if (!roomThreadHost.records()) return false;
+  try {
+    return roomLeadBots().includes(botId);
+  } catch (error) {
+    console.error(`[routing-spine] could not read the lead role for the room thread tools: ${error instanceof Error ? error.message : String(error)}`);
+    return true;
+  }
+}
+const roomThreadInternal = createRoomThreadInternal({ host: roomThreadHost, leadBots: roomLeadBots,
+  sourceOk: (botId, threadId) => Boolean(connectorThread(botId, threadId)) });
 ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createRoutingReportRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range), chiefBotIds,
@@ -20475,6 +20541,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const opened = openPeerHandoffThread(internalCapability, from, fromThreadId, owner, target, { title, message, oneWay, projectId });
         return json(res, opened.status, opened.body);
       }
+      // create_room_thread, update_task_card, close_room_thread (1b-02).
+      const roomThreadReply = await roomThreadInternal(method, path, readInternalBody, internalCapability);
+      if (roomThreadReply) return json(res, roomThreadReply.status, roomThreadReply.body);
       // delegate (P1-08): a handoff into a fresh thread on a teammate, frozen
       // on a model the lead chose from the pool, recorded as a run. The
       // checks are routing's (server/routing/delegate.ts); the thread and
@@ -22625,6 +22694,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       cancelTeamSetupResumesForThread(m[2]);
       const updated = store.deleteGroupTask(group.id, m[2]);
       if (!updated) return json(res, 400, { error: "a channel keeps at least one task" });
+      // 1b-01: the thread's record goes with it (hattera.db keeps no orphan).
+      roomThreadHost.records()?.forget(m[2]);
       clearTurnDigestState(m[2]);
       revokeInternalCapabilitiesForThread(m[2]);
       rejectDeletedThreadSkillStages(stagedSkillCleanups);

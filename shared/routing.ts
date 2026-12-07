@@ -404,6 +404,56 @@ export interface RoomOverridesResponse {
   overrides: RoomOverrideView[];
 }
 
+// ── Room thread records (phase 1b, 1b-01) ─────────────────────────────
+
+/** What a room thread is for. A thread with no record is an `overview`. */
+export const ROOM_THREAD_KINDS = ["overview", "task", "decision", "question"] as const;
+export type RoomThreadKind = (typeof ROOM_THREAD_KINDS)[number];
+export type RoomThreadStatus = "open" | "closed";
+
+/** The card at the top of a thread. A `task` thread needs a brief and a
+ * done check; the other kinds but `overview` may have one. */
+export interface TaskCard {
+  brief: string;
+  doneCheck: string;
+  openQuestions: string[];
+}
+
+export const TASK_CARD_LIMITS = { brief: 4_000, doneCheck: 1_000, openQuestions: 10, openQuestion: 300, closeNote: 500 } as const;
+
+/** One room thread as the owner's view shows it. `recorded` is false for a
+ * thread with no row (an open `overview`). */
+export interface RoomThreadView {
+  threadId: string;
+  title: string;
+  kind: RoomThreadKind;
+  status: RoomThreadStatus;
+  card: TaskCard | null;
+  cardVersion: number;
+  sliceId: string | null;
+  /** `owner` or the bot id that created the thread; null with no row. */
+  createdBy: string | null;
+  createdAt: number | null;
+  closedAt: number | null;
+  closedBy: string | null;
+  closeNote: string | null;
+  recorded: boolean;
+}
+
+/** GET /api/routing/rooms/:groupId/threads */
+export interface RoomThreadsResponse {
+  groupId: string;
+  threads: RoomThreadView[];
+}
+
+/** What each wire GroupTask carries while features.taskThreads is on. */
+export interface RoomThreadWireFields {
+  kind: RoomThreadKind;
+  status: RoomThreadStatus;
+  hasCard: boolean;
+  cardVersion: number;
+}
+
 // ── Engine detection (P1-18) ───────────────────────────────────────────
 
 /** What kind of place a detection pass searched for an engine's binary:

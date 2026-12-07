@@ -18,6 +18,7 @@ import type { MascotBodyId } from "./mascot-bodies.ts";
 import type { CredentialTargetId } from "./credential-request.ts";
 import type { TeamSetupRequest } from "./team-setup.ts";
 import type { RoutineRequestCardData } from "./routine-request.ts";
+import type { RoomThreadKind, RoomThreadStatus } from "./routing.ts";
 import type { ProfileRequestCardData } from "./profile-request.ts";
 import type { PlaceRow } from "./place-view.ts";
 import type { ModelRequestCardData } from "./model-request.ts";
@@ -718,6 +719,12 @@ export interface GroupTask {
   working?: boolean;
   /** The member bot currently speaking or generating in this thread, if any. */
   busyBotId?: string | null;
+  /** features.taskThreads only (phase 1b): what the thread is for, whether
+   * it is open, and its card's state. Absent while the flag is off. */
+  kind?: RoomThreadKind;
+  status?: RoomThreadStatus;
+  hasCard?: boolean;
+  cardVersion?: number;
 }
 
 /** A room as a client may see it: the record plus the computed working
@@ -770,6 +777,9 @@ export interface WireGroup {
   /** A direct-message channel's turn ceiling. Null on the wire means the
    * global group limit. Channel conversations store theirs on each task. */
   turnTimeoutMinutes?: number | null;
+  /** features.taskThreads only: the room's thread records could not be
+   * read from hattera.db, so its tasks carry no kind. The reason. */
+  roomThreadsError?: string;
 }
 
 // ── live wire frames ───────────────────────────────────────────────────

@@ -173,6 +173,10 @@ describe("today's tree", () => {
     expect(GUARDS.find((guard) => guard.name === "routing settings UI")?.paths).toEqual(expect.arrayContaining(["src/components/ModelPoolSettings.tsx", "src/components/RoutingRunsSettings.tsx", "server/routes/routing-runs.ts"]));
   });
 
+  it("guards the task thread route, migration and card panel (phase 1b)", () => {
+    expect(GUARDS.find((guard) => guard.name === "task threads")?.paths).toEqual(expect.arrayContaining(["server/routes/routing-room-threads.ts", "server/hdb/migrations/0009_room_threads.ts", "src/components/TaskCardPanel.tsx"]));
+  });
+
   it("runs as a command and exits 0 on today's tree", () => {
     const run = spawnSync(process.execPath, [join(root, "scripts/check-model-literals.mjs")], { cwd: root, encoding: "utf8", timeout: 60_000 });
     expect(run.stderr).not.toMatch(/Error/);
