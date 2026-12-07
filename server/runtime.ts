@@ -227,7 +227,7 @@ import { sweepThreadEventLogs, type ThreadLogRetentionCandidate } from "./thread
 import { ComputerControl } from "./computer-control.ts";
 import { augmentedPath, findCliCandidates, resetPathCache } from "./env-path.ts";
 import { registerEnginesBinDir } from "./engine-install.ts";
-import { appendUsage, parseUsageRange, flushUsageLedger, type UsageRow, type UsageTrigger } from "./usage-ledger.ts";
+import { appendUsage, parseUsageRange, flushUsageLedger, readUsage, type UsageRow, type UsageTrigger } from "./usage-ledger.ts";
 import { AccountUsageCollector } from "./account-usage.ts";
 import { PrivateNetwork } from "./private-network.ts";
 import { createPrivateNetworkRoutes } from "./routes/private-network.ts";
@@ -696,6 +696,7 @@ import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
+import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts";
 import { createTokenLedgerRoutes } from "./routes/token-ledger.ts";
 import { createUsageRoutes } from "./routes/usage.ts";
@@ -17413,6 +17414,8 @@ ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
   describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal,
   facts: (instanceId, model) => engineFactsOf(instanceId, model), botExists: (botId) => Boolean(store.bot(botId)),
   chiefBotIds: () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id),
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createTokenLedgerRoutes({ dataDir: DATA_DIR }));
 ROUTES.push(createUsageRoutes({

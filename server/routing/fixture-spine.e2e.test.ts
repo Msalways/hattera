@@ -21,6 +21,9 @@ posixOnly("the fixture launcher's routing spine flag", () => {
       const roles = await get("/api/routing/roles");
       expect(roles.status).toBe(200);
       expect(((await roles.json()) as RolesResponse).roles.length).toBeGreaterThan(0);
+      const runs = await get("/api/routing/runs");
+      expect(runs.status).toBe(200);
+      expect(await runs.json()).toEqual({ runs: [] });
       const config = await (await get("/api/config")).json() as { features?: { routingSpine?: boolean } };
       expect(config.features?.routingSpine).toBe(true);
     } finally {

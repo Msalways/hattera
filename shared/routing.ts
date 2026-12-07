@@ -220,3 +220,46 @@ export interface RolesPatch {
   roles?: RolePatch[];
   lead?: { selection: LeadSelection | null; backups?: LeadSelection[] };
 }
+
+// ── Runs, read by the owner (phase 1 follow-up for P1-20) ──────────────
+
+export type RunKindView = "delegation" | "room_turn" | "lead_turn";
+export type RunStatusView = "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "interrupted";
+export const RUN_STATUSES: readonly RunStatusView[] = ["queued", "running", "waiting", "succeeded", "failed", "cancelled", "interrupted"];
+export type RunSelectionSource = "lead" | "router_top" | "owner_override" | "bot_default" | "recovery";
+/** Where the actual model came from; `unknown` when the engine did not say,
+ * never a copy of the requested one. */
+export type RunActualSource = "engine_reported" | "switch_acknowledged" | "unknown";
+
+/** One run, compact: what was asked for, what the engine said it ran, and
+ * why it ran there. */
+export interface RunView {
+  id: string;
+  rootRunId: string;
+  parentRunId: string | null;
+  previousRunId: string | null;
+  kind: RunKindView;
+  botId: string | null;
+  roleId: string | null;
+  /** Frozen at the run's creation. */
+  requested: { instanceId: string; model: string; variant?: string; effort?: string };
+  /** Null when the engine did not report one (source `unknown`). */
+  actualModel: string | null;
+  actualSource: RunActualSource;
+  selectionSource: RunSelectionSource;
+  /** Who chose the selection in its route decision; null without one. */
+  chosenBy: "router-top" | "lead-override" | null;
+  /** The reason given for the pick, or for the run; null when none was. */
+  routeReason: string | null;
+  status: RunStatusView;
+  failureClass: string | null;
+  /** Summed from the usage rows booked to the run; null when none were. */
+  tokens: { input: number; output: number } | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** GET /api/routing/runs?status=&bot=&role=&root=&limit= (newest first). */
+export interface RunsResponse {
+  runs: RunView[];
+}
