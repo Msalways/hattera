@@ -667,6 +667,8 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     const errors = recorder.events.filter((event) => event.type === "runtime.error");
     expect(errors).toEqual([expect.objectContaining({ message: claudeLimitMessage({ window: "seven_day", resetsAt }) })]);
     expect((errors[0] as any).message).toMatch(/^This Claude account has reached its weekly limit, which resets .+\. Until then, /);
+    // the reset as data too, for the quota ledger (P1-12)
+    expect(errors[0]).toMatchObject({ quotaResetsAt: resetsAt * 1000 });
     expect(errors[0]).not.toHaveProperty("setup");
     expect(errors[0]).not.toHaveProperty("claudeUpdate");
     expect(recorder.events.some((event) => event.type === "item.completed" && event.itemType === "assistant_text")).toBe(false);

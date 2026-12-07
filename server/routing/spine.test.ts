@@ -2,10 +2,10 @@
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { parseStoredConfig, routingSpineEnabled, type AppConfig } from "../config.ts";
-import { currentRoutingSpine, startRoutingSpine, stopRoutingSpine } from "./spine.ts";
+import { currentRoutingSpine, noteTurnError, startRoutingSpine, stopRoutingSpine } from "./spine.ts";
 
 afterEach(() => stopRoutingSpine());
 
@@ -53,5 +53,30 @@ describe("routing spine lifecycle", () => {
     const dataDir = mkdtempSync(join(tmpdir(), "omb-spine-"));
     startRoutingSpine({ dataDir, appVersion: "1.2.3" });
     expect(() => startRoutingSpine({ dataDir, appVersion: "1.2.3" })).toThrow(/already started/);
+  });
+});
+
+describe("routing spine quota hooks (P1-12)", () => {
+  const emptyRead = { fetchedAt: new Date().toISOString(), providers: [] };
+
+  it("reads allowance at start and again after a quota failure, and marks that account limited", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-spine-"));
+    const readAllowance = vi.fn(async () => emptyRead);
+    const spine = startRoutingSpine({ dataDir, appVersion: "1.2.3", readAllowance, allowanceMinGapMs: 0 });
+    await vi.waitFor(() => expect(readAllowance).toHaveBeenCalledTimes(1));
+    const resetsAt = Date.now() + 3_600_000;
+    noteTurnError("instance-a", "This account has reached its weekly limit, which resets tomorrow.", resetsAt);
+    expect(spine.quota.headroom("instance-a")).toMatchObject({ status: "limited", until: resetsAt });
+    await vi.waitFor(() => expect(readAllowance).toHaveBeenCalledTimes(2));
+  });
+
+  it("ignores errors that are not quota failures", () => {
+    const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-spine-")), appVersion: "1.2.3" });
+    noteTurnError("instance-a", "API Error: 400 invalid request", null);
+    expect(spine.quota.headroom("instance-a")).toMatchObject({ status: "unknown" });
+  });
+
+  it("does nothing while the spine is off", () => {
+    expect(() => noteTurnError("instance-a", "usage limit reached", null)).not.toThrow();
   });
 });

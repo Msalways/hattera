@@ -556,7 +556,7 @@ import {
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
-  currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteSessionStarted, settleDelegatedRun,
+  currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, stopRoutingSpine,
 } from "./routing/spine.ts";
 import { briefText, checkSelection, checkTarget, parseDelegateRequest, parseSubmittedResult } from "./routing/delegate.ts";
@@ -4120,7 +4120,7 @@ if (routingSpineEnabled(cfg)) {
     startRoutingSpine({ dataDir: DATA_DIR, appVersion: serverVersion(), engineSignedOut: (instanceId) => {
       const engine = threadEngine(instanceId);
       return engine ? signedOut(engine) : false;
-    } });
+    }, readAllowance: () => loadPlanUsage({ accounts: planAccountsFromInstances(instanceConfigs(cfg)), refresh: true }) });
   } catch (error) {
     console.error(`[routing-spine] not started: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -8762,6 +8762,7 @@ bus.subscribe((event: RuntimeEvent) => {
       pushMessage({ role: "bot", kind: "activity", tool: { name: `notice: ${event.message.slice(0, 240)}`, ok: true } });
       break;
     case "runtime.error":
+      if (event.providerInstanceId) noteTurnError(event.providerInstanceId, event.message, event.quotaResetsAt);
       if (errorTranscript(event.message).kind === "stopped") {
         pushStoppedTurn(event.turnId);
         break;
