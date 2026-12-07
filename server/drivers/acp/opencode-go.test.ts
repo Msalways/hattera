@@ -605,10 +605,9 @@ describe("OpenCode catalog discovery from the ACP session", () => {
     }
   });
 
-  it("offers nothing rather than an invented id when OpenCode cannot answer", async () => {
-    await expect(discoverOpenCodeModels({ ...process.env }, join(tmpdir(), "no-such-opencode-binary"))).resolves.toEqual({
-      default: "", options: [],
-    });
+  it("offers nothing rather than an invented id when OpenCode cannot answer, and says why (P1-19)", async () => {
+    const cli = join(tmpdir(), "no-such-opencode-binary");
+    await expect(discoverOpenCodeModels({ ...process.env }, cli)).rejects.toThrow(`OpenCode could not list its models. Run \`${cli} models\` on the server to see why.`);
   });
 });
 

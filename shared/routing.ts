@@ -52,10 +52,13 @@ export interface EngineCapability {
   place: EnginePlace;
   /** Facts that rest on a schema rather than a seen run; empty otherwise. */
   provenance: Partial<Record<CapabilityFact, FactProvenance>>;
+  /** What the last catalog probe gave (P1-19); null when nobody read it. An
+   * available engine whose catalog has no models is excluded as `no-models`. */
+  catalog?: CatalogState | null;
 }
 
 /** The facts that can carry a provenance. */
-export type CapabilityFact = Exclude<keyof EngineCapability, "instanceId" | "driverKind" | "state" | "reason" | "place" | "provenance">;
+export type CapabilityFact = Exclude<keyof EngineCapability, "instanceId" | "driverKind" | "state" | "reason" | "place" | "provenance" | "catalog">;
 
 /** GET /api/routing/engines */
 export interface EngineCapabilitiesResponse {
@@ -262,4 +265,63 @@ export interface RunView {
 /** GET /api/routing/runs?status=&bot=&role=&root=&limit= (newest first). */
 export interface RunsResponse {
   runs: RunView[];
+}
+
+// ── Engine detection (P1-18) ───────────────────────────────────────────
+
+/** What kind of place a detection pass searched for an engine's binary:
+ * the binary the owner set (Set CLI), a folder Hattera manages, a folder on
+ * the app's own PATH, a well-known install folder, or the owner's login
+ * shell (`command -v`). */
+export type DetectionPlaceKind = "set-by-you" | "app" | "path" | "known" | "login-shell";
+
+/** What one place gave: the binary is there, it is not, the folder itself
+ * does not exist, or (login shell only) the lookup timed out or did not run. */
+export type DetectionPlaceResult = "found" | "not-found" | "no-folder" | "timed-out" | "skipped";
+
+export interface DetectionPlace {
+  kind: DetectionPlaceKind;
+  /** The folder searched, or the file named for `set-by-you`; the shell for
+   * `login-shell`. */
+  place: string;
+  /** Which install method the place belongs to, for people. */
+  label: string;
+  result: DetectionPlaceResult;
+  /** The binary found there. */
+  path: string | null;
+  /** Why this place did not give a working binary, or, for the binary a turn
+   * runs, why its version check failed. Null for a working one. */
+  reason: string | null;
+}
+
+/** Where an engine's binary was looked for and what each place gave. */
+export interface DetectionReport {
+  /** What was looked for: the driver's binary name, or the owner's setting. */
+  cli: string;
+  /** The owner pointed Hattera at this binary (Set CLI). */
+  setByYou: boolean;
+  places: DetectionPlace[];
+  /** The binary a turn runs: the first one found, or the owner's. */
+  chosen: string | null;
+  checkedAt: number;
+}
+
+// ── Catalog state (P1-19) ──────────────────────────────────────────────
+
+/** What an engine's last model-list probe gave: models, none at all, or no
+ * answer. */
+export type CatalogStateKind = "ok" | "empty" | "probe_failed";
+
+/** An engine's model catalog as its last probe left it. An available engine
+ * whose catalog has no models is "available, no models": shown with the
+ * reason, and the router excludes it with `no-models`. */
+export interface CatalogState {
+  state: CatalogStateKind;
+  /** Why the catalog is empty or the probe failed; null when it is ok. */
+  reason: string | null;
+  /** When the last probe answered or failed; null for a catalog the driver
+   * ships rather than probes. */
+  observedAt: number | null;
+  /** Models the engine offers now. A failed probe keeps the last list. */
+  models: number;
 }

@@ -65,6 +65,7 @@ export function engineCapability(engine: SelectableInstance, declared: DeclaredC
     agentsMcp: nullable(declared?.agentsMcp),
     place: "host",
     provenance: { ...declared?.provenance },
+    catalog: engine.catalog ?? null,
   };
 }
 

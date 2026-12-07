@@ -9,8 +9,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   augmentedPath,
+  detectCli,
   findCliCandidates,
   harnessHome,
+  lookUpInLoginShell,
   registerPathDir,
   resetPathCache,
   resetPathCacheForTests,
@@ -561,5 +563,106 @@ describe("registerPathDir", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// P1-18: detection is visible. Every place searched is reported with what it
+// gave; fnm and pnpm global installs are searched. A fixture HOME and a bare
+// PATH keep this machine's own installs out of every assertion.
+describe("detectCli (P1-18)", () => {
+  const saved = { PATH: process.env.PATH, PNPM_HOME: process.env.PNPM_HOME, FNM_DIR: process.env.FNM_DIR, SHELL: process.env.SHELL };
+  let home: string;
+  beforeEach(() => {
+    home = mkdtempSync(join(homedir(), "detect-"));
+    process.env.PATH = join(home, "bare-path");
+    delete process.env.PNPM_HOME;
+    delete process.env.FNM_DIR;
+    resetPathCacheForTests();
+  });
+  afterEach(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    resetPathCacheForTests();
+    rmSync(home, { recursive: true, force: true });
+    rmSync(join(homedir(), ".local", "share", "fnm"), { recursive: true, force: true });
+  });
+
+  const fakeBinary = (dir: string, name: string, body = "echo fixture 1.0.0") => {
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, name);
+    writeFileSync(file, `#!/bin/sh\n${body}\n`);
+    chmodSync(file, 0o755);
+    return file;
+  };
+
+  posixIt("finds a binary under an fnm node version and one under $PNPM_HOME, and lists every place searched", () => {
+    const fnmBin = join(homedir(), ".local", "share", "fnm", "node-versions", "v22.1.0", "installation", "bin");
+    const fnmCli = fakeBinary(fnmBin, "omb-detect-cli");
+    const pnpmHome = join(home, "pnpm-home");
+    process.env.PNPM_HOME = pnpmHome;
+    const pnpmCli = fakeBinary(pnpmHome, "omb-detect-cli");
+    resetPathCache();
+
+    const { places, chosen } = detectCli("omb-detect-cli");
+    const found = places.filter((place) => place.result === "found");
+    expect(found.map((place) => place.path)).toEqual(expect.arrayContaining([fnmCli, pnpmCli]));
+    expect(found.find((place) => place.path === pnpmCli)).toMatchObject({ kind: "known", place: pnpmHome, label: "pnpm global ($PNPM_HOME)" });
+    expect(found.find((place) => place.path === fnmCli)).toMatchObject({ kind: "known", place: fnmBin, label: "fnm (node v22.1.0)" });
+    // The first one found is what a turn runs; the other says why it is not.
+    expect(chosen).toBe(found[0]!.path);
+    expect(found[1]!.reason).toContain(`${chosen} comes first`);
+    // Every other place is listed too, with why it gave nothing.
+    expect(places.find((place) => place.place === join(home, "bare-path"))).toMatchObject({ kind: "path", result: "no-folder", reason: "This folder does not exist." });
+    expect(places.find((place) => place.place === join(homedir(), ".volta", "bin"))).toMatchObject({ kind: "known", result: "no-folder" });
+    expect(places.find((place) => place.kind === "login-shell")).toMatchObject({ result: "skipped", reason: expect.stringContaining("earlier place") });
+    for (const place of places.filter((place) => place.result !== "found")) expect(place.reason).toBeTruthy();
+    // And what is found is also what a spawn finds.
+    expect(findCliCandidates("omb-detect-cli")).toEqual(found.map((place) => place.path));
+  });
+
+  posixIt("reports an existing folder without the binary as not found", () => {
+    mkdirSync(join(homedir(), ".bun", "bin"), { recursive: true });
+    const { places, chosen } = detectCli("omb-detect-cli");
+    expect(chosen).toBeNull();
+    expect(places.find((place) => place.place === join(homedir(), ".bun", "bin"))).toMatchObject({ result: "not-found", reason: "No omb-detect-cli here." });
+  });
+
+  posixIt("reports a binary the owner set as set by you, and searches nothing else", () => {
+    const own = fakeBinary(join(home, "own"), "anything");
+    expect(detectCli(own, { setByYou: true })).toMatchObject({
+      chosen: own,
+      places: [{ kind: "set-by-you", label: "set by you", result: "found", path: own, reason: null }],
+    });
+    expect(detectCli(join(home, "own", "missing"), { setByYou: true }).places).toEqual([
+      expect.objectContaining({ kind: "set-by-you", result: "not-found", reason: "No file at this path." }),
+    ]);
+  });
+
+  posixIt("asks the login shell once, by name, and puts what it finds on PATH", async () => {
+    const rcOnly = fakeBinary(join(home, "rc-only"), "omb-detect-cli");
+    const shell = fakeBinary(join(home, "shells"), "login", `printf '__OMB_CMD__omb-detect-cli=${rcOnly}\\n__OMB_CMD__omb-missing=\\n'`);
+    process.env.SHELL = shell;
+    expect(detectCli("omb-detect-cli").places.find((place) => place.kind === "login-shell")).toMatchObject({ result: "skipped", reason: expect.stringContaining("Not asked yet") });
+
+    const lookup = await lookUpInLoginShell(["omb-detect-cli", "omb-missing"]);
+    expect(lookup).toMatchObject({ outcome: "answered", found: { "omb-detect-cli": rcOnly, "omb-missing": null } });
+    const { places, chosen } = detectCli("omb-detect-cli");
+    expect(chosen).toBe(rcOnly);
+    expect(places.find((place) => place.kind === "login-shell")).toMatchObject({ place: shell, result: "found", path: rcOnly, reason: null });
+    expect(places.find((place) => place.kind === "path" && place.path === rcOnly)).toMatchObject({ label: "found by your login shell" });
+    expect(detectCli("omb-missing").places.find((place) => place.kind === "login-shell")).toMatchObject({ result: "not-found", reason: "command -v omb-missing found nothing." });
+  });
+
+  posixIt("gives up on a login shell that hangs, and says so", async () => {
+    process.env.SHELL = fakeBinary(join(home, "shells"), "hang", "exec /bin/sleep 30");
+    const started = Date.now();
+    const lookup = await lookUpInLoginShell(["omb-detect-cli"], 500);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(lookup).toMatchObject({ outcome: "timed-out" });
+    expect(detectCli("omb-detect-cli").places.find((place) => place.kind === "login-shell")).toMatchObject({
+      result: "timed-out", reason: expect.stringContaining("did not answer within 0.5 seconds"),
+    });
   });
 });

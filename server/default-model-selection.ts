@@ -1,5 +1,5 @@
 import type { EffortLevel, EngineAccess, ModelCatalog, ModelSelection, ProviderSnapshot } from "./contracts.ts";
-import type { PoolEntryStatus, PoolKey } from "../shared/routing.ts";
+import type { CatalogState, PoolEntryStatus, PoolKey } from "../shared/routing.ts";
 
 export interface SelectableInstance {
   instanceId: string;
@@ -9,6 +9,8 @@ export interface SelectableInstance {
   capabilities?: { effortLevels?: readonly EffortLevel[]; modelVariants?: boolean };
   access?: EngineAccess;
   enabled?: boolean;
+  /** What the last catalog probe gave (P1-19); absent where nobody read it. */
+  catalog?: CatalogState | null;
 }
 
 /** What an enrolled organisation adds to the choice. Both are omitted (or

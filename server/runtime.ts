@@ -565,6 +565,7 @@ import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./
 import { pickRoleBot, runsTodayOf } from "./routing/role-target.ts";
 import type { RouterWorld } from "./routing/router.ts";
 import { createModelChanges } from "./routing/model-changes.ts";
+import { createCatalogRefresher, registryCatalogSource } from "./routing/catalog-refresh.ts";
 import { installedPlaybookInstructions } from "./installed-playbooks.ts";
 import { createBotPackageExport, createLibraryPackageExport, createTeamPackageExport, picture as sharedPicture, TeamExportError, type ExportablePackageSkill, type TeamExportSkip } from "./package-export.ts";
 import { importPackageDocument, importTeamManifest, PackageImportError, type PackageImportDeps, type PackageImportResult } from "./package-import.ts";
@@ -2046,6 +2047,9 @@ function resyncOpenCodeProviderKeys(): void {
   }
 }
 await registry.load(providerConfigs(), decorateHostedProvider);
+// The first detection pass (P1-18): asks the login shell for any engine
+// binary no folder has. In the background: boot never waits on a shell.
+void registry.detect();
 const bundledSkills = loadBundledSkills();
 const availableSkills = () => mergeSkills(bundledSkills, loadUserSkills(join(DATA_DIR, "skills")));
 
@@ -4110,6 +4114,20 @@ if (routingSpineEnabled(cfg)) {
   } catch (error) {
     console.error(`[routing-spine] not started: ${error instanceof Error ? error.message : String(error)}`);
   }
+}
+// Detection passes and catalog re-probes (P1-18, P1-19): a pass every few
+// minutes notices an engine that became available and probes its model list
+// then and on a schedule, so a catalog that timed out at boot fills without a
+// restart. Part of the routing spine: passes do nothing while it is off.
+{
+  const engines = registryCatalogSource(registry);
+  createCatalogRefresher({ ...engines, engines: async () => (currentRoutingSpine() ? engines.engines() : []) }, {
+    onProbed: () => {
+      const spine = currentRoutingSpine();
+      if (spine) syncedSpinePool(spine);
+      broadcast({ kind: "config", ...configStatus() });
+    },
+  }).start();
 }
 const teamComputers = new TeamComputers(join(DATA_DIR, "team-computers.json"), ENVIRONMENT_ID);
 let followupsReady = false;
@@ -16919,19 +16937,19 @@ async function describeInstances() {
       ...(entry?.access ? { access: entry.access } : {}),
     };
     if (hostedModels) return { ...described, readOnly: true,
-      install: undefined, authentication: undefined, cli: undefined, cliCandidates: [],
+      install: undefined, authentication: undefined, cli: undefined, cliCandidates: [], detection: undefined,
     };
     // The trial's Claude credit: nothing to install or sign in to, and once
     // the person's own engine can run, not an engine for bots any more.
     if (cloudCredit?.owns(instance.instanceId)) return { ...described, readOnly: true, trialCredit: cloudCredit.status(),
-      install: undefined, authentication: undefined, cli: undefined, cliCandidates: [],
+      install: undefined, authentication: undefined, cli: undefined, cliCandidates: [], detection: undefined,
       ...(ownReady && described.snapshot.state === "available" ? { snapshot: { state: "unavailable" as const, reason: TRIAL_CREDIT_OWN_AI } } : {}),
     };
     const policyReason = policyModelRefusal(instance);
     const policy = policyReason ? { policy: { organizationName: managedPolicy.current()!.organizationName, reason: policyReason } } : {};
     if (managedDesktop.owns(instance.instanceId)) return {
       ...described, ...policy, readOnly: true, managed: managedDesktop.info(instance.instanceId),
-      install: undefined, authentication: undefined, cli: undefined, cliCandidates: [],
+      install: undefined, authentication: undefined, cli: undefined, cliCandidates: [], detection: undefined,
     };
     // Windows keeps what Antigravity's runtime unpacked whenever it is
     // stopped by force; its Settings card offers to clear that.
@@ -25741,6 +25759,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // Windows never pushes PATH changes into a live process, so without
       // this the answer is frozen at boot and "check again" is a no-op.
       resetPathCache();
+      // A detection pass for "check again": its login-shell answer shows on
+      // the next read, so this one never waits on a shell.
+      void registry.detect();
       return json(res, 200, { instances: await describeInstances() });
     }
     const companyMutation = /^\/api\/instances\/(company\.[\w.-]+)(?:\/|$)/.exec(path);

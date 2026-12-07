@@ -4,7 +4,8 @@
 // startup failure (that behavior is what makes settings forward/backward
 // compatible — do not remove it); dispose tears an instance down without
 // touching its siblings.
-import { findCliCandidates } from "../env-path.ts";
+import { detectCli, findCliCandidates, lookUpInLoginShell } from "../env-path.ts";
+import type { CatalogState, DetectionReport } from "../../shared/routing.ts";
 import { clearObservedMetrics } from "../account-metrics.ts";
 import { installNpmEngine, npmAvailable, serverInstallFor } from "../engine-install.ts";
 import { installOfficialEngine, officialEngineFor } from "../official-engine-install.ts";
@@ -241,6 +242,17 @@ export class ProviderRegistry {
     return [...this.byId.values()].flatMap((e) => (e.live ? [e.live] : []));
   }
 
+  /** What the instance's last catalog probe gave (P1-19). A driver that
+   * ships its catalog rather than probing it reports none, so the state is
+   * read from the catalog itself. Null for an instance that is not live. */
+  catalogState(instanceId: InstanceId): CatalogState | null {
+    const instance = this.get(instanceId);
+    if (!instance) return null;
+    if (instance.catalogState) return instance.catalogState();
+    const models = instance.models.options.length;
+    return { state: models ? "ok" : "empty", reason: models ? null : "This engine lists no models.", observedAt: null, models };
+  }
+
   async refreshModels(instanceId: InstanceId): Promise<boolean> {
     const instance = this.get(instanceId);
     if (!instance) return false;
@@ -347,6 +359,51 @@ export class ProviderRegistry {
     return true;
   }
 
+  /** The binary setting a detection report is about: the owner's, else the
+   * driver's default; undefined for an engine without a CLI. */
+  private cliSetting(instanceId: InstanceId, driver: AnyProviderDriver | undefined): { cli: string; setByYou: boolean } | undefined {
+    const entry = this.byId.get(instanceId);
+    const own = this.cliByInstance.get(instanceId) ?? entry?.shadow?.cli;
+    if (own) return { cli: own, setByYou: true };
+    const fallback = cliDefaultOf(driver);
+    return fallback ? { cli: fallback, setByYou: false } : undefined;
+  }
+
+  /** One detection pass's slow part (P1-18): asks the login shell, once and
+   * with a timeout, for every engine binary no other place has. The rest of
+   * the report is a folder scan that describe() redoes on every read. */
+  async detect(): Promise<void> {
+    // One pass at a time: a caller during a pass shares it.
+    this.detecting ??= this.detectOnce().finally(() => { this.detecting = null; });
+    return this.detecting;
+  }
+
+  private detecting: Promise<void> | null = null;
+
+  private async detectOnce(): Promise<void> {
+    const missing = new Set<string>();
+    for (const entry of this.entries()) {
+      const driver = this.driversByKind.get(entry.shadow?.driverKind ?? entry.live!.driverKind);
+      const setting = this.cliSetting(entry.instanceId, driver);
+      if (!setting) continue;
+      const { places, chosen, name } = detectCli(setting.cli, setting);
+      // A path the owner set is run as it is, never looked up elsewhere.
+      if (!chosen && places.some((place) => place.kind === "login-shell")) missing.add(name);
+    }
+    if (missing.size) await lookUpInLoginShell([...missing]);
+  }
+
+  /** Where this instance's binary was looked for and what each place gave,
+   * with the version check's reason on the binary a turn runs. */
+  private detection(instanceId: InstanceId, driver: AnyProviderDriver | undefined, snapshot: ProviderSnapshot): DetectionReport | undefined {
+    const setting = this.cliSetting(instanceId, driver);
+    if (!setting) return undefined;
+    const { places, chosen } = detectCli(setting.cli, setting);
+    const ran = chosen && snapshot.state === "unavailable" ? places.find((place) => place.path === chosen) : undefined;
+    if (ran && snapshot.reason) ran.reason = snapshot.reason;
+    return { cli: setting.cli, setByYou: setting.setByYou, places, chosen, checkedAt: Date.now() };
+  }
+
   /** instance snapshots for the model picker: id, driver, models, health */
   async describe() {
     // Multiple instances may share a driver. Scan each default binary once
@@ -387,6 +444,8 @@ export class ProviderRegistry {
             // a shadow is exactly the "your CLI is broken, pick another"
             // case where the detected-path dropdown matters most
             cliCandidates: candidatesFor(driver),
+            detection: this.detection(entry.instanceId, driver, { state: "unavailable", reason: entry.shadow.reason }),
+            catalog: null,
           };
         }
         const inst = entry.live;
@@ -431,6 +490,8 @@ export class ProviderRegistry {
           // the dropdown's "detected" entries. Snapshotted per describe() so a
           // newly installed CLI shows up on the next refresh.
           cliCandidates: candidatesFor(driver),
+          detection: this.detection(inst.instanceId, driver, snapshot),
+          catalog: this.catalogState(inst.instanceId),
         };
       }),
     );
