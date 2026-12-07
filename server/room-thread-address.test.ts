@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { dirname, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { beforeAll, describe, expect, it } from "vitest";
 
 import { botRoomThread, ROOM_THREADS_LISTED, roomOwnsThread, roomThreadIds, roomThreadListing, shownThreadForDisplay, shownThreadForLegacyClient } from "./room-thread-address.ts";
 
@@ -58,5 +61,136 @@ describe("a bot names a room's thread", () => {
     expect(roomThreadListing(channel)).toEqual([]);
     const many = { threadId: "t0", tasks: Array.from({ length: ROOM_THREADS_LISTED + 5 }, (_, index) => task(`t${index}`)) };
     expect(roomThreadListing(many)).toHaveLength(ROOM_THREADS_LISTED);
+  });
+});
+
+// The static half of 1b-03. A room record's `threadId` is the thread the owner
+// last switched to. Every read of it (a property access, an element access or
+// a destructuring whose receiver is typed GroupRecord or WireGroup) must sit
+// in a function allowlisted below by name; anything else is a new "whatever
+// thread is shown" fallback and fails with its file and line. Uses the
+// TypeScript checker, not a regex, so a renamed variable cannot hide one.
+const SERVER = dirname(fileURLToPath(import.meta.url));
+const ROOT = dirname(SERVER);
+const FIXTURE = join(SERVER, "testing", "room-thread-fallback.fixture.ts");
+
+/** Where a room's shown thread may be read, by file and function, and why. */
+const SHOWN_THREAD_READERS: Record<string, Record<string, string>> = {
+  "server/room-thread-address.ts": {
+    roomOwnsThread: "a bot-to-bot channel's one thread",
+    roomThreadIds: "lists every thread of the room",
+    shownThreadForDisplay: "paging, read cursors and other display",
+    shownThreadForLegacyClient: "the owner's HTTP ingress for a client that names no thread",
+  },
+  "server/runtime.ts": {
+    cloudThreadStarters: "a Cloud room's opener is keyed by the thread it opened with",
+    cloudRoomRefusal: "a Cloud room's opener is keyed by the thread it opened with",
+    finalizeDelegationWatch: "a bot-to-bot channel's one thread",
+  },
+  "server/store.ts": {
+    "Store.constructor": "loading: migrates and repairs the stored shown pointer",
+    "Store.groupByThread": "finds the room owning a thread, any thread",
+    "Store.deleteGroup": "deletes every thread of the room",
+    "Store.reconcileInterruptedGroupGoals": "lists every room thread",
+    "Store.activeGroupTask": "the shown task, for the owner's display edits (a pinned message)",
+    "Store.deleteGroupTask": "moves the shown pointer off a deleted thread",
+    "Store.pinGroupCwd": "a bot-to-bot channel's one thread, and the shown pointer's mirror",
+  },
+  "server/comms-visibility.ts": {
+    mirrorExchange: "a bot-to-bot channel's one thread",
+    mirrorReply: "a bot-to-bot channel's one thread",
+    mirrorActivity: "a bot-to-bot channel's one thread",
+  },
+  "server/peer-approval.ts": { peerCardThreads: "lists every thread" },
+  "server/recent-work.ts": { botThreads: "lists every thread" },
+  "server/team-backup.ts": {
+    history: "backs up every thread",
+    createTeamBackup: "records which thread was shown",
+    importTeamBackup: "restores into the room's first thread",
+  },
+};
+
+interface ShownThreadRead { file: string; line: number; fn: string }
+
+function isRoomThreadId(symbol: ts.Symbol | undefined): boolean {
+  return Boolean(symbol?.declarations?.some((declaration) =>
+    ts.isPropertySignature(declaration) && ts.isInterfaceDeclaration(declaration.parent) &&
+    declaration.parent.name.text === "WireGroup" && declaration.getSourceFile().fileName.endsWith("/shared/wire.ts")));
+}
+
+/** The nearest named function around `node`: `name`, `Class.method` or
+ * `Class.constructor`; anonymous callbacks take their caller's name. */
+function enclosingFunction(node: ts.Node): string {
+  for (let at = node.parent; at; at = at.parent) {
+    const className = (member: ts.Node) => ts.isClassLike(member.parent) && member.parent.name ? `${member.parent.name.text}.` : "";
+    if (ts.isFunctionDeclaration(at) && at.name) return at.name.text;
+    if (ts.isConstructorDeclaration(at)) return `${className(at)}constructor`;
+    if ((ts.isMethodDeclaration(at) || ts.isGetAccessor(at) || ts.isSetAccessor(at)) && ts.isIdentifier(at.name)) return `${className(at)}${at.name.text}`;
+    if ((ts.isArrowFunction(at) || ts.isFunctionExpression(at)) && at.parent) {
+      if (ts.isVariableDeclaration(at.parent) && ts.isIdentifier(at.parent.name)) return at.parent.name.text;
+      if (ts.isPropertyDeclaration(at.parent) && ts.isIdentifier(at.parent.name)) return `${className(at.parent)}${at.parent.name.text}`;
+    }
+  }
+  return "<module>";
+}
+
+function shownThreadReads(program: ts.Program, files: readonly string[]): ShownThreadRead[] {
+  const checker = program.getTypeChecker();
+  const wanted = new Set(files);
+  const reads: ShownThreadRead[] = [];
+  for (const source of program.getSourceFiles()) {
+    if (!wanted.has(source.fileName)) continue;
+    const note = (node: ts.Node) => reads.push({
+      file: relative(ROOT, source.fileName).split(sep).join("/"),
+      line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+      fn: enclosingFunction(node),
+    });
+    const isWrite = (node: ts.Node) => ts.isBinaryExpression(node.parent) && node.parent.left === node &&
+      node.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+    const visit = (node: ts.Node): void => {
+      if (ts.isPropertyAccessExpression(node) && node.name.text === "threadId") {
+        if (isRoomThreadId(checker.getSymbolAtLocation(node.name)) && !isWrite(node)) note(node);
+      } else if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) && node.argumentExpression.text === "threadId") {
+        if (isRoomThreadId(checker.getSymbolAtLocation(node.argumentExpression)) && !isWrite(node)) note(node);
+      } else if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && !node.dotDotDotToken) {
+        const name = node.propertyName ?? node.name;
+        if (ts.isIdentifier(name) && name.text === "threadId" &&
+          isRoomThreadId(checker.getTypeAtLocation(node.parent).getProperty("threadId"))) note(node);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+  return reads;
+}
+
+describe("only allowlisted functions read a room's shown thread", () => {
+  let program: ts.Program;
+  let serverFiles: string[];
+
+  beforeAll(() => {
+    const config = ts.getParsedCommandLineOfConfigFile(join(ROOT, "tsconfig.server.json"), {}, {
+      ...ts.sys, onUnRecoverableConfigFileDiagnostic: (diagnostic) => { throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")); },
+    })!;
+    serverFiles = config.fileNames.filter((file) => file.includes(`${sep}server${sep}`) &&
+      !/\.(test|e2e\.test)\.ts$/.test(file) && !file.includes(`${sep}server${sep}testing${sep}`));
+    program = ts.createProgram({ rootNames: [...serverFiles, FIXTURE], options: config.options });
+  }, 120_000);
+
+  it("finds no read outside the allowlist", () => {
+    const reads = shownThreadReads(program, serverFiles);
+    const outside = reads.filter((read) => !SHOWN_THREAD_READERS[read.file]?.[read.fn]);
+    expect(outside.map((read) => `${read.file}:${read.line} in ${read.fn}: a room's shown thread is not a dispatch target; name the thread, or use shownThreadForLegacyClient at the owner's HTTP ingress`)).toEqual([]);
+    // An entry that no longer reads anything comes off the list.
+    const used = new Set(reads.map((read) => `${read.file}#${read.fn}`));
+    const stale = Object.entries(SHOWN_THREAD_READERS).flatMap(([file, fns]) => Object.keys(fns).map((fn) => `${file}#${fn}`)).filter((entry) => !used.has(entry));
+    expect(stale).toEqual([]);
+  }, 120_000);
+
+  it("fails on a new fallback with its file, line and function", () => {
+    expect(shownThreadReads(program, [FIXTURE])).toEqual([
+      { file: "server/testing/room-thread-fallback.fixture.ts", line: 7, fn: "dispatchIntoWhateverIsShown" },
+      { file: "server/testing/room-thread-fallback.fixture.ts", line: 11, fn: "readsThroughDestructuring" },
+    ]);
   });
 });
