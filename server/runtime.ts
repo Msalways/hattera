@@ -16805,6 +16805,9 @@ function configStatus() {
       autoRecall: autoRecallEnabled(cfg),
       // hand-edited config.json only; the thread menu offers Regenerate title from it
       llmThreadTitles: llmThreadTitlesEnabled(cfg),
+      // hand-edited config.json only, read at boot: whether the routing spine
+      // runs now, so Settings offers its page only while its routes answer
+      routingSpine: currentRoutingSpine() !== null,
     },
     // first-run progress — not a secret; the app decides whether to show
     // the welcome tour from this, never from browser storage
