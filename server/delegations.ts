@@ -23,6 +23,7 @@ import { peerApprovalFailure, requestPeerApproval, type ApprovalBus, type PeerAp
 import { OUTSIDE, workOriginSchema, type WorkOrigin } from "./peer-provenance.ts";
 import { canAccessTeam, peerAllowed } from "./peer-roster.ts";
 import { type BotRecord, type GroupRecord, type Message, type Store } from "./store.ts";
+import { noteHandoffEnded } from "./routing/spine.ts";
 
 export interface DelegationItem {
   toBotId: string;
@@ -192,6 +193,8 @@ export function recordDelegationReceipt(receipt: Omit<DelegationReceipt, "finish
     .filter((existing) => now - existing.finishedAt <= RECEIPT_MAX_AGE_MS)
     .slice(0, MAX_RECEIPTS);
   saveReceipts();
+  // A delegated run (P1-08) whose handoff ended without its turn running ends too.
+  noteHandoffEnded(bounded.id, bounded.status, bounded.result);
 }
 
 export function findDelegationReceipt(id: string): DelegationReceipt | null {

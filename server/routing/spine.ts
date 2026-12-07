@@ -1,10 +1,12 @@
 // The routing spine's process-wide handle: hattera.db and the records kept in
-// it (runs). The server starts it at boot only when features.routingSpine is
+// it (runs, the model pool). The server starts it at boot only when features.routingSpine is
 // on (config.ts routingSpineEnabled) and stops it at exit; starting it runs
 // the boot pass. While it is not started, currentRoutingSpine() is null and
 // every hook is a no-op.
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { actualModelOf, type ActualModel, type SessionStartedModel } from "./actual-model.ts";
+import { createDelegations, type Delegations, type EngineSignedOut, type WorkerOutcome } from "./delegate.ts";
+import { createPoolStore, type PoolStore } from "./pool.ts";
 import { createRunStore, type Run, type RunStore } from "./runs.ts";
 
 /** What a usage row records about the model that ran (P1-06). */
@@ -15,6 +17,8 @@ export interface UsageRunFields extends ActualModel {
 export interface RoutingSpine {
   readonly hdb: Hdb;
   readonly runs: RunStore;
+  readonly pool: PoolStore;
+  readonly delegations: Delegations;
   /** Runtime hook for every session.started: keeps the engine's answer for
    * the bot's session in the thread and writes it to that bot's live run.
    * Returns the run it wrote to, if any. */
@@ -26,14 +30,16 @@ export interface RoutingSpine {
 
 let current: RoutingSpine | null = null;
 
-export function startRoutingSpine(options: { dataDir: string; appVersion: string }): RoutingSpine {
+/** `engineSignedOut` reads the registry; without one, no engine is known
+ * to be signed out. */
+export function startRoutingSpine(options: { dataDir: string; appVersion: string; engineSignedOut?: EngineSignedOut }): RoutingSpine {
   if (current) throw new Error("The routing spine is already started.");
   const hdb = openHdb({ dataDir: options.dataDir, appVersion: options.appVersion });
   try {
     const runs = createRunStore(hdb);
     const interrupted = runs.interruptStale();
     if (interrupted.length) console.log(`[routing-spine] ${interrupted.length} run(s) left unfinished by an earlier boot marked interrupted`);
-    current = createSpine(hdb, runs);
+    current = createSpine(hdb, runs, createPoolStore(hdb), createDelegations(runs, options.engineSignedOut ?? (() => false)));
     return current;
   } catch (error) {
     hdb.close();
@@ -68,13 +74,57 @@ export function spineUsageFields(threadId: string, botId?: string): UsageRunFiel
   }
 }
 
+// Delegated runs (P1-08). Each hook is a no-op while the spine is off and
+// never fails the turn it describes: a store failure is logged.
+function guarded<T>(what: string, fallback: T, work: (spine: RoutingSpine) => T): T {
+  if (!current) return fallback;
+  try {
+    return work(current);
+  } catch (error) {
+    console.error(`[routing-spine] ${what}: ${error instanceof Error ? error.message : String(error)}`);
+    return fallback;
+  }
+}
+
+/** A thread a delegated run owns keeps the run's frozen selection: nothing
+ * may move it to the bot's model (healThreadModel). */
+export function spineOwnsThread(threadId: string): boolean {
+  return guarded(`could not read the run of thread ${threadId}`, false, (spine) => spine.delegations.owning(threadId) !== null);
+}
+
+/** The run id of this worker's live delegated run in the thread, if any. */
+export function delegatedRunFor(threadId: string, botId: string): string | null {
+  return guarded(`could not read the run of thread ${threadId}`, null, (spine) => spine.delegations.live(threadId, botId)?.id ?? null);
+}
+
+/** A delegated thread's worker turn is about to be dispatched. */
+export function noteDelegatedRunStarting(threadId: string): void {
+  guarded(`could not start the run of thread ${threadId}`, null, (spine) => spine.delegations.starting(threadId));
+}
+
+/** The tokens a turn used, for its delegated run's result. */
+export function noteRunTokens(threadId: string, botId: string, input: number, output: number): void {
+  guarded(`could not count the tokens of thread ${threadId}`, undefined, (spine) => spine.delegations.noteTokens(threadId, botId, input, output));
+}
+
+/** A delegated worker's turn ended: what the lead reads instead of the raw
+ * reply, or null when the thread is no delegated run. */
+export function settleDelegatedRun(threadId: string, outcome: WorkerOutcome): WorkerOutcome | null {
+  return guarded(`could not finish the run of thread ${threadId}`, null, (spine) => spine.delegations.settle(threadId, outcome));
+}
+
+/** A handoff reached a terminal receipt; one that never ran ends its run. */
+export function noteHandoffEnded(handoffId: string, status: string, why: string | undefined): void {
+  guarded(`could not end the run of handoff ${handoffId}`, null, (spine) => spine.delegations.handoffEnded(handoffId, status, why));
+}
+
 export function stopRoutingSpine(): void {
   const spine = current;
   current = null;
   spine?.hdb.close();
 }
 
-function createSpine(hdb: Hdb, runs: RunStore): RoutingSpine {
+function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, delegations: Delegations): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.
@@ -83,6 +133,8 @@ function createSpine(hdb: Hdb, runs: RunStore): RoutingSpine {
   return {
     hdb,
     runs,
+    pool,
+    delegations,
     onSessionStarted(event) {
       const actual = actualModelOf(event);
       sessions.set(key(event.threadId, event.botId), actual);

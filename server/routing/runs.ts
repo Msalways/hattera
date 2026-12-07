@@ -10,6 +10,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
 import type { ActualModel } from "./actual-model.ts";
+import { inTransaction } from "./transaction.ts";
 
 export type RunKind = "delegation" | "room_turn" | "lead_turn";
 export type RunStatus = "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "interrupted";
@@ -40,6 +41,9 @@ export interface NewRun {
   threadId?: string;
   sessionKey?: string;
   routeDecisionId?: string;
+  /** Why this run was asked for (a lead's reason), kept on its first
+   * transition. */
+  reason?: string;
 }
 
 export interface Run {
@@ -94,6 +98,8 @@ export interface RunFilter {
   botId?: string;
   roleId?: string;
   status?: RunStatus;
+  threadId?: string;
+  kind?: RunKind;
 }
 
 export interface RunStore {
@@ -206,20 +212,6 @@ function freeze(requested: RequestedSelection): FrozenSelection {
   };
 }
 
-/** Runs `work` in one write transaction, or inside the caller's. */
-function inTransaction<T>(db: DatabaseSync, work: () => T): T {
-  if (db.isTransaction) return work();
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const result = work();
-    db.exec("COMMIT");
-    return result;
-  } catch (error) {
-    if (db.isTransaction) db.exec("ROLLBACK");
-    throw error;
-  }
-}
-
 export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: () => number = Date.now): RunStore {
   const { db, bootId } = hdb;
 
@@ -255,7 +247,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         input.threadId ?? null, input.sessionKey ?? null, OWNER_PRINCIPAL, HOST_PLACE, JSON.stringify(requested),
         input.routeDecisionId ?? null, input.selectionSource, bootId, at, at,
       );
-      writeTransition(id, null, "queued", null, at);
+      writeTransition(id, null, "queued", input.reason ?? null, at);
       return mustGet(id);
     });
   }
@@ -289,7 +281,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     list(filter) {
       const clauses: string[] = [];
       const values: string[] = [];
-      const columns: Record<keyof RunFilter, string> = { rootRunId: "root_run_id", parentRunId: "parent_run_id", botId: "bot_id", roleId: "role_id", status: "status" };
+      const columns: Record<keyof RunFilter, string> = { rootRunId: "root_run_id", parentRunId: "parent_run_id", botId: "bot_id", roleId: "role_id", status: "status", threadId: "thread_id", kind: "kind" };
       for (const [key, column] of Object.entries(columns) as [keyof RunFilter, string][]) {
         const value = filter[key];
         if (value === undefined) continue;

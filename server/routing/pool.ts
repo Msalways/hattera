@@ -1,0 +1,267 @@
+// The model pool (P1-05): every selection the owner can route to, seeded from
+// every ready engine's catalog (owner decision 16: signed-in accounts and
+// engines that need no login), with an owner-editable cost tier.
+//
+// Rules:
+// - A sync adds each model a ready engine offers that the pool has never
+//   seen: `seed` for an engine with no entries yet, `catalog_new` for a new
+//   model of a known engine. An entry the owner removed stays removed.
+// - Nothing is ever deleted. A model that leaves its catalog, or whose
+//   engine stops being ready, stays in the pool and reads as unavailable.
+// - A suggested tier comes from catalog data only (ModelPrice), never from a
+//   name: free is the lowest tier; metered models with a reported price are
+//   spread over the tiers by price; anything else gets the middle tier,
+//   flagged for the owner to check. An owner's tier is never re-suggested.
+// - Tiers are the owner's labels, ordered cheapest first. Suggestions use
+//   their positions, so renamed tiers keep working.
+// - The version moves on every change to what the pool holds or how it is
+//   tiered, so a routing decision can name the pool it saw.
+import type { DatabaseSync } from "node:sqlite";
+
+import { readyToRun, type DefaultSelectionContext, type SelectableInstance } from "../default-model-selection.ts";
+import type {
+  PoolAddedReason,
+  PoolEntry,
+  PoolEntryStatus,
+  PoolKey,
+  PoolPatch,
+  PoolResponse,
+  PoolTierBasis,
+  PoolTierSource,
+} from "../../shared/routing.ts";
+import { inTransaction } from "./transaction.ts";
+
+/** Phase 1 has one place (phase-1-slices section 2). */
+const HOST_PLACE = "host";
+const MAX_TIER_LABEL = 40;
+const MAX_TIERS = 12;
+
+export type PoolContext = Pick<DefaultSelectionContext, "refusal">;
+
+export class PoolEditError extends Error {
+  readonly status: 400 | 404 | 409;
+  constructor(status: 400 | 404 | 409, message: string) {
+    super(message);
+    this.name = "PoolEditError";
+    this.status = status;
+  }
+}
+
+export interface PoolSyncResult {
+  added: PoolKey[];
+  retiered: PoolKey[];
+  version: number;
+}
+
+export interface PoolStore {
+  /** Seeds new models from every ready engine and refreshes suggested
+   * tiers. Call it whenever catalogs may have changed. */
+  sync(engines: readonly SelectableInstance[], context?: PoolContext): PoolSyncResult;
+  /** Every entry, with whether it can run now on `engines`. */
+  list(engines: readonly SelectableInstance[], context?: PoolContext): PoolResponse;
+  /** The stored entry for a key, or null. */
+  get(key: PoolKey): Omit<PoolEntry, "available" | "unavailableReason"> | null;
+  /** Owner edits: tier labels, an entry's tier, removing or restoring one. */
+  patch(patch: PoolPatch): PoolResponse["version"];
+  version(): number;
+  tiers(): string[];
+}
+
+interface EntryRow {
+  instance_id: string;
+  model: string;
+  variant: string;
+  vendor: string | null;
+  tier: string;
+  tier_source: PoolTierSource;
+  tier_basis: PoolTierBasis;
+  status: PoolEntryStatus;
+  place: string;
+  added_at: number;
+  added_reason: PoolAddedReason;
+  updated_at: number;
+}
+
+type CatalogOption = SelectableInstance["models"]["options"][number];
+
+interface Suggestion {
+  tier: string;
+  basis: Exclude<PoolTierBasis, "owner">;
+}
+
+const keyOf = (instanceId: string, model: string, variant = ""): string => `${instanceId}\u0000${model}\u0000${variant}`;
+
+function toEntry(row: EntryRow): Omit<PoolEntry, "available" | "unavailableReason"> {
+  return {
+    instanceId: row.instance_id,
+    model: row.model,
+    variant: row.variant,
+    vendor: row.vendor,
+    tier: row.tier,
+    tierSource: row.tier_source,
+    tierBasis: row.tier_basis,
+    check: row.tier_source === "suggested" && row.tier_basis === "no_price",
+    status: row.status,
+    place: "host",
+    addedAt: Number(row.added_at),
+    addedReason: row.added_reason,
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+/** Suggested tiers for every option ready engines offer, from catalog data
+ * only. Metered models with a price are ranked by input plus output price
+ * and spread evenly over the tiers (thirds with three tiers). */
+export function suggestTiers(options: readonly { key: string; option: CatalogOption }[], tiers: readonly string[]): Map<string, Suggestion> {
+  if (!tiers.length) throw new Error("The pool needs at least one tier.");
+  const lowest = tiers[0]!;
+  const middle = tiers[Math.floor((tiers.length - 1) / 2)]!;
+  const suggestions = new Map<string, Suggestion>();
+  const priced: { key: string; cost: number }[] = [];
+  for (const { key, option } of options) {
+    const price = option.price;
+    if (price?.basis === "free") suggestions.set(key, { tier: lowest, basis: "free" });
+    else if (price?.basis === "metered" && price.usdPerMTok) priced.push({ key, cost: price.usdPerMTok.input + price.usdPerMTok.output });
+    else suggestions.set(key, { tier: middle, basis: "no_price" });
+  }
+  priced.sort((a, b) => a.cost - b.cost || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  // Equal prices share a tier: each price takes the band of its first rank.
+  const bandOf = new Map<number, number>();
+  priced.forEach(({ cost }, rank) => {
+    if (!bandOf.has(cost)) bandOf.set(cost, Math.min(tiers.length - 1, Math.floor((rank * tiers.length) / priced.length)));
+  });
+  for (const { key, cost } of priced) suggestions.set(key, { tier: tiers[bandOf.get(cost)!]!, basis: "price" });
+  return suggestions;
+}
+
+function checkTiers(value: unknown): string[] {
+  if (!Array.isArray(value) || !value.length || value.length > MAX_TIERS) throw new PoolEditError(400, `tiers must be a list of 1 to ${MAX_TIERS} labels, cheapest first`);
+  const tiers = value.map((tier) => (typeof tier === "string" ? tier.trim() : ""));
+  if (tiers.some((tier) => !tier || tier.length > MAX_TIER_LABEL || /[\r\n]/.test(tier))) {
+    throw new PoolEditError(400, `each tier is a one-line label of 1 to ${MAX_TIER_LABEL} characters`);
+  }
+  if (new Set(tiers).size !== tiers.length) throw new PoolEditError(400, "tier labels must be unique");
+  return tiers;
+}
+
+export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = Date.now): PoolStore {
+  const { db } = hdb;
+
+  const meta = () => db.prepare("SELECT version, tiers_json FROM pool_meta WHERE id = 1").get() as { version: number; tiers_json: string };
+  const version = () => Number(meta().version);
+  const tiers = () => JSON.parse(meta().tiers_json) as string[];
+  const bump = (at: number) => db.prepare("UPDATE pool_meta SET version = version + 1, seeded_at = coalesce(seeded_at, ?) WHERE id = 1").run(at);
+  const rows = () => db.prepare("SELECT * FROM pool_entries ORDER BY instance_id, model, variant").all() as unknown as EntryRow[];
+  const row = (key: PoolKey) => db.prepare("SELECT * FROM pool_entries WHERE instance_id = ? AND model = ? AND variant = ?")
+    .get(key.instanceId, key.model, key.variant) as EntryRow | undefined;
+
+  function offered(engines: readonly SelectableInstance[], context: PoolContext) {
+    return engines.filter((engine) => readyToRun(engine, context))
+      .flatMap((engine) => engine.models.options.filter((option) => option.id.trim())
+        .map((option) => ({ key: keyOf(engine.instanceId, option.id), instanceId: engine.instanceId, option })));
+  }
+
+  function availability(entry: EntryRow, engines: ReadonlyMap<string, SelectableInstance>, context: PoolContext): { available: boolean; unavailableReason: string | null } {
+    const engine = engines.get(entry.instance_id);
+    if (!engine) return { available: false, unavailableReason: `engine ${entry.instance_id} is no longer configured` };
+    if (!readyToRun(engine, context)) {
+      const why = context.refusal?.(engine) ?? engine.snapshot.authenticationUnavailableReason ?? engine.snapshot.reason;
+      return { available: false, unavailableReason: `engine ${entry.instance_id} is not ready${why ? `: ${why}` : ""}` };
+    }
+    if (!engine.models.options.some((option) => option.id === entry.model)) {
+      return { available: false, unavailableReason: `engine ${entry.instance_id} no longer offers ${entry.model}` };
+    }
+    return { available: true, unavailableReason: null };
+  }
+
+  return {
+    sync(engines, context = {}) {
+      return inTransaction(db, () => {
+        const at = now();
+        const current = tiers();
+        const found = offered(engines, context);
+        const suggested = suggestTiers(found, current);
+        const known = new Map(rows().map((entry) => [keyOf(entry.instance_id, entry.model, entry.variant), entry]));
+        const seededInstances = new Set([...known.values()].map((entry) => entry.instance_id));
+        const added: PoolKey[] = [];
+        const retiered: PoolKey[] = [];
+        for (const { key, instanceId, option } of found) {
+          const suggestion = suggested.get(key)!;
+          const entry = known.get(key);
+          const vendor = option.provider ?? null;
+          if (!entry) {
+            db.prepare(`INSERT INTO pool_entries (instance_id, model, variant, vendor, tier, tier_source, tier_basis, status, place,
+              added_at, added_reason, updated_at) VALUES (?, ?, '', ?, ?, 'suggested', ?, 'in_pool', ?, ?, ?, ?)`).run(
+              instanceId, option.id, vendor, suggestion.tier, suggestion.basis, HOST_PLACE, at,
+              seededInstances.has(instanceId) ? "catalog_new" : "seed", at,
+            );
+            known.set(key, row({ instanceId, model: option.id, variant: "" })!);
+            added.push({ instanceId, model: option.id, variant: "" });
+            continue;
+          }
+          const retier = entry.tier_source === "suggested" && (entry.tier !== suggestion.tier || entry.tier_basis !== suggestion.basis);
+          if (retier) retiered.push({ instanceId, model: option.id, variant: "" });
+          if (retier || (vendor !== null && vendor !== entry.vendor)) {
+            db.prepare(`UPDATE pool_entries SET tier = CASE WHEN tier_source = 'suggested' THEN ? ELSE tier END,
+              tier_basis = CASE WHEN tier_source = 'suggested' THEN ? ELSE tier_basis END, vendor = coalesce(?, vendor), updated_at = ?
+              WHERE instance_id = ? AND model = ? AND variant = ''`).run(suggestion.tier, suggestion.basis, vendor, at, instanceId, option.id);
+          }
+        }
+        if (added.length || retiered.length) bump(at);
+        return { added, retiered, version: version() };
+      });
+    },
+    list(engines, context = {}) {
+      const byId = new Map(engines.map((engine) => [engine.instanceId, engine]));
+      return {
+        version: version(),
+        tiers: tiers(),
+        entries: rows().map((entry) => ({ ...toEntry(entry), ...availability(entry, byId, context) })),
+      };
+    },
+    get(key) {
+      const found = row(key);
+      return found ? toEntry(found) : null;
+    },
+    patch(patch) {
+      return inTransaction(db, () => {
+        const at = now();
+        let changed = false;
+        let labels = tiers();
+        if (patch.tiers !== undefined) {
+          const next = checkTiers(patch.tiers);
+          const orphaned = [...new Set(rows().map((entry) => entry.tier))].filter((tier) => !next.includes(tier));
+          if (orphaned.length) throw new PoolEditError(409, `entries still use ${orphaned.join(", ")}; move them to another tier first`);
+          if (JSON.stringify(next) !== JSON.stringify(labels)) {
+            db.prepare("UPDATE pool_meta SET tiers_json = ? WHERE id = 1").run(JSON.stringify(next));
+            labels = next;
+            changed = true;
+          }
+        }
+        for (const edit of patch.entries ?? []) {
+          const key = { instanceId: String(edit.instanceId ?? ""), model: String(edit.model ?? ""), variant: String(edit.variant ?? "") };
+          const entry = row(key);
+          if (!entry) throw new PoolEditError(404, `the pool has no entry ${key.instanceId} ${key.model}${key.variant ? ` (${key.variant})` : ""}`);
+          if (edit.tier !== undefined) {
+            if (!labels.includes(edit.tier)) throw new PoolEditError(400, `${edit.tier} is not a tier; the tiers are ${labels.join(", ")}`);
+            db.prepare("UPDATE pool_entries SET tier = ?, tier_source = 'owner', tier_basis = 'owner', updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ?")
+              .run(edit.tier, at, key.instanceId, key.model, key.variant);
+            changed = true;
+          }
+          if (edit.status !== undefined) {
+            if (edit.status !== "in_pool" && edit.status !== "removed_by_owner") throw new PoolEditError(400, "status is in_pool or removed_by_owner");
+            if (edit.status !== entry.status) {
+              db.prepare("UPDATE pool_entries SET status = ?, updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ?")
+                .run(edit.status, at, key.instanceId, key.model, key.variant);
+              changed = true;
+            }
+          }
+        }
+        if (changed) bump(at);
+        return version();
+      });
+    },
+    version,
+    tiers,
+  };
+}

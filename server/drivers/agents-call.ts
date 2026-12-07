@@ -731,6 +731,39 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     if (r.error) return { text: `Couldn't close that thread: ${String(r.error)}`, isError: true };
     return { text: `Closed #${String(r.title)}${r.botName ? ` on @${String(r.botName)}` : ""}. It stays in the person's sidebar, idle, with a note that you closed it.` };
   }
+  if (name === "delegate") {
+    const brief = (args.brief && typeof args.brief === "object" && !Array.isArray(args.brief) ? args.brief : {}) as Record<string, Json>;
+    const selection = args.selection && typeof args.selection === "object" && !Array.isArray(args.selection)
+      ? args.selection as Record<string, Json>
+      : undefined;
+    const body: Record<string, unknown> = {
+      fromBotId: BOT_ID, fromThreadId: THREAD_ID, depth: DEPTH,
+      title: args.title,
+      brief: { goal: brief.goal, scopeIn: brief.scope_in, scopeOut: brief.scope_out, files: brief.files, doneCheck: brief.done_check },
+      ...(typeof args.bot_id === "string" ? { toBotId: args.bot_id } : {}),
+      ...(selection ? { selection: { instanceId: selection.instance_id, model: selection.model, variant: selection.variant } } : {}),
+    };
+    for (const key of ["role", "tier", "effort", "reason"] as const) if (typeof args[key] === "string") body[key] = args[key];
+    const { ok, body: r } = await apiResponse("/api/internal/delegate", { method: "POST", body: JSON.stringify(body) });
+    if (!ok || r.error) return { text: `Couldn't delegate that: ${String(r.error ?? "unknown reason")}`, isError: true };
+    const requested = (r.requested ?? {}) as Record<string, Json>;
+    const approval = r.approvalRequired === true ? " The person must approve this handoff first; their card appears after your turn ends." : "";
+    const timing = r.state === "queued"
+      ? ` @${String(r.botName ?? "that bot")} can run ${Number(r.limit) || 0} threads at once and they are all spoken for, so it waits ${ordinal(Number(r.position) || 1)} in line after this turn ends.`
+      : " It starts when this turn ends.";
+    return {
+      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${timing}${approval} Its short result is delivered here automatically. Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
+    };
+  }
+  if (name === "submit_result") {
+    const split = Array.isArray(args.proposed_split) ? args.proposed_split : undefined;
+    const { ok, body: r } = await apiResponse("/api/internal/delegated-run/result", { method: "POST", body: JSON.stringify({
+      status: args.status, summary: args.summary, artifacts: args.artifacts, openQuestions: args.open_questions, proposedSplit: split,
+    }) });
+    if (!ok || r.error) return { text: `Couldn't submit the result: ${String(r.error ?? "unknown reason")}`, isError: true };
+    const cut = r.truncated === true ? " The summary was longer than 1,500 characters and was cut." : "";
+    return { text: `Result recorded for run ${String(r.runId)} (${String(r.status)}).${cut} It goes back when this turn ends; finish your turn now.` };
+  }
   if (name === "start_thread") {
     const title = String(args.title ?? "").trim();
     const message = String(args.message ?? "").trim();

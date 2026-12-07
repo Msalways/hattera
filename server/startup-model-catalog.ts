@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { routingRowSchema } from "../shared/provider-policy.ts";
+import { modelPriceOf } from "../shared/routing.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import type { ModelCatalog } from "./contracts.ts";
@@ -57,10 +58,12 @@ function catalogFrom(value: unknown): ModelCatalog | null {
       contextWindow?: unknown;
       variants?: unknown;
       routing?: unknown;
+      price?: unknown;
     };
     if (typeof option.id !== "string" || typeof option.label !== "string") return null;
     const variants = variantList(option.variants);
     const routing = routingRowSchema.safeParse(option.routing);
+    const price = modelPriceOf(option.price);
     options.push({
       id: option.id,
       label: option.label,
@@ -72,6 +75,7 @@ function catalogFrom(value: unknown): ModelCatalog | null {
         : {}),
       ...(variants ? { variants } : {}),
       ...(routing.success ? { routing: routing.data } : {}),
+      ...(price ? { price } : {}),
     });
   }
   return { default: raw.default, options };
