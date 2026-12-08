@@ -13,7 +13,12 @@
 // - Every read is against the room's current threads: a row whose thread is
 //   gone from the room is never shown or counted.
 // - A card edit bumps `card_version`. Closing is refused while the thread
-//   has a live run. A closed thread takes no card edit until it is reopened.
+//   has a live run; work handed out in it that has not started is cancelled
+//   when it closes, and each requester is told why.
+// - A closed thread is read-only for bots (plan open point 8): every bot
+//   path that writes to a room thread or starts work in it asks
+//   roomThreadWritable first. The owner reopens it; until then the owner's
+//   own messages and card edits are refused with "reopen it first".
 //
 // The flows below (create, edit, close, reopen) are shared by the owner's
 // routes (server/routes/routing-room-threads.ts) and the lead's tools
@@ -37,10 +42,10 @@ export const OWNER_ACTOR = "owner";
 const TITLE_MAX = 80;
 
 export class RoomThreadError extends Error {
-  readonly status: 400 | 403 | 404 | 409 | 429;
+  readonly status: 400 | 403 | 404 | 409 | 429 | 503;
   /** The request field the refusal is about, when there is one. */
   readonly field?: string;
-  constructor(status: 400 | 403 | 404 | 409 | 429, message: string, field?: string) {
+  constructor(status: 400 | 403 | 404 | 409 | 429 | 503, message: string, field?: string) {
     super(message);
     this.name = "RoomThreadError";
     this.status = status;
@@ -295,6 +300,51 @@ export function withRoomThreadFields<T extends { threadId: string }>(records: Ro
   }
 }
 
+// ── Closed threads are read-only for bots ──────────────────────────────
+
+/** Who is writing: a bot (any tool, mention, hand-off or resumed turn), or
+ * the owner (a message or a card edit). */
+export type ThreadWriter = "bot" | "owner";
+
+export type ThreadWritable = { ok: true } | { ok: false; status: 409 | 503; error: string };
+
+/** What a bot reads when it tries to write to a closed thread. */
+export const closedForBotsText = (title: string) =>
+  `The thread "${title}" is closed: bots cannot post, ask or start work in it. The owner can reopen it.`;
+
+/** What the owner reads when writing to a closed thread. */
+export const closedForOwnerText = (title: string) => `The thread "${title}" is closed. Reopen it first.`;
+
+/** The reason a hand-off queued in a thread gets when the thread closes
+ * before it started; its requester reads it. */
+export const closedBeforeStartText = (title: string) =>
+  `The thread "${title}" was closed before this request started, so it was cancelled. The owner can reopen it.`;
+
+/** The one check of plan open point 8: whether `writer` may write to, or
+ * start work in, the room thread. Records off (`null`): every thread is
+ * open, as before task threads. A record that cannot be read refuses, with
+ * the store's error: a bot never writes into a thread that may be closed. */
+export function roomThreadWritable(records: RoomThreads | null, thread: { threadId: string; title?: string }, writer: ThreadWriter = "bot"): ThreadWritable {
+  if (!records) return { ok: true };
+  const title = thread.title ?? thread.threadId;
+  let record: RoomThreadRecord | null;
+  try {
+    record = records.get(thread.threadId);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return { ok: false, status: 503, error: `Hattera could not read whether the thread "${title}" is closed (${reason}), so nothing was written.` };
+  }
+  if (record?.status !== "closed") return { ok: true };
+  return { ok: false, status: 409, error: writer === "owner" ? closedForOwnerText(title) : closedForBotsText(title) };
+}
+
+/** roomThreadWritable for the flows of the lead's tools and the owner's
+ * routes: `by` is OWNER_ACTOR or a bot id. A refusal is a RoomThreadError. */
+export function requireWritableThread(records: RoomThreads, task: { threadId: string; title: string }, by: string): void {
+  const writable = roomThreadWritable(records, task, by === OWNER_ACTOR ? "owner" : "bot");
+  if (!writable.ok) throw new RoomThreadError(writable.status, writable.error);
+}
+
 // ── Flows shared by the owner's routes and the lead's tools ────────────
 
 /** A room as the flows need it. */
@@ -320,8 +370,12 @@ export interface RoomThreadHost {
   /** Deletes a thread created by a create that could not write its row.
    * Throws when it cannot. */
   removeTask(groupId: string, threadId: string): void;
-  /** A turn runs in the thread, or one of its hand-offs is still out. */
+  /** A turn runs in the thread, or a hand-off of it is running (its own
+   * turn, or work it waits on). Work queued but not started does not count. */
   working(groupId: string, threadId: string): boolean;
+  /** Cancels the hand-offs of the thread that have not started, each with
+   * `reason` for its requester; how many were cancelled. */
+  cancelQueued(groupId: string, threadId: string, reason: string): number;
   /** One activity line in the thread, from the owner or a bot. */
   postActivity(threadId: string, text: string, by: string): void;
   /** The room's state changed: tell the clients. */
@@ -390,7 +444,7 @@ export function editCard(host: RoomThreadHost, records: RoomThreads, room: RoomI
   if (!record || record.kind === "overview") {
     throw new RoomThreadError(409, "An overview thread has no card. Create a task, decision or question thread for work that needs one.");
   }
-  if (record.status === "closed") throw new RoomThreadError(409, "This thread is closed. Reopen it before editing its card.");
+  requireWritableThread(records, task, by);
   const card = checkCard(record.kind, input, names)!;
   const updated = records.setCard(threadId, card);
   host.postActivity(threadId, `Card updated (version ${updated.cardVersion})`, by);
@@ -399,13 +453,15 @@ export function editCard(host: RoomThreadHost, records: RoomThreads, room: RoomI
 }
 
 /** Closes the thread into the room's Closed list. Refused while the
- * thread has a live run. */
+ * thread has a live run. Hand-offs queued in it that have not started are
+ * cancelled, each requester told why (closedBeforeStartText). */
 export function closeThread(host: RoomThreadHost, records: RoomThreads, room: RoomInfo, threadId: string, note: string | null, by: string): RoomThreadView {
   const task = taskOf(room, threadId);
   if (records.get(threadId)?.status === "closed") throw new RoomThreadError(409, "This thread is already closed.");
   if (host.working(room.id, threadId)) throw new RoomThreadError(409, "This thread has a live run: stop the turn first, then close it.");
   const closed = records.close(threadId, room.id, by, note);
-  host.postActivity(threadId, `Thread closed${note ? `: ${note}` : ""}`, by);
+  const cancelled = host.cancelQueued(room.id, threadId, closedBeforeStartText(task.title));
+  host.postActivity(threadId, `Thread closed${note ? `: ${note}` : ""}${cancelled ? `; ${cancelled} queued request${cancelled === 1 ? "" : "s"} cancelled` : ""}`, by);
   host.changed(room.id);
   return viewOf(task, closed);
 }

@@ -28,7 +28,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { DISCUSSION_ROUNDS, TASK_CARD_LIMITS, type DiscussionMark, type DiscussionOutcome, type RoomDiscussionState } from "../../shared/routing.ts";
 import type { RoomAsks } from "./room-asks.ts";
 import type { ThreadDecisions } from "./room-context.ts";
-import { OWNER_ACTOR, RoomThreadError, type RoomInfo, type RoomThreadHost, type RoomThreads } from "./room-threads.ts";
+import { OWNER_ACTOR, requireWritableThread, RoomThreadError, type RoomInfo, type RoomThreadHost, type RoomThreads } from "./room-threads.ts";
 import { inTransaction } from "./transaction.ts";
 
 /** Rounds a discussion starts with. */
@@ -225,12 +225,15 @@ export function checkOutcomeText(value: unknown): string {
   return text;
 }
 
-/** The discussion flows act on an open thread that is not an overview. */
-function workThread(records: RoomThreads, room: RoomInfo, threadId: string, what: string): void {
-  if (!room.tasks.some((task) => task.threadId === threadId)) throw new RoomThreadError(404, `There is no thread ${threadId} in this room.`);
+/** The discussion flows act on an open thread that is not an overview.
+ * `by` is OWNER_ACTOR or a bot id: a closed thread refuses both
+ * (requireWritableThread). */
+function workThread(records: RoomThreads, room: RoomInfo, threadId: string, what: string, by: string): void {
+  const task = room.tasks.find((candidate) => candidate.threadId === threadId);
+  if (!task) throw new RoomThreadError(404, `There is no thread ${threadId} in this room.`);
   const record = records.get(threadId);
   if (!record || record.kind === "overview") throw new RoomThreadError(409, `${what} applies to a task, decision or question thread, not an overview.`);
-  if (record.status === "closed") throw new RoomThreadError(409, "This thread is closed. The owner can reopen it.");
+  requireWritableThread(records, task, by);
 }
 
 function storeOf(host: DiscussionHost): RoomDiscussions {
@@ -244,7 +247,7 @@ function storeOf(host: DiscussionHost): RoomDiscussions {
  * thread and to the lead. */
 export function closeDiscussion(threads: RoomThreadHost, host: DiscussionHost, records: RoomThreads, room: RoomInfo, threadId: string,
   outcome: DiscussionOutcome, text: string, by: string): Discussion {
-  workThread(records, room, threadId, "close_discussion");
+  workThread(records, room, threadId, "close_discussion", by);
   const discussions = storeOf(host);
   const opened = discussions.ensure(threadId);
   const messageId = host.postOutcome(threadId, by, text, { discussionId: opened.id, outcome });
@@ -264,7 +267,7 @@ export function closeDiscussion(threads: RoomThreadHost, host: DiscussionHost, r
 
 /** The owner's grant: 3 more rounds and one activity line. */
 export function grantRounds(threads: RoomThreadHost, host: DiscussionHost, records: RoomThreads, room: RoomInfo, threadId: string): Discussion {
-  workThread(records, room, threadId, "A grant of rounds");
+  workThread(records, room, threadId, "A grant of rounds", OWNER_ACTOR);
   const granted = storeOf(host).grant(threadId, DISCUSSION_GRANT);
   threads.postActivity(threadId, `Owner granted ${DISCUSSION_GRANT} more discussion rounds (${granted.roundsUsed} of ${granted.budget} used)`, OWNER_ACTOR);
   threads.changed(room.id);

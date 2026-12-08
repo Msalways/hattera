@@ -19,7 +19,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import type { RoomRunCard } from "../../shared/routing.ts";
 import type { DelegatedResult } from "./delegate.ts";
-import type { RoomInfo, RoomThreads } from "./room-threads.ts";
+import { roomThreadWritable, type RoomInfo, type RoomThreads } from "./room-threads.ts";
 import type { Run } from "./runs.ts";
 
 export interface RoomThreadRuns {
@@ -82,9 +82,8 @@ export function checkDelegateSource(input: DelegateSourceInput): DelegateSource 
   if (!record || record.kind === "overview") {
     return { ok: false, error: "delegate from a room works only in a task thread, not in the room's overview thread. Open a task thread with create_room_thread and delegate from there." };
   }
-  if (record.status !== "open") {
-    return { ok: false, error: "This task thread is closed; delegate works only from an open task thread. Ask the owner to reopen it." };
-  }
+  const writable = roomThreadWritable(input.records, { threadId: input.threadId, title: input.room.tasks.find((task) => task.threadId === input.threadId)?.title });
+  if (!writable.ok) return { ok: false, error: writable.error };
   return { ok: true, roomThreadId: input.threadId };
 }
 
