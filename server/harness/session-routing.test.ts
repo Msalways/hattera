@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ProviderAdapter } from "../contracts.ts";
 import { makeFakeDriver } from "../testing/fake-driver.ts";
 import { ProviderRegistry } from "./registry.ts";
-import { routeSessions, TurnSessions } from "./session-routing.ts";
+import { routeSessions, SessionBindingCollision, TurnSessions } from "./session-routing.ts";
 
 function recordingAdapter() {
   const calls: Array<[string, string]> = [];
@@ -51,6 +51,7 @@ describe("session routing (P1-22)", () => {
   it("releases only its own binding; a newer keyed turn on the thread keeps its", () => {
     const sessions = new TurnSessions();
     sessions.bind("t", "run-a");
+    sessions.release("t", "run-a");
     sessions.bind("t", "run-b");
     sessions.release("t", "run-a");
     expect(sessions.resolve("t")).toBe("run-b");
@@ -58,6 +59,25 @@ describe("session routing (P1-22)", () => {
     expect(sessions.resolve("t")).toBe("t");
     sessions.bind("t", "t");
     expect(sessions.resolve("t")).toBe("t");
+  });
+
+  it("a second keyed turn on a bound thread throws a named collision and leaves the first binding (1b-04)", () => {
+    const sessions = new TurnSessions();
+    sessions.bind("t", "run-a", "bot-a");
+    sessions.bind("t", "run-a", "bot-a");
+    let thrown: unknown;
+    try {
+      sessions.bind("t", "run-b", "bot-b");
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(SessionBindingCollision);
+    expect(thrown).toMatchObject({ name: "SessionBindingCollision", threadId: "t", boundKey: "run-a", boundBotId: "bot-a", sessionKey: "run-b", botId: "bot-b" });
+    expect((thrown as Error).message).toBe("Session binding collision in thread t: bot bot-a's turn is still bound to session run-a, so bot bot-b's turn in session run-b cannot start beside it. A room thread runs one speaker at a time.");
+    expect(sessions.resolve("t")).toBe("run-a");
+    // A turn whose session is the thread binds nothing, so it never collides.
+    sessions.bind("t", "t");
+    expect(sessions.resolve("t")).toBe("run-a");
   });
 
   it("offers no steer, approval change or session close the engine does not have", () => {

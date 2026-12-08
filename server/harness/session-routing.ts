@@ -9,7 +9,8 @@
 // whose session is the thread, or a key already) passes through unchanged.
 //
 // The runtime keeps the binding (TurnSessions): one keyed turn per thread at
-// a time, which holds because a room thread has one speaker at a time.
+// a time, which holds because a room thread has one speaker at a time. A
+// second binding on a bound thread throws (1b-04) rather than replace it.
 import type { ProviderAdapter } from "../contracts.ts";
 
 /** Which session a per-session call means. */
@@ -32,26 +33,51 @@ export function routeSessions(adapter: ProviderAdapter, resolve: SessionResolver
   return routed;
 }
 
+/** A keyed turn tried to bind a thread that already has a different keyed
+ * turn bound (1b-04). A room thread runs one speaker at a time (phase-1b
+ * D3), so this is a dispatch bug: the second turn must fail loudly instead
+ * of quietly taking over the first one's stops, steers and answers. */
+export class SessionBindingCollision extends Error {
+  readonly threadId: string;
+  readonly boundKey: string;
+  readonly boundBotId: string | undefined;
+  readonly sessionKey: string;
+  readonly botId: string | undefined;
+  constructor(threadId: string, bound: { sessionKey: string; botId?: string }, next: { sessionKey: string; botId?: string }) {
+    const who = (botId: string | undefined) => (botId ? `bot ${botId}'s` : "a");
+    super(`Session binding collision in thread ${threadId}: ${who(bound.botId)} turn is still bound to session ${bound.sessionKey}, so ${who(next.botId)} turn in session ${next.sessionKey} cannot start beside it. A room thread runs one speaker at a time.`);
+    this.name = "SessionBindingCollision";
+    this.threadId = threadId;
+    this.boundKey = bound.sessionKey;
+    this.boundBotId = bound.botId;
+    this.sessionKey = next.sessionKey;
+    this.botId = next.botId;
+  }
+}
+
 /** The runtime's record of keyed turns: thread id to the session key of the
  * keyed turn running there. */
 export class TurnSessions {
-  private byThread = new Map<string, string>();
+  private byThread = new Map<string, { sessionKey: string; botId?: string }>();
 
   /** A keyed turn starts on this thread. A turn whose session is its thread
-   * needs no binding. */
-  bind(threadId: string, sessionKey: string): void {
+   * needs no binding. Binding the key already bound is a no-op; a different
+   * key while one is bound throws SessionBindingCollision. */
+  bind(threadId: string, sessionKey: string, botId?: string): void {
     if (sessionKey === threadId) return;
-    this.byThread.set(threadId, sessionKey);
+    const bound = this.byThread.get(threadId);
+    if (bound && bound.sessionKey !== sessionKey) throw new SessionBindingCollision(threadId, bound, { sessionKey, ...(botId ? { botId } : {}) });
+    this.byThread.set(threadId, { sessionKey, ...(botId ? { botId } : {}) });
   }
 
   /** The keyed turn ended; only its own binding is removed, never a newer
    * turn's. */
   release(threadId: string, sessionKey: string): void {
-    if (this.byThread.get(threadId) === sessionKey) this.byThread.delete(threadId);
+    if (this.byThread.get(threadId)?.sessionKey === sessionKey) this.byThread.delete(threadId);
   }
 
   /** The session a per-session call on `keyOrThread` means. */
   resolve(keyOrThread: string): string {
-    return this.byThread.get(keyOrThread) ?? keyOrThread;
+    return this.byThread.get(keyOrThread)?.sessionKey ?? keyOrThread;
   }
 }

@@ -14226,6 +14226,9 @@ async function runGroupMemberTurn(
   // The engine session that run works in, its own (P1-22); null when the
   // turn runs in the thread's session (spine off, or the fallback flag).
   let roomSessionKey: string | null = null;
+  // Why the run could not be dispatched, when it was refused before the
+  // engine was asked (1b-04); the run ends dispatch_failed with it.
+  let roomDispatchFailure: string | null = null;
   // The run has ended: unbind its session and close it (1b-08), once.
   const releaseRoomSession = () => {
     if (!roomSessionKey) return;
@@ -14878,14 +14881,36 @@ async function runGroupMemberTurn(
     });
     onProviderHandshakeStarted?.();
     providerDispatched = true;
-    const roomRun = startRoomRun(threadId, readyBot.id, turnPlan, { ownSession: perSessionLock() });
-    roomRunId = roomRun?.runId ?? null;
-    roomSessionKey = roomRun?.sessionKey ?? null;
-    if (roomSessionKey) {
-      // From here every per-session call on this thread reaches this turn's
-      // own session, and the bot's slot is that session.
-      turnSessions.bind(threadId, roomSessionKey);
-      roomClaims.bindSession(readyBot.id, threadId, roomSessionKey);
+    try {
+      const roomRun = startRoomRun(threadId, readyBot.id, turnPlan, { ownSession: perSessionLock() });
+      roomRunId = roomRun?.runId ?? null;
+      roomSessionKey = roomRun?.sessionKey ?? null;
+      if (roomSessionKey) {
+        // From here every per-session call on this thread reaches this turn's
+        // own session, and the bot's slot is that session. A thread already
+        // bound to another turn's session throws (1b-04): this turn never
+        // starts, rather than take over that turn's stops and answers.
+        turnSessions.bind(threadId, roomSessionKey, readyBot.id);
+        roomClaims.bindSession(readyBot.id, threadId, roomSessionKey);
+      }
+    } catch (error) {
+      // The run could not start (a lead's ask whose run cannot be written, or
+      // a session collision): the turn ends dispatch_failed with the reason,
+      // as a refused engine dispatch does below.
+      const message = error instanceof Error ? error.message : String(error);
+      roomDispatchFailure = message;
+      if (orchestration) orchestration.result.stopReason = message;
+      store.appendMessage(threadId, {
+        role: "bot",
+        kind: "activity",
+        from: { botId: bot.id, name: bot.name, color: bot.color },
+        tool: failedTurnTool(message),
+      });
+      onDispatchError?.(message);
+      onProviderHandshakeSettled?.();
+      watchdog.settle(threadId);
+      finish("dispatch_failed");
+      return;
     }
     turnPromptBytes.set(threadId, { stable: Buffer.byteLength(roomSystem.stable), volatile: Buffer.byteLength(roomSystem.volatile) });
     runningTurnEngines.set(threadId, instance);
@@ -14969,7 +14994,7 @@ async function runGroupMemberTurn(
   }
   if (roomRunId) {
     const ended = roomRunOutcome(outcome, engineEnd);
-    endRoomRun(roomRunId, ended.outcome, ended.reason);
+    endRoomRun(roomRunId, ended.outcome, ended.reason ?? roomDispatchFailure ?? undefined);
   }
   releaseRoomSession();
   // The provider turn is terminal now. Revoke before any chained teammate
