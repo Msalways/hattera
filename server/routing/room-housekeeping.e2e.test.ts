@@ -2,6 +2,8 @@
 // features.taskThreads on and a gated fake engine: deleting a room removes
 // its thread records and discussions from hattera.db and keeps its asks
 // (append-only history); the delete still refuses while a thread works.
+// list_rooms and list_room_targets give each thread its kind and status,
+// closed ones last and marked, so bots do not post there.
 //
 // Same POSIX gating as the other fake-engine e2e tests (shebang scripts).
 import { rmSync } from "node:fs";
@@ -79,5 +81,35 @@ posixOnly("deleting a room (A4)", () => {
     // The other room keeps its rows.
     expect(h.query("SELECT thread_id FROM room_threads WHERE group_id = ?", other.groupId)).toEqual([{ thread_id: other.task }]);
     expect(h.query("SELECT thread_id FROM room_discussions WHERE thread_id = ?", other.task)).toEqual([{ thread_id: other.task }]);
+  }, 120_000);
+});
+
+posixOnly("listing a room's threads (A4)", () => {
+  it("list_rooms and list_room_targets mark a closed thread and list it last", async () => {
+    const room = await fixtureRoom(["Echo", "Foxtrot"]);
+    const later = await h.api("POST", `/api/routing/rooms/${room.groupId}/threads`, { kind: "task", title: "Import", card: CARD });
+    expect(later.status, JSON.stringify(later.body)).toBe(201);
+    const open = later.body.thread.threadId as string;
+    expect((await h.api("POST", `/api/routing/rooms/${room.groupId}/threads/${room.task}/close`, { note: "shipped" })).status).toBe(200);
+
+    // Echo's own chat turn, held open, is where its tool calls come from.
+    rmSync(join(h.gates, `${room.alpha.threadId}.gate`), { force: true });
+    expect((await h.api("POST", `/api/bots/${room.alpha.id}/messages`, { text: "Check the rooms.", threadId: room.alpha.threadId })).status).toBe(202);
+
+    const listed = (await h.proxyCall(room.alpha.threadId, "list_rooms", {})).text;
+    const lines = listed.split("\n").filter((line) => line.includes("[thread_id:"));
+    expect(lines).toEqual([
+      `  - thread "Import" [thread_id: ${open}] (task)`,
+      `  - thread "New task" [thread_id: ${room.overview}] (overview)`,
+      `  - thread "Export" [thread_id: ${room.task}] (task, closed: read-only, do not post here)`,
+    ].map((line) => expect.stringContaining(line.trim())));
+
+    const targets = JSON.parse((await h.proxyCall(room.alpha.threadId, "list_room_targets", {})).text);
+    const target = targets.rooms.find((candidate: any) => candidate.id === room.groupId);
+    expect(target.threads.map((thread: any) => [thread.id, thread.kind, thread.status])).toEqual([
+      [open, "task", "open"], [room.overview, "overview", "open"], [room.task, "task", "closed"],
+    ]);
+    expect(targets.note).toContain('A thread with status "closed" is read-only');
+    h.release(room.alpha.threadId);
   }, 120_000);
 });

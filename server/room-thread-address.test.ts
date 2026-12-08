@@ -55,12 +55,29 @@ describe("a bot names a room's thread", () => {
     }
   });
 
-  it("lists a room's threads newest first, with a kind only when one is known", () => {
+  it("lists a room's threads newest first, titles only while task threads are off", () => {
     expect(roomThreadListing(room)).toEqual([{ id: "b", title: "b" }, { id: "a", title: "a" }]);
-    expect(roomThreadListing(room, (id) => (id === "a" ? "task" : undefined))).toEqual([{ id: "b", title: "b" }, { id: "a", title: "a", kind: "task" }]);
     expect(roomThreadListing(channel)).toEqual([]);
     const many = { threadId: "t0", tasks: Array.from({ length: ROOM_THREADS_LISTED + 5 }, (_, index) => task(`t${index}`)) };
     expect(roomThreadListing(many)).toHaveLength(ROOM_THREADS_LISTED);
+  });
+
+  // A4: bots must not post where they would be refused.
+  it("with task threads on, gives each thread its kind and status, closed ones last, before the cap", () => {
+    const records: Record<string, { kind: "overview" | "task"; status: "open" | "closed" }> = {
+      c: { kind: "task", status: "closed" }, b: { kind: "task", status: "open" }, a: { kind: "overview", status: "open" },
+    };
+    const three = { threadId: "a", tasks: [task("c"), task("b"), task("a")] };
+    expect(roomThreadListing(three, (id) => records[id]!)).toEqual([
+      { id: "b", title: "b", kind: "task", status: "open" },
+      { id: "a", title: "a", kind: "overview", status: "open" },
+      { id: "c", title: "c", kind: "task", status: "closed" },
+    ]);
+    // A full room keeps its open threads in the listing; closed ones drop first.
+    const tasks = [task("closed-new"), ...Array.from({ length: ROOM_THREADS_LISTED }, (_, index) => task(`open-${index}`))];
+    const full = roomThreadListing({ threadId: "open-0", tasks }, (id) => ({ kind: "task", status: id.startsWith("closed") ? "closed" : "open" }));
+    expect(full).toHaveLength(ROOM_THREADS_LISTED);
+    expect(full.every((thread) => thread.status === "open")).toBe(true);
   });
 });
 

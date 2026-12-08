@@ -714,7 +714,7 @@ import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-overrides.ts";
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
-import { roomThreadWritable, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
+import { roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
 import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
 import { BUDGET_SPENT_LINE, discussionState, threadDecisionsFrom, type DiscussionHost } from "./routing/discussions.ts";
 import { LEAD_ROLE } from "./routing/roles.ts";
@@ -5375,6 +5375,23 @@ function groupGoalCoordinatorTurnForEvent(event: RuntimeEvent): GroupGoalCoordin
 
 function groupIsWorking(group: GroupRecord): boolean {
   return Boolean(group.busyBotId) || Boolean(groupTurnOperations.get(group.id)?.size);
+}
+
+/** A room's threads as list_rooms and list_room_targets show them: with task
+ * threads on, each with its kind and status from hattera.db, closed ones
+ * last, so bots do not post or ask where they would be refused (A4); off,
+ * titles only, as before. Throws when the records cannot be read. */
+function botRoomThreadListing(group: GroupRecord): RoomThreadListing[] {
+  const records = roomThreadHost.records();
+  if (!records) return roomThreadListing(group);
+  const rows = new Map(records.forRoom(group.id).map((record) => [record.threadId, record]));
+  return roomThreadListing(group, (threadId) => wireFieldsOf(rows.get(threadId) ?? null));
+}
+
+function roomListingFailure(error: unknown): string {
+  const reason = error instanceof Error ? error.message : String(error);
+  console.error(`[routing-spine] could not read room thread records for a listing: ${reason}`);
+  return `Hattera could not read which room threads are closed (${reason}). Try again later; do not post into a room thread meanwhile.`;
 }
 
 // The public and Chief room tools use the same synchronous validation and write.
@@ -19603,22 +19620,26 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
         const rooms: Array<{ id: string; name: string; members: string[]; threads: RoomThreadListing[] }> = [];
         const unpostable: Array<{ name: string; reason: string }> = [];
-        for (const group of store.groups) {
-          if (group.dm || !group.memberIds.includes(from.id)) continue;
-          const eligibility = roomPostEligibility(from, group);
-          if (!eligibility.ok) {
-            unpostable.push({ name: group.name, reason: eligibility.error });
-            continue;
+        try {
+          for (const group of store.groups) {
+            if (group.dm || !group.memberIds.includes(from.id)) continue;
+            const eligibility = roomPostEligibility(from, group);
+            if (!eligibility.ok) {
+              unpostable.push({ name: group.name, reason: eligibility.error });
+              continue;
+            }
+            rooms.push({
+              id: group.id,
+              name: group.name,
+              members: group.memberIds
+                .map((id) => store.bot(id))
+                .filter((member): member is BotRecord => Boolean(member))
+                .map((member) => member.name),
+              threads: botRoomThreadListing(group),
+            });
           }
-          rooms.push({
-            id: group.id,
-            name: group.name,
-            members: group.memberIds
-              .map((id) => store.bot(id))
-              .filter((member): member is BotRecord => Boolean(member))
-              .map((member) => member.name),
-            threads: roomThreadListing(group),
-          });
+        } catch (error) {
+          return json(res, 503, { error: roomListingFailure(error) });
         }
         return json(res, 200, { rooms: rooms.slice(0, 50), unpostable: unpostable.slice(0, 50) });
       }
@@ -20704,13 +20725,23 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const problem = roomHandoffProblem(address);
         if (problem) return json(res, 403, { error: problem });
         if (method === "GET" && path === "/api/internal/room-targets") {
+          // A thread's kind and status, from hattera.db with task threads
+          // on; a record that cannot be read answers 503, never a listing
+          // that hides which threads are closed.
+          const listings = new Map<string, RoomThreadListing[]>();
+          try {
+            for (const g of store.groups) if (!g.dm) listings.set(g.id, botRoomThreadListing(g));
+          } catch (error) {
+            return json(res, 503, { error: roomListingFailure(error) });
+          }
+          const listing = (g: GroupRecord) => listings.get(g.id) ?? [];
           const rooms = store.groups.filter(g => !g.dm).map(g => {
             // In this room, work stays in this conversation. In another, who
             // may be asked does not depend on the thread, only on one existing.
             const probe = g.id === source?.id ? address.threadId : roomThreadIds(g)[0]!;
             return {
               id: g.id, name: g.name, workingFolder: g.cwd || null,
-              threads: g.id === source?.id ? roomThreadListing(g).filter(thread => thread.id === address.threadId) : roomThreadListing(g),
+              threads: g.id === source?.id ? listing(g).filter(thread => thread.id === address.threadId) : listing(g),
               members: g.memberIds.map(id => store.bot(id)).filter(b => b && b.id !== internalSender.id &&
                 !roomHandoffProblem({ groupId: g.id, threadId: probe, botId: b.id }, address))
                 .map(b => ({ id: b!.id, name: b!.name, title: b!.title, busy: b!.busy })),
@@ -20718,7 +20749,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           }).filter(g => g.members.length);
           return json(res, 200, { currentRoom: source ? { id: source.id, name: source.name, workingFolder: source.cwd || null } : null,
             bots: reachablePeers(store.bots, internalSender).map(bot => ({ id: bot.id, name: bot.name, title: bot.title, section: bot.section, busy: bot.busy })),
-            rooms, note: "Each bot uses its own environment and permissions. Files are not transferred: pass absolute paths only when accessible to the recipient, otherwise pass the content." });
+            rooms, note: "Each bot uses its own environment and permissions. Files are not transferred: pass absolute paths only when accessible to the recipient, otherwise pass the content."
+              + (roomThreadHost.records() ? " A thread with status \"closed\" is read-only: do not ask or assign work there." : "") });
         }
         if (method === "POST" && path === "/api/internal/coordinate-bots") {
           const body = await readInternalBody();

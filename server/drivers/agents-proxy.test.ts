@@ -844,6 +844,14 @@ describe("agents-proxy MCP surface", () => {
     expect(text).toContain(`thread "Plan the launch" [thread_id: thread-plan]`);
     expect(text).toContain(`thread "Write the copy" [thread_id: thread-copy] (task)`);
     expect(text).toContain("thread_id");
+    // A4: a closed thread (the server lists it last) says it is read-only.
+    roomsResponse = { rooms: [{ id: "room-launch", name: "Launch", members: ["Asker"], threads: [
+      { id: "thread-copy", title: "Write the copy", kind: "task", status: "open" },
+      { id: "thread-old", title: "Old plan", kind: "task", status: "closed" },
+    ] }] };
+    const marked = (await callTool("list_rooms", {})).result.content[0].text;
+    expect(marked).toContain(`thread "Write the copy" [thread_id: thread-copy] (task)\n`);
+    expect(marked).toContain(`thread "Old plan" [thread_id: thread-old] (task, closed: read-only, do not post here)`);
     roomsResponse = { rooms: [{ id: "room-launch", name: "Launch", members: ["Asker", "Helper"] }] };
   });
 
