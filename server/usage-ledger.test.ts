@@ -77,6 +77,15 @@ describe("usage ledger files", () => {
     expect(rows[1]).not.toHaveProperty("promptBytes");
   });
 
+  it("carries a room turn's text bytes and stable-half hash, dropping a malformed hash", async () => {
+    appendUsage(dataDir, row({ at: "2026-09-04T10:00:00.000Z", promptBytes: { stable: 8_030, volatile: 2_268, turn: 2_235, stableHash: "a6ef4bcdd1107bd3" } }));
+    appendUsage(dataDir, row({ at: "2026-09-04T11:00:00.000Z", promptBytes: { stable: 8_030, volatile: 0, turn: -1, stableHash: "not a hash" } }));
+    await flushUsageLedger(dataDir);
+    const rows = readUsage(dataDir, { from: new Date("2026-09-01T00:00:00Z"), to: new Date("2026-09-30T23:59:59Z") });
+    expect(rows[0]!.promptBytes).toEqual({ stable: 8_030, volatile: 2_268, turn: 2_235, stableHash: "a6ef4bcdd1107bd3" });
+    expect(rows[1]!.promptBytes).toEqual({ stable: 8_030, volatile: 0, turn: 0 });
+  });
+
   it("stores an estimate as such, and drops a label that has no cost behind it", async () => {
     appendUsage(dataDir, row({ at: "2026-09-03T10:00:00.000Z", costUsd: 0.25, costSource: "estimated" }));
     appendUsage(dataDir, row({ at: "2026-09-03T11:00:00.000Z", costUsd: null, costSource: "estimated" }));

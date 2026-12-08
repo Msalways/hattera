@@ -230,7 +230,7 @@ import { sweepThreadEventLogs, type ThreadLogRetentionCandidate } from "./thread
 import { ComputerControl } from "./computer-control.ts";
 import { augmentedPath, findCliCandidates, resetPathCache } from "./env-path.ts";
 import { registerEnginesBinDir } from "./engine-install.ts";
-import { appendUsage, parseUsageRange, flushUsageLedger, readUsage, type UsageRow, type UsageTrigger } from "./usage-ledger.ts";
+import { appendUsage, parseUsageRange, flushUsageLedger, readUsage, type PromptBytes, type UsageRow, type UsageTrigger } from "./usage-ledger.ts";
 import { AccountUsageCollector } from "./account-usage.ts";
 import { PrivateNetwork } from "./private-network.ts";
 import { createPrivateNetworkRoutes } from "./routes/private-network.ts";
@@ -568,6 +568,7 @@ import {
 import { endWhenStopped, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurnPlan } from "./routing/room-turns.ts";
 import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
 import { checkDelegateSource, runCardOf, startLine } from "./routing/room-thread-runs.ts";
+import { isRoomContextLine, NO_THREAD_DECISIONS, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
 import { briefText, checkRedo, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type EngineFacts, type Recovery } from "./routing/delegate.ts";
 import { parsePreviewAsk, previewRoute, relatedRunOf, routerWorld } from "./routing/lead-routing.ts";
@@ -2874,7 +2875,7 @@ const directTurnBots = new Map<string, BotRecord>();
 /** Prompt bytes for the turn in flight, by thread, until the settled turn
  * books them next to its token usage: stable bytes ride the cacheable
  * prefix, volatile bytes are the part that legitimately changes. */
-const turnPromptBytes = new Map<string, { stable: number; volatile: number }>();
+const turnPromptBytes = new Map<string, PromptBytes>();
 let providerFleetReloading = false;
 const turnResources = new TurnResources();
 const sharedComputerControl = new SharedComputerControl(turnResources, () => store.bots.some(bot => botComputerControlSnapshot(bot.id).held));
@@ -14068,47 +14069,80 @@ function teammateReportContext(requestId: string, readerBotId?: string): string 
   return `${reportNote(bot ?? "Teammate")}\n${JSON.stringify({ bot, task: escapeNotes(node.text), status: node.status, result: escapeNotes(node.result) })}`;
 }
 
+/** One room line as a speaker reads it: escaping, post provenance,
+ * teammate results, run cards and turn digests. Shared by the overview
+ * window below and the task-thread context (server/routing/room-context.ts). */
+function roomContextRenderer(
+  threadId: string,
+  userName: string,
+  textOverrides?: ReadonlyArray<{ messageId: string; text: string }>,
+  readerBotId?: string,
+): { messages: Message[]; render: (m: Message) => string } {
+  const messages = store.messagesFor(threadId);
+  const messagesById = new Map(messages.map((message) => [message.id, message]));
+  const overrides = new Map(textOverrides?.map((override) => [override.messageId, override.text]));
+  const render = (m: Message): string => {
+    // 1b-07: a delegated run's result card, as the harness reported it.
+    if (m.runCard) return `${m.from ? peerName(m.from.name) : "Bot"}: ${escapeNotes(m.runCard.report)}`;
+    if (m.kind === "digest" && m.digest) {
+      return digestPromptLine(m.digest, m.from ? peerName(m.from.name) : "a bot");
+    }
+    if (m.roomRequest?.phase === "result") {
+      // Keep the chat receipt small without erasing the report from later
+      // turns. Resolve from the existing bounded store and recheck access.
+      return teammateReportContext(m.roomRequest.id, readerBotId);
+    }
+    const overridden = overrides.get(m.id);
+    const rendered = overridden !== undefined ? { ...m, text: overridden } : m;
+    // a bot's name is quoted on the speaker line, so it gets one line; a
+    // user line that came through the API says so, since the reader would
+    // otherwise take it for the person typing
+    const person = m.sender?.name ?? userName;
+    const speaker = m.role === "user"
+      ? m.via === "api" ? `${person} (sent through the local API, not typed)` : person
+      : m.from ? peerName(m.from.name) : "Bot";
+    const line = `${speaker}: ${escapeNotes(transcriptText(rendered, messagesById, userName))}`;
+    // A room reply is the room talking. A post_to_room message is another
+    // bot's text carried in from somewhere else, so it says so — the
+    // reader's own posts excepted, which would only be telling it about
+    // itself.
+    if (!m.peerPost || !m.from || m.from.botId === readerBotId) return line;
+    return `${peerProvenanceNote({ botName: m.from.name, delivery: "post_to_room", unattended: m.peerPost.unattended })}\n${line}`;
+  };
+  return { messages, render };
+}
+
 function serializeRoomContext(
   threadId: string,
   userName: string,
   textOverrides?: ReadonlyArray<{ messageId: string; text: string }>,
   readerBotId?: string,
 ): string {
-  const messages = store.messagesFor(threadId);
-  const messagesById = new Map(messages.map((message) => [message.id, message]));
-  const overrides = new Map(textOverrides?.map((override) => [override.messageId, override.text]));
+  const { messages, render } = roomContextRenderer(threadId, userName, textOverrides, readerBotId);
   return messages
-    .filter((m) => (m.kind === "text" && m.text) || (m.kind === "digest" && m.digest) || m.roomRequest?.phase === "result" || m.runCard)
+    .filter(isRoomContextLine)
     .slice(-GROUP_CONTEXT_MESSAGES)
-    .map((m) => {
-      // 1b-07: a delegated run's result card, as the harness reported it.
-      if (m.runCard) return `${m.from ? peerName(m.from.name) : "Bot"}: ${escapeNotes(m.runCard.report)}`;
-      if (m.kind === "digest" && m.digest) {
-        return digestPromptLine(m.digest, m.from ? peerName(m.from.name) : "a bot");
-      }
-      if (m.roomRequest?.phase === "result") {
-        // Keep the chat receipt small without erasing the report from later
-        // turns. Resolve from the existing bounded store and recheck access.
-        return teammateReportContext(m.roomRequest.id, readerBotId);
-      }
-      const overridden = overrides.get(m.id);
-      const rendered = overridden !== undefined ? { ...m, text: overridden } : m;
-      // a bot's name is quoted on the speaker line, so it gets one line; a
-      // user line that came through the API says so, since the reader would
-      // otherwise take it for the person typing
-      const person = m.sender?.name ?? userName;
-      const speaker = m.role === "user"
-        ? m.via === "api" ? `${person} (sent through the local API, not typed)` : person
-        : m.from ? peerName(m.from.name) : "Bot";
-      const line = `${speaker}: ${escapeNotes(transcriptText(rendered, messagesById, userName))}`;
-      // A room reply is the room talking. A post_to_room message is another
-      // bot's text carried in from somewhere else, so it says so — the
-      // reader's own posts excepted, which would only be telling it about
-      // itself.
-      if (!m.peerPost || !m.from || m.from.botId === readerBotId) return line;
-      return `${peerProvenanceNote({ botName: m.from.name, delivery: "post_to_room", unattended: m.peerPost.unattended })}\n${line}`;
-    })
+    .map(render)
     .join("\n");
+}
+
+/** The context of a room turn (1b-06): the overview window, or for a task,
+ * decision or question thread its card, decisions and latest lines, with
+ * the text skills are chosen from. Null `skillInput`: choose from the whole
+ * context, as before 1b. A record that cannot be read fails the turn. */
+function roomTurnContext(
+  threadId: string,
+  userName: string,
+  textOverrides: ReadonlyArray<{ messageId: string; text: string }> | undefined,
+  readerBotId: string,
+  burstQueueIds: ReadonlySet<string>,
+  recallMounted: boolean,
+): { text: string; skillInput: string | null } | { unreadable: string } {
+  const plan = roomContextPlan(roomThreadHost.records(), NO_THREAD_DECISIONS, threadId);
+  if (plan.kind === "unreadable") return { unreadable: plan.reason };
+  if (plan.kind === "overview") return { text: serializeRoomContext(threadId, userName, textOverrides, readerBotId), skillInput: null };
+  const { messages, render } = roomContextRenderer(threadId, userName, textOverrides, readerBotId);
+  return taskThreadContext({ plan, messages, burstQueueIds, render, recallMounted });
 }
 
 
@@ -14413,7 +14447,7 @@ async function runGroupMemberTurn(
   const resolvedLatestImages = latestUser?.text && !cardContinuation && !latestInBurst
     ? extractTurnImages(latestUser.text)
     : { text: latestUser?.text ?? "", images: [] };
-  const roomContext = serializeRoomContext(
+  const turnContext = roomTurnContext(
     threadId,
     userName,
     usesNativeImageInput && latestUser
@@ -14423,12 +14457,24 @@ async function runGroupMemberTurn(
         ]
       : undefined,
     bot.id,
+    burstIds,
+    Boolean(integrations.agents),
   );
+  if ("unreadable" in turnContext) {
+    const message = `${bot.name} did not reply: ${turnContext.unreadable}`;
+    store.appendMessage(threadId, { role: "bot", kind: "activity", from: { botId: bot.id, name: bot.name, color: bot.color }, tool: failedTurnTool(message) });
+    onDispatchError?.(message);
+    return true;
+  }
+  const roomContext = turnContext.text;
+  // A task thread chooses skills and playbooks from its card and latest
+  // message, so its stable prompt half survives new lines (1b-06).
+  const skillInput = turnContext.skillInput ?? roomContext;
   const turnImages = usesNativeImageInput ? [...burstImages, ...resolvedLatestImages.images] : [];
   const skills = availableSkills();
   const selectedSkills = mergeSkills(
     selectBundledSkills(
-      roomContext,
+      skillInput,
       instance.adapter.capabilities.phoneMcp === true ? ["phoneMcp"] : [],
       skills,
     ),
@@ -14897,7 +14943,7 @@ async function runGroupMemberTurn(
     // that window must still reach this turn's prompt.
     { id: "skills", label: "Skills index", text: workspace ? skillsSystemPrompt(bot.id, skillsLibraryEnabled(cfg) ? (store.bot(bot.id)?.assignedSkills ?? bot.assignedSkills) : undefined) : "" },
     { id: "skill-instructions", label: "Skill instructions", text: renderSkillInstructions(selectedSkills, { includeRoot: Boolean(workspace) }) },
-    { id: "playbooks", label: "Playbooks", text: installedPlaybookInstructions(text, bot.playbooks) },
+    { id: "playbooks", label: "Playbooks", text: installedPlaybookInstructions(turnContext.skillInput ?? text, bot.playbooks) },
   ]);
 
   // The engines read at start is part of setup (it learns what this engine
@@ -15044,7 +15090,12 @@ async function runGroupMemberTurn(
       finish("dispatch_failed");
       return;
     }
-    turnPromptBytes.set(threadId, { stable: Buffer.byteLength(roomSystem.stable), volatile: Buffer.byteLength(roomSystem.volatile) });
+    turnPromptBytes.set(threadId, {
+      stable: Buffer.byteLength(roomSystem.stable),
+      volatile: Buffer.byteLength(roomSystem.volatile),
+      turn: Buffer.byteLength(text),
+      stableHash: createHash("sha256").update(roomSystem.stable).digest("hex").slice(0, 16),
+    });
     runningTurnEngines.set(threadId, instance);
     // notes only in a room: a private chat reaches a room through the
     // explicit, disclosed session_search, never automatically
