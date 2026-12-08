@@ -1,0 +1,242 @@
+// The lead's ask in a room task thread (phase 1b, 1b-04; phase-1b-slices D2,
+// D6).
+//
+// Rules:
+// - With features.taskThreads on, only the room's lead (the bots bound to
+//   the `lead` role) may call coordinate_bots into a thread that is not an
+//   overview. Other bots ask nobody there.
+// - Each asked bot is routed when the lead asks, with routeSelection
+//   (delegate.ts): the bot's role, the lead's optional tier, selection and
+//   reason, and vendor neutrality against the lead's own selection. A
+//   refusal goes back to the lead and nothing is enqueued.
+// - The route decision is recorded and one append-only `room_asks` row is
+//   written per asked bot, keyed by its room handoff node. The selection is
+//   frozen there (invariant 2).
+// - At dispatch the ask enters planRoomTurn as its LeadAsk: the owner's
+//   override still wins (room-turns.ts). A selection no longer usable, or an
+//   ask that cannot be read, fails the ask back to the lead with the reason.
+//   The bot's default is never used instead.
+// - An asked bot that waited out the room's capacity wait goes back to the
+//   lead as `capacity_wait_expired`.
+// - The run an asked bot's turn starts is noted in `room_ask_runs`, in the
+//   run's own transaction. `roundsRun` counts asks that reached a run: the
+//   hook a discussion budget (1b-05) counts rounds with.
+import type { DatabaseSync } from "node:sqlite";
+
+import type { PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
+import type { ModelSelection } from "../../shared/wire.ts";
+import { routeSelection, type EngineFacts, type RouteRequesterInfo } from "./delegate.ts";
+import { leadLabel, policyFor, type PickInput } from "./lead-routing.ts";
+import type { RouteDecisionStore } from "./route-decisions.ts";
+import type { RouteDecisionDraft, RouterWorld } from "./router.ts";
+import type { LeadAsk } from "./room-turns.ts";
+import { inTransaction } from "./transaction.ts";
+
+type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
+
+/** How an ask's selection was made: the router's top candidate, or the
+ * lead's own pick (with a reason when it is not the top). */
+export type AskSelectionSource = "lead" | "router_top";
+
+/** One asked bot's row. */
+export interface RoomAsk {
+  /** The bot's room handoff node. */
+  nodeId: string;
+  /** The coordinate_bots call this row belongs to: one ask, one round. */
+  askId: string;
+  groupId: string;
+  threadId: string;
+  botId: string;
+  askedBy: string;
+  selection: ModelSelection;
+  selectionSource: AskSelectionSource;
+  routeDecisionId: string | null;
+  reason: string | null;
+  createdAt: number;
+}
+
+export type NewRoomAsk = Omit<RoomAsk, "routeDecisionId" | "createdAt">;
+
+export interface RoomAsks {
+  /** Records the route decision, when the router made one, and the ask's
+   * row in one transaction. */
+  record(ask: NewRoomAsk, decision: RouteDecisionDraft | null): RoomAsk;
+  get(nodeId: string): RoomAsk | null;
+  /** The asked bot's room turn started this run. Called inside the run's
+   * own transaction (room-turns.ts start), so an ask that ran always says
+   * so. */
+  noteStarted(nodeId: string, runId: string): void;
+  /** Rounds for a discussion budget (1b-05): the asks into the thread made
+   * at or after `since` that reached a run for at least one asked bot. An
+   * ask counts once however many of its bots ran; one whose bots all
+   * failed to start does not count. */
+  roundsRun(threadId: string, since: number): number;
+}
+
+interface AskRow {
+  node_id: string;
+  ask_id: string;
+  group_id: string;
+  thread_id: string;
+  bot_id: string;
+  asked_by: string;
+  selection_json: string;
+  selection_source: AskSelectionSource;
+  route_decision_id: string | null;
+  reason: string | null;
+  created_at: number;
+}
+
+function askOf(row: AskRow): RoomAsk {
+  return {
+    nodeId: row.node_id,
+    askId: row.ask_id,
+    groupId: row.group_id,
+    threadId: row.thread_id,
+    botId: row.bot_id,
+    askedBy: row.asked_by,
+    selection: JSON.parse(row.selection_json) as ModelSelection,
+    selectionSource: row.selection_source,
+    routeDecisionId: row.route_decision_id,
+    reason: row.reason,
+    createdAt: Number(row.created_at),
+  };
+}
+
+export function createRoomAsks(db: DatabaseSync, decisions: Pick<RouteDecisionStore, "record">, now: () => number = Date.now): RoomAsks {
+  const get = (nodeId: string): RoomAsk | null => {
+    const row = db.prepare("SELECT * FROM room_asks WHERE node_id = ?").get(nodeId) as AskRow | undefined;
+    return row ? askOf(row) : null;
+  };
+  return {
+    record(ask, draft) {
+      return inTransaction(db, () => {
+        const decision = draft ? decisions.record(draft) : null;
+        db.prepare(`INSERT INTO room_asks (node_id, ask_id, group_id, thread_id, bot_id, asked_by, selection_json, selection_source, route_decision_id, reason, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+          ask.nodeId, ask.askId, ask.groupId, ask.threadId, ask.botId, ask.askedBy, JSON.stringify(ask.selection), ask.selectionSource,
+          decision?.id ?? null, ask.reason, now(),
+        );
+        const written = get(ask.nodeId);
+        if (!written) throw new Error(`the ask of node ${ask.nodeId} has no row after writing it`);
+        return written;
+      });
+    },
+    get,
+    noteStarted(nodeId, runId) {
+      db.prepare("INSERT INTO room_ask_runs (node_id, run_id, started_at) VALUES (?, ?, ?)").run(nodeId, runId, now());
+    },
+    roundsRun(threadId, since) {
+      const row = db.prepare(`SELECT COUNT(DISTINCT a.ask_id) AS rounds FROM room_asks a JOIN room_ask_runs r ON r.node_id = a.node_id
+        WHERE a.thread_id = ? AND a.created_at >= ?`).get(threadId, since) as { rounds: number | bigint };
+      return Number(row.rounds);
+    },
+  };
+}
+
+/** The ask as planRoomTurn takes it. */
+export function leadAskOf(ask: RoomAsk): LeadAsk {
+  return {
+    selection: ask.selection,
+    askNodeId: ask.nodeId,
+    ...(ask.routeDecisionId ? { routeDecisionId: ask.routeDecisionId } : {}),
+    ...(ask.reason ? { reason: ask.reason } : {}),
+  };
+}
+
+// ── The lead's ask ──────────────────────────────────────────────────────
+
+/** What the lead may add to an ask (coordinate_bots tier, selection,
+ * reason), for every bot the call names. */
+export interface AskRouting {
+  tier?: string;
+  selection?: PickInput;
+  reason?: string;
+}
+
+const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+const ASK_ROUTING_LIMIT = 500;
+
+/** The internal body's routing fields (camelCase, as agents-call.ts sends
+ * them); null when it has none. */
+export function parseAskRouting(body: Record<string, unknown>): Parsed<AskRouting | null> {
+  const tier = text(body.tier);
+  const reason = text(body.reason);
+  if (tier.length > ASK_ROUTING_LIMIT || reason.length > ASK_ROUTING_LIMIT) return { ok: false, error: `tier and reason are at most ${ASK_ROUTING_LIMIT} characters` };
+  let selection: PickInput | undefined;
+  if (body.selection !== undefined) {
+    const raw = body.selection;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, error: "selection needs a candidate id from route_preview, or instance_id and model" };
+    const sel = raw as Record<string, unknown>;
+    const id = text(sel.id);
+    const instanceId = text(sel.instanceId);
+    const model = text(sel.model);
+    if (!id && (!instanceId || !model)) return { ok: false, error: "selection needs a candidate id from route_preview, or instance_id and model" };
+    const variant = text(sel.variant);
+    selection = id ? { id } : { instanceId, model, ...(variant ? { variant } : {}) };
+  }
+  if (!tier && !reason && !selection) return { ok: true, value: null };
+  return { ok: true, value: { ...(tier ? { tier } : {}), ...(selection ? { selection } : {}), ...(reason ? { reason } : {}) } };
+}
+
+/** One asked bot, routed. */
+export interface RoutedAsk {
+  botId: string;
+  selection: ModelSelection;
+  source: AskSelectionSource;
+  decision: RouteDecisionDraft | null;
+}
+
+export type FactsOf = (instanceId: string, model: string) => EngineFacts | null;
+
+/** Every asked bot routed, or the first refusal, written for the lead. */
+export function routeAsk(bots: ReadonlyArray<{ id: string; name: string }>, routing: AskRouting | null, world: RouterWorld, roles: readonly RolePolicy[],
+  requester: RouteRequesterInfo, facts: FactsOf): Parsed<RoutedAsk[]> {
+  const routed: RoutedAsk[] = [];
+  for (const bot of bots) {
+    const policy = policyFor({ botId: bot.id }, roles);
+    if (policy.ok && !policy.value && !routing?.selection) {
+      return { ok: false, error: `${bot.name} serves no role (or more than one), so Hattera cannot route the ask: pass a selection, or ask the owner to bind ${bot.name} to one role.` };
+    }
+    const result = routeSelection({ toBotId: bot.id, ...(routing?.tier ? { tier: routing.tier } : {}), ...(routing?.selection ? { selection: routing.selection } : {}),
+      ...(routing?.reason ? { reason: routing.reason } : {}) }, world, roles, requester, facts);
+    if (!result.ok) return { ok: false, error: `Asking ${bot.name}: ${result.error}` };
+    routed.push({ botId: bot.id, selection: result.value.selection, source: result.value.source === "router_top" ? "router_top" : "lead", decision: result.value.decision });
+  }
+  return { ok: true, value: routed };
+}
+
+/** Who may ask in a thread that is not an overview. */
+export function leadAskRefusal(senderId: string, leadBots: readonly string[]): string | null {
+  return leadBots.includes(senderId) ? null
+    : "Only the room's lead asks teammates in a task, decision or question thread. Answer here, or ask the lead to bring someone in.";
+}
+
+export const ROUTING_OUTSIDE_ASK = "tier, selection and reason route a lead's ask in a task, decision or question thread; leave them out here.";
+
+// ── Dispatch ────────────────────────────────────────────────────────────
+
+const sameEntry = (entry: PoolKey, selection: { instanceId: string; model: string }) =>
+  entry.instanceId === selection.instanceId && entry.model === selection.model && entry.variant === "";
+
+/** Why the ask's frozen selection cannot run now, or null when it can. */
+export function askSelectionProblem(selection: { instanceId: string; model: string }, pool: PoolResponse): string | null {
+  const label = leadLabel({ instanceId: selection.instanceId, model: selection.model, variant: "" });
+  const entry = pool.entries.find((candidate) => sameEntry(candidate, selection));
+  if (!entry) return `${label} is no longer in the model pool`;
+  if (entry.status !== "in_pool") return `${label} was removed from the pool by the owner`;
+  if (!entry.available) return `${label} cannot run now (${entry.unavailableReason ?? "unavailable"})`;
+  return null;
+}
+
+/** The asked bot's line, and the result the lead reads, when its ask
+ * cannot run. */
+export const askFailedText = (botName: string, why: string) =>
+  `The lead's ask for ${botName} failed: ${why}. ${botName}'s own model was not used instead; ask again.`;
+
+export const CAPACITY_WAIT_EXPIRED = "capacity_wait_expired";
+
+/** The result the lead reads when an asked bot stayed busy past the
+ * room's wait. */
+export const capacityWaitExpiredText = (botName: string, minutes: number) =>
+  `${CAPACITY_WAIT_EXPIRED}: ${botName} stayed busy for ${minutes} minute${minutes === 1 ? "" : "s"}, so the ask did not run. Ask again when ${botName} is free.`;

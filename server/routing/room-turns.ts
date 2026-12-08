@@ -3,8 +3,8 @@
 // the turn starts, chosen in this order:
 //   1. the owner's override for this thread and bot (room_thread_overrides),
 //      source `owner_override`;
-//   2. the lead's selection when the lead asked this bot (phase 1b: the
-//      `leadAsk` hook below; nothing in phase 1 passes one), source `lead`;
+//   2. the lead's selection when the lead asked this bot in a task thread
+//      (1b-04, room-asks.ts), source `lead`;
 //   3. the bot's default, copied into the run, source `bot_default`.
 //
 // The turn runs on the run's selection. An override is read once, when the
@@ -26,12 +26,14 @@ import { inTransaction } from "./transaction.ts";
 export type RoomTurnSource = Extract<SelectionSource, "owner_override" | "lead" | "bot_default">;
 
 /** Phase 1b (plan 1d, 1b-04): the lead asked this bot to speak, with a
- * selection it chose through the router. Phase 1 has no caller; the hook
- * fixes where that selection enters the order. */
+ * selection it chose through the router (room-asks.ts). */
 export interface LeadAsk {
   selection: RequestedSelection;
   routeDecisionId?: string;
   reason?: string;
+  /** The ask's room handoff node: the run it starts is noted against it,
+   * whichever selection the turn runs on. */
+  askNodeId?: string;
 }
 
 /** What one room turn runs on, and why. */
@@ -40,6 +42,9 @@ export interface RoomTurnPlan {
   source: RoomTurnSource;
   routeDecisionId?: string;
   reason?: string;
+  /** The lead's ask this turn answers (1b-04), even when the owner's
+   * override wins. */
+  askNodeId?: string;
 }
 
 export interface StoredOverride {
@@ -72,13 +77,15 @@ function clean(selection: { instanceId: string; model: string; variant?: string;
 
 /** The order above. Pure. */
 export function resolveRoomTurn(input: { override: LeadSelection | null; leadAsk?: LeadAsk | null; botDefault: ModelSelection }): RoomTurnPlan {
-  if (input.override) return { selection: clean(input.override), source: "owner_override" };
+  const asked = input.leadAsk?.askNodeId ? { askNodeId: input.leadAsk.askNodeId } : {};
+  if (input.override) return { selection: clean(input.override), source: "owner_override", ...asked };
   if (input.leadAsk) {
     return {
       selection: clean(input.leadAsk.selection),
       source: "lead",
       ...(input.leadAsk.routeDecisionId ? { routeDecisionId: input.leadAsk.routeDecisionId } : {}),
       ...(input.leadAsk.reason ? { reason: input.leadAsk.reason } : {}),
+      ...asked,
     };
   }
   return { selection: { ...input.botDefault }, source: "bot_default" };
@@ -183,7 +190,9 @@ interface OverrideRow {
   set_at: number;
 }
 
-export function createRoomTurns(deps: { db: DatabaseSync; runs: RunStore; ledger: ModelChangeLedger; now?: () => number }): RoomTurns {
+export function createRoomTurns(deps: { db: DatabaseSync; runs: RunStore; ledger: ModelChangeLedger; now?: () => number;
+  /** A lead's ask reached its run (1b-04), in the run's transaction. */
+  askStarted?: (askNodeId: string, runId: string) => void; }): RoomTurns {
   const { db, runs, ledger } = deps;
   const now = deps.now ?? Date.now;
 
@@ -239,6 +248,10 @@ export function createRoomTurns(deps: { db: DatabaseSync; runs: RunStore; ledger
           ...(plan.routeDecisionId ? { routeDecisionId: plan.routeDecisionId } : {}),
           ...(plan.reason ? { reason: plan.reason } : {}),
         });
+        if (plan.askNodeId) {
+          if (!deps.askStarted) throw new Error(`room run for ask ${plan.askNodeId}: nothing records the ask's run`);
+          deps.askStarted(plan.askNodeId, run.id);
+        }
         return runs.transition(run.id, "running");
       });
     },

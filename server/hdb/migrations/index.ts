@@ -11,6 +11,7 @@ import { migration0006Roles } from "./0006_roles.ts";
 import { migration0007RoomOverrides } from "./0007_room_overrides.ts";
 import { migration0008RouteDecisions } from "./0008_route_decisions.ts";
 import { migration0009RoomThreads } from "./0009_room_threads.ts";
+import { migration0010RoomAsks } from "./0010_room_asks.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -22,4 +23,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0007RoomOverrides,
   migration0008RouteDecisions,
   migration0009RoomThreads,
+  migration0010RoomAsks,
 ];

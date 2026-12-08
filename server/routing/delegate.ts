@@ -199,6 +199,10 @@ function freeze(chosen: { instanceId: string; model: string; variant?: string },
   };
 }
 
+/** What routing reads of a request: a delegate's, or a lead's room ask
+ * (room-asks.ts), which has no title or brief. */
+export type RouteRequest = Pick<DelegateRequest, "toBotId" | "role" | "selection" | "tier" | "highRisk" | "effort" | "reason">;
+
 /** How a run's selection was made: the router's decision when a role
  * routed it, null for a bot's explicit pick outside any role. */
 export interface RoutedSelection {
@@ -244,7 +248,7 @@ function firstFailureText(redo: Redo, role: RolePolicy): string {
  * that failed once on the worker's report may not go above the role's
  * default tier without a reason, whoever picked the tier. `related` is the
  * run the request's related_run names (lead-routing relatedRunOf). */
-export function routeSelection(request: DelegateRequest, world: RouterWorld, roles: readonly RolePolicy[], requester: RouteRequesterInfo, facts: EngineFactsOf, redo?: Redo, related?: RelatedRun): Parsed<RoutedSelection> {
+export function routeSelection(request: RouteRequest, world: RouterWorld, roles: readonly RolePolicy[], requester: RouteRequesterInfo, facts: EngineFactsOf, redo?: Redo, related?: RelatedRun): Parsed<RoutedSelection> {
   const policy = policyFor({ ...(request.role ? { role: request.role } : {}), ...(request.toBotId ? { botId: request.toBotId } : {}) }, roles);
   if (!policy.ok) return policy;
   let pick: PoolKey | undefined;
