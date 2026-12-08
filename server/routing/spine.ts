@@ -14,6 +14,7 @@ import { createModelChangeLedger, type ModelChangeLedger, type V1ModelState } fr
 import { createPoolStore, type PoolStore } from "./pool.ts";
 import { createAllowanceReader, createQuotaLedger, isQuotaFailure, routerHeadroom, type AllowanceReader, type QuotaLedger } from "./quota.ts";
 import { createRoleStore, type RoleStore } from "./roles.ts";
+import { createRoomThreadRuns, type RoomThreadRuns } from "./room-thread-runs.ts";
 import { createRoomThreads, type RoomThreads } from "./room-threads.ts";
 import { createRoomTurns, type RoomTurnPlan, type RoomTurns } from "./room-turns.ts";
 import { createRouteDecisionStore, type RouteDecisionStore } from "./route-decisions.ts";
@@ -48,6 +49,8 @@ export interface RoutingSpine {
   /** Room thread kinds, status and task cards (phase 1b, 1b-01). Read and
    * written only while features.taskThreads is on. */
   readonly roomThreads: RoomThreads;
+  /** Delegated runs the lead started from a room task thread (1b-07). */
+  readonly roomThreadRuns: RoomThreadRuns;
   /** Runtime hook for every session.started: keeps the engine's answer for
    * the bot's session in the thread and writes it to that bot's live run.
    * Returns the run it wrote to, if any. */
@@ -183,9 +186,18 @@ export function settleDelegatedRun(threadId: string, outcome: WorkerOutcome): Se
   return guarded(`could not finish the run of thread ${threadId}`, null, (spine) => spine.delegations.settle(threadId, outcome));
 }
 
+let handoffRunEnded: ((run: Run) => void) | null = null;
+
+/** 1b-07: the runtime is told of each run a handoff ended without its turn
+ * running, so a run delegated from a room thread still posts its card. */
+export function onHandoffRunEnded(listener: (run: Run) => void): void {
+  handoffRunEnded = listener;
+}
+
 /** A handoff reached a terminal receipt; one that never ran ends its run. */
 export function noteHandoffEnded(handoffId: string, status: string, why: string | undefined): void {
-  guarded(`could not end the run of handoff ${handoffId}`, null, (spine) => spine.delegations.handoffEnded(handoffId, status, why));
+  const ended = guarded(`could not end the run of handoff ${handoffId}`, null, (spine) => spine.delegations.handoffEnded(handoffId, status, why));
+  if (ended) handoffRunEnded?.(ended);
 }
 
 /** Runtime hook for a turn's error. A quota-class error on an engine
@@ -270,6 +282,7 @@ function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore
     leadTurns: createLeadTurns({ roles, quota, modelChanges }),
     roomTurns,
     roomThreads,
+    roomThreadRuns: createRoomThreadRuns(hdb.db),
     onSessionStarted(event) {
       const actual = actualModelOf(event);
       sessions.set(key(event.threadId, event.botId), actual);

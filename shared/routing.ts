@@ -454,6 +454,33 @@ export interface RoomThreadWireFields {
   cardVersion: number;
 }
 
+// ── Delegated runs from a room thread (phase 1b, 1b-07) ──────────────
+
+/** The result card a delegated run the lead started from a room task thread
+ * posts there when it ends: the outcome, never the worker's transcript. */
+export interface RoomRunCard {
+  runId: string;
+  /** How the run ended. */
+  runStatus: "succeeded" | "failed" | "cancelled" | "interrupted";
+  /** What the worker reported with submit_result; `unstructured` when it
+   * ended without one; null when it never reported (an engine failure). */
+  outcome: "done" | "partial" | "blocked" | "too_big" | "failed" | "unstructured" | null;
+  /** The failure class of a failed run, else null. */
+  failureClass: string | null;
+  /** At most 1,500 characters (the submit_result limit). */
+  summary: string;
+  truncated: boolean;
+  requested: { instanceId: string; model: string; variant?: string; effort?: string };
+  /** The model the engine ran, when it said; null when unknown. */
+  actualModel: string | null;
+  /** The worker's open questions, or why the run failed when the worker
+   * never reported. */
+  blockers: string[];
+  /** What the lead reads in its next turn in the thread: the harness's
+   * report, with the re-split hint after too_big (P1-16). */
+  report: string;
+}
+
 // ── Engine detection (P1-18) ───────────────────────────────────────────
 
 /** What kind of place a detection pass searched for an engine's binary:

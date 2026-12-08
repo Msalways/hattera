@@ -244,6 +244,8 @@ export interface Message {
   /** thread chips: "Opened thread #Title on Bot" linking to that thread */
   threadRef?: { botId: string; threadId: string; title: string };
   dataResult?: import("../../shared/wire").WireMessage["dataResult"];
+  /** A delegated run's result card in a room task thread (1b-07). */
+  runCard?: import("../../shared/routing").RoomRunCard;
   /** sent while the bot was mid-turn; auto-sends when the turn settles.
    * Rendered only while the bot is busy, so a flag stranded by a server
    * restart never shows a promise nothing will keep. */
