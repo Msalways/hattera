@@ -204,6 +204,10 @@ describe("legacy routine comms e2e (fake ACP fleet)", () => {
     await new Promise<void>((resolve) => compat.listen(0, "127.0.0.1", resolve));
     compatUrl = `http://127.0.0.1:${(compat.address() as AddressInfo).port}/v1`;
     mkdirSync(join(home, ".openmausbot"), { recursive: true });
+    // The fake Grok engines are signed in, as fake-grok-login-cli.ts leaves
+    // them: since 4a538ab6 a Chief may only create bots on an engine that is.
+    mkdirSync(join(home, ".grok"), { recursive: true });
+    writeFileSync(join(home, ".grok", "auth.json"), "{\"fixture\":\"offline, not a credential\"}\n", { mode: 0o600 });
     writeFileSync(
       join(home, ".openmausbot", "config.json"),
       JSON.stringify({
@@ -547,6 +551,10 @@ describe("legacy routine comms e2e (fake ACP fleet)", () => {
         chiefOfStaff: true,
         modelSelection: { instanceId: "chiefCreator", model: "fake-model" },
       });
+      // Since 0a228c04 create_bot without a model takes the workspace default
+      // the owner saved (else the Chief's own model), not whatever is
+      // discovered. Save the engine new bots already get as that default.
+      expect((await api("PATCH", "/api/config", { defaultModelSelection: defaultSelection })).status).toBe(200);
 
       const send = await startRoutine(chief.id, "Create the specialist team and start the design review.");
       expect(send.status).toBe(201);
