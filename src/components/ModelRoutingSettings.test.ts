@@ -55,7 +55,7 @@ let runs: RunsResponse;
 let report: RoutingReportResponse;
 let health: SpineHealthResponse;
 const HEALTH_OK: SpineHealthResponse = {
-  status: "ok", failures: 0, firstFailureAt: null, lastFailureAt: null, lastOperation: null, lastKind: null, lastMessage: null, failingOperations: [], recoveredAt: null,
+  status: "ok", start: { state: "started", at: 1 }, failures: 0, firstFailureAt: null, lastFailureAt: null, lastOperation: null, lastKind: null, lastMessage: null, failingOperations: [], recoveredAt: null,
 };
 
 function fakeServer(path: string, method: string, body: any): unknown {
@@ -348,7 +348,7 @@ describe("Model routing settings", () => {
   it("warns at the top with the last failure and its time while the spine is failing, and shows when it recovered after Check again", async () => {
     const first = Date.UTC(2026, 11, 8, 9, 0);
     const last = Date.UTC(2026, 11, 8, 9, 5);
-    health = { status: "failing", failures: 3, firstFailureAt: first, lastFailureAt: last, lastOperation: "room-plan", lastKind: "must",
+    health = { ...HEALTH_OK, status: "failing", failures: 3, firstFailureAt: first, lastFailureAt: last, lastOperation: "room-plan", lastKind: "must",
       lastMessage: "could not read the model override of thread thread-1: no such table: room_thread_overrides", failingOperations: ["room-plan"], recoveredAt: null };
     await act(async () => root.unmount());
     root = createRoot(host);
@@ -384,5 +384,50 @@ describe("Model routing settings", () => {
     await act(async () => root.render(createElement(ModelRoutingSettings)));
     expect(q("[data-routing-health]")!.dataset.routingHealth).toBe("failing");
     expect(host.textContent).toContain("Could not load model routing: disk I/O error");
+  });
+
+  // A3: on in config but failed to start. Settings opens the page with only
+  // the error: the reason, the way out, and that the rest keeps working.
+  describe("a spine that failed to start", () => {
+    const at = Date.UTC(2026, 11, 8, 8, 0);
+    const failed = (start: Partial<Extract<SpineHealthResponse["start"], { state: "failed" }>>): SpineHealthResponse => ({ ...HEALTH_OK, status: "not_started",
+      start: { state: "failed", at, reason: "boom", code: null, file: "/data/hattera.db", backupsDir: "/data/backups", backupFile: null, ...start } });
+    const open = async (startFailed: boolean) => {
+      server.calls.length = 0;
+      await act(async () => root.unmount());
+      root = createRoot(host);
+      await act(async () => root.render(createElement(ModelRoutingSettings, { startFailed })));
+      return q("[data-routing-health]")!;
+    };
+
+    it("shows only the error with the reason, the copy taken before a failed migration, and that the rest keeps working", async () => {
+      health = failed({ code: "migration_failed", reason: "hattera.db migration 0015_pool_vendor_source.ts failed: duplicate column name: vendor_source",
+        backupFile: "/data/backups/hattera-1-s13.db" });
+      const notice = await open(true);
+      expect(notice.dataset.routingHealth).toBe("not_started");
+      expect(notice.getAttribute("role")).toBe("alert");
+      expect(notice.textContent).toContain(`Model routing is on in config.json but did not start (at ${new Date(at).toLocaleString()})`);
+      expect(notice.querySelector("[data-routing-health-reason]")!.textContent).toBe(health.start.state === "failed" ? health.start.reason : "");
+      expect(notice.querySelector("[data-routing-health-way-out]")!.textContent).toContain("a copy was taken first: /data/backups/hattera-1-s13.db");
+      expect(notice.textContent).toContain("restart Hattera to try again");
+      expect(notice.textContent).toContain("the rest of Hattera keeps working without model routing");
+      // Only the health is read: the pool, roles and runs do not answer.
+      expect(server.calls.map((call) => call.path)).toEqual(["/api/routing/health"]);
+      expect(q("[data-pool-tier]")).toBeNull();
+    });
+
+    it("names the backups folder for a database another build wrote, and the cause for anything else", async () => {
+      health = failed({ code: "schema_too_new" });
+      expect((await open(true)).querySelector("[data-routing-health-way-out]")!.textContent)
+        .toContain("Install the build that wrote it, or restore a copy from /data/backups in place of /data/hattera.db");
+      health = failed({ code: null, reason: "EACCES: permission denied, mkdir '/data'" });
+      const notice = await open(true);
+      expect(notice.querySelector("[data-routing-health-reason]")!.textContent).toBe("EACCES: permission denied, mkdir '/data'");
+      expect(notice.querySelector("[data-routing-health-way-out]")!.textContent).toContain("data folder's permissions");
+    });
+
+    it("shows nothing about the start after a healthy one", async () => {
+      expect(await open(false)).toBeNull();
+    });
   });
 });

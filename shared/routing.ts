@@ -284,11 +284,36 @@ export type SpineOperation =
   | "room-run-end" | "running-sessions" | "room-run-selection" | "room-usage-selection" | "lead-turn"
   | "session-model" | "session-models-read" | "session-model-set" | "model-change";
 
+/** Why hattera.db could not be opened (server/hdb/migrate.ts HdbOpenError),
+ * or null for any other start failure (an unwritable data folder, say). */
+export type SpineStartFailureCode = "schema_too_new" | "checksum_mismatch" | "unknown_migration" | "migration_failed" | "invalid_migrations";
+
+/** How this server's boot started the routing spine (A3). "off" never
+ * reaches the health route's 200: it answers 409 while the flag is off. */
+export type SpineStart =
+  | { state: "off" }
+  | { state: "started"; at: number }
+  | {
+    state: "failed";
+    at: number;
+    /** The error the start threw, as the server logged it. */
+    reason: string;
+    code: SpineStartFailureCode | null;
+    /** hattera.db's path, and the folder its pre-migration copies go to. */
+    file: string;
+    backupsDir: string;
+    /** The copy taken before a migration that then failed, if one was. */
+    backupFile: string | null;
+  };
+
 /** GET /api/routing/health: hattera.db failures behind the spine's hooks
  * since this server started the spine. "failing" while an operation's last
- * call failed; "recovered" once each has worked again. */
+ * call failed; "recovered" once each has worked again; "not_started" when
+ * features.routingSpine is on but the spine failed to start at boot (the
+ * reason is in `start`; a restart tries again). */
 export interface SpineHealthResponse {
-  status: "ok" | "failing" | "recovered";
+  status: "ok" | "failing" | "recovered" | "not_started";
+  start: SpineStart;
   failures: number;
   firstFailureAt: number | null;
   lastFailureAt: number | null;

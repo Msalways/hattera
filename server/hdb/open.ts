@@ -66,7 +66,13 @@ export function openHdb(options: OpenHdbOptions): Hdb {
     db.exec("PRAGMA synchronous = NORMAL");
     let backupFile: string | null = null;
     if (applied.size > 0 && pendingMigrations(migrations, applied).length > 0) backupFile = backup(db, options.dataDir, options.appVersion, schemaVersion(db), now());
-    applyPending(db, migrations, applied, options.appVersion, now().getTime());
+    try {
+      applyPending(db, migrations, applied, options.appVersion, now().getTime());
+    } catch (error) {
+      // The owner's way back is the copy taken a moment ago: name it.
+      if (!backupFile || !(error instanceof HdbOpenError)) throw error;
+      throw new HdbOpenError(error.code, `${error.message} The copy taken before migrating is ${backupFile}.`, { cause: error.cause, backupFile });
+    }
     const startedAt = now().getTime();
     const bootId = ulid(startedAt);
     db.prepare("INSERT INTO boots (id, started_at, app_version, clean_exit) VALUES (?, ?, ?, 0)").run(bootId, startedAt, options.appVersion);

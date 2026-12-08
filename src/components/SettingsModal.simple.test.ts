@@ -46,7 +46,7 @@ const { marker } = vi.hoisted(() => ({
 }));
 vi.mock("./EnginesSettings", () => ({ EnginesSettings: marker("engines") }));
 vi.mock("./DecisionModelSettings", () => ({ DecisionModelSettings: marker("decisionModel") }));
-vi.mock("./ModelRoutingSettings", () => ({ ModelRoutingSettings: marker("routing") }));
+vi.mock("./ModelRoutingSettings", () => ({ ModelRoutingSettings: ({ startFailed }: { startFailed?: boolean }) => `MARKER:routing;${startFailed ? "STARTFAILED;" : ""}` }));
 vi.mock("./ApiKeys", () => ({
   ApiKeyRow: marker("apiKey"),
   AnthropicEveryClaudeBot: marker("anthropicEvery"),
@@ -146,6 +146,16 @@ describe("Settings in Simple mode", () => {
     expect(blocks(html)).toEqual(["engines", "connections", "decisionModel", "routing"]);
     expect(markers(html)).toContain("routing");
     expect(html).toContain(">Model routing</h3>");
+    expect(html).not.toContain("STARTFAILED");
+  });
+
+  it("offers Model routing when the routing spine is on in config but failed to start (A3), opened in that state", () => {
+    fixture.section = "engines";
+    fixture.config = { ...fixture.config, features: { browser: false, routingSpine: false, routingSpineFailed: true } };
+    const html = render();
+    expect(blocks(html)).toEqual(["engines", "connections", "decisionModel", "routing"]);
+    expect(markers(html)).toContain("routing");
+    expect(html).toContain("MARKER:routing;STARTFAILED;");
   });
 
   it("stacks Remote access, Servers, Local VM and the built-in browser on Computers", () => {

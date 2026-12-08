@@ -7,7 +7,7 @@ import { Archive, CircleUser, Coins, FlaskConical, KeyRound, Monitor, Palette, R
 import { api, useStore, type AppSettingsSection, type ConfigStatus } from "@/state/store";
 import { analyticsEnabled, setAnalyticsEnabled } from "@/lib/analytics";
 import { browserEngineInstalled, useBotCapabilities } from "@/lib/bot-capabilities";
-import { browserAvailable, browserUnavailableReason, builtInBrowserEnabled, routingSpineRunning, routinesInConversationEnabled, showToolCallsEnabled, skillAuthoringEnabled, skillsLibraryEnabled } from "@/lib/feature-flags";
+import { browserAvailable, browserUnavailableReason, builtInBrowserEnabled, routingSpineRunning, routingSpineStartFailed, routinesInConversationEnabled, showToolCallsEnabled, skillAuthoringEnabled, skillsLibraryEnabled } from "@/lib/feature-flags";
 import { localeChoices, type LocaleKey } from "@/locales";
 import { t } from "@/lib/i18n";
 import { withTourReset } from "@/lib/guided-tour";
@@ -843,8 +843,9 @@ export function SettingsModal() {
   // the Skills surface browses the shared library, which exists only where
   // features.skillsLibrary switched it on
   const availableSections = baseSections.filter((entry) => entry.id !== "skills" || skillsLibraryEnabled(state.config))
-    // pool, roles and runs answer only while the routing spine runs
-    .filter((entry) => entry.id !== "routing" || routingSpineRunning(state.config));
+    // pool, roles and runs answer only while the routing spine runs; a spine
+    // that failed to start still gets the page, to say why
+    .filter((entry) => entry.id !== "routing" || routingSpineRunning(state.config) || routingSpineStartFailed(state.config));
   const visibleSections = availableSections.filter((entry) => sectionMatches(entry, q));
 
   // Simple mode stacks several sections on one page. The open section picks
@@ -1055,7 +1056,8 @@ export function SettingsModal() {
       case "engines":
         return <EnginesSettings />;
       case "routing":
-        return routingSpineRunning(state.config) ? <ModelRoutingSettings /> : null;
+        if (routingSpineRunning(state.config)) return <ModelRoutingSettings />;
+        return routingSpineStartFailed(state.config) ? <ModelRoutingSettings startFailed /> : null;
       case "backups":
         return <><WorkspaceBackupSettings /><CompanyBackupSettings /></>;
       case "companion": {

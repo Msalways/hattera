@@ -723,7 +723,7 @@ import {
 } from "./routing/room-asks.ts";
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { createRoutingHealthRoutes } from "./routes/routing-health.ts";
-import { recordSpineFailure, spineHealth } from "./routing/spine-health.ts";
+import { recordSpineFailure, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
 import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts";
 import { createTokenLedgerRoutes } from "./routes/token-ledger.ts";
@@ -4255,7 +4255,9 @@ const modelChanges = createModelChanges({ store, workspaceDefault: () => cfg.def
 // v1 import, before any startup pass changes a model, so each is recorded.
 // Off boots never open or create hattera.db. A database this build cannot open
 // (newer schema, edited migration, failed migration) leaves the spine off
-// and every turn routes as before; the reason is logged.
+// and every turn routes as before; the reason is logged and recorded by
+// startRoutingSpine for GET /api/routing/health and Settings (A3), and the
+// next restart tries again.
 if (routingSpineEnabled(cfg)) {
   try {
     startRoutingSpine({ dataDir: DATA_DIR, appVersion: serverVersion(), engineSignedOut: (instanceId) => {
@@ -17610,6 +17612,9 @@ function configStatus() {
       // hand-edited config.json only, read at boot: whether the routing spine
       // runs now, so Settings offers its page only while its routes answer
       routingSpine: currentRoutingSpine() !== null,
+      // on in config but failed to start at boot (A3): Settings still offers
+      // the page, which shows only why and the way out
+      ...(spineStart().state === "failed" ? { routingSpineFailed: true } : {}),
     },
     // first-run progress — not a secret; the app decides whether to show
     // the welcome tour from this, never from browser storage
@@ -18369,7 +18374,7 @@ const roomThreadInternal = createRoomThreadInternal({ host: roomThreadHost, disc
   sourceOk: (botId, threadId) => Boolean(connectorThread(botId, threadId)) });
 ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
-ROUTES.push(createRoutingHealthRoutes({ health: () => (currentRoutingSpine() ? spineHealth() : null),
+ROUTES.push(createRoutingHealthRoutes({ health: spineHealthIfOn,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createRoutingReportRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range), chiefBotIds,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));

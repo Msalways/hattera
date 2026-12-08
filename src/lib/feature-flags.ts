@@ -1,7 +1,7 @@
 import { t } from "./i18n";
 
 export interface FeatureFlagConfig {
-  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; routinesInConversation?: boolean; llmThreadTitles?: boolean; skillsLibrary?: boolean; routingSpine?: boolean };
+  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; routinesInConversation?: boolean; llmThreadTitles?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; routingSpineFailed?: boolean };
   browserEngine?: { kind: "engine" | "unavailable"; reason?: string; installable?: boolean; installing?: boolean; installError?: string };
 }
 
@@ -78,4 +78,11 @@ export function skillsLibraryEnabled(config: FeatureFlagConfig | null | undefine
  * its pool, roles and runs routes answer only then. */
 export function routingSpineRunning(config: FeatureFlagConfig | null | undefined): boolean {
   return config?.features?.routingSpine === true;
+}
+
+/** features.routingSpine is on, but the spine failed to start at boot (A3):
+ * Settings still offers Model routing, which then shows only why and the
+ * way out, since its pool, roles and runs routes do not answer. */
+export function routingSpineStartFailed(config: FeatureFlagConfig | null | undefined): boolean {
+  return config?.features?.routingSpineFailed === true;
 }

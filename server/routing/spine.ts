@@ -25,7 +25,7 @@ import { createRunStore, type Run, type RunStore } from "./runs.ts";
 import { createSessionModels, routeSession, type SessionModels, type ThreadSelection } from "./session-models.ts";
 import type { LeadSelection, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
-import { recordSpineFailure, recordSpineSuccess, resetSpineHealth, type SpineFailureKind, type SpineOperation } from "./spine-health.ts";
+import { recordSpineFailure, recordSpineStarted, recordSpineStartFailed, recordSpineStopped, recordSpineSuccess, resetSpineHealth, type SpineFailureKind, type SpineOperation } from "./spine-health.ts";
 
 /** What a usage row records about the model that ran (P1-06). */
 export interface UsageRunFields extends ActualModel {
@@ -91,7 +91,15 @@ export function startRoutingSpine(options: {
   now?: () => number;
 }): RoutingSpine {
   if (current) throw new Error("The routing spine is already started.");
-  const hdb = openHdb({ dataDir: options.dataDir, appVersion: options.appVersion });
+  // A start that throws is recorded for the owner (A3): the health route
+  // and Settings, AI, Model routing say why, and that a restart retries.
+  let hdb: Hdb;
+  try {
+    hdb = openHdb({ dataDir: options.dataDir, appVersion: options.appVersion });
+  } catch (error) {
+    recordSpineStartFailed(error, options.dataDir);
+    throw error;
+  }
   resetSpineHealth();
   try {
     const runs = createRunStore(hdb);
@@ -130,9 +138,15 @@ export function startRoutingSpine(options: {
       allowanceReader = createAllowanceReader({ ledger: quota, load: options.readAllowance, ...(options.allowanceMinGapMs !== undefined ? { minGapMs: options.allowanceMinGapMs } : {}) });
       allowanceReader.start();
     }
+    recordSpineStarted();
     return current;
   } catch (error) {
+    // No silent partial spine: nothing of this start stays.
+    current = null;
+    allowanceReader?.stop();
+    allowanceReader = null;
     hdb.close();
+    recordSpineStartFailed(error, options.dataDir);
     throw error;
   }
 }
@@ -421,6 +435,7 @@ export function roomRunUsageSelection(threadId: string, botId: string): ModelSel
 export function stopRoutingSpine(): void {
   const spine = current;
   current = null;
+  recordSpineStopped();
   allowanceReader?.stop();
   allowanceReader = null;
   spine?.waiter.stop();

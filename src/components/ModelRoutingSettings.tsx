@@ -1,7 +1,9 @@
-// P1-20: Settings, Model routing. Offered only while the routing spine runs
+// P1-20: Settings, Model routing. Offered while the routing spine runs
 // (features.routingSpine): the spine's health when hattera.db failed, the
 // model pool by tier, the roles, the lead's selection and backups, and the
-// runs.
+// runs. Also offered when the flag is on but the spine failed to start
+// (A3, `startFailed`): then the page is only the notice saying why and the
+// way out, since the pool, roles and runs routes do not answer.
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
@@ -12,7 +14,11 @@ import { RoutingHealthNotice } from "./RoutingHealthNotice";
 import { RoutingRunsSettings } from "./RoutingRunsSettings";
 import { Card } from "./SettingsPrimitives";
 
-export function ModelRoutingSettings() {
+export function ModelRoutingSettings({ startFailed = false }: { startFailed?: boolean }) {
+  return startFailed ? <RoutingHealthNotice /> : <RunningModelRoutingSettings />;
+}
+
+function RunningModelRoutingSettings() {
   const [pool, setPool] = useState<PoolResponse | null>(null);
   const [roles, setRoles] = useState<RolesResponse | null>(null);
   const [error, setError] = useState("");
