@@ -1,7 +1,9 @@
 // P1-20: the model pool, grouped by tier. Suggested tiers are marked and the
 // ones to check come first in their tier (owner decisions A3/A4); the owner
-// assigns tiers, removes entries and restores them. Every name shown (engine,
-// model, vendor) comes from the routing and engine APIs.
+// assigns tiers, removes entries and restores them, and sets or corrects an
+// entry's vendor (A2). Every name shown (engine, model, vendor) comes from the
+// routing and engine APIs; vendor suggestions are the vendors already in the
+// pool.
 import { useState } from "react";
 import { api, useStore } from "@/state/store";
 import { t } from "@/lib/i18n";
@@ -35,6 +37,53 @@ const BASIS_KEYS: Record<Exclude<PoolTierBasis, "owner">, LocaleKey> = {
 };
 
 const REMOVED = "removed";
+const VENDOR_SUGGESTIONS = "pool-vendor-suggestions";
+
+type EntryChange = { tier: string } | { status: PoolEntryStatus } | { vendor: string | null };
+
+/** The vendors already in the pool, for the vendor field's suggestions. */
+function vendorsOf(pool: PoolResponse): string[] {
+  return [...new Set(pool.entries.flatMap((entry) => (entry.vendor ? [entry.vendor] : [])))].sort((a, b) => a.localeCompare(b));
+}
+
+/** An entry's vendor, who set it, and the owner's field to set or correct it. */
+function VendorField({ entry, busy, onSave }: { entry: PoolEntry; busy: boolean; onSave: (vendor: string | null) => Promise<boolean> }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const save = async () => {
+    const value = draft?.trim() ?? "";
+    if (!value || value === entry.vendor) return setDraft(null);
+    if (await onSave(value)) setDraft(null);
+  };
+  if (draft !== null) {
+    return (
+      <form className="flex items-center gap-1.5" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+        <input autoFocus value={draft} disabled={busy} list={VENDOR_SUGGESTIONS} maxLength={60}
+          aria-label={t("settings.routing.pool.vendorLabel", { model: entry.model })}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => { if (event.key === "Escape") setDraft(null); }}
+          className="w-36 rounded border border-hairline/40 bg-card px-1.5 py-0.5 text-[11px] text-ink" />
+        <button type="submit" disabled={busy || !draft.trim()} className="ui-button ui-button-sm rounded-lg">{t("common.save")}</button>
+        <button type="button" disabled={busy} onClick={() => setDraft(null)} className="ui-button ui-button-sm rounded-lg">{t("common.cancel")}</button>
+      </form>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5" data-pool-vendor={entry.vendor ?? ""}>
+      {entry.vendor
+        ? <span title={entry.vendorSource === "engine" ? t("settings.routing.pool.vendorFromEngine") : undefined}>
+          {entry.vendorSource === "owner" ? t("settings.routing.pool.vendorByOwner", { vendor: entry.vendor }) : entry.vendor}
+        </span>
+        : <span className="rounded bg-warning/15 px-1.5 text-warning">{t("settings.routing.pool.vendorUnknown")}</span>}
+      <button type="button" disabled={busy} onClick={() => setDraft(entry.vendor ?? "")}
+        aria-label={`${t("settings.routing.pool.vendorEdit")}: ${entry.model}`}
+        className="underline decoration-dotted underline-offset-2 hover:text-ink disabled:opacity-50">{t("settings.routing.pool.vendorEdit")}</button>
+      {entry.vendorSource === "owner" && (
+        <button type="button" disabled={busy} onClick={() => void onSave(null)}
+          className="underline decoration-dotted underline-offset-2 hover:text-ink disabled:opacity-50">{t("settings.routing.pool.vendorReset")}</button>
+      )}
+    </span>
+  );
+}
 
 /** Tiers in the pool's order, then any tier an entry still names; inside a
  * tier, the suggestions to check first, otherwise as the pool lists them. */
@@ -54,22 +103,28 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
   const label = useSelectionLabel();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const edit = async (entry: PoolEntry, change: { tier: string } | { status: PoolEntryStatus }) => {
-    if (busy) return;
+  /** Whether the edit was saved. */
+  const edit = async (entry: PoolEntry, change: EntryChange): Promise<boolean> => {
+    if (busy) return false;
     setBusy(true);
     setError("");
     try {
       const body = { entries: [{ instanceId: entry.instanceId, model: entry.model, variant: entry.variant, ...change }] };
       onChange(await api<PoolResponse>("/api/routing/pool", { method: "PATCH", body: JSON.stringify(body) }));
+      return true;
     } catch (cause) {
       setError(errorText(cause));
+      return false;
     } finally {
       setBusy(false);
     }
   };
+  const anyUnknown = pool.entries.some((entry) => entry.status === "in_pool" && entry.vendor === null);
   return (
     <Card title={t("settings.routing.pool.title")} subtitle={t("settings.routing.pool.subtitle")}>
       {error && <p role="alert" className="mb-3 text-[12px] text-danger">{error}</p>}
+      {anyUnknown && <p data-pool-unknown-note className="mb-3 rounded-lg bg-warning/10 px-3 py-2 text-[12px] text-ink-secondary">{t("settings.routing.pool.unknownNote")}</p>}
+      <datalist id={VENDOR_SUGGESTIONS}>{vendorsOf(pool).map((vendor) => <option key={vendor} value={vendor} />)}</datalist>
       <div className="space-y-4">
         {groupsOf(pool).map((group) => (
           <section key={group.id} data-pool-tier={group.id} aria-label={group.label}>
@@ -85,7 +140,7 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
                         <div className="min-w-0 flex-1">
                           <div className="truncate font-mono text-[12px] text-ink">{label(entry)}</div>
                           <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-ink-secondary">
-                            {entry.vendor && <span>{entry.vendor}</span>}
+                            <VendorField entry={entry} busy={busy} onSave={(vendor) => edit(entry, { vendor })} />
                             <span>{t("settings.routing.pool.thisComputer")}</span>
                             {entry.tierSource === "suggested" && entry.status === "in_pool" && (
                               <span title={entry.tierBasis === "owner" ? undefined : t(BASIS_KEYS[entry.tierBasis])}

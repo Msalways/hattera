@@ -464,9 +464,10 @@ posixOnly("route_preview and routing by role or tier (P1-14)", () => {
 });
 
 posixOnly("verifier diversity from the lead (related_run)", () => {
-  // The fixture catalogs name no vendor, and an unknown vendor matches no
-  // rule, so the owner's verifier rule here compares accounts: the same
-  // related run and the same rule code, one level down.
+  // The owner's verifier rule here compares accounts: the same related run
+  // and the same rule code as vendor diversity, one level down. Since A2 the
+  // fixture OpenCode reports its provider as the vendor, so the related run
+  // records it (vendor-level rules are covered in vendor-routing.test.ts).
   it("route_preview and delegate for a verifier with the builder's run apply the verifier's diversity rule", async () => {
     const rule = (level: string) => api("PATCH", "/api/routing/roles", { roles: [{ roleId: "verifier", diversity: [{ differentFrom: "builder", level, required: false }] }] });
     expect((await rule("account")).status).toBe(200);
@@ -497,7 +498,7 @@ posixOnly("verifier diversity from the lead (related_run)", () => {
     const db = new DatabaseSync(join(home, ".openmausbot", "hattera.db"), { readOnly: true });
     try {
       const decision = db.prepare("SELECT constraints_json FROM route_decisions WHERE id = ?").get(run.route_decision_id) as { constraints_json: string };
-      expect(JSON.parse(decision.constraints_json).related).toEqual([{ roleId: "builder", instanceId: "opencode", model: runsOf(worker.id)[0].requested.model, vendor: null }]);
+      expect(JSON.parse(decision.constraints_json).related).toEqual([{ roleId: "builder", instanceId: "opencode", model: runsOf(worker.id)[0].requested.model, vendor: "fixture" }]);
     } finally {
       db.close();
     }

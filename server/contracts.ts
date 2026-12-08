@@ -523,6 +523,14 @@ export interface ModelCatalog {
      * it — the picker shows it as a muted badge so BYOK duplicates of the
      * same model id stay distinguishable. */
     provider?: string;
+    /** The upstream provider serving this model (a models.dev provider id
+     * where one fits, e.g. the first-party API the engine talks to), set
+     * only from what the engine itself says: its catalog's provider or
+     * owner field, its documented id structure, or the driver's own
+     * first-party catalog on its default endpoint. Never guessed from a
+     * model id. The model pool takes it as the entry's vendor (A2);
+     * absent = unknown. */
+    vendor?: string;
     /** total context window in tokens, when the driver knows it — sizes
      * the model-facing rebuild (server/context-rebuild.ts). Unknown falls
      * back to a pattern table over the model id, then a conservative default. */

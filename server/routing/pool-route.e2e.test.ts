@@ -103,6 +103,26 @@ posixOnly("GET/PATCH /api/routing/pool (fake Claude, Codex and no-login OpenCode
     expect((await pool()).entries).toEqual(after.entries);
   });
 
+  // A2: the engine's vendor arrives with the catalog; the owner's survives every refresh.
+  it("takes the vendor the engine reports, and keeps the owner's vendor across reseeds", async () => {
+    const before = await pool();
+    // OpenCode names each model's provider (its providerID).
+    for (const entry of of(before.entries, "opencode")) expect(entry).toMatchObject({ vendor: "fixture", vendorSource: "engine" });
+    const [target] = of(before.entries, "codex");
+    const res = await patch({ entries: [{ instanceId: target!.instanceId, model: target!.model, vendor: "vendor-own" }] });
+    expect(res.status, await res.clone().text()).toBe(200);
+    const after = await pool();
+    expect(after.version).toBe(before.version + 1);
+    const find = (entries: PoolEntry[]) => entries.find((entry) => entry.instanceId === target!.instanceId && entry.model === target!.model);
+    expect(find(after.entries)).toMatchObject({ vendor: "vendor-own", vendorSource: "owner" });
+    expect(find((await pool()).entries)).toMatchObject({ vendor: "vendor-own", vendorSource: "owner" });
+    expect((await patch({ entries: [{ instanceId: target!.instanceId, model: target!.model, vendor: "two\nlines" }] })).status).toBe(400);
+    // Null hands it back: the PATCH's own reseed fills in what the engine reports.
+    const handedBack = await patch({ entries: [{ instanceId: target!.instanceId, model: target!.model, vendor: null }] });
+    expect(handedBack.status).toBe(200);
+    expect(find(((await handedBack.json()) as PoolResponse).entries)).toMatchObject({ vendor: target!.vendor, vendorSource: "engine" });
+  });
+
   it("refuses an edit naming no entry, and an unknown tier", async () => {
     expect((await patch({ entries: [{ instanceId: "claude", model: "no-such-model" }] })).status).toBe(404);
     const [entry] = of((await pool()).entries, "codex");

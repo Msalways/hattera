@@ -24,7 +24,7 @@ function openPool(): { hdb: Hdb; pool: PoolStore } {
   return { hdb, pool: createPoolStore(hdb) };
 }
 
-type Model = string | { id: string; price?: ModelPrice; provider?: string };
+type Model = string | { id: string; price?: ModelPrice; provider?: string; vendor?: string };
 
 function engine(instanceId: string, models: Model[], overrides: Partial<SelectableInstance> = {}): SelectableInstance {
   const options = models.map((model) => (typeof model === "string" ? { id: model, label: model } : { label: model.id, ...model }));
@@ -140,6 +140,51 @@ describe("model pool (P1-05)", () => {
     const price: ModelPrice = { basis: "metered", usdPerMTok: { input: 1, output: 1 } };
     const options = ["x", "y", "z"].map((id) => ({ key: id, option: { id, label: id, price } }));
     expect(new Set([...suggestTiers(options, ["low", "mid", "high"]).values()].map((s) => s.tier))).toEqual(new Set(["low"]));
+  });
+
+  // A2: the vendor follows the engine's catalog until the owner sets it.
+  it("takes the vendor the engine reports, follows it, and never a picker badge", () => {
+    const { pool } = openPool();
+    pool.sync([engine("api", [{ id: "m-one", vendor: "vendor-a" }, { id: "m-two", provider: "route-b" }])]);
+    expect(pool.get(key("api", "m-one"))).toMatchObject({ vendor: "vendor-a", vendorSource: "engine" });
+    expect(pool.get(key("api", "m-two"))).toMatchObject({ vendor: null, vendorSource: "engine" });
+    const before = pool.version();
+    // The engine changes what it reports: the entry follows, also back to unknown.
+    pool.sync([engine("api", [{ id: "m-one" }, { id: "m-two", vendor: "vendor-c" }])]);
+    expect(pool.get(key("api", "m-one"))).toMatchObject({ vendor: null, vendorSource: "engine" });
+    expect(pool.get(key("api", "m-two"))).toMatchObject({ vendor: "vendor-c", vendorSource: "engine" });
+    expect(pool.version()).toBe(before + 1);
+  });
+
+  it("keeps an owner's vendor across engine refreshes, and hands it back to the engine on null", () => {
+    const { pool } = openPool();
+    const reports = (vendor?: string) => [engine("api", [vendor ? { id: "m-one", vendor } : "m-one", "m-two"])];
+    pool.sync(reports("vendor-a"));
+    const before = pool.version();
+    expect(pool.patch({ entries: [{ instanceId: "api", model: "m-one", vendor: "  vendor-own  " }, { instanceId: "api", model: "m-two", vendor: "vendor-own" }] })).toBe(before + 1);
+    expect(pool.get(key("api", "m-one"))).toMatchObject({ vendor: "vendor-own", vendorSource: "owner" });
+    expect(pool.get(key("api", "m-two"))).toMatchObject({ vendor: "vendor-own", vendorSource: "owner" });
+    // Refreshes that report another vendor, or none, change nothing.
+    pool.sync(reports("vendor-b"));
+    pool.sync(reports());
+    expect(pool.get(key("api", "m-one"))).toMatchObject({ vendor: "vendor-own", vendorSource: "owner" });
+    expect(pool.version()).toBe(before + 1);
+    // The same value again is no edit.
+    expect(pool.patch({ entries: [{ instanceId: "api", model: "m-one", vendor: "vendor-own" }] })).toBe(before + 1);
+    // Null hands the entry back: the next sync fills in the engine's vendor.
+    pool.patch({ entries: [{ instanceId: "api", model: "m-one", vendor: null }] });
+    expect(pool.get(key("api", "m-one"))).toMatchObject({ vendor: null, vendorSource: "engine" });
+    pool.sync(reports("vendor-b"));
+    expect(pool.get(key("api", "m-one"))).toMatchObject({ vendor: "vendor-b", vendorSource: "engine" });
+  });
+
+  it("refuses a vendor that is blank, multi-line, too long or not text", () => {
+    const { pool } = openPool();
+    pool.sync([engine("api", ["m-one"])]);
+    for (const vendor of ["", "   ", "two\nlines", "x".repeat(61), 7]) {
+      expect(() => pool.patch({ entries: [{ instanceId: "api", model: "m-one", vendor: vendor as string }] })).toThrow(PoolEditError);
+    }
+    expect(pool.get(key("api", "m-one"))).toMatchObject({ vendor: null, vendorSource: "engine" });
   });
 
   it("refuses unknown entries, unknown tiers and removing a tier still in use", () => {

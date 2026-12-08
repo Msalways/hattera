@@ -29,7 +29,7 @@ vi.mock("@/state/store", () => ({
 const { RoomModelOverrides } = await import("./RoomModelOverrides");
 
 const entry = (model: string): PoolEntry => ({
-  instanceId: "engine-1", model, variant: "", vendor: null, tier: "standard", tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool",
+  instanceId: "engine-1", model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool",
   place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null,
 });
 const pool: PoolResponse = { version: 1, tiers: ["standard"], entries: [entry("model-default"), entry("model-m")] };

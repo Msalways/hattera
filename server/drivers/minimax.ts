@@ -8,6 +8,7 @@ import { z } from "zod";
 import type { ModelCatalog, ProviderDriver } from "../contracts.ts";
 import { userHome } from "../env-path.ts";
 import { createOpenAIChatRuntime } from "./openai-chat.ts";
+import { firstPartyVendor, withCatalogVendor } from "./catalog-vendor.ts";
 
 const DRIVER_KIND = "minimax";
 const API_KEY_ENV = "MINIMAX_API_KEY";
@@ -93,9 +94,11 @@ export const MinimaxDriver: ProviderDriver<MinimaxConfig> = {
     const apiUrl = input.config.url === DEFAULT_URL && local.url !== DEFAULT_URL
       ? local.url
       : input.config.url;
-    const models = local.defaultModel && MODELS.options.some((model) => model.id === local.defaultModel)
+    // MiniMax's own APIs serve every row; another address can serve anything.
+    const vendor = firstPartyVendor(apiUrl, { [DEFAULT_URL]: "minimax", [CN_URL]: "minimax-cn" });
+    const models = withCatalogVendor(local.defaultModel && MODELS.options.some((model) => model.id === local.defaultModel)
       ? { ...MODELS, default: local.defaultModel }
-      : MODELS;
+      : MODELS, vendor);
 
     return createOpenAIChatRuntime({
       input,

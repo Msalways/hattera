@@ -42,7 +42,7 @@ export function createRoutingPoolRoutes(deps: RoutingPoolDeps): RouteHandler {
     if (method === "GET") return json(res, 200, await syncedPool(deps, pool));
     if (!auth.scopes.includes("admin")) return json(res, 403, { error: "Only this installation's administrator can edit the model pool." });
     const body: unknown = await readBody(req, 256 * 1024).catch(() => undefined);
-    if (!isPatch(body)) return json(res, 400, { error: "Send { tiers?: string[], entries?: [{ instanceId, model, variant?, tier?, status? }] }." });
+    if (!isPatch(body)) return json(res, 400, { error: "Send { tiers?: string[], entries?: [{ instanceId, model, variant?, tier?, status?, vendor? }] }." });
     // Sync first, so an edit can name a model that only just appeared.
     await syncedPool(deps, pool);
     try {

@@ -56,10 +56,12 @@ describe("decodeCodexSelection", () => {
   });
 });
 
+const OFFICIAL_OPTIONS = STATIC_CODEX_MODELS.options.map((option) => ({ ...option, vendor: OFFICIAL_CODEX_PROVIDER }));
+
 describe("readCodexModelCatalog", () => {
   it("returns the static cloud fallback when there is no config or CLI probe", async () => {
     expect(await readCodexModelCatalog({ HOME: join(tmpdir(), "omb-codex-missing-home") })).toEqual(
-      STATIC_CODEX_MODELS,
+      { default: STATIC_CODEX_MODELS.default, options: OFFICIAL_OPTIONS },
     );
   });
 
@@ -74,8 +76,8 @@ describe("readCodexModelCatalog", () => {
     expect(catalog).toEqual({
       default: "gpt-fake-default",
       options: [
-        { id: "gpt-fake-default", label: "GPT Fake Default" },
-        { id: "gpt-page-two", label: "GPT Page Two" },
+        { id: "gpt-fake-default", label: "GPT Fake Default", vendor: OFFICIAL_CODEX_PROVIDER },
+        { id: "gpt-page-two", label: "GPT Page Two", vendor: OFFICIAL_CODEX_PROVIDER },
       ],
     });
   });
@@ -104,12 +106,22 @@ model = "GLM-5.2-mxfp4"
     });
 
     expect(catalog.default).toBe(encodeCodexSelection("omlx", "Qwen3.6-35B-A3B-bf16:qwen3-5-6-n-r-reasoning"));
-    expect(catalog.options.slice(0, STATIC_CODEX_MODELS.options.length)).toEqual(STATIC_CODEX_MODELS.options);
+    expect(catalog.options.slice(0, STATIC_CODEX_MODELS.options.length)).toEqual(OFFICIAL_OPTIONS);
     expect(catalog.options.filter((option) => option.custom).map((option) => option.id)).toEqual([
       encodeCodexSelection("omlx", "Qwen3.6-35B-A3B-bf16:qwen3-5-6-n-r-reasoning"),
       encodeCodexSelection("omlx", "GLM-5.2-mxfp4"),
     ]);
+    // A2: the person's own provider id is a label, not a vendor.
+    expect(catalog.options.filter((option) => option.custom).map((option) => option.vendor)).toEqual([undefined, undefined]);
     expect(catalog.options.find((option) => option.id.endsWith("GLM-5.2-mxfp4"))?.label).toBe("GLM-5.2-mxfp4 (oMLX)");
+  });
+
+  it("reports no vendor for the official rows when Codex sends OpenAI requests to another address (A2)", async () => {
+    const fromEnv = await readCodexModelCatalog({ HOME: join(tmpdir(), "omb-codex-missing-home"), OPENAI_BASE_URL: "https://gateway.example.test/v1" });
+    expect(fromEnv.options.filter((option) => option.vendor)).toEqual([]);
+    const home = scratchHome({ "config.toml": 'openai_base_url = "https://gateway.example.test/v1"\n' });
+    const fromConfig = await readCodexModelCatalog({ HOME: home });
+    expect(fromConfig.options.filter((option) => option.vendor)).toEqual([]);
   });
 
   it("keeps an official-looking model slug bound to its configured local provider", async () => {

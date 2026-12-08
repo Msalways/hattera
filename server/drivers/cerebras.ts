@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ModelCatalog, ProviderDriver } from "../contracts.ts";
 import { createOpenAIChatRuntime } from "./openai-chat.ts";
+import { firstPartyVendor, withCatalogVendor } from "./catalog-vendor.ts";
 
 // Cerebras serves open models on wafer-scale chips: same OpenAI chat
 // contract, several times the tokens per second of a GPU cloud.
@@ -57,8 +58,10 @@ export const CerebrasDriver: ProviderDriver<CerebrasConfig> = {
       if (config.model && !options.some((option) => option.id === config.model)) {
         options = [{ id: config.model, label: config.model }, ...options];
       }
-      return { default: options.some((option) => option.id === preferred) ? preferred : options[0].id, options };
+      return withCatalogVendor({ default: options.some((option) => option.id === preferred) ? preferred : options[0].id, options }, vendor);
     };
+    // Cerebras's own API serves every row; another address can serve anything.
+    const vendor = firstPartyVendor(config.url, { [DEFAULT_URL]: "cerebras" });
     let catalog = withConfiguredModel(DEFAULT_MODELS.options);
     const refreshModels = async () => {
       if (!apiKey) return;

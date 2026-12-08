@@ -13,6 +13,7 @@ import {
   bindHermesScreenshotCompat,
   fetchHermesAcpModels,
   hermesAcpModelId,
+  hermesModelVendor,
   hermesConfiguredModel,
 } from "./hermes.ts";
 
@@ -221,6 +222,17 @@ describe("hermesAcpModelId", () => {
 });
 });
 
+// A2: Hermes' own ids name the provider serving the model.
+describe("hermesModelVendor", () => {
+  it("reads the provider of Hermes' `<provider>:<model>` ids, never of a custom endpoint or an inject", () => {
+    expect(hermesModelVendor("openrouter:qwen/qwen3.8-max")).toBe("openrouter");
+    expect(hermesModelVendor("nous:hermes-fixture")).toBe("nous");
+    expect(hermesModelVendor("custom:hattera:fixture")).toBeUndefined();
+    expect(hermesModelVendor("omlx::local-fixture")).toBeUndefined();
+    expect(hermesModelVendor("no-provider")).toBeUndefined();
+  });
+});
+
 describe("fetchHermesAcpModels probe deadline", () => {
   const dirs: string[] = [];
   afterEach(async () => {
@@ -258,8 +270,8 @@ process.stdin.on("data", (chunk) => {
 `;
 
   const CATALOG = [
-    { id: "openrouter:qwen/qwen3.8-max", label: "OpenRouter · Qwen 3.8 Max", custom: true },
-    { id: "openrouter:beta", label: "openrouter:beta", custom: true },
+    { id: "openrouter:qwen/qwen3.8-max", label: "OpenRouter · Qwen 3.8 Max", custom: true, vendor: "openrouter" },
+    { id: "openrouter:beta", label: "openrouter:beta", custom: true, vendor: "openrouter" },
   ];
 
   function fakeCli(env: Record<string, string>, source = FAKE_CLI_SOURCE, name = "fake-hermes.ts"): { cli: string; env: Record<string, string> } {

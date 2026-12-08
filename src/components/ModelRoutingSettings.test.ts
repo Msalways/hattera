@@ -37,7 +37,7 @@ vi.mock("@/state/store", () => ({
 const { ModelRoutingSettings } = await import("./ModelRoutingSettings");
 
 const entry = (overrides: Partial<PoolEntry> & Pick<PoolEntry, "instanceId" | "model">): PoolEntry => ({
-  variant: "", vendor: "vendor-x", tier: "standard", tierSource: "suggested", tierBasis: "price", check: false, status: "in_pool", place: "host",
+  variant: "", vendor: "vendor-x", vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "price", check: false, status: "in_pool", place: "host",
   addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, ...overrides,
 });
 const role = (overrides: Partial<RolePolicy> & Pick<RolePolicy, "roleId" | "defaultTier">): RolePolicy => ({
@@ -63,7 +63,8 @@ function fakeServer(path: string, method: string, body: any): unknown {
   if (path === "/api/routing/pool" && method === "PATCH") {
     for (const edit of body.entries ?? []) {
       pool.entries = pool.entries.map((item) => item.instanceId === edit.instanceId && item.model === edit.model && item.variant === (edit.variant ?? "")
-        ? { ...item, ...(edit.tier ? { tier: edit.tier, tierSource: "owner" as const, tierBasis: "owner" as const, check: false } : {}), ...(edit.status ? { status: edit.status } : {}) }
+        ? { ...item, ...(edit.tier ? { tier: edit.tier, tierSource: "owner" as const, tierBasis: "owner" as const, check: false } : {}), ...(edit.status ? { status: edit.status } : {}),
+          ...(edit.vendor !== undefined ? { vendor: edit.vendor, vendorSource: edit.vendor === null ? "engine" as const : "owner" as const } : {}) }
         : item);
     }
     pool = { ...pool, version: pool.version + 1 };
@@ -95,7 +96,7 @@ beforeEach(async () => {
     tiers: ["economy", "standard", "premium"],
     entries: [
       entry({ instanceId: "engine-1", model: "model-priced", tierBasis: "price" }),
-      entry({ instanceId: "engine-1", model: "model-unpriced", tierBasis: "no_price", check: true }),
+      entry({ instanceId: "engine-1", model: "model-unpriced", tierBasis: "no_price", check: true, vendor: null }),
       entry({ instanceId: "engine-2", model: "model-free", tier: "economy", tierBasis: "free" }),
       entry({ instanceId: "engine-2", model: "model-mine", tier: "premium", tierSource: "owner", tierBasis: "owner" }),
       entry({ instanceId: "engine-2", model: "model-gone", tier: "economy", available: false, unavailableReason: "engine engine-2 is not ready" }),
@@ -185,6 +186,36 @@ describe("Model routing settings", () => {
     expect(poolRow("model-free").textContent).toContain("Engine Two");
     expect(poolRow("model-gone").textContent).toContain("engine engine-2 is not ready");
     expect(poolRow("model-free").textContent).toContain("This computer");
+  });
+
+  // A2: unknown vendors stay visible, and the owner sets or corrects one.
+  it("marks an entry with no vendor as unknown and says vendor neutrality and verifier diversity do not apply to it", () => {
+    expect(poolRow("model-unpriced").querySelector("[data-pool-vendor]")!.textContent).toContain("Vendor unknown");
+    expect(poolRow("model-priced").querySelector("[data-pool-vendor]")!.textContent).toContain("vendor-x");
+    expect(poolRow("model-priced").textContent).not.toContain("set by you");
+    const note = q("[data-pool-unknown-note]")!.textContent!;
+    expect(note).toContain("Vendor neutrality and verifier diversity do not apply");
+  });
+
+  it("sets a vendor with the pool's vendors as suggestions, then hands it back to the engine", async () => {
+    expect(qa("datalist option").map((option) => option.getAttribute("value"))).toEqual(["vendor-x"]);
+    await click(button(poolRow("model-unpriced"), "Set vendor"));
+    const input = poolRow("model-unpriced").querySelector<HTMLInputElement>("input")!;
+    expect(input.getAttribute("aria-label")).toBe("Vendor of model-unpriced");
+    expect(input.getAttribute("list")).toBe(q("datalist")!.id);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "  vendor-y ");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(button(poolRow("model-unpriced"), "Save"));
+    expect(patches("/api/routing/pool")).toEqual([{ entries: [{ instanceId: "engine-1", model: "model-unpriced", variant: "", vendor: "vendor-y" }] }]);
+    expect(poolRow("model-unpriced").querySelector("[data-pool-vendor]")!.textContent).toContain("vendor-y (set by you)");
+    // Every in-pool entry now has a vendor: the note is gone, the suggestions grow.
+    expect(q("[data-pool-unknown-note]")).toBeNull();
+    expect(qa("datalist option").map((option) => option.getAttribute("value"))).toEqual(["vendor-x", "vendor-y"]);
+    await click(button(poolRow("model-unpriced"), "Use the engine's"));
+    expect(patches("/api/routing/pool")[1]).toEqual({ entries: [{ instanceId: "engine-1", model: "model-unpriced", variant: "", vendor: null }] });
+    expect(poolRow("model-unpriced").querySelector("[data-pool-vendor]")!.textContent).toContain("Vendor unknown");
   });
 
   it("removes an entry through the pool API and shows it under Removed; restores it the same way", async () => {

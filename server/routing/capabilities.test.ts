@@ -110,15 +110,17 @@ describe("engineCapability", () => {
       .toMatchObject({ state: "unavailable", reason: "CLI not found" });
   });
 
-  it("takes vendors and the context window from the catalog", () => {
+  it("takes vendors from the catalog's vendor field and the context window from the catalog", () => {
     const record = engineCapability(engine({
       models: {
         default: "b/model-two",
         options: [
-          { id: "a/model-one", label: "One", provider: "vendor-b" },
-          { id: "b/model-two", label: "Two", provider: "vendor-a", contextWindow: 200_000 },
-          { id: "c/model-three", label: "Three", provider: "vendor-b" },
+          { id: "a/model-one", label: "One", vendor: "vendor-b" },
+          { id: "b/model-two", label: "Two", vendor: "vendor-a", contextWindow: 200_000 },
+          { id: "c/model-three", label: "Three", vendor: "vendor-b" },
           { id: "d/model-four", label: "Four" },
+          // A picker badge is not a vendor: only the vendor field counts.
+          { id: "e/model-five", label: "Five", provider: "route-c" },
         ],
       },
     }), { sessionModelSwitch: "unsupported" });

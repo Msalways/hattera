@@ -134,9 +134,12 @@ export function hostedModelPolicy(dataDirectory: string, env: NodeJS.ProcessEnv 
     },
     decorate(instance: ProviderInstance): ProviderInstance {
       const models = assigned(instance.instanceId);
+      // The admin's catalog names the upstream provider each list is served
+      // by through the company gateway: that key is the models' vendor.
+      const vendor = providerOf(instance.instanceId);
       return {
         ...instance,
-        models: { default: models[0], options: models.map(id => ({ id, label: id })) },
+        models: { default: models[0], options: models.map(id => ({ id, label: id, ...(vendor ? { vendor } : {}) })) },
         refreshModels: async () => {},
         installRuntime: undefined, startAuthentication: undefined, getAuthentication: undefined,
         completeAuthentication: undefined, cancelAuthentication: undefined, signOut: undefined,

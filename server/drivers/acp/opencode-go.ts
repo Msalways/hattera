@@ -153,10 +153,16 @@ function parseOpenCodeModels(stdout: string): ParsedModels {
         )).map(([id]) => ({ id, label: labelForModel(id) }))
       : undefined;
     seen.add(slug);
+    const local = localModelRecord(record);
+    // OpenCode names the provider serving each model: the record's
+    // providerID, and the header's `providerID/modelID` form itself. A
+    // model on this machine is the person's own setup, so no vendor.
+    const vendor = local ? "" : typeof record.providerID === "string" && record.providerID.trim() ? record.providerID.trim() : provider;
     options.push({
       id: slug,
       label: `${providerLabel(provider)} · ${name}`,
-      ...(localModelRecord(record) ? { custom: true, loaded: true } : {}),
+      ...(local ? { custom: true, loaded: true } : {}),
+      ...(vendor ? { vendor } : {}),
       ...(contextWindow ? { contextWindow } : {}),
       ...(variants ? { variants } : {}),
     });
@@ -239,7 +245,9 @@ export function catalogFromOpenCodeSession(result: unknown): { options: ModelCat
     // provider comes from the id either way.
     const raw = names.get(id)?.trim() ?? "";
     const name = (raw.includes("/") ? raw.slice(raw.indexOf("/") + 1) : raw).trim() || labelForModel(id.slice(separator + 1));
-    return { id, label: `${providerLabel(id.slice(0, separator))} · ${name}` };
+    // The value is OpenCode's own `providerID/modelID` reference.
+    const vendor = id.slice(0, separator);
+    return { id, label: `${providerLabel(vendor)} · ${name}`, ...(vendor ? { vendor } : {}) };
   });
   return options.length
     ? { options, current: typeof (model as any).currentValue === "string" ? (model as any).currentValue : null }

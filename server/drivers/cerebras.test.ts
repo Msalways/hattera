@@ -48,9 +48,9 @@ describe("Cerebras provider", () => {
     await instance.refreshModels?.();
     expect(instance.models.default).toBe("private-model");
     expect(instance.models.options).toEqual([
-      { id: "private-model", label: "private-model" },
-      { id: "gpt-oss-120b", label: "GPT OSS 120B", contextWindow: 65536 },
-      { id: "brand-new-model", label: "brand-new-model" },
+      { id: "private-model", label: "private-model", vendor: "cerebras" },
+      { id: "gpt-oss-120b", label: "GPT OSS 120B", contextWindow: 65536, vendor: "cerebras" },
+      { id: "brand-new-model", label: "brand-new-model", vendor: "cerebras" },
     ]);
     expect(fetcher.mock.calls[0]).toMatchObject(["https://api.cerebras.ai/v1/models", {
       headers: { authorization: "Bearer fixture-key" }, redirect: "error",

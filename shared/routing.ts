@@ -33,8 +33,8 @@ export interface EngineCapability {
   instanceId: string;
   /** Data, never ranked. */
   driverKind: string;
-  /** Distinct upstream provider ids the instance's model catalog names,
-   * sorted. Null when the catalog names none. */
+  /** Distinct vendors the instance's model catalog reports for its models
+   * (catalog option `vendor`), sorted. Null when the catalog reports none. */
   vendors: string[] | null;
   needsLogin: LoginNeed | null;
   state: EngineState;
@@ -96,6 +96,9 @@ export type PoolTierBasis = "free" | "price" | "no_price" | "owner";
 export type PoolTierSource = "suggested" | "owner";
 export type PoolEntryStatus = "in_pool" | "removed_by_owner";
 export type PoolAddedReason = "seed" | "catalog_new" | "migration";
+/** Who set an entry's vendor: the engine's catalog (refreshed on every
+ * sync), or the owner (kept until the owner hands it back). */
+export type PoolVendorSource = "engine" | "owner";
 
 /** The selection a pool entry stands for. `variant` is "" for the model
  * itself. */
@@ -106,8 +109,11 @@ export interface PoolKey {
 }
 
 export interface PoolEntry extends PoolKey {
-  /** The upstream provider the catalog names, or null. Data, never ranked. */
+  /** The upstream provider serving the model: what the engine reports, or
+   * the owner's own value. Null when neither says; vendor neutrality and
+   * verifier diversity then do not apply to the entry. Data, never ranked. */
   vendor: string | null;
+  vendorSource: PoolVendorSource;
   tier: string;
   tierSource: PoolTierSource;
   tierBasis: PoolTierBasis;
@@ -132,10 +138,12 @@ export interface PoolResponse {
   entries: PoolEntry[];
 }
 
-/** PATCH /api/routing/pool: owner edits. Each entry change names its key. */
+/** PATCH /api/routing/pool: owner edits. Each entry change names its key.
+ * `vendor` sets the owner's vendor for the entry; null hands the vendor back
+ * to the engine's catalog. */
 export interface PoolPatch {
   tiers?: string[];
-  entries?: Array<Partial<Pick<PoolKey, "variant">> & Pick<PoolKey, "instanceId" | "model"> & { tier?: string; status?: PoolEntryStatus }>;
+  entries?: Array<Partial<Pick<PoolKey, "variant">> & Pick<PoolKey, "instanceId" | "model"> & { tier?: string; status?: PoolEntryStatus; vendor?: string | null }>;
 }
 
 // ── Roles, tiers and the lead's selection (P1-11) ──────────────────────
