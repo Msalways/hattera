@@ -5,6 +5,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { taskThreadsEnabled } from "./config.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import { classifyContinuable, makeCapContinuationSubscriber, writeTurnHandoff } from "./turn-continuation.ts";
 
@@ -212,6 +213,9 @@ describe("the harness's reportsToRequester", () => {
   function owed(watch: Record<string, unknown>, rooms: string[] = []): boolean {
     const context = vm.createContext({
       delegationWatch: new Map([["work", watch]]), awaitedAsks: new Set(), roomHandoffs: { nodes: new Map() },
+      // Task threads off (the default): no room thread's lead is woken with
+      // a run's card (1b-07), so a room's delegation reports to no one.
+      taskThreadsEnabled, cfg: {},
       store: {
         botByThread: (threadId: string) => threadId === "chief-dm" ? { id: "chief" } : undefined,
         groupByThread: (threadId: string) => rooms.includes(threadId) ? { id: `group-${threadId}` } : undefined,

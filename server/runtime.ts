@@ -5937,6 +5937,7 @@ const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
   },
 }, Date.now, roomHandoffLimits(cfg));
 activeCoordinationForThread = threadId => roomHandoffs.activeDirect(threadId);
+onHandoffRunEnded(postEndedHandoffRunCard);
 const groupUsageReader = new GroupUsageReader(DATA_DIR);
 try { groupUsageReader.refresh(); } catch { /* accounting must not block startup */ }
 /** Where the person stopped reading a conversation: its newest message now.
@@ -10064,8 +10065,9 @@ function delegationRunOf(threadId: string): Run | null {
 
 // 1b-07: a run delegated from a room thread whose handoff ended before its
 // turn ran (dropped, expired, refused, discarded on Stop) still posts its
-// card there; nothing else would tell the thread.
-onHandoffRunEnded((run, sourceStopped) => {
+// card there; nothing else would tell the thread. Registered with the spine
+// beside roomHandoffs, whose ended handoffs are what end such a run.
+function postEndedHandoffRunCard(run: Run, sourceStopped: boolean): void {
   const spine = currentRoutingSpine();
   const worker = run.botId ? store.bot(run.botId) : undefined;
   if (!spine || !worker || !run.threadId) return;
@@ -10087,7 +10089,7 @@ onHandoffRunEnded((run, sourceStopped) => {
   // As in a one-to-one conversation, a handoff that never ran wakes its
   // lead, unless the lead's own turn did not finish (discardDelegations).
   if (!sourceStopped) wakeRoomThreadLead(room, roomThreadId, worker.name, `the run ${run.status} before it started: ${why}`);
-});
+}
 
 /** A run the lead delegated from the room task thread `roomThreadId` has
  * ended, and its result card is in the thread: the room's lead resumes there
