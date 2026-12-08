@@ -9,6 +9,7 @@
 // this file touches that module's bindings only inside functions so the
 // import cycle is harmless whichever file is loaded first.
 import { spawn, type ChildProcess } from "node:child_process";
+import { homedir } from "node:os";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -160,6 +161,16 @@ export function installedChrome(toolsDir = UI_TOOLS_DIR, platform: NodeJS.Platfo
   return null;
 }
 
+/** On Windows, agent-browser puts Chrome for Testing under the profile folder
+ * the system reports (Rust's dirs::home_dir asks the Known Folder API and
+ * ignores USERPROFILE), so the tools directory's USERPROFILE does not move it.
+ * Look there too; null elsewhere or when it is not there either. */
+export function windowsProfileChrome(parentEnv: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | null {
+  if (platform !== "win32") return null;
+  const profile = parentEnv.USERPROFILE?.trim() || homedir();
+  return installedChrome(profile, platform);
+}
+
 /** OMB_AGENT_BROWSER_PATH, then the tools directory, then PATH; otherwise the
  * pinned download, verified by size and SHA-256. Chrome follows the same rule
  * with AGENT_BROWSER_EXECUTABLE_PATH. Both land once under UI_TOOLS_DIR. */
@@ -185,7 +196,7 @@ export async function ensureUiBrowser(
     const started = Date.now();
     await ensureChrome(binary, { env: sessionEnv({ home: toolsDir, session: "omb-ui-install", chrome: null }, parentEnv), log });
     log(`Chrome ready in ${Date.now() - started}ms`);
-    chrome = installedChrome(toolsDir);
+    chrome = installedChrome(toolsDir) ?? windowsProfileChrome(parentEnv);
     if (!chrome) log("no Chrome for Testing under the tools directory; the session will use the browser agent-browser finds itself");
   }
   return { binary, chrome };
