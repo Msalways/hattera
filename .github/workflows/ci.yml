@@ -112,6 +112,14 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      # The collaboration e2e files build server/testing/fake-peer-network.go.
+      # The Ubuntu and Windows runner images ship a Go toolchain; the macOS
+      # image does not put one on PATH (as in private-network.yml).
+      - if: matrix.os == 'macos-latest'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: network/go.mod
+          cache-dependency-path: network/go.sum
       - run: pnpm install --frozen-lockfile
       - name: Prepare Electron test runtime
         # Electron lazily downloads its runtime on first import. Resolve it
