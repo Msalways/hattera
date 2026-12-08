@@ -712,7 +712,7 @@ import { withRoomThreadFields, type RoomThreadHost } from "./routing/room-thread
 import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
 import { LEAD_ROLE } from "./routing/roles.ts";
 import {
-  askFailedText, askSelectionProblem, capacityWaitExpiredText, leadAskOf, leadAskRefusal, parseAskRouting, routeAsk, ROUTING_OUTSIDE_ASK, type RoutedAsk,
+  admitLeadAsk, askFailedText, askSelectionProblem, capacityWaitExpiredText, leadAskOf, parseAskRouting, ROUTING_OUTSIDE_ASK, type RoutedAsk,
 } from "./routing/room-asks.ts";
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
@@ -15668,9 +15668,11 @@ function startGroupTurn(
   }
   // 1b-04 (D6): in a task, decision or question thread a chat message that
   // names nobody goes to the room's lead only (with no lead among the
-  // members, to the room's default responder). Read before anything is
-  // written: a record that cannot be read refuses the send.
+  // members, to the room's default responder). When the thread's record or
+  // the lead role cannot be read, the room's usual responders answer and
+  // the thread says why, below the message.
   let threadLead: BotRecord | undefined;
+  let threadRecordError: string | undefined;
   if (!group.dm && channelMode === "chat") {
     try {
       if (isWorkThread(threadId)) {
@@ -15678,7 +15680,7 @@ function startGroupTurn(
         threadLead = availableMembers.find((member) => leads.includes(member.id));
       }
     } catch (error) {
-      throw Object.assign(new Error(`this thread's record could not be read: ${error instanceof Error ? error.message : String(error)}`), { status: 503 });
+      threadRecordError = error instanceof Error ? error.message : String(error);
     }
   }
   // An Auto room may ask the decision model who answers. It reads the room
@@ -15731,6 +15733,10 @@ function startGroupTurn(
         via: options.via,
         sender: options.sender,
       });
+  if (threadRecordError) {
+    store.appendMessage(threadId, { role: "bot", kind: "activity",
+      tool: { name: `This thread's record could not be read (${threadRecordError}), so the room's usual responder answers instead of the lead`, ok: false } });
+  }
   // Admitted (see startTurn): the room's speakers are booked to this sender.
   if (options.trigger) turnTriggers.set(threadId, options.trigger);
   const titled = group.dm ? null : store.titleGroupTaskFromFirstMessage(group.id, text, threadId);
@@ -20347,20 +20353,19 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               return json(res, 503, { error: `This thread's record could not be read, so nothing was sent: ${error instanceof Error ? error.message : String(error)}` });
             }
             if (leads) {
-              const refusal = leadAskRefusal(internalSender.id, leads);
-              if (refusal) return json(res, 403, { error: refusal });
               const spine = currentRoutingSpine()!;
-              let routed: ReturnType<typeof routeAsk>;
+              let admitted: Awaited<ReturnType<typeof admitLeadAsk>>;
               try {
-                const world = await spineRouterWorld(spine);
-                routed = routeAsk(targets.map(target => ({ id: target.botId, name: store.bot(target.botId)!.name })), askRouting.value, world, spineRoles(spine),
-                  { botId: internalSender.id, selection: roomRunSelection(address.threadId, internalSender.id) ?? leadOwnSelection(internalSender, address.threadId) }, engineFactsOf);
+                admitted = await admitLeadAsk({ threadId: destinationThread, senderId: internalSender.id, leadBots: leads,
+                  bots: targets.map(target => ({ id: target.botId, name: store.bot(target.botId)!.name })), routing: askRouting.value,
+                  world: () => spineRouterWorld(spine), roles: spineRoles(spine), facts: engineFactsOf,
+                  requester: { botId: internalSender.id, selection: roomRunSelection(address.threadId, internalSender.id) ?? leadOwnSelection(internalSender, address.threadId) } });
               } catch (error) {
                 return json(res, 503, { error: `The ask could not be routed, so nothing was sent: ${error instanceof Error ? error.message : String(error)}` });
               }
               requireActiveInternalCapability();
-              if (!routed.ok) return json(res, 409, { error: routed.error });
-              askRoutes = routed.value;
+              if (!admitted.ok) return json(res, admitted.status, { error: admitted.error });
+              askRoutes = admitted.value;
             }
           }
           if (askRouting.value && !askRoutes) return json(res, 400, { error: ROUTING_OUTSIDE_ASK });

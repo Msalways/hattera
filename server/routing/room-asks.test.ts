@@ -13,7 +13,7 @@ import type { EngineCapability, PoolEntry, PoolResponse, RolePolicy } from "../.
 import { candidateId } from "./lead-routing.ts";
 import { createModelChangeLedger } from "./model-changes.ts";
 import {
-  askFailedText, askSelectionProblem, capacityWaitExpiredText, createRoomAsks, leadAskOf, leadAskRefusal, parseAskRouting, routeAsk, type RoomAsks,
+  admitLeadAsk, askFailedText, askSelectionProblem, capacityWaitExpiredText, createRoomAsks, leadAskOf, leadAskRefusal, parseAskRouting, routeAsk, type RoomAsks,
 } from "./room-asks.ts";
 import { createRoomTurns, resolveRoomTurn, type RoomTurns } from "./room-turns.ts";
 import { createRouteDecisionStore } from "./route-decisions.ts";
@@ -86,6 +86,16 @@ describe("routing a lead's ask (1b-04)", () => {
     expect(leadAskRefusal("lead", ["lead"])).toBeNull();
     expect(leadAskRefusal("builder", ["lead"])).toMatch(/^Only the room's lead asks teammates/);
     expect(leadAskRefusal("builder", [])).toMatch(/^Only the room's lead asks teammates/);
+  });
+
+  it("admits an ask from the lead with every bot routed; refuses anyone else before reading the router's world", async () => {
+    let worldReads = 0;
+    const input = { threadId: "thread-t", leadBots: ["lead"], bots: [builder], routing: null, roles, requester: lead, facts,
+      world: async () => { worldReads += 1; return world; } };
+    expect(await admitLeadAsk({ ...input, senderId: "builder" })).toEqual({ ok: false, status: 403, error: expect.stringMatching(/^Only the room's lead asks teammates/) });
+    expect(worldReads).toBe(0);
+    expect(await admitLeadAsk({ ...input, senderId: "lead" })).toMatchObject({ ok: true, value: [{ botId: "builder", source: "router_top" }] });
+    expect(await admitLeadAsk({ ...input, senderId: "lead", routing: { tier: "no-such-tier" } })).toMatchObject({ ok: false, status: 409 });
   });
 
   it("reads the routing fields of the internal body", () => {

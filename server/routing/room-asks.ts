@@ -212,6 +212,33 @@ export function leadAskRefusal(senderId: string, leadBots: readonly string[]): s
     : "Only the room's lead asks teammates in a task, decision or question thread. Answer here, or ask the lead to bring someone in.";
 }
 
+/** A coordinate_bots call into a task, decision or question thread. */
+export interface LeadAskInput {
+  threadId: string;
+  senderId: string;
+  /** The bots bound to the lead role. */
+  leadBots: readonly string[];
+  bots: ReadonlyArray<{ id: string; name: string }>;
+  routing: AskRouting | null;
+  /** The router's world, read only once the sender may ask. */
+  world: () => Promise<RouterWorld>;
+  roles: readonly RolePolicy[];
+  requester: RouteRequesterInfo;
+  facts: FactsOf;
+}
+
+/** The ask hook of the coordinate_bots handler: whether the call is
+ * accepted as a lead's ask, with every asked bot routed, or why not (the
+ * status to answer with). Everything that may refuse an ask before it is
+ * enqueued belongs here, so the handler keeps one site (a discussion
+ * budget, 1b-05, adds its check here). */
+export async function admitLeadAsk(input: LeadAskInput): Promise<{ ok: true; value: RoutedAsk[] } | { ok: false; status: 403 | 409; error: string }> {
+  const refusal = leadAskRefusal(input.senderId, input.leadBots);
+  if (refusal) return { ok: false, status: 403, error: refusal };
+  const routed = routeAsk(input.bots, input.routing, await input.world(), input.roles, input.requester, input.facts);
+  return routed.ok ? routed : { ok: false, status: 409, error: routed.error };
+}
+
 export const ROUTING_OUTSIDE_ASK = "tier, selection and reason route a lead's ask in a task, decision or question thread; leave them out here.";
 
 // ── Dispatch ────────────────────────────────────────────────────────────
