@@ -177,8 +177,10 @@ function saveReceipts(): void {
 }
 
 /** Record one terminal outcome. Newest first; pruned by count and age so the
- * drawer can never grow without bound. */
-export function recordDelegationReceipt(receipt: Omit<DelegationReceipt, "finishedAt"> & { finishedAt?: number }): void {
+ * drawer can never grow without bound. `sourceStopped`: the handoff was
+ * discarded because the turn that queued it did not finish (the person's
+ * Stop, or a failure); its requester is not woken for it. */
+export function recordDelegationReceipt(receipt: Omit<DelegationReceipt, "finishedAt"> & { finishedAt?: number }, sourceStopped = false): void {
   const now = Date.now();
   const bounded: DelegationReceipt = {
     id: receipt.id,
@@ -198,7 +200,7 @@ export function recordDelegationReceipt(receipt: Omit<DelegationReceipt, "finish
     .slice(0, MAX_RECEIPTS);
   saveReceipts();
   // A delegated run (P1-08) whose handoff ended without its turn running ends too.
-  noteHandoffEnded(bounded.id, bounded.status, bounded.result);
+  noteHandoffEnded(bounded.id, bounded.status, bounded.result, sourceStopped);
 }
 
 export function findDelegationReceipt(id: string): DelegationReceipt | null {
@@ -698,7 +700,7 @@ export function discardDelegations(bus: CommsBus, threadId: string): void {
       toBotName: bus.store.bot(item.toBotId)?.name ?? item.toBotId,
       status: "dropped",
       result: "the delegating turn did not finish",
-    });
+    }, true);
   }
   if (!dropped.length) return;
   const from =

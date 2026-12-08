@@ -196,18 +196,19 @@ export function settleDelegatedRun(threadId: string, outcome: WorkerOutcome): Se
   return guarded(`could not finish the run of thread ${threadId}`, null, (spine) => spine.delegations.settle(threadId, outcome));
 }
 
-let handoffRunEnded: ((run: Run) => void) | null = null;
+let handoffRunEnded: ((run: Run, sourceStopped: boolean) => void) | null = null;
 
 /** 1b-07: the runtime is told of each run a handoff ended without its turn
- * running, so a run delegated from a room thread still posts its card. */
-export function onHandoffRunEnded(listener: (run: Run) => void): void {
+ * running, so a run delegated from a room thread still posts its card.
+ * `sourceStopped`: the turn that queued it did not finish (recordDelegationReceipt). */
+export function onHandoffRunEnded(listener: (run: Run, sourceStopped: boolean) => void): void {
   handoffRunEnded = listener;
 }
 
 /** A handoff reached a terminal receipt; one that never ran ends its run. */
-export function noteHandoffEnded(handoffId: string, status: string, why: string | undefined): void {
+export function noteHandoffEnded(handoffId: string, status: string, why: string | undefined, sourceStopped = false): void {
   const ended = guarded(`could not end the run of handoff ${handoffId}`, null, (spine) => spine.delegations.handoffEnded(handoffId, status, why));
-  if (ended) handoffRunEnded?.(ended);
+  if (ended) handoffRunEnded?.(ended, sourceStopped);
 }
 
 /** Runtime hook for a turn's error. A quota-class error on an engine
