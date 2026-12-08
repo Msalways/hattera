@@ -146,18 +146,18 @@ screenshot; it is not one of the required checks.
 
 ## Thinking timer across thread switches
 
-`scripts/testing/thinking-timer-ui.e2e.test.ts` holds the working row's
-elapsed readout to the server's `turnStartedAt` stamp. It launches the full
+`scripts/testing/thinking-timer-ui.e2e.test.ts` holds a held turn's
+in-flight row to the server's `turnStartedAt` stamp. It launches the full
 app with the fake engine in `hang` mode, so a sent turn stays officially in
 flight and the bot stays busy with no reply arriving. A second thread is
 created through the same `POST /api/bots/:id/tasks` the sidebar's
 **New thread** dispatches, the bot's thread list is expanded through its
-chevron, and the test switches to the idle thread and back mid-turn. The
-readout before the switch, the readout after the return, and the stamp on
-the wire are compared: the count must resume from the stamp (13+ seconds
-in), never from the moment of re-selection, and the stamp itself must not
-move while the turn runs. A screenshot of the anchored readout is kept as
-evidence.
+chevron, and the test switches to the idle thread and back mid-turn. Since
+the live-turn rework a 1:1 turn shows one neutral "Working…" anchor before
+its first content and no elapsed timer, so the 1:1 case checks that the
+anchor is there before the switch and after the return, that no timer
+appears, and that the stamp on the wire never moves while the turn runs. A
+screenshot is kept as evidence.
 
 Groups never showed the readout at all — their turns run on the group's
 busy slot, not on a member's task, so there was no stamp to count from.
@@ -167,7 +167,8 @@ creation dispatches (with setup completed, so the composer is live at
 once), a message routes to the default responder, and the group's claim
 of its speaker — the `busyBotId` transition the server stamps as
 `turnStartedAt` on the group, cleared again when the group goes idle —
-must appear in the readout. The test switches to the member's 1:1 thread
+must appear in the readout, in the shared duration format (`42 sec`,
+`1 min 5 sec`). The test switches to the member's 1:1 thread
 and back mid-turn and holds the resumed readout to the same claim stamp,
 keeping a second screenshot.
 
