@@ -267,6 +267,31 @@ export interface RunsResponse {
   runs: RunView[];
 }
 
+// ── Spine health (phase 1 follow-up: store errors made visible) ────────
+
+/** The spine hooks that read or write hattera.db (server/routing/spine.ts). */
+export type SpineOperation =
+  | "session-started" | "usage-fields" | "owns-thread" | "selects-turn" | "delegated-run" | "run-starting"
+  | "run-tokens" | "run-settle" | "handoff-ended" | "turn-error" | "room-plan" | "room-run-start"
+  | "room-run-end" | "running-sessions" | "room-run-selection" | "room-usage-selection" | "lead-turn"
+  | "model-change";
+
+/** GET /api/routing/health: hattera.db failures behind the spine's hooks
+ * since this server started the spine. "failing" while an operation's last
+ * call failed; "recovered" once each has worked again. */
+export interface SpineHealthResponse {
+  status: "ok" | "failing" | "recovered";
+  failures: number;
+  firstFailureAt: number | null;
+  lastFailureAt: number | null;
+  lastOperation: SpineOperation | null;
+  /** "must": the operation failed visibly; "may": it went on, recorded. */
+  lastKind: "must" | "may" | null;
+  lastMessage: string | null;
+  failingOperations: SpineOperation[];
+  recoveredAt: number | null;
+}
+
 // ── The routing report (P1-25) ─────────────────────────────────────────
 
 /** Where a report's window starts: the date asked for, hattera.db's first

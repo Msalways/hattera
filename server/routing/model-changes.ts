@@ -11,7 +11,8 @@
 //
 // While the routing spine is off there is no hattera.db: the setters run
 // exactly as before and nothing is recorded. The store write comes first; a
-// row that cannot be written is logged and never undoes or fails the change
+// row that cannot be written is logged, recorded in the spine's health
+// (a "may" failure), and never undoes or fails the change
 // a person or the runtime made.
 //
 // The v1 import (run at every spine start, keyed by scope and id, so each
@@ -26,6 +27,7 @@ import { ulid } from "../hdb/ulid.ts";
 import type { ModelSelection } from "../contracts.ts";
 import type { BotRecord, Store } from "../store.ts";
 import type { PoolStore } from "./pool.ts";
+import { recordSpineFailure, recordSpineSuccess } from "./spine-health.ts";
 import { inTransaction } from "./transaction.ts";
 
 export type ModelChangeScope = "run" | "thread" | "bot" | "workspace" | "lead";
@@ -245,8 +247,13 @@ export function createModelChanges(deps: {
         rows.push({ scope: after.scope, scopeId: after.scopeId, from, to: after.selection, source: origin.source, actor: origin.actor, reason: origin.reason ?? null, runId: origin.runId ?? null });
       }
       ledger.append(rows);
+      recordSpineSuccess("model-change");
     } catch (error) {
-      console.error(`[routing-spine] could not record a ${origin.source} model change: ${error instanceof Error ? error.message : String(error)}`);
+      // May: the change itself is applied (bots.json); only its ledger row
+      // is missing. Recorded in the spine's health so the owner sees it.
+      const message = `could not record a ${origin.source} model change: ${error instanceof Error ? error.message : String(error)}`;
+      recordSpineFailure("model-change", "may", message);
+      console.error(`[routing-spine] ${message}`);
     }
     return result;
   }

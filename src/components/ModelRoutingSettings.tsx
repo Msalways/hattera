@@ -1,12 +1,14 @@
 // P1-20: Settings, Model routing. Offered only while the routing spine runs
-// (features.routingSpine): the model pool by tier, the roles, the lead's
-// selection and backups, and the runs.
+// (features.routingSpine): the spine's health when hattera.db failed, the
+// model pool by tier, the roles, the lead's selection and backups, and the
+// runs.
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
 import type { PoolResponse, RolesResponse } from "../../shared/routing";
 import { ModelPoolSettings, errorText } from "./ModelPoolSettings";
 import { LeadSelectionSettings, RoutingRolesSettings } from "./RoutingRolesSettings";
+import { RoutingHealthNotice } from "./RoutingHealthNotice";
 import { RoutingRunsSettings } from "./RoutingRunsSettings";
 import { Card } from "./SettingsPrimitives";
 
@@ -33,17 +35,23 @@ export function ModelRoutingSettings() {
     setPool(next);
     loadRoles().catch((cause: unknown) => setError(errorText(cause)));
   };
+  // The spine's health leads the page whether or not the rest loaded: a
+  // hattera.db that cannot be read is the likely reason it did not.
   if (!pool || !roles) {
     return (
-      <Card title={t("settings.routing.pool.title")}>
-        {error
-          ? <p role="alert" className="text-[12px] text-danger">{t("settings.routing.loadError", { error })}</p>
-          : <p className="text-[12px] text-ink-secondary">{t("settings.routing.loading")}</p>}
-      </Card>
+      <div className="space-y-4">
+        <RoutingHealthNotice />
+        <Card title={t("settings.routing.pool.title")}>
+          {error
+            ? <p role="alert" className="text-[12px] text-danger">{t("settings.routing.loadError", { error })}</p>
+            : <p className="text-[12px] text-ink-secondary">{t("settings.routing.loading")}</p>}
+        </Card>
+      </div>
     );
   }
   return (
     <div className="space-y-4">
+      <RoutingHealthNotice />
       {error && <p role="alert" className="text-[12px] text-danger">{t("settings.routing.loadError", { error })}</p>}
       <ModelPoolSettings pool={pool} onChange={poolChanged} />
       <RoutingRolesSettings roles={roles} onChange={setRoles} />

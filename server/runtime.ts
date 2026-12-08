@@ -563,7 +563,7 @@ import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
   currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, stopRoutingSpine, type RoutingSpine,
-  endRoomRun, onHandoffRunEnded, planRoomTurn, roomRunSelection, runningRunSessions, startRoomRun,
+  endRoomRun, onHandoffRunEnded, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText,
 } from "./routing/spine.ts";
 import { endWhenStopped, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurnPlan } from "./routing/room-turns.ts";
 import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
@@ -719,6 +719,8 @@ import {
   admitLeadAsk, askFailedText, askSelectionProblem, capacityWaitExpiredText, leadAskOf, parseAskRouting, ROUTING_OUTSIDE_ASK, type RoutedAsk,
 } from "./routing/room-asks.ts";
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
+import { createRoutingHealthRoutes } from "./routes/routing-health.ts";
+import { recordSpineFailure, spineHealth } from "./routing/spine-health.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
 import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts";
 import { createTokenLedgerRoutes } from "./routes/token-ledger.ts";
@@ -4343,7 +4345,12 @@ modelChanges.change({ source: "migration", actor: "hosted-reconcile", reason: "t
 const hostedPinSpine = currentRoutingSpine();
 if (hostedModels && hostedPinSpine) {
   try { hostedModels.recordTierPin(hostedPinSpine.modelChanges); }
-  catch (error) { console.error(`[routing-spine] could not record the hosted tier pin: ${error instanceof Error ? error.message : String(error)}`); }
+  catch (error) {
+    // May, like every model change's ledger row: the pin itself applies.
+    const message = `could not record the hosted tier pin: ${error instanceof Error ? error.message : String(error)}`;
+    recordSpineFailure("model-change", "may", message);
+    console.error(`[routing-spine] ${message}`);
+  }
 }
 // Skills library boot sweep (features.skillsLibrary): migrate per-bot
 // copies into the shared library and apply assignments. Flag-off boots
@@ -9335,7 +9342,7 @@ bus.subscribe((event: RuntimeEvent) => {
         // P1-21: booked to the room run's frozen selection (its id and the
         // actual model come with spineUsageFields); the bot's default only
         // while the spine is off.
-        const selection = roomRunSelection(event.threadId, speaker.botId) ?? speakingBot?.modelSelection;
+        const selection = roomRunUsageSelection(event.threadId, speaker.botId) ?? speakingBot?.modelSelection;
         const promptBytes = turnPromptBytes.get(event.threadId);
         turnPromptBytes.delete(event.threadId);
         bookTurnUsage({
@@ -10331,7 +10338,14 @@ const runDelegatedTurn: DelegationRunner = (toBotId, rawText, commsDepth, source
         tool: failedTurnTool(`delegation to @${bot?.name ?? toBotId} could not start — ${why}`),
       });
     };
-    if (targetThreadId) noteDelegatedRunStarting(targetThreadId);
+    // A run that cannot be marked running does not start: its turn would
+    // run with the run still queued in hattera.db.
+    try {
+      if (targetThreadId) noteDelegatedRunStarting(targetThreadId);
+    } catch (error) {
+      reportStartFailure(error);
+      return Promise.resolve();
+    }
     return startTurn(toBotId, text, {
       threadId: targetThreadId,
       commsDepth,
@@ -11248,12 +11262,22 @@ async function startTurn(
     };
   }
   // A thread whose own model can't run runs on its bot's from now on.
-  healThreadModel(botId, threadId);
+  // The lead runs on its constant selection or a backup (P1-17), for this
+  // turn only: the bot's and the thread's models stay. When hattera.db
+  // cannot say which model the turn runs on, it does not run, and its
+  // conversation says why.
+  let leadTurn: LeadTurn | null;
+  try {
+    healThreadModel(botId, threadId);
+    leadTurn = leadTurnFor(botId, threadId);
+  } catch (error) {
+    if (!(error instanceof SpineStoreError)) throw error;
+    const why = turnModelFailedText(store.bot(botId)?.name ?? botId, error.message);
+    if (store.taskByThread(botId, threadId)) store.appendMessage(threadId, { role: "bot", kind: "activity", tool: failedTurnTool(why) });
+    throw Object.assign(new Error(why), { status: 503 });
+  }
   const projected = store.projectBotForTask(botId, threadId);
   if (!projected) throw Object.assign(new Error("no such task"), { status: 404 });
-  // The lead runs on its constant selection or a backup (P1-17), for this
-  // turn only: the bot's and the thread's models stay.
-  const leadTurn = leadTurnFor(botId, threadId);
   if (leadTurn?.notice) store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `notice: ${leadTurn.notice}`, ok: true } });
   if (leadTurn?.kind === "wait") throw Object.assign(new Error(leadTurn.error), { status: 409 });
   const bot = leadTurn?.kind === "run" ? { ...projected, modelSelection: leadTurn.selection } : projected;
@@ -18111,23 +18135,26 @@ async function spineRouterWorld(spine: RoutingSpine): Promise<RouterWorld> {
 const spineRoles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id) });
 const chiefBotIds = () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id);
 /** P1-17: what a lead's turn runs on (its constant or a backup), or null
- * when the spine does not choose this turn's model. Bookkeeping never fails
- * the turn: a store failure is logged and the turn runs as before. */
+ * when the spine does not choose this turn's model. A store failure throws
+ * SpineStoreError (recorded in the spine's health): startTurn fails the turn
+ * in its conversation rather than run the lead on its bot's model. */
 function leadTurnFor(botId: string, threadId: string): LeadTurn | null {
-  const spine = currentRoutingSpine();
-  if (!spine || spineOwnsThread(threadId)) return null;
-  try {
-    return spine.leadTurns.forTurn(botId, syncedSpinePool(spine), { chiefBotIds: chiefBotIds() });
-  } catch (error) {
-    console.error(`[routing-spine] could not choose the lead's model for thread ${threadId}: ${error instanceof Error ? error.message : String(error)}`);
-    return null;
-  }
+  if (spineOwnsThread(threadId)) return null;
+  return chooseLeadTurn(threadId, botId, (spine) => syncedSpinePool(spine), chiefBotIds());
 }
 /** The spine chooses this turn's model (a delegated run's frozen selection,
- * or the lead's), so no bot fallback chain or automatic recovery applies. */
+ * or the lead's), so no bot fallback chain or automatic recovery applies.
+ * When hattera.db cannot say (recorded in the spine's health), it fails
+ * closed: the turn is taken as the spine's, so nothing moves it to a backup
+ * model. It is read inside a failed turn's cleanup, where a throw would
+ * strand the thread. */
 function spineSelectsTurn(botId: string, threadId: string): boolean {
-  const spine = currentRoutingSpine();
-  return Boolean(spine) && (spineOwnsThread(threadId) || spine!.leadTurns.routes(botId, { chiefBotIds: chiefBotIds() }));
+  try {
+    return spineChoosesTurn(threadId, botId, chiefBotIds());
+  } catch (error) {
+    if (error instanceof SpineStoreError) return true;
+    throw error;
+  }
 }
 /** The selection a lead runs on in its conversation, for vendor neutrality. */
 /** The selection the lead's turn runs on: its thread's own, the room run's
@@ -18163,7 +18190,16 @@ function isWorkThread(threadId: string): boolean {
  * owner's override wins. An ask that cannot be read, or whose selection
  * cannot run now, fails back to the lead: never the bot's default. */
 function roomTurnPlanFor(threadId: string, bot: BotRecord, handoffId: string | undefined): { ok: true; plan: RoomTurnPlan } | { ok: false; error: string } {
-  if (!handoffId || !roomHandoffs.nodes.get(handoffId)?.ask) return { ok: true, plan: planRoomTurn(threadId, bot.id, bot.modelSelection) };
+  if (!handoffId || !roomHandoffs.nodes.get(handoffId)?.ask) {
+    // An owner's override that cannot be read stops the turn: it never runs
+    // on the bot's default in the override's place.
+    try {
+      return { ok: true, plan: planRoomTurn(threadId, bot.id, bot.modelSelection) };
+    } catch (error) {
+      if (!(error instanceof SpineStoreError)) throw error;
+      return { ok: false, error: turnModelFailedText(bot.name, error.message) };
+    }
+  }
   let plan: RoomTurnPlan;
   let problem: string | null;
   try {
@@ -18207,6 +18243,8 @@ function roomThreadToolsMounted(botId: string): boolean {
 const roomThreadInternal = createRoomThreadInternal({ host: roomThreadHost, discussions: discussionHost, leadBots: roomLeadBots,
   sourceOk: (botId, threadId) => Boolean(connectorThread(botId, threadId)) });
 ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range),
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+ROUTES.push(createRoutingHealthRoutes({ health: () => (currentRoutingSpine() ? spineHealth() : null),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createRoutingReportRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range), chiefBotIds,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
