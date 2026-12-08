@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { glassPopupTopInset } from "./glass-popup";
+import { SKIN_IDS } from "./skins";
 
 const src = join(dirname(fileURLToPath(import.meta.url)), "..");
 const css = readFileSync(join(src, "styles.css"), "utf8");
@@ -50,7 +51,8 @@ describe("glass surface", () => {
 
   it("lives outside every skin block, and every skin still defines the tokens it reads", () => {
     const blocks = skinBlocks();
-    expect(blocks).toHaveLength(9);
+    // one block per skin the app offers, in the same order
+    expect(blocks.map((block) => /data-skin="([a-z]+)"/.exec(block)![1])).toEqual([...SKIN_IDS]);
     for (const block of blocks) {
       expect(block).not.toContain("glass");
       for (const token of ["--color-menu", "--color-card", "--color-ink"]) expect(block).toContain(`${token}:`);
@@ -84,7 +86,8 @@ describe("glass surface", () => {
       const source = readFileSync(join(src, "components", file), "utf8");
       expect(source, file).toContain('className="glass-popup-frame"');
       expect(source, file).toContain("style={glassPopupFrameStyle()}");
-      expect(source, file).toMatch(/className="glass-surface glass-popup /);
+      // Settings keeps the same frame on an opaque surface (glass-opaque, 4756ec89)
+      expect(source, file).toMatch(file === "SettingsModal.tsx" ? /className="glass-surface glass-opaque glass-popup / : /className="glass-surface glass-popup /);
       // no viewport-sized caps left fighting the safe area
       expect(source, file).not.toMatch(/100dvh/);
     }

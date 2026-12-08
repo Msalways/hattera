@@ -30,12 +30,12 @@ describe("ToolActivity", () => {
   });
   it("shows a duration only when one was measured, and never for a running call", () => {
     const render = (tool: Parameters<typeof ToolActivity>[0]["tool"]) => renderToStaticMarkup(createElement(ToolActivity, { tool }));
-    expect(render({ name: "Bash", ok: true, durationMs: 2400 })).toContain("· 2s");
+    expect(render({ name: "Bash", ok: true, durationMs: 2400 })).toContain("· 2 sec");
     expect(render({ name: "Bash", ok: true })).not.toContain("tool-duration");
-    // under 0.1s and zero are not worth showing: never "0s"
+    // under 0.1s and zero are not worth showing: never "0 sec"
     expect(render({ name: "Bash", ok: true, durationMs: 0 })).not.toContain("tool-duration");
     expect(render({ name: "Bash", ok: true, durationMs: 40 })).not.toContain("tool-duration");
-    expect(render({ name: "Bash", ok: true, durationMs: 40 })).not.toContain("0s");
+    expect(render({ name: "Bash", ok: true, durationMs: 40 })).not.toContain("0 sec");
     expect(render({ name: "Bash", durationMs: 900 })).not.toContain("tool-duration");
   });
   it("offers a diff for an edit, or says it is unavailable", () => {

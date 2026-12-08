@@ -31,6 +31,13 @@ function render() {
   return nodes(DeviceSignIn({ instanceId: "chatgpt", browserPkce: true }));
 }
 function click() { render().find((node) => node.type === "button")!.props.onClick!(); }
+const text = (tree: ReactNode): string => Children.toArray(tree).map((child) =>
+  typeof child === "string" || typeof child === "number" ? String(child) : isValidElement(child) ? text((child as Node).props.children) : "").join("");
+// A waiting browser sign-in also offers the pasted-callback form (f75c9738), so
+// press the cancel button by its name rather than by position.
+function cancel() { render().find((node) => node.type === "button" && text(node).includes("Cancel sign-in"))!.props.onClick!(); }
+// DeviceSignIn's useState order: the sign-in method (f75c9738), then the flow.
+const AUTH = 1;
 const flush = async () => { for (let i = 0; i < 15; i++) await Promise.resolve(); };
 const waiting = {
   phase: "waiting", flowId: "flow-one", authorizationUrl: "https://auth.openai.com/api/accounts/authorize?state=fixture",
@@ -69,10 +76,10 @@ it("cancels the same flow and never opens an untrusted authorization URL", async
   click();
   await flush();
   expect(fixture.openExternal).not.toHaveBeenCalled();
-  click();
+  cancel();
   await flush();
   expect(fixture.api).toHaveBeenLastCalledWith("/api/instances/chatgpt/auth/cancel", { method: "POST", body: JSON.stringify({ flowId: "flow-one" }) });
-  expect(fixture.values[0]).toMatchObject({ phase: "cancelled", flowId: null });
+  expect(fixture.values[AUTH]).toMatchObject({ phase: "cancelled", flowId: null });
   expect(fixture.refreshModels).not.toHaveBeenCalled();
 });
 

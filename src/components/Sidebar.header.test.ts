@@ -190,11 +190,14 @@ describe("sidebar top row", () => {
     },
   );
 
-  it("keeps the browser build's placeholder lights 12px clear of the drag space and buttons", () => {
+  // The browser build shows the brand mark and name where the placeholder
+  // lights used to be (f75c9738).
+  it("keeps the browser build's brand mark 12px clear of the drag space and buttons", () => {
     const row = topRow(render());
-    expect(row).toContain('<div class="flex shrink-0 items-center gap-2 mr-3"><span class="size-3 rounded-full bg-[#ff5f57]"></span>');
+    expect(row).toContain('<div class="flex shrink-0 items-center gap-2 mr-3"><img src="/hattera-mark.svg" alt="" class="size-8"/>');
+    expect(row).not.toContain("bg-[#ff5f57]");
     const { spacer, buttons } = order(row);
-    expect(spacer).toBeGreaterThan(row.indexOf("bg-[#28c840]"));
+    expect(spacer).toBeGreaterThan(row.indexOf(">Hattera</span>"));
     expect(buttons).toBeGreaterThan(spacer);
   });
 

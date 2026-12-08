@@ -92,7 +92,10 @@ it("offers Qwen's own account setup after the CLI is installed", () => {
     install: { signInCommand: "qwen", docsUrl: "https://qwenlm.github.io/qwen-code-docs/en/users/overview/" },
   }];
   const html = renderToStaticMarkup(createElement(EnginesSettings));
-  expect(html).toContain("Sign in to Qwen");
+  // Qwen's account is its model route, set up with the built-in form rather
+  // than a terminal sign-in (87ea53f8).
+  expect(html).toContain("Configure Qwen&#x27;s model provider on this server.");
+  expect(html).toContain("Save account setup");
   expect(html).toContain("qwen");
   expect(html).not.toContain("Install Qwen on this server");
 });
@@ -143,39 +146,39 @@ describe("Settings → Engines → Grok", () => {
 });
 
 describe("Settings → Engines → setup cards", () => {
+  // One "Add another account" entry per provider card, offered where the
+  // server says the provider can hold another account profile (3e7fe970).
   it.each([true, false])("keeps account creation inside its provider card (authenticated: %s)", (authenticated) => {
     vi.stubGlobal("window", {});
     vi.stubGlobal("navigator", { userAgent: "Linux" });
     fixture.bots = [];
+    const accountProfile = { canAdd: true, isolated: false, removable: false };
     const claude: InstanceInfo = {
-      instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", cliDefault: "claude",
+      instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", cliDefault: "claude", accountProfile,
       snapshot: { state: "available", authenticated }, models: { default: "sonnet", options: [] },
     };
     const chatgpt: InstanceInfo = {
-      instanceId: "chatgpt", driverKind: "codex", displayName: "ChatGPT", cliDefault: "codex",
+      instanceId: "chatgpt", driverKind: "codex", displayName: "ChatGPT", cliDefault: "codex", accountProfile,
       snapshot: { state: "available", authenticated, chatgptPlan: true }, models: { default: "gpt", options: [] },
     };
-    for (const [instance, label, other] of [
-      [claude, "Add Claude account", "Add ChatGPT account"],
-      [chatgpt, "Add ChatGPT account", "Add Claude account"],
-      [{ instanceId: "antigravity", driverKind: "antigravityAgent", displayName: "Antigravity", cliDefault: "agy_acp_server", snapshot: { state: "available", authenticated }, models: { default: "gemini", options: [] } } as InstanceInfo, "Add Google account", "Add ChatGPT account"],
-    ] as const) {
+    const antigravity: InstanceInfo = {
+      instanceId: "antigravity", driverKind: "antigravityAgent", displayName: "Antigravity", cliDefault: "agy_acp_server", accountProfile,
+      snapshot: { state: "available", authenticated }, models: { default: "gemini", options: [] },
+    };
+    const label = "Add another account";
+    for (const instance of [claude, chatgpt, antigravity]) {
       fixture.instances = [instance];
       const html = renderToStaticMarkup(createElement(EnginesSettings));
-      expect(html).toContain(label);
-      expect(html.indexOf(label)).toBeGreaterThan(html.indexOf(`data-engine-card="${instance.instanceId}"`));
+      expect(html.match(new RegExp(label, "g"))).toHaveLength(1);
+      expect(html.indexOf(label)).toBeGreaterThan(html.indexOf(`data-provider-profiles="${instance.instanceId}"`));
+      expect(html.indexOf(`data-provider-profiles="${instance.instanceId}"`)).toBeGreaterThan(html.indexOf(`data-engine-card="${instance.instanceId}"`));
       expect(html.indexOf(label)).toBeLessThan(html.lastIndexOf("</details>"));
-      expect(html).not.toContain(other);
       expect(html).not.toContain("Provider icon");
       fixture.instances = [{ ...instance, readOnly: true }];
       expect(renderToStaticMarkup(createElement(EnginesSettings))).not.toContain(label);
+      fixture.instances = [{ ...instance, accountProfile: { ...accountProfile, canAdd: false } }];
+      expect(renderToStaticMarkup(createElement(EnginesSettings))).not.toContain(label);
     }
-    fixture.instances = [{ ...claude, access: "custom" }, {
-      ...chatgpt, snapshot: { ...chatgpt.snapshot, authenticationUnavailableReason: "Not supported on this server" },
-    }];
-    const unsupported = renderToStaticMarkup(createElement(EnginesSettings));
-    expect(unsupported).not.toContain("Add Claude account");
-    expect(unsupported).not.toContain("Add ChatGPT account");
   });
 
   it("shows the actual Google account email with an honest fallback", () => {
@@ -377,7 +380,7 @@ describe("Settings → Engines → Claude accounts", () => {
     expect(markup).toContain("not a signed-in session");
     expect(markup).not.toContain("T3");
     expect(markup).not.toContain("Claude connected");
-    expect(renderClaude(claude())).toContain("Add Claude account");
+    expect(renderClaude({ ...claude(), accountProfile: { canAdd: true, isolated: false, removable: false } })).toContain("Add another account");
   });
 
   it("uses the exact server command and directs remote users to the server", () => {
