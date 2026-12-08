@@ -3,7 +3,8 @@
 // its thread records and discussions from hattera.db and keeps its asks
 // (append-only history); the delete still refuses while a thread works.
 // list_rooms and list_room_targets give each thread its kind and status,
-// closed ones last and marked, so bots do not post there.
+// closed ones last and marked, so bots do not post there. Joining a calendar
+// call's room opens the call's own thread, not the one last shown there.
 //
 // Same POSIX gating as the other fake-engine e2e tests (shebang scripts).
 import { rmSync } from "node:fs";
@@ -112,4 +113,33 @@ posixOnly("listing a room's threads (A4)", () => {
     expect(targets.note).toContain('A thread with status "closed" is read-only');
     h.release(room.alpha.threadId);
   }, 120_000);
+});
+
+posixOnly("a calendar call's room (A4)", () => {
+  it("opens on the call's own thread with its messages, whatever thread the owner switched to", async () => {
+    const model = ((await h.pool()).entries as any[]).find((entry) => entry.instanceId === "gated" && entry.status === "in_pool").model as string;
+    const alpha = await h.createBot("Golf", "gated", model);
+    const bravo = await h.createBot("Hotel", "gated", model);
+    const created = await h.api("POST", "/api/calendar-calls", {
+      name: "Standup", description: "Status, please.", botIds: [alpha.id, bravo.id],
+      schedule: { type: "once", at: Date.now() + 86_400_000 }, durationMinutes: 15, attachments: [],
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const callId = created.body.call.id as string;
+    const joined = await h.api("POST", `/api/calendar-calls/${callId}/room`);
+    expect(joined.status, JSON.stringify(joined.body)).toBe(200);
+    const roomId = joined.body.group.id as string;
+    const call = ((await h.api("GET", "/api/calendar-calls")).body.calls as any[]).find((candidate) => candidate.id === callId);
+    expect(call.roomThreadId).toBe(joined.body.group.threadId);
+
+    // The owner opens another thread there; the room shows it.
+    const other = await h.api("POST", `/api/groups/${roomId}/tasks`, { title: "Side topic" });
+    const side = other.body.group.threadId as string;
+    expect(side).not.toBe(call.roomThreadId);
+
+    const again = await h.api("POST", `/api/calendar-calls/${callId}/room`);
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    expect(again.body.group.threadId).toBe(call.roomThreadId);
+    expect(again.body.group.messages.map((message: any) => message.id)).toEqual((await h.messages(call.roomThreadId)).map((message) => message.id));
+  }, 60_000);
 });

@@ -100,8 +100,6 @@ const SHOWN_THREAD_READERS: Record<string, Record<string, string>> = {
     shownThreadForLegacyClient: "the owner's HTTP ingress for a client that names no thread",
   },
   "server/runtime.ts": {
-    cloudThreadStarters: "a Cloud room's opener is keyed by the thread it opened with",
-    cloudRoomRefusal: "a Cloud room's opener is keyed by the thread it opened with",
     finalizeDelegationWatch: "a bot-to-bot channel's one thread",
   },
   "server/store.ts": {
