@@ -46,7 +46,9 @@ export interface SpineHarness {
  * instance reads. Resolves once `seededInstances` have entries in the pool.
  * `threads` and `features` add to the config's; `gateByBot` keys each
  * launch's gate and dump by `<thread>.<bot>`, so two bots' turns in one
- * thread are held and read apart. */
+ * thread are held and read apart. `env` adds to the server's environment.
+ * A launch's replies are scripted by writing <gates>/<key>.replies.json
+ * (a FAKE_CLAUDE_REPLIES array) before it starts. */
 export async function startSpineHarness(options: {
   prefix: string;
   instances: (home: string) => Record<string, unknown>;
@@ -54,6 +56,7 @@ export async function startSpineHarness(options: {
   threads?: Record<string, unknown>;
   features?: Record<string, unknown>;
   gateByBot?: boolean;
+  env?: Record<string, string>;
 }): Promise<SpineHarness> {
   chmodSync(FAKE_CLAUDE, 0o755);
   chmodSync(FAKE_ACP, 0o755);
@@ -81,6 +84,9 @@ export async function startSpineHarness(options: {
     "  } catch {}",
     "}",
     `if (${options.gateByBot === true} && thread && bot) thread = thread + "." + bot;`,
+    // <gates>/<key>.replies.json, when the test wrote one: the launch's
+    // scripted replies (FAKE_CLAUDE_REPLIES), read before the fake loads.
+    `try { process.env.FAKE_CLAUDE_REPLIES = readFileSync(join(${JSON.stringify(gates)}, (thread ?? "peer") + ".replies.json"), "utf8"); } catch {}`,
     "const relay = new PassThrough();",
     "const real = process.stdin;",
     'Object.defineProperty(process, "stdin", { value: relay, configurable: true });',
@@ -121,6 +127,7 @@ export async function startSpineHarness(options: {
       OMB_WEBHOOK_PORT: String(port + 1),
       OMB_LOOPBACK_TRUST: "owner",
       OMB_TEST_HARNESS: "1",
+      ...options.env,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

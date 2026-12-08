@@ -55,6 +55,20 @@ describe("addressed room request tree", () => {
     engine.sourceSettled("turn", true); engine.tick(); await flush();
     expect(child.status).toBe("completed");
   }));
+  it("marks a lead's ask on its room node, across a restart; a queued node the host gives up on fails with its reason (1b-04)", () => fixture(async (engine, hooks, file) => {
+    const asked = engine.enqueue(addr("A"), "turn", undefined, { ...addr("A"), botId: "peer" }, "ask", "Weigh in", false, false, "", "batch", undefined, { ask: true }).node;
+    const plain = engine.enqueue(addr("A"), "turn", undefined, { ...addr("A"), botId: "other" }, "ask", "Weigh in too").node;
+    const direct = engine.enqueue({ botId: "chief", threadId: "chief" }, "turn-2", undefined, { botId: "x", threadId: "x" }, "work", "Do it", false, false, "", undefined, undefined, { ask: true }).node;
+    expect([asked.ask, plain.ask, direct.ask]).toEqual([true, undefined, undefined]);
+    expect(new RoomHandoffs(file, { validate: () => undefined, busy: () => false, run: vi.fn(), report: vi.fn(), changed: () => {} }).nodes.get(asked.id)?.ask).toBe(true);
+    engine.sourceSettled("turn", true);
+    hooks.busy = () => true;
+    hooks.expired = node => node.id === asked.id ? "capacity_wait_expired: peer stayed busy" : undefined;
+    engine.tick(); await flush();
+    expect(asked).toMatchObject({ status: "failed", result: "capacity_wait_expired: peer stayed busy" });
+    expect(plain.status).toBe("queued");
+    expect(hooks.run).not.toHaveBeenCalledWith(expect.objectContaining({ id: asked.id }), expect.anything(), expect.anything());
+  }));
   it.each([false, true])("keeps accepted nested work when its lead fails (throws: %s)", throws => fixture(async (engine, hooks) => {
     const chief = { botId: "chief", threadId: "chief" };
     const lead = { botId: "lead", threadId: "lead" };
