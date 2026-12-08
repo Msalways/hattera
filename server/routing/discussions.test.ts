@@ -58,7 +58,7 @@ function open() {
   /** The asked bot's turn starts (its run notes the ask), then it settles. */
   const run = (nodeId: string) => {
     const ask = asks.get(nodeId)!;
-    turns.start("thread-t", ask.botId, turns.plan("thread-t", ask.botId, SELECTION, leadAskOf(ask)));
+    turns.start("thread-t", ask.botId, turns.plan("thread-t", ask.botId, { kind: "bot_default", selection: SELECTION }, leadAskOf(ask)));
     live.delete(nodeId);
   };
   const fail = (nodeId: string) => live.delete(nodeId);

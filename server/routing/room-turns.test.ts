@@ -27,6 +27,7 @@ function open(): { hdb: Hdb; runs: RunStore; ledger: ModelChangeLedger; rooms: R
 
 // Neutral placeholders: routing code and its tests name no real engine.
 const botDefault = { instanceId: "instance-a", model: "model-default", effort: "low" } as const;
+const byDefault = { kind: "bot_default", selection: botDefault } as const;
 const picked = { instanceId: "instance-b", model: "model-m" };
 const asked = { instanceId: "instance-c", model: "model-lead", effort: "high" } as const;
 
@@ -39,13 +40,26 @@ const facts = () => ({ effortLevels: ["low", "high"], variants: ["fast"] });
 
 describe("the room turn's selection order (P1-21)", () => {
   it("takes the owner's override first, then the lead's ask, then the bot's default", () => {
-    expect(resolveRoomTurn({ override: picked, leadAsk: { selection: asked }, botDefault })).toEqual({ selection: picked, source: "owner_override" });
-    expect(resolveRoomTurn({ override: null, leadAsk: { selection: asked, routeDecisionId: "decision-1", reason: "cheap discussion" }, botDefault }))
+    expect(resolveRoomTurn({ override: picked, leadAsk: { selection: asked }, fallback: byDefault })).toEqual({ selection: picked, source: "owner_override" });
+    expect(resolveRoomTurn({ override: null, leadAsk: { selection: asked, routeDecisionId: "decision-1", reason: "cheap discussion" }, fallback: byDefault }))
       .toEqual({ selection: asked, source: "lead", routeDecisionId: "decision-1", reason: "cheap discussion" });
-    const fallback = resolveRoomTurn({ override: null, botDefault });
+    const fallback = resolveRoomTurn({ override: null, fallback: byDefault });
     expect(fallback).toEqual({ selection: botDefault, source: "bot_default" });
     // A copy: the plan never holds the bot record's own object.
     expect(fallback.selection).not.toBe(botDefault);
+  });
+
+  it("with the spine on, the third source is the bot's frozen selection in the thread, read only when nothing else decides (A6)", () => {
+    let freezes = 0;
+    const session = { kind: "session", freeze: () => {
+      freezes += 1;
+      return { selection: picked, source: "router" as const, routeDecisionId: "decision-9", setBy: "session-model", setAt: 1 };
+    } } as const;
+    expect(resolveRoomTurn({ override: null, leadAsk: { selection: asked }, fallback: session }).source).toBe("lead");
+    expect(resolveRoomTurn({ override: asked, fallback: session }).source).toBe("owner_override");
+    expect(freezes).toBe(0);
+    expect(resolveRoomTurn({ override: null, fallback: session })).toEqual({ selection: picked, source: "router_top", routeDecisionId: "decision-9" });
+    expect(freezes).toBe(1);
   });
 
   it("maps a room turn's outcome to its run's end", () => {
@@ -108,28 +122,28 @@ describe("overrides and room runs", () => {
 
   it("plans from the override read at plan time; a later change applies to the next plan only", () => {
     const { rooms, runs } = open();
-    expect(rooms.plan("thread-t", "bot-b", botDefault)).toEqual({ selection: botDefault, source: "bot_default" });
+    expect(rooms.plan("thread-t", "bot-b", byDefault)).toEqual({ selection: botDefault, source: "bot_default" });
     rooms.setOverride("thread-t", "bot-b", picked, "person");
-    const first = rooms.plan("thread-t", "bot-b", botDefault);
+    const first = rooms.plan("thread-t", "bot-b", byDefault);
     const run = rooms.start("thread-t", "bot-b", first)!;
     rooms.setOverride("thread-t", "bot-b", asked, "person");
     // The running run keeps the selection frozen when it started.
     expect(runs.get(run.id)).toMatchObject({ kind: "room_turn", status: "running", selectionSource: "owner_override", requested: { ...picked, frozen: true }, threadId: "thread-t", botId: "bot-b" });
     expect(rooms.liveSelection("thread-t", "bot-b")).toEqual(picked);
-    expect(rooms.plan("thread-t", "bot-b", botDefault).selection).toEqual(asked);
+    expect(rooms.plan("thread-t", "bot-b", byDefault).selection).toEqual(asked);
     // Another thread and another bot run on their defaults.
-    expect(rooms.plan("thread-u", "bot-b", botDefault).source).toBe("bot_default");
-    expect(rooms.plan("thread-t", "bot-a", botDefault).source).toBe("bot_default");
+    expect(rooms.plan("thread-u", "bot-b", byDefault).source).toBe("bot_default");
+    expect(rooms.plan("thread-t", "bot-a", byDefault).source).toBe("bot_default");
   });
 
   it("copies the bot's default into a run sourced bot_default, and ends runs by outcome once", () => {
     const { rooms, runs } = open();
-    const run = rooms.start("thread-t", "bot-a", rooms.plan("thread-t", "bot-a", botDefault))!;
+    const run = rooms.start("thread-t", "bot-a", rooms.plan("thread-t", "bot-a", byDefault))!;
     expect(run).toMatchObject({ selectionSource: "bot_default", requested: { ...botDefault, frozen: true }, sessionKey: null });
     expect(rooms.end(run.id, "settled")?.status).toBe("succeeded");
     expect(rooms.end(run.id, "abandoned")?.status).toBe("succeeded");
     expect(rooms.liveSelection("thread-t", "bot-a")).toBeNull();
-    const failed = rooms.start("thread-t", "bot-a", rooms.plan("thread-t", "bot-a", botDefault))!;
+    const failed = rooms.start("thread-t", "bot-a", rooms.plan("thread-t", "bot-a", byDefault))!;
     expect(rooms.end(failed.id, "provider_failed")).toMatchObject({ status: "failed", failureClass: "provider_failed" });
     expect(runs.transitions(failed.id).map((transition) => [transition.toStatus, transition.reason])).toEqual([["queued", null], ["running", null], ["failed", "provider_failed"]]);
   });
@@ -144,8 +158,8 @@ describe("overrides and room runs", () => {
 describe("room runs on their own sessions, and a timed-out run's stop (P1-22)", () => {
   it("keys each room run's session by its id with ownSession: two bots in one thread, two sessions", () => {
     const { rooms } = open();
-    const alpha = rooms.start("thread-t", "bot-a", rooms.plan("thread-t", "bot-a", botDefault), { ownSession: true })!;
-    const bravo = rooms.start("thread-t", "bot-b", rooms.plan("thread-t", "bot-b", botDefault), { ownSession: true })!;
+    const alpha = rooms.start("thread-t", "bot-a", rooms.plan("thread-t", "bot-a", byDefault), { ownSession: true })!;
+    const bravo = rooms.start("thread-t", "bot-b", rooms.plan("thread-t", "bot-b", byDefault), { ownSession: true })!;
     expect(alpha.sessionKey).toBe(alpha.id);
     expect(bravo.sessionKey).toBe(bravo.id);
     expect(alpha.sessionKey).not.toBe(bravo.sessionKey);
@@ -189,7 +203,7 @@ describe("room runs on their own sessions, and a timed-out run's stop (P1-22)", 
     late.giveUp();
     expect(ends).toEqual([false, true]);
     const { rooms, runs } = open();
-    const run = rooms.start("thread-t", "bot-a", rooms.plan("thread-t", "bot-a", botDefault), { ownSession: true })!;
+    const run = rooms.start("thread-t", "bot-a", rooms.plan("thread-t", "bot-a", byDefault), { ownSession: true })!;
     rooms.end(run.id, "timed_out", TIMED_OUT_STILL_STOPPING);
     expect(runs.transitions(run.id).at(-1)).toMatchObject({ toStatus: "failed", reason: TIMED_OUT_STILL_STOPPING });
   });

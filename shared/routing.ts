@@ -274,7 +274,7 @@ export type SpineOperation =
   | "session-started" | "usage-fields" | "owns-thread" | "selects-turn" | "delegated-run" | "run-starting"
   | "run-tokens" | "run-settle" | "handoff-ended" | "turn-error" | "room-plan" | "room-run-start"
   | "room-run-end" | "running-sessions" | "room-run-selection" | "room-usage-selection" | "lead-turn"
-  | "model-change";
+  | "session-model" | "session-models-read" | "session-model-set" | "model-change";
 
 /** GET /api/routing/health: hattera.db failures behind the spine's hooks
  * since this server started the spine. "failing" while an operation's last

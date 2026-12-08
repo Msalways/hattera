@@ -92,7 +92,7 @@ describe("room thread overrides route (P1-21)", () => {
     const set = await call(base, "PUT", `${PATH}/bot-b`, { selection: { instanceId: "instance-a", model: "model-y", effort: "low" } });
     expect(set.status, JSON.stringify(set.body)).toBe(200);
     expect(set.body.overrides).toEqual([expect.objectContaining({ botId: "bot-b", selection: { instanceId: "instance-a", model: "model-y", effort: "low" }, poolStatus: "in_pool", available: true })]);
-    expect(rooms!.plan("thread-t", "bot-b", { instanceId: "instance-a", model: "model-x" })).toMatchObject({ source: "owner_override", selection: { model: "model-y" } });
+    expect(rooms!.plan("thread-t", "bot-b", { kind: "bot_default", selection: { instanceId: "instance-a", model: "model-x" } })).toMatchObject({ source: "owner_override", selection: { model: "model-y" } });
     expect((await call(base, "DELETE", `${PATH}/bot-b`)).body).toEqual({ threadId: "thread-t", overrides: [] });
     expect(ledger!.list({ scope: "thread", scopeId: "bot-b/thread-t" }).map((change) => [change.source, change.to?.model ?? null])).toEqual([["person", "model-y"], ["person", null]]);
   });

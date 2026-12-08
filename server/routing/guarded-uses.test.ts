@@ -12,9 +12,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { spineHealth } from "./spine-health.ts";
 import {
-  chooseLeadTurn, endRoomRun, noteRunTokens, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, settleDelegatedRun, spineChoosesTurn,
-  spineOwnsThread, SpineStoreError, startRoomRun, startRoutingSpine, stopRoutingSpine,
+  chooseLeadTurn, chooseSessionModel, endRoomRun, noteRunTokens, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, sessionModelsOf,
+  setSessionModel, settleDelegatedRun, spineChoosesTurn, spineOwnsThread, SpineStoreError, startRoomRun, startRoutingSpine, stopRoutingSpine, type SessionRoute,
 } from "./spine.ts";
+import { UNKNOWN_HEADROOM } from "./router.ts";
 
 const SPINE = join(dirname(fileURLToPath(import.meta.url)), "spine.ts");
 
@@ -37,6 +38,9 @@ const CLASSIFIED: Record<string, "must" | "may"> = {
   "room-run-selection": "must",
   "room-usage-selection": "may",
   "lead-turn": "must",
+  "session-model": "must",
+  "session-models-read": "may",
+  "session-model-set": "must",
 };
 
 afterEach(() => {
@@ -46,6 +50,12 @@ afterEach(() => {
 
 const selection = { instanceId: "instance-a", model: "model-a" };
 const start = () => startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-guarded-")), appVersion: "9.9.9" });
+/** The router's world over the spine's own (empty) pool. */
+const route: SessionRoute = {
+  world: (spine) => ({ pool: spine.pool.list([]), engines: [], models: () => null, quota: UNKNOWN_HEADROOM, now: 1 }),
+  roles: (spine) => spine.roles.list({ chiefBotIds: [] }),
+  chiefBotIds: [],
+};
 
 describe("guarded uses in spine.ts", () => {
   it("are each classified must or may, once per operation, and match the classified list", () => {
@@ -63,11 +73,13 @@ describe("spine hooks over a failing hattera.db", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const spine = start();
     spine.hdb.db.exec("ALTER TABLE room_thread_overrides RENAME TO room_thread_overrides_hidden");
-    expect(() => planRoomTurn("thread-1", "bot-1", selection)).toThrow(SpineStoreError);
+    expect(() => planRoomTurn("thread-1", "bot-1", selection, route)).toThrow(SpineStoreError);
     expect(spineHealth()).toMatchObject({ status: "failing", failures: 1, lastOperation: "room-plan", lastKind: "must", failingOperations: ["room-plan"] });
-    expect(spineHealth().lastMessage).toContain("could not read the model override of thread thread-1");
+    expect(spineHealth().lastMessage).toContain("could not choose the model of thread thread-1");
     spine.hdb.db.exec("ALTER TABLE room_thread_overrides_hidden RENAME TO room_thread_overrides");
-    expect(planRoomTurn("thread-1", "bot-1", selection)).toEqual({ selection, source: "bot_default" });
+    // A6: with nothing else deciding, the turn runs on its frozen thread pick, never the bot's default.
+    spine.sessionModels.setByPerson("thread-1", "bot-1", { instanceId: "instance-b", model: "model-b" }, "person");
+    expect(planRoomTurn("thread-1", "bot-1", selection, route)).toEqual({ selection: { instanceId: "instance-b", model: "model-b" }, source: "owner_override" });
     expect(spineHealth()).toMatchObject({ status: "recovered", failures: 1, failingOperations: [] });
   });
 
@@ -97,6 +109,33 @@ describe("spine hooks over a failing hattera.db", () => {
     expect(spineHealth().status).toBe("recovered");
   });
 
+  it("must: a thread's model that cannot be read or picked throws instead of running on the bot's default, and is recorded (A6)", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const spine = start();
+    // The pool is empty: the router cannot pick, so nothing runs and nothing is frozen.
+    expect(() => chooseSessionModel("thread-1", "bot-1", route)).toThrow(/could not choose the model of thread thread-1: could not pick a model for this conversation: No pool entry can serve the general role/);
+    expect(() => planRoomTurn("thread-2", "bot-1", selection, route)).toThrow(SpineStoreError);
+    expect(spineHealth()).toMatchObject({ status: "failing", lastKind: "must", failingOperations: ["room-plan", "session-model"] });
+    spine.hdb.db.exec("ALTER TABLE thread_selections RENAME TO thread_selections_hidden");
+    expect(() => setSessionModel("thread-1", "bot-1", selection, "person")).toThrow(SpineStoreError);
+    expect(sessionModelsOf("bot-1", [])).toBeNull();
+    expect(spineHealth().failingOperations).toEqual(["room-plan", "session-model", "session-model-set", "session-models-read"]);
+    spine.hdb.db.exec("ALTER TABLE thread_selections_hidden RENAME TO thread_selections");
+    expect(setSessionModel("thread-1", "bot-1", selection, "person")).toMatchObject({ selection, source: "person" });
+    expect(chooseSessionModel("thread-1", "bot-1", route)).toEqual({ selection, picked: false, source: "person" });
+  });
+
+  it("a bot that serves the lead role keeps its own model: no thread pick, and its group turns fall back to its default", () => {
+    const spine = start();
+    const lead: SessionRoute = { ...route, chiefBotIds: ["chief"] };
+    expect(chooseSessionModel("thread-1", "chief", lead)).toBeNull();
+    expect(planRoomTurn("thread-1", "chief", selection, lead)).toEqual({ selection, source: "bot_default" });
+    expect(spine.sessionModels.get("thread-1", "chief")).toBeNull();
+    expect(sessionModelsOf("chief", ["chief"])).toEqual({ routed: false, threads: new Map(), delegated: new Set() });
+    expect(spineChoosesTurn("thread-1", "chief", ["chief"])).toBe(false);
+    expect(spineChoosesTurn("thread-1", "bot-1", ["chief"])).toBe(true);
+  });
+
   it("may: bookkeeping goes on with its fallback, and the failure is still recorded", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const spine = start();
@@ -110,10 +149,13 @@ describe("spine hooks over a failing hattera.db", () => {
 
   it("while the spine is off every hook is a no-op", () => {
     expect(spineOwnsThread("thread-1")).toBe(false);
-    expect(planRoomTurn("thread-1", "bot-1", selection)).toEqual({ selection, source: "bot_default" });
+    expect(planRoomTurn("thread-1", "bot-1", selection, route)).toEqual({ selection, source: "bot_default" });
+    expect(chooseSessionModel("thread-1", "bot-1", route)).toBeNull();
+    expect(setSessionModel("thread-1", "bot-1", selection, "person")).toBeNull();
+    expect(sessionModelsOf("bot-1", [])).toBeNull();
     expect(startRoomRun("thread-1", "bot-1", { selection, source: "bot_default" }, { ownSession: true })).toBeNull();
     expect(settleDelegatedRun("thread-1", { ok: true, reply: "done", failure: "" })).toBeNull();
-    expect(() => planRoomTurn("thread-1", "bot-1", selection, { askNodeId: "ask-1" } as never)).toThrow("the routing spine is off");
+    expect(() => planRoomTurn("thread-1", "bot-1", selection, route, { askNodeId: "ask-1" } as never)).toThrow("the routing spine is off");
   });
 
   it("a fresh start begins with clean health", () => {
