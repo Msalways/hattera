@@ -265,11 +265,15 @@ function ordinal(n: number): string {
   return `${n}${rem10 === 1 ? "st" : rem10 === 2 ? "nd" : rem10 === 3 ? "rd" : "th"}`;
 }
 
-/** A listed room's threads, one indented line each, for list_rooms. */
+/** A listed room's threads, one indented line each, for list_rooms. A
+ * closed thread (listed last) says it is read-only, so the bot does not
+ * post there. */
 function roomThreadLines(threads: unknown): string {
   if (!Array.isArray(threads)) return "";
-  return threads.filter(jsonRecord).map((thread) =>
-    `\n  - thread "${String(thread.title)}" [thread_id: ${String(thread.id)}]${typeof thread.kind === "string" ? ` (${thread.kind})` : ""}`).join("");
+  return threads.filter(jsonRecord).map((thread) => {
+    const marks = [typeof thread.kind === "string" ? thread.kind : "", thread.status === "closed" ? "closed: read-only, do not post here" : ""].filter(Boolean);
+    return `\n  - thread "${String(thread.title)}" [thread_id: ${String(thread.id)}]${marks.length ? ` (${marks.join(", ")})` : ""}`;
+  }).join("");
 }
 
 function jsonRecord(value: unknown): value is Json {

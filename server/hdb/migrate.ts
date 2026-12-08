@@ -34,10 +34,13 @@ export type HdbOpenErrorCode = "schema_too_new" | "checksum_mismatch" | "unknown
 
 export class HdbOpenError extends Error {
   readonly code: HdbOpenErrorCode;
-  constructor(code: HdbOpenErrorCode, message: string, options?: { cause?: unknown }) {
+  /** The copy taken before migrating, when a migration then failed. */
+  readonly backupFile: string | null;
+  constructor(code: HdbOpenErrorCode, message: string, options?: { cause?: unknown; backupFile?: string }) {
     super(message, options);
     this.name = "HdbOpenError";
     this.code = code;
+    this.backupFile = options?.backupFile ?? null;
   }
 }
 

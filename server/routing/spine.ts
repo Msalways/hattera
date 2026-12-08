@@ -23,9 +23,10 @@ import { createRouteDecisionStore, type RouteDecisionStore } from "./route-decis
 import type { QuotaHeadroom, RouterWorld } from "./router.ts";
 import { createRunStore, type Run, type RunStore } from "./runs.ts";
 import { createSessionModels, routeSession, type SessionModels, type ThreadSelection } from "./session-models.ts";
+import { inTransaction } from "./transaction.ts";
 import type { LeadSelection, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
-import { recordSpineFailure, recordSpineSuccess, resetSpineHealth, type SpineFailureKind, type SpineOperation } from "./spine-health.ts";
+import { recordSpineFailure, recordSpineStarted, recordSpineStartFailed, recordSpineStopped, recordSpineSuccess, resetSpineHealth, type SpineFailureKind, type SpineOperation } from "./spine-health.ts";
 
 /** What a usage row records about the model that ran (P1-06). */
 export interface UsageRunFields extends ActualModel {
@@ -71,6 +72,13 @@ export interface RoutingSpine {
   /** The run id and actual model for a usage row of this bot's turn in the
    * thread; null when nothing is known about it. */
   usageFields(threadId: string, botId?: string): UsageRunFields | null;
+  /** A room is being deleted (A4): its thread records, discussions and links
+   * to delegated runs go, in one transaction, for `threadIds` (the room's
+   * threads in groups.json) and any thread hattera.db files under the room.
+   * The room's asks stay: room_asks and room_ask_runs are append-only by
+   * trigger (0010_room_asks), kept as history, and nothing reads them by
+   * room once the room is gone. The runs themselves stay too. */
+  forgetRoom(groupId: string, threadIds: readonly string[]): void;
 }
 
 let current: RoutingSpine | null = null;
@@ -91,7 +99,15 @@ export function startRoutingSpine(options: {
   now?: () => number;
 }): RoutingSpine {
   if (current) throw new Error("The routing spine is already started.");
-  const hdb = openHdb({ dataDir: options.dataDir, appVersion: options.appVersion });
+  // A start that throws is recorded for the owner (A3): the health route
+  // and Settings, AI, Model routing say why, and that a restart retries.
+  let hdb: Hdb;
+  try {
+    hdb = openHdb({ dataDir: options.dataDir, appVersion: options.appVersion });
+  } catch (error) {
+    recordSpineStartFailed(error, options.dataDir);
+    throw error;
+  }
   resetSpineHealth();
   try {
     const runs = createRunStore(hdb);
@@ -130,9 +146,15 @@ export function startRoutingSpine(options: {
       allowanceReader = createAllowanceReader({ ledger: quota, load: options.readAllowance, ...(options.allowanceMinGapMs !== undefined ? { minGapMs: options.allowanceMinGapMs } : {}) });
       allowanceReader.start();
     }
+    recordSpineStarted();
     return current;
   } catch (error) {
+    // No silent partial spine: nothing of this start stays.
+    current = null;
+    allowanceReader?.stop();
+    allowanceReader = null;
     hdb.close();
+    recordSpineStartFailed(error, options.dataDir);
     throw error;
   }
 }
@@ -421,6 +443,7 @@ export function roomRunUsageSelection(threadId: string, botId: string): ModelSel
 export function stopRoutingSpine(): void {
   const spine = current;
   current = null;
+  recordSpineStopped();
   allowanceReader?.stop();
   allowanceReader = null;
   spine?.waiter.stop();
@@ -433,6 +456,7 @@ function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore
   // restarted server learns it again from the next session.started.
   const sessions = new Map<string, ActualModel>();
   const key = (threadId: string, botId: string | undefined) => `${botId ?? ""}\u0000${threadId}`;
+  const roomThreadRuns = createRoomThreadRuns(hdb.db);
   return {
     hdb,
     runs,
@@ -447,7 +471,7 @@ function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore
     leadTurns: createLeadTurns({ roles, quota, modelChanges }),
     roomTurns,
     roomThreads,
-    roomThreadRuns: createRoomThreadRuns(hdb.db),
+    roomThreadRuns,
     roomAsks,
     roomDiscussions,
     sessionModels,
@@ -456,6 +480,16 @@ function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore
       sessions.set(key(event.threadId, event.botId), actual);
       const run = event.botId ? runs.liveRunFor(event.threadId, event.botId) : null;
       return run ? runs.recordActual(run.id, actual) : null;
+    },
+    forgetRoom(groupId, threadIds) {
+      inTransaction(hdb.db, () => {
+        const threads = new Set([...threadIds, ...roomThreads.forRoom(groupId).map((record) => record.threadId)]);
+        for (const threadId of threads) {
+          roomDiscussions.forget(threadId);
+          roomThreadRuns.forget(threadId);
+          roomThreads.forget(threadId);
+        }
+      });
     },
     usageFields(threadId, botId) {
       const run = botId ? runs.liveRunFor(threadId, botId) : null;

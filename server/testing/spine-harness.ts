@@ -42,8 +42,10 @@ export interface SpineHarness {
 }
 
 /** Start the server with `instances` beside the gated fake Claude (id
- * `gated`). `prepare(home)` runs before the config is written, for files an
- * instance reads. Resolves once `seededInstances` have entries in the pool.
+ * `gated`). `instances(home)` runs before the config is written, for files
+ * an instance reads; `prepare(data)` runs before that with the data folder,
+ * for files the server finds at boot. Resolves once `seededInstances` have
+ * entries in the pool.
  * `threads` and `features` add to the config's; `gateByBot` keys each
  * launch's gate and dump by `<thread>.<bot>`, so two bots' turns in one
  * thread are held and read apart. `env` adds to the server's environment.
@@ -57,6 +59,9 @@ export async function startSpineHarness(options: {
   features?: Record<string, unknown>;
   gateByBot?: boolean;
   env?: Record<string, string>;
+  /** Runs with the data folder before the server starts, for files it
+   * finds at boot (a hattera.db made to fail the spine's start, say). */
+  prepare?: (data: string) => void;
 }): Promise<SpineHarness> {
   chmodSync(FAKE_CLAUDE, 0o755);
   chmodSync(FAKE_ACP, 0o755);
@@ -65,6 +70,7 @@ export async function startSpineHarness(options: {
   const data = join(home, ".openmausbot");
   mkdirSync(data, { recursive: true });
   mkdirSync(gates, { recursive: true });
+  options.prepare?.(data);
   const gated = join(home, "gated-claude.mjs");
   writeFileSync(gated, [
     "#!/usr/bin/env node",

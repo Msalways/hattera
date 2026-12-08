@@ -91,6 +91,15 @@ describe("guarded files", () => {
     expect(checkModelLiterals({ root: dir, guards, exceptions: [], vocabulary })).toMatchObject({ ok: true, violations: [] });
   });
 
+  // A4: a file outside the guarded folders is guarded by listing its path,
+  // even inside a drivers folder.
+  it("guards a file listed by its own path inside a drivers folder", () => {
+    const dir = fixture({ "server/drivers/room-thread-tools.ts": ranking, "server/drivers/claude.ts": ranking });
+    const guards = [{ name: "lead's room thread tools", paths: ["server/drivers/room-thread-tools.ts"] }, { name: "drivers", paths: ["server/drivers/"] }];
+    const result = checkModelLiterals({ root: dir, guards, exceptions: [], vocabulary });
+    expect(result.violations).toEqual([expect.objectContaining({ file: "server/drivers/room-thread-tools.ts", line: 2, literal: "claudeAgent" })]);
+  });
+
   it("passes engine, vendor and model names inside comments", () => {
     const dir = fixture({
       "server/routing/pick.ts": `// Never rank "claudeAgent" first.\n/* anthropic, gpt-5, opus */\n/** codex */\nexport const none = 1;\n`,
@@ -175,6 +184,10 @@ describe("today's tree", () => {
 
   it("guards the task thread route, migration and card panel (phase 1b)", () => {
     expect(GUARDS.find((guard) => guard.name === "task threads")?.paths).toEqual(expect.arrayContaining(["server/routes/routing-room-threads.ts", "server/hdb/migrations/0009_room_threads.ts", "src/components/TaskCardPanel.tsx"]));
+  });
+
+  it("guards the lead's room thread tools (A4)", () => {
+    expect(GUARDS.find((guard) => guard.name === "lead's room thread tools")?.paths).toEqual(["server/drivers/room-thread-tools.ts"]);
   });
 
   it("runs as a command and exits 0 on today's tree", () => {

@@ -8,8 +8,10 @@
 //   - a driver kind, read from the driver registry (server/drivers/builtIn.ts),
 //   - a vendor, read from the bundled model catalog's provider ids, or
 //   - shaped like a model id (MODEL_ID below).
-// Comments are never code, so they are never read. Test files, test helper
-// folders and drivers' own folders are never guarded: a driver names itself.
+// Comments are never code, so they are never read. Test files are never
+// guarded. Inside a guarded folder, test helper folders and drivers' own
+// folders are skipped: a driver names itself. A file listed by its own path
+// is guarded wherever it lives, a drivers folder included.
 //
 // Known sites would wait in scripts/model-literal-exceptions.json, each with
 // the slice that removes it (P1-10 emptied it). A listed literal that no
@@ -43,6 +45,8 @@ export const GUARDS = [
   { name: "routing report", paths: ["src/components/RoutingReportSettings.tsx", "server/routes/routing-report.ts"] },
   // Phase 1b: room thread records, their owner route, migration and UI.
   { name: "task threads", paths: ["server/routes/routing-room-threads.ts", "server/hdb/migrations/0009_room_threads.ts", "src/components/TaskCardPanel.tsx"] },
+  // A4: the lead's room thread tools sit with the drivers but are no driver's own code.
+  { name: "lead's room thread tools", paths: ["server/drivers/room-thread-tools.ts"] },
 ];
 
 /** Model ids by shape, so an id newer than the bundled catalog is still
@@ -88,9 +92,10 @@ export function loadExceptions(text) {
   });
 }
 
-function unguarded(path) {
+/** `listed`: the guard names this file by its path, not by a folder. */
+function unguarded(path, listed) {
   const parts = path.split("/");
-  return TEST_FILE.test(path) || parts.slice(0, -1).some((part) => UNGUARDED_FOLDERS.has(part));
+  return TEST_FILE.test(path) || (!listed && parts.slice(0, -1).some((part) => UNGUARDED_FOLDERS.has(part)));
 }
 
 function walk(dir) {
@@ -165,7 +170,7 @@ export function checkModelLiterals({ root: base, guards, exceptions, vocabulary 
       }
       for (const path of files) {
         const file = relative(base, path).split(sep).join("/");
-        if (unguarded(file)) continue;
+        if (unguarded(file, !guarded.endsWith("/"))) continue;
         const kind = file.endsWith(".json") ? ts.ScriptKind.JSON : file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
         const source = ts.createSourceFile(file, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, kind);
         let ranges;

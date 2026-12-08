@@ -714,7 +714,7 @@ import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-overrides.ts";
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
-import { roomThreadWritable, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
+import { roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
 import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
 import { BUDGET_SPENT_LINE, discussionState, threadDecisionsFrom, type DiscussionHost } from "./routing/discussions.ts";
 import { LEAD_ROLE } from "./routing/roles.ts";
@@ -723,7 +723,7 @@ import {
 } from "./routing/room-asks.ts";
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { createRoutingHealthRoutes } from "./routes/routing-health.ts";
-import { recordSpineFailure, spineHealth } from "./routing/spine-health.ts";
+import { recordSpineFailure, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
 import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts";
 import { createTokenLedgerRoutes } from "./routes/token-ledger.ts";
@@ -1137,17 +1137,18 @@ function cloudLendingRefusal(capability: Pick<InternalCapability, "botId" | "thr
 }
 
 /** Who opened a conversation, and the room it is in: on a Cloud home a
- * person who can name, title and steer it (see cloudThreadRefusal). */
+ * person who can name, title and steer it (see cloudThreadRefusal). The
+ * room's opener is kept by room (POST /api/groups), never read through
+ * whichever thread the room shows. */
 function cloudThreadStarters(threadId: string): (string | undefined)[] {
   const room = store.groupByThread(threadId);
-  return [threadStarters.get(threadId), ...(room && room.threadId !== threadId ? [threadStarters.get(room.threadId)] : [])];
+  return [threadStarters.get(threadId), ...(room ? [threadStarters.roomOpener(room.id)] : [])];
 }
 
 /** On a Cloud home: why this person may not rename a room or change its
- * bulletin, or null. The room's opener is keyed by the thread it opened
- * with (see POST /api/groups), read here as cloudThreadStarters does. */
+ * bulletin, or null: only the person who opened the room may. */
 function cloudRoomRefusal(auth: RequestAuth, room: GroupRecord): string | null {
-  return cloudThreadRefusal(auth, room.threadId);
+  return cloudStarterRefusal(auth, threadStarters.roomOpener(room.id));
 }
 
 /** On a Cloud home: a turn that may use the owner's lent Mac, as far as its
@@ -1223,8 +1224,13 @@ const CLOUD_OWNER_PROFILE_FIELDS = ["name", "title", "description", "soul", "not
  * themselves (a guest's own session). Sends are checked by
  * cloudGuestSendRefusal instead. Elsewhere always null. */
 function cloudThreadRefusal(auth: RequestAuth, threadId: string): string | null {
+  return cloudStarterRefusal(auth, threadStarters.get(threadId));
+}
+
+/** …given who started the conversation or opened the room. */
+function cloudStarterRefusal(auth: RequestAuth, starter: string | undefined): string | null {
   if (!CLOUD_HOME || cloudOwnerSession(auth)) return null;
-  if (auth.kind === "session" && threadStarters.get(threadId) === actorKey(auth)) return null;
+  if (auth.kind === "session" && starter === actorKey(auth)) return null;
   return "On this Cloud you can only change conversations you started.";
 }
 
@@ -3270,7 +3276,9 @@ function shouldIgnoreProviderEvent(event: RuntimeEvent): boolean {
   if (isTurnEventQuarantined(pendingCancelledProviderHandshakes, retiredProviderTurns, event)) return true;
   if (event.type !== "session.exited" || event.turnId !== undefined) return false;
   const bot = store.botByThread(event.threadId);
-  return Boolean(bot && threadBusy(bot.id, event.threadId)) || Boolean(store.groupByThread(event.threadId)?.busyBotId);
+  // A room thread is busy while it has its own speaker: the room-level
+  // busyBotId mirror says only that some thread of the room has one.
+  return Boolean(bot && threadBusy(bot.id, event.threadId)) || groupSpeakers.has(event.threadId);
 }
 
 function directTurnClaimIsCurrent(botId: string, claimId: string, threadId: string): boolean {
@@ -4248,6 +4256,13 @@ const store = new Store(
   (selection) => withNewBotEffort(selection, cfg.newBots?.effort, registry.get(selection.instanceId)?.adapter.capabilities.effortLevels),
   (instanceId) => registry.cliTarget(instanceId)?.driverKind,
 );
+// Rooms opened before their openers were kept by room id name the person of
+// the thread each opened with, its oldest (once; see ThreadStarters).
+threadStarters.adoptRoomOpeners(store.groups.filter((group) => !group.dm).map((group) => ({
+  id: group.id,
+  openedWith: store.groupTasks(group.id).reduce<{ threadId: string; createdAt: number } | undefined>(
+    (oldest, task) => (!oldest || task.createdAt < oldest.createdAt ? task : oldest), undefined)?.threadId,
+})));
 // Every model change goes through here (P1-09): recorded while the routing
 // spine is on, exactly as before while it is off.
 const modelChanges = createModelChanges({ store, workspaceDefault: () => cfg.defaultModelSelection, ledger: () => currentRoutingSpine()?.modelChanges ?? null });
@@ -4255,7 +4270,9 @@ const modelChanges = createModelChanges({ store, workspaceDefault: () => cfg.def
 // v1 import, before any startup pass changes a model, so each is recorded.
 // Off boots never open or create hattera.db. A database this build cannot open
 // (newer schema, edited migration, failed migration) leaves the spine off
-// and every turn routes as before; the reason is logged.
+// and every turn routes as before; the reason is logged and recorded by
+// startRoutingSpine for GET /api/routing/health and Settings (A3), and the
+// next restart tries again.
 if (routingSpineEnabled(cfg)) {
   try {
     startRoutingSpine({ dataDir: DATA_DIR, appVersion: serverVersion(), engineSignedOut: (instanceId) => {
@@ -5373,6 +5390,23 @@ function groupGoalCoordinatorTurnForEvent(event: RuntimeEvent): GroupGoalCoordin
 
 function groupIsWorking(group: GroupRecord): boolean {
   return Boolean(group.busyBotId) || Boolean(groupTurnOperations.get(group.id)?.size);
+}
+
+/** A room's threads as list_rooms and list_room_targets show them: with task
+ * threads on, each with its kind and status from hattera.db, closed ones
+ * last, so bots do not post or ask where they would be refused (A4); off,
+ * titles only, as before. Throws when the records cannot be read. */
+function botRoomThreadListing(group: GroupRecord): RoomThreadListing[] {
+  const records = roomThreadHost.records();
+  if (!records) return roomThreadListing(group);
+  const rows = new Map(records.forRoom(group.id).map((record) => [record.threadId, record]));
+  return roomThreadListing(group, (threadId) => wireFieldsOf(rows.get(threadId) ?? null));
+}
+
+function roomListingFailure(error: unknown): string {
+  const reason = error instanceof Error ? error.message : String(error);
+  console.error(`[routing-spine] could not read room thread records for a listing: ${reason}`);
+  return `Hattera could not read which room threads are closed (${reason}). Try again later; do not post into a room thread meanwhile.`;
 }
 
 // The public and Chief room tools use the same synchronous validation and write.
@@ -17610,6 +17644,9 @@ function configStatus() {
       // hand-edited config.json only, read at boot: whether the routing spine
       // runs now, so Settings offers its page only while its routes answer
       routingSpine: currentRoutingSpine() !== null,
+      // on in config but failed to start at boot (A3): Settings still offers
+      // the page, which shows only why and the way out
+      ...(spineStart().state === "failed" ? { routingSpineFailed: true } : {}),
     },
     // first-run progress — not a secret; the app decides whether to show
     // the welcome tour from this, never from browser storage
@@ -17807,7 +17844,8 @@ async function stopCompanyInstances(ids: string[]) {
     releaseLocalVmThread(threadId);
     watchdog.settle(threadId); closeOpenApprovals(threadId);
     groupSpeakers.delete(threadId);
-    if (group) store.patchGroup(group.id, { busyBotId: null });
+    // The mirror moves to the room's remaining speaker, if any.
+    if (group) store.patchGroup(group.id, { busyBotId: activeGroupSpeaker(group.id)?.botId ?? null });
     releaseRoomTurn(bot.id, threadId);
   }
   for (const id of ids) { providerAuthSessions.clearInstance(id); bus.detach(id); }
@@ -17923,7 +17961,8 @@ async function reloadProviders(before: Record<string, unknown>) {
       runningTurnEngines.delete(threadId);
       groupSpeakers.delete(threadId);
       const group = store.groupByThread(threadId);
-      if (group) store.patchGroup(group.id, { busyBotId: null });
+      // The mirror moves to the room's remaining speaker, if any.
+      if (group) store.patchGroup(group.id, { busyBotId: activeGroupSpeaker(group.id)?.botId ?? null });
       releaseRoomTurn(speaker.botId, threadId);
     }
     for (const id of changed) providerInstancesChanging.delete(id);
@@ -18369,7 +18408,7 @@ const roomThreadInternal = createRoomThreadInternal({ host: roomThreadHost, disc
   sourceOk: (botId, threadId) => Boolean(connectorThread(botId, threadId)) });
 ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
-ROUTES.push(createRoutingHealthRoutes({ health: () => (currentRoutingSpine() ? spineHealth() : null),
+ROUTES.push(createRoutingHealthRoutes({ health: spineHealthIfOn,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createRoutingReportRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range), chiefBotIds,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
@@ -19598,22 +19637,26 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
         const rooms: Array<{ id: string; name: string; members: string[]; threads: RoomThreadListing[] }> = [];
         const unpostable: Array<{ name: string; reason: string }> = [];
-        for (const group of store.groups) {
-          if (group.dm || !group.memberIds.includes(from.id)) continue;
-          const eligibility = roomPostEligibility(from, group);
-          if (!eligibility.ok) {
-            unpostable.push({ name: group.name, reason: eligibility.error });
-            continue;
+        try {
+          for (const group of store.groups) {
+            if (group.dm || !group.memberIds.includes(from.id)) continue;
+            const eligibility = roomPostEligibility(from, group);
+            if (!eligibility.ok) {
+              unpostable.push({ name: group.name, reason: eligibility.error });
+              continue;
+            }
+            rooms.push({
+              id: group.id,
+              name: group.name,
+              members: group.memberIds
+                .map((id) => store.bot(id))
+                .filter((member): member is BotRecord => Boolean(member))
+                .map((member) => member.name),
+              threads: botRoomThreadListing(group),
+            });
           }
-          rooms.push({
-            id: group.id,
-            name: group.name,
-            members: group.memberIds
-              .map((id) => store.bot(id))
-              .filter((member): member is BotRecord => Boolean(member))
-              .map((member) => member.name),
-            threads: roomThreadListing(group),
-          });
+        } catch (error) {
+          return json(res, 503, { error: roomListingFailure(error) });
         }
         return json(res, 200, { rooms: rooms.slice(0, 50), unpostable: unpostable.slice(0, 50) });
       }
@@ -20699,13 +20742,23 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const problem = roomHandoffProblem(address);
         if (problem) return json(res, 403, { error: problem });
         if (method === "GET" && path === "/api/internal/room-targets") {
+          // A thread's kind and status, from hattera.db with task threads
+          // on; a record that cannot be read answers 503, never a listing
+          // that hides which threads are closed.
+          const listings = new Map<string, RoomThreadListing[]>();
+          try {
+            for (const g of store.groups) if (!g.dm) listings.set(g.id, botRoomThreadListing(g));
+          } catch (error) {
+            return json(res, 503, { error: roomListingFailure(error) });
+          }
+          const listing = (g: GroupRecord) => listings.get(g.id) ?? [];
           const rooms = store.groups.filter(g => !g.dm).map(g => {
             // In this room, work stays in this conversation. In another, who
             // may be asked does not depend on the thread, only on one existing.
             const probe = g.id === source?.id ? address.threadId : roomThreadIds(g)[0]!;
             return {
               id: g.id, name: g.name, workingFolder: g.cwd || null,
-              threads: g.id === source?.id ? roomThreadListing(g).filter(thread => thread.id === address.threadId) : roomThreadListing(g),
+              threads: g.id === source?.id ? listing(g).filter(thread => thread.id === address.threadId) : listing(g),
               members: g.memberIds.map(id => store.bot(id)).filter(b => b && b.id !== internalSender.id &&
                 !roomHandoffProblem({ groupId: g.id, threadId: probe, botId: b.id }, address))
                 .map(b => ({ id: b!.id, name: b!.name, title: b!.title, busy: b!.busy })),
@@ -20713,7 +20766,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           }).filter(g => g.members.length);
           return json(res, 200, { currentRoom: source ? { id: source.id, name: source.name, workingFolder: source.cwd || null } : null,
             bots: reachablePeers(store.bots, internalSender).map(bot => ({ id: bot.id, name: bot.name, title: bot.title, section: bot.section, busy: bot.busy })),
-            rooms, note: "Each bot uses its own environment and permissions. Files are not transferred: pass absolute paths only when accessible to the recipient, otherwise pass the content." });
+            rooms, note: "Each bot uses its own environment and permissions. Files are not transferred: pass absolute paths only when accessible to the recipient, otherwise pass the content."
+              + (roomThreadHost.records() ? " A thread with status \"closed\" is read-only: do not ask or assign work there." : "") });
         }
         if (method === "POST" && path === "/api/internal/coordinate-bots") {
           const body = await readInternalBody();
@@ -22167,8 +22221,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (call.botIds.length < 2) {
         return json(res, 400, { error: "single-bot events open that bot's chat directly" });
       }
-      const { group } = ensureCalendarCallRoom(call);
-      return json(res, 200, { group: { ...publicGroupState(group), messages: store.messagesFor(shownThreadForDisplay(group)) } });
+      // The call's room opens on the call's own thread, with its messages,
+      // whatever thread the owner last looked at there.
+      const { group, threadId } = ensureCalendarCallRoom(call);
+      const shown = store.switchGroupTask(group.id, threadId) ?? group;
+      return json(res, 200, { group: { ...publicGroupState(shown), messages: store.messagesFor(threadId) } });
     }
     const calendarCallMatch = path.match(/^\/api\/calendar-calls\/([\w-]+)$/);
     if (calendarCallMatch && method === "PATCH") {
@@ -22862,9 +22919,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const hiddenMember = Array.isArray(body?.memberIds) ? body.memberIds.find((id: unknown) => typeof id === "string" && store.bot(id) && !visible.bot(id)) : undefined;
       if (hiddenMember) return json(res, 400, { error: `unknown channel member: ${String(hiddenMember)}` });
       const group = createChannel(body);
-      // On a Cloud home whoever opens a room names it (cloudThreadRefusal).
-      // A new room has one thread: its opener's key names the room.
-      if (CLOUD_HOME && auth.kind === "session") for (const threadId of roomThreadIds(group)) threadStarters.set(threadId, actorKey(auth));
+      // On a Cloud home whoever opens a room names it (cloudRoomRefusal),
+      // kept by the room's id; its one thread is theirs too.
+      if (CLOUD_HOME && auth.kind === "session") {
+        threadStarters.setRoomOpener(group.id, actorKey(auth));
+        for (const threadId of roomThreadIds(group)) threadStarters.set(threadId, actorKey(auth));
+      }
       return json(res, 201, { group: { ...publicGroupState(group), messages: [] } });
     }
     if (method === "POST" && path === "/api/teams/export") {
@@ -23426,6 +23486,17 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return json(res, 409, { error: "this channel is working — stop that turn first" });
       }
       const threadIds = new Set(roomThreadIds(group));
+      // A4: the room's thread records and discussions go with it, before
+      // anything else changes, so a hattera.db that cannot be written leaves
+      // the room and its records as they were (the owner can try again).
+      // Its asks stay: they are append-only history (RoutingSpine.forgetRoom).
+      try {
+        currentRoutingSpine()?.forgetRoom(group.id, [...threadIds]);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        console.error(`[routing-spine] could not remove the thread records of room ${group.id}: ${reason}`);
+        return json(res, 503, { error: `Hattera could not remove this room's thread records from hattera.db (${reason}), so the room was not deleted. Try again.` });
+      }
       const stagedSkillCleanups = [...threadIds].flatMap(stagedSkillCleanupsForThread);
       for (const threadId of threadIds) {
         cancelTeamSetupResumesForThread(threadId);

@@ -7,6 +7,7 @@
 // short allowlist, and the static test in room-thread-address.test.ts keeps it
 // that way.
 
+import type { RoomThreadStatus } from "../shared/routing.ts";
 import type { WireGroup } from "../shared/wire.ts";
 
 type RoomThreads = Pick<WireGroup, "threadId" | "tasks" | "dm">;
@@ -43,24 +44,32 @@ export function shownThreadForLegacyClient(group: Pick<WireGroup, "threadId">): 
  * exist; until then a listed thread carries its title only. */
 export type RoomThreadKind = "overview" | "task" | "decision" | "question";
 
-/** One thread of a room, as list_rooms and list_room_targets show it. */
+/** One thread of a room, as list_rooms and list_room_targets show it. With
+ * task threads on, each carries its kind and status: a closed thread is
+ * read-only for bots, so they do not post or ask there (A4). */
 export interface RoomThreadListing {
   id: string;
   title: string;
   kind?: RoomThreadKind;
+  status?: RoomThreadStatus;
 }
 
-/** How many of a room's threads a listing shows, newest first. */
+/** How many of a room's threads a listing shows. */
 export const ROOM_THREADS_LISTED = 20;
 
-/** The room's threads for a bot's listing, newest first and capped. A
- * bot-to-bot channel is never listed, so it lists nothing. */
-export function roomThreadListing(group: RoomThreads, kindOf?: (threadId: string) => RoomThreadKind | undefined): RoomThreadListing[] {
+/** The room's threads for a bot's listing, newest first and capped, closed
+ * ones after the open ones. `recordOf` gives a thread's kind and status
+ * while task threads are on; without it a thread lists its title only, as
+ * before task threads. A bot-to-bot channel is never listed, so it lists
+ * nothing. */
+export function roomThreadListing(group: RoomThreads,
+  recordOf?: (threadId: string) => { kind: RoomThreadKind; status: RoomThreadStatus }): RoomThreadListing[] {
   if (group.dm) return [];
-  return (group.tasks ?? []).slice(0, ROOM_THREADS_LISTED).map((task) => {
-    const kind = kindOf?.(task.threadId);
-    return { id: task.threadId, title: task.title, ...(kind ? { kind } : {}) };
+  const listed = (group.tasks ?? []).map((task): RoomThreadListing => {
+    const record = recordOf?.(task.threadId);
+    return { id: task.threadId, title: task.title, ...(record ? { kind: record.kind, status: record.status } : {}) };
   });
+  return [...listed.filter((thread) => thread.status !== "closed"), ...listed.filter((thread) => thread.status === "closed")].slice(0, ROOM_THREADS_LISTED);
 }
 
 /** Which thread of `group` a bot's room tool (post_to_room, coordinate_bots

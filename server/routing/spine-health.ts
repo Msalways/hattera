@@ -8,9 +8,18 @@
 // then worked again is no longer failing. The spine is "failing" while any
 // operation's last call failed, "recovered" once every one of them has
 // worked again, and "ok" when nothing has failed since the spine started.
-import type { SpineHealthResponse, SpineOperation } from "../../shared/routing.ts";
+//
+// It also keeps how the boot started the spine (A3): "off" while the flag is
+// off, "started", or "failed" with the reason when features.routingSpine is
+// on but hattera.db could not be opened or migrated. A failed start leaves
+// the spine off for this server's life (every turn routes as without the
+// spine); the next restart tries again.
+import { join } from "node:path";
 
-export type { SpineOperation };
+import { HDB_FILE_NAME, HdbOpenError } from "../hdb/open.ts";
+import type { SpineHealthResponse, SpineOperation, SpineStart } from "../../shared/routing.ts";
+
+export type { SpineOperation, SpineStart };
 
 /** "must": a failure fails the operation (a frozen selection or an owner's
  * override would be ignored, or a run would not be recorded). "may": the
@@ -46,9 +55,46 @@ export function recordSpineSuccess(operation: SpineOperation, now = Date.now()):
   if (failing.size === 0) recoveredAt = now;
 }
 
+let start: SpineStart = { state: "off" };
+
+export function recordSpineStarted(now = Date.now()): void {
+  start = { state: "started", at: now };
+}
+
+/** The spine did not start: the reason, and where its database and the
+ * copies taken before migrating are, for the owner's way back. */
+export function recordSpineStartFailed(error: unknown, dataDir: string, now = Date.now()): void {
+  resetSpineHealth();
+  const opened = error instanceof HdbOpenError ? error : null;
+  start = {
+    state: "failed",
+    at: now,
+    reason: (error instanceof Error ? error.message : String(error)).slice(0, 1_000),
+    code: opened?.code ?? null,
+    file: join(dataDir, HDB_FILE_NAME),
+    backupsDir: join(dataDir, "backups"),
+    backupFile: opened?.backupFile ?? null,
+  };
+}
+
+/** A stopped spine is off again (shutdown, or a test's teardown). */
+export function recordSpineStopped(): void {
+  start = { state: "off" };
+}
+
+export function spineStart(): SpineStart {
+  return start;
+}
+
+/** The health route's answer: null while the spine is off in config. */
+export function spineHealthIfOn(): SpineHealthResponse | null {
+  return start.state === "off" ? null : spineHealth();
+}
+
 export function spineHealth(): SpineHealthResponse {
   return {
-    status: failing.size ? "failing" : last ? "recovered" : "ok",
+    status: start.state === "failed" ? "not_started" : failing.size ? "failing" : last ? "recovered" : "ok",
+    start,
     failures,
     firstFailureAt: first?.at ?? null,
     lastFailureAt: last?.at ?? null,
