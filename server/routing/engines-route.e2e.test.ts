@@ -16,12 +16,14 @@ import type { ProviderAdapter } from "../contracts.ts";
 import { BUILT_IN_DRIVERS } from "../drivers/builtIn.ts";
 import { ProviderRegistry } from "../harness/registry.ts";
 import { removeTempDir, waitForExit } from "../testing/cleanup.ts";
+import { freePortBlock } from "../testing/ports.ts";
+import { waitForServerReady } from "../testing/server-ready.ts";
 import type { EngineCapability } from "../../shared/routing.ts";
 
 const SERVER_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const fake = (name: string) => join(SERVER_DIR, "testing", name);
-const PORT = 18800 + Math.floor(Math.random() * 10_000);
-const BASE = `http://127.0.0.1:${PORT}`;
+let PORT = 0;
+let BASE = "";
 const posixOnly = describe.skipIf(process.platform === "win32");
 
 const INSTANCES = {
@@ -52,19 +54,15 @@ posixOnly("GET /api/routing/engines (fake Claude, Codex and ACP)", () => {
     }
     await registry.disposeAll();
 
+    // The server also binds PORT + 1 for webhooks: both must be free.
+    PORT = await freePortBlock([0, 1]);
+    BASE = `http://127.0.0.1:${PORT}`;
     const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, OMB_LOOPBACK_TRUST: "owner", OMB_PORT: String(PORT) };
     if (process.env.PATH) env.PATH = process.env.PATH;
     child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], { cwd: join(SERVER_DIR, ".."), env, stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout!.resume();
     child.stderr!.on("data", (chunk) => (stderr += chunk));
-    const deadline = Date.now() + 20_000;
-    for (;;) {
-      try {
-        if ((await fetch(`${BASE}/api/health`)).ok) break;
-      } catch {}
-      if (Date.now() > deadline) throw new Error(`server never came up. stderr:\n${stderr}`);
-      if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}. stderr:\n${stderr}`);
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    }
+    await waitForServerReady(child, BASE, { output: () => stderr });
   }, 40_000);
 
   afterAll(async () => {

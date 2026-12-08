@@ -12,6 +12,7 @@ import { handleToolCall, request, validateBaseUrl } from "./mcp-server.ts";
 import { launchUi, runControlOmbUi } from "./testing/control-hattera-ui.ts";
 import { removeTempDir, waitForExit } from "../server/testing/cleanup.ts";
 import { freePortBlock } from "../server/testing/ports.ts";
+import { waitForServerReady } from "../server/testing/server-ready.ts";
 import { STATIC_CLAUDE_MODELS } from "../server/drivers/claude.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -580,29 +581,21 @@ export async function launchVerificationServer(
   });
   closeSync(log);
 
-  const deadline = Date.now() + (process.platform === "win32" ? 60_000 : 20_000);
+  // Ready when it answers health, failed when it exits first: no clock of
+  // our own, which only measured how loaded the machine was
+  // (server/testing/server-ready.ts). The caller's signal (Ctrl-C, a test's
+  // own budget) is what stops a server that never answers.
   try {
-    for (;;) {
-      if (signal?.aborted) throw new ControlOmbError("verification launch cancelled");
-      if (child.exitCode !== null || child.signalCode !== null) {
-        throw new Error(`verification server exited before it was ready; see ${logPath}`);
-      }
-      try {
-        const timeout = AbortSignal.timeout(1_000);
-        const response = await fetch(`${url}/api/health`, {
-          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-        });
-        const body = response.ok ? await response.json() as { app?: string } : null;
-        if (body?.app === "openmausbot") break;
-      } catch {
-        // The server is still starting.
-      }
-      if (Date.now() >= deadline) throw new Error(`verification server did not become ready; see ${logPath}`);
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    }
+    await waitForServerReady(child, url, {
+      name: "verification server",
+      signal,
+      output: () => `see ${logPath}`,
+      accept: async (response) => response.ok && (await response.json() as { app?: string }).app === "openmausbot",
+    });
   } catch (error) {
     await waitForExit(child, { signal: "SIGTERM" });
     await removeTempDir(dataDir);
+    if (signal?.aborted) throw new ControlOmbError("verification launch cancelled");
     throw error;
   }
 
@@ -613,24 +606,20 @@ export async function launchVerificationServer(
   // deterministic for every suite built on this launcher; identity remains
   // the honest comparison in tests either way.
   try {
-    // Seeding is part of launch, not a one-second health probe. First-run
-    // filesystem work can exceed a second on Windows; keep the launch deadline.
-    const timeout = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
-    const list = await fetch(`${url}/api/bots`, {
-      headers: { origin: url },
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    });
+    // Seeding is part of launch, not a one-second health probe: first-run
+    // filesystem work can exceed a second on Windows, so it gets no clock of
+    // its own either, only the caller's signal.
+    const list = await fetch(`${url}/api/bots`, { headers: { origin: url }, signal });
     const body = list.ok ? await list.json() as { bots?: Array<{ id: string }> } : null;
     const seeded = body?.bots;
     if (!Array.isArray(seeded) || seeded.length !== 1) {
       throw new Error(`verification fixture did not seed exactly one starter bot; see ${logPath}`);
     }
-    const renameTimeout = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
     const rename = await fetch(`${url}/api/bots/${seeded[0].id}/profile`, {
       method: "PATCH",
       headers: { "content-type": "application/json", origin: url },
       body: JSON.stringify({ name: FIXTURE_STARTER_BOT_NAME }),
-      signal: signal ? AbortSignal.any([signal, renameTimeout]) : renameTimeout,
+      signal,
     });
     if (!rename.ok) throw new Error(`verification starter rename failed (${rename.status}); see ${logPath}`);
   } catch (error) {

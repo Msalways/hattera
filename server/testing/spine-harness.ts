@@ -15,6 +15,7 @@ import { expect } from "vitest";
 
 import { removeTempDir, waitForExit } from "./cleanup.ts";
 import { freePortBlock } from "./ports.ts";
+import { waitForServerReady } from "./server-ready.ts";
 
 const SERVER_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ROOT = join(SERVER_DIR, "..");
@@ -230,19 +231,17 @@ export async function startSpineHarness(options: {
     },
   };
 
-  const deadline = Date.now() + 20_000;
-  for (;;) {
-    if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}: ${stderr}`);
-    try {
-      if ((await fetch(`${base}/api/health`)).status === 200) break;
-    } catch {}
-    if (Date.now() >= deadline) throw new Error(`server never became healthy: ${stderr}`);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  const seeded = Date.now() + 30_000;
-  while (new Set(((await harness.pool()).entries ?? []).filter((entry: any) => entry.available).map((entry: any) => entry.instanceId)).size < options.seededInstances) {
-    if (Date.now() > seeded) throw new Error(`the pool never held ${options.seededInstances} engines: ${JSON.stringify(await harness.pool())}`);
-    await new Promise((resolve) => setTimeout(resolve, 200));
+  try {
+    await waitForServerReady(child, base, { output: () => stderr });
+    const seeded = Date.now() + 30_000;
+    while (new Set(((await harness.pool()).entries ?? []).filter((entry: any) => entry.available).map((entry: any) => entry.instanceId)).size < options.seededInstances) {
+      if (Date.now() > seeded) throw new Error(`the pool never held ${options.seededInstances} engines: ${JSON.stringify(await harness.pool())}`);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  } catch (error) {
+    // The caller never gets the harness, so its afterAll cannot stop it.
+    await harness.stop();
+    throw error;
   }
   return harness;
 }
