@@ -1,11 +1,12 @@
-// The Thinking elapsed readout must count from the server's turn-start stamp,
-// not from when the conversation was last selected. This is the recipe for
-// docs/verification/chat-ui.md's harness, run by a machine against the real
-// renderer: a hang-mode fake engine holds a turn in flight, a second thread is
-// created through the same POST the sidebar's "New thread" uses, and the
-// readout is read from the DOM before the switch and again after switching
-// away and back — the pre-fix behaviour restarted it at 0s on every
-// re-selection, hiding how long the turn had really been running.
+// A turn's in-flight readout must stay anchored to the server's turn-start
+// stamp, not to when the conversation was last selected. This is the recipe
+// for docs/verification/chat-ui.md's harness, run by a machine against the
+// real renderer: a hang-mode fake engine holds a turn in flight, a second
+// thread is created through the same POST the sidebar's "New thread" uses,
+// and the DOM is read before the switch and again after switching away and
+// back. A 1:1 turn shows only a neutral "Working…" anchor before its first
+// content (no elapsed timer since the live-turn rework), so that case checks
+// the anchor survives the switch and the server stamp never moves.
 //
 // A group gets the same treatment with its own stamp: groups never showed
 // the readout at all, so a one-member group is created through the same
@@ -104,13 +105,13 @@ function launch(args: string[]): Promise<Launched> {
 const ui = (verb: string, handle: string, ...args: string[]) =>
   runControlOmb(["ui", verb, "--ui", handle, ...args]) as Promise<Record<string, any>>;
 
-/** "42s" / "1m 05s" → seconds, so the readout can be compared to the stamp. */
+/** The shared compact duration (src/lib/display-format.ts formatDuration, en):
+ * "42 sec" / "1 min 5 sec" / "1 hr 2 min" → seconds, so the readout can be
+ * compared to the stamp. Anything else is -1. */
 function elapsedSeconds(text: string): number {
-  const minutes = /^(\d+)m (\d{2})s$/.exec(text);
-  if (minutes) return Number(minutes[1]) * 60 + Number(minutes[2]);
-  const seconds = /^(\d+)s$/.exec(text);
-  if (seconds) return Number(seconds[1]);
-  return -1;
+  const parts = /^(?:(\d+) hr)?\s*(?:(\d+) min)?\s*(?:(\d+) sec)?$/.exec(text.trim());
+  if (!parts || !(parts[1] || parts[2] || parts[3])) return -1;
+  return Number(parts[1] ?? 0) * 3600 + Number(parts[2] ?? 0) * 60 + Number(parts[3] ?? 0);
 }
 
 /** Selection can already expand a thread list. Click only its collapsed DOM
@@ -162,12 +163,13 @@ describe("the thinking timer stays anchored across a thread switch", () => {
     if (ownsEvidenceDir) await removeTempDir(evidenceDir);
   });
 
-  run("counts from the server's turn-start stamp, not from the re-selection", async () => {
+  run("keeps a held 1:1 turn's Working anchor, without a timer, across a thread switch", async () => {
     launched = await launch(["--mode", "hang"]); // the turn never settles; the bot stays busy
     const { info } = launched;
     const api = fixtureApi(info.url);
     const evaluate = async (js: string) => (await ui("eval", info.ui, "--js", js)).result;
     const timerText = () => evaluate(`document.querySelector('.turn-presence .tabular-nums')?.textContent ?? null`);
+    const anchorText = () => evaluate(`document.querySelector('.turn-presence [data-quiet-label]')?.textContent ?? null`);
     const selectThread = (threadId: string) => evaluate(`document.querySelector('[data-sidebar-thread-row="${threadId}"]')?.click(); true`);
     const isCurrent = (threadId: string) => evaluate(`Boolean(document.querySelector('[data-sidebar-thread-row="${threadId}"][aria-current="page"]'))`);
     const taskOf = async (threadId: string) =>
@@ -199,12 +201,12 @@ describe("the thinking timer stays anchored across a thread switch", () => {
     expect(stamp).toBeGreaterThanOrEqual(sentAt - 2_000);
     expect(stamp).toBeLessThanOrEqual(Date.now() + 2_000);
 
-    // The renderer shows the counting readout, and it counts from the stamp.
-    const first = await waitUntil(timerText, 15_000, "the thinking readout to appear");
-    expect(elapsedSeconds(first)).toBeGreaterThanOrEqual(0);
-    await new Promise((done) => setTimeout(done, Math.max(0, stamp + 10_000 - Date.now())));
-    const beforeSwitch = await timerText();
-    expect(elapsedSeconds(beforeSwitch)).toBeGreaterThanOrEqual(Math.floor((Date.now() - stamp) / 1000) - 2);
+    // A 1:1 turn shows one neutral "Working…" anchor before its first
+    // content and no elapsed timer (the live-turn rework, 22a65f1d, replaced
+    // the mascot, phrases and timer). It must hold across a switch away.
+    const held = await waitUntil(anchorText, 15_000, "the Working anchor to appear");
+    expect(held).toBe("Working…");
+    expect(await timerText()).toBeNull();
 
     // Switch to the other thread, dwell, and come back.
     await selectThread(otherThread);
@@ -213,12 +215,9 @@ describe("the thinking timer stays anchored across a thread switch", () => {
     await selectThread(busyThread);
     await waitUntil(() => isCurrent(busyThread), 10_000, "the busy thread to become current again");
 
-    // The readout resumes from the stamp — a restart would show single
-    // digits after a 13+ second turn.
-    const resumed = await waitUntil(timerText, 10_000, "the thinking readout to appear again");
-    const away = (Date.now() - stamp) / 1000;
-    expect(elapsedSeconds(resumed)).toBeGreaterThanOrEqual(Math.floor(away) - 3);
-    expect(elapsedSeconds(resumed)).toBeGreaterThanOrEqual(10);
+    // The turn is still in flight, so its anchor is back, still without a timer.
+    expect(await waitUntil(anchorText, 10_000, "the Working anchor to appear again")).toBe("Working…");
+    expect(await timerText()).toBeNull();
 
     // The stamp itself never moved.
     expect(await taskOf(busyThread)).toMatchObject({ busy: true, turnStartedAt: stamp });

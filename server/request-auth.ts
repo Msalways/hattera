@@ -458,7 +458,9 @@ const CLI_OWNER_HEADER = "x-openmausbot-cli-owner";
 /** The only routes the serving CLI's secret opens: its pairing code. */
 const CLI_OWNER_ROUTE = /^\/api\/auth\/pairing$/;
 
-const DESKTOP_OWNER_HEADER = "x-openmausbot-desktop-owner";
+/** The per-launch desktop owner capability. Electron sends it under exactly
+ * this name (electron/desktop-server-auth.cjs); a contract test pins the two. */
+export const DESKTOP_OWNER_HEADER = "x-openmausbot-desktop-owner";
 
 function mutatingPublicRoute(method: string, path: string): boolean {
   const upper = method.toUpperCase();
