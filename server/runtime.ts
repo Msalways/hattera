@@ -23765,12 +23765,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // Without an explicit task, Stop means the whole room: every thread
       // with a live operation or a speaker, never whichever task the UI was
       // showing. Cancel each so no queued handoff survives a room-level stop.
+      // A room with neither still has work a Stop ends (parked turns waiting
+      // for a seat, approvals nobody answered): an older client that names
+      // no thread means the one it shows, as before 1b-03.
+      const liveThreadIds = [...new Set([
+        ...activeOperations.map((operation) => operation.threadId),
+        ...roomThreadIds(group).filter((threadId) => groupSpeakers.has(threadId)),
+      ])];
       const targetThreadIds = body.threadId !== undefined
         ? [body.threadId]
-        : [...new Set([
-          ...activeOperations.map((operation) => operation.threadId),
-          ...roomThreadIds(group).filter((threadId) => groupSpeakers.has(threadId)),
-        ])];
+        : liveThreadIds.length > 0 ? liveThreadIds : [shownThreadForLegacyClient(group)];
       const interruptTargets = targetThreadIds.map((threadId) => {
         const speaker = groupSpeakers.get(threadId);
         const busy = speaker ? store.bot(speaker.botId) : undefined;
