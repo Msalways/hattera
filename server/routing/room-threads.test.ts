@@ -2,7 +2,9 @@
 // is an open overview and reading writes nothing; a task thread needs a
 // brief and a done check; a card edit bumps the version and posts one line;
 // closing is refused while the thread works; close and reopen round-trip;
-// a failed row write removes the thread it created.
+// a failed row write removes the thread it created; a closed thread is
+// read-only for bots (roomThreadWritable) and closing cancels the work
+// queued in it.
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +13,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import {
   checkCard,
+  closedBeforeStartText,
+  closedForBotsText,
+  closedForOwnerText,
   closeThread,
   createRoomThreads,
   createThread,
@@ -20,6 +25,7 @@ import {
   OWNER_ACTOR,
   reopenThread,
   RoomThreadError,
+  roomThreadWritable,
   TOOL_FIELDS,
   withRoomThreadFields,
   type RoomInfo,
@@ -43,6 +49,9 @@ function world() {
   let next = 0;
   const lines: Array<[string, string, string]> = [];
   const working = new Set<string>();
+  /** Hand-offs queued per thread that have not started; closing cancels them. */
+  const queued = new Map<string, number>();
+  const cancelled: Array<[string, string]> = [];
   const changed: string[] = [];
   const host: RoomThreadHost = {
     records: () => records,
@@ -57,11 +66,17 @@ function world() {
       room.tasks = room.tasks.filter((task) => task.threadId !== threadId);
     },
     working: (_groupId, threadId) => working.has(threadId),
+    cancelQueued: (_groupId, threadId, reason) => {
+      const count = queued.get(threadId) ?? 0;
+      queued.delete(threadId);
+      if (count) cancelled.push([threadId, reason]);
+      return count;
+    },
     postActivity: (threadId, text, by) => lines.push([threadId, text, by]),
     changed: (groupId) => changed.push(groupId),
   };
   const rowCount = () => Number((hdb.db.prepare("SELECT COUNT(*) AS n FROM room_threads").get() as { n: number }).n);
-  return { hdb, records, room, host, lines, working, changed, rowCount, shown: () => shown, show: (id: string) => (shown = id) };
+  return { hdb, records, room, host, lines, working, queued, cancelled, changed, rowCount, shown: () => shown, show: (id: string) => (shown = id) };
 }
 
 const CARD = { brief: "Add the export button", doneCheck: "pnpm test passes", openQuestions: ["Which formats?"] };
@@ -122,7 +137,8 @@ describe("room thread records (1b-01)", () => {
     w.working.delete(threadId);
     expect(closeThread(w.host, w.records, w.room, threadId, "shipped", OWNER_ACTOR)).toMatchObject({ status: "closed", closedBy: OWNER_ACTOR, closeNote: "shipped" });
     expect(openWorkThreads(w.records, w.room)).toBe(0);
-    expect(() => editCard(w.host, w.records, w.room, threadId, CARD, OWNER_ACTOR)).toThrow(/closed/);
+    expect(() => editCard(w.host, w.records, w.room, threadId, CARD, OWNER_ACTOR)).toThrow(closedForOwnerText("Export"));
+    expect(() => editCard(w.host, w.records, w.room, threadId, CARD, "bot-lead")).toThrow(closedForBotsText("Export"));
     expect(reopenThread(w.host, w.records, w.room, threadId, OWNER_ACTOR)).toMatchObject({ status: "open", closedAt: null, closedBy: null, closeNote: null, card: CARD, cardVersion: 1 });
     expect(() => reopenThread(w.host, w.records, w.room, threadId, OWNER_ACTOR)).toThrow(/not closed/);
     // An overview thread with no row gets one when it is closed.
@@ -167,5 +183,50 @@ describe("room thread records (1b-01)", () => {
     expect(errors.join("\n")).toMatch(/could not read the thread records of room room-1/);
     // Off: nothing added, nothing read.
     expect(withRoomThreadFields(null, w.room.id, w.room.tasks)).toEqual({ tasks: w.room.tasks });
+  });
+
+  it("a closed thread is read-only for bots and refuses the owner until reopened (plan open point 8)", () => {
+    const w = world();
+    const { threadId } = createThread(w.host, w.records, w.room, { kind: "task", title: "Export", card: checkCard("task", CARD) }, OWNER_ACTOR);
+    const thread = { threadId, title: "Export" };
+    expect(roomThreadWritable(w.records, thread)).toEqual({ ok: true });
+    // A thread with no row is an open overview.
+    expect(roomThreadWritable(w.records, { threadId: "thread-a" })).toEqual({ ok: true });
+    closeThread(w.host, w.records, w.room, threadId, null, OWNER_ACTOR);
+    expect(roomThreadWritable(w.records, thread)).toEqual({ ok: false, status: 409,
+      error: 'The thread "Export" is closed: bots cannot post, ask or start work in it. The owner can reopen it.' });
+    expect(roomThreadWritable(w.records, thread, "owner")).toEqual({ ok: false, status: 409, error: 'The thread "Export" is closed. Reopen it first.' });
+    // Without a title the refusal names the thread by its id.
+    expect(roomThreadWritable(w.records, { threadId })).toMatchObject({ ok: false, error: closedForBotsText(threadId) });
+    // A closed overview thread is read-only too.
+    closeThread(w.host, w.records, w.room, "thread-b", null, OWNER_ACTOR);
+    expect(roomThreadWritable(w.records, { threadId: "thread-b", title: "Second" })).toMatchObject({ ok: false, error: closedForBotsText("Second") });
+    reopenThread(w.host, w.records, w.room, threadId, OWNER_ACTOR);
+    expect(roomThreadWritable(w.records, thread)).toEqual({ ok: true });
+    // Task threads off: every thread is open, as before.
+    expect(roomThreadWritable(null, { threadId: "thread-b" })).toEqual({ ok: true });
+    // A record that cannot be read refuses with the store's error.
+    const broken: RoomThreads = { ...w.records, get: () => { throw new Error("database is locked"); } };
+    expect(roomThreadWritable(broken, thread)).toEqual({ ok: false, status: 503,
+      error: 'Hattera could not read whether the thread "Export" is closed (database is locked), so nothing was written.' });
+  });
+
+  it("closing cancels the requests queued in the thread, telling each requester why, and says how many", () => {
+    const w = world();
+    const { threadId } = createThread(w.host, w.records, w.room, { kind: "task", title: "Export", card: checkCard("task", CARD) }, OWNER_ACTOR);
+    w.queued.set(threadId, 2);
+    closeThread(w.host, w.records, w.room, threadId, "parked", OWNER_ACTOR);
+    expect(w.cancelled).toEqual([[threadId, closedBeforeStartText("Export")]]);
+    expect(closedBeforeStartText("Export")).toBe('The thread "Export" was closed before this request started, so it was cancelled. The owner can reopen it.');
+    expect(w.lines.at(-1)).toEqual([threadId, "Thread closed: parked; 2 queued requests cancelled", OWNER_ACTOR]);
+    // A live run still refuses the close, and cancels nothing.
+    reopenThread(w.host, w.records, w.room, threadId, OWNER_ACTOR);
+    w.queued.set(threadId, 1);
+    w.working.add(threadId);
+    expect(() => closeThread(w.host, w.records, w.room, threadId, null, OWNER_ACTOR)).toThrow(/stop the turn first/);
+    expect(w.queued.get(threadId)).toBe(1);
+    w.working.delete(threadId);
+    closeThread(w.host, w.records, w.room, threadId, null, OWNER_ACTOR);
+    expect(w.lines.at(-1)).toEqual([threadId, "Thread closed; 1 queued request cancelled", OWNER_ACTOR]);
   });
 });

@@ -44,6 +44,7 @@ function world(options: { on?: boolean; leads?: string[] } = {}) {
     },
     removeTask: () => {},
     working: (_groupId, threadId) => working.has(threadId),
+    cancelQueued: () => 0,
     postActivity: (threadId, text, by) => lines.push([threadId, text, by]),
     changed: () => {},
   };
@@ -167,7 +168,7 @@ describe("lead room thread tools (1b-02)", () => {
   it("lets a roles store failure surface instead of treating the caller as a lead or not", async () => {
     const w = world();
     const broken = createRoomThreadInternal({
-      host: { records: () => createRoomThreads(w.hdb.db), room: () => w.room, roomOfThread: () => w.room, createTask: () => null, removeTask: () => {}, working: () => false, postActivity: () => {}, changed: () => {} },
+      host: { records: () => createRoomThreads(w.hdb.db), room: () => w.room, roomOfThread: () => w.room, createTask: () => null, removeTask: () => {}, working: () => false, cancelQueued: () => 0, postActivity: () => {}, changed: () => {} },
       discussions: { discussions: () => null, postOutcome: () => "", notifyOwner: () => {} },
       leadBots: () => { throw new Error("roles unreadable"); },
       sourceOk: () => true,

@@ -270,6 +270,34 @@ describe("addressed room request tree", () => {
     expect(ended).toMatchObject({ status: "cancelled", result: "Hattera restarted while this routine was running" });
     expect(kept.status).toBe("queued");
   }));
+  it("cancels a room thread's work that has not started, and never while a turn of it runs (plan open point 8)", () => fixture(async (engine, hooks) => {
+    const lead = { groupId: "R", threadId: "T", botId: "lead" };
+    const builder = engine.enqueue(lead, "turn", undefined, { groupId: "R", threadId: "T", botId: "builder" }, "build", "Build it").node;
+    const elsewhere = engine.enqueue(lead, "turn", undefined, { groupId: "R2", threadId: "T2", botId: "qa" }, "check", "Check it").node;
+    // The source turn runs: the thread is live.
+    expect(engine.runningIn("R", "T")).toBe(true);
+    expect(() => engine.cancelNotStarted("R", "T", "closed")).toThrow("still running");
+    // The other room's request runs; the lead waits on it: still live.
+    hooks.busy = n => n.id === builder.id;
+    engine.sourceSettled("turn", true);
+    hooks.run = () => new Promise(() => {});
+    engine.tick();
+    expect(elsewhere.status).toBe("running");
+    expect(engine.runningIn("R", "T")).toBe(true);
+    expect(engine.runningIn("R2", "T2")).toBe(true);
+    expect(builder.status).toBe("queued");
+    // With nothing of it running, its queued work is cancelled with the reason.
+    elsewhere.status = "queued";
+    expect(engine.runningIn("R", "T")).toBe(false);
+    expect(engine.cancelNotStarted("R", "T", "The thread was closed")).toBe(1);
+    expect(builder).toMatchObject({ status: "cancelled", result: "The thread was closed" });
+    expect(elsewhere).toMatchObject({ status: "cancelled", result: "The thread was closed" });
+    expect(engine.nodes.get("turn")).toMatchObject({ status: "cancelled" });
+    // Each requester is told at the next tick.
+    engine.tick();
+    expect(hooks.report).toHaveBeenCalledWith(expect.objectContaining({ id: builder.id, status: "cancelled", result: "The thread was closed" }), expect.objectContaining({ id: "turn" }));
+    expect(engine.cancelNotStarted("R", "T", "again")).toBe(0);
+  }));
   it("names the conversation waiting on a teammate's direct thread until that work settles", () => fixture(async (engine, hooks) => {
     // MOCA-274: a card in the teammate's thread is pointed out to whoever
     // assigned the work, so the thread must lead back to that conversation.

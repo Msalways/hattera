@@ -711,7 +711,7 @@ import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-overrides.ts";
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
-import { withRoomThreadFields, type RoomThreadHost } from "./routing/room-threads.ts";
+import { roomThreadWritable, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
 import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
 import { BUDGET_SPENT_LINE, discussionState, threadDecisionsFrom, type DiscussionHost } from "./routing/discussions.ts";
 import { LEAD_ROLE } from "./routing/roles.ts";
@@ -4238,8 +4238,8 @@ const roomThreadHost: RoomThreadHost = {
   removeTask: (groupId, threadId) => {
     if (!store.deleteGroupTask(groupId, threadId)) throw new Error(`room ${groupId} kept thread ${threadId}`);
   },
-  working: (groupId, threadId) => groupThreadIsWorking(groupId, threadId)
-    || [...roomHandoffs.nodes.values()].some((node) => node.groupId === groupId && node.threadId === threadId && !["completed", "failed", "cancelled"].includes(node.status)),
+  working: (groupId, threadId) => groupThreadIsWorking(groupId, threadId) || roomHandoffs.runningIn(groupId, threadId),
+  cancelQueued: (groupId, threadId, reason) => roomHandoffs.cancelNotStarted(groupId, threadId, reason),
   postActivity: (threadId, text, by) => {
     const bot = store.bot(by);
     store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: text, ok: true },
@@ -4250,6 +4250,15 @@ const roomThreadHost: RoomThreadHost = {
     if (group) broadcast({ kind: "group", group: publicGroupState(group) });
   },
 };
+const notWritable = (check: ThreadWritable): string | undefined => (check.ok ? undefined : check.error);
+/** Plan open point 8: whether a bot (or the owner) may write to, or start
+ * work in, this room thread. Every bot path into a room thread asks this
+ * (closed-threads.test.ts lists them); the check is roomThreadWritable. */
+function roomThreadWriteCheck(threadId: string, writer: ThreadWriter = "bot"): ThreadWritable {
+  const group = store.groupByThread(threadId);
+  const title = group && !group.dm ? store.groupTaskByThread(group.id, threadId)?.title : undefined;
+  return roomThreadWritable(roomThreadHost.records(), { threadId, ...(title ? { title } : {}) }, writer);
+}
 // 1b-05: discussions in room task threads. Live only with the thread
 // records: the same flag and the spine.
 const discussionHost: DiscussionHost = {
@@ -5623,7 +5632,12 @@ function askWaitExpired(node: RoomHandoff): string | undefined {
 
 const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
   validate: (node, parent) => roomHandoffProblem(node, parent) ??
-    (parent && store.bot(parent.botId)?.approvePeerComms && !fullAccessForSource(parent.botId, parent.threadId) && !node.approvalGranted ? "Sender now requires peer approval; submit a new approved request" : undefined),
+    (parent && store.bot(parent.botId)?.approvePeerComms && !fullAccessForSource(parent.botId, parent.threadId) && !node.approvalGranted ? "Sender now requires peer approval; submit a new approved request" : undefined) ??
+    // Plan open point 8: no turn starts in a closed room thread, neither a
+    // request (checked when it is sent and before it starts) nor a
+    // requester's resume. A turn already running is never cut by it:
+    // closing waits for running turns.
+    (node.groupId && (node.status === "queued" || node.status === "resume") ? notWritable(roomThreadWriteCheck(node.threadId)) : undefined),
   // Delegations' admission (canAdmitDirectTurn): a free slot admits work
   // beside a sibling that is running (#1589) or waiting on the person, so a
   // card holds only its own thread. Never overlap the addressed thread,
@@ -14304,6 +14318,20 @@ async function runGroupMemberTurn(
   const bot = store.bot(botId);
   const ownsThread = Boolean(group && roomOwnsThread(group, threadId));
   if (!group || !bot || !ownsThread) return false;
+  // Plan open point 8: the last line for every bot turn in a room thread
+  // (a responder, a chained mention, a hand-off, a requester's resume, a
+  // goal step, a resume after a grant): none starts in a closed thread.
+  const writable = roomThreadWriteCheck(threadId);
+  if (!writable.ok) {
+    store.appendMessage(threadId, { role: "bot", kind: "activity", from: { botId: bot.id, name: bot.name, color: bot.color },
+      tool: failedTurnTool(writable.error) });
+    onDispatchError?.(writable.error);
+    if (orchestration) {
+      orchestration.result.outcome = "dispatch_failed";
+      orchestration.result.stopReason = writable.error;
+    }
+    return false;
+  }
   if (bot.approvalGrant) {
     onDispatchError?.(`${bot.name}'s approval level is still being confirmed — skipped this round`);
     return true;
@@ -15823,6 +15851,11 @@ function startGroupTurn(
   if (!ownsThread) {
     throw Object.assign(new Error("no such room task"), { status: 404 });
   }
+  // Plan open point 8: a closed thread takes no message until the owner
+  // reopens it (the owner's send, a queued burst, an answered card, a
+  // scheduled goal, a calendar call).
+  const writable = roomThreadWriteCheck(threadId, "owner");
+  if (!writable.ok) throw Object.assign(new Error(writable.error), { status: writable.status });
   const members = group.memberIds
     .map((id) => store.bot(id))
     .filter((bot): bot is NonNullable<typeof bot> => Boolean(bot));
@@ -20481,6 +20514,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             if (!addressed.ok) return json(res, addressed.status, { error: addressed.error });
             destinationThread = addressed.threadId;
           }
+          // Plan open point 8: nothing is asked into a closed room thread.
+          // The enqueue's own check (validate) catches a close that lands
+          // after this one; this answers with the thread's name first.
+          if (destination && destinationThread) {
+            const writable = roomThreadWriteCheck(destinationThread);
+            if (!writable.ok) return json(res, writable.status, { error: writable.error });
+          }
           // A slot may carry a teammate's name instead of its id — the
           // roster shows both, list_bots shows both, and a Chief reading its
           // prompt reaches for the name. A unique reachable name resolves;
@@ -20718,6 +20758,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const addressed = botRoomThread(room, requestedThread, { taskThreads: taskThreadsEnabled(cfg), listTool: "list_rooms" });
         if (!addressed.ok) return json(res, addressed.status, { error: addressed.error });
         const threadId = addressed.threadId;
+        // Plan open point 8: a closed room thread takes no bot post.
+        const writable = roomThreadWriteCheck(threadId);
+        if (!writable.ok) return json(res, writable.status, { error: writable.error });
         // The budget is read BEFORE any approval card and CHARGED only on
         // the path that actually appends. Reading it early is what stops a
         // bot in a loop turning that loop into a queue of cards for a person
@@ -20779,6 +20822,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           const stillEligible = roomPostEligibility(freshFrom, freshRoom);
           if (!stillEligible.ok) return json(res, stillEligible.status, { error: stillEligible.error });
           if (!roomOwnsThread(freshRoom, threadId)) return json(res, 404, { error: "that room thread no longer exists" });
+          // The owner may have closed the thread while the card was open.
+          const stillWritable = roomThreadWriteCheck(threadId);
+          if (!stillWritable.ok) return json(res, stillWritable.status, { error: stillWritable.error });
           poster = freshFrom;
           room = freshRoom;
         }
@@ -23244,6 +23290,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               status: 404,
             });
           }
+          // A closed thread is refused here too, before a message could be
+          // stored or queued behind a turn (plan open point 8).
+          const writable = roomThreadWriteCheck(threadId, "owner");
+          if (!writable.ok) throw Object.assign(new Error(writable.error), { status: writable.status });
           if (current.sharedGroupId && current.memberIds.length === 0 && channelMode === "chat") {
             const message = store.appendMessage(threadId, { role: "user", kind: "text", text, sendId, replyToId: replyTo?.id, via, sender: messageSender(auth) });
             return { ok: true as const, threadId, message };

@@ -155,7 +155,7 @@ posixOnly("the lead's room thread tools (1b-02)", () => {
     expect((await on.proxyCall(shown, "update_task_card", { thread_id: threadId, card: { brief: "CSV export", done_check: "pnpm test passes" } })).text).toBe("Card of #Export updated (version 2).");
     expect((await on.proxyCall(shown, "close_room_thread", { thread_id: threadId, note: "shipped" })).isError).toBe(false);
     const refused = await on.proxyCall(shown, "update_task_card", { thread_id: threadId, card: { brief: "again", done_check: "x" } });
-    expect(refused).toEqual({ isError: true, text: "Couldn't update that card: This thread is closed. Reopen it before editing its card." });
+    expect(refused).toEqual({ isError: true, text: "Couldn't update that card: The thread \"Export\" is closed: bots cannot post, ask or start work in it. The owner can reopen it." });
     on.release(shown);
     on.release("peer");
 

@@ -52,6 +52,7 @@ async function serve(on: boolean, auth: RequestAuth = { kind: "loopback", scopes
     },
     removeTask: () => {},
     working: (_groupId, threadId) => working.has(threadId),
+    cancelQueued: () => 0,
     postActivity: (threadId, text) => lines.push(`${threadId}: ${text}`),
     changed: () => {},
   };

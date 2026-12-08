@@ -504,6 +504,23 @@ export class RoomHandoffs {
       if (n.groupId === groupId && (!threadId || n.threadId === threadId) && !terminal(n)) this.cancelTree(n, reason, status);
     }
   }
+  /** A turn of this room thread's work is running: a node of the thread
+   * runs (or is the source turn), or waits on work of its own that does.
+   * Work queued there but not started does not count. */
+  runningIn(groupId: string, threadId: string): boolean {
+    const live = (n: RoomHandoff): boolean => n.status === "running" || n.status === "source" || this.children(n.id).some(c => !terminal(c) && live(c));
+    return [...this.nodes.values()].some(n => n.groupId === groupId && n.threadId === threadId && !terminal(n) && live(n));
+  }
+  /** Cancels the unsettled work of a room thread none of whose turns runs
+   * (runningIn is false), each node with `reason` for its requester; how
+   * many requests sent into the thread were cancelled (a source's own
+   * waiting root is cancelled too, but is not a request). */
+  cancelNotStarted(groupId: string, threadId: string, reason: string): number {
+    if (this.runningIn(groupId, threadId)) throw new Error("A turn of this room thread is still running");
+    const open = [...this.nodes.values()].filter(n => n.groupId === groupId && n.threadId === threadId && !terminal(n));
+    for (const n of open) if (!terminal(n)) this.cancelTree(n, reason);
+    return open.filter(n => n.parentId).length;
+  }
   cancelDirect(threadId: string, reason = "Stopped by user") {
     for (const n of this.nodes.values()) {
       if (!n.groupId && n.threadId === threadId && !terminal(n)) this.cancelTree(n, reason);

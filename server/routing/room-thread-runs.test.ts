@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { checkDelegateSource, createRoomThreadRuns, runCardOf, startLine, type DelegateSourceInput } from "./room-thread-runs.ts";
-import { createRoomThreads, type RoomInfo } from "./room-threads.ts";
+import { closedForBotsText, createRoomThreads, type RoomInfo } from "./room-threads.ts";
 import { createRunStore, type NewRun } from "./runs.ts";
 
 const opened: Hdb[] = [];
@@ -70,7 +70,7 @@ describe("room thread runs (1b-07)", () => {
     expect(refused({ records: null })).toMatch(/task threads are off \(features\.taskThreads\)/);
     expect(refused({ room: null })).toMatch(/a room's task thread, not from a bot-to-bot channel/);
     records.close("task", room.id, "owner", null);
-    expect(refused({})).toBe("This task thread is closed; delegate works only from an open task thread. Ask the owner to reopen it.");
+    expect(refused({})).toBe(closedForBotsText("Export"));
     expect(() => checkDelegateSource({ ...base, threadId: "question", leadBots: () => { throw new Error("roles unreadable"); } })).toThrow("roles unreadable");
   });
 

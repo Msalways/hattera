@@ -189,7 +189,7 @@ describe("the discussion flows (1b-05)", () => {
     const notified: Array<[string, string, string, string]> = [];
     let store: RoomDiscussions | null = w.discussions;
     const threads: RoomThreadHost = {
-      records: () => w.records, room: () => room, roomOfThread: () => room, createTask: () => null, removeTask: () => {}, working: () => false,
+      records: () => w.records, room: () => room, roomOfThread: () => room, createTask: () => null, removeTask: () => {}, working: () => false, cancelQueued: () => 0,
       postActivity: (threadId, text, by) => lines.push([threadId, text, by]), changed: () => {},
     };
     const host: DiscussionHost = {
