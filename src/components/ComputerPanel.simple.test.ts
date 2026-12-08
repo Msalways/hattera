@@ -274,7 +274,10 @@ describe("Computer panel tabs", () => {
       { threadId: "thread-scout", title: "Existing chat", createdAt: 1, cwd: "/Users/me/.openmausbot/task-workspaces/scout/thread-scout" },
     ] }));
     expect(rendered.html).toContain('title="/Users/me/.openmausbot/task-workspaces/scout/thread-scout"');
-    expect(rendered.html).toContain("~/.openmausbot/task-workspaces/scout/thread-scout");
+    // The middle of a long path is cut and the identifying end stays (e30e4f88);
+    // the full path stays readable and copyable.
+    expect(rendered.html).toContain(">~/…/task-workspaces/scout/thread-scout<");
+    expect(rendered.html).toContain('aria-label="Full path: /Users/me/.openmausbot/task-workspaces/scout/thread-scout"');
     expect(rendered.html).not.toContain("Scout&#x27;s private folder");
   });
 
