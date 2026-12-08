@@ -19,6 +19,7 @@ import { BotAvatar } from "../Avatar";
 import { useCaptionChrome } from "../DesktopCapabilities";
 import { LocalComputerAutoWarning } from "../LocalComputerAutoWarning";
 import { ModelPicker } from "../ModelPicker";
+import { botModelRouted, RoutedModelNotice } from "../RoutedModelNotice";
 import { ThreadModelsLine } from "../ThreadModelsLine";
 import { Switch } from "../SettingsPrimitives";
 import { SoulField } from "../SoulField";
@@ -81,7 +82,7 @@ export function SimpleBotPanel({
   onAllSettings: () => void;
   onAddSkill: () => void;
 }) {
-  const { dispatch } = useStore();
+  const { state, dispatch } = useStore();
   const { dragProps } = useCaptionChrome();
   const [tab, setTab] = useState<"details" | "library">("details");
   const [localAutoWarning, setLocalAutoWarning] = useState<string | null>(null);
@@ -201,6 +202,9 @@ export function SimpleBotPanel({
                 this scrolling panel). A pick is the bot's model: groups and
                 every thread without its own model move with it, like the full
                 Model section, and the line below counts the threads that don't. */}
+            {botModelRouted(bot, state.config, false) ? (
+              <RoutedModelNotice name={bot.name} className="rounded-xl bg-inset p-3" />
+            ) : (
             <div data-simple-default-model>
               <ModelPicker
                 bot={bot}
@@ -209,6 +213,7 @@ export function SimpleBotPanel({
               />
               <ThreadModelsLine bot={bot} className="mt-2" />
             </div>
+            )}
 
             <div>
               <div className={labelCls}>{t("botSettings.simple.beforeActs", { name: bot.name })}</div>

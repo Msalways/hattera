@@ -196,12 +196,12 @@ posixOnly("the lead's ask in a task thread (1b-04)", () => {
     await kit.quiet(groupId);
     expect(kit.runsOf(task, critic.id)).toEqual([]);
 
-    // The owner names the Critic: it runs on its default. Its reply names the Builder.
+    // The owner names the Critic: it runs on its router pick for the thread (A6), never its default. Its reply names the Builder.
     writeFileSync(join(h.gates, `${key(task, critic.id)}.replies.json`), JSON.stringify([`@${builder.name} please check this`]));
     kit.fresh(key(task, critic.id), key(task, builder.id));
     await kit.say(groupId, task, `@${critic.name} what do you think?`);
     await kit.launched(key(task, critic.id));
-    expect(kit.runsOf(task, critic.id)).toMatchObject([{ status: "running", selection_source: "bot_default" }]);
+    expect(kit.runsOf(task, critic.id)).toMatchObject([{ status: "running", selection_source: "router_top" }]);
     const refused = await h.proxyCall(key(task, critic.id), "coordinate_bots", { bot_ids: [builder.id], message: "Check this." });
     expect(refused.isError).toBe(true);
     expect(refused.text).toContain("Only the room's lead asks teammates in a task, decision or question thread");

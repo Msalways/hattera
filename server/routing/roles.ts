@@ -35,6 +35,9 @@ import { inTransaction } from "./transaction.ts";
 
 /** The role the lead's constant selection belongs to. */
 export const LEAD_ROLE = "lead";
+/** The role a bot that serves no role routes as, in its own sessions (A6,
+ * seeded as data by hattera.db migration 0013 at the pool's standard tier). */
+export const GENERAL_ROLE = "general";
 const MAX_ALTERNATIVES = 5;
 
 export class RoleEditError extends Error {

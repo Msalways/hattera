@@ -2,9 +2,9 @@
 // the real harness with the routing spine on and a fake engine.
 //
 // Bots Alpha and Bravo share a group. The owner sets Bravo's model in thread
-// T: Bravo's turn in T runs on it, Bravo elsewhere and Alpha run on their
-// defaults. A change made while Bravo's turn is held open applies from the
-// next turn. Usage rows carry the run id and the actual model, and no room
+// T: Bravo's turn in T runs on it; Bravo elsewhere and Alpha run on their
+// per-thread router picks (A6), never their defaults. A change made while
+// Bravo's turn is held open applies from the next turn. Usage rows carry the run id and the actual model, and no room
 // turn writes a bot's model to bots.json (watched for the whole test).
 //
 // Turns on the gated fake Claude are held open until the test writes their
@@ -66,6 +66,11 @@ const readDb = <T>(work: (db: DatabaseSync) => T): T => {
     db.close();
   }
 };
+/** The router's frozen pick for this bot in this thread (A6). */
+const pickOf = (botId: string, threadId: string): string | undefined => readDb((db) => {
+  const row = db.prepare("SELECT selection_json FROM thread_selections WHERE bot_id = ? AND thread_id = ?").get(botId, threadId) as { selection_json: string } | undefined;
+  return row ? JSON.parse(row.selection_json).model : undefined;
+});
 const roomRuns = (): any[] => readDb((db) => (db.prepare("SELECT * FROM runs WHERE kind = 'room_turn' ORDER BY created_at, id").all() as any[])
   .map((row) => ({ ...row, requested: JSON.parse(row.requested_json) })));
 const createBot = async (name: string, model: string) => {
@@ -245,16 +250,17 @@ posixOnly("group turns on a per-run selection (P1-21)", () => {
     // The next turn uses the new override.
     expect(await turnsOf(threadT, "@Bravo and now?")).toEqual([[bravo.id, threadT, "owner_override", m2, "succeeded", m2]]);
 
-    // Alpha in T runs on its default. The fake engine echoes the room, so
-    // Alpha's reply mentions Bravo, whose chained turn in T keeps the
-    // override.
+    // Alpha in T runs on its router pick for T (A6). The fake engine echoes
+    // the room, so Alpha's reply mentions Bravo, whose chained turn in T
+    // keeps the override.
     expect(await turnsOf(threadT, "@Alpha your view?")).toEqual([
-      [alpha.id, threadT, "bot_default", m0, "succeeded", m0],
+      [alpha.id, threadT, "router_top", pickOf(alpha.id, threadT), "succeeded", pickOf(alpha.id, threadT)],
       [bravo.id, threadT, "owner_override", m2, "succeeded", m2],
     ]);
-    // Bravo in another thread runs on its default.
+    expect(pickOf(alpha.id, threadT)).toEqual(expect.any(String));
+    // Bravo in another thread runs on its router pick there.
     release(threadU);
-    expect(await turnsOf(threadU, "@Bravo hello here")).toEqual([[bravo.id, threadU, "bot_default", m0, "succeeded", m0]]);
+    expect(await turnsOf(threadU, "@Bravo hello here")).toEqual([[bravo.id, threadU, "router_top", pickOf(bravo.id, threadU), "succeeded", pickOf(bravo.id, threadU)]]);
 
     // Usage rows carry each run's id, the model it was booked to and the
     // model the engine reported.
@@ -268,15 +274,18 @@ posixOnly("group turns on a per-run selection (P1-21)", () => {
       run.id, run.bot_id, run.thread_id, "gated", run.requested.model, run.actual_model, "engine_reported",
     ]));
 
-    // Clearing the override puts Bravo back on its default in T.
+    // Clearing the override puts Bravo on its router pick in T, never its default.
     const cleared = await api("DELETE", `/api/routing/rooms/${threadT}/overrides/${bravo.id}`);
     expect(cleared.body).toEqual({ threadId: threadT, overrides: [] });
     const last = await turnsOf(threadT, "@Bravo last one");
-    expect(last[0]).toEqual([bravo.id, threadT, "bot_default", m0, "succeeded", m0]);
-    expect(last.every((run) => run[2] === "bot_default")).toBe(true);
+    expect(last[0]).toEqual([bravo.id, threadT, "router_top", pickOf(bravo.id, threadT), "succeeded", pickOf(bravo.id, threadT)]);
+    expect(last.every((run) => run[2] === "router_top")).toBe(true);
 
+    // Each router pick is one router change of its thread.
+    const picks = readDb((db) => db.prepare("SELECT scope_id FROM model_changes WHERE scope = 'thread' AND source = 'router' ORDER BY rowid").all() as any[]);
+    expect(picks.map((row) => row.scope_id).sort()).toEqual([`${alpha.id}/${threadT}`, `${bravo.id}/${threadT}`, `${bravo.id}/${threadU}`].sort());
     // The override changes were recorded; no room turn changed a bot.
-    const changes = readDb((db) => db.prepare("SELECT scope, scope_id, source, to_json FROM model_changes WHERE scope IN ('thread', 'bot') AND source != 'migration' ORDER BY rowid").all() as any[]);
+    const changes = readDb((db) => db.prepare("SELECT scope, scope_id, source, to_json FROM model_changes WHERE scope IN ('thread', 'bot') AND source NOT IN ('migration', 'router') ORDER BY rowid").all() as any[]);
     expect(changes.map((row) => [row.scope, row.scope_id, row.source, row.to_json && JSON.parse(row.to_json).model])).toEqual([
       ["thread", `${bravo.id}/${threadT}`, "person", m1],
       ["thread", `${bravo.id}/${threadT}`, "person", m2],
@@ -325,7 +334,7 @@ posixOnly("group turns on a per-run selection (P1-21)", () => {
       db.exec("ALTER TABLE room_thread_overrides RENAME TO room_thread_overrides_hidden");
       rmSync(join(gates, `${thread}.json`), { force: true });
       await say("@Delta what do you think?");
-      await expect.poll(async () => (await lines()).some((line) => line.includes("Delta's turn did not run: Hattera could not read the model override of thread")), { timeout: 20_000 }).toBe(true);
+      await expect.poll(async () => (await lines()).some((line) => line.includes("Delta's turn did not run: Hattera could not choose the model of thread")), { timeout: 20_000 }).toBe(true);
       await quiet();
       expect(runsHere().filter((run) => run.bot_id === delta.id)).toEqual([]);
       expect(argvOf(thread)).toBeUndefined();

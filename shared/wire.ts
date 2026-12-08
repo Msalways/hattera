@@ -136,6 +136,9 @@ export interface GroupThreadUsage extends TaskUsage {
 /** One task = one conversation with its own context, thread and provider
  * session. Wire form: no resumeCursors or lastInstanceId — the harness's
  * own bookkeeping that no client has ever used. */
+/** Who chose a thread's model while the routing spine runs (A6). */
+export type ThreadModelRouting = "pending" | "router" | "person";
+
 export interface WireTask {
   /** Outstanding handoffs, not an active provider turn. */
   waitingForTeammates?: boolean;
@@ -174,6 +177,13 @@ export interface WireTask {
    * person picked this thread's model. Derived at projection, never stored;
    * absent from servers older than this field. */
   followsBotModel?: boolean;
+  /** Only while the routing spine runs (A6): who chose this thread's model.
+   * "pending": the router picks it at the thread's first turn (modelSelection
+   * is then only the bot's setting, which the turn does not use); "router":
+   * the router's frozen pick; "person": the owner switched it here. Absent
+   * for a thread whose bot keeps its own model (the lead) and while the
+   * spine is off. Derived at projection, never stored. */
+  modelRouting?: ThreadModelRouting;
   approvalMode?: ApprovalMode;
   autoApprove?: boolean;
   alwaysAllow?: string[];

@@ -192,21 +192,21 @@ describe("the ask store (1b-04)", () => {
     expect(asks.roundsRun("thread-t", 0)).toBe(0);
 
     // Both bots of ask-1 run: one round. The second runs on the owner's override.
-    const first = turns.start("thread-t", "builder", turns.plan("thread-t", "builder", { instanceId: "engine-a", model: "mid-a" }, leadAskOf(asks.get("node-1")!)));
+    const first = turns.start("thread-t", "builder", turns.plan("thread-t", "builder", { kind: "bot_default", selection: { instanceId: "engine-a", model: "mid-a" } }, leadAskOf(asks.get("node-1")!)));
     expect(first).toMatchObject({ selectionSource: "lead", requested: { instanceId: "engine-b", model: "mid-b" } });
     turns.setOverride("thread-t", "second", { instanceId: "engine-c", model: "free-c" }, "owner");
-    const second = turns.start("thread-t", "second", turns.plan("thread-t", "second", { instanceId: "engine-a", model: "mid-a" }, leadAskOf(asks.get("node-2")!)));
+    const second = turns.start("thread-t", "second", turns.plan("thread-t", "second", { kind: "bot_default", selection: { instanceId: "engine-a", model: "mid-a" } }, leadAskOf(asks.get("node-2")!)));
     expect(second).toMatchObject({ selectionSource: "owner_override", requested: { instanceId: "engine-c", model: "free-c" } });
     expect(asks.roundsRun("thread-t", 0)).toBe(1);
     // ask-2 never reached a run; the other thread's ask is its own.
-    turns.start("thread-other", "builder", turns.plan("thread-other", "builder", { instanceId: "engine-a", model: "mid-a" }, leadAskOf(asks.get("node-4")!)));
+    turns.start("thread-other", "builder", turns.plan("thread-other", "builder", { kind: "bot_default", selection: { instanceId: "engine-a", model: "mid-a" } }, leadAskOf(asks.get("node-4")!)));
     expect(asks.roundsRun("thread-t", 0)).toBe(1);
     expect(asks.roundsRun("thread-other", 0)).toBe(1);
     // Asks made before `since` are another discussion's.
     expect(asks.roundsRun("thread-t", 1_001)).toBe(0);
     now.at = 2_000;
     asks.record(ask("node-5", "ask-4"), null);
-    turns.start("thread-t", "builder", turns.plan("thread-t", "builder", { instanceId: "engine-a", model: "mid-a" }, leadAskOf(asks.get("node-5")!)));
+    turns.start("thread-t", "builder", turns.plan("thread-t", "builder", { kind: "bot_default", selection: { instanceId: "engine-a", model: "mid-a" } }, leadAskOf(asks.get("node-5")!)));
     expect(asks.roundsRun("thread-t", 1_001)).toBe(1);
     expect(asks.roundsRun("thread-t", 0)).toBe(2);
     expect(runs.list({ kind: "room_turn" })).toHaveLength(4);
@@ -216,7 +216,7 @@ describe("the ask store (1b-04)", () => {
     const { asks, turns, runs } = open();
     // No row for node-x: the note's foreign key fails, and so does the run.
     expect(() => turns.start("thread-t", "builder", resolveRoomTurn({ override: null, leadAsk: { selection: { instanceId: "engine-b", model: "mid-b" }, askNodeId: "node-x" },
-      botDefault: { instanceId: "engine-a", model: "mid-a" } }))).toThrow();
+      fallback: { kind: "bot_default", selection: { instanceId: "engine-a", model: "mid-a" } } }))).toThrow();
     expect(runs.list({ kind: "room_turn" })).toEqual([]);
     expect(asks.roundsRun("thread-t", 0)).toBe(0);
   });
@@ -225,9 +225,9 @@ describe("the ask store (1b-04)", () => {
 describe("the room turn's order with an ask (1b-04)", () => {
   it("keeps the ask's node on every plan, the owner's override still first", () => {
     const leadAsk = { selection: { instanceId: "engine-b", model: "mid-b" }, routeDecisionId: "d-1", askNodeId: "node-1" };
-    expect(resolveRoomTurn({ override: { instanceId: "engine-c", model: "free-c" }, leadAsk, botDefault: { instanceId: "engine-a", model: "mid-a" } }))
+    expect(resolveRoomTurn({ override: { instanceId: "engine-c", model: "free-c" }, leadAsk, fallback: { kind: "bot_default", selection: { instanceId: "engine-a", model: "mid-a" } } }))
       .toEqual({ selection: { instanceId: "engine-c", model: "free-c" }, source: "owner_override", askNodeId: "node-1" });
-    expect(resolveRoomTurn({ override: null, leadAsk, botDefault: { instanceId: "engine-a", model: "mid-a" } }))
+    expect(resolveRoomTurn({ override: null, leadAsk, fallback: { kind: "bot_default", selection: { instanceId: "engine-a", model: "mid-a" } } }))
       .toEqual({ selection: { instanceId: "engine-b", model: "mid-b" }, source: "lead", routeDecisionId: "d-1", askNodeId: "node-1" });
   });
 });

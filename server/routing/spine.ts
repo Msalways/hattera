@@ -14,15 +14,16 @@ import { createLeadTurns, type LeadTurn, type LeadTurns } from "./lead.ts";
 import { createModelChangeLedger, type ModelChangeLedger, type V1ModelState } from "./model-changes.ts";
 import { createPoolStore, type PoolStore } from "./pool.ts";
 import { createAllowanceReader, createQuotaLedger, isQuotaFailure, routerHeadroom, type AllowanceReader, type QuotaLedger } from "./quota.ts";
-import { createRoleStore, type RoleStore } from "./roles.ts";
+import { createRoleStore, LEAD_ROLE, type RoleStore } from "./roles.ts";
 import { createRoomThreadRuns, type RoomThreadRuns } from "./room-thread-runs.ts";
 import { createRoomAsks, type RoomAsks } from "./room-asks.ts";
 import { createRoomThreads, type RoomThreads } from "./room-threads.ts";
 import { createRoomTurns, type LeadAsk, type RoomTurnPlan, type RoomTurns } from "./room-turns.ts";
 import { createRouteDecisionStore, type RouteDecisionStore } from "./route-decisions.ts";
-import type { QuotaHeadroom } from "./router.ts";
+import type { QuotaHeadroom, RouterWorld } from "./router.ts";
 import { createRunStore, type Run, type RunStore } from "./runs.ts";
-import type { PoolResponse } from "../../shared/routing.ts";
+import { createSessionModels, routeSession, type SessionModels, type ThreadSelection } from "./session-models.ts";
+import type { LeadSelection, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import { recordSpineFailure, recordSpineSuccess, resetSpineHealth, type SpineFailureKind, type SpineOperation } from "./spine-health.ts";
 
@@ -60,6 +61,9 @@ export interface RoutingSpine {
   readonly roomAsks: RoomAsks;
   /** Discussion budgets and decisions in room task threads (1b-05). */
   readonly roomDiscussions: RoomDiscussions;
+  /** Each bot's frozen selection per thread, for the sessions no run holds
+   * (A6): direct chats, and group turns nothing else decides. */
+  readonly sessionModels: SessionModels;
   /** Runtime hook for every session.started: keeps the engine's answer for
    * the bot's session in the thread and writes it to that bot's live run.
    * Returns the run it wrote to, if any. */
@@ -109,8 +113,9 @@ export function startRoutingSpine(options: {
     const roomAsks = createRoomAsks(hdb.db, routeDecisions, options.now);
     const roomTurns = createRoomTurns({ db: hdb.db, runs, ledger: modelChanges, ...(options.now ? { now: options.now } : {}),
       askStarted: (askNodeId, runId) => roomAsks.noteStarted(askNodeId, runId) });
+    const sessionModels = createSessionModels({ db: hdb.db, decisions: routeDecisions, ledger: modelChanges, ...(options.now ? { now: options.now } : {}) });
     current = createSpine(hdb, runs, pool, roles, routeDecisions, delegations, quota, modelChanges, createRunWaiter(options.now), roomTurns, createRoomThreads(hdb.db, options.now), roomAsks,
-      createRoomDiscussions(hdb.db, roomAsks, options.now));
+      createRoomDiscussions(hdb.db, roomAsks, options.now), sessionModels);
     if (options.v1Models) {
       // The import is bookkeeping: a failure leaves the choices unimported
       // (the next start tries again), never the spine off.
@@ -201,12 +206,14 @@ export function spineOwnsThread(threadId: string): boolean {
 }
 
 /** The spine chooses this turn's model (a delegated run's frozen selection,
- * or the lead's), so no bot fallback chain or automatic recovery applies.
+ * the lead's, or, for every bot but the lead, its thread's frozen selection,
+ * A6), so no bot fallback chain or automatic recovery applies.
  * Must: answering "no" when the store cannot be read would let automatic
  * recovery move the turn to a backup model. */
 export function spineChoosesTurn(threadId: string, botId: string, chiefBotIds: readonly string[]): boolean {
   return guarded("must", "selects-turn", `could not read who chooses the model of thread ${threadId}`, false,
-    (spine) => spine.delegations.owning(threadId) !== null || spine.leadTurns.routes(botId, { chiefBotIds: [...chiefBotIds] }));
+    (spine) => spine.delegations.owning(threadId) !== null || spine.leadTurns.routes(botId, { chiefBotIds: [...chiefBotIds] })
+      || !servesLead(spine, botId, chiefBotIds));
 }
 
 /** P1-17: what a lead's turn runs on (its constant or a backup), or null
@@ -296,16 +303,74 @@ export function noteTurnError(error: { instanceId?: string; threadId: string; me
 // Group turns (P1-21). While the spine is off a room turn runs on the bot's
 // default exactly as before and no run is recorded.
 
+/** What the router reads for a bot's own session (A6): the world as it
+ * stands (the pool synced) and the roles. */
+export interface SessionRoute {
+  world(spine: RoutingSpine): RouterWorld;
+  roles(spine: RoutingSpine): readonly RolePolicy[];
+  chiefBotIds: readonly string[];
+}
+
+/** The bot serves the lead role: it keeps its own model (lead.ts), so no
+ * session of its is routed here. */
+const servesLead = (spine: RoutingSpine, botId: string, chiefBotIds: readonly string[]) =>
+  spine.roles.get(LEAD_ROLE, { chiefBotIds: [...chiefBotIds] })?.bots.includes(botId) === true;
+
+/** This bot's frozen selection in the thread: the router's pick at its
+ * first turn there, by its role (the general role when it has none). */
+function freezeSession(spine: RoutingSpine, threadId: string, botId: string, route: SessionRoute): { thread: ThreadSelection; picked: boolean } {
+  return spine.sessionModels.freeze(threadId, botId, () => routeSession(route.world(spine), route.roles(spine), botId));
+}
+
 /** What this bot's turn in the group thread runs on: the owner's override,
- * else the lead's ask when there is one, else the bot's default (always the
- * default while the spine is off, unless there is an ask: an ask needs the
- * spine). Must: a store that cannot be read throws, so an owner's override
- * or the lead's ask is never skipped for the bot's default; the turn does
- * not run and says why in its thread. */
-export function planRoomTurn(threadId: string, botId: string, botDefault: ModelSelection, leadAsk?: LeadAsk): RoomTurnPlan {
+ * else the lead's ask when there is one, else (A6) the bot's frozen
+ * selection in this thread, picked by the router at its first turn here
+ * (the lead keeps its bot's default; always the default while the spine is
+ * off, unless there is an ask: an ask needs the spine). Must: a store that
+ * cannot be read, or a router that cannot pick, throws, so an owner's
+ * override, the lead's ask or the frozen pick is never skipped for the
+ * bot's default; the turn does not run and says why in its thread. */
+export function planRoomTurn(threadId: string, botId: string, botDefault: ModelSelection, route: SessionRoute, leadAsk?: LeadAsk): RoomTurnPlan {
   if (leadAsk && !current) throw new Error("the routing spine is off");
-  return guarded("must", "room-plan", `could not read the model override of thread ${threadId}`, { selection: { ...botDefault }, source: "bot_default" },
-    (spine) => spine.roomTurns.plan(threadId, botId, botDefault, leadAsk));
+  return guarded("must", "room-plan", `could not choose the model of thread ${threadId}`, { selection: { ...botDefault }, source: "bot_default" },
+    (spine) => spine.roomTurns.plan(threadId, botId, servesLead(spine, botId, route.chiefBotIds)
+      ? { kind: "bot_default", selection: botDefault }
+      : { kind: "session", freeze: () => freezeSession(spine, threadId, botId, route).thread }, leadAsk));
+}
+
+/** A6: the model a direct chat's turn runs on, its thread's frozen
+ * selection, picked by the router at the thread's first turn (`picked`).
+ * Null while the spine is off and for a bot that serves the lead role (it
+ * keeps its constant selection, lead.ts). The caller skips a thread a
+ * delegated run owns. Must: a store that cannot be read, or a router that
+ * cannot pick (an empty pool for the tier), throws: the turn fails in its
+ * conversation with the reason and never runs on the bot's own model. */
+export function chooseSessionModel(threadId: string, botId: string, route: SessionRoute): { selection: LeadSelection; picked: boolean; source: ThreadSelection["source"] } | null {
+  return guarded("must", "session-model", `could not choose the model of thread ${threadId}`, null, (spine) => {
+    if (servesLead(spine, botId, route.chiefBotIds)) return null;
+    const { thread, picked } = freezeSession(spine, threadId, botId, route);
+    return { selection: thread.selection, picked, source: thread.source };
+  });
+}
+
+/** A6: what clients show of this bot's thread models: whether its threads
+ * are routed (not for a bot that serves the lead role), each thread's
+ * frozen selection, and the threads a delegated run owns (they show the
+ * run's selection); null while the spine is off. May: a display read; a
+ * turn reads its selection through chooseSessionModel. */
+export function sessionModelsOf(botId: string, chiefBotIds: readonly string[]): { routed: boolean; threads: Map<string, ThreadSelection>; delegated: Set<string> } | null {
+  return guarded("may", "session-models-read", `could not read the thread models of bot ${botId}`, null, (spine) => servesLead(spine, botId, chiefBotIds)
+    ? { routed: false, threads: new Map<string, ThreadSelection>(), delegated: new Set<string>() }
+    : { routed: true, threads: spine.sessionModels.forBot(botId),
+      delegated: new Set(spine.runs.list({ botId, kind: "delegation" }).flatMap((run) => (run.threadId ? [run.threadId] : []))) });
+}
+
+/** A6: the owner switches the model of one thread (the per-thread picker),
+ * one `person` ModelChange of scope thread. Null while the spine is off.
+ * Must: a switch that cannot be recorded is refused, never applied only on
+ * screen. */
+export function setSessionModel(threadId: string, botId: string, selection: LeadSelection, actor: string): ThreadSelection | null {
+  return guarded("must", "session-model-set", `could not save the model of thread ${threadId}`, null, (spine) => spine.sessionModels.setByPerson(threadId, botId, selection, actor));
 }
 
 /** The room turn is dispatched: its run, frozen on the plan's selection,
@@ -362,7 +427,7 @@ export function stopRoutingSpine(): void {
   spine?.hdb.close();
 }
 
-function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, waiter: RunWaiter, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions): RoutingSpine {
+function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, waiter: RunWaiter, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.
@@ -385,6 +450,7 @@ function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore
     roomThreadRuns: createRoomThreadRuns(hdb.db),
     roomAsks,
     roomDiscussions,
+    sessionModels,
     onSessionStarted(event) {
       const actual = actualModelOf(event);
       sessions.set(key(event.threadId, event.botId), actual);

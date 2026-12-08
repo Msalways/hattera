@@ -443,3 +443,34 @@ describe("Switch them too beside the bot's model", () => {
     expect(fixture.dispatch).toHaveBeenLastCalledWith({ type: "followBotModel", botId: "scout" });
   });
 });
+
+describe("model routing picks each conversation's model (A6)", () => {
+  const routed: Partial<Bot> = { tasks: [
+    { threadId: "thread-scout", title: "First", createdAt: 1, modelSelection: { instanceId: "claude", model: "claude-opus-5-5" }, followsBotModel: true, modelRouting: "pending" },
+    { threadId: "picked", title: "Picked", createdAt: 1, modelSelection: { instanceId: "codex", model: "gpt-5.6" }, followsBotModel: false, modelRouting: "router" },
+  ] };
+
+  it("the Simple panel says so in place of the model picker, and says the bot's setting is kept for routing off", () => {
+    const { html, nodes: tree } = panel(makeBot(routed));
+    expect(html).toContain("data-routed-model-notice");
+    expect(html).toContain("Model routing picks the model for each conversation with Scout at its first message");
+    expect(html).toContain("The model set for this bot is used only when model routing is off.");
+    expect(tree.some((node) => node.type === ModelPicker)).toBe(false);
+    expect(html).not.toContain("use their own model");
+  });
+
+  it("the full Model section says so in place of the picker, effort and backups", () => {
+    fixture.values = [];
+    fixture.own = 0;
+    const section = capture(() => ModelSection({ bot: makeBot(routed) }));
+    expect(section.html).toContain("data-routed-model-notice");
+    expect(section.nodes.some((node) => node.type === ModelPicker)).toBe(false);
+    expect(section.html).not.toContain("Backup models for this bot");
+  });
+
+  it("a bot whose threads carry no routing (spine off, or the lead) keeps its model choice", () => {
+    const { html, nodes: tree } = panel(makeBot());
+    expect(html).not.toContain("data-routed-model-notice");
+    expect(tree.some((node) => node.type === ModelPicker)).toBe(true);
+  });
+});

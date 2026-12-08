@@ -5,7 +5,11 @@
 //      source `owner_override`;
 //   2. the lead's selection when the lead asked this bot in a task thread
 //      (1b-04, room-asks.ts), source `lead`;
-//   3. the bot's default, copied into the run, source `bot_default`.
+//   3. with the routing spine on, this bot's frozen selection in this
+//      thread (A6, session-models.ts): the router's pick at its first turn
+//      here, source `router_top`. The bot's default, copied into the run
+//      (source `bot_default`), only for the lead, which keeps its own model
+//      (lead.ts), and while the spine is off (spine.ts planRoomTurn).
 //
 // The turn runs on the run's selection. An override is read once, when the
 // turn starts, so changing it mid-turn applies from the next run. Nothing
@@ -21,9 +25,17 @@ import type { LeadSelection, PoolResponse, RoomOverrideView } from "../../shared
 import type { EngineFacts } from "./delegate.ts";
 import { threadScopeId, type ModelChangeLedger } from "./model-changes.ts";
 import type { RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
+import type { ThreadSelection } from "./session-models.ts";
 import { inTransaction } from "./transaction.ts";
 
-export type RoomTurnSource = Extract<SelectionSource, "owner_override" | "lead" | "bot_default">;
+export type RoomTurnSource = Extract<SelectionSource, "owner_override" | "lead" | "router_top" | "bot_default">;
+
+/** The third source: this bot's frozen selection in the thread, read (and
+ * picked by the router at its first turn) only when neither an override nor
+ * an ask decides; or, for the lead, its bot's default. */
+export type RoomFallback =
+  | { kind: "session"; freeze: () => ThreadSelection }
+  | { kind: "bot_default"; selection: ModelSelection };
 
 /** Phase 1b (plan 1d, 1b-04): the lead asked this bot to speak, with a
  * selection it chose through the router (room-asks.ts). */
@@ -75,8 +87,9 @@ function clean(selection: { instanceId: string; model: string; variant?: string;
   };
 }
 
-/** The order above. Pure. */
-export function resolveRoomTurn(input: { override: LeadSelection | null; leadAsk?: LeadAsk | null; botDefault: ModelSelection }): RoomTurnPlan {
+/** The order above. Pure but for the fallback's freeze, which runs only
+ * when it decides. */
+export function resolveRoomTurn(input: { override: LeadSelection | null; leadAsk?: LeadAsk | null; fallback: RoomFallback }): RoomTurnPlan {
   const asked = input.leadAsk?.askNodeId ? { askNodeId: input.leadAsk.askNodeId } : {};
   if (input.override) return { selection: clean(input.override), source: "owner_override", ...asked };
   if (input.leadAsk) {
@@ -88,7 +101,13 @@ export function resolveRoomTurn(input: { override: LeadSelection | null; leadAsk
       ...asked,
     };
   }
-  return { selection: { ...input.botDefault }, source: "bot_default" };
+  if (input.fallback.kind === "bot_default") return { selection: { ...input.fallback.selection }, source: "bot_default" };
+  const thread = input.fallback.freeze();
+  return {
+    selection: clean(thread.selection),
+    source: thread.source === "router" ? "router_top" : "owner_override",
+    ...(thread.routeDecisionId ? { routeDecisionId: thread.routeDecisionId } : {}),
+  };
 }
 
 /** An override must be an in-pool entry, with a variant and effort its
@@ -168,7 +187,7 @@ export interface RoomTurns {
    * of scope `thread` when it changed. `selection` is already checked. */
   setOverride(threadId: string, botId: string, selection: LeadSelection | null, actor: string): void;
   /** What this bot's next turn in the thread runs on. */
-  plan(threadId: string, botId: string, botDefault: ModelSelection, leadAsk?: LeadAsk | null): RoomTurnPlan;
+  plan(threadId: string, botId: string, fallback: RoomFallback, leadAsk?: LeadAsk | null): RoomTurnPlan;
   /** The turn is dispatched: its run, created on the plan's selection and
    * moved to running. Null when the plan has no model to freeze (a bot in
    * the choose-a-model state never dispatches). With `ownSession` the run is
@@ -232,8 +251,8 @@ export function createRoomTurns(deps: { db: DatabaseSync; runs: RunStore; ledger
         ledger.append([{ scope: "thread", scopeId: threadScopeId(botId, threadId), from: before, to: next, source: "person", actor, reason: null, runId: null }]);
       });
     },
-    plan(threadId, botId, botDefault, leadAsk) {
-      return resolveRoomTurn({ override: override(threadId, botId)?.selection ?? null, leadAsk: leadAsk ?? null, botDefault });
+    plan(threadId, botId, fallback, leadAsk) {
+      return resolveRoomTurn({ override: override(threadId, botId)?.selection ?? null, leadAsk: leadAsk ?? null, fallback });
     },
     start(threadId, botId, plan, options) {
       if (!plan.selection.instanceId || !plan.selection.model) return null;

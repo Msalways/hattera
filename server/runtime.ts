@@ -384,6 +384,7 @@ import {
   type GroupRecord,
   type Message,
   type TaskRecord,
+  type TaskPatch,
   toWireTask,
 } from "./store.ts";
 import * as tts from "./tts/index.ts";
@@ -564,8 +565,9 @@ import {
   currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, stopRoutingSpine, type RoutingSpine,
   endRoomRun, onHandoffRunEnded, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText,
+  chooseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute,
 } from "./routing/spine.ts";
-import { endWhenStopped, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurnPlan } from "./routing/room-turns.ts";
+import { checkOverride, endWhenStopped, RoomOverrideError, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurnPlan } from "./routing/room-turns.ts";
 import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
 import { checkDelegateSource, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
 import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
@@ -575,6 +577,7 @@ import { parsePreviewAsk, previewRoute, relatedRunOf, routerWorld } from "./rout
 import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
 import { pickRoleBot, runsTodayOf } from "./routing/role-target.ts";
 import type { RouterWorld } from "./routing/router.ts";
+import type { LeadSelection } from "../shared/routing.ts";
 import { createModelChanges } from "./routing/model-changes.ts";
 import { createCatalogRefresher, registryCatalogSource } from "./routing/catalog-refresh.ts";
 import type { LeadTurn } from "./routing/lead.ts";
@@ -3933,6 +3936,49 @@ function checkedTaskModelSwitch(current: BotRecord, raw: unknown, updateBotDefau
   return checked;
 }
 
+/** A6: the owner's per-thread model switch while the routing spine chooses
+ * the thread's model. It replaces the thread's frozen selection in
+ * hattera.db (one `person` ModelChange of scope thread); the bot's own
+ * model is neither read nor written, so a switch that asks to change it is
+ * refused. The pick must be an in-pool entry, as a room override is.
+ * `{ routed: false }`: the thread's model is not the spine's (the spine is
+ * off, the bot is the lead, or a delegated run owns the thread), and the
+ * caller switches it as before. */
+function switchRoutedThreadModel(botId: string, threadId: string, raw: unknown, options: {
+  updateBotDefault: boolean; resetApprovalToAsk: boolean; requireAvailableModel?: boolean; trusted?: boolean; taskPatch?: TaskPatch;
+}): { routed: false } | { routed: true; ok: false; status: number; error: string } | { routed: true; ok: true; task: TaskRecord } {
+  const spine = currentRoutingSpine();
+  if (!spine || !sessionModelsOf(botId, chiefBotIds())?.routed || spineOwnsThread(threadId)) return { routed: false };
+  if (options.updateBotDefault) {
+    return { routed: true, ok: false, status: 400, error: "Model routing picks each conversation's model, so this bot has no model of its own to change. Switch this conversation's model only." };
+  }
+  const current = projectThread(botId, threadId);
+  if (!current) return { routed: true, ok: false, status: 404, error: "no such task" };
+  const checked = checkedTaskModelSwitch(current, raw, false, options.resetApprovalToAsk, options.requireAvailableModel === true, options.trusted === true);
+  if (!checked.ok) return { routed: true, ...checked };
+  let selection: LeadSelection;
+  try {
+    selection = checkOverride(checked.selection, syncedSpinePool(spine), engineFactsOf);
+  } catch (error) {
+    if (error instanceof RoomOverrideError) return { routed: true, ok: false, status: error.status, error: error.message };
+    throw error;
+  }
+  try {
+    setSessionModel(threadId, botId, selection, "person");
+  } catch (error) {
+    if (error instanceof SpineStoreError) return { routed: true, ok: false, status: 503, error: `The model switch could not be saved: ${error.message}` };
+    throw error;
+  }
+  const { modelSelection: _ignored, ...rest } = options.taskPatch ?? {};
+  const patch: TaskPatch = { ...rest, ...(options.resetApprovalToAsk ? { approvalMode: "ask" as const, autoApprove: false, alwaysAllow: [] } : {}) };
+  // The thread's other settings change with it; the store's bot event tells
+  // every client, whose wire thread now carries the new pick.
+  const task = Object.keys(patch).length ? store.patchTask(botId, threadId, patch) : store.taskByThread(botId, threadId);
+  if (!task) return { routed: true, ok: false, status: 404, error: "no such task" };
+  if (!Object.keys(patch).length) broadcast({ kind: "bot", bot: wireBot(store.bot(botId)!) });
+  return { routed: true, ok: true, task };
+}
+
 /** An engine as a turn's start sees it, without waiting on its CLI: the live
  * instance and what its last read said (registry.lastSnapshot). Before the
  * first read it counts as available, so only what is known stops a pick. */
@@ -3960,8 +4006,11 @@ function threadModelGivingWay(botId: string, threadId: string): ModelSelection |
   }) ? own : null;
 }
 
-/** The model a turn in this thread would run on now (healThreadModel). */
+/** The model a turn in this thread would run on now: the routing spine's
+ * frozen pick (A6), else its own or its bot's (healThreadModel). */
 function turnSelection(botId: string, threadId: string): ModelSelection | undefined {
+  const pick = sessionModelsOf(botId, chiefBotIds())?.threads.get(threadId);
+  if (pick) return { ...pick.selection };
   return threadModelGivingWay(botId, threadId) ? store.bot(botId)?.modelSelection : store.projectBotForTask(botId, threadId)?.modelSelection;
 }
 
@@ -4403,16 +4452,29 @@ if (browserCleanupReferencesReconciled) browserCleanup.startPending();
  * than the desktop window did. Stripped here rather than at each call site
  * so a new broadcast cannot forget. */
 let activeCoordinationForThread = (_threadId: string): boolean => false;
-/** One thread as a client sees it. `botModel` is its bot's model: a thread
- * without a model of its own runs on it (toWireTask). */
-const wireTask = (task: TaskRecord, botModel: ModelSelection): WireTask => {
+/** One thread as a client sees it. A thread without a model of its own runs
+ * on its bot's (toWireTask). While the routing spine runs, a routed bot's
+ * thread shows its frozen pick, or that the router picks at the first turn
+ * (A6); `routing` is the bot's sessionModelsOf, read once per bot. */
+const wireTask = (task: TaskRecord, bot: Pick<BotRecord, "id" | "modelSelection">, routing = sessionModelsOf(bot.id, chiefBotIds())): WireTask => {
   // Time-based snoozes heal on read against the server clock — no client
   // timer, no device skew. The 0 sentinel ("until new activity") is not a
   // time and survives reads; only a wake event in the store clears it.
-  const { snoozedUntil, ...base } = toWireTask(task, botModel);
+  const { snoozedUntil, ...projected } = toWireTask(task, bot.modelSelection);
+  const pick = routing?.routed ? routing.threads.get(task.threadId) : undefined;
+  // A delegated run's thread shows the run's selection, as before.
+  const base: Omit<WireTask, "snoozedUntil"> = !routing?.routed || routing.delegated.has(task.threadId) ? projected
+    : pick ? { ...projected, modelSelection: { ...pick.selection }, followsBotModel: false, modelRouting: pick.source }
+      : { ...projected, modelRouting: "pending" };
   const coordinated = { ...base, waitingForTeammates: activeCoordinationForThread(task.threadId) && !task.busy };
   const asleep = snoozedUntil === 0 || (snoozedUntil !== undefined && snoozedUntil > Date.now());
   return asleep ? { ...coordinated, snoozedUntil } : coordinated;
+};
+
+/** A bot's threads as a client sees them, its routing read once. */
+const wireTasks = (bot: Pick<BotRecord, "id" | "modelSelection">, tasks: readonly TaskRecord[]): WireTask[] => {
+  const routing = sessionModelsOf(bot.id, chiefBotIds());
+  return tasks.map((task) => wireTask(task, bot, routing));
 };
 
 const wireBot = (bot: BotRecord): WireBot => {
@@ -4425,7 +4487,7 @@ const wireBot = (bot: BotRecord): WireBot => {
     : rest;
   return { ...visible, waitingForTeammates: activeCoordinationForThread(bot.threadId) && !threadBusy(bot.id, bot.threadId),
     mainThreadId: botMainThread(bot.id),
-    avatarUrl: visible.avatarUrl ?? null, ...(tasks ? { tasks: tasks.map((task) => wireTask(task, bot.modelSelection)) } : {}) };
+    avatarUrl: visible.avatarUrl ?? null, ...(tasks ? { tasks: wireTasks(bot, tasks) } : {}) };
 };
 
 function toolScopeForTurn(botId: string) {
@@ -4440,7 +4502,7 @@ function toolScopeForTurn(botId: string) {
  * can validate it before sending the confirmation that makes it effective. */
 const wireTrustedApprovalBot = (bot: NonNullable<ReturnType<typeof store.bot>>) => {
   const { resumeCursors: _resumeCursors, tasks, approvalGrant: _approvalGrant, lastProfileRequestId: _lastProfileRequestId, lastTeamSetupReceipt: _lastTeamSetupReceipt, packageBase: _packageBase, assignedSkills: _assignedSkills, ...rest } = bot;
-  return { ...rest, approvalMode: approvalModeFor(rest), mainThreadId: botMainThread(bot.id), avatarUrl: rest.avatarUrl ?? null, ...(tasks ? { tasks: tasks.map((task) => wireTask(task, bot.modelSelection)) } : {}) };
+  return { ...rest, approvalMode: approvalModeFor(rest), mainThreadId: botMainThread(bot.id), avatarUrl: rest.avatarUrl ?? null, ...(tasks ? { tasks: wireTasks(bot, tasks) } : {}) };
 };
 
 /** A settings-based preview, not a receipt of a dispatched turn. No
@@ -5055,9 +5117,17 @@ function handleDesktopTrustedApprovalMessage(raw: unknown): boolean {
     return true;
   }
   if (message.modelSelection !== undefined) {
-    const target = typeof threadId === "string" ? store.projectBotForTask(botId, threadId) : null;
+    const target = typeof threadId === "string" ? projectThread(botId, threadId) : null;
     if (mode !== "ask" || !target || typeof message.updateBotDefault !== "boolean") {
       respond({ ok: false, error: "A confirmed model switch must select a thread and Ask permissions" });
+      return true;
+    }
+    const routed = switchRoutedThreadModel(botId, threadId as string, message.modelSelection,
+      { updateBotDefault: message.updateBotDefault, resetApprovalToAsk: true, trusted: true });
+    if (routed.routed) {
+      if (!routed.ok) { respond({ ok: false, error: routed.error }); return true; }
+      const fresh = { ...wireBot(store.bot(botId)!), approvalMode: approvalModeFor(store.bot(botId)!) };
+      respond({ ok: true, bot: fresh });
       return true;
     }
     const checked = checkedTaskModelSwitch(target, message.modelSelection, message.updateBotDefault, true, false, true);
@@ -5166,7 +5236,7 @@ const storedAvatarExists = (avatarUrl: string): boolean =>
 const publicBot = (bot: NonNullable<ReturnType<typeof store.bot>>) => ({
   ...wireBot(bot),
   ...messagePage(bot.threadId, DEFAULT_PAGE),
-  tasks: store.tasks(bot.id).map((task) => wireTask(task, bot.modelSelection)),
+  tasks: wireTasks(bot, store.tasks(bot.id)),
 });
 const publicBotQueuedMessages = () => queuedSteerSnapshot((botId, threadId) => Boolean(store.taskByThread(botId, threadId)));
 
@@ -11266,10 +11336,15 @@ async function startTurn(
   // turn only: the bot's and the thread's models stay. When hattera.db
   // cannot say which model the turn runs on, it does not run, and its
   // conversation says why.
+  // Every other bot runs on its thread's frozen selection while the routing
+  // spine is on (A6): the router picks it at the thread's first turn.
   let leadTurn: LeadTurn | null;
+  let sessionModel: ModelSelection | null = null;
   try {
-    healThreadModel(botId, threadId);
     leadTurn = leadTurnFor(botId, threadId);
+    if (!leadTurn) sessionModel = sessionModelFor(botId, threadId);
+    // The bot's model is not this turn's: nothing gives way to it.
+    if (!sessionModel) healThreadModel(botId, threadId);
   } catch (error) {
     if (!(error instanceof SpineStoreError)) throw error;
     const why = turnModelFailedText(store.bot(botId)?.name ?? botId, error.message);
@@ -11280,7 +11355,8 @@ async function startTurn(
   if (!projected) throw Object.assign(new Error("no such task"), { status: 404 });
   if (leadTurn?.notice) store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `notice: ${leadTurn.notice}`, ok: true } });
   if (leadTurn?.kind === "wait") throw Object.assign(new Error(leadTurn.error), { status: 409 });
-  const bot = leadTurn?.kind === "run" ? { ...projected, modelSelection: leadTurn.selection } : projected;
+  const bot = leadTurn?.kind === "run" ? { ...projected, modelSelection: leadTurn.selection }
+    : sessionModel ? { ...projected, modelSelection: sessionModel } : projected;
   // No model chosen yet (several engines could run and nothing chose one):
   // the owner picks, and this says so instead of naming an empty engine.
   if (modelChoiceNeeded(bot.modelSelection)) throw modelChoiceError(bot.name);
@@ -18133,7 +18209,56 @@ async function spineRouterWorld(spine: RoutingSpine): Promise<RouterWorld> {
     pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now() });
 }
 const spineRoles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id) });
-const chiefBotIds = () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id);
+function chiefBotIds(): string[] {
+  return store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id);
+}
+/** A6: what the router reads for a bot's own session (a direct chat's
+ * thread, a group turn nothing else decides): the engines as their last
+ * read left them, the pool synced, the roles. Synchronous, so a turn's start
+ * never waits on an engine's CLI. */
+const sessionRoute: SessionRoute = {
+  world: (spine) => {
+    const engines = selectableInstances(registry.instances().flatMap((instance) => threadEngine(instance.instanceId) ?? []));
+    return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: selectionContext,
+      pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now() });
+  },
+  roles: (spine) => spineRoles(spine),
+  get chiefBotIds() {
+    return chiefBotIds();
+  },
+};
+/** A6: the model a direct chat's turn runs on with the routing spine on:
+ * its thread's frozen selection, picked by the router at the first turn
+ * (which says so in the conversation). Null while the spine is off, for the
+ * lead (its constant selection, or its bot's model), and for a thread a
+ * delegated run owns (the run's frozen selection). Throws SpineStoreError
+ * when the store cannot be read or the router cannot pick: startTurn fails
+ * the turn in its conversation, never on the bot's own model. */
+function sessionModelFor(botId: string, threadId: string): ModelSelection | null {
+  if (spineOwnsThread(threadId)) return null;
+  const chosen = chooseSessionModel(threadId, botId, sessionRoute);
+  if (!chosen) return null;
+  const selection: ModelSelection = {
+    instanceId: chosen.selection.instanceId,
+    model: chosen.selection.model,
+    ...(chosen.selection.variant ? { variant: chosen.selection.variant } : {}),
+    ...(chosen.selection.effort ? { effort: chosen.selection.effort } : {}),
+  };
+  if (chosen.picked) {
+    store.appendMessage(threadId, { role: "bot", kind: "activity", tool: {
+      name: `notice: This conversation runs on ${modelName(selection)}, picked by model routing for ${store.bot(botId)?.name ?? botId}. Switch it for this conversation in the model menu.`,
+      ok: true,
+    } });
+  }
+  return selection;
+}
+/** A thread as a turn on it would run: its bot's settings with the model the
+ * turn runs on, the routing spine's frozen pick where it has one (A6). */
+function projectThread(botId: string, threadId: string): BotRecord | null {
+  const projected = store.projectBotForTask(botId, threadId);
+  const pick = projected ? sessionModelsOf(botId, chiefBotIds())?.threads.get(threadId) : undefined;
+  return projected && pick ? { ...projected, modelSelection: { ...pick.selection } } : projected;
+}
 /** P1-17: what a lead's turn runs on (its constant or a backup), or null
  * when the spine does not choose this turn's model. A store failure throws
  * SpineStoreError (recorded in the spine's health): startTurn fails the turn
@@ -18194,7 +18319,7 @@ function roomTurnPlanFor(threadId: string, bot: BotRecord, handoffId: string | u
     // An owner's override that cannot be read stops the turn: it never runs
     // on the bot's default in the override's place.
     try {
-      return { ok: true, plan: planRoomTurn(threadId, bot.id, bot.modelSelection) };
+      return { ok: true, plan: planRoomTurn(threadId, bot.id, bot.modelSelection, sessionRoute) };
     } catch (error) {
       if (!(error instanceof SpineStoreError)) throw error;
       return { ok: false, error: turnModelFailedText(bot.name, error.message) };
@@ -18207,7 +18332,7 @@ function roomTurnPlanFor(threadId: string, bot: BotRecord, handoffId: string | u
     if (!spine) throw new Error("the routing spine is off");
     const ask = spine.roomAsks.get(handoffId);
     if (!ask) throw new Error("the ask has no record");
-    plan = planRoomTurn(threadId, bot.id, bot.modelSelection, leadAskOf(ask));
+    plan = planRoomTurn(threadId, bot.id, bot.modelSelection, sessionRoute, leadAskOf(ask));
     problem = plan.source === "lead" ? askSelectionProblem(plan.selection, syncedSpinePool(spine)) : null;
   } catch (error) {
     return { ok: false, error: askFailedText(bot.name, `Hattera could not read the ask (${error instanceof Error ? error.message : String(error)})`) };
@@ -22270,7 +22395,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 200, {
         bots: shownBots.map((bot) => memberBot({
           ...wireBot(bot),
-          tasks: store.tasks(bot.id).map((task) => wireTask(task, bot.modelSelection)),
+          tasks: wireTasks(bot, store.tasks(bot.id)),
           ...messagePage(bot.threadId, limit),
         }, visible)),
         botQueuedMessages: visible.everything ? queued : Object.fromEntries(Object.entries(queued).filter(([threadId]) => visible.thread(threadId))),
@@ -25825,7 +25950,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (!task) return json(res, 500, { error: "couldn't create that task" });
       // Who opened it decides who may answer its cards on a shared workspace.
       if (auth.kind === "session") threadStarters.set(task.threadId, actorKey(auth));
-      return json(res, 201, { bot: publicBot(store.bot(bot.id)!), task: wireTask(task, store.bot(bot.id)!.modelSelection) });
+      return json(res, 201, { bot: publicBot(store.bot(bot.id)!), task: wireTask(task, store.bot(bot.id)!) });
     }
     m = path.match(/^\/api\/bots\/([\w-]+)\/tasks\/([\w-]+)$/);
     if (m && method === "POST") {
@@ -25840,7 +25965,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (switchLimit === null) return json(res, 400, { error: "messages must be a non-negative whole number" });
       const switched = store.switchTask(bot.id, m[2]);
       if (!switched) return json(res, 404, { error: "no such task" });
-      const switchedSettings = { ...wireBot(switched), tasks: store.tasks(switched.id).map((task) => wireTask(task, switched.modelSelection)) };
+      const switchedSettings = { ...wireBot(switched), tasks: wireTasks(switched, store.tasks(switched.id)) };
       // "0" is settings only, a positive page is a bounded transcript, and no
       // parameter is the whole thread — the one branch that materialises it.
       // Search results land through that branch (src/lib/focus-message.ts):
@@ -25853,7 +25978,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (m && method === "PATCH") {
       const body = await readBody(req);
       if (!body || typeof body !== "object" || Array.isArray(body)) return json(res, 400, { error: "body must be a JSON object" });
-      const current = store.projectBotForTask(m[1], m[2]);
+      const current = projectThread(m[1], m[2]);
       if (!current) return json(res, 404, { error: "no such task" });
       const allowed = new Set(["title", "projectId", "modelSelection", "updateBotDefault", "resetApprovalToAsk", "approvalMode", "autoApprove", "requireAvailableModel", "pinnedMessageId", "acknowledgeLocalAuto", "archivedAt", "pinned", "snoozedUntil", "surface", "refreshPermissions"]);
       if (Object.keys(body).some((key) => !allowed.has(key))) return json(res, 400, { error: "unsupported thread setting" });
@@ -25919,7 +26044,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const refreshChange = levelBefore !== nextMode
           ? await applyLevelToRunningTurn(profile.id, m[2], levelBefore, nextMode, refreshWasBusy)
           : undefined;
-        return json(res, 200, { task: wireTask(task, store.bot(profile.id)!.modelSelection), bot: publicBot(store.bot(profile.id)!), ...(refreshChange ? { levelChange: refreshChange } : {}) });
+        return json(res, 200, { task: wireTask(task, store.bot(profile.id)!), bot: publicBot(store.bot(profile.id)!), ...(refreshChange ? { levelChange: refreshChange } : {}) });
       }
       const patch: Parameters<typeof store.patchTask>[2] = {};
       if (body.projectId !== undefined) {
@@ -26002,6 +26127,17 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }, patch.modelSelection, body.updateBotDefault === true, body.resetApprovalToAsk === true, body.requireAvailableModel === true);
         if (!checked.ok) return json(res, checked.status, { error: checked.error });
       }
+      if (patch.modelSelection) {
+        const routed = switchRoutedThreadModel(m[1], m[2], patch.modelSelection, { updateBotDefault: body.updateBotDefault === true,
+          resetApprovalToAsk: body.resetApprovalToAsk === true, requireAvailableModel: body.requireAvailableModel === true, taskPatch: patch });
+        if (routed.routed) {
+          if (!routed.ok) return json(res, routed.status, { error: routed.error });
+          const levelChange = patch.approvalMode !== undefined
+            ? await applyLevelToRunningTurn(current.id, current.threadId, approvalModeFor(current), patch.approvalMode, threadBusy(current.id, current.threadId))
+            : undefined;
+          return json(res, 200, { task: wireTask(routed.task, store.bot(m[1])!), bot: publicBot(store.bot(m[1])!), ...(levelChange ? { levelChange } : {}) });
+        }
+      }
       const wasBusy = patch.approvalMode !== undefined && threadBusy(current.id, current.threadId);
       const task = patch.modelSelection
         ? modelChanges.switchThreadModel({ source: "person", actor: "person" }, m[1], m[2], patch.modelSelection, body.updateBotDefault === true, body.resetApprovalToAsk === true,
@@ -26014,7 +26150,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const levelChange = patch.approvalMode !== undefined
         ? await applyLevelToRunningTurn(current.id, current.threadId, approvalModeFor(current), patch.approvalMode, wasBusy)
         : undefined;
-      return json(res, 200, { task: wireTask(task, store.bot(m[1])!.modelSelection), bot: publicBot(store.bot(m[1])!), ...(levelChange ? { levelChange } : {}) });
+      return json(res, 200, { task: wireTask(task, store.bot(m[1])!), bot: publicBot(store.bot(m[1])!), ...(levelChange ? { levelChange } : {}) });
     }
     if (m && method === "DELETE") {
       const bot = store.bot(m[1]);
@@ -26073,7 +26209,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!title) return json(res, 502, { error: "couldn't generate a title — try again, or rename the thread" });
         const task = store.retitleTask(m[1], m[2], startedFrom, title) ?? store.taskByThread(m[1], m[2]);
         if (!task) return json(res, 404, { error: "no such task" });
-        return json(res, 200, { task: wireTask(task, store.bot(m[1])!.modelSelection) });
+        return json(res, 200, { task: wireTask(task, store.bot(m[1])!) });
       } finally {
         titleRegenerations.delete(m[2]);
       }
