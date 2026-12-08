@@ -786,7 +786,9 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       ? ` @${String(r.botName ?? "that bot")} can run ${Number(r.limit) || 0} threads at once and they are all spoken for, so it waits ${ordinal(Number(r.position) || 1)} in line after this turn ends.`
       : " It starts when this turn ends.";
     return {
-      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${timing}${approval} Its short result is delivered here automatically. Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
+      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${timing}${approval}${r.resultCard === true
+        ? " When it ends, its result card is posted in this thread, and you read it in your next turn here."
+        : " Its short result is delivered here automatically."} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
     };
   }
   if (name === "submit_result") {

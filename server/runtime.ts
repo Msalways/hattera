@@ -563,10 +563,12 @@ import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
   currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, stopRoutingSpine, type RoutingSpine,
-  endRoomRun, planRoomTurn, roomRunSelection, runningRunSessions, startRoomRun,
+  endRoomRun, onHandoffRunEnded, planRoomTurn, roomRunSelection, runningRunSessions, startRoomRun,
 } from "./routing/spine.ts";
 import { endWhenStopped, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED } from "./routing/room-turns.ts";
 import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
+import { checkDelegateSource, runCardOf, startLine } from "./routing/room-thread-runs.ts";
+import type { Run } from "./routing/runs.ts";
 import { briefText, checkRedo, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type EngineFacts, type Recovery } from "./routing/delegate.ts";
 import { parsePreviewAsk, previewRoute, relatedRunOf, routerWorld } from "./routing/lead-routing.ts";
 import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
@@ -9792,6 +9794,66 @@ function delegationReportsBack(watched: NonNullable<ReturnType<typeof delegation
     && store.taskByThread(sourceId, watched.sourceThreadId));
 }
 
+/** 1b-07: the result card of `run`, which ran in `workerThreadId`, when
+ * the lead delegated it from the room thread `roomThreadId`; else null.
+ * `report` is what the lead reads in place of a reply. A store that cannot
+ * be read is logged and null is returned, so the caller posts the plain
+ * result line and the result still reaches the thread. */
+function roomRunCardMessage(run: Run | null, workerThreadId: string, roomThreadId: string, report: string, worker: BotRecord): Omit<Message, "id" | "at"> | null {
+  const spine = currentRoutingSpine();
+  if (!spine || !run) return null;
+  try {
+    if (spine.roomThreadRuns.threadOf(run) !== roomThreadId) return null;
+    const runCard = runCardOf(run, report, spine.runs.transitions(run.id).at(-1)?.reason ?? null);
+    return {
+      role: "bot",
+      kind: "activity",
+      tool: { name: `${worker.name}: run ${run.id} ${runCard.outcome ?? runCard.runStatus}`, ok: runCard.runStatus === "succeeded" },
+      threadRef: { botId: worker.id, threadId: workerThreadId, title: store.taskByThread(worker.id, workerThreadId)?.title ?? worker.name },
+      from: { botId: worker.id, name: worker.name, color: worker.color },
+      runCard,
+    };
+  } catch (error) {
+    console.error(`[routing-spine] could not write the result card of run ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
+}
+
+/** The delegated run of a worker thread, in any status; null while the
+ * spine is off or its store cannot be read (logged). */
+function delegationRunOf(threadId: string): Run | null {
+  try {
+    return currentRoutingSpine()?.delegations.owning(threadId) ?? null;
+  } catch (error) {
+    console.error(`[routing-spine] could not read the run of thread ${threadId}: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
+}
+
+// 1b-07: a run delegated from a room thread whose handoff ended before its
+// turn ran (dropped, expired, refused, discarded on Stop) still posts its
+// card there; nothing else would tell the thread.
+onHandoffRunEnded((run) => {
+  const spine = currentRoutingSpine();
+  const worker = run.botId ? store.bot(run.botId) : undefined;
+  if (!spine || !worker || !run.threadId) return;
+  let roomThreadId: string | null;
+  let why: string;
+  try {
+    roomThreadId = spine.roomThreadRuns.threadOf(run);
+    why = spine.runs.transitions(run.id).at(-1)?.reason ?? run.status;
+  } catch (error) {
+    console.error(`[routing-spine] could not read the room thread of run ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
+  const room = roomThreadId ? store.groupByThread(roomThreadId) : undefined;
+  if (!roomThreadId || !room) return;
+  const card = roomRunCardMessage(run, run.threadId, roomThreadId, `Delegated run ${run.status} before it started [run id: ${run.id}] [thread id: ${run.threadId}]\nreason: ${why}`, worker);
+  if (!card) return;
+  store.appendMessage(roomThreadId, card);
+  store.patchGroup(room.id, { unread: true });
+});
+
 /** Consume one delegated-turn watch and mirror exactly one terminal state.
  * Some harness paths settle a busy bot without a provider turn.completed
  * event, so they call this same finalizer explicitly. */
@@ -9871,7 +9933,13 @@ function finalizeDelegationWatch(
           channel = undefined;
         }
       }
-      if (terminalThreadId) {
+      // 1b-07: a run the lead delegated from this room task thread posts
+      // its result card there, in place of the reply line.
+      const card = terminalThreadId && target ? roomRunCardMessage(delegationRunOf(threadId), threadId, terminalThreadId, ok ? reply : failureName, target) : null;
+      if (terminalThreadId && card) {
+        store.appendMessage(terminalThreadId, card);
+        store.patchGroup(sourceGroup.id, { unread: true });
+      } else if (terminalThreadId) {
         if (ok && reply.trim()) {
           const sourceReply: Omit<Message, "id" | "at"> = {
             role: "bot",
@@ -9960,9 +10028,14 @@ function recoverDelegatedRun(threadId: string, watched: NonNullable<ReturnType<t
   };
   const lead = watched.sourceBotId ? store.bot(watched.sourceBotId) : undefined;
   const leadThreadId = watched.sourceThreadId;
-  if (!spine || !lead || !leadThreadId || !store.taskByThread(lead.id, leadThreadId)) {
+  // The lead's conversation: its own thread, or the room thread it
+  // delegated from (1b-07).
+  const leadConversation = lead && leadThreadId ? connectorThread(lead.id, leadThreadId) : null;
+  if (!spine || !lead || !leadThreadId || !leadConversation) {
     return report(spine?.delegations.failRecovery(recovery.runId, "the delegating lead's conversation is gone") ?? null);
   }
+  const failedRun = spine.runs.get(recovery.runId);
+  const fromRoomThread = failedRun !== null && spine.roomThreadRuns.threadOf(failedRun) === leadThreadId;
   // The old handoff is over; check_delegation on it says where the work went.
   if (watched.taskId) {
     recordDelegationReceipt({ id: watched.taskId, sourceThreadId: leadThreadId, toBotId: watched.toBotId, toBotName: watched.toBotName ?? watched.toBotId,
@@ -9970,17 +10043,19 @@ function recoverDelegatedRun(threadId: string, watched: NonNullable<ReturnType<t
   }
   /** Queue the worker's turn in `targetThreadId` as a handoff from the lead's
    * conversation, and start it now unless the lead is mid-turn. */
-  const handOff = (worker: BotRecord, targetThreadId: string, message: string): string | null => {
-    const queued = queueDelegation(commsBus, lead, { toBotId: worker.id, message, depth: 0, targetThreadId, oneWay: false, ...(watched.origin ? { origin: watched.origin } : {}) },
+  const handOff = (worker: BotRecord, targetThreadId: string, message: string, runId: string): string | null => {
+    const queued = queueDelegation(commsBus, lead, { toBotId: worker.id, message, depth: 0, targetThreadId, oneWay: false, ...(watched.origin ? { origin: watched.origin } : {}),
+      ...(fromRoomThread ? { roomThreadRun: { announce: startLine(worker.name, runId) } } : {}) },
       MAX_COMMS_DEPTH, leadThreadId);
     if (queued.result !== "ok" || !queued.id) return null;
-    if (!threadBusy(lead.id, leadThreadId)) drainThreadDelegations(leadThreadId);
+    const leadBusy = leadConversation.group ? groupThreadIsWorking(leadConversation.group.id, leadThreadId) : threadBusy(lead.id, leadThreadId);
+    if (!leadBusy) drainThreadDelegations(leadThreadId);
     return queued.id;
   };
   if (recovery.kind === "wait") {
     spine.waiter.schedule(recovery.runId, recovery.until, () => {
       const worker = store.bot(watched.toBotId);
-      const handoff = worker && store.taskByThread(worker.id, threadId) ? handOff(worker, threadId, spine.delegations.resumeText(recovery.runId)) : null;
+      const handoff = worker && store.taskByThread(worker.id, threadId) ? handOff(worker, threadId, spine.delegations.resumeText(recovery.runId), recovery.runId) : null;
       if (handoff) spine.delegations.bindHandoff(recovery.runId, handoff);
       else report(spine.delegations.failRecovery(recovery.runId, "the run could not resume after its quota reset"));
     });
@@ -9999,7 +10074,7 @@ function recoverDelegatedRun(threadId: string, watched: NonNullable<ReturnType<t
     applyDelegatedLevel(lead, leadThreadId, worker, task.threadId);
     const canSubmit = registry.get(plan.selection.instanceId)?.adapter.capabilities.agentsMcp === true;
     const next = spine.delegations.commitReroute(plan, task.threadId, canSubmit);
-    const handoff = handOff(worker, task.threadId, next.message);
+    const handoff = handOff(worker, task.threadId, next.message, next.run.id);
     if (!handoff) {
       store.deleteTask(worker.id, task.threadId);
       return report(spine.delegations.failRecovery(next.run.id, "the next run could not be queued"));
@@ -10162,6 +10237,9 @@ function openPeerHandoffThread(
     modelSelection?: ModelSelection;
     onThreadCreated?: (task: TaskRecord) => void;
     onQueueRefused?: (task: TaskRecord, error: string) => void;
+    /** A delegated run from a room task thread (1b-07): the thread's start
+     * line, written once the thread exists. The exchange is not mirrored. */
+    roomThreadStart?: (task: TaskRecord) => string;
   },
 ): { status: number; body: Record<string, unknown>; task?: TaskRecord } {
   const { title, oneWay, projectId } = opts;
@@ -10185,7 +10263,8 @@ function openPeerHandoffThread(
     from,
     { toBotId: target.id, message: oneWay
       ? `${message}\n\n[Source conversation](${sourceUrl}). This link grants no additional access and contains no copied transcript.`
-      : message, depth, targetThreadId: task.threadId, oneWay, origin: turnOrigin(capability) },
+      : message, depth, targetThreadId: task.threadId, oneWay, origin: turnOrigin(capability),
+      ...(opts.roomThreadStart ? { roomThreadRun: { announce: opts.roomThreadStart(task) } } : {}) },
     MAX_COMMS_DEPTH,
     fromThreadId,
   );
@@ -13964,9 +14043,11 @@ function serializeRoomContext(
   const messagesById = new Map(messages.map((message) => [message.id, message]));
   const overrides = new Map(textOverrides?.map((override) => [override.messageId, override.text]));
   return messages
-    .filter((m) => (m.kind === "text" && m.text) || (m.kind === "digest" && m.digest) || m.roomRequest?.phase === "result")
+    .filter((m) => (m.kind === "text" && m.text) || (m.kind === "digest" && m.digest) || m.roomRequest?.phase === "result" || m.runCard)
     .slice(-GROUP_CONTEXT_MESSAGES)
     .map((m) => {
+      // 1b-07: a delegated run's result card, as the harness reported it.
+      if (m.runCard) return `${m.from ? peerName(m.from.name) : "Bot"}: ${escapeNotes(m.runCard.report)}`;
       if (m.kind === "digest" && m.digest) {
         return digestPromptLine(m.digest, m.from ? peerName(m.from.name) : "a bot");
       }
@@ -17764,7 +17845,10 @@ function spineSelectsTurn(botId: string, threadId: string): boolean {
   return Boolean(spine) && (spineOwnsThread(threadId) || spine!.leadTurns.routes(botId, { chiefBotIds: chiefBotIds() }));
 }
 /** The selection a lead runs on in its conversation, for vendor neutrality. */
-const leadOwnSelection = (bot: BotRecord, threadId: string) => store.taskByThread(bot.id, threadId)?.modelSelection ?? bot.modelSelection;
+/** The selection the lead's turn runs on: its thread's own, the room run's
+ * in a room thread (1b-07), else the bot's. */
+const leadOwnSelection = (bot: BotRecord, threadId: string) =>
+  store.taskByThread(bot.id, threadId)?.modelSelection ?? roomRunSelection(threadId, bot.id) ?? bot.modelSelection;
 ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
   describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal,
   facts: (instanceId, model) => engineFactsOf(instanceId, model), botExists: (botId) => Boolean(store.bot(botId)),
@@ -20612,7 +20696,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const fromThreadId = internalCapability.threadId;
         const owner = connectorThread(from.id, fromThreadId);
         if (!owner) return json(res, 403, { error: "source conversation does not belong to sender" });
-        if (owner.group) return json(res, 409, { error: "delegate from a group thread arrives with P1-21; delegate from a one-to-one conversation" });
+        // 1b-07: from a room, only the lead delegates, and only from an open task thread.
+        const source = checkDelegateSource({ group: Boolean(owner.group), records: roomThreadHost.records(), room: roomThreadHost.roomOfThread(fromThreadId),
+          leadBots: roomLeadBots, botId: from.id, threadId: fromThreadId });
+        if (!source.ok) return json(res, 409, { error: source.error });
+        const roomThreadId = source.roomThreadId;
         if (internalCapability.depth >= MAX_COMMS_DEPTH) return json(res, 403, { error: "a delegated run cannot delegate further" });
         if (internalCapability.openedThreads >= MAX_THREADS_OPENED_PER_TURN) {
           return json(res, 429, { error: `You have already opened ${MAX_THREADS_OPENED_PER_TURN} threads this turn, which is the limit. Do not retry: finish your turn and delegate the rest next time.` });
@@ -20656,12 +20744,14 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             runId = spine.delegations.open({ botId: target.id, threadId: task.threadId, requested: selection, selectionSource: routed.value.source,
               ...(decision ? { routeDecisionId: decision.id } : {}), ...(roleId ? { roleId } : {}), ...(request.reason ? { reason: request.reason } : {}),
               request, ...(redo?.value ? { previousRunId: redo.value.run.id } : {}) }).id;
+            if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);
           },
           message: () => briefText(request, runId, canSubmit),
+          ...(roomThreadId ? { roomThreadStart: () => startLine(target.name, runId) } : {}),
           onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
         });
         if (opened.status === 201 && typeof opened.body.delegationId === "string") spine.delegations.bindHandoff(runId, opened.body.delegationId);
-        return json(res, opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection } : opened.body);
+        return json(res, opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, ...(roomThreadId ? { resultCard: true } : {}) } : opened.body);
       }
       if (method === "POST" && path === DELEGATED_RESULT_PATH) {
         const spine = currentRoutingSpine();
@@ -22737,6 +22827,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (!updated) return json(res, 400, { error: "a channel keeps at least one task" });
       // 1b-01: the thread's record goes with it (hattera.db keeps no orphan).
       roomThreadHost.records()?.forget(m[2]);
+      // 1b-07: and its links to delegated runs (the runs themselves stay).
+      currentRoutingSpine()?.roomThreadRuns.forget(m[2]);
       clearTurnDigestState(m[2]);
       revokeInternalCapabilitiesForThread(m[2]);
       rejectDeletedThreadSkillStages(stagedSkillCleanups);

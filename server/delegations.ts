@@ -56,6 +56,10 @@ export interface DelegationItem {
   /** Where the sender's work started, from the harness's records at queue
    * time. Absent (older queues) is outside. */
   origin?: WorkOrigin;
+  /** A delegated run the lead started from a room task thread (1b-07): the
+   * thread shows `announce` as its start line and gets the run's result
+   * card, and nothing of the exchange is mirrored into a channel. */
+  roomThreadRun?: { announce: string };
 }
 
 /** Starts a drained handoff's turn on its target. `message` is the sender's
@@ -309,6 +313,7 @@ export function _loadPending(): void {
         }
         if (item.oneWay === true) loaded.oneWay = true;
         if (item.completionOwner === "external") loaded.completionOwner = "external";
+        if (typeof item.roomThreadRun?.announce === "string") loaded.roomThreadRun = { announce: item.roomThreadRun.announce };
         const origin = workOriginSchema.safeParse(item.origin);
         if (origin.success) loaded.origin = origin.data;
         return [loaded];
@@ -428,7 +433,9 @@ export function queueDelegation(
     // settled at birth: queueing is the whole act. Left open, the chip
     // would spin until the transcript is closed — the chat never patches it
     tool: {
-      name: openedThread
+      name: item.roomThreadRun
+        ? item.roomThreadRun.announce
+        : openedThread
         ? `Opened thread #${openedThread.title} on ${target.name}`
         : `Delegated to @${target.name}${item.reason ? `: ${item.reason}` : ""}`,
       ok: true,
@@ -844,7 +851,7 @@ async function processOne(
   const originatingGroup =
     (item.originatingGroupId ? bus.store.group(item.originatingGroupId) : undefined) ??
     (sourceThreadId ? bus.store.groupByThread(sourceThreadId) : undefined);
-  const channel = item.oneWay ? undefined : getOrCreateChannel(bus.store, sender, target, originatingGroup);
+  const channel = item.oneWay || item.roomThreadRun ? undefined : getOrCreateChannel(bus.store, sender, target, originatingGroup);
   if (channel) mirrorExchange(bus, sender, target, item.message, channel, sourceThreadId);
   // Every shape gets its note from the harness at dispatch (runTarget),
   // which knows whether the sender was unattended; a classic handoff also
