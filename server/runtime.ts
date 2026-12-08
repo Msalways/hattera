@@ -4307,7 +4307,11 @@ const roomThreadHost: RoomThreadHost = {
     if (!store.deleteGroupTask(groupId, threadId)) throw new Error(`room ${groupId} kept thread ${threadId}`);
   },
   working: (groupId, threadId) => groupThreadIsWorking(groupId, threadId) || roomHandoffs.runningIn(groupId, threadId),
-  cancelQueued: (groupId, threadId, reason) => roomHandoffs.cancelNotStarted(groupId, threadId, reason),
+  cancelQueued: (groupId, threadId, reason) => {
+    // A closed thread is read-only: a held lead wake goes too.
+    dropRoomLeadWakes(threadId);
+    return roomHandoffs.cancelNotStarted(groupId, threadId, reason);
+  },
   postActivity: (threadId, text, by) => {
     const bot = store.bot(by);
     store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: text, ok: true },
@@ -9590,6 +9594,21 @@ function settleWaitingOnPersonChips(threadId: string, resolved?: Extract<Runtime
 // the cardContinuation resume pattern used for connector/credential cards.
 const delegationWakeBudget = new DelegationWakeBudget();
 const pendingDelegationWakes = new Map<string, { botId: string; targetName: string; failureReason?: string; routineRunId?: string; budgetAcquired?: boolean }>();
+/** Room lead wakes waiting for the thread's speaker or a slot of the lead,
+ * by room thread, oldest first; each has already spent its follow-up budget.
+ * In memory only: a restart loses a held wake (the result card stays in the
+ * thread for the lead's next turn there). Durable timers are phase 2. */
+interface RoomLeadWake {
+  roomId: string;
+  leadId: string;
+  workerName: string;
+  failure: string | null;
+  /** The thread was told once that the lead reads the result when free. */
+  noted?: boolean;
+}
+const pendingRoomLeadWakes = new Map<string, RoomLeadWake[]>();
+/** Room threads whose wake is queued or running now: one at a time each. */
+const roomLeadWakesInFlight = new Set<string>();
 
 function activeRoutineRunForThread(threadId: string): RoutineRun | null {
   const run = routines?.runForThread(threadId);
@@ -9800,6 +9819,7 @@ function reportIncident(input: { kind: IncidentKind; bot: BotRecord; threadId: s
 }
 
 function drainDelegationWakes(): void {
+  drainRoomLeadWakes();
   for (const [threadId, entry] of pendingDelegationWakes) {
     if (!store.taskByThread(entry.botId, threadId) || !routineDelegationCanResume(threadId, entry.routineRunId)) {
       pendingDelegationWakes.delete(threadId);
@@ -10073,17 +10093,16 @@ onHandoffRunEnded((run, sourceStopped) => {
  * ended, and its result card is in the thread: the room's lead resumes there
  * once and reads the card's report, as a lead in a one-to-one conversation
  * resumes with its result (wakeDelegationSource; the same prompts and the
- * same follow-up budget). The turn queues behind the thread's own turns,
- * waits for a free slot of the lead like any room turn (P1-22), and the
- * thread's Stop ends it. It is no lead ask, so it spends no discussion
- * round (1b-05). Only this thread is touched, never the room's shown one.
- * `failure` is null for a run that succeeded. */
+ * same follow-up budget). The wake is held (pendingRoomLeadWakes) while the
+ * thread has a speaker, even one still stopping, or the lead has no free
+ * slot, and re-sent when one settles, however long that takes. The thread's
+ * Stop, the thread closing or the lead leaving the room drop it. It is no
+ * lead ask, so it spends no discussion round (1b-05). Only this thread is
+ * touched, never the room's shown one. `failure` is null for a run that
+ * succeeded. */
 function wakeRoomThreadLead(room: GroupRecord, roomThreadId: string, workerName: string, failure: string | null): void {
   if (!taskThreadsEnabled(cfg)) return;
-  const say = (name: string) => {
-    store.appendMessage(roomThreadId, { role: "bot", kind: "activity", tool: { name, ok: false } });
-    store.patchGroup(room.id, { unread: true });
-  };
+  const say = (name: string) => sayRoomLeadNotResumed(room.id, roomThreadId, name);
   let lead: BotRecord | undefined;
   try {
     // A closed thread takes no more turns; the card is its last word.
@@ -10095,21 +10114,119 @@ function wakeRoomThreadLead(room: GroupRecord, roomThreadId: string, workerName:
   }
   if (!lead) return say("The lead was not resumed with the result: no active member of this room is bound to the lead role");
   if (!delegationWakeBudget.tryAcquire(roomThreadId)) return say("The lead was not resumed with the result: the delegation follow-up limit was reached; review the runs before delegating again");
-  const leadId = lead.id;
-  const prompt = failure === null ? buildDelegationRevivalPrompt(workerName) : buildDelegationFailurePrompt(workerName, failure);
-  const operation = beginGroupTurnOperation(room.id, roomThreadId, [leadId]);
+  // One entry per settled run: two results that land while the lead is busy
+  // are two wakes, sent one after the other.
+  const held = pendingRoomLeadWakes.get(roomThreadId) ?? [];
+  held.push({ roomId: room.id, leadId: lead.id, workerName, failure });
+  pendingRoomLeadWakes.set(roomThreadId, held);
+  drainRoomLeadWakes();
+}
+
+function sayRoomLeadNotResumed(roomId: string, roomThreadId: string, name: string): void {
+  store.appendMessage(roomThreadId, { role: "bot", kind: "activity", tool: { name, ok: false } });
+  store.patchGroup(roomId, { unread: true });
+}
+
+/** The thread's Stop or its closing drops its held wakes. */
+function dropRoomLeadWakes(roomThreadId: string): void {
+  pendingRoomLeadWakes.delete(roomThreadId);
+}
+
+/** Sends each held room lead wake whose thread has no speaker and whose lead
+ * has a free slot. Runs at every point drainDelegationWakes does: a lead or
+ * a room speaker settling. */
+function drainRoomLeadWakes(): void {
+  for (const [roomThreadId, held] of pendingRoomLeadWakes) {
+    const wake = held[0];
+    if (!wake) {
+      pendingRoomLeadWakes.delete(roomThreadId);
+      continue;
+    }
+    if (roomLeadWakesInFlight.has(roomThreadId)) continue;
+    const room = store.group(wake.roomId);
+    if (!room || !roomOwnsThread(room, roomThreadId)) {
+      pendingRoomLeadWakes.delete(roomThreadId);
+      continue;
+    }
+    let open: boolean;
+    try {
+      open = roomThreadHost.records()?.get(roomThreadId)?.status === "open";
+    } catch (error) {
+      // Held, not dropped: the next settle reads the thread again.
+      console.error(`[routing-spine] could not read whether room thread ${roomThreadId} is open: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
+    if (!open) {
+      pendingRoomLeadWakes.delete(roomThreadId);
+      continue;
+    }
+    const lead = store.bot(wake.leadId);
+    if (!lead || lead.hidden || !room.memberIds.includes(wake.leadId)) {
+      pendingRoomLeadWakes.delete(roomThreadId);
+      sayRoomLeadNotResumed(room.id, roomThreadId, "The lead was not resumed with the result: it left the room");
+      continue;
+    }
+    if (groupSpeakers.has(roomThreadId) || groupThreadIsWorking(room.id, roomThreadId)) continue;
+    if (roomMemberBusy(lead)) {
+      if (!wake.noted) {
+        wake.noted = true;
+        store.appendMessage(roomThreadId, { role: "bot", kind: "activity", from: { botId: lead.id, name: lead.name, color: lead.color },
+          tool: { name: `${lead.name} is finishing another conversation, and will read the result here when free` } });
+      }
+      continue;
+    }
+    held.shift();
+    if (!held.length) pendingRoomLeadWakes.delete(roomThreadId);
+    dispatchRoomLeadWake(room, roomThreadId, wake);
+  }
+}
+
+/** Puts a wake that could not run yet back at the head of its thread. */
+function holdRoomLeadWake(roomThreadId: string, wake: RoomLeadWake): void {
+  pendingRoomLeadWakes.set(roomThreadId, [wake, ...(pendingRoomLeadWakes.get(roomThreadId) ?? [])]);
+}
+
+function dispatchRoomLeadWake(room: GroupRecord, roomThreadId: string, wake: RoomLeadWake): void {
+  roomLeadWakesInFlight.add(roomThreadId);
+  const prompt = wake.failure === null ? buildDelegationRevivalPrompt(wake.workerName) : buildDelegationFailurePrompt(wake.workerName, wake.failure);
+  const operation = beginGroupTurnOperation(room.id, roomThreadId, [wake.leadId]);
+  let started = false;
+  let heldAgain = false;
+  const holdAgain = () => {
+    heldAgain = true;
+    holdRoomLeadWake(roomThreadId, wake);
+  };
   const next = (groupQueues.get(roomThreadId) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    // The thread's Stop cancelled it: dropped, as the 1:1 Stop drops a wake.
     if (operation.cancelled) return;
-    const speaker = groupSpeakers.get(roomThreadId);
-    if (speaker) return say(`${store.bot(speaker.botId)?.name ?? "A room member"} is still stopping, so the lead was not resumed with the result`);
-    const current = store.bot(leadId);
-    if (!current || !store.group(room.id)?.memberIds.includes(leadId)) return say("The lead was not resumed with the result: it left the room");
-    if (await waitForChatRoomMember(operation, roomThreadId, current) !== "run") return;
-    await runGroupMemberTurn(room.id, roomThreadId, leadId, 0, new Set(), prompt, undefined, () => operation.cancelled,
+    const current = store.bot(wake.leadId);
+    // Another turn took the thread or the lead's slot first: held again,
+    // for the next settle (never re-sent at once, which could spin).
+    if (!current || groupSpeakers.has(roomThreadId) || roomMemberBusy(current)) return holdAgain();
+    const ready = await waitForChatRoomMember(operation, roomThreadId, current);
+    if (ready === "stop") return;
+    if (ready !== "run") return holdAgain();
+    started = true;
+    await runGroupMemberTurn(room.id, roomThreadId, wake.leadId, 0, new Set(), prompt, undefined, () => operation.cancelled,
       () => groupProviderHandshakeStarted(operation), () => groupProviderHandshakeSettled(operation), undefined, undefined, operation);
   });
-  groupQueues.set(roomThreadId, next.finally(() => finishGroupTurnOperation(room.id, operation))
-    .catch((error) => say(`The lead was not resumed with the result: ${error instanceof Error ? error.message : String(error)}`)));
+  // Errors are handled before the wake leaves flight, so a wake held again
+  // after one is never re-sent by this turn's own drain.
+  groupQueues.set(roomThreadId, next.catch((error) => {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`room lead wake in thread ${roomThreadId} failed: ${message}`);
+    // Before the turn started nothing ran: the wake is held and retried at
+    // the next settle. A turn that started may have run, so it is not sent
+    // again.
+    if (!started) return holdAgain();
+    sayRoomLeadNotResumed(room.id, roomThreadId, `The lead was not resumed with the result: ${message}`);
+  }).finally(() => {
+    finishGroupTurnOperation(room.id, operation);
+    roomLeadWakesInFlight.delete(roomThreadId);
+    // The thread's next held wake, if any; a wake held again waits for the
+    // next settle instead.
+    if (!heldAgain) queueMicrotask(drainRoomLeadWakes);
+  }).catch((error) => console.error(`room lead wake in thread ${roomThreadId} did not settle: ${error instanceof Error ? error.message : String(error)}`)));
 }
 
 /** Consume one delegated-turn watch and mirror exactly one terminal state.
@@ -23811,6 +23928,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // otherwise one queued task could begin while Stop awaits interruption
       // of the task ahead of it.
       for (const { threadId } of interruptTargets) cancelGroupTurnOperations(group.id, threadId);
+      // Stop drops a lead wake held for the thread (all of the room's
+      // threads for a room-level Stop).
+      for (const threadId of body.threadId !== undefined ? [body.threadId] : roomThreadIds(group)) dropRoomLeadWakes(threadId);
       for (const { threadId, instance } of interruptTargets) {
         revokeInternalCapabilitiesForThread(threadId);
         await instance?.adapter.interruptTurn(threadId).catch(() => {});
