@@ -162,7 +162,9 @@ export function reportNote(rawName: string): string {
 // bot-authored text, with the coming protocol's [OMB …] headers.
 const DELIVERED_NOTES = ["message from", "delegated by", "thread opened by", "retry requested by", "aside from"];
 const NOTE_OPENINGS = [...DELIVERED_NOTES, "messages this conversation", "delivered earlier by", "posted by", "assigned by",
-  "report from", "teammate report", "teammate result", "thread you opened", "incident report"].map(opening => opening.split(" "));
+  "report from", "teammate report", "teammate result", "thread you opened", "incident report",
+  // the task-thread context's own notes (server/routing/room-context.ts)
+  "thread card", "thread decisions", "earlier thread messages"].map(opening => opening.split(" "));
 const FIRST_WORDS = new Set([...NOTE_OPENINGS.map(words => words[0]!), "omb"]);
 // The note the harness itself put in front of a line it delivered.
 const LEADING_NOTE = new RegExp(`^\\[(?:${DELIVERED_NOTES.map(opening => opening.replace(/ /g, "\\s+")).join("|")})\\b[^\\]\\n]*\\]`, "iu");
