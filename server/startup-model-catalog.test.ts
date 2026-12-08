@@ -130,6 +130,12 @@ describe("startup model catalogs", () => {
     expect(readStartupModelCache("legacy")).toEqual(withRouting);
   });
 
+  // A2: an engine's vendor survives a restart served from the saved catalog.
+  it("keeps each model's vendor through the saved catalog", () => {
+    writeStartupModelCache("vendor", { default: "m-one", options: [{ id: "m-one", label: "One", vendor: "vendor-a" }, { id: "m-two", label: "Two" }] });
+    expect(readStartupModelCache("vendor")?.options).toEqual([{ id: "m-one", label: "One", vendor: "vendor-a" }, { id: "m-two", label: "Two" }]);
+  });
+
   it("does not wait for a slow refresh when a later start already has a catalog", async () => {
     seedBots();
     writeStartupModelCache("slow", CACHED);

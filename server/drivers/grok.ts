@@ -1,6 +1,7 @@
 // xAI API driver. Grok uses the OpenAI chat-completions wire contract and
 // adds the shared transient-failure retry policy.
 import type { ProviderDriver } from "../contracts.ts";
+import { firstPartyVendor, withCatalogVendor } from "./catalog-vendor.ts";
 import { createOpenAIChatRuntime } from "./openai-chat.ts";
 
 const DRIVER_KIND = "grok";
@@ -41,13 +42,15 @@ export const GrokDriver: ProviderDriver<GrokConfig> = {
   async create(input) {
     const { config } = input;
     const apiKey = input.environment[config.apiKeyEnv] ?? process.env[config.apiKeyEnv] ?? "";
+    // xAI's own API serves every row; another address can serve anything.
+    const models = withCatalogVendor(MODELS, firstPartyVendor(config.url, { [DEFAULT_URL]: "xai" }));
     return createOpenAIChatRuntime({
       input,
       driverKind: DRIVER_KIND,
       apiKey,
       apiUrl: config.url,
       tools: config.tools,
-      models: () => MODELS,
+      models: () => models,
       requestBody: (model, messages, stream) => ({ model, messages, stream }),
       httpErrorLabel: "xAI",
       missingKeyError: `Save an xAI API key in Settings → API keys, or set ${config.apiKeyEnv}.`,

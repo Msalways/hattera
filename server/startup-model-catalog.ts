@@ -55,6 +55,7 @@ function catalogFrom(value: unknown): ModelCatalog | null {
       custom?: unknown;
       loaded?: unknown;
       provider?: unknown;
+      vendor?: unknown;
       contextWindow?: unknown;
       variants?: unknown;
       routing?: unknown;
@@ -70,6 +71,7 @@ function catalogFrom(value: unknown): ModelCatalog | null {
       ...(option.custom === true ? { custom: true } : {}),
       ...(option.loaded === true ? { loaded: true } : {}),
       ...(typeof option.provider === "string" ? { provider: option.provider } : {}),
+      ...(typeof option.vendor === "string" && option.vendor ? { vendor: option.vendor } : {}),
       ...(typeof option.contextWindow === "number" && Number.isFinite(option.contextWindow)
         ? { contextWindow: option.contextWindow }
         : {}),

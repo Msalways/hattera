@@ -68,9 +68,10 @@ it("locks native and OpenRouter instances to assigned catalogs and fixed gateway
   const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
   const registry = new ProviderRegistry([ClaudeDriver, CodexDriver, OpenAICompatDriver], { npmAvailable: () => false }); registries.push(registry);
   await registry.load(configs, instance => policy.decorate(instance));
-  for (const [id, model] of [["claude", "claude-fixture"], ["codex", "gpt-fixture"], ["opencode", "provider/fixture"]]) {
+  // A2: each list's vendor is the admin catalog's own provider key.
+  for (const [id, model, vendor] of [["claude", "claude-fixture", "anthropic"], ["codex", "gpt-fixture", "openai"], ["opencode", "provider/fixture", "openrouter"]]) {
     const instance = registry.get(id)!;
-    expect(instance.models.options.map(row => row.id)).toEqual([model]);
+    expect(instance.models.options.map(row => [row.id, row.vendor])).toEqual([[model, vendor]]);
     expect(instance.startAuthentication).toBeUndefined();
     await expect(instance.adapter.sendTurn({ threadId: "forbidden", text: "Synthetic", model: "unassigned" })).rejects.toThrow("not assigned");
     await instance.refreshModels?.();

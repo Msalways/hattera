@@ -104,6 +104,15 @@ export function hermesAcpModelId(modelId: string | null | undefined): string | n
   return null;
 }
 
+/** The provider serving one of Hermes' own ACP ids, `<provider>:<model>`
+ * (its documented id structure, see hermesAcpModelId). A `custom:` provider
+ * is the person's own endpoint and names no vendor. */
+export function hermesModelVendor(modelId: string): string | undefined {
+  if (hermesAcpModelId(modelId) !== modelId.trim() || decodeInjectId(modelId)) return undefined;
+  const provider = modelId.trim().slice(0, modelId.trim().indexOf(":")).toLowerCase();
+  return provider && provider !== "custom" ? provider : undefined;
+}
+
 /** The id used when Hermes should run on the provider its own config names.
  *
  * Deliberately not an inject id: `hermesAcpModelId` returns null for it, so
@@ -376,12 +385,16 @@ export async function fetchHermesAcpModels(
           done(
             list
               .filter((m: any) => typeof m?.modelId === "string" && m.modelId)
-              .map((m: any) => ({
-                id: m.modelId as string,
-                // Hermes labels these "OpenRouter · <model>"; keep its wording.
-                label: (typeof m.name === "string" && m.name.trim()) || (m.modelId as string),
-                custom: true as const,
-              })),
+              .map((m: any) => {
+                const vendor = hermesModelVendor(m.modelId as string);
+                return {
+                  id: m.modelId as string,
+                  // Hermes labels these "OpenRouter · <model>"; keep its wording.
+                  label: (typeof m.name === "string" && m.name.trim()) || (m.modelId as string),
+                  custom: true as const,
+                  ...(vendor ? { vendor } : {}),
+                };
+              }),
           );
         }
       }

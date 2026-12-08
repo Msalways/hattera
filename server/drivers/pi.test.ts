@@ -40,9 +40,14 @@ describe("parsePiCatalog", () => {
     const catalog = parsePiCatalog(MODELS_LINE + "\n");
     expect(catalog.default).toBe("ollama-cloud/glm-5.2");
     expect(catalog.options).toEqual([
-      { id: "ollama-cloud/glm-5.2", label: "glm-5.2", custom: true, provider: "ollama-cloud" },
-      { id: "openai/gpt-4o", label: "GPT-4o", custom: true, provider: "openai" },
+      { id: "ollama-cloud/glm-5.2", label: "glm-5.2", custom: true, provider: "ollama-cloud", vendor: "ollama-cloud" },
+      { id: "openai/gpt-4o", label: "GPT-4o", custom: true, provider: "openai", vendor: "openai" },
     ]);
+  });
+
+  it("reports each model's vendor from pi's own provider field (A2)", () => {
+    const catalog = parsePiCatalog(MODELS_LINE + "\n");
+    expect(catalog.options.map((option) => option.vendor)).toEqual(["ollama-cloud", "openai"]);
   });
 
   it("uses the fallback default when the response omits one and a settings file is absent", () => {
@@ -270,8 +275,8 @@ describe("PiDriver catalog (fake CLI)", () => {
   it("probes the live catalog and flags every option custom", async () => {
     const catalog = await fetchPiModels(FAKE_CLI, { PATH: process.env.PATH ?? "", HOME: join(tmpdir(), "omb-pi-no-settings") });
     expect(catalog.options).toEqual([
-      { id: "ollama-cloud/glm-5.2", label: "glm-5.2", custom: true, provider: "ollama-cloud" },
-      { id: "openai/gpt-4o", label: "gpt-4o", custom: true, provider: "openai" },
+      { id: "ollama-cloud/glm-5.2", label: "glm-5.2", custom: true, provider: "ollama-cloud", vendor: "ollama-cloud" },
+      { id: "openai/gpt-4o", label: "gpt-4o", custom: true, provider: "openai", vendor: "openai" },
     ]);
     // no ~/.pi/agent/settings.json in the throwaway home → first option wins
     expect(catalog.default).toBe("ollama-cloud/glm-5.2");
@@ -296,8 +301,8 @@ describe("PiDriver catalog (fake CLI)", () => {
     // protocol-2 negotiation preceded the request, so a non-empty catalog
     // also pins that the negotiation was sent first.
     expect(catalog.options).toEqual([
-      { id: "ollama-cloud/glm-5.2", label: "glm-5.2", custom: true, provider: "ollama-cloud" },
-      { id: "openai/gpt-4o", label: "gpt-4o", custom: true, provider: "openai" },
+      { id: "ollama-cloud/glm-5.2", label: "glm-5.2", custom: true, provider: "ollama-cloud", vendor: "ollama-cloud" },
+      { id: "openai/gpt-4o", label: "gpt-4o", custom: true, provider: "openai", vendor: "openai" },
     ]);
     expect(catalog.default).toBe("ollama-cloud/glm-5.2");
   });

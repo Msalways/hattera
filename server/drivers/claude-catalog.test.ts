@@ -8,6 +8,8 @@ import { readStartupModelCache, startupModelCachePath, writeStartupModelCache } 
 import { ClaudeDriver, readClaudeModelCatalog, STATIC_CLAUDE_MODELS } from "./claude.ts";
 
 const scratchDirs: string[] = [];
+/** The official rows as Claude Code serves them from Anthropic's own API. */
+const OFFICIAL = { default: STATIC_CLAUDE_MODELS.default, options: STATIC_CLAUDE_MODELS.options.map((option) => ({ ...option, vendor: "anthropic" })) };
 
 afterEach(() => {
   for (const dir of scratchDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -15,7 +17,7 @@ afterEach(() => {
 
 describe("readClaudeModelCatalog", () => {
   it("returns the official models when settings are missing", () => {
-    expect(readClaudeModelCatalog({ HOME: join(tmpdir(), "omb-claude-missing-home") })).toEqual(STATIC_CLAUDE_MODELS);
+    expect(readClaudeModelCatalog({ HOME: join(tmpdir(), "omb-claude-missing-home") })).toEqual(OFFICIAL);
     expect(STATIC_CLAUDE_MODELS.options.slice(0, 2)).toEqual([
       { id: "claude-fable-5-1", label: "Claude Fable 5.1" },
       { id: "claude-fable-5", label: "Claude Fable 5" },
@@ -40,7 +42,9 @@ describe("readClaudeModelCatalog", () => {
     const home = mkdtempSync(join(tmpdir(), "omb-claude-missing-home-"));
     scratchDirs.push(home);
     const catalog = readClaudeModelCatalog({ HOME: join(home, "missing"), ANTHROPIC_MODEL: "MiniMax-M3" });
-    expect(catalog.options).toEqual([...STATIC_CLAUDE_MODELS.options, { id: "MiniMax-M3", label: "MiniMax-M3", custom: true }]);
+    // A model override is the person's own: no vendor. The official rows
+    // keep Anthropic, as nothing points Claude Code elsewhere.
+    expect(catalog.options).toEqual([...OFFICIAL.options, { id: "MiniMax-M3", label: "MiniMax-M3", custom: true }]);
   });
 
   it("tags extra settings models as custom and leaves official rows untagged", () => {
@@ -60,7 +64,7 @@ describe("readClaudeModelCatalog", () => {
     expect(readClaudeModelCatalog({ HOME: home })).toEqual({
       default: "claude-sonnet-5",
       options: [
-        ...STATIC_CLAUDE_MODELS.options,
+        ...OFFICIAL.options,
         { id: "my-local-opus", label: "Local Opus", custom: true },
         { id: "hosted-qwen", label: "hosted-qwen", custom: true },
       ],
@@ -78,7 +82,7 @@ describe("readClaudeModelCatalog", () => {
     );
 
     expect(readClaudeModelCatalog({ HOME: home }).options.slice(STATIC_CLAUDE_MODELS.options.length)).toEqual([
-      { id: "claude-sonnet-future-test", label: "Future Claude Sonnet" },
+      { id: "claude-sonnet-future-test", label: "Future Claude Sonnet", vendor: "anthropic" },
       { id: "omlx::local-qwen", label: "omlx::local-qwen", custom: true },
     ]);
   });
@@ -102,6 +106,8 @@ describe("readClaudeModelCatalog", () => {
     expect(catalog.options.slice(STATIC_CLAUDE_MODELS.options.length)).toEqual([
       { id: override.ANTHROPIC_MODEL, label: override.ANTHROPIC_MODEL, custom: true },
     ]);
+    // A compatible endpoint can serve anything: no row claims a vendor.
+    expect(catalog.options.filter((option) => option.vendor)).toEqual([]);
   });
 
   it("keeps official-looking availableModels and customModels custom", () => {
@@ -128,7 +134,29 @@ describe("readClaudeModelCatalog", () => {
       JSON.stringify({ model: "orcarouter/Qwen3.8-27B-Uncensored-GGUF" }),
     );
 
-    expect(readClaudeModelCatalog({ HOME: home })).toEqual(STATIC_CLAUDE_MODELS);
+    expect(readClaudeModelCatalog({ HOME: home })).toEqual(OFFICIAL);
+  });
+
+  // A2: the vendor comes from the settings Claude Code itself reads.
+  it.each([
+    [{}, "anthropic"],
+    [{ CLAUDE_CODE_USE_BEDROCK: "1" }, "amazon-bedrock"],
+    [{ CLAUDE_CODE_USE_VERTEX: "1" }, "google-vertex-anthropic"],
+    [{ CLAUDE_CODE_USE_BEDROCK: "0" }, "anthropic"],
+    [{ CLAUDE_CODE_USE_FOUNDRY: "1" }, undefined],
+    [{ ANTHROPIC_BASE_URL: "https://gateway.example.test" }, undefined],
+  ] as const)("reports the official rows' vendor from Claude Code's settings env %j", (settingsEnv, vendor) => {
+    const home = mkdtempSync(join(tmpdir(), "omb-claude-vendor-"));
+    scratchDirs.push(home);
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ env: settingsEnv }));
+    const vendors = new Set(readClaudeModelCatalog({ HOME: home }).options.map((option) => option.vendor));
+    expect([...vendors]).toEqual([vendor]);
+  });
+
+  it("takes the instance environment when settings.json sets nothing", () => {
+    const catalog = readClaudeModelCatalog({ HOME: join(tmpdir(), "omb-claude-missing-home"), CLAUDE_CODE_USE_VERTEX: "true" });
+    expect(new Set(catalog.options.map((option) => option.vendor))).toEqual(new Set(["google-vertex-anthropic"]));
   });
 });
 
@@ -155,7 +183,7 @@ describe("ClaudeDriver catalog", () => {
     try {
       await instance.startupModelRefresh;
       const haiku = instance.models.options.filter((option) => option.id === "claude-haiku-5-5");
-      expect(haiku).toEqual([{ id: "claude-haiku-5-5", label: "Claude Haiku 5.5", contextWindow: 1_000_000 }]);
+      expect(haiku).toEqual([{ id: "claude-haiku-5-5", label: "Claude Haiku 5.5", contextWindow: 1_000_000, ...(process.env.ANTHROPIC_BASE_URL ? {} : { vendor: "anthropic" }) }]);
       expect(instance.models.options.some((option) => option.id === "claude-haiku-4-5")).toBe(true);
       expect(instance.models.default).toBe("claude-sonnet-5");
       expect(readStartupModelCache(instanceId)?.options).toContainEqual(haiku[0]);

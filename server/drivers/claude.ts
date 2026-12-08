@@ -571,6 +571,20 @@ function extrasFromUnknown(value: unknown): Array<{ id: string; label: string }>
   });
 }
 
+const envFlagOn = (value: unknown): boolean => typeof value === "string" && value !== "" && value !== "0" && value.toLowerCase() !== "false";
+
+/** Who serves the official Claude rows, from the settings Claude Code itself
+ *  reads (settings.json `env` over the process environment, as for ANTHROPIC_MODEL): Anthropic's
+ *  own API by default, Bedrock or Vertex when the CLI is switched to them.
+ *  A custom ANTHROPIC_BASE_URL or Foundry can be anything, so unknown. */
+export function claudeServingVendor(env: Record<string, unknown>): string | undefined {
+  if (typeof env.ANTHROPIC_BASE_URL === "string" && env.ANTHROPIC_BASE_URL.trim()) return undefined;
+  if (envFlagOn(env.CLAUDE_CODE_USE_FOUNDRY)) return undefined;
+  if (envFlagOn(env.CLAUDE_CODE_USE_BEDROCK)) return envFlagOn(env.CLAUDE_CODE_USE_VERTEX) ? undefined : "amazon-bedrock";
+  if (envFlagOn(env.CLAUDE_CODE_USE_VERTEX)) return "google-vertex-anthropic";
+  return "anthropic";
+}
+
 /** Extra ids from ~/.claude/settings.json. Official extraModels stay untagged.
  *  `model` is Claude Code's last-used slug, not a catalog — listing it as
  *  Custom put a non-inject id in the picker and the turn then had no
@@ -596,7 +610,11 @@ export function readClaudeModelCatalog(env: Record<string, string | undefined> =
   const envModel = nestedEnv.ANTHROPIC_MODEL ?? env.ANTHROPIC_MODEL;
   if (typeof envModel === "string") extras.push(...extrasFromUnknown([envModel]).map((extra) => ({ ...extra, custom: true })));
 
-  const options = STATIC_CLAUDE_MODELS.options.map((option) => ({ ...option }));
+  // The official rows run on whatever Claude Code is pointed at; custom
+  // rows are the person's own and their serving provider is not known.
+  const vendor = claudeServingVendor({ ...env, ...nestedEnv });
+  const official = vendor ? { vendor } : {};
+  const options: ModelCatalog["options"] = STATIC_CLAUDE_MODELS.options.map((option) => ({ ...option, ...official }));
   const seen = new Set(options.map((option) => option.id));
   for (const extra of extras) {
     if (seen.has(extra.id)) continue;
@@ -605,7 +623,7 @@ export function readClaudeModelCatalog(env: Record<string, string | undefined> =
     // override stays custom even when its id also appears in that list.
     options.push(extra.custom || extra.id === envModel
       ? { id: extra.id, label: extra.label, custom: true }
-      : { id: extra.id, label: extra.label });
+      : { id: extra.id, label: extra.label, ...official });
   }
   return { default: STATIC_CLAUDE_MODELS.default, options };
 }

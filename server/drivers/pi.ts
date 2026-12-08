@@ -196,11 +196,12 @@ interface PiModelsResponse {
 function piCatalogFromFrame(frame: unknown, fallbackDefault: string): ModelCatalog | null {
   const res = frame as PiModelsResponse;
   if (res?.type !== "response" || res.command !== "get_available_models" || !res.success) return null;
-  const options: Array<{ id: string; label: string; custom: true; provider: string }> = [];
+  const options: Array<{ id: string; label: string; custom: true; provider: string; vendor: string }> = [];
   for (const m of res.data?.models ?? []) {
     if (!m?.provider || !m?.id) continue;
     const id = `${m.provider}/${m.id}`;
-    options.push({ id, label: m.name ?? m.id, custom: true, provider: m.provider });
+    // pi's own `provider` field names the upstream API serving the model.
+    options.push({ id, label: m.name ?? m.id, custom: true, provider: m.provider, vendor: m.provider });
   }
   return { default: fallbackDefault || (options[0]?.id ?? ""), options };
 }
