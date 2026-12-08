@@ -17,6 +17,7 @@ const SKIN_CHROME = Object.freeze({
   dusk: Object.freeze({ color: "#121014", symbolColor: "#b9afbd" }),
   daylight: Object.freeze({ color: "#fcfcfc", symbolColor: "#575757" }),
   meadow: Object.freeze({ color: "#ffffff", symbolColor: "#4d5a52" }),
+  hattera: Object.freeze({ color: "#ffffff", symbolColor: "#53647d" }),
 });
 
 const DEFAULT_SKIN = "midnight";

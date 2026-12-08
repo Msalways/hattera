@@ -1,6 +1,9 @@
 "use strict";
 
-const DESKTOP_MUTATION_HEADER = "X-Hattera-Desktop-Owner";
+// A legacy wire name, kept on purpose: the server reads exactly this header
+// (DESKTOP_OWNER_HEADER in server/request-auth.ts). Renaming one side alone
+// denies every packaged mutation with 403.
+const DESKTOP_MUTATION_HEADER = "x-openmausbot-desktop-owner";
 
 /** Add the per-launch owner capability to main-process requests. Chromium's
  * webRequest hook cannot see Node fetch, so both paths use this one header

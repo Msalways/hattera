@@ -134,8 +134,12 @@ it("validates MCP grants, refuses live changes and client sessions, and rechecks
     expect((await api("PATCH", `/api/bots/${bot.id}`, { mcpServers: [] }, { origin: url })).status).toBe(409);
     expect((await api("PATCH", `/api/bots/${bot.id}`, { mcpServers: ["notes"] }, { origin: url })).status).toBe(200);
     expect((await api("PATCH", `/api/bots/${idle.id}`, { mcpServers: null })).status).toBe(409);
-    // The authenticated same-origin UI may grant an idle bot access.
-    expect((await api("PATCH", `/api/bots/${idle.id}`, { mcpServers: ["notes"] }, { origin: url })).status).toBe(200);
+    // An Origin header proves nothing either: a bot's shell can send one.
+    expect((await api("PATCH", `/api/bots/${idle.id}`, { mcpServers: ["notes"] }, { origin: url })).status).toBe(409);
+    // A signed-in session proves the person, so it may grant an idle bot
+    // access while another bot works (fbe5fbb9).
+    const person = await pair(["client", "admin"]);
+    expect((await api("PATCH", `/api/bots/${idle.id}`, { mcpServers: ["notes"] }, { authorization: `Bearer ${person.token}` })).status).toBe(200);
     await control(["interrupt", "--bot", bot.id]);
     // Stopping a deliberately hung provider can report failed rather than a
     // completed reply; the permission boundary requires the turn to be idle.

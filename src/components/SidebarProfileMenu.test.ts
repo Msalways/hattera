@@ -166,13 +166,13 @@ describe("updateNoteworthy", () => {
 describe("outward links", () => {
   // both were pointed somewhere else once; pin them so a future tidy-up of
   // app-links does not quietly send Help back to the README
-  it("sends Help Center to the docs the website also links to", () => {
+  it("sends Help Center to the docs in Hattera's own repository", () => {
     expect(HELP_CENTER_URL).toBe(DOCS_URL);
-    expect(DOCS_URL).toBe("https://github.com/milind-soni/OpenMausBot/tree/main/docs");
+    expect(DOCS_URL).toBe("https://github.com/Msalways/hattera/tree/main/docs");
   });
 
-  it("sends Send Feedback to the Discord community", () => {
-    expect(FEEDBACK_URL).toBe("https://discord.gg/9Wb8MEpXRs");
+  it("sends Send Feedback to Hattera's issue tracker", () => {
+    expect(FEEDBACK_URL).toBe("https://github.com/Msalways/hattera/issues");
   });
 });
 

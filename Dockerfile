@@ -115,8 +115,6 @@ ENV AGENT_BROWSER_EXECUTABLE_PATH=/opt/openmausbot-browser/chrome \
     OMB_WEBHOOK_PORT=8800 \
     NODE_ENV=production
 WORKDIR /app
-COPY --from=build /src/LICENSE /src/LICENSING.md /src/NOTICE ./
-COPY --from=build /src/third_party/openmausbot/LICENSE ./third_party/openmausbot/LICENSE
 
 FROM runtime AS cloud-home
 # Caddy and Grok are pinned, so they sit beneath the engines, which change
@@ -161,6 +159,10 @@ COPY deploy/fly/Caddyfile /app/cloud/Caddyfile
 # DuckDB and resvg change on a version bump, not per commit: beneath the app files.
 COPY --from=build /src/dist-native/duckdb ./duckdb-platforms
 RUN ln -s "duckdb-platforms/linux-$(node -p process.arch)" duckdb
+# The licence files, with the app and beneath it: in the shared runtime stage
+# they sat beneath Caddy, Grok and the engines, so a licence edit re-pulled them.
+COPY --from=build /src/LICENSE /src/LICENSING.md /src/NOTICE ./
+COPY --from=build /src/third_party/openmausbot/LICENSE ./third_party/openmausbot/LICENSE
 COPY --from=build /src/dist-server ./dist-server
 COPY --from=network-build /out/hattera-network ./network/hattera-network
 COPY --from=network-build /out/THIRD_PARTY_NOTICES.txt ./network/THIRD_PARTY_NOTICES.txt
@@ -200,6 +202,8 @@ RUN --mount=type=cache,target=/tmp/npm-cache \
   rm -rf /tmp/omb-build-home /tmp/node-compile-cache
 COPY --from=build --chown=maus:maus /src/dist-native/duckdb ./duckdb-platforms
 RUN ln -s "duckdb-platforms/linux-$(node -p process.arch)" duckdb
+COPY --from=build --chown=maus:maus /src/LICENSE /src/LICENSING.md /src/NOTICE ./
+COPY --from=build --chown=maus:maus /src/third_party/openmausbot/LICENSE ./third_party/openmausbot/LICENSE
 COPY --from=build --chown=maus:maus /src/dist-server ./dist-server
 COPY --from=network-build /out/hattera-network ./network/hattera-network
 COPY --from=network-build /out/THIRD_PARTY_NOTICES.txt ./network/THIRD_PARTY_NOTICES.txt

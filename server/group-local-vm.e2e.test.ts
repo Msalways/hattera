@@ -124,6 +124,10 @@ beforeAll(async () => {
         ...(computerWaitMaxMs ? { OMB_COMPUTER_WAIT_MAX_MS: String(computerWaitMaxMs) } : {}),
         OMB_COMPUTER_CALL_WAIT_MS: String(CALL_WAIT_MS),
         OMB_USER_DATA: join(fixtureHome, "user-data"),
+        // The fixture owns its disposable home and drives the server as its owner
+        // over bare loopback; self-hosted defaults to service trust
+        // (server/request-auth.ts resolveLoopbackTrust).
+        OMB_LOOPBACK_TRUST: "owner",
       }, stdio: ["ignore", "pipe", "pipe"],
     });
     child.stdout!.on("data", () => {});

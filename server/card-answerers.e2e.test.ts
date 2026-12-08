@@ -65,7 +65,10 @@ async function start(env: NodeJS.ProcessEnv = {}) {
       ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
       ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
       HOME: home, USERPROFILE: home, OMB_PORT: String(PORT), OMB_WEBHOOK_PORT: String(PORT + 1),
-      OMB_TEST_HARNESS: "1", OMB_TEST_INTERNAL_CAPABILITY_KEY: CAPABILITY_KEY, ...env,
+      OMB_TEST_HARNESS: "1", OMB_TEST_INTERNAL_CAPABILITY_KEY: CAPABILITY_KEY,
+      // "the owner on this machine" is a bare loopback caller trusted as the
+      // owner; the last test restarts with service trust on purpose
+      OMB_LOOPBACK_TRUST: "owner", ...env,
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

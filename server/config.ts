@@ -1711,14 +1711,16 @@ function injectedEnvironment(cfg: AppConfig, instanceId: string, driver: string)
     && (cfg.anthropic?.everyClaudeBot === false ? instanceId === CLAUDE_API_INSTANCE : instanceId !== CLAUDE_API_INSTANCE);
   if (anthropicHere) environment.set("ANTHROPIC_API_KEY", cfg.anthropic!.key!);
   if (anthropicHere && cfg.anthropic!.url) environment.set("ANTHROPIC_BASE_URL", cfg.anthropic!.url);
-  // OpenAI and OpenRouter have their own instances and keys; the workspace
-  // OpenAI-compatible key and URL belong to every other openai-compat
-  // instance ("Other" in Settings).
+  // OpenAI, OpenRouter and Amazon Bedrock have their own instances and keys;
+  // the workspace OpenAI-compatible key and URL belong to every other
+  // openai-compat instance ("Other" in Settings). Bedrock's key arrives in
+  // its own instance environment (OMB_BEDROCK_API_KEY), and its driver never
+  // reads the compatible one, so a compatible-key save must not reach it.
   if (driver === "openai-compat" && instanceId === OPENAI_API_INSTANCE) {
     if (cfg.openai?.key) environment.set("OMB_OPENAI_API_KEY", cfg.openai.key);
   } else if (driver === "openai-compat" && instanceId === OPENROUTER_API_INSTANCE) {
     if (cfg.openrouter?.key) environment.set("OMB_OPENROUTER_API_KEY", cfg.openrouter.key);
-  } else {
+  } else if (instanceId !== BEDROCK_API_INSTANCE) {
     if (driver === "openai-compat" && cfg.openaiCompat?.key)
       environment.set("OPENAI_COMPAT_API_KEY", cfg.openaiCompat.key);
     if (driver === "openai-compat" && cfg.openaiCompat?.url)

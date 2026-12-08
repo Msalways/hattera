@@ -63,12 +63,16 @@ async function officialBinary() {
   }
   const archive = join(cache, release.file);
   await writeFile(archive, bytes);
-  await run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-    "Expand-Archive -LiteralPath $env:OMB_CUA_ARCHIVE -DestinationPath $env:OMB_CUA_EXTRACT"], {
-    env: { ...process.env, OMB_CUA_ARCHIVE: archive, OMB_CUA_EXTRACT: cache },
-    timeout: 60_000,
-    windowsHide: true,
-  });
+  // Windows' own bsdtar reads zip archives and fails when it cannot. PowerShell's
+  // Expand-Archive, run from here, exits 0 on current windows-latest runners
+  // while extracting nothing (found and fixed upstream in OpenMausBot 0af84856).
+  // The Git tar that comes first on a runner's PATH cannot read zip, hence the
+  // full path.
+  const tar = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
+  await run(tar, ["-xf", archive, "-C", cache], { timeout: 120_000, windowsHide: true });
+  if (!existsSync(cachedBinary)) {
+    throw new Error(`extracting ${release.file} with ${tar} left no cua-driver.exe in ${cache}`);
+  }
   if ((await binaryVersion(cachedBinary)) !== expectedVersion) {
     throw new Error(`downloaded CUA Driver does not report version ${expectedVersion}`);
   }

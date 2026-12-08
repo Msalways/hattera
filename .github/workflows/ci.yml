@@ -114,6 +114,14 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      # The collaboration e2e files build server/testing/fake-peer-network.go.
+      # The Ubuntu and Windows runner images ship a Go toolchain; the macOS
+      # image does not put one on PATH (as in private-network.yml).
+      - if: matrix.os == 'macos-latest'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: network/go.mod
+          cache-dependency-path: network/go.sum
       - run: pnpm install --frozen-lockfile
       - name: Prepare Electron test runtime
         # Electron lazily downloads its runtime on first import. Resolve it
@@ -335,8 +343,11 @@ jobs:
       - name: The server boots and reports the open-source edition
         run: |
           mkdir -p /tmp/omb-foss/home
+          # The notice is admin-only and a bare self-hosted server gives loopback
+          # only the service routes, so this disposable fixture opts into owner.
           HOME=/tmp/omb-foss/home OMB_DATA_DIR=/tmp/omb-foss/data OMB_PORT=18797 OMB_WEBHOOK_PORT=18796 \
             OMB_BROWSER_CONNECTION=/tmp/omb-foss/browser-connection.json OMB_LICENSE_KEY=omb1.not.real \
+            OMB_LOOPBACK_TRUST=owner \
             node --experimental-strip-types server/index.ts > /tmp/omb-foss/server.log 2>&1 &
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:18797/api/health >/dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:18797/api/edition | tee /tmp/omb-foss/edition.json; echo

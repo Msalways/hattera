@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,9 +9,23 @@ import { handleToolCall, request } from "../scripts/mcp-server.ts";
 import { PEER_ACCESS_HELP } from "./peer-roster.ts";
 import { waitForExit } from "./testing/cleanup.ts";
 
-/** Exercise the real coordination proxy in disposable rooms with a scripted provider. */
-async function withRooms(test: (f: any) => Promise<void>) {
-  const session = await launchVerificationServer(process.env, undefined, undefined, undefined, undefined, { scripted: true });
+/** Exercise the real coordination proxy in disposable rooms with a scripted
+ * provider. With `asDesktop` the server runs as the desktop app runs it, and
+ * every change this test makes carries the app's owner capability: the proof
+ * of the person that a widening (such as moving a bot to another team) needs
+ * while a bot works. An Origin header proves nothing. */
+async function withRooms(test: (f: any) => Promise<void>, { asDesktop = false } = {}) {
+  if (!asDesktop) return withRoomsSession(test, process.env);
+  const ownerToken = randomBytes(32).toString("base64url");
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (input, init = {}) => realFetch(input, { ...init,
+    headers: { ...Object.fromEntries(new Headers(init.headers)), "x-openmausbot-desktop-owner": ownerToken } });
+  try { await withRoomsSession(test, { ...process.env, OMB_TEST_DESKTOP_OWNER_TOKEN: ownerToken }); }
+  finally { globalThis.fetch = realFetch; }
+}
+
+async function withRoomsSession(test: (f: any) => Promise<void>, serverEnv: NodeJS.ProcessEnv) {
+  const session = await launchVerificationServer(serverEnv, undefined, undefined, undefined, undefined, { scripted: true });
   const env = { OPENMAUSBOT_URL: session.info.url };
   const cli = (...args: string[]) => runControlOmb(args, { env }) as Promise<any>;
   const api = (path: string, body?: unknown, method = "POST") => request(path, body === undefined ? {} : { method, body: JSON.stringify(body) }, session.info.url) as Promise<any>;
@@ -237,7 +252,9 @@ it.each(["rename", "delete"])("withholds an in-flight result after team %s and r
   await expect.poll(() => f.nodes().find((n: any) => n.parentId)?.status, { timeout: 30_000 }).toBe("running");
   // The owner empties the team while this particular task is in flight,
   // removes its old identity, then puts the same bot under the reused name.
-  const move = (section: string) => request(`/api/bots/${f.target.id}`, { method: "PATCH", headers: { Origin: f.session.info.url },
+  // Moving a bot between teams mid-turn widens it, so it comes from the
+  // desktop app (see withRooms).
+  const move = (section: string) => request(`/api/bots/${f.target.id}`, { method: "PATCH",
     body: JSON.stringify({ section }) }, f.session.info.url);
   await move("Parking");
   await f.api("/api/sidebar-sections?section=Engineering", mode === "rename" ? { name: "Renamed" } : {}, mode === "rename" ? "PATCH" : "DELETE");
@@ -251,7 +268,7 @@ it.each(["rename", "delete"])("withholds an in-flight result after team %s and r
   const messages = await f.messages(f.source.activeTaskId);
   expect(JSON.stringify(messages)).not.toContain("PRIVATE_RESULT_AFTER_TEAM_RECREATION");
   expect(messages.some((m: any) => m.tool?.name.includes("Result withheld"))).toBe(true);
-}), 60_000);
+}, { asDesktop: true }), 60_000);
 
 it.each(["recipient", "source-reader", "destination-reader"])("refuses cross-section work involving a %s without leaking room history", role => withRooms(async f => {
   if (role === "recipient") await f.api(`/api/bots/${f.target.id}`, { section: "Other company" }, "PATCH");
@@ -284,8 +301,9 @@ it("rechecks section membership before queued work dispatch and withholds its re
   await f.cli("send", "--bot", f.target.id, "--text", "Independent task");
   await f.start();
   await expect.poll(() => f.nodes().find((n: any) => n.parentId)?.status, { timeout: 10_000 }).toBe("queued");
-  // Model a user changing the fixture's settings from its served UI mid-turn.
-  await request(`/api/bots/${f.target.id}`, { method: "PATCH", headers: { Origin: f.session.info.url },
+  // Model the person changing the bot's team from the desktop app mid-turn
+  // (a move is a widening, so it needs the app's proof; see withRooms).
+  await request(`/api/bots/${f.target.id}`, { method: "PATCH",
     body: JSON.stringify({ section: "Other company" }) }, f.session.info.url);
   writeFileSync(gateFile, "release");
   expect((await f.wait()).status).toBe("settled");
@@ -293,7 +311,7 @@ it("rechecks section membership before queued work dispatch and withholds its re
   expect(await f.messages(f.destination.activeTaskId)).toEqual([]);
   expect((await f.messages(f.source.activeTaskId)).some((m: any) => m.tool?.name.includes("Result withheld"))).toBe(true);
   await f.cli("wait", "--bot", f.target.id, "--timeout", "15");
-}), 45_000);
+}, { asDesktop: true }), 45_000);
 
 it.each([4000, 4001])("enforces the %i-character request boundary on the real server", length => withRooms(async f => {
   f.plan[f.sender.id].steps[0].arguments.message = "x".repeat(length);

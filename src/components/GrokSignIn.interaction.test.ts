@@ -35,6 +35,8 @@ function render() {
   return nodes(DeviceSignIn({ instanceId: "grok", provider: "grok" }));
 }
 const button = () => render().find((node) => node.type === "button")!;
+// DeviceSignIn's useState order: the sign-in method (f75c9738), then the flow.
+const AUTH = 1;
 const flush = async () => { for (let i = 0; i < 15; i++) await Promise.resolve(); };
 const waiting = {
   phase: "waiting", flowId: "grok-flow", authorizationUrl: "https://accounts.x.ai/device", userCode: "WDJB-MJHT",
@@ -60,7 +62,7 @@ it("starts only on request on Grok's own route, and never opens a page on the pe
   await flush();
   expect(fixture.api).toHaveBeenCalledWith("/api/instances/grok/auth/start", { method: "POST" });
   expect(fixture.openExternal).not.toHaveBeenCalled();
-  expect(fixture.values[0]).toMatchObject({ phase: "waiting", userCode: "WDJB-MJHT" });
+  expect(fixture.values[AUTH]).toMatchObject({ phase: "waiting", userCode: "WDJB-MJHT" });
   render();
   const cleanup = fixture.effects.at(-1)!();
   await vi.advanceTimersByTimeAsync(2_000);
@@ -78,7 +80,7 @@ it("cancels the same flow, then offers one action: try again", async () => {
   await button().props.onClick!();
   await flush();
   expect(fixture.api).toHaveBeenLastCalledWith("/api/instances/grok/auth/cancel", { method: "POST", body: JSON.stringify({ flowId: "grok-flow" }) });
-  expect(fixture.values[0]).toMatchObject({ phase: "cancelled", flowId: null });
+  expect(fixture.values[AUTH]).toMatchObject({ phase: "cancelled", flowId: null });
   const buttons = render().filter((node) => node.type === "button");
   expect(buttons).toHaveLength(1);
   expect(text(buttons[0])).toContain("Try again");
