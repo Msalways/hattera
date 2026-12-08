@@ -4,6 +4,7 @@
 //   PATCH /api/routing/rooms/:groupId/threads/:threadId          body { card }: edit the card
 //   POST  /api/routing/rooms/:groupId/threads/:threadId/close    body { note? }
 //   POST  /api/routing/rooms/:groupId/threads/:threadId/reopen
+//   POST  /api/routing/rooms/:groupId/threads/:threadId/discussion/grant   3 more discussion rounds (1b-05)
 // Answers only while features.taskThreads is on with the routing spine. Like
 // the other routing routes it is the owner's: the session must hold the
 // admin scope, and a request that carries a bot's turn capability is refused
@@ -13,6 +14,7 @@
 // (kinds, card limits, closing) are server/routing/room-threads.ts's.
 import type { IncomingMessage } from "node:http";
 
+import { discussionState, grantRounds, type DiscussionHost } from "../routing/discussions.ts";
 import {
   API_FIELDS,
   checkCard,
@@ -34,12 +36,14 @@ import { PASS, type RouteHandler } from "./table.ts";
 
 export interface RoutingRoomThreadsDeps {
   host: RoomThreadHost;
+  /** Discussions in the room's threads (1b-05). */
+  discussions: DiscussionHost;
   /** The request carries a bot's turn capability. */
   fromBot(req: IncomingMessage): boolean;
 }
 
 export const TASK_THREADS_OFF = "Task threads are off. Turn on features.routingSpine and features.taskThreads in config.json and restart Hattera to give room threads a kind and a card.";
-const PATH = /^\/api\/routing\/rooms\/([\w-]+)\/threads(?:\/([\w-]+)(?:\/(close|reopen))?)?$/;
+const PATH = /^\/api\/routing\/rooms\/([\w-]+)\/threads(?:\/([\w-]+)(?:\/(close|reopen|discussion\/grant))?)?$/;
 
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -70,6 +74,9 @@ export function createRoutingRoomThreadsRoutes(deps: RoutingRoomThreadsDeps): Ro
       if (method === "GET") {
         const reply: RoomThreadsResponse = { groupId, threads: listThreads(records, room) };
         return json(res, 200, reply);
+      }
+      if (action === "discussion/grant") {
+        return json(res, 200, { discussion: discussionState(grantRounds(deps.host, deps.discussions, records, room, threadId!)) });
       }
       const body = method === "POST" && action === "reopen" ? {} : record(await readBody(req, 64 * 1024).catch(() => undefined));
       if (!body) throw new RoomThreadError(400, "The body must be a JSON object.");

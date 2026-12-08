@@ -246,6 +246,8 @@ export interface Message {
   dataResult?: import("../../shared/wire").WireMessage["dataResult"];
   /** A delegated run's result card in a room task thread (1b-07). */
   runCard?: import("../../shared/routing").RoomRunCard;
+  /** The lead's decision or question that closed a discussion (1b-05). */
+  decision?: import("../../shared/routing").DiscussionMark;
   /** sent while the bot was mid-turn; auto-sends when the turn settles.
    * Rendered only while the bot is busy, so a flag stranded by a server
    * restart never shows a promise nothing will keep. */

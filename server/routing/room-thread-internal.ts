@@ -2,7 +2,7 @@
 //   POST /api/internal/room-threads                    create_room_thread  { groupId?, kind, title, card? }
 //   POST /api/internal/room-threads/:threadId/card     update_task_card    { card }
 //   POST /api/internal/room-threads/:threadId/close    close_room_thread   { note? }
-// (close_discussion, 1b-05, joins these here.)
+//   POST /api/internal/room-threads/:threadId/discussion  close_discussion { outcome, text }
 //
 // Rules:
 // - Only a bot bound to the `lead` role that is a member of the room may
@@ -14,6 +14,9 @@
 //   the owner's shown thread does not move. Closing moves the thread to the
 //   room's Closed list. The flows are room-threads.ts's, shared with the
 //   owner's routes.
+// - close_discussion posts the lead's decision or question in the thread
+//   and ends its discussion (discussions.ts).
+import { checkOutcomeText, closeDiscussion, parseOutcome, type DiscussionHost } from "./discussions.ts";
 import {
   checkCard,
   checkNote,
@@ -36,11 +39,13 @@ export const MAX_OPEN_WORK_THREADS = 12;
 /** Threads one turn may open. */
 export const MAX_THREADS_CREATED_PER_TURN = 4;
 
-const PATH = /^\/api\/internal\/room-threads(?:\/([\w-]+)\/(card|close))?$/;
+const PATH = /^\/api\/internal\/room-threads(?:\/([\w-]+)\/(card|close|discussion))?$/;
 const OFF = "Room thread tools need features.taskThreads with the routing spine; they are off.";
 
 export interface RoomThreadInternalDeps {
   host: RoomThreadHost;
+  /** Discussions in the room's threads (1b-05). */
+  discussions: DiscussionHost;
   /** The bots bound to the lead role. Throws when the roles cannot be read. */
   leadBots(): readonly string[];
   /** The turn's source conversation belongs to the calling bot. */
@@ -114,6 +119,12 @@ export function createRoomThreadInternal(deps: RoomThreadInternalDeps) {
       if (action === "card") {
         const view = editCard(deps.host, records, room, threadId, record(body.card), caller.botId, TOOL_FIELDS);
         return { status: 200, body: { threadId, title: view.title, cardVersion: view.cardVersion } };
+      }
+      if (action === "discussion") {
+        const outcome = parseOutcome(body.outcome);
+        const closed = closeDiscussion(deps.host, deps.discussions, records, room, threadId, outcome, checkOutcomeText(body.text), caller.botId);
+        const title = room.tasks.find((task) => task.threadId === threadId)?.title ?? threadId;
+        return { status: 200, body: { threadId, title, outcome, status: closed.status, roundsUsed: closed.roundsUsed, budget: closed.budget } };
       }
       const view = closeThread(deps.host, records, room, threadId, checkNote(body.note, TOOL_FIELDS), caller.botId);
       return { status: 200, body: { threadId, title: view.title, status: view.status } };

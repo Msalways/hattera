@@ -12,7 +12,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { json, readBody } from "../harness/http.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { requiredScope, type RequestAuth } from "../request-auth.ts";
+import { createRoomDiscussions, type DiscussionHost, type RoomDiscussions } from "../routing/discussions.ts";
+import { createRoomAsks } from "../routing/room-asks.ts";
 import { createRoomThreads, type RoomInfo, type RoomThreadHost, type RoomThreads } from "../routing/room-threads.ts";
+import { createRouteDecisionStore } from "../routing/route-decisions.ts";
 import { createRoutingRoomThreadsRoutes, TASK_THREADS_OFF } from "./routing-room-threads.ts";
 import { dispatchRoutes } from "./table.ts";
 
@@ -25,9 +28,11 @@ afterEach(async () => {
 
 async function serve(on: boolean, auth: RequestAuth = { kind: "loopback", scopes: ["admin"] } as RequestAuth) {
   let records: RoomThreads | null = null;
+  let discussions: RoomDiscussions | null = null;
   if (on) {
     const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-room-threads-route-")), appVersion: "9.9.9" });
     opened.push(hdb);
+    discussions = createRoomDiscussions(hdb.db, createRoomAsks(hdb.db, createRouteDecisionStore(hdb)));
     records = createRoomThreads(hdb.db);
   }
   const room: RoomInfo & { tasks: Array<{ threadId: string; title: string }>; shown: string } = {
@@ -50,7 +55,8 @@ async function serve(on: boolean, auth: RequestAuth = { kind: "loopback", scopes
     postActivity: (threadId, text) => lines.push(`${threadId}: ${text}`),
     changed: () => {},
   };
-  const routes = [createRoutingRoomThreadsRoutes({ host, fromBot: (req) => req.headers.authorization === "Bearer bot-capability" })];
+  const discussionHost: DiscussionHost = { discussions: () => discussions, postOutcome: () => { throw new Error("unused"); }, notifyOwner: () => {} };
+  const routes = [createRoutingRoomThreadsRoutes({ host, discussions: discussionHost, fromBot: (req) => req.headers.authorization === "Bearer bot-capability" })];
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
     try {
@@ -62,7 +68,7 @@ async function serve(on: boolean, auth: RequestAuth = { kind: "loopback", scopes
   });
   servers.push(server);
   await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
-  return { base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, room, working, lines };
+  return { base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, room, working, lines, discussions };
 }
 
 const call = async (base: string, method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
@@ -120,6 +126,19 @@ describe("room threads route (1b-01)", () => {
     expect((await call(base, "POST", PATH, { kind: "task", title: "x", card: CARD, extra: 1 })).status).toBe(400);
     expect((await call(base, "PATCH", `${PATH}/thread-zz`, { card: CARD })).status).toBe(404);
     expect((await call(base, "GET", "/api/routing/rooms/room-z/threads")).status).toBe(404);
+  });
+
+  it("the owner's grant adds 3 rounds to the open discussion with one activity line (1b-05)", async () => {
+    const { base, lines, discussions } = await serve(true);
+    expect(requiredScope("POST", `${PATH}/thread-a/discussion/grant`)).toBe("admin");
+    const threadId = (await call(base, "POST", PATH, { kind: "decision", title: "Formats", card: { brief: "CSV or JSON?" } })).body.thread.threadId as string;
+    expect(await call(base, "POST", `${PATH}/${threadId}/discussion/grant`)).toMatchObject({ status: 409, body: { error: expect.stringMatching(/no open discussion/) } });
+    expect(await call(base, "POST", `${PATH}/thread-a/discussion/grant`)).toMatchObject({ status: 409, body: { error: expect.stringMatching(/not an overview/) } });
+    const opened = discussions!.noteAsk(threadId);
+    const granted = await call(base, "POST", `${PATH}/${threadId}/discussion/grant`);
+    expect(granted).toEqual({ status: 200, body: { discussion: { discussionId: opened.id, status: "open", roundsUsed: 0, budget: 6 } } });
+    expect(lines).toEqual([`${threadId}: Owner granted 3 more discussion rounds (0 of 6 used)`]);
+    expect((await call(base, "POST", `${PATH}/${threadId}/discussion/grant`, undefined, { authorization: "Bearer bot-capability" })).status).toBe(403);
   });
 
   it("refuses a bot and a session without admin", async () => {

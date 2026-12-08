@@ -71,6 +71,16 @@ export interface RoomAsks {
    * ask counts once however many of its bots ran; one whose bots all
    * failed to start does not count. */
   roundsRun(threadId: string, since: number): number;
+  /** The asks into the thread made at or after `since`, oldest first: the
+   * nodes each one asked and whether any of them reached a run. */
+  asksSince(threadId: string, since: number): AskRound[];
+}
+
+/** One coordinate_bots call into a thread, as a discussion counts it. */
+export interface AskRound {
+  askId: string;
+  nodeIds: string[];
+  ran: boolean;
 }
 
 interface AskRow {
@@ -130,6 +140,18 @@ export function createRoomAsks(db: DatabaseSync, decisions: Pick<RouteDecisionSt
       const row = db.prepare(`SELECT COUNT(DISTINCT a.ask_id) AS rounds FROM room_asks a JOIN room_ask_runs r ON r.node_id = a.node_id
         WHERE a.thread_id = ? AND a.created_at >= ?`).get(threadId, since) as { rounds: number | bigint };
       return Number(row.rounds);
+    },
+    asksSince(threadId, since) {
+      const rows = db.prepare(`SELECT a.ask_id, a.node_id, r.run_id FROM room_asks a LEFT JOIN room_ask_runs r ON r.node_id = a.node_id
+        WHERE a.thread_id = ? AND a.created_at >= ? ORDER BY a.created_at, a.node_id`).all(threadId, since) as Array<{ ask_id: string; node_id: string; run_id: string | null }>;
+      const rounds = new Map<string, AskRound>();
+      for (const row of rows) {
+        const round = rounds.get(row.ask_id) ?? { askId: row.ask_id, nodeIds: [], ran: false };
+        round.nodeIds.push(row.node_id);
+        round.ran ||= row.run_id !== null;
+        rounds.set(row.ask_id, round);
+      }
+      return [...rounds.values()];
     },
   };
 }
@@ -225,18 +247,33 @@ export interface LeadAskInput {
   roles: readonly RolePolicy[];
   requester: RouteRequesterInfo;
   facts: FactsOf;
+  /** The thread's discussion budget (1b-05, discussions.ts). */
+  discussion: DiscussionGate;
+}
+
+/** The discussion budget as an ask sees it. */
+export interface DiscussionGate {
+  /** Why the ask is refused (the budget is spent), or null. */
+  refusal(): string | null;
+  /** The ask was accepted: open a discussion when none is open. */
+  accepted(): void;
 }
 
 /** The ask hook of the coordinate_bots handler: whether the call is
  * accepted as a lead's ask, with every asked bot routed, or why not (the
  * status to answer with). Everything that may refuse an ask before it is
- * enqueued belongs here, so the handler keeps one site (a discussion
- * budget, 1b-05, adds its check here). */
+ * enqueued belongs here, so the handler keeps one site: the discussion
+ * budget (1b-05) refuses an ask past it, and an accepted ask opens a
+ * discussion when none is open. */
 export async function admitLeadAsk(input: LeadAskInput): Promise<{ ok: true; value: RoutedAsk[] } | { ok: false; status: 403 | 409; error: string }> {
   const refusal = leadAskRefusal(input.senderId, input.leadBots);
   if (refusal) return { ok: false, status: 403, error: refusal };
+  const spent = input.discussion.refusal();
+  if (spent) return { ok: false, status: 409, error: spent };
   const routed = routeAsk(input.bots, input.routing, await input.world(), input.roles, input.requester, input.facts);
-  return routed.ok ? routed : { ok: false, status: 409, error: routed.error };
+  if (!routed.ok) return { ok: false, status: 409, error: routed.error };
+  input.discussion.accepted();
+  return routed;
 }
 
 export const ROUTING_OUTSIDE_ASK = "tier, selection and reason route a lead's ask in a task, decision or question thread; leave them out here.";

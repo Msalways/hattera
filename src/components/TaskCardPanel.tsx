@@ -4,6 +4,9 @@
 // the thread or reopens it. Closed threads sit in a collapsed list in the
 // thread picker. Nothing here shows while the flag is off: the tasks then
 // carry no kind.
+//
+// 1b-05: while the thread has a discussion open, the card shows "Round n of
+// 3" (rounds that ran out of its budget) and the owner's grant of 3 more.
 import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, ClipboardList } from "lucide-react";
 import { api } from "@/state/store";
@@ -11,8 +14,10 @@ import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { cn } from "@/lib/cn";
 import {
+  DISCUSSION_ROUNDS,
   ROOM_THREAD_KINDS,
   TASK_CARD_LIMITS,
+  type RoomDiscussionState,
   type RoomThreadKind,
   type RoomThreadsResponse,
   type RoomThreadView,
@@ -38,12 +43,51 @@ export function roomThreadFields(task: object | null | undefined): RoomThreadWir
   const fields = task as Partial<Record<keyof RoomThreadWireFields, unknown>>;
   const kind = fields.kind;
   if (typeof kind !== "string" || !(ROOM_THREAD_KINDS as readonly string[]).includes(kind)) return null;
+  const discussion = discussionOf(fields.discussion);
   return {
     kind: kind as RoomThreadKind,
     status: fields.status === "closed" ? "closed" : "open",
     hasCard: fields.hasCard === true,
     cardVersion: typeof fields.cardVersion === "number" ? fields.cardVersion : 0,
+    ...(discussion ? { discussion } : {}),
   };
+}
+
+function discussionOf(value: unknown): RoomDiscussionState | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Partial<Record<keyof RoomDiscussionState, unknown>>;
+  if (typeof raw.discussionId !== "string" || typeof raw.roundsUsed !== "number" || typeof raw.budget !== "number") return null;
+  if (raw.status !== "open" && raw.status !== "waiting_owner") return null;
+  return { discussionId: raw.discussionId, status: raw.status, roundsUsed: raw.roundsUsed, budget: raw.budget };
+}
+
+/** The thread's discussion: its round, and the owner's grant. The new
+ * budget reaches the card through the room's wire state. */
+function DiscussionLine({ path, discussion, disabled }: { path: string; discussion: RoomDiscussionState; disabled: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const grant = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await api(`${path}/discussion/grant`, { method: "POST" });
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div data-discussion={discussion.discussionId} className="mt-1 flex flex-wrap items-center gap-2 text-[12px] text-ink-secondary">
+      <span data-discussion-round="">{t("room.threads.discussion.round", { used: String(discussion.roundsUsed), budget: String(discussion.budget) })}</span>
+      {discussion.status === "waiting_owner" && <span>{t("room.threads.discussion.waiting")}</span>}
+      <span className="flex-1" />
+      <button type="button" className={BUTTON} disabled={disabled || busy} onClick={() => void grant()}>
+        {t("room.threads.discussion.grant", { count: String(DISCUSSION_ROUNDS.grant) })}
+      </button>
+      {error && <p role="alert" className="w-full text-[12px] text-danger">{error}</p>}
+    </div>
+  );
 }
 
 /** Why the room's thread records could not be read, as the server sent it. */
@@ -144,6 +188,7 @@ export function TaskCardPanel({ groupId, threadId, fields }: { groupId: string; 
           )}
         </div>
         {error && <p role="alert" className="mt-1 text-[12px] text-danger">{error}</p>}
+        {!closed && fields.discussion && <DiscussionLine path={path} discussion={fields.discussion} disabled={busy} />}
         {editing ? (
           <div className="mt-2">
             <CardFields draft={editing} onChange={setEditing} disabled={busy} />

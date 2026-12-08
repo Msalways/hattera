@@ -12,6 +12,7 @@ import { migration0007RoomOverrides } from "./0007_room_overrides.ts";
 import { migration0008RouteDecisions } from "./0008_route_decisions.ts";
 import { migration0009RoomThreads } from "./0009_room_threads.ts";
 import { migration0010RoomAsks } from "./0010_room_asks.ts";
+import { migration0011RoomDiscussions } from "./0011_room_discussions.ts";
 import { migration0012RoomThreadRuns } from "./0012_room_thread_runs.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
@@ -25,5 +26,6 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0008RouteDecisions,
   migration0009RoomThreads,
   migration0010RoomAsks,
+  migration0011RoomDiscussions,
   migration0012RoomThreadRuns,
 ];
