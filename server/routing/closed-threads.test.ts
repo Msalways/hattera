@@ -156,7 +156,10 @@ describe("a closed room thread is read-only for bots (plan open point 8)", () =>
   it("closing cancels the thread's queued hand-offs, and the host counts only running work as live", () => {
     const host = runtime.slice(runtime.indexOf("const roomThreadHost: RoomThreadHost = {"));
     expect(host.slice(0, host.indexOf("postActivity:"))).toMatch(/working: [^\n]*roomHandoffs\.runningIn\(/);
-    expect(host.slice(0, host.indexOf("postActivity:"))).toMatch(/cancelQueued: [^\n]*roomHandoffs\.cancelNotStarted\(/);
+    // Closing drops the thread's held lead wakes too (a closed thread is read-only).
+    const cancelQueued = host.slice(host.indexOf("cancelQueued:"), host.indexOf("postActivity:"));
+    expect(cancelQueued).toContain("roomHandoffs.cancelNotStarted(");
+    expect(cancelQueued).toContain("dropRoomLeadWakes(threadId)");
     expect(functionBody(read("routing/room-threads.ts"), "closeThread")).toContain("host.cancelQueued(");
   });
 
