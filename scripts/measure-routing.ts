@@ -3,9 +3,9 @@
 // asked to compare before and after the routing spine (P1-00, the baseline),
 // and, when the folder has a hattera.db, the routing report over a window
 // (P1-25: exact quota limit hits, runs per role and tier, premium runs,
-// lead overrides, vendor share per role, first-try success per brief). The
-// report's maths is server/routing/report.ts, which GET /api/routing/report
-// uses as well.
+// lead overrides, vendor share per role, first-try success per brief, room
+// turn prompt size per thread kind). The report's maths is
+// server/routing/report.ts, which GET /api/routing/report uses as well.
 //
 //   pnpm measure:routing <data folder> [--factory <software-factory>] [--lead-bot <id or name>]... [--since <date>] [--until <date>] [--json]
 //
@@ -29,7 +29,7 @@ import {
 } from "../server/routing/report.ts";
 import { readUsage, type UsageRow } from "../server/usage-ledger.ts";
 import { failedTurnCause } from "../shared/failed-turn.ts";
-import type { ReportSelection, ReportWindow, RoutingReportResponse } from "../shared/routing.ts";
+import type { ReportBytes, ReportPrefixReuse, ReportRoomTurns, ReportSelection, ReportWindow, RoutingReportResponse } from "../shared/routing.ts";
 
 export class MeasureRoutingError extends Error {}
 
@@ -620,7 +620,29 @@ function renderRouting(routing: RoutingReportResponse): string[] {
     "A brief is a delegated run that starts its work (not a recovery or a re-delegation of earlier work). It counts as done on the first try when that run succeeded and the worker's submit_result status was `done`; partial or unstructured results, failures and re-delegations do not. The rate is over briefs that have ended.",
     "",
   );
+  lines.push(...renderRoomTurns(routing.roomTurns));
   return lines;
+}
+
+const reuseText = (reuse: ReportPrefixReuse) =>
+  `${reuse.sameStable} of ${reuse.pairs} (${rate(reuse.share)})${reuse.notMeasured ? `, ${reuse.notMeasured} not measured` : ""}`;
+const bytesText = (bytes: ReportBytes | null, key: keyof ReportBytes) => (bytes === null ? "not measured" : integer(bytes[key]));
+
+/** Room turn prompt size (milestone M1b-C). */
+function renderRoomTurns(room: ReportRoomTurns): string[] {
+  return [
+    "## R8. Room turn prompt size",
+    "",
+    `- Room turns in the window: ${room.turns}; measured (1b-06 and later): ${room.measured}; not measured (written before 1b-06): ${room.notMeasured}`,
+    `- Same stable prefix as the bot's previous turn in the thread: ${reuseText(room.reuse)}`,
+    "",
+    "| Thread kind | Room turns | Not measured | Total bytes median | Total bytes p90 | Turn text median | Turn text p90 | Same stable prefix |",
+    "|---|---:|---:|---:|---:|---:|---:|---|",
+    ...room.byKind.map((kind) => `| ${kind.kind} | ${kind.turns} | ${kind.notMeasured} | ${bytesText(kind.totalBytes, "median")} | ${bytesText(kind.totalBytes, "p90")} | ${bytesText(kind.turnBytes, "median")} | ${bytesText(kind.turnBytes, "p90")} | ${reuseText(kind.reuse)} |`),
+    "",
+    "A room turn is a usage row whose run is a room turn, or that recorded the turn text's bytes (only a room turn does). Its thread kind is hattera.db's room_threads record; a thread with no record is an overview. Total bytes are the system prompt's stable and volatile halves plus the turn text; median and p90 by nearest rank over the measured turns. Rows written before 1b-06 recorded neither the turn text's bytes nor the stable half's hash: they count as not measured, never as zero. Same stable prefix compares each room turn with the same bot's previous one in the same thread, by the stable half's hash: equal means the cacheable prefix came back byte for byte.",
+    "",
+  ];
 }
 
 const USAGE = "Usage: pnpm measure:routing <data folder> [--factory <software-factory checkout>] [--lead-bot <id or name>]... [--since <date>] [--until <date>] [--json]";

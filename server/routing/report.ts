@@ -1,6 +1,6 @@
 // The routing report (P1-25): what the routing spine did over a window, from
-// hattera.db's runs, route decisions and quota observations plus the usage
-// ledger. One computation for both readers: GET /api/routing/report reads
+// hattera.db's runs, route decisions, quota observations and room thread
+// kinds plus the usage ledger; room turn prompt size is milestone M1b-C. One computation for both readers: GET /api/routing/report reads
 // the live database, and scripts/measure-routing.ts reads a copy of a data
 // folder. The baseline's shared maths (turn and token shares, the lead's
 // stable prompt bytes, weeks) live here too, so the before and after
@@ -14,9 +14,10 @@ import type { DatabaseSync } from "node:sqlite";
 
 import type { TerminalReason } from "../drivers/retry.ts";
 import type { UsageRow } from "../usage-ledger.ts";
-import type {
-  ReportOutcome, ReportOverride, ReportPremiumRun, ReportRoleTier, ReportSelection, ReportSuccess, ReportWindow, RoutingReportResponse,
-  ShareFigures,
+import {
+  ROOM_THREAD_KINDS,
+  type ReportBytes, type ReportOutcome, type ReportOverride, type ReportPremiumRun, type ReportPrefixReuse, type ReportRoleTier, type ReportRoomTurns,
+  type ReportSelection, type ReportSuccess, type ReportWindow, type RoomThreadKind, type RoutingReportResponse, type ShareFigures,
 } from "../../shared/routing.ts";
 import { LEAD_ROLE, createRoleStore } from "./roles.ts";
 import { toDecision, type DecisionRow, type RouteDecision } from "./route-decisions.ts";
@@ -123,6 +124,9 @@ export interface HdbRecords {
   /** The bots serving the lead role (the Chief of Staff until the owner
    * binds it). */
   leadBots: string[];
+  /** Each room thread's kind as room_threads records it. A thread with no
+   * row is an overview (migration 0009). */
+  threadKinds: Map<string, RoomThreadKind>;
 }
 
 /** Reads only: nothing here writes, and the role store's writer is refused. */
@@ -142,6 +146,12 @@ export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonl
     botRoles.set(row.bot_id, [...(botRoles.get(row.bot_id) ?? []), row.role_id]);
   }
   const roles = createRoleStore({ db }, { append: () => { throw new Error("The routing report only reads hattera.db."); } });
+  // A hattera.db from before phase 1b (migration 0009) has no room_threads:
+  // every thread in it is an overview, as a thread with no row is.
+  const hasRoomThreads = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'room_threads'").get() !== undefined;
+  const threadKinds = new Map(hasRoomThreads
+    ? (db.prepare("SELECT thread_id, kind FROM room_threads").all() as Array<{ thread_id: string; kind: RoomThreadKind }>).map((row) => [row.thread_id, row.kind])
+    : []);
   return {
     firstBootAt: firstBoot.at === null ? null : Number(firstBoot.at),
     tiers: meta ? JSON.parse(meta.tiers_json) as string[] : [],
@@ -152,6 +162,91 @@ export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonl
     limitErrors,
     botRoles,
     leadBots: roles.get(LEAD_ROLE, context)?.bots ?? [],
+    threadKinds,
+  };
+}
+
+// ── Room turn prompt size (milestone M1b-C) ────────────────────────────
+
+/** Nearest rank: the smallest value that at least `fraction` of the values
+ * do not exceed. `sorted` is ascending and not empty. */
+function nearestRank(sorted: readonly number[], fraction: number): number {
+  return sorted[Math.max(0, Math.ceil(fraction * sorted.length) - 1)]!;
+}
+
+function bytesOf(values: readonly number[]): ReportBytes | null {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return { median: nearestRank(sorted, 0.5), p90: nearestRank(sorted, 0.9) };
+}
+
+interface RoomTurn {
+  row: UsageRow;
+  threadId: string;
+  kind: RoomThreadKind;
+}
+
+/** Consecutive turns of one bot in one thread, each against the one before. */
+function prefixReuse(turns: readonly RoomTurn[]): ReportPrefixReuse {
+  const last = new Map<string, RoomTurn>();
+  let pairs = 0;
+  let sameStable = 0;
+  let notMeasured = 0;
+  for (const turn of turns) {
+    const key = JSON.stringify([turn.threadId, turn.row.botId]);
+    const previous = last.get(key);
+    last.set(key, turn);
+    if (!previous) continue;
+    const before = previous.row.promptBytes?.stableHash;
+    const after = turn.row.promptBytes?.stableHash;
+    if (before === undefined || after === undefined) {
+      notMeasured += 1;
+      continue;
+    }
+    pairs += 1;
+    if (before === after) sameStable += 1;
+  }
+  return { pairs, sameStable, share: pairs ? sameStable / pairs : null, notMeasured };
+}
+
+/**
+ * Room turns' prompt bytes over the rows given (already in the window). A
+ * row is a room turn when its run is a room_turn run, or when it recorded
+ * the turn text's bytes, which only a room turn writes (1b-06). A room turn
+ * whose row has neither (spine off, written before 1b-06) cannot be told
+ * from a direct turn and is not counted. Its thread's kind is room_threads'
+ * record, an overview without one.
+ */
+export function roomTurnPromptSize(rows: readonly UsageRow[], runsById: ReadonlyMap<string, Run>, threadKinds: ReadonlyMap<string, RoomThreadKind>): ReportRoomTurns {
+  const turns: RoomTurn[] = [];
+  for (const row of rows) {
+    const run = row.runId ? runsById.get(row.runId) : undefined;
+    const roomRun = run?.kind === "room_turn" ? run : undefined;
+    if (!roomRun && row.promptBytes?.turn === undefined) continue;
+    const threadId = roomRun?.threadId ?? row.threadId;
+    turns.push({ row, threadId, kind: threadKinds.get(threadId) ?? "overview" });
+  }
+  // By when each was booked; the ledger's order breaks ties.
+  const ordered = turns.map((turn, index) => ({ turn, index, at: Date.parse(turn.row.at) }))
+    .sort((a, b) => a.at - b.at || a.index - b.index).map(({ turn }) => turn);
+  const counts = (group: readonly RoomTurn[]) => {
+    const measured = group.filter((turn) => turn.row.promptBytes?.turn !== undefined).length;
+    return { turns: group.length, measured, notMeasured: group.length - measured };
+  };
+  return {
+    ...counts(ordered),
+    byKind: ROOM_THREAD_KINDS.map((kind) => {
+      const group = ordered.filter((turn) => turn.kind === kind);
+      const measured = group.flatMap(({ row }) => (row.promptBytes?.turn === undefined ? [] : [row.promptBytes]));
+      return {
+        kind,
+        ...counts(group),
+        totalBytes: bytesOf(measured.map((bytes) => bytes.stable + bytes.volatile + bytes.turn!)),
+        turnBytes: bytesOf(measured.map((bytes) => bytes.turn!)),
+        reuse: prefixReuse(group),
+      };
+    }),
+    reuse: prefixReuse(ordered),
   };
 }
 
@@ -311,5 +406,6 @@ export function computeRoutingReport(records: HdbRecords, usage: readonly UsageR
       ...success(firstTries),
       byRole: [...firstTriesByRole].sort(([a], [b]) => byRoleName(a, b)).map(([roleId, roleRuns]) => ({ roleId, ...success(roleRuns) })),
     },
+    roomTurns: roomTurnPromptSize(rows, runsById, records.threadKinds),
   };
 }

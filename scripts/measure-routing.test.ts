@@ -15,7 +15,7 @@ import { DATA_DIR } from "../server/config.ts";
 import { appendMessage, closeMessageDb } from "../server/message-db.ts";
 import type { Message } from "../server/store.ts";
 import { appendUsage, flushUsageLedger, type UsageRow } from "../server/usage-ledger.ts";
-import { buildReportFixture, expectedReport, LEAD_BOT, WINDOW, type ReportFixture } from "../server/testing/routing-report-fixture.ts";
+import { buildReportFixture, EXPECTED_ROOM_TURNS, expectedReport, LEAD_BOT, ROOM_WINDOW, WINDOW, type ReportFixture } from "../server/testing/routing-report-fixture.ts";
 import { failedTurnTool } from "../shared/failed-turn.ts";
 import { MeasureRoutingError, measureRouting, renderMarkdown, runCli } from "./measure-routing.ts";
 
@@ -305,7 +305,9 @@ describe("measure-routing on a data folder with a hattera.db", () => {
     expect(report.routing).toEqual(expectedReport(fixture));
     // The baseline metrics read the same window.
     expect(report.window).toEqual({ since: WINDOW.since, until: WINDOW.until });
-    expect(report.usage.rows).toBe(fixture.usage.length - 1);
+    // Fourteen rows in the fixture's usage are inside WINDOW, one before it;
+    // the room turns come after it.
+    expect(report.usage.rows).toBe(13);
     expect(report.leadPrefix).toMatchObject({ leadTurns: 5, turnsWithPromptBytes: 4, meanStableBytes: 8_000 });
   });
 
@@ -327,8 +329,25 @@ describe("measure-routing on a data folder with a hattera.db", () => {
     expect(cli.stdout).toContain("| unknown | 1 | 20.0% |");
     expect(cli.stdout).toContain("**rate 62.5%**");
     expect(cli.stdout).toContain("needs the long context");
+    // R8 over WINDOW: no room turn in it.
+    expect(cli.stdout).toContain("## R8. Room turn prompt size");
+    expect(cli.stdout).toContain("| task | 0 | 0 | not measured | not measured | not measured | not measured | 0 of 0 (n/a) |");
     expect(cli.stdout).not.toContain("\u2014");
     expect(snapshot(folder)).toEqual(before);
+  });
+
+  it("prints room turn prompt size per thread kind over the room turns' window, with turns from before 1b-06 as not measured", () => {
+    const cli = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", SCRIPT, folder, "--since", String(ROOM_WINDOW.since), "--until", String(ROOM_WINDOW.until)], { encoding: "utf8" });
+    expect(cli.status, cli.stderr).toBe(0);
+    expect(measureRouting({ dataDir: folder, since: ROOM_WINDOW.since, until: ROOM_WINDOW.until }).routing?.roomTurns).toEqual(EXPECTED_ROOM_TURNS);
+    const section = cli.stdout.slice(cli.stdout.indexOf("## R8. Room turn prompt size"));
+    expect(section).toContain("- Room turns in the window: 15; measured (1b-06 and later): 12; not measured (written before 1b-06): 3");
+    expect(section).toContain("- Same stable prefix as the bot's previous turn in the thread: 4 of 6 (66.7%), 2 not measured");
+    expect(section).toContain("| overview | 5 | 1 | 20,300 | 22,400 | 14,000 | 16,000 | 1 of 2 (50.0%), 1 not measured |");
+    expect(section).toContain("| task | 6 | 1 | 10,200 | 11,800 | 4,500 | 6,000 | 2 of 3 (66.7%), 1 not measured |");
+    expect(section).toContain("| decision | 3 | 0 | 7,500 | 7,600 | 2,200 | 2,500 | 1 of 1 (100.0%) |");
+    expect(section).toContain("| question | 1 | 1 | not measured | not measured | not measured | not measured | 0 of 0 (n/a) |");
+    expect(section).not.toContain("\u2014");
   });
 
   it("refuses a window bound it cannot read, and a window that ends before it starts", () => {

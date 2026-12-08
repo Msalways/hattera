@@ -2,12 +2,14 @@
 // GET /api/routing/report: the same figures scripts/measure-routing.ts
 // prints, over a window that starts at the date the owner picks, or at the
 // routing spine's first day. Engine, model, vendor and tier names all come
-// from the API; a vendor the catalog does not name shows as unknown.
+// from the API; a vendor the catalog does not name shows as unknown. Room
+// turn prompt size (M1b-C) shows turns written before 1b-06 as not
+// measured, never as zero bytes.
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
-import type { ReportSelection, ReportSinceSource, RoutingReportResponse } from "../../shared/routing";
+import type { ReportBytes, ReportPrefixReuse, ReportSelection, ReportSinceSource, RoomThreadKind, RoutingReportResponse } from "../../shared/routing";
 import { errorText, useSelectionLabel } from "./ModelPoolSettings";
 import { Card } from "./SettingsPrimitives";
 
@@ -17,10 +19,21 @@ const SINCE_KEYS: Record<ReportSinceSource, LocaleKey> = {
   none: "settings.routing.report.since.none",
 };
 
+const KIND_KEYS: Record<RoomThreadKind, LocaleKey> = {
+  overview: "room.threads.kind.overview",
+  task: "room.threads.kind.task",
+  decision: "room.threads.kind.decision",
+  question: "room.threads.kind.question",
+};
+
 const percent = (value: number | null) => (value === null ? t("settings.routing.report.noRate") : `${(value * 100).toFixed(1)}%`);
 const day = (at: number) => new Date(at).toLocaleString();
 const roleName = (roleId: string | null) => roleId ?? t("settings.routing.report.noRole");
 const tierName = (tier: string | null) => tier ?? t("settings.routing.report.unknown");
+const bytes = (value: ReportBytes | null) => (value === null
+  ? t("settings.routing.report.notMeasured")
+  : t("settings.routing.report.bytesPair", { median: value.median.toLocaleString(), p90: value.p90.toLocaleString() }));
+const reuse = (value: ReportPrefixReuse) => t("settings.routing.report.reuse", { same: value.sameStable, pairs: value.pairs, rate: percent(value.share) });
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -118,6 +131,14 @@ export function RoutingReportSettings() {
             <Section title={t("settings.routing.report.successByRole")}>
               <Table name="success" head={[t("settings.routing.runs.role"), t("settings.routing.report.briefs"), t("settings.routing.report.ended"), t("settings.routing.report.firstTryDone"), t("settings.routing.report.rate")]}
                 rows={report.workerSuccess.byRole.map((role) => [roleName(role.roleId), role.briefs, role.finished, role.firstTryDone, percent(role.rate)])} />
+            </Section>
+            <Section title={t("settings.routing.report.roomTurns")}>
+              <p data-report-room-turns="" className="text-ink-secondary">{t("settings.routing.report.roomTurnsSummary", {
+                turns: report.roomTurns.turns, notMeasured: report.roomTurns.notMeasured, reuse: reuse(report.roomTurns.reuse),
+              })}</p>
+              <Table name="room-turns" head={[t("settings.routing.report.threadKind"), t("settings.routing.report.turns"), t("settings.routing.report.notMeasuredTurns"),
+                t("settings.routing.report.promptBytes"), t("settings.routing.report.turnTextBytes"), t("settings.routing.report.samePrefix")]}
+                rows={report.roomTurns.byKind.map((kind) => [t(KIND_KEYS[kind.kind]), kind.turns, kind.notMeasured, bytes(kind.totalBytes), bytes(kind.turnBytes), reuse(kind.reuse)])} />
             </Section>
           </div>
         )}
