@@ -13,7 +13,7 @@
 //   messages' bytes;
 // - two consecutive Lead turns in the task thread share the stable-half hash;
 // - a burst of 12 queued lines reaches the speaker whole;
-// - a thread record that cannot be read fails the turn visibly.
+// - a thread record that cannot be read fails visibly (the send is refused).
 //
 // Same POSIX gating as the other fake-engine e2e tests (shebang scripts).
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -183,17 +183,23 @@ posixOnly("speaker context for task threads (1b-06)", () => {
     expect(drained).toMatch(/^\[Earlier thread messages not shown here: \d+\./m);
   }, 120_000);
 
-  it("a thread record that cannot be read fails the turn visibly, never sending the overview window", async () => {
+  it("a thread record that cannot be read fails visibly, never sending the overview window", async () => {
     await seeded();
     const before = prompts(taskThread).length;
+    const messagesBefore = (await h.messages(taskThread)).length;
     const db = new DatabaseSync(join(data(), "hattera.db"));
     try {
       db.exec("ALTER TABLE room_threads RENAME TO room_threads_hidden");
-      await say(taskThread, "this turn cannot read its card");
-      await expect.poll(async () => (await h.messages(taskThread)).some((message) => message.kind === "activity"
-        && String(message.tool?.name ?? "").includes("Lead did not reply: its thread record could not be read")), { timeout: 20_000 }).toBe(true);
+      // The send is checked first (closed threads are read-only, which needs
+      // the record): the owner gets the failure at once and nothing is
+      // stored or queued. The turn-level failure line for a record lost
+      // after the send is covered in room-context.test.ts.
+      const sent = await h.api("POST", `/api/groups/${groupId}/messages`, { text: "this turn cannot read its card", threadId: taskThread }, { origin: "http://localhost" });
+      expect(sent.status).toBe(503);
+      expect(String(sent.body?.error)).toContain("could not read whether the thread");
       await quiet(taskThread);
-      expect(prompts(taskThread).slice(before).filter((text) => text.includes("this turn cannot read its card"))).toEqual([]);
+      expect((await h.messages(taskThread)).length).toBe(messagesBefore);
+      expect(prompts(taskThread).length).toBe(before);
     } finally {
       db.exec("ALTER TABLE room_threads_hidden RENAME TO room_threads");
       db.close();
