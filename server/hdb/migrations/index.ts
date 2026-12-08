@@ -14,6 +14,7 @@ import { migration0009RoomThreads } from "./0009_room_threads.ts";
 import { migration0010RoomAsks } from "./0010_room_asks.ts";
 import { migration0011RoomDiscussions } from "./0011_room_discussions.ts";
 import { migration0012RoomThreadRuns } from "./0012_room_thread_runs.ts";
+import { migration0013ThreadSelections } from "./0013_thread_selections.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -28,4 +29,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0010RoomAsks,
   migration0011RoomDiscussions,
   migration0012RoomThreadRuns,
+  migration0013ThreadSelections,
 ];

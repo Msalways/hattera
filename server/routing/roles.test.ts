@@ -86,13 +86,15 @@ const patch = (base: string, body: unknown, headers: Record<string, string> = {}
 const role = (response: RolesResponse, roleId: string) => response.roles.find((candidate) => candidate.roleId === roleId);
 
 describe("role tiers, bot roles and the lead's selection (P1-11)", () => {
-  it("seeds the six roles as tiers taken from the pool's own labels, never a model", async () => {
+  it("seeds the six roles and the general role (A6) as tiers taken from the pool's own labels, never a model", async () => {
     const { base } = await serve();
     const response = await get(base);
     expect(response.tiers).toEqual(["economy", "standard", "premium"]);
     expect(response.roles.map((candidate) => [candidate.roleId, candidate.defaultTier])).toEqual([
-      ["builder", "standard"], ["designer", "standard"], ["lead", "premium"], ["mechanical", "economy"], ["planner", "premium"], ["verifier", "standard"],
+      ["builder", "standard"], ["designer", "standard"], ["general", "standard"], ["lead", "premium"], ["mechanical", "economy"], ["planner", "premium"], ["verifier", "standard"],
     ]);
+    // A bot with no role routes as the general role: the standard tier, on any tier.
+    expect(role(response, "general")).toMatchObject({ allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], bots: [], source: "seed" });
     // Review roles: the middle tier, the top one only for a high-risk brief.
     expect(role(response, "verifier")).toMatchObject({
       allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"],

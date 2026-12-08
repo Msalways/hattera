@@ -35,6 +35,8 @@ export const GUARDS = [
   { name: "CLI setup order", paths: ["server/cli-setup.ts"], symbols: ["setupOffers"] },
   // P1-11 seeds the roles in their migration, outside server/routing/.
   { name: "role seed data", paths: ["server/hdb/migrations/0006_roles.ts"] },
+  // A6: the general role a bot with no role routes as, and the per-thread selections.
+  { name: "general role and thread selections", paths: ["server/hdb/migrations/0013_thread_selections.ts"] },
   // P1-20: every engine, vendor and model name on these pages comes from the APIs.
   { name: "routing settings UI", paths: ["src/components/ModelRoutingSettings.tsx", "src/components/ModelPoolSettings.tsx", "src/components/RoutingRolesSettings.tsx", "src/components/RoutingRunsSettings.tsx", "server/routes/routing-runs.ts"] },
   // P1-25: the routing report's route and section name nothing either.

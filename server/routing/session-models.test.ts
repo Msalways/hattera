@@ -1,0 +1,126 @@
+// A6 unit tests: the role a bot's own session routes by, the general role
+// seeded as data, and the frozen per-thread selection with its ModelChange
+// rows. Neutral names: routing code and its tests name no real engine.
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { openHdb, type Hdb } from "../hdb/open.ts";
+import type { EngineCapability, ModelPrice, PoolEntry, RolePolicy } from "../../shared/routing.ts";
+import { createModelChangeLedger, type ModelChangeLedger } from "./model-changes.ts";
+import { createRoleStore, GENERAL_ROLE } from "./roles.ts";
+import { createRouteDecisionStore } from "./route-decisions.ts";
+import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
+import { createSessionModels, routeSession, sessionRoleFor, SESSION_MODEL_ACTOR, type SessionModels } from "./session-models.ts";
+
+const TIERS = ["economy", "standard", "premium"];
+const opened: Hdb[] = [];
+afterEach(() => {
+  for (const hdb of opened.splice(0)) hdb.close();
+});
+
+function open(): { hdb: Hdb; ledger: ModelChangeLedger; sessions: SessionModels } {
+  const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-session-models-")), appVersion: "9.9.9" });
+  opened.push(hdb);
+  const ledger = createModelChangeLedger(hdb);
+  return { hdb, ledger, sessions: createSessionModels({ db: hdb.db, decisions: createRouteDecisionStore(hdb), ledger }) };
+}
+
+const entry = (instanceId: string, model: string, tier: string, overrides: Partial<PoolEntry> = {}): PoolEntry => ({
+  instanceId, model, variant: "", vendor: `${instanceId}-vendor`, tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
+  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, ...overrides,
+});
+const capability = (instanceId: string): EngineCapability => ({
+  instanceId, driverKind: `${instanceId}-driver`, vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null,
+  effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], images: true,
+  contextWindow: null, agentsMcp: true, place: "host", provenance: {},
+});
+function world(entries: PoolEntry[], prices: Record<string, ModelPrice> = {}): RouterWorld {
+  return {
+    pool: { version: 3, tiers: TIERS, entries },
+    engines: [...new Set(entries.map((candidate) => candidate.instanceId))].map(capability),
+    models: (key) => ({ price: prices[key.model] ?? { basis: "subscription" }, contextWindow: null, verified: false }),
+    quota: UNKNOWN_HEADROOM,
+    now: 1_800_000_000_000,
+  };
+}
+const role = (roleId: string, defaultTier: string, bots: string[] = []): RolePolicy => ({
+  roleId, defaultTier, allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots, botsSource: bots.length ? "owner" : "none",
+  source: "seed", updatedAt: 1,
+});
+
+describe("the role a bot's own session routes by", () => {
+  const roles = [role("builder", "standard", ["bot-b"]), role("mechanical", "economy", ["bot-b"]), role("verifier", "standard", ["bot-v"]), role(GENERAL_ROLE, "standard")];
+
+  it("is the one role the bot serves, the cheapest default tier of several, else the general role", () => {
+    expect(sessionRoleFor("bot-v", roles, TIERS)).toMatchObject({ ok: true, value: { roleId: "verifier" } });
+    expect(sessionRoleFor("bot-b", roles, TIERS)).toMatchObject({ ok: true, value: { roleId: "mechanical" } });
+    expect(sessionRoleFor("bot-none", roles, TIERS)).toMatchObject({ ok: true, value: { roleId: GENERAL_ROLE } });
+  });
+
+  it("refuses a bot with no role when there is no general role", () => {
+    expect(sessionRoleFor("bot-none", roles.filter((candidate) => candidate.roleId !== GENERAL_ROLE), TIERS))
+      .toEqual({ ok: false, error: expect.stringContaining("serves no role") });
+  });
+
+  it("routes cheapest capable first on the role's default tier, and refuses when the pool has nothing for it", () => {
+    const pool = [entry("acct-a", "model-dear", "standard"), entry("acct-b", "model-cheap", "standard"), entry("acct-c", "model-top", "premium")];
+    const decided = routeSession(world(pool, { "model-dear": { basis: "metered", usdPerMTok: { input: 10, output: 30 } }, "model-cheap": { basis: "free" } }), roles, "bot-none");
+    expect(decided).toMatchObject({ ok: true, decision: { roleId: GENERAL_ROLE, chosen: { instanceId: "acct-b", model: "model-cheap", tier: "standard" }, chosenBy: "router-top" } });
+    expect(routeSession(world([]), roles, "bot-none")).toMatchObject({ ok: false, error: expect.stringContaining("No pool entry can serve the general role") });
+  });
+});
+
+describe("the general role is data in hattera.db", () => {
+  it("is seeded at the pool's standard tier, on every tier, with no bots and no model", () => {
+    const { hdb, ledger } = open();
+    const general = createRoleStore(hdb, ledger).get(GENERAL_ROLE, { chiefBotIds: [] });
+    expect(general).toMatchObject({ roleId: GENERAL_ROLE, defaultTier: "standard", allowedTiers: TIERS, highRiskTiers: [], bots: [], source: "seed" });
+  });
+});
+
+describe("the frozen per-thread selection", () => {
+  const pool = [entry("acct-a", "model-a", "standard"), entry("acct-b", "model-b", "standard")];
+  const roles = [role(GENERAL_ROLE, "standard")];
+
+  it("freezes the router's top candidate at the first turn, with its decision and one router ModelChange, and keeps it when the ranking moves", () => {
+    const { hdb, ledger, sessions } = open();
+    const first = sessions.freeze("thread-1", "bot-1", () => routeSession(world(pool), roles, "bot-1"));
+    expect(first).toMatchObject({ picked: true, thread: { selection: { instanceId: "acct-a", model: "model-a" }, source: "router", setBy: SESSION_MODEL_ACTOR } });
+    expect(hdb.db.prepare("SELECT role_id, chosen_instance_id FROM route_decisions WHERE id = ?").get(first.thread.routeDecisionId)).toEqual({ role_id: GENERAL_ROLE, chosen_instance_id: "acct-a" });
+    expect(ledger.list({ scope: "thread", scopeId: "bot-1/thread-1" })).toEqual([expect.objectContaining({ from: null, to: { instanceId: "acct-a", model: "model-a" }, source: "router", actor: SESSION_MODEL_ACTOR })]);
+    // The ranking moves (acct-b is now free): the thread keeps its pick, and the router is not asked.
+    let asked = 0;
+    const second = sessions.freeze("thread-1", "bot-1", () => {
+      asked += 1;
+      return routeSession(world(pool, { "model-b": { basis: "free" } }), roles, "bot-1");
+    });
+    expect(second).toEqual({ picked: false, thread: first.thread });
+    expect(asked).toBe(0);
+    // Another thread routes afresh on the moved ranking, so the two differ.
+    expect(sessions.freeze("thread-2", "bot-1", () => routeSession(world(pool, { "model-b": { basis: "free" } }), roles, "bot-1")).thread.selection.instanceId).toBe("acct-b");
+    expect(sessions.forBot("bot-1").size).toBe(2);
+  });
+
+  it("freezes nothing when the router cannot pick, and says why", () => {
+    const { ledger, sessions } = open();
+    expect(() => sessions.freeze("thread-1", "bot-1", () => routeSession(world([]), roles, "bot-1"))).toThrow(/could not pick a model for this conversation: No pool entry can serve the general role/);
+    expect(sessions.get("thread-1", "bot-1")).toBeNull();
+    expect(ledger.list()).toEqual([]);
+  });
+
+  it("the owner's switch replaces the pick with one person ModelChange; later turns keep it", () => {
+    const { ledger, sessions } = open();
+    sessions.freeze("thread-1", "bot-1", () => routeSession(world(pool), roles, "bot-1"));
+    const switched = sessions.setByPerson("thread-1", "bot-1", { instanceId: "acct-b", model: "model-b", effort: "high" }, "person");
+    expect(switched).toMatchObject({ selection: { instanceId: "acct-b", model: "model-b", effort: "high" }, source: "person", routeDecisionId: null });
+    expect(sessions.freeze("thread-1", "bot-1", () => { throw new Error("not asked"); })).toEqual({ picked: false, thread: switched });
+    expect(ledger.list({ scope: "thread", scopeId: "bot-1/thread-1" }).map((row) => [row.source, row.from?.instanceId ?? null, row.to?.instanceId])).toEqual([
+      ["router", null, "acct-a"], ["person", "acct-a", "acct-b"],
+    ]);
+    // The same choice again records nothing.
+    sessions.setByPerson("thread-1", "bot-1", { instanceId: "acct-b", model: "model-b", effort: "high" }, "person");
+    expect(ledger.list({ scope: "thread" })).toHaveLength(2);
+  });
+});
