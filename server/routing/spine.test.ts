@@ -60,6 +60,34 @@ describe("routing spine lifecycle", () => {
   });
 });
 
+// A4: deleting a room removes its thread rows. Its asks are append-only
+// history and stay.
+describe("routing spine: a deleted room's thread rows", () => {
+  it("removes the room's thread records, discussions and run links, keeps its asks, and leaves other rooms alone", () => {
+    const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-spine-")), appVersion: "1.2.3" });
+    const card = { brief: "b", doneCheck: "d", openQuestions: [] };
+    spine.roomThreads.insert({ threadId: "t-task", groupId: "room-1", kind: "task", card, createdBy: "owner" });
+    // A row hattera.db files under the room for a thread groups.json no longer lists.
+    spine.roomThreads.insert({ threadId: "t-stray", groupId: "room-1", kind: "decision", card, createdBy: "owner" });
+    spine.roomThreads.insert({ threadId: "t-other", groupId: "room-2", kind: "task", card, createdBy: "owner" });
+    for (const threadId of ["t-task", "t-stray", "t-overview", "t-other"]) spine.roomDiscussions.ensure(threadId);
+    const run = spine.runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-a" }, selectionSource: "lead", botId: "bot-1" });
+    spine.roomThreadRuns.link("t-task", run.id);
+    spine.roomAsks.record({ nodeId: "node-1", askId: "ask-1", groupId: "room-1", threadId: "t-task", botId: "bot-1", askedBy: "lead-1",
+      selection: { instanceId: "instance-a", model: "model-a" }, selectionSource: "lead", reason: null }, null);
+    const rows = (sql: string) => spine.hdb.db.prepare(sql).all().map((row) => Object.values(row as object)[0]);
+
+    spine.forgetRoom("room-1", ["t-overview", "t-task"]);
+
+    expect(rows("SELECT thread_id FROM room_threads ORDER BY thread_id")).toEqual(["t-other"]);
+    expect(rows("SELECT thread_id FROM room_discussions ORDER BY thread_id")).toEqual(["t-other"]);
+    expect(rows("SELECT thread_id FROM room_thread_runs")).toEqual([]);
+    expect(spine.roomThreadRuns.threadOf(run)).toBeNull();
+    expect(rows("SELECT node_id FROM room_asks")).toEqual(["node-1"]);
+    expect(spine.runs.get(run.id)).not.toBeNull();
+  });
+});
+
 describe("routing spine quota hooks (P1-12)", () => {
   const emptyRead = { fetchedAt: new Date().toISOString(), providers: [] };
 

@@ -23431,6 +23431,17 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return json(res, 409, { error: "this channel is working — stop that turn first" });
       }
       const threadIds = new Set(roomThreadIds(group));
+      // A4: the room's thread records and discussions go with it, before
+      // anything else changes, so a hattera.db that cannot be written leaves
+      // the room and its records as they were (the owner can try again).
+      // Its asks stay: they are append-only history (RoutingSpine.forgetRoom).
+      try {
+        currentRoutingSpine()?.forgetRoom(group.id, [...threadIds]);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        console.error(`[routing-spine] could not remove the thread records of room ${group.id}: ${reason}`);
+        return json(res, 503, { error: `Hattera could not remove this room's thread records from hattera.db (${reason}), so the room was not deleted. Try again.` });
+      }
       const stagedSkillCleanups = [...threadIds].flatMap(stagedSkillCleanupsForThread);
       for (const threadId of threadIds) {
         cancelTeamSetupResumesForThread(threadId);
