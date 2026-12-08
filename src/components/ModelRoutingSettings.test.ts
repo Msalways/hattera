@@ -9,7 +9,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { PoolEntry, PoolResponse, RolePolicy, RolesResponse, RoutingReportResponse, RunView, RunsResponse } from "../../shared/routing";
+import type { PoolEntry, PoolResponse, RolePolicy, RolesResponse, RoutingReportResponse, RunView, RunsResponse, SpineHealthResponse } from "../../shared/routing";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -53,6 +53,10 @@ let pool: PoolResponse;
 let roles: RolesResponse;
 let runs: RunsResponse;
 let report: RoutingReportResponse;
+let health: SpineHealthResponse;
+const HEALTH_OK: SpineHealthResponse = {
+  status: "ok", failures: 0, firstFailureAt: null, lastFailureAt: null, lastOperation: null, lastKind: null, lastMessage: null, failingOperations: [], recoveredAt: null,
+};
 
 function fakeServer(path: string, method: string, body: any): unknown {
   if (path === "/api/routing/pool" && method === "GET") return pool;
@@ -78,6 +82,7 @@ function fakeServer(path: string, method: string, body: any): unknown {
   }
   if (path.startsWith("/api/routing/runs")) return runs;
   if (path.startsWith("/api/routing/report")) return report;
+  if (path === "/api/routing/health" && method === "GET") return health;
   throw new Error(`unexpected ${method} ${path}`);
 }
 
@@ -132,6 +137,7 @@ beforeEach(async () => {
     ] }],
     workerSuccess: { briefs: 26, finished: 24, firstTryDone: 15, rate: 15 / 24, byRole: [{ roleId: "builder", briefs: 11, finished: 9, firstTryDone: 5, rate: 5 / 9 }] },
   };
+  health = { ...HEALTH_OK };
   server.calls.length = 0;
   server.handle = fakeServer;
   host = document.createElement("div");
@@ -281,5 +287,49 @@ describe("Model routing settings", () => {
     await click(button(poolRow("model-priced"), "Remove"));
     expect(host.querySelector('[role="alert"]')!.textContent).toContain("entries still use premium");
     expect(poolRow("model-priced").closest("[data-pool-tier]")!.getAttribute("data-pool-tier")).toBe("standard");
+  });
+  it("shows nothing about the spine's health while nothing has failed", () => {
+    expect(q("[data-routing-health]")).toBeNull();
+  });
+
+  it("warns at the top with the last failure and its time while the spine is failing, and shows when it recovered after Check again", async () => {
+    const first = Date.UTC(2026, 11, 8, 9, 0);
+    const last = Date.UTC(2026, 11, 8, 9, 5);
+    health = { status: "failing", failures: 3, firstFailureAt: first, lastFailureAt: last, lastOperation: "room-plan", lastKind: "must",
+      lastMessage: "could not read the model override of thread thread-1: no such table: room_thread_overrides", failingOperations: ["room-plan"], recoveredAt: null };
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(createElement(ModelRoutingSettings)));
+    const warning = q("[data-routing-health]")!;
+    expect(warning.dataset.routingHealth).toBe("failing");
+    expect(warning.getAttribute("role")).toBe("alert");
+    // At the top of the page, before the pool.
+    expect(host.firstElementChild!.firstElementChild).toBe(warning);
+    expect(warning.textContent).toContain("Model routing cannot read or write its records");
+    expect(warning.textContent).toContain(`3 reads or writes of hattera.db have failed since ${new Date(first).toLocaleString()}`);
+    expect(warning.querySelector("[data-routing-health-last]")!.textContent)
+      .toBe(`Last failure, at ${new Date(last).toLocaleString()}: could not read the model override of thread thread-1: no such table: room_thread_overrides`);
+
+    const recoveredAt = Date.UTC(2026, 11, 8, 9, 7);
+    health = { ...health, status: "recovered", failingOperations: [], recoveredAt };
+    await click(button(warning, "Check again"));
+    const recovered = q("[data-routing-health]")!;
+    expect(recovered.dataset.routingHealth).toBe("recovered");
+    expect(recovered.getAttribute("role")).toBe("status");
+    expect(recovered.textContent).toContain(`Model routing records are working again (since ${new Date(recoveredAt).toLocaleString()})`);
+    expect(recovered.textContent).toContain(`The last, at ${new Date(last).toLocaleString()}: could not read the model override`);
+  });
+
+  it("shows the health warning even when the rest of the page could not load", async () => {
+    health = { ...HEALTH_OK, status: "failing", failures: 1, firstFailureAt: 1, lastFailureAt: 1, lastOperation: "room-plan", lastKind: "must", lastMessage: "disk I/O error", failingOperations: ["room-plan"] };
+    server.handle = (path, method, body) => {
+      if (path === "/api/routing/pool") throw new Error("disk I/O error");
+      return fakeServer(path, method, body);
+    };
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(createElement(ModelRoutingSettings)));
+    expect(q("[data-routing-health]")!.dataset.routingHealth).toBe("failing");
+    expect(host.textContent).toContain("Could not load model routing: disk I/O error");
   });
 });
