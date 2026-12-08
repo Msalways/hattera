@@ -567,7 +567,7 @@ import {
 } from "./routing/spine.ts";
 import { endWhenStopped, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurnPlan } from "./routing/room-turns.ts";
 import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
-import { checkDelegateSource, runCardOf, startLine } from "./routing/room-thread-runs.ts";
+import { checkDelegateSource, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
 import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
 import { briefText, checkRedo, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type EngineFacts, type Recovery } from "./routing/delegate.ts";
@@ -9858,13 +9858,15 @@ const handoffs = new Handoffs({
 /** Whether another bot awaits the result of the turn in flight on this
  * thread, and is handed it when the turn ends: a teammate's coordinated
  * assignment (its assigner resumes), a delegation whose requester is woken
- * or polls its receipt, or an ask_bot caller still waiting. A one-way send
- * hands the work over, a delegation made from a room or a group DM only
- * lands in that transcript (no one turn there is woken), and a Chief's
- * resume answers its person: each is owned like work a person started. */
+ * or polls its receipt (a room task thread's lead too, wakeRoomThreadLead),
+ * or an ask_bot caller still waiting. A one-way send hands the work over,
+ * any other delegation made from a room or a group DM only lands in that
+ * transcript (no one turn there is woken), and a Chief's resume answers its
+ * person: each is owned like work a person started. */
 function reportsToRequester(threadId: string): boolean {
   const watched = delegationWatch.get(threadId);
-  return Boolean(watched && delegationReportsBack(watched)) || [...awaitedAsks].some(ask => ask.threadId === threadId)
+  return Boolean(watched && (delegationReportsBack(watched) || reportsToRoomThread(threadId, watched)))
+    || [...awaitedAsks].some(ask => ask.threadId === threadId)
     || [...roomHandoffs.nodes.values()].some(node => node.status === "running" && node.threadId === threadId && node.parentId !== undefined);
 }
 
@@ -9877,6 +9879,20 @@ function delegationReportsBack(watched: NonNullable<ReturnType<typeof delegation
   const sourceId = watched.sourceBotId ?? (watched.sourceThreadId ? store.botByThread(watched.sourceThreadId)?.id : undefined);
   return Boolean(sourceId && watched.sourceThreadId && !store.groupByThread(watched.sourceThreadId)
     && store.taskByThread(sourceId, watched.sourceThreadId));
+}
+
+/** The delegated run in `threadId` was started from the room task thread
+ * its watch reports to, whose lead is woken with its card. */
+function reportsToRoomThread(threadId: string, watched: NonNullable<ReturnType<typeof delegationWatch.get>>): boolean {
+  if (watched.oneWay || !watched.sourceThreadId || !taskThreadsEnabled(cfg)) return false;
+  const run = delegationRunOf(threadId);
+  if (!run) return false;
+  try {
+    return currentRoutingSpine()?.roomThreadRuns.threadOf(run) === watched.sourceThreadId;
+  } catch (error) {
+    console.error(`[routing-spine] could not read the room thread of run ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
 }
 
 /** 1b-07: the result card of `run`, which ran in `workerThreadId`, when
@@ -9918,7 +9934,7 @@ function delegationRunOf(threadId: string): Run | null {
 // 1b-07: a run delegated from a room thread whose handoff ended before its
 // turn ran (dropped, expired, refused, discarded on Stop) still posts its
 // card there; nothing else would tell the thread.
-onHandoffRunEnded((run) => {
+onHandoffRunEnded((run, sourceStopped) => {
   const spine = currentRoutingSpine();
   const worker = run.botId ? store.bot(run.botId) : undefined;
   if (!spine || !worker || !run.threadId) return;
@@ -9937,7 +9953,53 @@ onHandoffRunEnded((run) => {
   if (!card) return;
   store.appendMessage(roomThreadId, card);
   store.patchGroup(room.id, { unread: true });
+  // As in a one-to-one conversation, a handoff that never ran wakes its
+  // lead, unless the lead's own turn did not finish (discardDelegations).
+  if (!sourceStopped) wakeRoomThreadLead(room, roomThreadId, worker.name, `the run ${run.status} before it started: ${why}`);
 });
+
+/** A run the lead delegated from the room task thread `roomThreadId` has
+ * ended, and its result card is in the thread: the room's lead resumes there
+ * once and reads the card's report, as a lead in a one-to-one conversation
+ * resumes with its result (wakeDelegationSource; the same prompts and the
+ * same follow-up budget). The turn queues behind the thread's own turns,
+ * waits for a free slot of the lead like any room turn (P1-22), and the
+ * thread's Stop ends it. It is no lead ask, so it spends no discussion
+ * round (1b-05). Only this thread is touched, never the room's shown one.
+ * `failure` is null for a run that succeeded. */
+function wakeRoomThreadLead(room: GroupRecord, roomThreadId: string, workerName: string, failure: string | null): void {
+  if (!taskThreadsEnabled(cfg)) return;
+  const say = (name: string) => {
+    store.appendMessage(roomThreadId, { role: "bot", kind: "activity", tool: { name, ok: false } });
+    store.patchGroup(room.id, { unread: true });
+  };
+  let lead: BotRecord | undefined;
+  try {
+    // A closed thread takes no more turns; the card is its last word.
+    if (roomThreadHost.records()?.get(roomThreadId)?.status !== "open") return;
+    const leads = roomLeadBots();
+    lead = room.memberIds.map((id) => store.bot(id)).find((bot): bot is BotRecord => Boolean(bot && !bot.hidden && leads.includes(bot.id)));
+  } catch (error) {
+    return say(`The lead was not resumed with the result: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!lead) return say("The lead was not resumed with the result: no active member of this room is bound to the lead role");
+  if (!delegationWakeBudget.tryAcquire(roomThreadId)) return say("The lead was not resumed with the result: the delegation follow-up limit was reached; review the runs before delegating again");
+  const leadId = lead.id;
+  const prompt = failure === null ? buildDelegationRevivalPrompt(workerName) : buildDelegationFailurePrompt(workerName, failure);
+  const operation = beginGroupTurnOperation(room.id, roomThreadId, [leadId]);
+  const next = (groupQueues.get(roomThreadId) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    if (operation.cancelled) return;
+    const speaker = groupSpeakers.get(roomThreadId);
+    if (speaker) return say(`${store.bot(speaker.botId)?.name ?? "A room member"} is still stopping, so the lead was not resumed with the result`);
+    const current = store.bot(leadId);
+    if (!current || !store.group(room.id)?.memberIds.includes(leadId)) return say("The lead was not resumed with the result: it left the room");
+    if (await waitForChatRoomMember(operation, roomThreadId, current) !== "run") return;
+    await runGroupMemberTurn(room.id, roomThreadId, leadId, 0, new Set(), prompt, undefined, () => operation.cancelled,
+      () => groupProviderHandshakeStarted(operation), () => groupProviderHandshakeSettled(operation), undefined, undefined, operation);
+  });
+  groupQueues.set(roomThreadId, next.finally(() => finishGroupTurnOperation(room.id, operation))
+    .catch((error) => say(`The lead was not resumed with the result: ${error instanceof Error ? error.message : String(error)}`)));
+}
 
 /** Consume one delegated-turn watch and mirror exactly one terminal state.
  * Some harness paths settle a busy bot without a provider turn.completed
@@ -10024,6 +10086,8 @@ function finalizeDelegationWatch(
       if (terminalThreadId && card) {
         store.appendMessage(terminalThreadId, card);
         store.patchGroup(sourceGroup.id, { unread: true });
+        // The lead resumes there with it, as in a one-to-one conversation.
+        wakeRoomThreadLead(sourceGroup, terminalThreadId, targetName, ok ? null : failureName || "the delegated turn did not finish");
       } else if (terminalThreadId) {
         if (ok && reply.trim()) {
           const sourceReply: Omit<Message, "id" | "at"> = {
@@ -10049,9 +10113,10 @@ function finalizeDelegationWatch(
           store.patchGroup(channel.id, { unread: true });
         }
       }
-      // Group/DM sources do not have a single direct task to mark or wake.
-      // The delegated result is already in the shared transcript; a group
-      // continuation is the responsibility of the room's own turn engine.
+      // Other group/DM sources do not have a single direct task to mark or
+      // wake. The delegated result is already in the shared transcript; a
+      // group continuation is the responsibility of the room's own turn
+      // engine. A room task thread's card wakes the room's lead (above).
     } else if (store.taskByThread(source.id, watched.sourceThreadId)) {
       // 1:1 source: the source thread is the delegating bot's own task.
       if (ok && reply.trim()) {
@@ -10129,8 +10194,10 @@ function recoverDelegatedRun(threadId: string, watched: NonNullable<ReturnType<t
   /** Queue the worker's turn in `targetThreadId` as a handoff from the lead's
    * conversation, and start it now unless the lead is mid-turn. */
   const handOff = (worker: BotRecord, targetThreadId: string, message: string, runId: string): string | null => {
+    // A rerouted run is a new run and starts like one; a waiting run resumes.
+    const announce = recovery.kind === "wait" ? resumeLine(worker.name, runId) : startLine(worker.name, runId);
     const queued = queueDelegation(commsBus, lead, { toBotId: worker.id, message, depth: 0, targetThreadId, oneWay: false, ...(watched.origin ? { origin: watched.origin } : {}),
-      ...(fromRoomThread ? { roomThreadRun: { announce: startLine(worker.name, runId) } } : {}) },
+      ...(fromRoomThread ? { roomThreadRun: { announce } } : {}) },
       MAX_COMMS_DEPTH, leadThreadId);
     if (queued.result !== "ok" || !queued.id) return null;
     const leadBusy = leadConversation.group ? groupThreadIsWorking(leadConversation.group.id, leadThreadId) : threadBusy(lead.id, leadThreadId);

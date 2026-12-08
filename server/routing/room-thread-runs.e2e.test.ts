@@ -3,26 +3,46 @@
 // on, and the gated fake Claude (each turn held until the test writes its
 // gate, keyed by thread).
 //
-// The return-path question of the plan (does a delegated result reach a room
-// turn?) is settled here: it does not. A run delegated from a room thread
-// never wakes the lead; before 1b-07 its result landed as a plain reply line
-// in the source thread and was mirrored, with the brief, into the room's
-// shown thread. Now the task thread gets one start line and one result card,
-// nothing is mirrored, and the lead reads the card in its next turn there.
+// The task thread gets one start line and one result card, nothing is
+// mirrored into the room's shown thread, and the card wakes the room's lead
+// once in the thread, as a one-to-one lead is woken with its result. A
+// handoff dropped because the lead's own turn was stopped wakes no one, as
+// in a one-to-one conversation. A recovered run (P1-16) wakes the lead once,
+// on its final outcome.
 //
 // Same POSIX gating as the other fake-engine e2e tests (shebang scripts).
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { startSpineHarness, type SpineHarness } from "../testing/spine-harness.ts";
+import { FAKE_CLAUDE, startSpineHarness, type SpineHarness } from "../testing/spine-harness.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
 const BRIEF = { goal: "Add the export button", scope_in: "src/export.ts", done_check: "pnpm test passes" };
 let on: SpineHarness;
 
+// Worker accounts whose turns fail on a usage limit, switched by files as in
+// failures.e2e.test.ts, for the recovery cases (P1-16).
+const SWITCHED = ["later", "soon"] as const;
+const modeFile = (account: string) => join(on.home, `${account}.mode`);
+/** The account's next turns fail on its usage limit, which resets at `resetsAt`. */
+const hitLimit = (account: string, resetsAt: number) => {
+  writeFileSync(modeFile(account), "usage-limit");
+  writeFileSync(join(on.home, `${account}.limit`), JSON.stringify({ status: "rejected", rateLimitType: "five_hour", resetsAt: Math.ceil(resetsAt / 1000) }));
+};
+
 beforeAll(async () => {
-  on = await startSpineHarness({ prefix: "omb-room-thread-runs-", seededInstances: 1, instances: () => ({}), features: { taskThreads: true } });
+  on = await startSpineHarness({
+    prefix: "omb-room-thread-runs-",
+    seededInstances: 1 + SWITCHED.length,
+    features: { taskThreads: true },
+    instances: (home) => Object.fromEntries(SWITCHED.map((account) => [account, {
+      driver: "claudeAgent",
+      displayName: `Switched fixture ${account}`,
+      environment: { FAKE_CLAUDE_MODE_FILE: join(home, `${account}.mode`), FAKE_CLAUDE_RATE_LIMIT_FILE: join(home, `${account}.limit`) },
+      config: { cli: FAKE_CLAUDE },
+    }])),
+  });
 }, 90_000);
 
 afterAll(async () => {
@@ -62,6 +82,14 @@ async function holdRoomTurn(groupId: string, threadId: string, name: string) {
 
 const threadIdIn = (text: string) => /\[thread id: ([\w-]+)\]/.exec(text)?.[1] ?? "";
 const runIdIn = (text: string) => /\[run id: ([\w-]+)\]/.exec(text)?.[1] ?? "";
+const roomTurnsIn = (threadId: string) => on.query("SELECT bot_id, status FROM runs WHERE kind = 'room_turn' AND thread_id = ? ORDER BY created_at, id", threadId);
+/** Nothing runs or waits in the room's thread: no turn, no queued wake. */
+const quiet = async (groupId: string, threadId: string) => expect.poll(async () => ((await on.api("GET", "/api/bots?messages=0")).body.groups as any[])
+  .find((group) => group.id === groupId)?.tasks.find((task: any) => task.threadId === threadId)?.working, { timeout: 20_000 }).toBeFalsy();
+/** The prompt of the latest turn held in `key`. */
+const lastPrompt = (key: string): string => promptsOf(key).trim().split("\n").at(-1) ?? "";
+const REVIVED = "[A delegated task just completed]";
+const FAILED = "[A delegated task failed]";
 const promptsOf = (key: string): string => {
   try {
     return readFileSync(join(on.gates, `${key}.prompts.jsonl`), "utf8");
@@ -122,13 +150,18 @@ posixOnly("delegate from a room task thread (1b-07)", () => {
     expect(taskLines.some((message) => message.tool?.name?.startsWith("Messaged @"))).toBe(false);
     expect((await on.messages(room.overview)).filter((message) => message.role === "bot")).toEqual([]);
 
-    // The return path does not reach a room turn: the lead is not woken.
-    await new Promise((resolve) => setTimeout(resolve, 1_000));
-    expect(on.query("SELECT id FROM runs WHERE kind = 'room_turn'")).toHaveLength(roomTurnsBefore + 1);
-    // The lead's next turn in the thread reads the card's report.
-    await holdRoomTurn(room.groupId, room.taskThread, "Lead");
-    await expect.poll(() => promptsOf(room.taskThread).includes(`[run id: ${runId}]`), { timeout: 20_000 }).toBe(true);
-    on.release(room.taskThread);
+    // The card wakes the lead once in the task thread, and that turn reads
+    // the card's report; it is no ask, so it spends no discussion round.
+    await expect.poll(() => promptsOf(room.taskThread).includes(REVIVED), { timeout: 20_000 }).toBe(true);
+    expect(lastPrompt(room.taskThread)).toContain(REVIVED);
+    expect(lastPrompt(room.taskThread)).toContain(`[run id: ${runId}]`);
+    await quiet(room.groupId, room.taskThread);
+    expect(roomTurnsIn(room.taskThread)).toEqual([{ bot_id: room.lead.id, status: "succeeded" }, { bot_id: room.lead.id, status: "succeeded" }]);
+    expect(on.query("SELECT id FROM runs WHERE kind = 'room_turn'")).toHaveLength(roomTurnsBefore + 2);
+    expect(promptsOf(room.taskThread).split(REVIVED)).toHaveLength(2);
+    expect(on.query("SELECT * FROM room_asks WHERE thread_id = ?", room.taskThread)).toEqual([]);
+    expect(on.query("SELECT * FROM room_discussions WHERE thread_id = ?", room.taskThread)).toEqual([]);
+    expect(on.query("SELECT id FROM runs WHERE kind = 'room_turn' AND thread_id = ?", room.overview)).toEqual([]);
   }, 120_000);
 
   it("a worker that reports too_big: the card shows it, and the lead reads the re-split hint", async () => {
@@ -146,12 +179,16 @@ posixOnly("delegate from a room task thread (1b-07)", () => {
     expect(card.tool).toMatchObject({ name: `Builder: run ${runId} too_big`, ok: false });
     expect(card.runCard.report).toContain(`hint: re-split the task or sharpen the brief, then delegate again with previous_run ${runId}.`);
     expect(card.runCard.report).toContain("proposed split: 1. CSV: CSV export 2. JSON: JSON export");
-    await holdRoomTurn(room.groupId, room.taskThread, "Lead");
-    await expect.poll(() => promptsOf(room.taskThread).includes(`delegate again with previous_run ${runId}`), { timeout: 20_000 }).toBe(true);
-    on.release(room.taskThread);
+    // The lead is woken, as a one-to-one lead is for a worker's own
+    // too_big report, and reads the re-split hint on the card.
+    await expect.poll(() => promptsOf(room.taskThread).includes(REVIVED), { timeout: 20_000 }).toBe(true);
+    expect(lastPrompt(room.taskThread)).toContain(REVIVED);
+    expect(lastPrompt(room.taskThread)).toContain(`delegate again with previous_run ${runId}`);
+    await quiet(room.groupId, room.taskThread);
+    expect(roomTurnsIn(room.taskThread)).toHaveLength(2);
   }, 120_000);
 
-  it("a run whose handoff is dropped before it starts (the owner stops the lead's turn) still posts its card", async () => {
+  it("a run whose handoff is dropped before it starts (the owner stops the lead's turn) still posts its card, and wakes no one", async () => {
     const room = await fixtureRoom();
     await holdRoomTurn(room.groupId, room.taskThread, "Lead");
     const delegated = await on.proxyCall(room.taskThread, "delegate", { bot_id: room.builder.id, title: "Export button", brief: BRIEF, selection: room.selection });
@@ -165,7 +202,34 @@ posixOnly("delegate from a room task thread (1b-07)", () => {
     expect(card.runCard).toMatchObject({ runId, runStatus: "cancelled", outcome: null, summary: "" });
     expect(card.runCard.blockers).toHaveLength(1);
     expect(card.runCard.report).toContain(`Delegated run cancelled before it started [run id: ${runId}]`);
+    // A wake would be queued as the card lands: the thread is idle and the
+    // stopped turn is its only one, as a one-to-one lead is not woken either.
+    await quiet(room.groupId, room.taskThread);
+    expect(roomTurnsIn(room.taskThread)).toHaveLength(1);
+    expect(promptsOf(room.taskThread)).not.toContain(FAILED);
     on.release(room.taskThread);
+  }, 120_000);
+
+  it("a lead at capacity when the run ends: the wake waits for a free slot, then runs once", async () => {
+    const room = await fixtureRoom();
+    const { workerThread, runId } = await delegateAndStart(room, "Export button");
+    await quiet(room.groupId, room.taskThread);
+    // Both of the lead's slots are taken: its own chat and the overview.
+    await on.holdLead(room.lead, "Hold on.");
+    await holdRoomTurn(room.groupId, room.overview, "Lead");
+
+    expect((await on.proxyCall(workerThread, "submit_result", { status: "done", summary: "Built it." })).isError).toBe(false);
+    on.release(workerThread);
+    await expect.poll(async () => (await on.messages(room.taskThread)).some((message) => message.runCard?.runId === runId), { timeout: 20_000 }).toBe(true);
+    await expect.poll(async () => (await on.messages(room.taskThread)).some((message) => (message.tool?.name ?? "").startsWith("Lead is finishing another conversation")), { timeout: 20_000 }).toBe(true);
+    expect(roomTurnsIn(room.taskThread)).toHaveLength(1);
+    expect(promptsOf(room.taskThread)).not.toContain(REVIVED);
+
+    on.release(room.lead.threadId);
+    await expect.poll(() => promptsOf(room.taskThread).includes(REVIVED), { timeout: 20_000 }).toBe(true);
+    await quiet(room.groupId, room.taskThread);
+    expect(roomTurnsIn(room.taskThread)).toEqual([{ bot_id: room.lead.id, status: "succeeded" }, { bot_id: room.lead.id, status: "succeeded" }]);
+    on.release(room.overview);
   }, 120_000);
 
   it("refuses delegate from the overview thread and from a member who is not the lead, naming task threads", async () => {
@@ -181,5 +245,60 @@ posixOnly("delegate from a room task thread (1b-07)", () => {
     on.release(room.taskThread);
     expect(on.query("SELECT id FROM runs WHERE kind = 'delegation' AND bot_id IN (?, ?)", room.builder.id, room.lead.id)).toEqual([]);
     expect(on.query("SELECT run_id FROM room_thread_runs WHERE thread_id IN (?, ?)", room.overview, room.taskThread)).toEqual([]);
+  }, 120_000);
+
+  it("a run a recovery moves to a new run (P1-16): one start line per run, one card and one wake, on the final outcome", async () => {
+    hitLimit("later", Date.now() + 3 * 3_600_000);
+    const room = await fixtureRoom();
+    const model = ((await on.pool()).entries as any[]).find((entry) => entry.instanceId === "later").model as string;
+    await holdRoomTurn(room.groupId, room.taskThread, "Lead");
+    const delegated = await on.proxyCall(room.taskThread, "delegate", {
+      bot_id: room.builder.id, role: "builder", title: "Export button", brief: BRIEF, selection: { instance_id: "later", model }, reason: "the test's account",
+    });
+    expect(delegated.isError, delegated.text).toBe(false);
+    const runId = runIdIn(delegated.text);
+    on.release(room.taskThread);
+
+    const runs = () => on.query("SELECT id, status, thread_id FROM runs WHERE kind = 'delegation' AND bot_id = ? ORDER BY created_at, id", room.builder.id);
+    await expect.poll(() => runs().length, { timeout: 30_000 }).toBe(2);
+    const [first, second] = runs();
+    expect(first).toMatchObject({ id: runId, status: "failed" });
+    // The failed run posts no card and wakes no one; the new run is announced.
+    await expect.poll(async () => (await on.messages(room.taskThread)).some((message) => message.tool?.name === `Builder took run ${second.id} on its own thread`), { timeout: 20_000 }).toBe(true);
+    expect((await on.messages(room.taskThread)).filter((message) => message.runCard)).toEqual([]);
+    expect(roomTurnsIn(room.taskThread)).toHaveLength(1);
+
+    on.release(second.thread_id);
+    await expect.poll(() => runs()[1]?.status, { timeout: 30_000 }).toBe("succeeded");
+    await expect.poll(() => promptsOf(room.taskThread).includes(REVIVED), { timeout: 20_000 }).toBe(true);
+    await quiet(room.groupId, room.taskThread);
+    const cards = (await on.messages(room.taskThread)).filter((message) => message.runCard);
+    expect(cards.map((message) => message.runCard.runId)).toEqual([second.id]);
+    expect(lastPrompt(room.taskThread)).toContain(`[run id: ${second.id}]`);
+    expect(roomTurnsIn(room.taskThread)).toHaveLength(2);
+    expect(promptsOf(room.taskThread).split(REVIVED)).toHaveLength(2);
+  }, 120_000);
+
+  it("a run that waits for its quota reset: one start line and one resume line, then one card and one wake", async () => {
+    hitLimit("soon", Date.now() + 8_000);
+    const room = await fixtureRoom();
+    const model = ((await on.pool()).entries as any[]).find((entry) => entry.instanceId === "soon").model as string;
+    await holdRoomTurn(room.groupId, room.taskThread, "Lead");
+    const delegated = await on.proxyCall(room.taskThread, "delegate", {
+      bot_id: room.builder.id, role: "builder", title: "Export button", brief: BRIEF, selection: { instance_id: "soon", model }, reason: "the test's account",
+    });
+    expect(delegated.isError, delegated.text).toBe(false);
+    const runId = runIdIn(delegated.text);
+    on.release(room.taskThread);
+
+    await expect.poll(() => on.query("SELECT status FROM runs WHERE id = ?", runId)[0]?.status, { timeout: 30_000 }).toBe("waiting");
+    writeFileSync(modeFile("soon"), "happy");
+    await expect.poll(() => on.query("SELECT status FROM runs WHERE id = ?", runId)[0]?.status, { timeout: 30_000 }).toBe("succeeded");
+    await expect.poll(() => promptsOf(room.taskThread).includes(REVIVED), { timeout: 20_000 }).toBe(true);
+    await quiet(room.groupId, room.taskThread);
+    const runLines = (await on.messages(room.taskThread)).filter((message) => message.from?.botId === room.lead.id && message.tool?.name?.includes(`run ${runId}`));
+    expect(runLines.map((message) => message.tool.name)).toEqual([`Builder took run ${runId} on its own thread`, `Builder resumed run ${runId} after its account's quota reset`]);
+    expect((await on.messages(room.taskThread)).filter((message) => message.runCard).map((message) => message.runCard.runId)).toEqual([runId]);
+    expect(roomTurnsIn(room.taskThread)).toHaveLength(2);
   }, 120_000);
 });

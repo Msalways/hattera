@@ -13,8 +13,14 @@
 //   still lands in the thread.
 // - The thread gets one start line when the run is queued and one result
 //   card when it ends. The card carries the worker's short result as
-//   submit_result gave it, the requested and actual model and the blockers;
-//   the lead reads the card's report in its next turn there.
+//   submit_result gave it, the requested and actual model and the blockers.
+//   A run that waited for its account's quota reset gets one resume line,
+//   not a second start line.
+// - When the card is posted, the room's lead resumes once in the thread and
+//   reads the card's report, as a lead in a one-to-one conversation resumes
+//   with its result. A handoff dropped because the lead's own turn did not
+//   finish (the owner's Stop, or a failure) wakes no one, as in a
+//   one-to-one conversation.
 import type { DatabaseSync } from "node:sqlite";
 
 import type { RoomRunCard } from "../../shared/routing.ts";
@@ -92,6 +98,12 @@ export function checkDelegateSource(input: DelegateSourceInput): DelegateSource 
 /** The one line the thread gets when the run is queued; it links the run's thread. */
 export function startLine(workerName: string, runId: string): string {
   return `${workerName} took run ${runId} on its own thread`;
+}
+
+/** The line the thread gets when a run that waited for its account's quota
+ * reset is handed to its worker again. */
+export function resumeLine(workerName: string, runId: string): string {
+  return `${workerName} resumed run ${runId} after its account's quota reset`;
 }
 
 const ENDED = new Set<RoomRunCard["runStatus"]>(["succeeded", "failed", "cancelled", "interrupted"]);
