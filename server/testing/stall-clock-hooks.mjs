@@ -13,7 +13,8 @@ if (!dataDir || dataDir !== process.env.HOME || process.env.OMB_TEST_STALL_CLOCK
   throw new Error('The stall clock requires an explicitly isolated fixture');
 }
 const marker = join(dataDir, 'stall-turns');
-const server = new URL('../index.ts', import.meta.url).href;
+// The watchdog lives in the harness module, not the boot entry (server/index.ts only boots).
+const server = new URL('../runtime.ts', import.meta.url).href;
 registerHooks({
   load(url, context, nextLoad) {
     const result = nextLoad(url, context);

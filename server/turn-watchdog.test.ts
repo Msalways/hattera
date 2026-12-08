@@ -110,12 +110,12 @@ describe("TurnWatchdog", () => {
   });
 });
 
-// The harness's stall handler (index.ts), run without starting a server: the
+// The harness's stall handler (runtime.ts), run without starting a server: the
 // requester of a stalled teammate hears the stall and what the turn did, never
 // a bare "The coordinated turn was interrupted".
 describe("the stall handler", () => {
   function load() {
-    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    const source = readFileSync(new URL("./runtime.ts", import.meta.url), "utf8");
     const from = source.indexOf("\nconst TURN_STALL_MS"), to = source.indexOf("\nwatchdog.start();");
     if (from < 0 || to <= from) throw new Error("Stall handler section moved");
     const code = ts.transpileModule(`${source.slice(from, to)}\nglobalThis.watchdog = watchdog;`,
@@ -141,7 +141,7 @@ describe("the stall handler", () => {
       finalizeDelegationWatch: (_threadId: string, _ok: boolean, _reply: string, why: string) => delegations.push(why),
       setTimeout: () => ({ unref() {} }),
     });
-    vm.runInContext(code, context, { filename: "index.ts (stall handler fixture)" });
+    vm.runInContext(code, context, { filename: "runtime.ts (stall handler fixture)" });
     return { context, settled, delegations };
   }
 

@@ -4,10 +4,10 @@ import ts from "typescript";
 import { expect, it } from "vitest";
 import { changedInstanceIds, engineLaunches } from "./config.ts";
 
-// Execute the actual cleanup functions without importing index.ts, which would
+// Execute the actual cleanup functions without importing runtime.ts, which would
 // start a server. State and adapters are synthetic; this is an ownership-race
 // regression, not proof of a real provider or conversation workflow.
-const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+const source = readFileSync(new URL("./runtime.ts", import.meta.url), "utf8");
 function section(start: string, end: string) {
   // Anchor both markers to the start of a line. `function bindTurnComputer(`
   // also matches INSIDE `async function bindTurnComputer(`, which silently cut
@@ -113,7 +113,7 @@ function fixture(kind: "direct" | "group", threadIds = ["first"]) {
     queueMicrotask: (run: () => void) => { microtasks.push(run); },
   });
   context.runningTurnInstance = (bot: Bot) => context.registry.get(bot.modelSelection.instanceId);
-  vm.runInContext(code, context, { filename: "index.ts (Company cleanup ownership fixture)" });
+  vm.runInContext(code, context, { filename: "runtime.ts (Company cleanup ownership fixture)" });
   return {
     bots, tasks, groups, owners, directBots, speakers, vmLeases, approvals, screens, watched,
     autoVmClaims,
@@ -277,7 +277,7 @@ function resumeDrainFixture() {
     dispatchComputerResume: (entry: { threadId: string }) => { dispatched.push(entry.threadId); },
     queueMicrotask: (run: () => void) => { run(); },
   });
-  vm.runInContext(resumeDrainCode, context, { filename: "index.ts (parked resume drain fixture)" });
+  vm.runInContext(resumeDrainCode, context, { filename: "runtime.ts (parked resume drain fixture)" });
   return {
     dispatched,
     activeInternalGenerationByThread,
@@ -433,7 +433,7 @@ function reloadFixture() {
     retryDelegationsWaitingOn() {},
     drainQueuedSends() {}, drainConnectorResumes() {}, drainComputerResumes() {}, drainSecretResumes() {}, drainTeamSetupResumes() {},
   });
-  vm.runInContext(reloadProvidersCode, context, { filename: "index.ts (provider reload fixture)" });
+  vm.runInContext(reloadProvidersCode, context, { filename: "runtime.ts (provider reload fixture)" });
   const save = (next: typeof configs) => {
     const before = configs;
     configs = next;
