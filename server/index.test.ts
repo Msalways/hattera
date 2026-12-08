@@ -29,6 +29,7 @@ import { freePortBlock, withFreeSignInPort } from "./testing/ports.ts";
 import { openSse } from "./testing/sse.ts";
 import { FILE_MAX_BYTES, IMAGE_MAX_BYTES } from "./attachments.ts";
 import { computerPrompt, SIGN_IN_PROMPT } from "./system-prompt.ts";
+import { WIDEN_NEEDS_PERSON } from "./request-auth.ts";
 import {
   PHONE_SECRET_INFO,
   phoneSecretAAD,
@@ -7416,9 +7417,17 @@ describe("harness HTTP API", () => {
         return state.bots.find((candidate: { id: string }) => candidate.id === bot.id)?.busy;
       }, { timeout: 5_000 }).toBe(true);
 
-      const blocked = await api("PATCH", `/api/bots/${bot.id}`, { approvalMode: "auto" });
+      // Full and Custom change what runs unattended: they need a stop and the
+      // trusted transition, from anyone (690c4024).
+      const blocked = await api("PATCH", `/api/bots/${bot.id}`, { approvalMode: "full" });
       expect(blocked.status).toBe(409);
       expect(blocked.body.error).toMatch(/stop this bot's turn before changing its approval level/i);
+      // A level the engine can take is applied live, but only for a request
+      // that proves the person; a bare local request (what a bot's own shell
+      // sends) proves nothing (fbe5fbb9).
+      const unproven = await api("PATCH", `/api/bots/${bot.id}`, { approvalMode: "auto" });
+      expect(unproven.status).toBe(409);
+      expect(unproven.body.error).toBe(WIDEN_NEEDS_PERSON);
       const stored = (await api("GET", "/api/bots?messages=0")).body.bots.find(
         (candidate: { id: string }) => candidate.id === bot.id,
       );
@@ -9260,7 +9269,10 @@ describe("harness HTTP API", () => {
     // the browser, keeps them deferred, so turns that never browse stay small.
     const bots: string[] = [];
     const rooms: string[] = [];
-    const mounted = async (computer: "browser" | undefined) => {
+    // Both bots are set up before either works: raising a bot's level while
+    // any bot is working needs proof of the person, which a bare local
+    // request is not (fbe5fbb9).
+    const configured = async (computer: "browser" | undefined) => {
       const bot = (await api("POST", "/api/bots")).body.bot;
       bots.push(bot.id);
       expect((await api("PATCH", `/api/bots/${bot.id}`, {
@@ -9268,9 +9280,12 @@ describe("harness HTTP API", () => {
         modelSelection: { instanceId: "claude", model: "claude-sonnet-5" },
         ...(computer ? { computer } : {}),
       })).status).toBe(200);
+      return bot;
+    };
+    const mounted = async (bot: { id: string }) => {
       let path = `/api/bots/${bot.id}/messages`;
       if (target === "room") {
-        const room = (await api("POST", "/api/groups", { name: `Browser preload ${bots.length}`, memberIds: [bot.id] })).body.group;
+        const room = (await api("POST", "/api/groups", { name: `Browser preload ${rooms.length + 1}`, memberIds: [bot.id] })).body.group;
         rooms.push(room.id);
         expect((await api("PATCH", `/api/groups/${room.id}/setup`, { action: "skip" })).status).toBe(200);
         path = `/api/groups/${room.id}/messages`;
@@ -9283,8 +9298,10 @@ describe("harness HTTP API", () => {
     };
     try {
       expect((await api("PATCH", "/api/config", { features: { browser: true } })).status).toBe(200);
-      expect((await mounted(undefined)).alwaysLoad).toBeUndefined();
-      expect((await mounted("browser")).alwaysLoad).toBe(true);
+      const auto = await configured(undefined);
+      const browser = await configured("browser");
+      expect((await mounted(auto)).alwaysLoad).toBeUndefined();
+      expect((await mounted(browser)).alwaysLoad).toBe(true);
     } finally {
       for (const id of rooms) await api("POST", `/api/groups/${id}/interrupt`, {}).catch(() => undefined);
       for (const id of bots) await api("POST", `/api/bots/${id}/interrupt`, {}).catch(() => undefined);

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,14 +16,25 @@ it.each(["already busy", "became busy during approval"])(
     const prompts = join(scratch, "prompts.jsonl");
     let fixture: VerificationServer | undefined;
     const evidence: unknown[] = [];
+    // The person re-grants team access while the peer works, and a widening
+    // under a running turn needs proof of the person (a paired session or the
+    // desktop app's owner capability; an Origin header proves nothing). So
+    // the server runs as the desktop app runs it, and every change this test
+    // makes carries the app's owner capability, as in
+    // direct-coordination.e2e.test.ts. The external runtime's calls still
+    // authenticate with their own bearer on the internal routes.
+    const ownerToken = randomBytes(32).toString("base64url");
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (input, init = {}) => realFetch(input, { ...init,
+      headers: { ...Object.fromEntries(new Headers(init.headers)), "x-openmausbot-desktop-owner": ownerToken } });
     try {
       fixture = await launchVerificationServer({ ...process.env, FAKE_CLAUDE_MODE: "slow",
-        FAKE_CLAUDE_SLOW_FINISH_GATE: gate, FAKE_CLAUDE_PROMPTS: prompts });
+        FAKE_CLAUDE_SLOW_FINISH_GATE: gate, FAKE_CLAUDE_PROMPTS: prompts, OMB_TEST_DESKTOP_OWNER_TOKEN: ownerToken });
       const session = fixture;
       const control = (...args: string[]) => runControlOmb([...args, "--url", session.info.url]) as Promise<any>;
       const api = async (method: string, path: string, body?: unknown, runtime = false): Promise<any> => {
         const response = await fetch(session.info.url + path, {
-          method, headers: { "content-type": "application/json", ...(runtime ? { authorization: `Bearer ${TOKEN}` } : { origin: session.info.url }) },
+          method, headers: { "content-type": "application/json", ...(runtime ? { authorization: `Bearer ${TOKEN}` } : {}) },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         });
         const value = await response.json();
@@ -120,7 +132,10 @@ it.each(["already busy", "became busy during approval"])(
         }
       } finally {
         try { await fixture?.close(); }
-        finally { await removeTempDir(scratch); }
+        finally {
+          globalThis.fetch = realFetch;
+          await removeTempDir(scratch);
+        }
       }
     }
   },

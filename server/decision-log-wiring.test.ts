@@ -15,7 +15,7 @@ import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import type { DecisionRow } from "./decision-log.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
@@ -157,6 +157,17 @@ posixOnly("authorization decisions are logged", () => {
       await new Promise((r) => setTimeout(r, 150));
     }
   }, 40_000);
+
+  // A test may leave its turn waiting on a card it never answers. Stop it, so
+  // the next test starts with every bot idle: raising a bot's level (as
+  // makePermissionBot does with autoApprove) while any bot works needs proof
+  // of the person, which a bare local request is not (fbe5fbb9).
+  afterEach(async () => {
+    const busy = ((await api("GET", "/api/bots?messages=0")).body.bots ?? []).filter((b: { busy?: boolean }) => b.busy);
+    for (const bot of busy) expect((await api("POST", `/api/bots/${bot.id}/interrupt`, {})).status).toBe(200);
+    await expect.poll(async () => ((await api("GET", "/api/bots?messages=0")).body.bots ?? []).some((b: { busy?: boolean }) => b.busy),
+      { timeout: 15_000 }).toBe(false);
+  });
 
   afterAll(async () => {
     await waitForExit(child, { signal: "SIGTERM" });
