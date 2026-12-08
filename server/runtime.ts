@@ -569,13 +569,12 @@ import {
 } from "./routing/spine.ts";
 import { checkOverride, endWhenStopped, RoomOverrideError, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurnPlan } from "./routing/room-turns.ts";
 import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
-import { checkDelegateSource, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
+import { resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
 import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
-import { briefText, checkRedo, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type EngineFacts, type Recovery } from "./routing/delegate.ts";
-import { parsePreviewAsk, previewRoute, relatedRunOf, routerWorld } from "./routing/lead-routing.ts";
+import type { EngineFacts, Recovery } from "./routing/delegate.ts";
+import { routerWorld } from "./routing/lead-routing.ts";
 import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
-import { pickRoleBot, runsTodayOf } from "./routing/role-target.ts";
 import type { RouterWorld } from "./routing/router.ts";
 import type { LeadSelection } from "../shared/routing.ts";
 import { createModelChanges } from "./routing/model-changes.ts";
@@ -716,6 +715,7 @@ import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-override
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
 import { roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
 import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
+import { createDelegateInternal, DELEGATED_RESULT_PATH } from "./routing/delegate-internal.ts";
 import { BUDGET_SPENT_LINE, discussionState, threadDecisionsFrom, type DiscussionHost } from "./routing/discussions.ts";
 import { LEAD_ROLE } from "./routing/roles.ts";
 import {
@@ -2630,8 +2630,6 @@ function internalCapabilityIsActive(capability: InternalCapability): boolean {
 // a peer invoked via ask_bot runs at depth 1 and gets NO agents tool, so
 // A→B is allowed but B→C (and A→B→A loops) never start.
 const MAX_COMMS_DEPTH = 1;
-/** submit_result's route: the only one a delegated run's worker may call. */
-const DELEGATED_RESULT_PATH = "/api/internal/delegated-run/result";
 const MAX_WORKSPACE_BOTS = 100;
 const createSidebarSectionSchema = z.object({
   name: z.string(),
@@ -18523,6 +18521,24 @@ function roomThreadToolsMounted(botId: string): boolean {
 }
 const roomThreadInternal = createRoomThreadInternal({ host: roomThreadHost, discussions: discussionHost, leadBots: roomLeadBots,
   sourceOk: (botId, threadId) => Boolean(connectorThread(botId, threadId)) });
+const delegateInternal = createDelegateInternal({
+  spine: () => currentRoutingSpine(),
+  world: (spine) => spineRouterWorld(spine),
+  roles: (spine) => spineRoles(spine),
+  owner: (botId, threadId) => connectorThread(botId, threadId),
+  leadSelection: (bot, threadId) => leadOwnSelection(bot, threadId),
+  roomThreads: roomThreadHost,
+  leadBots: roomLeadBots,
+  maxDepth: MAX_COMMS_DEPTH,
+  maxThreadsOpened: MAX_THREADS_OPENED_PER_TURN,
+  bot: (botId) => store.bot(botId),
+  handoffRefusal: (from, target) => peerHandoffRefusal(from, target),
+  freeSlots: (botId) => freeThreadSlots(botId),
+  engineFacts: (instanceId, model) => engineFactsOf(instanceId, model),
+  live: (capability: InternalCapability) => internalCapabilityIsActive(capability),
+  canSubmit: (instanceId) => registry.get(instanceId)?.adapter.capabilities.agentsMcp === true,
+  openHandoff: (capability, from, fromThreadId, owner, target, opts) => openPeerHandoffThread(capability, from, fromThreadId, owner, target, opts),
+});
 ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createRoutingHealthRoutes({ health: spineHealthIfOn,
@@ -21392,103 +21408,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // create_room_thread, update_task_card, close_room_thread (1b-02).
       const roomThreadReply = await roomThreadInternal(method, path, readInternalBody, internalCapability);
       if (roomThreadReply) return json(res, roomThreadReply.status, roomThreadReply.body);
-      // delegate (P1-08): a handoff into a fresh thread on a teammate, frozen
-      // on a model the lead chose from the pool, recorded as a run. The
-      // checks are routing's (server/routing/delegate.ts); the thread and
-      // the handoff queue are start_thread's.
-      // route_preview (P1-14): the ranked candidates for a slice, as the lead reads them.
-      if (method === "POST" && path === "/api/internal/route-preview") {
-        const spine = currentRoutingSpine();
-        if (!spine) return json(res, 409, { error: "route_preview needs the routing spine, which is off (features.routingSpine)" });
-        const parsed = parsePreviewAsk(await readInternalBody());
-        if (!parsed.ok) return json(res, 400, { error: parsed.error });
-        const from = internalSender;
-        if (!connectorThread(from.id, internalCapability.threadId)) return json(res, 403, { error: "source conversation does not belong to sender" });
-        const world = await spineRouterWorld(spine);
-        const related = parsed.value.relatedRun ? relatedRunOf(parsed.value.relatedRun, spine.runs.get(parsed.value.relatedRun), world.pool) : null;
-        if (related && !related.ok) return json(res, 409, { error: related.error });
-        const preview = previewRoute(world, spineRoles(spine), parsed.value, leadOwnSelection(from, internalCapability.threadId), related?.value);
-        return preview.ok ? json(res, 200, { text: preview.value }) : json(res, 409, { error: preview.error });
-      }
-      if (method === "POST" && path === "/api/internal/delegate") {
-        const spine = currentRoutingSpine();
-        if (!spine) return json(res, 409, { error: "delegate needs the routing spine, which is off (features.routingSpine)" });
-        const parsed = parseDelegateRequest(await readInternalBody());
-        if (!parsed.ok) return json(res, 400, { error: parsed.error });
-        const request = parsed.value;
-        const from = internalSender;
-        const fromThreadId = internalCapability.threadId;
-        const owner = connectorThread(from.id, fromThreadId);
-        if (!owner) return json(res, 403, { error: "source conversation does not belong to sender" });
-        // 1b-07: from a room, only the lead delegates, and only from an open task thread.
-        const source = checkDelegateSource({ group: Boolean(owner.group), records: roomThreadHost.records(), room: roomThreadHost.roomOfThread(fromThreadId),
-          leadBots: roomLeadBots, botId: from.id, threadId: fromThreadId });
-        if (!source.ok) return json(res, 409, { error: source.error });
-        const roomThreadId = source.roomThreadId;
-        if (internalCapability.depth >= MAX_COMMS_DEPTH) return json(res, 403, { error: "a delegated run cannot delegate further" });
-        if (internalCapability.openedThreads >= MAX_THREADS_OPENED_PER_TURN) {
-          return json(res, 429, { error: `You have already opened ${MAX_THREADS_OPENED_PER_TURN} threads this turn, which is the limit. Do not retry: finish your turn and delegate the rest next time.` });
-        }
-        const targetCheck = checkTarget(request);
-        if (!targetCheck.ok) return json(res, 400, { error: targetCheck.error });
-        let targetId: string;
-        if ("botId" in targetCheck.value) targetId = targetCheck.value.botId;
-        else {
-          // A role: Hattera picks a bound bot the lead may reach, by free capacity (P1-15).
-          const roleId = targetCheck.value.role;
-          const role = spineRoles(spine).find((candidate) => candidate.roleId === roleId);
-          if (!role) return json(res, 404, { error: `There is no role ${roleId}; the roles are ${spineRoles(spine).map((candidate) => candidate.roleId).join(", ")}.` });
-          const picked = pickRoleBot({ role, leadBotId: from.id, access: (botId) => peerHandoffRefusal(from, store.bot(botId)),
-            free: (botId) => freeThreadSlots(botId), runsToday: runsTodayOf(spine.runs.list({ kind: "delegation" }), Date.now()) });
-          if (!picked.ok) return json(res, 409, { error: picked.error });
-          targetId = picked.value.botId;
-        }
-        const target = store.bot(targetId);
-        if (!target) return json(res, 404, { error: "no such bot" });
-        if (target.id === from.id) return json(res, 409, { error: "delegate hands work to a teammate; open a job on yourself with start_thread" });
-        const redo = request.previousRun ? checkRedo(request.previousRun, spine.runs) : null;
-        if (redo && !redo.ok) return json(res, 409, { error: redo.error });
-        const world = await spineRouterWorld(spine);
-        const related = request.relatedRun ? relatedRunOf(request.relatedRun, spine.runs.get(request.relatedRun), world.pool) : null;
-        if (related && !related.ok) return json(res, 409, { error: related.error });
-        const routed = routeSelection(request, world, spineRoles(spine), { botId: from.id, selection: leadOwnSelection(from, fromThreadId) }, engineFactsOf, redo?.value, related?.value);
-        if (!routed.ok) return json(res, 409, { error: routed.error });
-        const selection = routed.value.selection;
-        // Discovery can yield: the turn must still be live before anything is written.
-        if (!internalCapabilityIsActive(internalCapability)) return json(res, 401, { error: "the internal turn capability has expired" });
-        const canSubmit = registry.get(selection.instanceId)?.adapter.capabilities.agentsMcp === true;
-        let runId = "";
-        const opened = openPeerHandoffThread(internalCapability, from, fromThreadId, owner, target, {
-          title: request.title,
-          oneWay: false,
-          modelSelection: selection,
-          onThreadCreated: (task) => {
-            const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
-            const roleId = routed.value.roleId ?? request.role;
-            runId = spine.delegations.open({ botId: target.id, threadId: task.threadId, requested: selection, selectionSource: routed.value.source,
-              ...(decision ? { routeDecisionId: decision.id } : {}), ...(roleId ? { roleId } : {}), ...(request.reason ? { reason: request.reason } : {}),
-              request, ...(redo?.value ? { previousRunId: redo.value.run.id } : {}) }).id;
-            if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);
-          },
-          message: () => briefText(request, runId, canSubmit),
-          ...(roomThreadId ? { roomThreadStart: () => startLine(target.name, runId) } : {}),
-          onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
-        });
-        if (opened.status === 201 && typeof opened.body.delegationId === "string") spine.delegations.bindHandoff(runId, opened.body.delegationId);
-        return json(res, opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, ...(roomThreadId ? { resultCard: true } : {}) } : opened.body);
-      }
-      if (method === "POST" && path === DELEGATED_RESULT_PATH) {
-        const spine = currentRoutingSpine();
-        if (!spine || !internalCapability.delegatedRunId) return json(res, 403, { error: "only a delegated run's worker can submit a result" });
-        const parsed = parseSubmittedResult(await readInternalBody());
-        if (!parsed.ok) return json(res, 400, { error: parsed.error });
-        if (spine.delegations.live(internalCapability.threadId, internalSender.id)?.id !== internalCapability.delegatedRunId) {
-          return json(res, 409, { error: "this run is no longer live" });
-        }
-        const accepted = spine.delegations.submit(internalCapability.threadId, internalSender.id, parsed.value);
-        if (!accepted.ok) return json(res, 409, { error: accepted.error });
-        return json(res, 200, { runId: accepted.value.id, status: parsed.value.status, ...(parsed.value.truncated ? { truncated: true } : {}) });
-      }
+      // route_preview (P1-14), delegate (P1-08) and submit_result (routing/delegate-internal.ts).
+      const delegateReply = await delegateInternal(method, path, readInternalBody, internalCapability, internalSender);
+      if (delegateReply) return json(res, delegateReply.status, delegateReply.body);
       if (method === "POST" && path === "/api/internal/create-bot") {
         const body = await readInternalBody();
         const chief = internalSender;

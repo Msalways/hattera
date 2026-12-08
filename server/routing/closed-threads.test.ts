@@ -16,6 +16,9 @@ import { describe, expect, it } from "vitest";
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (path: string) => readFileSync(join(SERVER, path), "utf8");
 const runtime = read("runtime.ts");
+/** routing/delegate-internal.ts holds route_preview, delegate and
+ * submit_result, called from runtime.ts's internal block. */
+const delegateInternal = read("routing/delegate-internal.ts");
 
 /** The source of a function declared as `function name(` or `async function
  * name(`, up to the next top-level declaration. */
@@ -102,9 +105,10 @@ const INTERNAL_ROUTES: Record<string, { guarded: true } | { guarded: false; why:
 
 describe("a closed room thread is read-only for bots (plan open point 8)", () => {
   it("every internal route is placed: a new one must say how it stands to a closed thread", () => {
-    const found = new Set([...runtime.matchAll(/"(\/api\/internal\/[\w/-]+)"/g)].map((match) => match[1]!).filter((route) => route !== "/api/internal/"));
+    const found = new Set([runtime, delegateInternal].flatMap((source) => [...source.matchAll(/"(\/api\/internal\/[\w/-]+)"/g)].map((match) => match[1]!))
+      .filter((route) => route !== "/api/internal/"));
     expect([...found].filter((route) => !(route in INTERNAL_ROUTES)), "unplaced internal routes").toEqual([]);
-    expect(Object.keys(INTERNAL_ROUTES).filter((route) => !found.has(route)), "routes listed here that runtime.ts no longer has").toEqual([]);
+    expect(Object.keys(INTERNAL_ROUTES).filter((route) => !found.has(route)), "routes listed here that the server no longer has").toEqual([]);
   });
 
   it.each(Object.entries(INTERNAL_ROUTES).filter(([, place]) => place.guarded).map(([route]) => route))("%s asks the check before it writes", (route) => {
@@ -174,7 +178,9 @@ describe("a closed room thread is read-only for bots (plan open point 8)", () =>
     expect(functionBody(discussions, "workThread")).toContain("requireWritableThread(");
     expect(functionBody(discussions, "closeDiscussion")).toContain("workThread(");
     expect(functionBody(read("routing/room-thread-runs.ts"), "checkDelegateSource")).toContain("roomThreadWritable(");
-    expect(routeBlock("/api/internal/delegate")).toContain("checkDelegateSource(");
+    const delegate = delegateInternal.slice(delegateInternal.indexOf("async function delegate("), delegateInternal.indexOf("async function submitResult("));
+    expect(delegate).toContain("checkDelegateSource(");
+    expect(delegateInternal).toMatch(/path === "\/api\/internal\/delegate"\) return delegate\(/);
     // create_room_thread opens a new, open thread; closed threads do not
     // count toward the room's cap.
     expect(functionBody(threads, "openWorkThreads")).toContain('record.status === "open"');
