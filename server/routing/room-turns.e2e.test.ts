@@ -290,4 +290,63 @@ posixOnly("group turns on a per-run selection (P1-21)", () => {
     const now = await state();
     for (const bot of [alpha, bravo]) expect(now.bots.find((candidate) => candidate.id === bot.id)?.modelSelection).toMatchObject({ instanceId: "gated", model: m0 });
   }, 120_000);
+  it("an override that cannot be read stops the turn with a line in its thread, never runs the default, and the owner sees the failure and its recovery", async () => {
+    const [m0, m1] = (await pool()).entries.filter((entry) => entry.instanceId === "gated" && entry.status === "in_pool").map((entry) => entry.model);
+    const charlie = await createBot("Charlie", m0!);
+    const delta = await createBot("Delta", m0!);
+    const created = await api("POST", "/api/groups", {
+      name: "Store room", memberIds: [charlie.id, delta.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: charlie.id } },
+    });
+    expect(created.status).toBe(201);
+    const group = created.body.group as { id: string; threadId: string };
+    const thread = group.threadId;
+    // Turns here finish at once: nothing is held.
+    release("peer");
+    release(thread);
+    const runsHere = () => roomRuns().filter((run) => run.thread_id === thread);
+    const lines = async () => ((await api("GET", `/api/threads/${thread}/messages?limit=200`)).body.messages as any[]).map((message) => String(message.tool?.name ?? ""));
+    const quiet = async () => {
+      await expect.poll(async () => {
+        const room = (await state()).groups.find((candidate) => candidate.id === group.id);
+        return Boolean(room?.working) || Boolean(room?.busyBotId);
+      }, { timeout: 20_000 }).toBe(false);
+      await expect.poll(() => runsHere().filter((run) => run.status === "running").length, { timeout: 20_000 }).toBe(0);
+    };
+    const say = async (text: string) => {
+      const sent = await api("POST", `/api/groups/${group.id}/messages`, { text, threadId: thread });
+      expect(sent.status, JSON.stringify(sent.body)).toBeLessThan(300);
+    };
+    expect((await api("PUT", `/api/routing/rooms/${thread}/overrides/${delta.id}`, { selection: { instanceId: "gated", model: m1 } })).status).toBe(200);
+
+    // hattera.db cannot read the overrides (their table hidden): Delta's
+    // turn does not run, on its default or at all, and its thread says why.
+    const db = new DatabaseSync(join(data, "hattera.db"), { timeout: 5_000 });
+    try {
+      db.exec("ALTER TABLE room_thread_overrides RENAME TO room_thread_overrides_hidden");
+      rmSync(join(gates, `${thread}.json`), { force: true });
+      await say("@Delta what do you think?");
+      await expect.poll(async () => (await lines()).some((line) => line.includes("Delta's turn did not run: Hattera could not read the model override of thread")), { timeout: 20_000 }).toBe(true);
+      await quiet();
+      expect(runsHere().filter((run) => run.bot_id === delta.id)).toEqual([]);
+      expect(argvOf(thread)).toBeUndefined();
+      const failing = await api("GET", "/api/routing/health");
+      expect(failing.status).toBe(200);
+      expect(failing.body).toMatchObject({ status: "failing", lastOperation: "room-plan", lastKind: "must", failingOperations: expect.arrayContaining(["room-plan"]) });
+      expect(failing.body.lastMessage).toContain("room_thread_overrides");
+    } finally {
+      db.exec("ALTER TABLE room_thread_overrides_hidden RENAME TO room_thread_overrides");
+      db.close();
+    }
+
+    // Readable again: the next turn runs on the owner's override, and the
+    // owner sees the spine has recovered.
+    await say("@Delta and now?");
+    await expect.poll(() => runsHere().filter((run) => run.bot_id === delta.id).length, { timeout: 20_000 }).toBe(1);
+    await quiet();
+    expect(runsHere().filter((run) => run.bot_id === delta.id).map((run) => [run.selection_source, run.requested.model, run.status]))
+      .toEqual([["owner_override", m1, "succeeded"]]);
+    const recovered = (await api("GET", "/api/routing/health")).body;
+    expect(recovered).toMatchObject({ status: "recovered", failingOperations: [] });
+    expect(recovered.recoveredAt).toBeGreaterThanOrEqual(recovered.lastFailureAt);
+  }, 120_000);
 });

@@ -23,6 +23,7 @@ import { createRouteDecisionStore, type RouteDecisionStore } from "./route-decis
 import type { QuotaHeadroom } from "./router.ts";
 import { createRunStore, type Run, type RunStore } from "./runs.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
+import { recordSpineFailure, recordSpineSuccess, resetSpineHealth, type SpineFailureKind, type SpineOperation } from "./spine-health.ts";
 
 /** What a usage row records about the model that ran (P1-06). */
 export interface UsageRunFields extends ActualModel {
@@ -86,6 +87,7 @@ export function startRoutingSpine(options: {
 }): RoutingSpine {
   if (current) throw new Error("The routing spine is already started.");
   const hdb = openHdb({ dataDir: options.dataDir, appVersion: options.appVersion });
+  resetSpineHealth();
   try {
     const runs = createRunStore(hdb);
     const interrupted = runs.interruptStale();
@@ -133,67 +135,112 @@ export function currentRoutingSpine(): RoutingSpine | null {
   return current;
 }
 
-/** Runtime hook for session.started. A no-op while the spine is off. The
- * record is bookkeeping and must never fail the turn it describes, so a
- * store failure is logged, not thrown. */
+// ── Hooks ──────────────────────────────────────────────────────────────
+// Each hook is a no-op while the spine is off (it returns `whileOff`) and
+// reads or writes hattera.db through `guarded`, which records every failure
+// in the spine's health (spine-health.ts, GET /api/routing/health, shown at
+// the top of Settings, Model routing). Each use is classified, and the
+// reason is written beside it:
+//
+// - "must": a failure would let a frozen selection or the owner's override
+//   be ignored, or a run go unrecorded. It throws a SpineStoreError, and the
+//   operation fails where its caller shows it (a room turn posts the reason
+//   in its own thread, a turn start fails with it).
+// - "may": bookkeeping that cannot change what model runs. It goes on with
+//   `whileOff` as its fallback; the failure is still recorded.
+//
+// guarded-uses.test.ts fails when a use is added without a classification.
+
+/** A hattera.db read or write behind a "must" hook failed: the operation
+ * fails instead of going on without the spine. */
+export class SpineStoreError extends Error {
+  readonly operation: SpineOperation;
+  constructor(operation: SpineOperation, what: string, cause: unknown) {
+    super(`${what}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = "SpineStoreError";
+    this.operation = operation;
+  }
+}
+
+function guarded<T>(kind: SpineFailureKind, operation: SpineOperation, what: string, whileOff: T, work: (spine: RoutingSpine) => T): T {
+  if (!current) return whileOff;
+  let value: T;
+  try {
+    value = work(current);
+  } catch (error) {
+    const failure = new SpineStoreError(operation, what, error);
+    recordSpineFailure(operation, kind, failure.message);
+    console.error(`[routing-spine] ${failure.message}${kind === "may" ? " (went on without it)" : ""}`);
+    if (kind === "must") throw failure;
+    return whileOff;
+  }
+  recordSpineSuccess(operation);
+  return value;
+}
+
+/** Runtime hook for session.started. May: the record only names the model
+ * that already runs (and books it later); it never chooses one. */
 export function noteSessionStarted(event: SessionStartedModel & { threadId: string; botId?: string }): void {
-  if (!current) return;
-  try {
-    current.onSessionStarted(event);
-  } catch (error) {
-    console.error(`[routing-spine] could not record the model of thread ${event.threadId}: ${error instanceof Error ? error.message : String(error)}`);
-  }
+  guarded("may", "session-started", `could not record the model of thread ${event.threadId}`, null, (spine) => spine.onSessionStarted(event));
 }
 
-/** Fields for a usage row: none while the spine is off or nothing is known. */
+/** Fields for a usage row: none while the spine is off or nothing is known.
+ * May: a usage row booked without its run id and actual model is
+ * bookkeeping; the turn has already run. */
 export function spineUsageFields(threadId: string, botId?: string): UsageRunFields | Record<string, never> {
-  if (!current) return {};
-  try {
-    return current.usageFields(threadId, botId) ?? {};
-  } catch (error) {
-    console.error(`[routing-spine] could not read the run of thread ${threadId} for its usage row: ${error instanceof Error ? error.message : String(error)}`);
-    return {};
-  }
-}
-
-// Delegated runs (P1-08). Each hook is a no-op while the spine is off and
-// never fails the turn it describes: a store failure is logged.
-function guarded<T>(what: string, fallback: T, work: (spine: RoutingSpine) => T): T {
-  if (!current) return fallback;
-  try {
-    return work(current);
-  } catch (error) {
-    console.error(`[routing-spine] ${what}: ${error instanceof Error ? error.message : String(error)}`);
-    return fallback;
-  }
+  return guarded("may", "usage-fields", `could not read the run of thread ${threadId} for its usage row`, {}, (spine) => spine.usageFields(threadId, botId) ?? {});
 }
 
 /** A thread a delegated run owns keeps the run's frozen selection: nothing
- * may move it to the bot's model (healThreadModel). */
+ * may move it to the bot's model (healThreadModel). Must: answering "no"
+ * when the store cannot be read would let the heal or a fallback move a
+ * delegated run off its frozen selection. */
 export function spineOwnsThread(threadId: string): boolean {
-  return guarded(`could not read the run of thread ${threadId}`, false, (spine) => spine.delegations.owning(threadId) !== null);
+  return guarded("must", "owns-thread", `could not read the run of thread ${threadId}`, false, (spine) => spine.delegations.owning(threadId) !== null);
 }
 
-/** The run id of this worker's live delegated run in the thread, if any. */
+/** The spine chooses this turn's model (a delegated run's frozen selection,
+ * or the lead's), so no bot fallback chain or automatic recovery applies.
+ * Must: answering "no" when the store cannot be read would let automatic
+ * recovery move the turn to a backup model. */
+export function spineChoosesTurn(threadId: string, botId: string, chiefBotIds: readonly string[]): boolean {
+  return guarded("must", "selects-turn", `could not read who chooses the model of thread ${threadId}`, false,
+    (spine) => spine.delegations.owning(threadId) !== null || spine.leadTurns.routes(botId, { chiefBotIds: [...chiefBotIds] }));
+}
+
+/** The run id of this worker's live delegated run in the thread, if any.
+ * Must: without it the worker's turn would start as a plain turn, with no
+ * submit_result and nothing recorded on its run. */
 export function delegatedRunFor(threadId: string, botId: string): string | null {
-  return guarded(`could not read the run of thread ${threadId}`, null, (spine) => spine.delegations.live(threadId, botId)?.id ?? null);
+  return guarded("must", "delegated-run", `could not read the run of thread ${threadId}`, null, (spine) => spine.delegations.live(threadId, botId)?.id ?? null);
 }
 
-/** A delegated thread's worker turn is about to be dispatched. */
+/** A delegated thread's worker turn is about to be dispatched. Must: a run
+ * left queued (or waiting) while its turn runs is not recorded as running,
+ * so it would hold no slot and read as never started. */
 export function noteDelegatedRunStarting(threadId: string): void {
-  guarded(`could not start the run of thread ${threadId}`, null, (spine) => spine.delegations.starting(threadId));
+  guarded("must", "run-starting", `could not start the run of thread ${threadId}`, null, (spine) => spine.delegations.starting(threadId));
 }
 
-/** The tokens a turn used, for its delegated run's result. */
+/** The tokens a turn used, for its delegated run's result. May: a count on
+ * the run; the usage ledger books the same tokens on its own. */
 export function noteRunTokens(threadId: string, botId: string, input: number, output: number): void {
-  guarded(`could not count the tokens of thread ${threadId}`, undefined, (spine) => spine.delegations.noteTokens(threadId, botId, input, output));
+  guarded("may", "run-tokens", `could not count the tokens of thread ${threadId}`, undefined, (spine) => spine.delegations.noteTokens(threadId, botId, input, output));
 }
 
 /** A delegated worker's turn ended: what the lead reads instead of the raw
  * reply, a recovery to carry out (P1-16), or null when the thread is no
- * delegated run. */
+ * delegated run. Must: the run's end would not be recorded, and the lead
+ * would read the raw reply as if no run were behind it. The turn has
+ * already ended, so the failure reaches the lead as the run's failed result
+ * instead of a throw at turn end. */
 export function settleDelegatedRun(threadId: string, outcome: WorkerOutcome): Settled | null {
-  return guarded(`could not finish the run of thread ${threadId}`, null, (spine) => spine.delegations.settle(threadId, outcome));
+  try {
+    return guarded("must", "run-settle", `could not finish the run of thread ${threadId}`, null, (spine) => spine.delegations.settle(threadId, outcome));
+  } catch (error) {
+    if (!(error instanceof SpineStoreError)) throw error;
+    return { ok: false, reply: "", failure: `The delegated run's result could not be recorded, so it is not reported as done. ${error.message}` };
+  }
 }
 
 let handoffRunEnded: ((run: Run) => void) | null = null;
@@ -204,9 +251,11 @@ export function onHandoffRunEnded(listener: (run: Run) => void): void {
   handoffRunEnded = listener;
 }
 
-/** A handoff reached a terminal receipt; one that never ran ends its run. */
+/** A handoff reached a terminal receipt; one that never ran ends its run.
+ * May: the handoff has already ended and its receipt is the lead's answer;
+ * no turn runs on the run, and the boot pass ends a run left open. */
 export function noteHandoffEnded(handoffId: string, status: string, why: string | undefined): void {
-  const ended = guarded(`could not end the run of handoff ${handoffId}`, null, (spine) => spine.delegations.handoffEnded(handoffId, status, why));
+  const ended = guarded("may", "handoff-ended", `could not end the run of handoff ${handoffId}`, null, (spine) => spine.delegations.handoffEnded(handoffId, status, why));
   if (ended) handoffRunEnded?.(ended);
 }
 
@@ -214,9 +263,11 @@ export function noteHandoffEnded(handoffId: string, status: string, why: string 
  * instance marks that account limited (until `resetsAt` when the engine
  * reported one) and asks for a fresh allowance read. A delegated run in the
  * thread keeps the engine's words, and whether it could not even start
- * (`setup`), for the failure table (P1-16). */
+ * (`setup`), for the failure table (P1-16). May: the turn has already
+ * failed and says so in its thread; settle then classifies the run from the
+ * turn's own failure text, and the allowance reader still learns the limit. */
 export function noteTurnError(error: { instanceId?: string; threadId: string; message: string; resetsAt?: number | null; setup?: boolean }): void {
-  guarded(`could not record the error of thread ${error.threadId}`, undefined, (spine) => {
+  guarded("may", "turn-error", `could not record the error of thread ${error.threadId}`, undefined, (spine) => {
     spine.delegations.noteError(error.threadId, { message: error.message, setup: error.setup === true });
     if (!error.instanceId || !isQuotaFailure(error.message)) return;
     spine.quota.recordLimitError(error.instanceId, { message: error.message, resetsAt: error.resetsAt ?? null });
@@ -228,54 +279,64 @@ export function noteTurnError(error: { instanceId?: string; threadId: string; me
 // default exactly as before and no run is recorded.
 
 /** What this bot's turn in the group thread runs on: the owner's override,
- * else the lead's ask when there is one, else the bot's default. Without an
- * ask, the bot's default as well while the spine is off or its store cannot
- * be read. With an ask (1b-04) nothing falls back: a store that cannot be
- * read throws, and the ask fails back to the lead. */
+ * else the lead's ask when there is one, else the bot's default (always the
+ * default while the spine is off, unless there is an ask: an ask needs the
+ * spine). Must: a store that cannot be read throws, so an owner's override
+ * or the lead's ask is never skipped for the bot's default; the turn does
+ * not run and says why in its thread. */
 export function planRoomTurn(threadId: string, botId: string, botDefault: ModelSelection, leadAsk?: LeadAsk): RoomTurnPlan {
-  if (leadAsk) {
-    if (!current) throw new Error("the routing spine is off");
-    return current.roomTurns.plan(threadId, botId, botDefault, leadAsk);
-  }
-  const fallback: RoomTurnPlan = { selection: { ...botDefault }, source: "bot_default" };
-  return guarded(`could not read the model override of thread ${threadId}`, fallback, (spine) => spine.roomTurns.plan(threadId, botId, botDefault));
+  if (leadAsk && !current) throw new Error("the routing spine is off");
+  return guarded("must", "room-plan", `could not read the model override of thread ${threadId}`, { selection: { ...botDefault }, source: "bot_default" },
+    (spine) => spine.roomTurns.plan(threadId, botId, botDefault, leadAsk));
 }
+
+/** The line a room turn posts in its own thread when planRoomTurn failed. */
+export const roomPlanFailedText = (botName: string, why: string) =>
+  `${botName}'s turn did not run: Hattera ${why}. ${botName}'s own model was not used in its place; Settings, AI, Model routing shows when this is working again.`;
 
 /** The room turn is dispatched: its run, frozen on the plan's selection,
  * and the engine session it runs in (its own, keyed by the run id, with
  * `ownSession`; else none, the thread's), or null while the spine is off.
- * A turn answering a lead's ask (1b-04) must have its run: a store failure
- * throws instead of the turn running unrecorded. */
+ * Must: a store failure throws instead of the turn running unrecorded, on a
+ * selection nothing holds it to. */
 export function startRoomRun(threadId: string, botId: string, plan: RoomTurnPlan, options: { ownSession: boolean }): { runId: string; sessionKey: string | null } | null {
-  const start = (spine: RoutingSpine) => {
+  if (plan.askNodeId && !current) throw new Error("the routing spine is off");
+  const started = guarded("must", "room-run-start", `could not start the room run of thread ${threadId}`, null, (spine) => {
     const run = spine.roomTurns.start(threadId, botId, plan, options);
     return run ? { runId: run.id, sessionKey: run.sessionKey } : null;
-  };
-  if (plan.askNodeId) {
-    if (!current) throw new Error("the routing spine is off");
-    const started = start(current);
-    if (!started) throw new Error(`the lead's ask ${plan.askNodeId} has no model to run on`);
-    return started;
-  }
-  return guarded(`could not start the room run of thread ${threadId}`, null, start);
+  });
+  // A turn answering a lead's ask (1b-04) must have its run.
+  if (plan.askNodeId && !started) throw new Error(`the lead's ask ${plan.askNodeId} has no model to run on`);
+  return started;
 }
 
 /** The room turn ended with this outcome (and why, when the outcome alone
- * does not say). */
+ * does not say). May: the turn has already ended, so there is nothing left
+ * to fail; a run left running is ended by the next boot pass. */
 export function endRoomRun(runId: string, outcome: string, reason?: string): void {
-  guarded(`could not end room run ${runId}`, null, (spine) => spine.roomTurns.end(runId, outcome, reason));
+  guarded("may", "room-run-end", `could not end room run ${runId}`, null, (spine) => spine.roomTurns.end(runId, outcome, reason));
 }
 
 /** Per-bot capacity (P1-22): the sessions this bot's running runs hold. A
- * waiting run holds none. Empty while the spine is off. */
+ * waiting run holds none. Empty while the spine is off. May: capacity is
+ * read on every admission and status read; a miss can let one more session
+ * start, never change the model any turn runs on. */
 export function runningRunSessions(botId: string): string[] {
-  return guarded(`could not read the running runs of bot ${botId}`, [], (spine) => spine.runs.runningSessions(botId));
+  return guarded("may", "running-sessions", `could not read the running runs of bot ${botId}`, [], (spine) => spine.runs.runningSessions(botId));
 }
 
-/** The selection a usage row of this bot's room turn is booked to: its
- * run's, or null when no room run is live (the spine is off). */
+/** The selection this bot's room turn runs on: its run's, or null when no
+ * room run is live (or the spine is off). Must: routing reads it as the
+ * requester's selection (vendor neutrality), so the bot's default in its
+ * place could change what model a delegation or an ask is routed to. */
 export function roomRunSelection(threadId: string, botId: string): ModelSelection | null {
-  return guarded(`could not read the room run of thread ${threadId}`, null, (spine) => spine.roomTurns.liveSelection(threadId, botId));
+  return guarded("must", "room-run-selection", `could not read the room run of thread ${threadId}`, null, (spine) => spine.roomTurns.liveSelection(threadId, botId));
+}
+
+/** roomRunSelection for a usage row of this bot's room turn. May: the turn
+ * has run; a row booked to the bot's default is bookkeeping. */
+export function roomRunUsageSelection(threadId: string, botId: string): ModelSelection | null {
+  return guarded("may", "room-usage-selection", `could not read the room run of thread ${threadId} for its usage row`, null, (spine) => spine.roomTurns.liveSelection(threadId, botId));
 }
 
 export function stopRoutingSpine(): void {

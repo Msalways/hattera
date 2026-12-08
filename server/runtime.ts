@@ -563,7 +563,7 @@ import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
   currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, stopRoutingSpine, type RoutingSpine,
-  endRoomRun, onHandoffRunEnded, planRoomTurn, roomRunSelection, runningRunSessions, startRoomRun,
+  endRoomRun, onHandoffRunEnded, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, roomPlanFailedText,
 } from "./routing/spine.ts";
 import { endWhenStopped, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurnPlan } from "./routing/room-turns.ts";
 import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
@@ -719,6 +719,8 @@ import {
   admitLeadAsk, askFailedText, askSelectionProblem, capacityWaitExpiredText, leadAskOf, parseAskRouting, ROUTING_OUTSIDE_ASK, type RoutedAsk,
 } from "./routing/room-asks.ts";
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
+import { createRoutingHealthRoutes } from "./routes/routing-health.ts";
+import { spineHealth } from "./routing/spine-health.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
 import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts";
 import { createTokenLedgerRoutes } from "./routes/token-ledger.ts";
@@ -9321,7 +9323,7 @@ bus.subscribe((event: RuntimeEvent) => {
         // P1-21: booked to the room run's frozen selection (its id and the
         // actual model come with spineUsageFields); the bot's default only
         // while the spine is off.
-        const selection = roomRunSelection(event.threadId, speaker.botId) ?? speakingBot?.modelSelection;
+        const selection = roomRunUsageSelection(event.threadId, speaker.botId) ?? speakingBot?.modelSelection;
         const promptBytes = turnPromptBytes.get(event.threadId);
         turnPromptBytes.delete(event.threadId);
         bookTurnUsage({
@@ -10250,7 +10252,14 @@ const runDelegatedTurn: DelegationRunner = (toBotId, rawText, commsDepth, source
         tool: failedTurnTool(`delegation to @${bot?.name ?? toBotId} could not start — ${why}`),
       });
     };
-    if (targetThreadId) noteDelegatedRunStarting(targetThreadId);
+    // A run that cannot be marked running does not start: its turn would
+    // run with the run still queued in hattera.db.
+    try {
+      if (targetThreadId) noteDelegatedRunStarting(targetThreadId);
+    } catch (error) {
+      reportStartFailure(error);
+      return Promise.resolve();
+    }
     return startTurn(toBotId, text, {
       threadId: targetThreadId,
       commsDepth,
@@ -18024,10 +18033,18 @@ function leadTurnFor(botId: string, threadId: string): LeadTurn | null {
   }
 }
 /** The spine chooses this turn's model (a delegated run's frozen selection,
- * or the lead's), so no bot fallback chain or automatic recovery applies. */
+ * or the lead's), so no bot fallback chain or automatic recovery applies.
+ * When hattera.db cannot say (recorded in the spine's health), it fails
+ * closed: the turn is taken as the spine's, so nothing moves it to a backup
+ * model. It is read inside a failed turn's cleanup, where a throw would
+ * strand the thread. */
 function spineSelectsTurn(botId: string, threadId: string): boolean {
-  const spine = currentRoutingSpine();
-  return Boolean(spine) && (spineOwnsThread(threadId) || spine!.leadTurns.routes(botId, { chiefBotIds: chiefBotIds() }));
+  try {
+    return spineChoosesTurn(threadId, botId, chiefBotIds());
+  } catch (error) {
+    if (error instanceof SpineStoreError) return true;
+    throw error;
+  }
 }
 /** The selection a lead runs on in its conversation, for vendor neutrality. */
 /** The selection the lead's turn runs on: its thread's own, the room run's
@@ -18063,7 +18080,16 @@ function isWorkThread(threadId: string): boolean {
  * owner's override wins. An ask that cannot be read, or whose selection
  * cannot run now, fails back to the lead: never the bot's default. */
 function roomTurnPlanFor(threadId: string, bot: BotRecord, handoffId: string | undefined): { ok: true; plan: RoomTurnPlan } | { ok: false; error: string } {
-  if (!handoffId || !roomHandoffs.nodes.get(handoffId)?.ask) return { ok: true, plan: planRoomTurn(threadId, bot.id, bot.modelSelection) };
+  if (!handoffId || !roomHandoffs.nodes.get(handoffId)?.ask) {
+    // An owner's override that cannot be read stops the turn: it never runs
+    // on the bot's default in the override's place.
+    try {
+      return { ok: true, plan: planRoomTurn(threadId, bot.id, bot.modelSelection) };
+    } catch (error) {
+      if (!(error instanceof SpineStoreError)) throw error;
+      return { ok: false, error: roomPlanFailedText(bot.name, error.message) };
+    }
+  }
   let plan: RoomTurnPlan;
   let problem: string | null;
   try {
@@ -18107,6 +18133,8 @@ function roomThreadToolsMounted(botId: string): boolean {
 const roomThreadInternal = createRoomThreadInternal({ host: roomThreadHost, discussions: discussionHost, leadBots: roomLeadBots,
   sourceOk: (botId, threadId) => Boolean(connectorThread(botId, threadId)) });
 ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range),
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+ROUTES.push(createRoutingHealthRoutes({ health: () => (currentRoutingSpine() ? spineHealth() : null),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createRoutingReportRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range), chiefBotIds,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
