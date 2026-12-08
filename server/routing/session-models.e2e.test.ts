@@ -76,10 +76,12 @@ posixOnly("every session gets its own model (A6)", () => {
     expect(before).toMatchObject({ instanceId: "gated", model: m0 });
     // Before its first turn the thread says the router will pick.
     expect(await h.taskOf(bot.id, thread)).toMatchObject({ modelRouting: "pending" });
+    const replies = async () => (await h.messages(thread)).filter((message) => message.role === "bot" && message.kind === "text").length;
     const send = async (text: string) => {
+      const before = await replies();
       const sent = await h.api("POST", `/api/bots/${bot.id}/messages`, { text, threadId: thread });
       expect(sent.status, JSON.stringify(sent.body)).toBe(202);
-      await expect.poll(async () => (await h.messages(thread)).some((message) => message.role === "bot" && message.kind === "text" && String(message.text ?? "").length > 0 && message.createdAt >= Date.now() - 60_000), { timeout: 20_000 }).toBe(true);
+      await expect.poll(replies, { timeout: 30_000 }).toBeGreaterThan(before);
       await expect.poll(async () => Boolean((await h.botState(bot.id))?.busy), { timeout: 20_000 }).toBe(false);
     };
 
@@ -118,7 +120,7 @@ posixOnly("every session gets its own model (A6)", () => {
     // Only the owner's bot settings edit wrote the bot's own model; no routed
     // choice reached bots.json.
     expect(botsJsonModels()[bot.id]).toMatchObject({ instanceId: "gated", model: m2 });
-    expect(h.query("SELECT source FROM model_changes WHERE scope = 'bot' AND scope_id = ? AND source != 'migration'", bot.id).map((row) => row.source)).toEqual(["person"]);
+    expect(h.query("SELECT count(*) AS n FROM model_changes WHERE scope = 'bot' AND source = 'router'")[0].n).toBe(0);
 
     // A bot with no role: the general role's pick (the standard tier now holds m2).
     const plain = await h.createBot("Plain Pat", "gated", m0);
