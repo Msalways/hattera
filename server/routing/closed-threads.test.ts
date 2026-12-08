@@ -19,6 +19,7 @@ const runtime = read("runtime.ts");
 /** routing/delegate-internal.ts holds route_preview, delegate and
  * submit_result, called from runtime.ts's internal block. */
 const delegateInternal = read("routing/delegate-internal.ts");
+const chiefThreadControl = read("routes/chief-thread-control.ts");
 
 /** The source of a function declared as `function name(` or `async function
  * name(`, up to the next top-level declaration. */
@@ -105,7 +106,7 @@ const INTERNAL_ROUTES: Record<string, { guarded: true } | { guarded: false; why:
 
 describe("a closed room thread is read-only for bots (plan open point 8)", () => {
   it("every internal route is placed: a new one must say how it stands to a closed thread", () => {
-    const found = new Set([runtime, delegateInternal].flatMap((source) => [...source.matchAll(/"(\/api\/internal\/[\w/-]+)"/g)].map((match) => match[1]!))
+    const found = new Set([runtime, delegateInternal, chiefThreadControl].flatMap((source) => [...source.matchAll(/"(\/api\/internal\/[\w/-]+)"/g)].map((match) => match[1]!))
       .filter((route) => route !== "/api/internal/"));
     expect([...found].filter((route) => !(route in INTERNAL_ROUTES)), "unplaced internal routes").toEqual([]);
     expect(Object.keys(INTERNAL_ROUTES).filter((route) => !found.has(route)), "routes listed here that the server no longer has").toEqual([]);
