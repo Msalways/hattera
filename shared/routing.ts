@@ -419,7 +419,7 @@ export interface TaskCard {
   openQuestions: string[];
 }
 
-export const TASK_CARD_LIMITS = { brief: 4_000, doneCheck: 1_000, openQuestions: 10, openQuestion: 300, closeNote: 500 } as const;
+export const TASK_CARD_LIMITS = { brief: 4_000, doneCheck: 1_000, openQuestions: 10, openQuestion: 300, closeNote: 500, discussionOutcome: 4_000 } as const;
 
 /** One room thread as the owner's view shows it. `recorded` is false for a
  * thread with no row (an open `overview`). */
@@ -452,6 +452,32 @@ export interface RoomThreadWireFields {
   status: RoomThreadStatus;
   hasCard: boolean;
   cardVersion: number;
+  /** The thread's discussion while one is open or waits for the owner
+   * (1b-05); absent otherwise. */
+  discussion?: RoomDiscussionState;
+}
+
+// ── Discussion budget (phase 1b, 1b-05) ─────────────────────────────
+
+/** Rounds a discussion starts with, and rounds the owner's grant adds. */
+export const DISCUSSION_ROUNDS = { budget: 3, grant: 3 } as const;
+
+/** How a lead ends a discussion with close_discussion. */
+export type DiscussionOutcome = "decided" | "ask_owner";
+
+/** A thread's live discussion: rounds that ran out of its budget. */
+export interface RoomDiscussionState {
+  discussionId: string;
+  status: "open" | "waiting_owner";
+  roundsUsed: number;
+  budget: number;
+}
+
+/** The mark on the lead's message that ends a discussion: its decision, or
+ * its question to the owner. */
+export interface DiscussionMark {
+  discussionId: string;
+  outcome: DiscussionOutcome;
 }
 
 // ── Delegated runs from a room thread (phase 1b, 1b-07) ──────────────

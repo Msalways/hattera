@@ -3,8 +3,9 @@
 //   create_room_thread  open a task, decision or question thread with a card
 //   update_task_card    replace an open thread's card
 //   close_room_thread   move a thread to the room's Closed list
+//   close_discussion    end a thread's discussion: decide, or ask the owner (1b-05)
 //
-// These three are the lead's whole surface for room threads. They are shown
+// These four are the lead's whole surface for room threads. They are shown
 // only while the harness says so (OMB_TASK_THREADS: features.taskThreads is
 // on with the routing spine, and the bot is bound to the lead role); the
 // server checks every call again (server/routing/room-thread-internal.ts).
@@ -75,12 +76,25 @@ export const ROOM_THREAD_TOOLS = [
       required: ["thread_id"],
     },
   },
-  // close_discussion (1b-05) joins here.
+  {
+    name: "close_discussion",
+    description: "End the discussion in a task, decision or question thread you lead. decided: your decision is posted as your message and kept as the thread's decision. ask_owner: your question is posted and the person is notified; their reply comes to you. A discussion has 3 rounds of asks; decide as soon as the evidence allows.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        thread_id: { type: "string", description: "The thread." },
+        outcome: { type: "string", enum: ["decided", "ask_owner"] },
+        text: { type: "string", minLength: 1, maxLength: TASK_CARD_LIMITS.discussionOutcome, description: "The decision and why, or the question for the person." },
+      },
+      required: ["thread_id", "outcome", "text"],
+    },
+  },
 ];
 
 const NAMES = new Set(ROOM_THREAD_TOOLS.map((tool) => tool.name));
 
-/** The tools a turn is shown: all three while the harness mounts them. */
+/** The tools a turn is shown: all four while the harness mounts them. */
 export function roomThreadTools(profile: CatalogProfile): typeof ROOM_THREAD_TOOLS {
   return profile.taskThreads === true && profile.routingSpine === true ? ROOM_THREAD_TOOLS : [];
 }
@@ -117,6 +131,13 @@ export async function callRoomThreadTool(name: string, args: Json, context: Tool
     const { ok, body: r } = await apiResponse(`${path}/card`, { method: "POST", body: JSON.stringify({ card: cardBody(args.card) ?? {} }) });
     if (!ok || r.error) return { text: `Couldn't update that card: ${String(r.error ?? "unknown reason")}`, isError: true };
     return { text: `Card of #${short(r.title)} updated (version ${String(r.cardVersion)}).` };
+  }
+  if (name === "close_discussion") {
+    const { ok, body: r } = await apiResponse(`${path}/discussion`, { method: "POST", body: JSON.stringify({ outcome: args.outcome, text: args.text }) });
+    if (!ok || r.error) return { text: `Couldn't close that discussion: ${String(r.error ?? "unknown reason")}`, isError: true };
+    return { text: r.outcome === "decided"
+      ? `Decision posted in #${short(r.title)} and kept. The next ask there opens a new discussion.`
+      : `Question posted in #${short(r.title)}; the person is notified. End your turn: their reply comes to you.` };
   }
   const { ok, body: r } = await apiResponse(`${path}/close`, { method: "POST", body: JSON.stringify(typeof args.note === "string" ? { note: args.note } : {}) });
   if (!ok || r.error) return { text: `Couldn't close that thread: ${String(r.error ?? "unknown reason")}`, isError: true };

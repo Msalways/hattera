@@ -97,6 +97,37 @@ describe("TaskCardPanel", () => {
   });
 });
 
+describe("the discussion line (1b-05)", () => {
+  const discussion = { discussionId: "d-1", status: "open" as const, roundsUsed: 3, budget: 3 };
+
+  it("reads the discussion from the wire task, and nothing that is not one", () => {
+    expect(roomThreadFields({ kind: "task", status: "open", hasCard: true, cardVersion: 1, discussion })).toMatchObject({ discussion });
+    expect(roomThreadFields({ kind: "task", status: "open", hasCard: true, cardVersion: 1, discussion: { status: "decided" } })).not.toHaveProperty("discussion");
+  });
+
+  it("shows the round and the owner's grant, and sends the grant", async () => {
+    server.handle = (path, method) => {
+      if (method === "GET") return { groupId: "room-1", threads: [thread()] } satisfies RoomThreadsResponse;
+      if (method === "POST" && path === "/api/routing/rooms/room-1/threads/thread-t/discussion/grant") return { discussion: { ...discussion, budget: 6 } };
+      throw new Error(`unexpected ${method} ${path}`);
+    };
+    await act(async () => root.render(createElement(TaskCardPanel, { groupId: "room-1", threadId: "thread-t",
+      fields: { kind: "task", status: "open", hasCard: true, cardVersion: 1, discussion: { ...discussion, status: "waiting_owner" } } })));
+    const line = host.querySelector("[data-discussion='d-1']")!;
+    expect(line.querySelector("[data-discussion-round]")?.textContent).toBe("Round 3 of 3");
+    expect(line.textContent).toContain("The lead is waiting for your answer");
+    const grant = [...line.querySelectorAll("button")].find((button) => button.textContent === "Grant 3 more rounds")!;
+    await act(async () => grant.click());
+    expect(server.calls.at(-1)).toEqual({ path: "/api/routing/rooms/room-1/threads/thread-t/discussion/grant", method: "POST", body: undefined });
+  });
+
+  it("shows no discussion line without a discussion", async () => {
+    server.handle = () => ({ groupId: "room-1", threads: [thread()] });
+    await act(async () => root.render(createElement(TaskCardPanel, { groupId: "room-1", threadId: "thread-t", fields: { kind: "task", status: "open", hasCard: true, cardVersion: 1 } })));
+    expect(host.querySelector("[data-discussion]")).toBeNull();
+  });
+});
+
 describe("ClosedThreadList", () => {
   it("hides closed threads until expanded", async () => {
     const onSwitch = vi.fn();

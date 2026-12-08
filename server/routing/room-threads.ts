@@ -23,6 +23,7 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   ROOM_THREAD_KINDS,
   TASK_CARD_LIMITS,
+  type RoomDiscussionState,
   type RoomThreadKind,
   type RoomThreadStatus,
   type RoomThreadView,
@@ -275,12 +276,18 @@ export function viewOf(task: { threadId: string; title: string }, record: RoomTh
  * while the records are on (`records` non-null). A store that cannot be read
  * leaves the tasks without them and says why in `error`, which the room's
  * wire state carries, so the failure is visible rather than read as
- * "every thread is an overview". */
-export function withRoomThreadFields<T extends { threadId: string }>(records: RoomThreads | null, groupId: string, tasks: T[]): { tasks: Array<T & Partial<RoomThreadWireFields>>; error?: string } {
+ * "every thread is an overview". `discussionOf` adds a thread's live
+ * discussion (1b-05). */
+export function withRoomThreadFields<T extends { threadId: string }>(records: RoomThreads | null, groupId: string, tasks: T[],
+  discussionOf?: (threadId: string) => RoomDiscussionState | undefined): { tasks: Array<T & Partial<RoomThreadWireFields>>; error?: string } {
   if (!records) return { tasks };
   try {
     const rows = new Map(records.forRoom(groupId).map((record) => [record.threadId, record]));
-    return { tasks: tasks.map((task) => ({ ...task, ...wireFieldsOf(rows.get(task.threadId) ?? null) })) };
+    return { tasks: tasks.map((task) => {
+      const fields = wireFieldsOf(rows.get(task.threadId) ?? null);
+      const discussion = fields.kind !== "overview" ? discussionOf?.(task.threadId) : undefined;
+      return { ...task, ...fields, ...(discussion ? { discussion } : {}) };
+    }) };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     console.error(`[routing-spine] could not read the thread records of room ${groupId}: ${reason}`);

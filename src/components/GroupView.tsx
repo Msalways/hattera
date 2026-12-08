@@ -237,6 +237,7 @@ function RoomTextMessage({
   const replyGroup = useMemo(() => !user && !m.shared?.remote && botText.trim() ? replyAttachmentGroup(botText, m.attachments) : null, [user, botText, m.attachments, m.shared?.remote]);
   return (
     <div {...{ [MESSAGE_ROW]: "" }} className={cn("group flex w-full flex-col", user ? "items-end" : "items-start")}>
+      {!user && m.decision && <DecisionChip mark={m.decision} />}
       <div className={cn("flex w-full items-end gap-1.5", user ? "justify-end" : "justify-start")}>
         {user && (
           <MessageActions side="user" menu={userMessageMenu({ messageId: m.id, pin })}>
@@ -541,6 +542,18 @@ export const Transcript = memo(function Transcript({
     </>
   );
 });
+
+/** Above the lead's message that closed a discussion in a task thread
+ * (1b-05): its decision, or its question to the owner. */
+export function DecisionChip({ mark }: { mark: NonNullable<Message["decision"]> }) {
+  return (
+    <div data-decision={mark.outcome} className="mb-1 px-1">
+      <span className="rounded-full border border-hairline/50 px-1.5 text-[10.5px] font-medium text-ink-secondary">
+        {t(mark.outcome === "decided" ? "room.decision.decided" : "room.decision.askOwner")}
+      </span>
+    </div>
+  );
+}
 
 /** Under a reply in an Auto room: the decision model chose this speaker. */
 export function RoutedByLine({ routedBy }: { routedBy: NonNullable<Message["routedBy"]> }) {

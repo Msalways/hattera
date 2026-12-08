@@ -712,6 +712,7 @@ import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-override
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
 import { withRoomThreadFields, type RoomThreadHost } from "./routing/room-threads.ts";
 import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
+import { BUDGET_SPENT_LINE, discussionState, type DiscussionHost } from "./routing/discussions.ts";
 import { LEAD_ROLE } from "./routing/roles.ts";
 import {
   admitLeadAsk, askFailedText, askSelectionProblem, capacityWaitExpiredText, leadAskOf, parseAskRouting, ROUTING_OUTSIDE_ASK, type RoutedAsk,
@@ -4248,6 +4249,36 @@ const roomThreadHost: RoomThreadHost = {
     if (group) broadcast({ kind: "group", group: publicGroupState(group) });
   },
 };
+// 1b-05: discussions in room task threads. Live only with the thread
+// records: the same flag and the spine.
+const discussionHost: DiscussionHost = {
+  discussions: () => (roomThreadHost.records() ? currentRoutingSpine()?.roomDiscussions ?? null : null),
+  postOutcome: (threadId, botId, text, mark) => {
+    const bot = store.bot(botId);
+    if (!bot) throw new Error(`bot ${botId} no longer exists`);
+    const message = store.appendMessage(threadId, { role: "bot", kind: "text", text, decision: mark, from: { botId: bot.id, name: bot.name, color: bot.color } });
+    const group = store.groupByThread(threadId);
+    if (group) store.patchGroup(group.id, { unread: true });
+    return message.id;
+  },
+  notifyOwner: (groupId, threadId, botId, text) => {
+    const bot = store.bot(botId);
+    const group = store.group(groupId);
+    if (!bot || !group) return;
+    notify(buildNotification("question", bot, threadId, text, { avatarUrl: bot.avatarUrl, group: { id: group.id, name: group.name } }));
+  },
+};
+/** 1b-05: the line a lead's resume turn reads when the round that settled
+ * spent its thread's discussion budget; empty otherwise. */
+function discussionResumeLine(node: RoomHandoff): string {
+  if (!roomHandoffs.children(node.id).some(child => child.ask)) return "";
+  try {
+    const discussion = discussionHost.discussions()?.current(node.threadId);
+    return discussion && discussion.roundsUsed >= discussion.budget ? `${BUDGET_SPENT_LINE}\n\n` : "";
+  } catch (error) {
+    return `The discussion budget of this thread could not be read (${error instanceof Error ? error.message : String(error)}).\n\n`;
+  }
+}
 // Detection passes and catalog re-probes (P1-18, P1-19): a pass every few
 // minutes notices an engine that became available and probes its model list
 // then and on a schedule, so a catalog that timed out at boot fills without a
@@ -5680,7 +5711,7 @@ const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
     const parent = node.parentId ? roomHandoffs.nodes.get(node.parentId) : undefined;
     const sender = parent ? store.bot(parent.botId) : undefined;
     const result: GroupTurnOrchestration["result"] = {};
-    const brief = `${restartTurnNote(node)}${coordinationTurnText(node, resumed)}`;
+    const brief = `${restartTurnNote(node)}${resumed && group ? discussionResumeLine(node) : ""}${coordinationTurnText(node, resumed)}`;
     const liveRoster = resumed ? undefined : coordinationLiveRosterBlock(bot);
     const turnText = liveRoster ? `${brief}\n\n${liveRoster}` : brief;
     const systemInstructions = node.parentId ? coordinationSystemInstructions() : "";
@@ -5803,7 +5834,8 @@ function publicGroupState(record: GroupRecord): WireGroup {
   const currentSpeaker = groupSpeakers.get(shownThread);
   const activeWorking = groupThreadIsWorking(record.id, shownThread);
   // 1b-01: each thread's kind, status and card state while task threads are on.
-  const threads = record.dm ? null : withRoomThreadFields(roomThreadHost.records(), record.id, tasks);
+  const threads = record.dm ? null : withRoomThreadFields(roomThreadHost.records(), record.id, tasks,
+    (threadId) => discussionState(discussionHost.discussions()?.current(threadId) ?? null));
   return {
     ...group,
     tasks: threads?.tasks,
@@ -17958,7 +17990,7 @@ ROUTES.push(createRoutingRoomOverridesRoutes({ spine: () => currentRoutingSpine(
   facts: (instanceId, model) => engineFactsOf(instanceId, model),
   roomMembers: (threadId) => store.groupByThread(threadId)?.memberIds ?? null,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
-ROUTES.push(createRoutingRoomThreadsRoutes({ host: roomThreadHost,
+ROUTES.push(createRoutingRoomThreadsRoutes({ host: roomThreadHost, discussions: discussionHost,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 /** 1b-02: the bots bound to the lead role. Throws when the roles cannot be read. */
 function roomLeadBots(): readonly string[] {
@@ -18018,7 +18050,7 @@ function roomThreadToolsMounted(botId: string): boolean {
     return true;
   }
 }
-const roomThreadInternal = createRoomThreadInternal({ host: roomThreadHost, leadBots: roomLeadBots,
+const roomThreadInternal = createRoomThreadInternal({ host: roomThreadHost, discussions: discussionHost, leadBots: roomLeadBots,
   sourceOk: (botId, threadId) => Boolean(connectorThread(botId, threadId)) });
 ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
@@ -20443,6 +20475,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
                 admitted = await admitLeadAsk({ threadId: destinationThread, senderId: internalSender.id, leadBots: leads,
                   bots: targets.map(target => ({ id: target.botId, name: store.bot(target.botId)!.name })), routing: askRouting.value,
                   world: () => spineRouterWorld(spine), roles: spineRoles(spine), facts: engineFactsOf,
+                  discussion: {
+                    refusal: () => spine.roomDiscussions.askRefusal(destinationThread!, (nodeId) => {
+                      const node = roomHandoffs.nodes.get(nodeId);
+                      return Boolean(node) && !["completed", "failed", "cancelled"].includes(node!.status);
+                    }),
+                    accepted: () => { spine.roomDiscussions.noteAsk(destinationThread!); },
+                  },
                   requester: { botId: internalSender.id, selection: roomRunSelection(address.threadId, internalSender.id) ?? leadOwnSelection(internalSender, address.threadId) } });
               } catch (error) {
                 return json(res, 503, { error: `The ask could not be routed, so nothing was sent: ${error instanceof Error ? error.message : String(error)}` });
@@ -23011,6 +23050,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (!updated) return json(res, 400, { error: "a channel keeps at least one task" });
       // 1b-01: the thread's record goes with it (hattera.db keeps no orphan).
       roomThreadHost.records()?.forget(m[2]);
+      // 1b-05: and its discussions.
+      discussionHost.discussions()?.forget(m[2]);
       // 1b-07: and its links to delegated runs (the runs themselves stay).
       currentRoutingSpine()?.roomThreadRuns.forget(m[2]);
       clearTurnDigestState(m[2]);

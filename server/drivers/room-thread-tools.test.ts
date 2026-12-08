@@ -15,7 +15,7 @@ const names = (env: Record<string, string>) => availableTools(catalogProfileFrom
 
 describe("room thread tools in the catalog (1b-02)", () => {
   it("are not mounted while task threads are off", () => {
-    expect(NAMES).toEqual(["create_room_thread", "update_task_card", "close_room_thread"]);
+    expect(NAMES).toEqual(["create_room_thread", "update_task_card", "close_room_thread", "close_discussion"]);
     const offProfiles: Array<Record<string, string>> = [{ OMB_ROOM_TURN: "1" }, { OMB_ROOM_TURN: "1", OMB_ROUTING_SPINE: "1" }, { OMB_ROOM_TURN: "1", OMB_TASK_THREADS: "1" }];
     for (const env of offProfiles) {
       expect(names(env).filter((name) => NAMES.includes(name))).toEqual([]);
@@ -64,5 +64,16 @@ describe("room thread tool calls (1b-02)", () => {
     const { ctx, calls } = context(() => ({ ok: true, status: 200, body: { threadId: "thread-x", title: "Export", status: "closed" } }));
     expect((await callTool("close_room_thread", { thread_id: "thread-x", note: "shipped" }, ctx)).text).toMatch(/^Closed #Export\./);
     expect(calls).toEqual([{ path: "/api/internal/room-threads/thread-x/close", body: { note: "shipped" } }]);
+  });
+
+  it("close_discussion sends the outcome and text to the thread's discussion route (1b-05)", async () => {
+    const { ctx, calls } = context(() => ({ ok: true, status: 200, body: { threadId: "thread-x", title: "Formats", outcome: "decided", status: "decided" } }));
+    expect((await callTool("close_discussion", { thread_id: "thread-x", outcome: "decided", text: "CSV first." }, ctx)).text)
+      .toBe("Decision posted in #Formats and kept. The next ask there opens a new discussion.");
+    expect(calls).toEqual([{ path: "/api/internal/room-threads/thread-x/discussion", body: { outcome: "decided", text: "CSV first." } }]);
+    const asked = context(() => ({ ok: true, status: 200, body: { threadId: "thread-x", title: "Formats", outcome: "ask_owner", status: "waiting_owner" } }));
+    expect((await callTool("close_discussion", { thread_id: "thread-x", outcome: "ask_owner", text: "CSV or JSON?" }, asked.ctx)).text).toMatch(/^Question posted in #Formats; the person is notified\./);
+    const refused = context(() => ({ ok: false, status: 409, body: { error: "This thread is closed." } }));
+    expect(await callTool("close_discussion", { thread_id: "thread-x", outcome: "decided", text: "x" }, refused.ctx)).toEqual({ text: "Couldn't close that discussion: This thread is closed.", isError: true });
   });
 });

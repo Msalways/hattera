@@ -10,7 +10,11 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { createRoomThreadInternal, MAX_OPEN_WORK_THREADS, type RoomThreadCaller } from "./room-thread-internal.ts";
+import type { DiscussionMark } from "../../shared/routing.ts";
+import { createRoomDiscussions, type DiscussionHost } from "./discussions.ts";
+import { createRoomAsks } from "./room-asks.ts";
 import { createRoomThreads, type RoomInfo, type RoomThreadHost, type RoomThreads } from "./room-threads.ts";
+import { createRouteDecisionStore } from "./route-decisions.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
@@ -43,14 +47,22 @@ function world(options: { on?: boolean; leads?: string[] } = {}) {
     postActivity: (threadId, text, by) => lines.push([threadId, text, by]),
     changed: () => {},
   };
-  const handle = createRoomThreadInternal({ host, leadBots: () => options.leads ?? ["bot-lead", "bot-outside-lead"], sourceOk: () => true });
+  const posted: Array<[string, string, string, DiscussionMark]> = [];
+  const notified: string[] = [];
+  const store = records ? createRoomDiscussions(hdb.db, createRoomAsks(hdb.db, createRouteDecisionStore(hdb))) : null;
+  const discussions: DiscussionHost = {
+    discussions: () => store,
+    postOutcome: (threadId, botId, text, mark) => { posted.push([threadId, botId, text, mark]); return `msg-${posted.length}`; },
+    notifyOwner: (_groupId, threadId, _botId, text) => notified.push(`${threadId}: ${text}`),
+  };
+  const handle = createRoomThreadInternal({ host, discussions, leadBots: () => options.leads ?? ["bot-lead", "bot-outside-lead"], sourceOk: () => true });
   const raw = (caller: RoomThreadCaller, path: string, body: unknown) => handle("POST", path, async () => body, caller);
   const call = async (caller: RoomThreadCaller, path: string, body: unknown) => {
     const reply = await raw(caller, path, body);
     if (!reply) throw new Error(`${path} was not the room thread handler's`);
     return reply;
   };
-  return { hdb, room, lines, working, call, raw };
+  return { hdb, room, lines, working, call, raw, posted, notified };
 }
 
 const turn = (botId = "bot-lead", threadId = "thread-a"): RoomThreadCaller => ({ botId, threadId });
@@ -123,6 +135,29 @@ describe("lead room thread tools (1b-02)", () => {
     expect((await w.call(turn(), "/api/internal/room-threads/thread-zz/card", { card: CARD })).status).toBe(404);
   });
 
+  it("close_discussion (1b-05): only the lead; decided posts the decision, ask_owner posts the question and notifies; an overview is refused", async () => {
+    const w = world();
+    const threadId = (await w.call(turn(), "/api/internal/room-threads", { kind: "decision", title: "Formats", card: { brief: "CSV or JSON?" } })).body.threadId as string;
+    const path = `/api/internal/room-threads/${threadId}/discussion`;
+    expect((await w.call(turn("bot-b"), path, { outcome: "decided", text: "CSV." })).status).toBe(403);
+    expect((await w.call(turn(), path, { outcome: "maybe", text: "CSV." })).body).toMatchObject({ field: "outcome" });
+    expect((await w.call(turn(), path, { outcome: "decided", text: " " })).body).toMatchObject({ field: "text" });
+    expect((await w.call(turn(), "/api/internal/room-threads/thread-a/discussion", { outcome: "decided", text: "CSV." })).status).toBe(409);
+    expect(w.posted).toEqual([]);
+
+    const asked = await w.call(turn(), path, { outcome: "ask_owner", text: "CSV or JSON?" });
+    expect(asked).toMatchObject({ status: 200, body: { threadId, title: "Formats", outcome: "ask_owner", status: "waiting_owner", roundsUsed: 0, budget: 3 } });
+    expect(w.notified).toEqual([`${threadId}: CSV or JSON?`]);
+    const decided = await w.call(turn(), path, { outcome: "decided", text: "CSV, as the owner said." });
+    expect(decided).toMatchObject({ status: 200, body: { outcome: "decided", status: "decided" } });
+    expect(w.posted.map(([thread, bot, text, mark]) => [thread, bot, text, mark.outcome])).toEqual([
+      [threadId, "bot-lead", "CSV or JSON?", "ask_owner"], [threadId, "bot-lead", "CSV, as the owner said.", "decided"],
+    ]);
+    // One discussion: the question and the decision carry the same id.
+    expect(w.posted[0]![3].discussionId).toBe(w.posted[1]![3].discussionId);
+    expect(w.notified).toHaveLength(1);
+  });
+
   it("answers 409 while task threads are off, and passes other paths", async () => {
     const w = world({ on: false });
     expect((await w.call(turn(), "/api/internal/room-threads", { kind: "task", title: "Export", card: CARD })).status).toBe(409);
@@ -133,6 +168,7 @@ describe("lead room thread tools (1b-02)", () => {
     const w = world();
     const broken = createRoomThreadInternal({
       host: { records: () => createRoomThreads(w.hdb.db), room: () => w.room, roomOfThread: () => w.room, createTask: () => null, removeTask: () => {}, working: () => false, postActivity: () => {}, changed: () => {} },
+      discussions: { discussions: () => null, postOutcome: () => "", notifyOwner: () => {} },
       leadBots: () => { throw new Error("roles unreadable"); },
       sourceOk: () => true,
     });

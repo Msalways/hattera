@@ -90,12 +90,25 @@ describe("routing a lead's ask (1b-04)", () => {
 
   it("admits an ask from the lead with every bot routed; refuses anyone else before reading the router's world", async () => {
     let worldReads = 0;
+    let accepted = 0;
     const input = { threadId: "thread-t", leadBots: ["lead"], bots: [builder], routing: null, roles, requester: lead, facts,
-      world: async () => { worldReads += 1; return world; } };
+      world: async () => { worldReads += 1; return world; }, discussion: { refusal: () => null, accepted: () => { accepted += 1; } } };
     expect(await admitLeadAsk({ ...input, senderId: "builder" })).toEqual({ ok: false, status: 403, error: expect.stringMatching(/^Only the room's lead asks teammates/) });
     expect(worldReads).toBe(0);
     expect(await admitLeadAsk({ ...input, senderId: "lead" })).toMatchObject({ ok: true, value: [{ botId: "builder", source: "router_top" }] });
+    expect(accepted).toBe(1);
     expect(await admitLeadAsk({ ...input, senderId: "lead", routing: { tier: "no-such-tier" } })).toMatchObject({ ok: false, status: 409 });
+    // A routing refusal opens no discussion.
+    expect(accepted).toBe(1);
+  });
+
+  it("refuses an ask past the discussion budget before routing it (1b-05)", async () => {
+    let worldReads = 0;
+    const input = { threadId: "thread-t", leadBots: ["lead"], bots: [builder], routing: null, roles, requester: lead, facts, senderId: "lead",
+      world: async () => { worldReads += 1; return world; },
+      discussion: { refusal: () => "Discussion budget spent: decide with close_discussion, or ask the owner.", accepted: () => { throw new Error("not accepted"); } } };
+    expect(await admitLeadAsk(input)).toEqual({ ok: false, status: 409, error: "Discussion budget spent: decide with close_discussion, or ask the owner." });
+    expect(worldReads).toBe(0);
   });
 
   it("reads the routing fields of the internal body", () => {

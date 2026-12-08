@@ -27,7 +27,7 @@ vi.mock("./DesktopCapabilities", async (importOriginal) => ({
 }));
 vi.mock("@/lib/analytics", () => ({ track: vi.fn() }));
 
-const { RoomToolChip } = await import("./GroupView");
+const { DecisionChip, RoomToolChip } = await import("./GroupView");
 const { roomActivityVisible } = await import("@/lib/room-activity");
 const { groupActivityRuns } = await import("@/lib/activity-runs");
 
@@ -82,5 +82,14 @@ describe("a delegated run's result card in a room thread (1b-07)", () => {
     const step = (id: string): Message => ({ id, role: "bot", kind: "activity", at: 1, tool: { name: "Bash", ok: true } });
     const items = groupActivityRuns([step("a"), step("b"), message, step("c"), step("d")]);
     expect(items.some((item) => item.kind === "message" && item.message.id === "card")).toBe(true);
+  });
+});
+
+describe("the decision chip on the lead's closing message (1b-05)", () => {
+  it("names a decision, and a question for the owner", () => {
+    const decided = renderToStaticMarkup(createElement(DecisionChip, { mark: { discussionId: "d-1", outcome: "decided" } }));
+    expect(decided).toContain('data-decision="decided"');
+    expect(decided).toContain(">Decision<");
+    expect(renderToStaticMarkup(createElement(DecisionChip, { mark: { discussionId: "d-1", outcome: "ask_owner" } }))).toContain(">Question for you<");
   });
 });
