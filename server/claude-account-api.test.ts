@@ -258,7 +258,9 @@ describe("Claude account HTTP API", () => {
     expect((await api("PATCH", `/api/instances/${target.id}`, { configDir: "relative/path" })).status).toBe(400);
     expect((await api("PATCH", `/api/instances/${target.id}`, {})).status).toBe(400);
     expect((await api("PATCH", `/api/instances/${target.id}`, { displayName: 7 })).status).toBe(400);
-    expect((await api("PATCH", "/api/instances/ghost", { displayName: "Not Claude" })).status).toBe(400);
+    // Any account may be renamed since 3e7fe970 (isolated account profiles for
+    // every provider); only a Claude account's credential directory may move.
+    expect((await api("PATCH", "/api/instances/ghost", { configDir: target.dir })).status).toBe(400);
     expect((await api("PATCH", "/api/instances/missing", { cli })).status).toBe(404);
     expect((await api("DELETE", "/api/instances/missing")).status).toBe(404);
     for (const [method, path, body] of [
