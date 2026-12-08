@@ -214,7 +214,8 @@ describe.skipIf(process.platform === "win32")("installing with npm", () => {
   const { ctx, calls } = useFakeNpm();
 
   it("installs into a verified app-owned prefix with a fixed argument list and no workspace credentials", async () => {
-    expect(serverInstallFor({ command: { linux: "npm install -g fake-engine" } }, "fakebin")).toEqual({ package: "fake-engine" });
+    // The install line is read for this OS only (f75c9738).
+    expect(serverInstallFor({ command: { [process.platform]: "npm install -g fake-engine" } }, "fakebin")).toEqual({ package: "fake-engine" });
     await installNpmEngine("fake-engine", { baseDir: ctx.base, cli: "fakebin", env: { ...process.env, XAI_API_KEY: "workspace-secret" } });
     expect(calls()).toHaveLength(1);
     const prefix = dirname(activeEngineBinDir(ctx.base, "fakebin")!);
@@ -233,11 +234,13 @@ describe.skipIf(process.platform === "win32")("installing with npm", () => {
     expect(calls()).toHaveLength(1);
   });
 
-  it("reports a failed install with npm's last lines, and a package that provides no command", async () => {
+  it("reports a failed install in plain words, and a package that provides no command", async () => {
     process.env.FAKE_NPM_MODE = "fail";
     const failure = await installNpmEngine("fake-engine", { baseDir: ctx.base }).catch((error: Error) => error.message);
     expect(failure).toContain("could not install fake-engine");
-    expect(failure).toContain("404 Not Found");
+    // npm's 404 is said in plain words, without npm's paths and log locations (f75c9738)
+    expect(failure).toContain("npm could not find the package in its configured registry.");
+    expect(failure).not.toContain("404 Not Found");
     process.env.FAKE_NPM_MODE = "no-bin";
     await expect(installNpmEngine("fake-engine", { baseDir: ctx.base, cli: "fakebin" })).rejects.toThrow("did not provide a `fakebin` command");
   });
