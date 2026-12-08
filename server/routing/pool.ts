@@ -16,6 +16,10 @@
 //   their positions, so renamed tiers keep working.
 // - The version moves on every change to what the pool holds or how it is
 //   tiered, so a routing decision can name the pool it saw.
+// - An entry's vendor is what its engine's catalog reports for the model
+//   (catalog option `vendor`), following the catalog on every sync, or the
+//   owner's own value (A2), which a sync never touches. Null is unknown:
+//   vendor neutrality and verifier diversity then do not apply to it.
 import type { DatabaseSync } from "node:sqlite";
 
 import { readyToRun, type DefaultSelectionContext, type SelectableInstance } from "../default-model-selection.ts";
@@ -28,6 +32,7 @@ import type {
   PoolResponse,
   PoolTierBasis,
   PoolTierSource,
+  PoolVendorSource,
 } from "../../shared/routing.ts";
 import { inTransaction } from "./transaction.ts";
 
@@ -35,6 +40,7 @@ import { inTransaction } from "./transaction.ts";
 const HOST_PLACE = "host";
 const MAX_TIER_LABEL = 40;
 const MAX_TIERS = 12;
+const MAX_VENDOR = 60;
 
 export type PoolContext = Pick<DefaultSelectionContext, "refusal">;
 
@@ -65,7 +71,9 @@ export interface PoolStore {
    * `added_reason = migration` and the unchecked middle tier when the pool
    * has no entry for it. Returns whether it was added. */
   addMigrated(key: PoolKey): boolean;
-  /** Owner edits: tier labels, an entry's tier, removing or restoring one. */
+  /** Owner edits: tier labels, an entry's tier or vendor, removing or
+   * restoring one. A vendor of null hands the entry back to its engine's
+   * catalog; the next sync fills it in. */
   patch(patch: PoolPatch): PoolResponse["version"];
   version(): number;
   tiers(): string[];
@@ -81,6 +89,7 @@ interface EntryRow {
   model: string;
   variant: string;
   vendor: string | null;
+  vendor_source: PoolVendorSource;
   tier: string;
   tier_source: PoolTierSource;
   tier_basis: PoolTierBasis;
@@ -106,6 +115,7 @@ function toEntry(row: EntryRow): Omit<PoolEntry, "available" | "unavailableReaso
     model: row.model,
     variant: row.variant,
     vendor: row.vendor,
+    vendorSource: row.vendor_source,
     tier: row.tier,
     tierSource: row.tier_source,
     tierBasis: row.tier_basis,
@@ -141,6 +151,17 @@ export function suggestTiers(options: readonly { key: string; option: CatalogOpt
   });
   for (const { key, cost } of priced) suggestions.set(key, { tier: tiers[bandOf.get(cost)!]!, basis: "price" });
   return suggestions;
+}
+
+/** An owner's vendor: a one-line label, kept as typed apart from the
+ * surrounding space; null hands the entry back to its engine. */
+function checkVendor(value: unknown): string | null {
+  if (value === null) return null;
+  const vendor = typeof value === "string" ? value.trim() : "";
+  if (!vendor || vendor.length > MAX_VENDOR || /[\r\n]/.test(vendor)) {
+    throw new PoolEditError(400, `vendor is a one-line label of 1 to ${MAX_VENDOR} characters, or null to take the engine's again`);
+  }
+  return vendor;
 }
 
 function checkTiers(value: unknown): string[] {
@@ -204,10 +225,11 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         const seededInstances = new Set([...known.values()].filter((entry) => entry.added_reason !== "migration").map((entry) => entry.instance_id));
         const added: PoolKey[] = [];
         const retiered: PoolKey[] = [];
+        let revendored = false;
         for (const { key, instanceId, option } of found) {
           const suggestion = suggested.get(key)!;
           const entry = known.get(key);
-          const vendor = option.provider ?? null;
+          const vendor = option.vendor?.trim() || null;
           if (!entry) {
             db.prepare(`INSERT INTO pool_entries (instance_id, model, variant, vendor, tier, tier_source, tier_basis, status, place,
               added_at, added_reason, updated_at) VALUES (?, ?, '', ?, ?, 'suggested', ?, 'in_pool', ?, ?, ?, ?)`).run(
@@ -220,13 +242,18 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           }
           const retier = entry.tier_source === "suggested" && (entry.tier !== suggestion.tier || entry.tier_basis !== suggestion.basis);
           if (retier) retiered.push({ instanceId, model: option.id, variant: "" });
-          if (retier || (vendor !== null && vendor !== entry.vendor)) {
+          // The engine's vendor follows its catalog, also back to unknown;
+          // the owner's is never touched.
+          const revendor = entry.vendor_source === "engine" && vendor !== entry.vendor;
+          if (revendor) revendored = true;
+          if (retier || revendor) {
             db.prepare(`UPDATE pool_entries SET tier = CASE WHEN tier_source = 'suggested' THEN ? ELSE tier END,
-              tier_basis = CASE WHEN tier_source = 'suggested' THEN ? ELSE tier_basis END, vendor = coalesce(?, vendor), updated_at = ?
+              tier_basis = CASE WHEN tier_source = 'suggested' THEN ? ELSE tier_basis END,
+              vendor = CASE WHEN vendor_source = 'engine' THEN ? ELSE vendor END, updated_at = ?
               WHERE instance_id = ? AND model = ? AND variant = ''`).run(suggestion.tier, suggestion.basis, vendor, at, instanceId, option.id);
           }
         }
-        if (added.length || retiered.length) bump(at);
+        if (added.length || retiered.length || revendored) bump(at);
         return { added, retiered, version: version() };
       });
     },
@@ -285,6 +312,15 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
             db.prepare("UPDATE pool_entries SET tier = ?, tier_source = 'owner', tier_basis = 'owner', updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ?")
               .run(edit.tier, at, key.instanceId, key.model, key.variant);
             changed = true;
+          }
+          if (edit.vendor !== undefined) {
+            const vendor = checkVendor(edit.vendor);
+            const source: PoolVendorSource = vendor === null ? "engine" : "owner";
+            if (vendor !== entry.vendor || source !== entry.vendor_source) {
+              db.prepare("UPDATE pool_entries SET vendor = ?, vendor_source = ?, updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ?")
+                .run(vendor, source, at, key.instanceId, key.model, key.variant);
+              changed = true;
+            }
           }
           if (edit.status !== undefined) {
             if (edit.status !== "in_pool" && edit.status !== "removed_by_owner") throw new PoolEditError(400, "status is in_pool or removed_by_owner");

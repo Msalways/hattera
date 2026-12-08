@@ -31,7 +31,7 @@ function stateOf(engine: SelectableInstance, context: CapabilityContext): { stat
 }
 
 function vendorsOf(engine: SelectableInstance): string[] | null {
-  const vendors = [...new Set(engine.models.options.flatMap((option) => option.provider ? [option.provider] : []))].sort();
+  const vendors = [...new Set(engine.models.options.flatMap((option) => option.vendor ? [option.vendor] : []))].sort();
   return vendors.length ? vendors : null;
 }
 

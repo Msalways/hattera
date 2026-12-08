@@ -8,7 +8,7 @@ import { poolCatalogInstance, poolProposalRefusal } from "./pool-gate.ts";
 
 function entry(instanceId: string, model: string, overrides: Partial<PoolEntry> = {}): PoolEntry {
   return {
-    instanceId, model, variant: "", vendor: null, tier: "standard", tierSource: "suggested", tierBasis: "no_price", check: true, status: "in_pool", place: "host",
+    instanceId, model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "no_price", check: true, status: "in_pool", place: "host",
     addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, ...overrides,
   };
 }

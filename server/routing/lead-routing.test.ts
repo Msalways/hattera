@@ -13,7 +13,7 @@ const TIERS = ["economy", "standard", "premium"];
 
 function entry(instanceId: string, model: string, vendor: string | null, tier: string, overrides: Partial<PoolEntry> = {}): PoolEntry {
   return {
-    instanceId, model, variant: "", vendor, tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
+    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
     addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, ...overrides,
   };
 }

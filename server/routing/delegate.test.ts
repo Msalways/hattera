@@ -28,7 +28,7 @@ function stores(signedOut: string[] = []) {
 }
 
 const entry = (instanceId: string, model: string, overrides: Partial<PoolEntry> = {}): PoolEntry => ({
-  instanceId, model, variant: "", vendor: null, tier: "standard", tierSource: "suggested", tierBasis: "no_price", check: true,
+  instanceId, model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "no_price", check: true,
   status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, ...overrides,
 });
 const pool = (entries: PoolEntry[]): PoolResponse => ({ version: 1, tiers: ["economy", "standard", "premium"], entries });

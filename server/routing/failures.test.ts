@@ -72,7 +72,7 @@ const ACCOUNTS = [
 ];
 const engines: SelectableInstance[] = ACCOUNTS.map(({ instanceId, vendor }) => ({
   instanceId, driverKind: `${instanceId}-driver`, snapshot: { state: "available", authenticated: true },
-  models: { default: "model-x", options: [{ id: "model-x", label: "model-x", provider: vendor }] },
+  models: { default: "model-x", options: [{ id: "model-x", label: "model-x", vendor }] },
 }));
 const brief = (overrides: Partial<DelegateRequest> = {}): DelegateRequest => ({ toBotId: "worker", role: "builder", title: "Slice", brief: { goal: "Build it.", doneCheck: "tests pass" }, ...overrides });
 const facts = () => ({ effortLevels: null, variants: [] });
