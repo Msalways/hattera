@@ -131,9 +131,17 @@ const createBot = async (name: string, instanceId: string, model: string) => {
   expect(patched.status).toBe(200);
   return patched.body.bot as { id: string; threadId: string; name: string };
 };
-/** Hold a turn open on the lead's own thread; its proxy is the lead's tools. */
+/** Hold a turn open on the lead's own thread; its proxy is the lead's tools.
+ * The lead here is a plain bot, so model routing picks its conversation's
+ * model (A6): the owner pins it to the bot's gated model first, the way a
+ * person switches one conversation's model. */
 const holdLead = async (lead: { id: string; threadId: string }, text: string) => {
   await expect.poll(async () => Boolean((await botState(lead.id))?.busy), { timeout: 15_000 }).toBe(false);
+  const task = (await botState(lead.id))?.tasks?.find((candidate: any) => candidate.threadId === lead.threadId);
+  if (task?.modelRouting === "pending") {
+    const pinned = await api("PATCH", `/api/bots/${lead.id}/tasks/${lead.threadId}`, { modelSelection: (await botState(lead.id)).modelSelection, resetApprovalToAsk: true });
+    expect(pinned.status, JSON.stringify(pinned.body)).toBe(200);
+  }
   rmSync(join(gates, `${lead.threadId}.gate`), { force: true });
   rmSync(join(gates, `${lead.threadId}.json`), { force: true });
   const sent = await api("POST", `/api/bots/${lead.id}/messages`, { text, threadId: lead.threadId });
