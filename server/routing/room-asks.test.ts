@@ -1,0 +1,220 @@
+// 1b-04 unit tests: the lead's ask in a room task thread. Routing each asked
+// bot (top candidate, vendor neutrality, a bot with no role), the append-only
+// ask rows with their decision, the run an ask reaches, the round count a
+// discussion budget reads, and the dispatch check of a frozen selection.
+// Each store test opens hattera.db in its own temporary data folder.
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { openHdb, type Hdb } from "../hdb/open.ts";
+import type { EngineCapability, PoolEntry, PoolResponse, RolePolicy } from "../../shared/routing.ts";
+import { candidateId } from "./lead-routing.ts";
+import { createModelChangeLedger } from "./model-changes.ts";
+import {
+  admitLeadAsk, askFailedText, askSelectionProblem, capacityWaitExpiredText, createRoomAsks, leadAskOf, leadAskRefusal, parseAskRouting, routeAsk, type RoomAsks,
+} from "./room-asks.ts";
+import { createRoomTurns, resolveRoomTurn, type RoomTurns } from "./room-turns.ts";
+import { createRouteDecisionStore } from "./route-decisions.ts";
+import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
+import { createRunStore, type RunStore } from "./runs.ts";
+
+const opened: Hdb[] = [];
+afterEach(() => {
+  for (const hdb of opened.splice(0)) hdb.close();
+});
+
+// Neutral placeholders: routing code and its tests name no real engine.
+const entry = (instanceId: string, model: string, overrides: Partial<PoolEntry> = {}): PoolEntry => ({
+  instanceId, model, variant: "", vendor: null, tier: "standard", tierSource: "suggested", tierBasis: "no_price", check: true,
+  status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, ...overrides,
+});
+const pool = (entries: PoolEntry[]): PoolResponse => ({ version: 1, tiers: ["economy", "standard", "premium"], entries });
+const facts = () => ({ effortLevels: ["low", "high"], variants: [] });
+const capability = (instanceId: string): EngineCapability => ({
+  instanceId, driverKind: "d", vendors: null, needsLogin: "none", state: "ready", reason: null, sessionModelSwitch: null, effortLevels: null, variants: null,
+  toolScopeSupport: "native-and-mcp", approvalModes: null, images: true, contextWindow: null, agentsMcp: true, place: "host", provenance: {},
+});
+const entries = [
+  entry("engine-a", "mid-a", { vendor: "vendor-a" }), entry("engine-b", "mid-b", { vendor: "vendor-b" }),
+  entry("engine-c", "free-c", { vendor: "vendor-c", tier: "economy" }), entry("engine-a", "top-a", { vendor: "vendor-a", tier: "premium" }),
+];
+const world: RouterWorld = {
+  pool: pool(entries), engines: ["engine-a", "engine-b", "engine-c"].map(capability),
+  models: (key) => ({ price: key.instanceId === "engine-c" ? { basis: "free" } : { basis: "subscription" }, contextWindow: null, verified: false }),
+  quota: UNKNOWN_HEADROOM, now: 1,
+};
+const policy = (roleId: string, bots: string[] = []): RolePolicy => ({
+  roleId, defaultTier: "standard", allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {}, bots,
+  botsSource: bots.length ? "owner" : "none", source: "seed", updatedAt: 1,
+});
+const roles = [policy("lead", ["lead"]), policy("builder", ["builder", "second"]), policy("reviewer", ["second"])];
+// The lead runs on vendor-a.
+const lead = { botId: "lead", selection: { instanceId: "engine-a", model: "top-a" } };
+const builder = { id: "builder", name: "Builder" };
+
+describe("routing a lead's ask (1b-04)", () => {
+  it("no selection: each asked bot on the router's top candidate for its role, with the decision to record", () => {
+    const routed = routeAsk([builder], null, world, roles, lead, facts);
+    expect(routed).toMatchObject({ ok: true, value: [{ botId: "builder", source: "router_top", selection: { instanceId: "engine-b", model: "mid-b" } }] });
+    expect(routed.ok && routed.value[0]!.decision).toMatchObject({ roleId: "builder", chosenBy: "router-top", requestedBy: { kind: "lead", botId: "lead" } });
+  });
+
+  it("a lower tier needs no reason; a pick of the lead's own vendor over a cheaper or equal entry needs one", () => {
+    expect(routeAsk([builder], { tier: "economy" }, world, roles, lead, facts)).toMatchObject({ ok: true, value: [{ selection: { instanceId: "engine-c", model: "free-c" } }] });
+    const ownVendor = { id: candidateId({ instanceId: "engine-a", model: "mid-a", variant: "" }) };
+    const refused = routeAsk([builder], { selection: ownVendor }, world, roles, lead, facts);
+    expect(refused).toMatchObject({ ok: false, error: expect.stringContaining("it is your own vendor") });
+    expect(!refused.ok && refused.error).toMatch(/^Asking Builder: /);
+    expect(!refused.ok && refused.error).not.toContain("vendor-a");
+    expect(routeAsk([builder], { selection: ownVendor, reason: "it knows this code" }, world, roles, lead, facts))
+      .toMatchObject({ ok: true, value: [{ source: "lead", selection: { instanceId: "engine-a", model: "mid-a" } }] });
+  });
+
+  it("refuses the whole ask at the first bot that cannot be routed: no role, or more than one, without a selection", () => {
+    const loner = { id: "loner", name: "Loner" };
+    expect(routeAsk([builder, loner], null, world, roles, lead, facts))
+      .toEqual({ ok: false, error: "Loner serves no role (or more than one), so Hattera cannot route the ask: pass a selection, or ask the owner to bind Loner to one role." });
+    expect(routeAsk([{ id: "second", name: "Second" }], null, world, roles, lead, facts)).toMatchObject({ ok: false, error: expect.stringContaining("Second serves no role (or more than one)") });
+    // An explicit in-pool pick routes a bot with no role.
+    expect(routeAsk([loner], { selection: { instanceId: "engine-c", model: "free-c" } }, world, roles, lead, facts))
+      .toEqual({ ok: true, value: [{ botId: "loner", source: "lead", selection: { instanceId: "engine-c", model: "free-c" }, decision: null }] });
+  });
+
+  it("only the lead asks in a thread that is not an overview", () => {
+    expect(leadAskRefusal("lead", ["lead"])).toBeNull();
+    expect(leadAskRefusal("builder", ["lead"])).toMatch(/^Only the room's lead asks teammates/);
+    expect(leadAskRefusal("builder", [])).toMatch(/^Only the room's lead asks teammates/);
+  });
+
+  it("admits an ask from the lead with every bot routed; refuses anyone else before reading the router's world", async () => {
+    let worldReads = 0;
+    const input = { threadId: "thread-t", leadBots: ["lead"], bots: [builder], routing: null, roles, requester: lead, facts,
+      world: async () => { worldReads += 1; return world; } };
+    expect(await admitLeadAsk({ ...input, senderId: "builder" })).toEqual({ ok: false, status: 403, error: expect.stringMatching(/^Only the room's lead asks teammates/) });
+    expect(worldReads).toBe(0);
+    expect(await admitLeadAsk({ ...input, senderId: "lead" })).toMatchObject({ ok: true, value: [{ botId: "builder", source: "router_top" }] });
+    expect(await admitLeadAsk({ ...input, senderId: "lead", routing: { tier: "no-such-tier" } })).toMatchObject({ ok: false, status: 409 });
+  });
+
+  it("reads the routing fields of the internal body", () => {
+    expect(parseAskRouting({})).toEqual({ ok: true, value: null });
+    expect(parseAskRouting({ tier: " economy ", reason: "small", selection: { id: "k3f9a" } })).toEqual({ ok: true, value: { tier: "economy", reason: "small", selection: { id: "k3f9a" } } });
+    expect(parseAskRouting({ selection: { instanceId: "i", model: "m", variant: "v" } })).toEqual({ ok: true, value: { selection: { instanceId: "i", model: "m", variant: "v" } } });
+    expect(parseAskRouting({ selection: { model: "m" } })).toMatchObject({ ok: false });
+    expect(parseAskRouting({ selection: "k3f9a" })).toMatchObject({ ok: false });
+    expect(parseAskRouting({ reason: "x".repeat(501) })).toMatchObject({ ok: false });
+  });
+});
+
+describe("the frozen selection at dispatch (1b-04)", () => {
+  const selection = { instanceId: "engine-b", model: "mid-b" };
+  const label = `id ${candidateId({ ...selection, variant: "" })}`;
+
+  it("is usable while in the pool and available; otherwise names why, by candidate id", () => {
+    expect(askSelectionProblem(selection, pool(entries))).toBeNull();
+    expect(askSelectionProblem(selection, pool(entries.map((e) => e.model === "mid-b" ? { ...e, status: "removed_by_owner" } : e))))
+      .toBe(`${label} was removed from the pool by the owner`);
+    expect(askSelectionProblem(selection, pool(entries.map((e) => e.model === "mid-b" ? { ...e, available: false, unavailableReason: "signed out" } : e))))
+      .toBe(`${label} cannot run now (signed out)`);
+    expect(askSelectionProblem(selection, pool(entries.filter((e) => e.model !== "mid-b")))).toBe(`${label} is no longer in the model pool`);
+  });
+
+  it("says the bot's own model was not used, and names the capacity wait's code", () => {
+    expect(askFailedText("Builder", `${label} was removed from the pool by the owner`))
+      .toBe(`The lead's ask for Builder failed: ${label} was removed from the pool by the owner. Builder's own model was not used instead; ask again.`);
+    expect(capacityWaitExpiredText("Builder", 30)).toBe("capacity_wait_expired: Builder stayed busy for 30 minutes, so the ask did not run. Ask again when Builder is free.");
+    expect(capacityWaitExpiredText("Builder", 1)).toContain("for 1 minute,");
+  });
+});
+
+describe("the ask store (1b-04)", () => {
+  function open(): { hdb: Hdb; asks: RoomAsks; turns: RoomTurns; runs: RunStore; now: { at: number } } {
+    const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-room-asks-")), appVersion: "9.9.9" });
+    opened.push(hdb);
+    const now = { at: 1_000 };
+    const runs = createRunStore(hdb);
+    const asks = createRoomAsks(hdb.db, createRouteDecisionStore(hdb), () => now.at);
+    const turns = createRoomTurns({ db: hdb.db, runs, ledger: createModelChangeLedger(hdb), askStarted: (nodeId, runId) => asks.noteStarted(nodeId, runId) });
+    return { hdb, asks, turns, runs, now };
+  }
+  const routed = () => {
+    const result = routeAsk([builder], null, world, roles, lead, facts);
+    if (!result.ok) throw new Error(result.error);
+    return result.value[0]!;
+  };
+  const ask = (nodeId: string, askId: string, threadId = "thread-t") => ({
+    nodeId, askId, groupId: "room", threadId, botId: "builder", askedBy: "lead", selection: routed().selection, selectionSource: routed().source, reason: null,
+  });
+
+  it("records the decision and one row per asked bot; the rows are append-only", () => {
+    const { hdb, asks } = open();
+    const row = asks.record(ask("node-1", "ask-1"), routed().decision);
+    expect(row).toMatchObject({ nodeId: "node-1", askId: "ask-1", threadId: "thread-t", botId: "builder", askedBy: "lead", selectionSource: "router_top",
+      selection: { instanceId: "engine-b", model: "mid-b" }, createdAt: 1_000 });
+    expect(row.routeDecisionId).toBeTruthy();
+    expect(hdb.db.prepare("SELECT chosen_model, role_id FROM route_decisions WHERE id = ?").get(row.routeDecisionId)).toEqual({ chosen_model: "mid-b", role_id: "builder" });
+    expect(asks.get("node-1")).toEqual(row);
+    expect(asks.get("node-none")).toBeNull();
+    expect(() => hdb.db.prepare("UPDATE room_asks SET reason = 'later' WHERE node_id = 'node-1'").run()).toThrow(/room_asks is append-only/);
+    expect(() => hdb.db.prepare("DELETE FROM room_asks").run()).toThrow(/room_asks is append-only/);
+    // A pick outside any role records no decision.
+    expect(asks.record({ ...ask("node-2", "ask-2"), selectionSource: "lead" }, null).routeDecisionId).toBeNull();
+  });
+
+  it("a failed row write records no decision either", () => {
+    const { hdb, asks } = open();
+    asks.record(ask("node-1", "ask-1"), routed().decision);
+    expect(() => asks.record(ask("node-1", "ask-again"), routed().decision)).toThrow();
+    expect(hdb.db.prepare("SELECT COUNT(*) AS n FROM route_decisions").get()).toEqual({ n: 1 });
+  });
+
+  it("an asked turn's run notes the ask, even on the owner's override; rounds count asks that reached a run, once each", () => {
+    const { asks, turns, runs, now } = open();
+    asks.record(ask("node-1", "ask-1"), null);
+    asks.record({ ...ask("node-2", "ask-1"), botId: "second" }, null);
+    asks.record(ask("node-3", "ask-2"), null);
+    asks.record(ask("node-4", "ask-3", "thread-other"), null);
+    expect(asks.roundsRun("thread-t", 0)).toBe(0);
+
+    // Both bots of ask-1 run: one round. The second runs on the owner's override.
+    const first = turns.start("thread-t", "builder", turns.plan("thread-t", "builder", { instanceId: "engine-a", model: "mid-a" }, leadAskOf(asks.get("node-1")!)));
+    expect(first).toMatchObject({ selectionSource: "lead", requested: { instanceId: "engine-b", model: "mid-b" } });
+    turns.setOverride("thread-t", "second", { instanceId: "engine-c", model: "free-c" }, "owner");
+    const second = turns.start("thread-t", "second", turns.plan("thread-t", "second", { instanceId: "engine-a", model: "mid-a" }, leadAskOf(asks.get("node-2")!)));
+    expect(second).toMatchObject({ selectionSource: "owner_override", requested: { instanceId: "engine-c", model: "free-c" } });
+    expect(asks.roundsRun("thread-t", 0)).toBe(1);
+    // ask-2 never reached a run; the other thread's ask is its own.
+    turns.start("thread-other", "builder", turns.plan("thread-other", "builder", { instanceId: "engine-a", model: "mid-a" }, leadAskOf(asks.get("node-4")!)));
+    expect(asks.roundsRun("thread-t", 0)).toBe(1);
+    expect(asks.roundsRun("thread-other", 0)).toBe(1);
+    // Asks made before `since` are another discussion's.
+    expect(asks.roundsRun("thread-t", 1_001)).toBe(0);
+    now.at = 2_000;
+    asks.record(ask("node-5", "ask-4"), null);
+    turns.start("thread-t", "builder", turns.plan("thread-t", "builder", { instanceId: "engine-a", model: "mid-a" }, leadAskOf(asks.get("node-5")!)));
+    expect(asks.roundsRun("thread-t", 1_001)).toBe(1);
+    expect(asks.roundsRun("thread-t", 0)).toBe(2);
+    expect(runs.list({ kind: "room_turn" })).toHaveLength(4);
+  });
+
+  it("a run whose ask cannot be noted is not created", () => {
+    const { asks, turns, runs } = open();
+    // No row for node-x: the note's foreign key fails, and so does the run.
+    expect(() => turns.start("thread-t", "builder", resolveRoomTurn({ override: null, leadAsk: { selection: { instanceId: "engine-b", model: "mid-b" }, askNodeId: "node-x" },
+      botDefault: { instanceId: "engine-a", model: "mid-a" } }))).toThrow();
+    expect(runs.list({ kind: "room_turn" })).toEqual([]);
+    expect(asks.roundsRun("thread-t", 0)).toBe(0);
+  });
+});
+
+describe("the room turn's order with an ask (1b-04)", () => {
+  it("keeps the ask's node on every plan, the owner's override still first", () => {
+    const leadAsk = { selection: { instanceId: "engine-b", model: "mid-b" }, routeDecisionId: "d-1", askNodeId: "node-1" };
+    expect(resolveRoomTurn({ override: { instanceId: "engine-c", model: "free-c" }, leadAsk, botDefault: { instanceId: "engine-a", model: "mid-a" } }))
+      .toEqual({ selection: { instanceId: "engine-c", model: "free-c" }, source: "owner_override", askNodeId: "node-1" });
+    expect(resolveRoomTurn({ override: null, leadAsk, botDefault: { instanceId: "engine-a", model: "mid-a" } }))
+      .toEqual({ selection: { instanceId: "engine-b", model: "mid-b" }, source: "lead", routeDecisionId: "d-1", askNodeId: "node-1" });
+  });
+});

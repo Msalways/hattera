@@ -502,10 +502,17 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
         isError: true,
       };
     }
+    // A lead's ask in a task thread (1b-04) may carry a tier, a selection
+    // and a reason; the server checks them.
+    const selection = canonical.selection as Json | undefined;
     const r = await api("/api/internal/coordinate-bots", { method: "POST", body: JSON.stringify({
       groupId: canonical.group_id, botIds: ids, message: canonical.message,
       ...(typeof canonical.thread_id === "string" && canonical.thread_id.trim() ? { roomThreadId: canonical.thread_id.trim() } : {}),
       rework: canonical.rework,
+      ...(canonical.tier !== undefined ? { tier: canonical.tier } : {}),
+      ...(canonical.reason !== undefined ? { reason: canonical.reason } : {}),
+      ...(selection !== undefined ? { selection: selection && typeof selection === "object" && !Array.isArray(selection)
+        ? { id: selection.id, instanceId: selection.instance_id, model: selection.model, variant: selection.variant } : selection } : {}),
     }) });
     return { text: JSON.stringify(r), ...(r.error ? { isError: true } : {}) };
   }

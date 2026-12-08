@@ -1098,8 +1098,28 @@ const DELEGATE_TOOL = "delegate";
 const ROUTE_PREVIEW_TOOL = "route_preview";
 const SUBMIT_RESULT_TOOL = "submit_result";
 
+// 1b-04: the lead's ask in a task thread routes each asked bot. Only a bot
+// shown the room thread tools (bound to the lead role, task threads on) is
+// shown these fields; the server refuses them anywhere but such an ask.
+const LEAD_ASK_FIELDS = {
+  tier: { type: "string", description: "Task threads only: route each asked bot within this tier of its role. Above the role's default needs a reason." },
+  selection: {
+    type: "object",
+    additionalProperties: false,
+    description: "Task threads only: the pool entry each asked bot runs on, a candidate id from route_preview. Omit it for the router's top candidate.",
+    properties: { id: { type: "string" } },
+    required: ["id"],
+  },
+  reason: { type: "string", description: "Task threads only: why, when the pick is not the top candidate or the tier is above default." },
+} as const;
+
+function withLeadAsk<T extends { name: string; inputSchema: { properties: object } }>(tool: T): T {
+  return tool.name === "coordinate_bots" ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, ...LEAD_ASK_FIELDS } } } : tool;
+}
+
 function catalogTools(profile: CatalogProfile) {
-  const ALL_TOOLS = [...toolDefinitions(profile.externalRuntime), ...roomThreadTools(profile)];
+  const definitions = toolDefinitions(profile.externalRuntime);
+  const ALL_TOOLS = [...(profile.taskThreads ? definitions.map(withLeadAsk) : definitions), ...roomThreadTools(profile)];
   if (profile.delegatedRun && !profile.externalRuntime) return ALL_TOOLS.filter((tool) => tool.name === SUBMIT_RESULT_TOOL);
   const TOOLS = ALL_TOOLS.filter((tool) => tool.name !== SUBMIT_RESULT_TOOL && ((tool.name !== DELEGATE_TOOL && tool.name !== ROUTE_PREVIEW_TOOL) || profile.routingSpine === true));
   const BOT_SCOPED_TOOLS = TOOLS.filter((tool) =>
