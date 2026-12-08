@@ -544,7 +544,12 @@ describe("legacy routine comms e2e (fake ACP fleet)", () => {
     "lets a section Chief create a safe operator and delegate work to it",
     async () => {
       const chief = (await api("POST", "/api/bots")).body.bot;
-      const defaultSelection = chief.modelSelection;
+      // P1-10: with several ready engines and no saved default, a new bot
+      // gets no engine (the owner chooses one), so the owner saves one here:
+      // the first engine of the fleet, on its default model, which is not
+      // the Chief's own.
+      const grok = (await api("GET", "/api/instances")).body.instances.find((instance: any) => instance.instanceId === "grok");
+      const defaultSelection = { instanceId: grok.instanceId, model: grok.models.default };
       await api("PATCH", `/api/bots/${chief.id}`, {
         name: "Atlas",
         section: "Launch",
@@ -553,7 +558,7 @@ describe("legacy routine comms e2e (fake ACP fleet)", () => {
       });
       // Since 0a228c04 create_bot without a model takes the workspace default
       // the owner saved (else the Chief's own model), not whatever is
-      // discovered. Save the engine new bots already get as that default.
+      // discovered.
       expect((await api("PATCH", "/api/config", { defaultModelSelection: defaultSelection })).status).toBe(200);
 
       const send = await startRoutine(chief.id, "Create the specialist team and start the design review.");
