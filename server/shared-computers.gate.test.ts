@@ -93,6 +93,9 @@ beforeAll(async () => {
       OMB_PORT: String(PORT),
       OMB_WEBHOOK_PORT: String(WEBHOOK_PORT),
       OMB_TEST_HARNESS: "1", OMB_TEST_INTERNAL_CAPABILITY_KEY: TEST_CAPABILITY_KEY,
+      // The gate probes the routes as the owner over bare loopback;
+      // self-hosted defaults to service trust (server/request-auth.ts).
+      OMB_LOOPBACK_TRUST: "owner",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

@@ -144,6 +144,11 @@ beforeAll(async () => {
       ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
       HOME: home,
       USERPROFILE: home,
+      // A standalone sidecar sits in front of the owner's own harness and
+      // speaks to it as this machine (see src/proxy.ts), so this plain Node
+      // harness trusts loopback as its owner, as the desktop app does;
+      // self-hosting otherwise defaults loopback to service.
+      OMB_LOOPBACK_TRUST: "owner",
       OMB_PORT: String(HARNESS_PORT),
     },
     stdio: ["ignore", "pipe", "pipe"],

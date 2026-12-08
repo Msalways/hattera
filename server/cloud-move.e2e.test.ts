@@ -114,6 +114,12 @@ await import(${JSON.stringify(pathToFileURL(join(SERVER_DIR, "testing", "fake-cl
       OMB_CLOUD_BOOTSTRAP_SECRET: bootstrapSecret, OMB_PUBLIC_URL: ORIGIN,
     } : {}),
     ...(name === "server" ? { OMB_PUBLIC_URL: SERVER_ORIGIN } : {}),
+    // The desktop and the self-hosted server answer the machine's own bare
+    // loopback as their owner (the test plays the desktop window and the
+    // operator who runs `hattera pair`). Self-hosted defaults to service since
+    // the rebrand (server/request-auth.ts resolveLoopbackTrust), so say so. A
+    // Cloud home ignores the setting: there a local request is always a service.
+    ...(name === "cloud" ? {} : { OMB_LOOPBACK_TRUST: "owner" }),
   };
   const fixture: Fixture = { name, host: name === "server" ? SERVER_HOST : HOST, home, dataDir, base: `http://127.0.0.1:${port}`, env, log: "", closing: false, boots: 0 };
   await boot(fixture);

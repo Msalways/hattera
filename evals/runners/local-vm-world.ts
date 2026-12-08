@@ -62,6 +62,10 @@ export class LocalVmWorld extends BaseWorld {
       OMB_WEBHOOK_PORT: String(port + 1),
       OMB_STATIC_DIR: ui,
       OMB_TEST_VM_STATE: this.stateFile,
+      // The world owns its disposable home and drives the server as its
+      // owner over bare loopback; self-hosted defaults to service trust
+      // (server/request-auth.ts resolveLoopbackTrust).
+      OMB_LOOPBACK_TRUST: "owner",
       ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
     };
     const child = this.child = spawn(process.execPath, ["--import", hooks, join(ROOT, "server", "index.ts")], {

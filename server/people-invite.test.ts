@@ -114,6 +114,10 @@ beforeAll(async () => {
       ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
       HOME: home,
       USERPROFILE: home,
+      // `owner` below is the box itself naming the first admin over bare
+      // loopback, so this install opts into owner trust (self-hosting now
+      // defaults loopback to service); everyone else signs in remotely.
+      OMB_LOOPBACK_TRUST: "owner",
       OMB_PORT: String(port),
       OMB_WEBHOOK_PORT: String(port + 1),
       OMB_STATIC_DIR: staticDir,

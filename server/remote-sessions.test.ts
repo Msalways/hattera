@@ -143,6 +143,9 @@ beforeAll(async () => {
       ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
       HOME: home,
       USERPROFILE: home,
+      // The owner on this machine mints the codes over bare loopback, as on a
+      // personal install; self-hosting otherwise defaults loopback to service.
+      OMB_LOOPBACK_TRUST: "owner",
       OMB_PORT: String(PORT),
       OMB_WEBHOOK_PORT: String(WEBHOOK_PORT),
       OMB_STATIC_DIR: staticDir,
