@@ -6,6 +6,7 @@
 // Same POSIX gating as the other fake-engine e2e tests (shebang scripts).
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { FAKE_CLAUDE, startSpineHarness, type SpineHarness } from "../testing/spine-harness.ts";
@@ -108,5 +109,47 @@ posixOnly("the lead's backup list in action (P1-17)", () => {
     expect(waited).toEqual([expect.stringContaining(new Date(Math.ceil(later / 1000) * 1000).toISOString())]);
     expect(leadPrompts()).not.toContain("FIFTH_TURN");
     expect(leadRows()).toHaveLength(2);
+  }, 120_000);
+  it("a lead whose model choice cannot be read does not run on its bot's model: the turn fails in its conversation, and the owner sees the failure and its recovery", async () => {
+    const entries = (await h.pool()).entries;
+    const gated = { instanceId: "gated", model: entries.find((entry: any) => entry.instanceId === "gated").model as string };
+    const backupModel = entries.find((entry: any) => entry.instanceId === "backup").model as string;
+    // The lead's own bot model differs from the lead's selection, so a turn
+    // on the bot's model would show in the engine's argv.
+    writeFileSync(file("backup.auth"), "in");
+    const chief = await h.createBot("Lead Two", "backup", backupModel);
+    expect((await h.api("PATCH", `/api/bots/${chief.id}`, { chiefOfStaff: true })).status).toBe(200);
+    expect((await h.api("PATCH", "/api/routing/roles", { lead: { selection: gated, backups: [] } })).status).toBe(200);
+    const send = (text: string) => h.api("POST", `/api/bots/${chief.id}/messages`, { text, threadId: chief.threadId });
+
+    const replies = async () => (await h.messages(chief.threadId)).filter((message) => message.role === "bot" && message.kind === "text").length;
+    const repliesBefore = await replies();
+    const db = new DatabaseSync(join(h.home, ".openmausbot", "hattera.db"), { timeout: 5_000 });
+    try {
+      db.exec("ALTER TABLE lead_selection RENAME TO lead_selection_hidden");
+      const refused = await send("UNREADABLE_TURN");
+      expect(refused.status).toBe(503);
+      expect(JSON.stringify(refused.body)).toContain("Lead Two's turn did not run: Hattera could not choose the lead's model");
+      const lines = (await h.messages(chief.threadId)).map((message) => String(message.tool?.name ?? ""));
+      expect(lines.some((line) => line.includes("Lead Two's turn did not run: Hattera could not choose the lead's model") && line.includes("lead_selection"))).toBe(true);
+      expect(h.dumpOf(chief.threadId)).toBeUndefined();
+      // Nothing started on the bot's model either: no turn, no reply.
+      expect(Boolean((await h.botState(chief.id))?.busy)).toBe(false);
+      expect(await replies()).toBe(repliesBefore);
+      const failing = (await h.api("GET", "/api/routing/health")).body;
+      expect(failing).toMatchObject({ status: "failing", lastOperation: "lead-turn", lastKind: "must", failingOperations: expect.arrayContaining(["lead-turn"]) });
+    } finally {
+      db.exec("ALTER TABLE lead_selection_hidden RENAME TO lead_selection");
+      db.close();
+    }
+
+    // Readable again: the lead's turn runs on the lead's selection.
+    expect((await send("READABLE_TURN")).status).toBe(202);
+    await expect.poll(() => h.dumpOf(chief.threadId)?.argv, { timeout: 15_000 }).toBeTruthy();
+    const argv = h.dumpOf(chief.threadId)!.argv!;
+    expect(argv[argv.indexOf("--model") + 1]).toBe(gated.model);
+    h.release(chief.threadId);
+    await expect.poll(async () => Boolean((await h.botState(chief.id))?.busy), { timeout: 20_000 }).toBe(false);
+    expect((await h.api("GET", "/api/routing/health")).body).toMatchObject({ status: "recovered", failingOperations: [] });
   }, 120_000);
 });

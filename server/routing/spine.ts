@@ -10,7 +10,7 @@ import { actualModelOf, type ActualModel, type SessionStartedModel } from "./act
 import { createDelegations, type Delegations, type EngineSignedOut, type Settled, type WorkerOutcome } from "./delegate.ts";
 import { createRoomDiscussions, type RoomDiscussions } from "./discussions.ts";
 import { createRunWaiter, type RunWaiter } from "./failures.ts";
-import { createLeadTurns, type LeadTurns } from "./lead.ts";
+import { createLeadTurns, type LeadTurn, type LeadTurns } from "./lead.ts";
 import { createModelChangeLedger, type ModelChangeLedger, type V1ModelState } from "./model-changes.ts";
 import { createPoolStore, type PoolStore } from "./pool.ts";
 import { createAllowanceReader, createQuotaLedger, isQuotaFailure, routerHeadroom, type AllowanceReader, type QuotaLedger } from "./quota.ts";
@@ -22,6 +22,7 @@ import { createRoomTurns, type LeadAsk, type RoomTurnPlan, type RoomTurns } from
 import { createRouteDecisionStore, type RouteDecisionStore } from "./route-decisions.ts";
 import type { QuotaHeadroom } from "./router.ts";
 import { createRunStore, type Run, type RunStore } from "./runs.ts";
+import type { PoolResponse } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import { recordSpineFailure, recordSpineSuccess, resetSpineHealth, type SpineFailureKind, type SpineOperation } from "./spine-health.ts";
 
@@ -208,6 +209,21 @@ export function spineChoosesTurn(threadId: string, botId: string, chiefBotIds: r
     (spine) => spine.delegations.owning(threadId) !== null || spine.leadTurns.routes(botId, { chiefBotIds: [...chiefBotIds] }));
 }
 
+/** P1-17: what a lead's turn runs on (its constant or a backup), or null
+ * when the spine does not choose this turn's model. `pool` syncs and reads
+ * the pool. Must: a lead whose choice cannot be read would otherwise run on
+ * its bot's model in place of the owner's lead selection; the turn fails
+ * and its conversation says why. */
+export function chooseLeadTurn(threadId: string, botId: string, pool: (spine: RoutingSpine) => PoolResponse, chiefBotIds: readonly string[]): LeadTurn | null {
+  return guarded("must", "lead-turn", `could not choose the lead's model for thread ${threadId}`, null,
+    (spine) => spine.leadTurns.forTurn(botId, pool(spine), { chiefBotIds: [...chiefBotIds] }));
+}
+
+/** The line a turn posts in its own conversation when the spine could not
+ * say what model it runs on. */
+export const turnModelFailedText = (botName: string, why: string) =>
+  `${botName}'s turn did not run: Hattera ${why}. ${botName}'s own model was not used in its place; Settings, AI, Model routing shows when this is working again.`;
+
 /** The run id of this worker's live delegated run in the thread, if any.
  * Must: without it the worker's turn would start as a plain turn, with no
  * submit_result and nothing recorded on its run. */
@@ -289,10 +305,6 @@ export function planRoomTurn(threadId: string, botId: string, botDefault: ModelS
   return guarded("must", "room-plan", `could not read the model override of thread ${threadId}`, { selection: { ...botDefault }, source: "bot_default" },
     (spine) => spine.roomTurns.plan(threadId, botId, botDefault, leadAsk));
 }
-
-/** The line a room turn posts in its own thread when planRoomTurn failed. */
-export const roomPlanFailedText = (botName: string, why: string) =>
-  `${botName}'s turn did not run: Hattera ${why}. ${botName}'s own model was not used in its place; Settings, AI, Model routing shows when this is working again.`;
 
 /** The room turn is dispatched: its run, frozen on the plan's selection,
  * and the engine session it runs in (its own, keyed by the run id, with

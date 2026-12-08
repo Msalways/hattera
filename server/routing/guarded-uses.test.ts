@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { spineHealth } from "./spine-health.ts";
 import {
-  endRoomRun, noteRunTokens, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, settleDelegatedRun, spineChoosesTurn,
+  chooseLeadTurn, endRoomRun, noteRunTokens, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, settleDelegatedRun, spineChoosesTurn,
   spineOwnsThread, SpineStoreError, startRoomRun, startRoutingSpine, stopRoutingSpine,
 } from "./spine.ts";
 
@@ -36,6 +36,7 @@ const CLASSIFIED: Record<string, "must" | "may"> = {
   "running-sessions": "may",
   "room-run-selection": "must",
   "room-usage-selection": "may",
+  "lead-turn": "must",
 };
 
 afterEach(() => {
@@ -82,6 +83,18 @@ describe("spine hooks over a failing hattera.db", () => {
     expect(settleDelegatedRun("thread-1", { ok: true, reply: "done", failure: "" })).toMatchObject({ ok: false, reply: "" });
     expect(settleDelegatedRun("thread-1", { ok: true, reply: "done", failure: "" })!.failure).toContain("could not finish the run of thread thread-1");
     expect(spineHealth().failingOperations).toEqual(["owns-thread", "room-run-selection", "room-run-start", "run-settle", "selects-turn"]);
+  });
+
+  it("must: a lead whose model choice cannot be read throws instead of running on its bot's model", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const spine = start();
+    spine.hdb.db.exec("ALTER TABLE lead_selection RENAME TO lead_selection_hidden");
+    const pool = () => ({ version: 0, tiers: [], entries: [] });
+    expect(() => chooseLeadTurn("thread-1", "bot-1", pool, ["bot-1"])).toThrow(SpineStoreError);
+    expect(spineHealth()).toMatchObject({ status: "failing", lastOperation: "lead-turn", lastKind: "must" });
+    spine.hdb.db.exec("ALTER TABLE lead_selection_hidden RENAME TO lead_selection");
+    expect(chooseLeadTurn("thread-1", "bot-1", pool, ["bot-1"])).toBeNull();
+    expect(spineHealth().status).toBe("recovered");
   });
 
   it("may: bookkeeping goes on with its fallback, and the failure is still recorded", () => {
