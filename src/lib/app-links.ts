@@ -9,14 +9,12 @@ export const HATTERA_FEEDBACK_URL = `${HATTERA_REPOSITORY}/issues`;
 export function repositoryGuide(path: string): string {
   return `${typeof window !== "undefined" && window.ogb?.platform ? APP_REPOSITORY : HATTERA_REPOSITORY}/blob/main/docs/${path}`;
 }
-/** The docs tree is the help centre, and it is where openmausbot.com sends
- * people too — one destination, not two competing ones. */
+/** The docs tree in Hattera's own repository is the help centre: one
+ * destination, not two competing ones. */
 export const DOCS_URL = `${APP_REPOSITORY}/tree/main/docs`;
 export const HELP_CENTER_URL = DOCS_URL;
 export const APPROVAL_LEVELS_URL = `${APP_REPOSITORY}/blob/main/docs/approval-levels.md`;
-/** Feedback goes to the community rather than the issue tracker: most of it
- * is a question or a "does anyone else see this", and those get an answer in
- * Discord in minutes instead of sitting open as an issue. */
+/** Feedback goes to Hattera's issue tracker on GitHub. */
 export const FEEDBACK_URL = `${APP_REPOSITORY}/issues`;
 export const RELEASES_URL = `${APP_REPOSITORY}/releases`;
 /** Every Hattera Cloud plan side by side (Personal, Pro, Max). */

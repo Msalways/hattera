@@ -56,7 +56,7 @@ it("for someone who may buy: what Cloud does, the Admin's lowest price and money
   press("Start free trial");
   expect(f.dispatch).toHaveBeenCalledWith({ type: "openCloudAdd", source: "app_settings" });
   press("Compare plans"); await flush();
-  expect(openExternal).toHaveBeenCalledWith("https://www.openmausbot.com/pricing?src=app_settings");
+  expect(openExternal).toHaveBeenCalledWith("https://github.com/Msalways/hattera?src=app_settings#project-status");
   press("Sign in to your Cloud plan");
   expect(f.dispatch).toHaveBeenCalledWith({ type: "toggleAppSettings", open: true, section: "cloudAccount", cloudLink: true });
 });
