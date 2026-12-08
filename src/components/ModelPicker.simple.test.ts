@@ -438,6 +438,37 @@ describe("the model picker in Simple mode", () => {
     }));
   });
 
+  it("while model routing picks the conversation's model (A6), a pick and an effort change this conversation only, and the bot model row is gone", () => {
+    const routed = (routing: "pending" | "router"): Bot => ({ ...bot(), tasks: [{ threadId: "thread-scout", title: "", createdAt: 1, modelSelection: bot().modelSelection, followsBotModel: routing === "pending", modelRouting: routing }] });
+    fixture.bots = [routed("router")];
+    const opened = open(routed("router"));
+    expect(opened.nodes.some((node) => node.type === FollowBotModelRow)).toBe(false);
+    pane(opened)!.props.onPick("claude-sonnet-5-5");
+    expect(fixture.dispatch).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: "setModel", botId: "scout", threadId: "thread-scout", updateBotDefault: false,
+      selection: expect.objectContaining({ model: "claude-sonnet-5-5" }),
+    }));
+    pane(opened)!.props.effort!.onPick("high");
+    expect(fixture.dispatch).toHaveBeenLastCalledWith({
+      type: "setModel", botId: "scout", threadId: "thread-scout",
+      selection: { instanceId: "claude", model: "claude-opus-5-5", effort: "high" },
+    });
+    // The full picker has no "Thread + bot default" scope; it says why.
+    fixture.advanced = true;
+    const full = open(routed("router"));
+    expect(menu(full.html)).not.toContain("Thread + bot default");
+    expect(menu(full.html)).toContain("data-model-routing-scope");
+    expect(full.html).toContain("Model routing picked this model for this conversation.");
+    // Before the first message the chip says the router picks then, not the bot's model.
+    fixture.advanced = false;
+    fixture.bots = [routed("pending")];
+    fixture.values = [];
+    const pending = render(routed("pending"));
+    expect(pending.html).toContain("data-model-routing-pending");
+    expect(pending.html).toContain("Picked at first message");
+    expect(pending.html).not.toContain("Opus 5.5");
+  });
+
   it.each([false, null])("keeps a Cloud guest's model and effort changes thread-only while owner status is %s", (ownerOrAdmin) => {
     fixture.cloudHome = true;
     fixture.ownerOrAdmin = ownerOrAdmin;

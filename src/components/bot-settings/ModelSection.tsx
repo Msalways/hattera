@@ -11,10 +11,13 @@ import { useStore, type Bot } from "@/state/store";
 import { useBotEditor } from "./BotEditorContext";
 import { ProposalStatus } from "./ProposalStatus";
 import { ThreadModelsLine } from "../ThreadModelsLine";
+import { botModelRouted, RoutedModelNotice } from "../RoutedModelNotice";
 
 export function ModelSection({ bot }: { bot: Bot }) {
   const { state, dispatch } = useStore();
   const { draft } = useBotEditor();
+  // Model routing picks each conversation's model (A6): no model to ask for.
+  if (botModelRouted(bot, state.config, Boolean(draft))) return <RoutedModelNotice name={bot.name} />;
   const modelVariants = state.instances.find((instance) => instance.instanceId === bot.modelSelection.instanceId)?.capabilities?.modelVariants;
   return (
     <div className="flex flex-col gap-4">

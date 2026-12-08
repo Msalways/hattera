@@ -13,7 +13,7 @@ import {
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
-import type { BotVisibility, CardAnswerer, CloudBackend, ConnectorToolGrant, EffortLevel, InstalledPackageMetadata, LiveCallState, LiveSettings, ServerFrame, GroupThreadUsage, SteerQueueReason } from "../../shared/wire";
+import type { BotVisibility, CardAnswerer, CloudBackend, ConnectorToolGrant, EffortLevel, InstalledPackageMetadata, LiveCallState, LiveSettings, ServerFrame, GroupThreadUsage, SteerQueueReason, ThreadModelRouting } from "../../shared/wire";
 import { DATA_ROUTES, type DataSheet, type DataTable } from "../../shared/data-surface";
 import type { TurnDigest } from "../../shared/digest";
 import type { ToolScope } from "../../shared/tool-scope";
@@ -363,6 +363,9 @@ export interface Task {
   /** true: runs on its bot's model and moves with it; false: a model a person
    * picked in this thread. Absent from servers older than the field. */
   followsBotModel?: boolean;
+  /** While model routing runs (A6): who chose this thread's model, or
+   * "pending" before the router picks it at the first turn (WireTask). */
+  modelRouting?: ThreadModelRouting;
   approvalMode?: ApprovalMode;
   autoApprove?: boolean;
   alwaysAllow?: string[];
@@ -2227,7 +2230,9 @@ export function reducer(state: AppState, action: Action): AppState {
           patch: { modelSelection: action.selection, resetApprovalToAsk: action.resetApprovalToAsk } });
         // Picking the bot's model, or making the pick the bot's, is following it.
         return updateBot(picked, action.botId, (bot) => ({ ...bot, tasks: bot.tasks?.map((task) => task.threadId !== action.threadId ? task
-          : { ...task, followsBotModel: Boolean(action.updateBotDefault) || sameModelSelection(action.selection, bot.modelSelection) }) }));
+          // A routed thread (A6) has no bot model to follow: the pick is this conversation's.
+          : task.modelRouting !== undefined ? { ...task, followsBotModel: false, modelRouting: "person" as const }
+            : { ...task, followsBotModel: Boolean(action.updateBotDefault) || sameModelSelection(action.selection, bot.modelSelection) }) }));
       }
       return reconcileModelVariantSessions(updateBot(state, action.botId, (b) => ({ ...b, modelSelection: action.selection })));
     case "updateTask": {

@@ -146,6 +146,20 @@ describe("bot draft dialog", () => {
     expect(render(true).html).not.toContain("data-model-choice-needed");
   });
 
+  it("asks for no model while model routing picks each conversation's model (A6)", async () => {
+    fixture.ready = true;
+    const store = await import("@/state/store");
+    const before = store.initialState.config;
+    (store.initialState as { config: unknown }).config = { ...before, features: { ...before?.features, routingSpine: true } };
+    try {
+      const result = render();
+      expect(result.html).not.toContain("data-model-choice-needed");
+      expect(result.html).not.toContain("No model is chosen for this bot yet.");
+    } finally {
+      (store.initialState as { config: unknown }).config = before;
+    }
+  });
+
   it("can cancel a loading draft without creating or deleting a bot", () => {
     const result = render();
     result.nodes.find(node => node.type === "button" && node.props["aria-label"] === "Close")!.props.onClick!();

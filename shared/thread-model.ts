@@ -20,3 +20,10 @@ export function threadsOnOwnModel<T extends { modelSelection?: ModelSelection; f
 ): T[] {
   return tasks.filter((task) => task.followsBotModel === false && !sameModelSelection(task.modelSelection ?? botModel, botModel));
 }
+
+/** While the routing spine runs, this thread's model is the router's or the
+ * owner's pick for it, never its bot's (A6): the server says so on the wire
+ * thread (modelRouting), and only for a bot whose threads it routes. */
+export function threadModelRouted(bot: { tasks?: readonly { threadId: string; modelRouting?: string }[] }, threadId: string): boolean {
+  return bot.tasks?.find((task) => task.threadId === threadId)?.modelRouting !== undefined;
+}

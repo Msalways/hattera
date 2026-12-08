@@ -11,6 +11,7 @@ import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { visibilityFromForm, type VisibilityMode } from "./bot-settings/VisibilitySection";
 import type { NewBotDefaults } from "../../shared/new-bot-defaults";
 import { modelChoiceNeeded } from "../../shared/wire";
+import { routingSpineRunning } from "@/lib/feature-flags";
 import type { Routine } from "@/lib/routines";
 import { IdentitySection } from "./bot-settings/IdentitySection";
 import { SoulSection } from "./bot-settings/SoulSection";
@@ -225,7 +226,8 @@ export function LocalNewBotDialog({ defaultsMode = false, onClose, section, onCr
           </fieldset>}
         </div>
       </div>
-      {ready && !defaultsMode && modelChoiceNeeded(bot.modelSelection) && (
+      {/* Model routing picks each conversation's model (A6): nothing to choose here. */}
+      {ready && !defaultsMode && modelChoiceNeeded(bot.modelSelection) && !routingSpineRunning(parent.state.config) && (
         <div role="status" data-model-choice-needed className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline/40 px-5 py-3 text-[13px] text-ink-secondary">
           <p className="min-w-0 flex-1">{t("newBot.modelChoiceNeeded")}</p>
           {active !== "Model" && <button type="button" onClick={() => setActive("Model")}
