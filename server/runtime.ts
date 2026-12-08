@@ -568,7 +568,7 @@ import {
 import { endWhenStopped, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurnPlan } from "./routing/room-turns.ts";
 import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
 import { checkDelegateSource, runCardOf, startLine } from "./routing/room-thread-runs.ts";
-import { isRoomContextLine, NO_THREAD_DECISIONS, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
+import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
 import { briefText, checkRedo, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type EngineFacts, type Recovery } from "./routing/delegate.ts";
 import { parsePreviewAsk, previewRoute, relatedRunOf, routerWorld } from "./routing/lead-routing.ts";
@@ -713,7 +713,7 @@ import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-override
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
 import { withRoomThreadFields, type RoomThreadHost } from "./routing/room-threads.ts";
 import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
-import { BUDGET_SPENT_LINE, discussionState, type DiscussionHost } from "./routing/discussions.ts";
+import { BUDGET_SPENT_LINE, discussionState, threadDecisionsFrom, type DiscussionHost } from "./routing/discussions.ts";
 import { LEAD_ROLE } from "./routing/roles.ts";
 import {
   admitLeadAsk, askFailedText, askSelectionProblem, capacityWaitExpiredText, leadAskOf, parseAskRouting, ROUTING_OUTSIDE_ASK, type RoutedAsk,
@@ -4269,6 +4269,9 @@ const discussionHost: DiscussionHost = {
     notify(buildNotification("question", bot, threadId, text, { avatarUrl: bot.avatarUrl, group: { id: group.id, name: group.name } }));
   },
 };
+// 1b-06 speaker context reads the decided outcomes of a thread from the
+// discussion store (empty while task threads are off).
+const threadDecisions = threadDecisionsFrom(() => discussionHost.discussions());
 /** 1b-05: the line a lead's resume turn reads when the round that settled
  * spent its thread's discussion budget; empty otherwise. */
 function discussionResumeLine(node: RoomHandoff): string {
@@ -14170,7 +14173,7 @@ function roomTurnContext(
   burstQueueIds: ReadonlySet<string>,
   recallMounted: boolean,
 ): { text: string; skillInput: string | null } | { unreadable: string } {
-  const plan = roomContextPlan(roomThreadHost.records(), NO_THREAD_DECISIONS, threadId);
+  const plan = roomContextPlan(roomThreadHost.records(), threadDecisions, threadId);
   if (plan.kind === "unreadable") return { unreadable: plan.reason };
   if (plan.kind === "overview") return { text: serializeRoomContext(threadId, userName, textOverrides, readerBotId), skillInput: null };
   const { messages, render } = roomContextRenderer(threadId, userName, textOverrides, readerBotId);

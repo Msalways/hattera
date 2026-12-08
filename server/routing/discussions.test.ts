@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import type { DiscussionMark } from "../../shared/routing.ts";
 import {
-  BUDGET_SPENT_LINE, closeDiscussion, createRoomDiscussions, decisionsOf, discussionState, grantRounds, type DiscussionHost, type RoomDiscussions,
+  BUDGET_SPENT_LINE, closeDiscussion, createRoomDiscussions, decisionsOf, threadDecisionsFrom, discussionState, grantRounds, type DiscussionHost, type RoomDiscussions,
 } from "./discussions.ts";
 import { createModelChangeLedger } from "./model-changes.ts";
 import { createRoomAsks, leadAskOf, type RoomAsks } from "./room-asks.ts";
@@ -121,6 +121,25 @@ describe("the discussion store (1b-05)", () => {
     const fresh = w.discussions.current("thread-t")!;
     expect(fresh).toMatchObject({ budget: 3, roundsUsed: 0, status: "open", openedAt: 6_000 });
     expect(fresh.id).not.toBe(decided.id);
+  });
+
+  it("the speaker context reads the stored decisions, oldest first; an off store gives none; a failing store throws", () => {
+    const w = open();
+    w.run(w.askNow().nodeIds[0]!);
+    w.now.at = 5_000;
+    w.discussions.close("thread-t", "decided", "CSV first.", "lead", "msg-1");
+    w.now.at = 6_000;
+    w.run(w.askNow().nodeIds[0]!);
+    w.now.at = 7_000;
+    w.discussions.close("thread-t", "decided", "Then JSON.", "lead", "msg-2");
+    let store: RoomDiscussions | null = w.discussions;
+    const reader = threadDecisionsFrom(() => store);
+    expect(reader.decided("thread-t")).toEqual([{ decidedAt: 5_000, decision: "CSV first." }, { decidedAt: 7_000, decision: "Then JSON." }]);
+    expect(reader.decided("other-thread")).toEqual([]);
+    store = null;
+    expect(reader.decided("thread-t")).toEqual([]);
+    store = { ...w.discussions, decisions: () => { throw new Error("disk gone"); } };
+    expect(() => reader.decided("thread-t")).toThrow(/disk gone/);
   });
 
   it("ask_owner waits for the owner; the owner's grant adds 3 rounds and opens it again", () => {

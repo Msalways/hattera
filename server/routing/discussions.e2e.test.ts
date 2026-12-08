@@ -7,7 +7,8 @@
 // budget line and a 4th ask is refused. The lead asks the owner (waiting,
 // with the question marked); the owner's @mention does not count; the
 // owner's grant allows more asks; `decided` stores the decision and the
-// next ask opens a fresh discussion with budget 3.
+// next ask opens a fresh discussion with budget 3, and its speaker reads the
+// decision in its context (1b-06).
 // Same POSIX gating as the other fake-engine e2e tests (shebang scripts).
 import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -162,6 +163,9 @@ posixOnly("the discussion budget in a task thread (1b-05)", () => {
     fresh(builderKey);
     h.release(leadKey);
     await launched(builderKey);
+    // 1b-06: the next speaker reads the thread's decision in its context.
+    expect(prompts(builderKey)).toContain("[Thread decisions so far, oldest first:]");
+    expect(prompts(builderKey)).toContain("CSV for the first release; JSON later.");
     fresh(leadKey);
     h.release(builderKey);
     await launched(leadKey);

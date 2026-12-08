@@ -47,14 +47,14 @@ export interface DecidedOutcome {
   decision: string;
 }
 
-/** Where a thread's decided outcomes come from. 1b-05 provides one backed by
- * `room_discussions`; until then NO_THREAD_DECISIONS answers. A read that
+/** Where a thread's decided outcomes come from: the runtime passes the
+ * `room_discussions` store (discussions.ts threadDecisionsFrom). A read that
  * fails throws, and the turn fails visibly. */
 export interface ThreadDecisions {
   decided(threadId: string): DecidedOutcome[];
 }
 
-/** No discussion store yet (1b-05 not merged): every thread has no decisions. */
+/** No decisions at all, for tests and callers without a discussion store. */
 export const NO_THREAD_DECISIONS: ThreadDecisions = { decided: () => [] };
 
 /** What context a room turn gets. */

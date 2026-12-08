@@ -27,6 +27,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { DISCUSSION_ROUNDS, TASK_CARD_LIMITS, type DiscussionMark, type DiscussionOutcome, type RoomDiscussionState } from "../../shared/routing.ts";
 import type { RoomAsks } from "./room-asks.ts";
+import type { ThreadDecisions } from "./room-context.ts";
 import { OWNER_ACTOR, RoomThreadError, type RoomInfo, type RoomThreadHost, type RoomThreads } from "./room-threads.ts";
 import { inTransaction } from "./transaction.ts";
 
@@ -177,6 +178,16 @@ export function createRoomDiscussions(db: DatabaseSync, asks: Pick<RoomAsks, "ro
  * list while the store is off. Throws when hattera.db cannot be read. */
 export function decisionsOf(discussions: RoomDiscussions | null, threadId: string): ThreadDecision[] {
   return discussions ? discussions.decisions(threadId) : [];
+}
+
+/** The speaker context's view of a thread's decisions (1b-06 reads it through
+ * ThreadDecisions): the stored outcomes, oldest first. `store` is read on
+ * every call, so a store that goes off gives an empty list and a store that
+ * fails throws, which fails the room turn visibly. */
+export function threadDecisionsFrom(store: () => RoomDiscussions | null): ThreadDecisions {
+  return {
+    decided: (threadId) => decisionsOf(store(), threadId).map((d) => ({ decidedAt: d.at, decision: d.text })),
+  };
 }
 
 /** The wire state of a discussion the owner sees. */
