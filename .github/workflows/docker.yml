@@ -105,7 +105,10 @@ jobs:
           # ENGINES is empty here, so baked-in CLIs cannot make this pass.
           trap 'docker rm -fv omb-install >/dev/null 2>&1 || true' EXIT
           for group in npm vendor; do
-            docker run -d --name omb-install hattera:ci
+            # The verifier drives Settings' admin routes over the container's
+            # loopback. A self-hosted server gives a session-less local request
+            # only the service routes, so this disposable fixture opts into owner.
+            docker run -d --name omb-install -e OMB_LOOPBACK_TRUST=owner hattera:ci
             for i in $(seq 1 40); do
               if docker exec omb-install curl -sf http://127.0.0.1:8799/api/health | grep -q openmausbot; then break; fi
               sleep 2
@@ -129,7 +132,9 @@ jobs:
         # and a licensed self-hoster would silently run the open-source edition.
         run: |
           set -euo pipefail
-          docker run -d --name omb-ent -e OMB_LICENSE_KEY=omb1.not.real hattera:ci
+          # The edition notice is admin-only; this disposable fixture opts its
+          # loopback into owner so the check can read it.
+          docker run -d --name omb-ent -e OMB_LICENSE_KEY=omb1.not.real -e OMB_LOOPBACK_TRUST=owner hattera:ci
           for i in $(seq 1 40); do
             if docker exec omb-ent curl -sf http://127.0.0.1:8799/api/health | grep -q openmausbot; then break; fi
             sleep 2

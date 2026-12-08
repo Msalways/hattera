@@ -333,8 +333,11 @@ jobs:
       - name: The server boots and reports the open-source edition
         run: |
           mkdir -p /tmp/omb-foss/home
+          # The notice is admin-only and a bare self-hosted server gives loopback
+          # only the service routes, so this disposable fixture opts into owner.
           HOME=/tmp/omb-foss/home OMB_DATA_DIR=/tmp/omb-foss/data OMB_PORT=18797 OMB_WEBHOOK_PORT=18796 \
             OMB_BROWSER_CONNECTION=/tmp/omb-foss/browser-connection.json OMB_LICENSE_KEY=omb1.not.real \
+            OMB_LOOPBACK_TRUST=owner \
             node --experimental-strip-types server/index.ts > /tmp/omb-foss/server.log 2>&1 &
           for i in $(seq 1 60); do curl -sf http://127.0.0.1:18797/api/health >/dev/null && break; sleep 1; done
           curl -sf http://127.0.0.1:18797/api/edition | tee /tmp/omb-foss/edition.json; echo
