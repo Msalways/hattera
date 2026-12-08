@@ -15,7 +15,7 @@ import { json, readBody } from "../harness/http.ts";
 import { HDB_FILE_NAME } from "../hdb/open.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { requiredScope } from "../request-auth.ts";
-import { buildReportFixture, expectedReport, FIRST_BOOT, LEAD_BOT, WINDOW, type ReportFixture } from "../testing/routing-report-fixture.ts";
+import { buildReportFixture, EXPECTED_ROOM_TURNS, expectedReport, FIRST_BOOT, LEAD_BOT, ROOM_WINDOW, WINDOW, type ReportFixture } from "../testing/routing-report-fixture.ts";
 import type { RoutingReportResponse } from "../../shared/routing.ts";
 import { createRoutingReportRoutes, type RoutingReportDeps } from "./routing-report.ts";
 import { dispatchRoutes } from "./table.ts";
@@ -79,6 +79,12 @@ describe("GET /api/routing/report", () => {
     expect(status).toBe(200);
     expect(body).toEqual(expectedReport(fixture));
     expect(ranges).toEqual([{ from: new Date(WINDOW.since), to: new Date(WINDOW.until) }]);
+  });
+
+  it("gives room turn prompt size per thread kind over the room turns' window", async () => {
+    const { status, body } = await get(await serve(), `?since=${ROOM_WINDOW.since}&until=${ROOM_WINDOW.until}`);
+    expect(status).toBe(200);
+    expect(body.roomTurns).toEqual(EXPECTED_ROOM_TURNS);
   });
 
   it("starts at hattera.db's first boot and ends now when no window is given", async () => {

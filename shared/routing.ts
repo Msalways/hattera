@@ -361,6 +361,54 @@ export interface ReportSuccess {
   rate: number | null;
 }
 
+/** Bytes per room turn, by nearest rank: the smallest measured value that
+ * at least half (median) or nine in ten (p90) of the measured turns do not
+ * exceed. */
+export interface ReportBytes {
+  median: number;
+  p90: number;
+}
+
+/** Stable-prefix reuse (1b-06): pairs of consecutive room turns of one bot
+ * in one thread, the later turn compared with the one before it. */
+export interface ReportPrefixReuse {
+  /** Pairs where both turns recorded the stable half's hash. */
+  pairs: number;
+  /** Of those, the pairs whose hashes are equal: the cacheable prefix came
+   * back byte for byte. */
+  sameStable: number;
+  /** sameStable / pairs; null when no pair was measured. */
+  share: number | null;
+  /** Pairs where either turn recorded no hash (written before 1b-06). */
+  notMeasured: number;
+}
+
+export interface ReportRoomTurnKind extends RoomTurnPromptCounts {
+  kind: RoomThreadKind;
+  /** stable + volatile + turn text, over the measured turns; null when none was. */
+  totalBytes: ReportBytes | null;
+  /** The turn text alone, over the measured turns; null when none was. */
+  turnBytes: ReportBytes | null;
+  reuse: ReportPrefixReuse;
+}
+
+export interface RoomTurnPromptCounts {
+  /** Room turns booked in the window. */
+  turns: number;
+  /** Turns that recorded the turn text's bytes (1b-06 and later). */
+  measured: number;
+  /** Turns written before 1b-06: no turn text bytes, never read as zero. */
+  notMeasured: number;
+}
+
+/** Room turn prompt size (milestone M1b-C): what a speaker in a room was
+ * handed per turn, by the kind of its thread. */
+export interface ReportRoomTurns extends RoomTurnPromptCounts {
+  /** Every thread kind, in ROOM_THREAD_KINDS order, with or without turns. */
+  byKind: ReportRoomTurnKind[];
+  reuse: ReportPrefixReuse;
+}
+
 /** GET /api/routing/report?since=&until= (the owner's), and the v2 part of
  * scripts/measure-routing.ts: one computation, server/routing/report.ts. */
 export interface RoutingReportResponse {
@@ -384,6 +432,7 @@ export interface RoutingReportResponse {
   /** Metric 3 by vendor: usage turns and tokens per role. */
   vendorShare: Array<{ roleId: string | null; total: { turns: number; tokens: number }; vendors: ReportVendorShare[] }>;
   workerSuccess: ReportSuccess & { byRole: Array<ReportSuccess & { roleId: string | null }> };
+  roomTurns: ReportRoomTurns;
 }
 
 // ── Room thread overrides (P1-21) ──────────────────────────────────────

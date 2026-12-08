@@ -4,6 +4,11 @@
 // name, and usage rows. EXPECTED is the table every figure must match,
 // counted by hand from the list below (the comments carry the count).
 //
+// Room turns (milestone M1b-C) come after that window, in ROOM_WINDOW, so
+// none of the figures above moves: rows from before 1b-06 (no turn text
+// bytes, no stable hash), then rows from 1b-06 on, in threads of each kind.
+// EXPECTED_ROOM_TURNS is their table, counted by hand the same way.
+//
 // Engines, models, vendors and tiers are neutral placeholders; the tier
 // names are not the seed's, to show the report takes them from the pool.
 import type { UsageRow } from "../usage-ledger.ts";
@@ -11,7 +16,8 @@ import { openHdb } from "../hdb/open.ts";
 import { createRouteDecisionStore } from "../routing/route-decisions.ts";
 import type { Candidate, RouteDecisionDraft } from "../routing/router.ts";
 import { createRunStore, type Run, type SelectionSource } from "../routing/runs.ts";
-import type { RoutingReportResponse } from "../../shared/routing.ts";
+import { createRoomThreads } from "../routing/room-threads.ts";
+import type { ReportRoomTurns, RoomThreadKind, RoutingReportResponse } from "../../shared/routing.ts";
 
 export const TIERS = ["low", "mid", "top"];
 const POOL = {
@@ -30,6 +36,8 @@ export const BOT_ROLES: Array<[string, string]> = [["builder-1", "builder"], ["b
 /** hattera.db's first boot: the window's start when none is given. */
 export const FIRST_BOOT = Date.parse("2026-10-01T00:00:00.000Z");
 export const WINDOW = { since: Date.parse("2026-11-02T00:00:00.000Z"), until: Date.parse("2026-11-16T00:00:00.000Z") };
+/** The room turns' window, after WINDOW. */
+export const ROOM_WINDOW = { since: Date.parse("2026-11-16T00:00:01.000Z"), until: Date.parse("2026-11-30T00:00:00.000Z") };
 
 type Outcome = "done" | "partial" | "unstructured" | "worker_reported" | "queued" | "running" | "cancelled" | `fail:${string}`;
 
@@ -90,7 +98,7 @@ const SPECS: Spec[] = [
 /** Quota limit errors: three in the first week, one in the second, one before. */
 const LIMIT_ERRORS = ["2026-10-29T08:00:00.000Z", "2026-11-03T09:30:00.000Z", "2026-11-04T12:00:00.000Z", "2026-11-05T11:20:00.000Z", "2026-11-10T09:20:00.000Z"];
 
-type UsageInput = Pick<UsageRow, "botId" | "instanceId" | "model" | "input" | "output"> & { at: string; run?: string; promptBytes?: { stable: number; volatile: number } };
+type UsageInput = Pick<UsageRow, "botId" | "instanceId" | "model" | "input" | "output" | "promptBytes"> & { at: string; run?: string; thread?: string };
 const USAGE: UsageInput[] = [
   // Before the window.
   { at: "2026-10-30T09:00:00.000Z", botId: LEAD_BOT, ...pick("b2"), input: 9_000, output: 9_000, promptBytes: { stable: 99_000, volatile: 0 } },
@@ -110,6 +118,46 @@ const USAGE: UsageInput[] = [
   // No role: an unbound bot's own turn, and the run of an explicit pick.
   { at: "2026-11-06T08:00:00.000Z", botId: "loose-bot", ...pick("a1"), input: 300, output: 0 },
   { at: "2026-11-06T09:05:00.000Z", botId: "loose-bot", ...pick("b2"), run: "R15", input: 800, output: 200 },
+];
+
+/** Room threads and their room_threads rows; `room-overview` has none, so
+ * it is an overview. */
+const ROOM_THREADS: Array<{ threadId: string; kind: Exclude<RoomThreadKind, "overview"> }> = [
+  { threadId: "room-task", kind: "task" },
+  { threadId: "room-decision", kind: "decision" },
+  { threadId: "room-question", kind: "question" },
+];
+
+/** Room turn usage rows. `room: true` gives the row a room_turn run in its
+ * thread; RT15 has none (its run could not start) but recorded the turn
+ * text's bytes, which only a room turn writes. */
+type RoomUsage = { name: string; at: string; bot: string; thread: string; room: boolean; promptBytes?: NonNullable<UsageRow["promptBytes"]> };
+const bytes = (stable: number, volatile: number, turn?: number, stableHash?: string) =>
+  ({ stable, volatile, ...(turn === undefined ? {} : { turn }), ...(stableHash ? { stableHash } : {}) });
+const hash = (digit: string) => digit.repeat(16);
+const ROOM_USAGE: RoomUsage[] = [
+  // Before 1b-06: stable and volatile only, or nothing.
+  { name: "RT01", at: "2026-11-17T09:00:00.000Z", bot: "room-a", thread: "room-overview", room: true, promptBytes: bytes(6_000, 200) },
+  { name: "RT02", at: "2026-11-17T09:10:00.000Z", bot: "room-a", thread: "room-task", room: true, promptBytes: bytes(6_000, 200) },
+  { name: "RT03", at: "2026-11-17T09:20:00.000Z", bot: "room-b", thread: "room-question", room: true },
+  // From 1b-06 on. Overview: room-a three times (the third with a new
+  // stable half), room-b once.
+  { name: "RT04", at: "2026-11-24T09:00:00.000Z", bot: "room-a", thread: "room-overview", room: true, promptBytes: bytes(6_000, 300, 14_000, hash("1")) },
+  { name: "RT05", at: "2026-11-24T09:10:00.000Z", bot: "room-a", thread: "room-overview", room: true, promptBytes: bytes(6_000, 300, 15_000, hash("1")) },
+  { name: "RT06", at: "2026-11-24T09:20:00.000Z", bot: "room-a", thread: "room-overview", room: true, promptBytes: bytes(6_100, 300, 16_000, hash("2")) },
+  { name: "RT07", at: "2026-11-24T09:30:00.000Z", bot: "room-b", thread: "room-overview", room: true, promptBytes: bytes(5_000, 100, 13_000, hash("3")) },
+  // Task: room-a four times (the card changed before the fourth), room-b once.
+  { name: "RT08", at: "2026-11-25T09:00:00.000Z", bot: "room-a", thread: "room-task", room: true, promptBytes: bytes(5_500, 200, 4_000, hash("4")) },
+  { name: "RT09", at: "2026-11-25T09:10:00.000Z", bot: "room-a", thread: "room-task", room: true, promptBytes: bytes(5_500, 200, 4_500, hash("4")) },
+  { name: "RT10", at: "2026-11-25T09:20:00.000Z", bot: "room-a", thread: "room-task", room: true, promptBytes: bytes(5_500, 200, 5_000, hash("4")) },
+  { name: "RT11", at: "2026-11-25T09:30:00.000Z", bot: "room-a", thread: "room-task", room: true, promptBytes: bytes(5_600, 200, 6_000, hash("5")) },
+  { name: "RT12", at: "2026-11-25T09:40:00.000Z", bot: "room-b", thread: "room-task", room: true, promptBytes: bytes(5_000, 100, 3_000, hash("6")) },
+  // Decision: room-b twice, and room-a once without a run.
+  { name: "RT13", at: "2026-11-26T09:00:00.000Z", bot: "room-b", thread: "room-decision", room: true, promptBytes: bytes(5_000, 100, 2_000, hash("7")) },
+  { name: "RT14", at: "2026-11-26T09:10:00.000Z", bot: "room-b", thread: "room-decision", room: true, promptBytes: bytes(5_000, 100, 2_500, hash("7")) },
+  { name: "RT15", at: "2026-11-26T09:20:00.000Z", bot: "room-a", thread: "room-decision", room: false, promptBytes: bytes(5_200, 100, 2_200, hash("8")) },
+  // Not room turns: room-a's direct chat (no run, no turn text bytes).
+  { name: "RT16", at: "2026-11-26T10:00:00.000Z", bot: "room-a", thread: "direct-room-a", room: false, promptBytes: bytes(3_000, 0) },
 ];
 
 function pick(key: Key): { instanceId: string; model: string } {
@@ -190,11 +238,27 @@ export function buildReportFixture(dataDir: string): ReportFixture {
       ids[spec.name] = run.id;
       finish(runs, run.id, spec.outcome);
     }
+
+    const threads = createRoomThreads(db, () => clock);
+    for (const thread of ROOM_THREADS) {
+      threads.insert({ ...thread, groupId: "room-1", card: thread.kind === "task" ? { brief: "b", doneCheck: "d", openQuestions: [] } : null, createdBy: "owner" });
+    }
+    const roomUsage: UsageInput[] = ROOM_USAGE.map((turn) => {
+      clock = Date.parse(turn.at) - 60_000;
+      if (turn.room) {
+        const run = runs.create({ kind: "room_turn", requested: pick("a1"), selectionSource: "bot_default", botId: turn.bot, threadId: turn.thread });
+        runs.transition(run.id, "running", { reason: "dispatched" });
+        runs.transition(run.id, "succeeded");
+        ids[turn.name] = run.id;
+      }
+      return { at: turn.at, botId: turn.bot, ...pick("a1"), input: 100, output: 10, thread: turn.thread, ...(turn.room ? { run: turn.name } : {}),
+        ...(turn.promptBytes ? { promptBytes: turn.promptBytes } : {}) };
+    });
     return {
       ids,
       decisionIds,
-      usage: USAGE.map(({ run, at, ...row }) => ({
-        ...row, at, botName: row.botId, threadId: `thread-${row.botId}`, driverKind: "fake-driver", costUsd: null, trigger: { kind: "owner" },
+      usage: [...USAGE, ...roomUsage].map(({ run, at, thread, ...row }) => ({
+        ...row, at, botName: row.botId, threadId: thread ?? `thread-${row.botId}`, driverKind: "fake-driver", costUsd: null, trigger: { kind: "owner" },
         ...(run ? { runId: ids[run] } : {}),
       })),
     };
@@ -292,6 +356,8 @@ export function expectedReport({ ids, decisionIds }: Pick<ReportFixture, "ids" |
         { vendor: "vendor-v2", turns: 1, input: 600, output: 100, cachedInput: 0, tokens: 700, turnShare: 1, tokenShare: 1 },
       ] },
     ],
+    // Every room turn is after the window.
+    roomTurns: emptyRoomTurns(),
     workerSuccess: {
       // 26 briefs; R21 and R22 have not ended; done first: R01 R02 R06 R09
       // R10 R11 R12 R15 R16 R17 R23 R25 R26 R27 R30.
@@ -309,3 +375,43 @@ export function expectedReport({ ids, decisionIds }: Pick<ReportFixture, "ids" |
     return decisionIds[name] ?? `no decision for ${name}`;
   }
 }
+
+const noReuse = { pairs: 0, sameStable: 0, share: null, notMeasured: 0 };
+
+/** The room turn section of a window with no room turn. */
+export function emptyRoomTurns(): ReportRoomTurns {
+  return {
+    turns: 0, measured: 0, notMeasured: 0, reuse: noReuse,
+    byKind: (["overview", "task", "decision", "question"] as const).map((kind) => ({ kind, turns: 0, measured: 0, notMeasured: 0, totalBytes: null, turnBytes: null, reuse: noReuse })),
+  };
+}
+
+/** The room turn section over ROOM_WINDOW, counted by hand from ROOM_USAGE.
+ * Total bytes are stable + volatile + turn text; median and p90 by nearest
+ * rank (the value at rank ceil(n * 0.5) and ceil(n * 0.9) of n, ascending). */
+export const EXPECTED_ROOM_TURNS: ReportRoomTurns = {
+  // RT01 to RT15; RT01, RT02 and RT03 were written before 1b-06. RT16 is a
+  // direct turn.
+  turns: 15, measured: 12, notMeasured: 3,
+  // The four kinds' pairs together: 6 measured, 4 the same, 2 with a turn
+  // from before 1b-06.
+  reuse: { pairs: 6, sameStable: 4, share: 4 / 6, notMeasured: 2 },
+  byKind: [
+    // RT01 (not measured), RT04 to RT07. Totals 18,100 20,300 21,300
+    // 22,400: ranks 2 and 4. Pairs of room-a: RT01-RT04 not measured,
+    // RT04-RT05 the same, RT05-RT06 not.
+    { kind: "overview", turns: 5, measured: 4, notMeasured: 1, totalBytes: { median: 20_300, p90: 22_400 }, turnBytes: { median: 14_000, p90: 16_000 },
+      reuse: { pairs: 2, sameStable: 1, share: 1 / 2, notMeasured: 1 } },
+    // RT02 (not measured), RT08 to RT12. Totals 8,100 9,700 10,200 10,700
+    // 11,800: ranks 3 and 5. Pairs of room-a: RT02-RT08 not measured,
+    // RT08-RT09 and RT09-RT10 the same, RT10-RT11 not.
+    { kind: "task", turns: 6, measured: 5, notMeasured: 1, totalBytes: { median: 10_200, p90: 11_800 }, turnBytes: { median: 4_500, p90: 6_000 },
+      reuse: { pairs: 3, sameStable: 2, share: 2 / 3, notMeasured: 1 } },
+    // RT13 to RT15. Totals 7,100 7,500 7,600: ranks 2 and 3. One pair,
+    // room-b's, the same.
+    { kind: "decision", turns: 3, measured: 3, notMeasured: 0, totalBytes: { median: 7_500, p90: 7_600 }, turnBytes: { median: 2_200, p90: 2_500 },
+      reuse: { pairs: 1, sameStable: 1, share: 1, notMeasured: 0 } },
+    // RT03 alone, before 1b-06 and with no prompt bytes at all.
+    { kind: "question", turns: 1, measured: 0, notMeasured: 1, totalBytes: null, turnBytes: null, reuse: noReuse },
+  ],
+};

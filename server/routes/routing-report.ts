@@ -1,7 +1,8 @@
 // GET /api/routing/report?since=&until= (P1-25): the routing report over a
-// window, read-only, from the live hattera.db and the usage ledger. The
-// computation is server/routing/report.ts, the same one
-// scripts/measure-routing.ts prints. Without `since` the window starts at
+// window (room turn prompt size per thread kind included, M1b-C),
+// read-only, from the live hattera.db and the usage ledger. The computation
+// is server/routing/report.ts, the same one scripts/measure-routing.ts
+// prints. Without `since` the window starts at
 // hattera.db's first boot; without `until` it ends now.
 //
 // Like the other routing routes it is the owner's: the session must hold the

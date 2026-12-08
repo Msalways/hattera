@@ -131,6 +131,14 @@ beforeEach(async () => {
       { vendor: null, turns: 1, input: 1_000, output: 0, cachedInput: 0, tokens: 1_000, turnShare: 0.2, tokenShare: 1_000 / 7_500 },
     ] }],
     workerSuccess: { briefs: 26, finished: 24, firstTryDone: 15, rate: 15 / 24, byRole: [{ roleId: "builder", briefs: 11, finished: 9, firstTryDone: 5, rate: 5 / 9 }] },
+    roomTurns: { turns: 7, measured: 5, notMeasured: 2, reuse: { pairs: 3, sameStable: 2, share: 2 / 3, notMeasured: 1 }, byKind: [
+      { kind: "overview", turns: 3, measured: 2, notMeasured: 1, totalBytes: { median: 20_300, p90: 22_400 }, turnBytes: { median: 14_000, p90: 16_000 },
+        reuse: { pairs: 1, sameStable: 1, share: 1, notMeasured: 1 } },
+      { kind: "task", turns: 3, measured: 3, notMeasured: 0, totalBytes: { median: 10_200, p90: 11_800 }, turnBytes: { median: 4_500, p90: 6_000 },
+        reuse: { pairs: 2, sameStable: 1, share: 0.5, notMeasured: 0 } },
+      { kind: "decision", turns: 0, measured: 0, notMeasured: 0, totalBytes: null, turnBytes: null, reuse: { pairs: 0, sameStable: 0, share: null, notMeasured: 0 } },
+      { kind: "question", turns: 1, measured: 0, notMeasured: 1, totalBytes: null, turnBytes: null, reuse: { pairs: 0, sameStable: 0, share: null, notMeasured: 0 } },
+    ] },
   };
   server.calls.length = 0;
   server.handle = fakeServer;
@@ -261,6 +269,20 @@ describe("Model routing settings", () => {
     expect(cells("premium")).toEqual([["builder", "Engine Two · model-mine (premium)", "large refactor", "failed, worker_reported, worker said failed"]]);
     expect(cells("overrides")).toEqual([["verifier", "Engine One · model-priced (standard)", "Engine Two · model-mine (premium)", "high-risk auth change", "succeeded, worker said done"]]);
     expect(cells("limits")).toEqual([["2026-11-02", "3", "2"]]);
+  });
+
+  it("shows room turn prompt size per thread kind, turns from before 1b-06 as not measured", () => {
+    const section = q("[data-report]")!;
+    expect(section.querySelector("[data-report-room-turns]")!.textContent)
+      .toBe("7 room turns, 2 written before prompt size was recorded (not measured). Same stable prefix as the bot's previous turn in the thread: 2 of 3 (66.7%).");
+    const rows = [...section.querySelectorAll('[data-report-table="room-turns"] tbody tr')].map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent));
+    const n = (value: number) => value.toLocaleString();
+    expect(rows).toEqual([
+      ["Overview", "3", "1", `${n(20_300)} / ${n(22_400)}`, `${n(14_000)} / ${n(16_000)}`, "1 of 1 (100.0%)"],
+      ["Task", "3", "0", `${n(10_200)} / ${n(11_800)}`, `${n(4_500)} / ${n(6_000)}`, "1 of 2 (50.0%)"],
+      ["Decision", "0", "0", "not measured", "not measured", "0 of 0 (n/a)"],
+      ["Question", "1", "1", "not measured", "not measured", "0 of 0 (n/a)"],
+    ]);
   });
 
   it("asks for the report from the date the owner picks", async () => {
