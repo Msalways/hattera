@@ -17,7 +17,7 @@ import { FolderIcon, NewThreadButton } from "./BotProjects";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { attentionJumpAction, attentionOwnerName, AttentionThreadRows, crossBotAttentionThreads, threadsWhenTreeHidden, type AttentionThread } from "./SidebarBotActivity";
 import { formatUpdatedAt, orderedThreadList, threadByline, threadRecency, threadUpdatedLabel, useRelativeNow } from "./SidebarThreadRow";
-import { ClosedThreadList, NewRoomThreadForm, roomThreadFields, roomThreadsErrorOf, ThreadKindChip } from "./TaskCardPanel";
+import { ClosedThreadList, NewRoomThreadForm, roomThreadFields, ThreadKindChip } from "./TaskCardPanel";
 import type { RoomThreadKind } from "../../shared/routing";
 
 /** Click-to-switch used to close this menu immediately, which unmounted the
@@ -515,7 +515,7 @@ export function GroupTaskPicker({ group }: { group: Group }) {
     });
     return { tasks: all.filter((task) => !task.closed), closed: all.filter((task) => task.closed), recorded: all.some((task) => task.recorded) };
   }, [group.tasks]);
-  const roomThreadsError = roomThreadsErrorOf(group);
+  const roomThreadsError = group.roomThreadsError || null;
   return (
     <ConversationTaskPicker
       threadId={group.threadId}

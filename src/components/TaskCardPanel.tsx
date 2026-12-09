@@ -16,7 +16,6 @@ import type { LocaleKey } from "@/locales";
 import { cn } from "@/lib/cn";
 import {
   DISCUSSION_ROUNDS,
-  ROOM_THREAD_KINDS,
   TASK_CARD_LIMITS,
   type RoomDiscussionState,
   type RoomThreadKind,
@@ -24,6 +23,7 @@ import {
   type RoomThreadWireFields,
   type TaskCard,
 } from "../../shared/routing";
+import type { GroupTask } from "../../shared/wire";
 import { errorText } from "./ModelPoolSettings";
 
 const KIND_KEYS: Record<RoomThreadKind, LocaleKey> = {
@@ -36,29 +36,18 @@ const KIND_KEYS: Record<RoomThreadKind, LocaleKey> = {
 const FIELD = "w-full min-w-0 rounded-md border border-hairline/40 bg-raised/60 px-2 py-1 text-[12.5px] text-ink outline-none focus:border-accent";
 const BUTTON = "rounded-md border border-hairline/40 px-2 py-0.5 text-[12px] text-ink hover:bg-raised disabled:opacity-40";
 
-/** The thread record fields a wire task carries, read from the task as the
- * server sent it; null while task threads are off (no kind on the task). */
-export function roomThreadFields(task: object | null | undefined): RoomThreadWireFields | null {
-  if (!task) return null;
-  const fields = task as Partial<Record<keyof RoomThreadWireFields, unknown>>;
-  const kind = fields.kind;
-  if (typeof kind !== "string" || !(ROOM_THREAD_KINDS as readonly string[]).includes(kind)) return null;
-  const discussion = discussionOf(fields.discussion);
+/** The thread record fields of a room's task as the server sent them
+ * (GroupTask carries RoomThreadWireFields); null while task threads are off,
+ * which is when the task carries no kind. */
+export function roomThreadFields(task: GroupTask | null | undefined): RoomThreadWireFields | null {
+  if (!task?.kind) return null;
   return {
-    kind: kind as RoomThreadKind,
-    status: fields.status === "closed" ? "closed" : "open",
-    hasCard: fields.hasCard === true,
-    cardVersion: typeof fields.cardVersion === "number" ? fields.cardVersion : 0,
-    ...(discussion ? { discussion } : {}),
+    kind: task.kind,
+    status: task.status ?? "open",
+    hasCard: task.hasCard ?? false,
+    cardVersion: task.cardVersion ?? 0,
+    ...(task.discussion ? { discussion: task.discussion } : {}),
   };
-}
-
-function discussionOf(value: unknown): RoomDiscussionState | null {
-  if (!value || typeof value !== "object") return null;
-  const raw = value as Partial<Record<keyof RoomDiscussionState, unknown>>;
-  if (typeof raw.discussionId !== "string" || typeof raw.roundsUsed !== "number" || typeof raw.budget !== "number") return null;
-  if (raw.status !== "open" && raw.status !== "waiting_owner") return null;
-  return { discussionId: raw.discussionId, status: raw.status, roundsUsed: raw.roundsUsed, budget: raw.budget };
 }
 
 /** The thread's discussion: its round, and the owner's grant. The new
@@ -88,12 +77,6 @@ function DiscussionLine({ groupId, threadId, discussion, disabled }: { groupId: 
       {error && <p role="alert" className="w-full text-[12px] text-danger">{error}</p>}
     </div>
   );
-}
-
-/** Why the room's thread records could not be read, as the server sent it. */
-export function roomThreadsErrorOf(group: object): string | null {
-  const error = (group as { roomThreadsError?: unknown }).roomThreadsError;
-  return typeof error === "string" && error ? error : null;
 }
 
 export function ThreadKindChip({ kind }: { kind: RoomThreadKind }) {

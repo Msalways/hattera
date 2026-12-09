@@ -48,8 +48,8 @@ afterEach(async () => {
 
 describe("roomThreadFields", () => {
   it("reads the fields only when the server sent a kind", () => {
-    expect(roomThreadFields({ threadId: "t", title: "x" })).toBeNull();
-    expect(roomThreadFields({ threadId: "t", kind: "task", status: "closed", hasCard: true, cardVersion: 3 })).toEqual({ kind: "task", status: "closed", hasCard: true, cardVersion: 3 });
+    expect(roomThreadFields({ threadId: "t", title: "x", createdAt: 1 })).toBeNull();
+    expect(roomThreadFields({ threadId: "t", title: "x", createdAt: 1, kind: "task", status: "closed", hasCard: true, cardVersion: 3 })).toEqual({ kind: "task", status: "closed", hasCard: true, cardVersion: 3 });
   });
 });
 
@@ -97,9 +97,10 @@ describe("TaskCardPanel", () => {
 describe("the discussion line (1b-05)", () => {
   const discussion = { discussionId: "d-1", status: "open" as const, roundsUsed: 3, budget: 3 };
 
-  it("reads the discussion from the wire task, and nothing that is not one", () => {
-    expect(roomThreadFields({ kind: "task", status: "open", hasCard: true, cardVersion: 1, discussion })).toMatchObject({ discussion });
-    expect(roomThreadFields({ kind: "task", status: "open", hasCard: true, cardVersion: 1, discussion: { status: "decided" } })).not.toHaveProperty("discussion");
+  it("reads the discussion from the wire task, and none when the task has none", () => {
+    const task = { threadId: "t", title: "x", createdAt: 1, kind: "task" as const, status: "open" as const, hasCard: true, cardVersion: 1 };
+    expect(roomThreadFields({ ...task, discussion })).toMatchObject({ discussion });
+    expect(roomThreadFields(task)).not.toHaveProperty("discussion");
   });
 
   it("shows the round and the owner's grant, and sends the grant", async () => {

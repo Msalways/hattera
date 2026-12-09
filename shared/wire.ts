@@ -18,7 +18,7 @@ import type { MascotBodyId } from "./mascot-bodies.ts";
 import type { CredentialTargetId } from "./credential-request.ts";
 import type { TeamSetupRequest } from "./team-setup.ts";
 import type { RoutineRequestCardData } from "./routine-request.ts";
-import type { DiscussionMark, RoomRunCard, RoomThreadKind, RoomThreadStatus } from "./routing.ts";
+import type { DiscussionMark, RoomRunCard, RoomThreadWireFields } from "./routing.ts";
 import type { ProfileRequestCardData } from "./profile-request.ts";
 import type { PlaceRow } from "./place-view.ts";
 import type { ModelRequestCardData } from "./model-request.ts";
@@ -718,8 +718,12 @@ export type GroupDefaultResponder =
   | { kind: "mentions" }
   | { kind: "auto"; fallbackBotId?: string };
 
-/** One independent conversation inside a user-created channel. */
-export interface GroupTask {
+/** One independent conversation inside a user-created channel. While
+ * features.taskThreads is on (phase 1b), the server adds the thread record's
+ * wire fields (server/routing/room-threads.ts withRoomThreadFields): what
+ * the thread is for, whether it is open, its card's state and its live
+ * discussion. All are absent while the flag is off. */
+export interface GroupTask extends Partial<RoomThreadWireFields> {
   sharedTopicId?: string;
   threadId: string;
   title: string;
@@ -740,12 +744,6 @@ export interface GroupTask {
   working?: boolean;
   /** The member bot currently speaking or generating in this thread, if any. */
   busyBotId?: string | null;
-  /** features.taskThreads only (phase 1b): what the thread is for, whether
-   * it is open, and its card's state. Absent while the flag is off. */
-  kind?: RoomThreadKind;
-  status?: RoomThreadStatus;
-  hasCard?: boolean;
-  cardVersion?: number;
 }
 
 /** A room as a client may see it: the record plus the computed working
