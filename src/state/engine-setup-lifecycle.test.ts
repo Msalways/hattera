@@ -7,6 +7,15 @@ import { StoreProvider, useStore, type InstanceInfo } from "./store";
 import { EngineCard, engineReady } from "../components/EngineLibrary";
 import { EngineSetup } from "../components/EngineSetup";
 
+/** GET /api/bots as every server answers it (shared/api/bots.ts BotsSnapshot):
+ * each bot with its page and tasks, and every section the snapshot carries. */
+const snapshotOf = (bots: object[], groups: object[] = []) => ({
+  bots: bots.map((bot) => ({ tasks: [], messages: [], ...bot })),
+  groups: groups.map((group) => ({ messages: [], ...group })),
+  sections: [], computerControl: {}, botQueuedMessages: {},
+});
+
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 afterEach(() => vi.unstubAllGlobals());
 
@@ -18,7 +27,7 @@ it("recovers from offline, detects installation, and becomes ready on focus with
       instanceId: "kimi", driverKind: "kimiAgent", displayName: "Kimi", models: { default: "fixture", options: [] }, snapshot,
       install: { platform: "linux", command: { linux: "fixture-install" }, signInCommand: "fixture-login" },
     }] }), { status: offline ? 503 : 200 });
-    return new Response(JSON.stringify(path.startsWith("/api/bots?") ? { bots: [], groups: [] } : {}));
+    return new Response(JSON.stringify(path.startsWith("/api/bots?") ? snapshotOf([]) : {}));
   });
   vi.stubGlobal("fetch", requests);
   vi.stubGlobal("EventSource", undefined);

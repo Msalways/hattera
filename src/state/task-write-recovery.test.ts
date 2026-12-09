@@ -3,6 +3,15 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { initialState, MESSAGE_PAGE_SIZE, StoreProvider, useStore, type Action, type WireBot } from "./store";
 
+/** GET /api/bots as every server answers it (shared/api/bots.ts BotsSnapshot):
+ * each bot with its page and tasks, and every section the snapshot carries. */
+const snapshotOf = (bots: object[], groups: object[] = []) => ({
+  bots: bots.map((bot) => ({ tasks: [], messages: [], ...bot })),
+  groups: groups.map((group) => ({ messages: [], ...group })),
+  sections: [], computerControl: {}, botQueuedMessages: {},
+});
+
+
 /** The snapshot path the store reconciles against: a bounded page, so a
  * settings recovery never pulls every transcript with it. */
 const SNAPSHOT = `/api/bots?messages=${MESSAGE_PAGE_SIZE}`;
@@ -79,7 +88,7 @@ describe("thread setting save recovery", () => {
     controls.send();
     await flush();
     expect(requests.mock.calls.some(([path]) => path === "/api/bots/bot")).toBe(true);
-    reconciled.resolve(response({ bots: [bot] }));
+    reconciled.resolve(response(snapshotOf([bot])));
     await flush();
     profileSave.resolve(response({ bot }));
     await flush();
@@ -101,7 +110,7 @@ describe("thread setting save recovery", () => {
     controls.send();
     await flush();
     expect(requests.mock.calls.map(([path]) => path)).toEqual(["/api/bots/bot/tasks/thread", SNAPSHOT]);
-    reconcile.resolve(response({ bots: [bot] }));
+    reconcile.resolve(response(snapshotOf([bot])));
     await flush();
     // The failed send is never silently retried using a different model.
     expect(requests).toHaveBeenCalledTimes(2);
@@ -137,7 +146,7 @@ describe("thread setting save recovery", () => {
     await flush();
     controls.update();
     await flush();
-    reconcile.resolve(response({ bots: [bot] }));
+    reconcile.resolve(response(snapshotOf([bot])));
     await flush();
     controls.send();
     await flush();

@@ -241,6 +241,16 @@ function openedUnreadDivider(state: AppState, threadId: string, unread: boolean,
   return messageId ? { threadId, messageId } : null;
 }
 
+/** A room this window has not seen joins the list only as a whole room (a
+ * live frame's, or a write's answer); a partial patch of an unknown room has
+ * nothing to show and is left out. */
+function addedRoom(group: Partial<Group> & { id: string }, groups: Group[]): Group[] {
+  const { threadId, name, memberIds, defaultResponder, bulletin, unread, createdAt, working } = group;
+  if (threadId === undefined || name === undefined || memberIds === undefined || defaultResponder === undefined ||
+      bulletin === undefined || unread === undefined || createdAt === undefined || working === undefined) return groups;
+  return [{ ...group, threadId, name, memberIds, defaultResponder, bulletin, unread, createdAt, working, messages: group.messages ?? [] }, ...groups];
+}
+
 /** The visible conversation: walk parentId links from the active leaf back
  * to the root. Falls back to the flat list for pre-branching payloads. */
 export function visibleMessages(bot: Pick<Bot, "messages" | "activeLeafId">): Message[] {
@@ -1176,7 +1186,7 @@ export function reducer(state: AppState, action: Action): AppState {
             // Arriving on the thread a switch asked for ends the switch.
             switchingTo: g.switchingTo !== undefined && action.group.threadId !== g.switchingTo ? g.switchingTo : undefined,
           } : g))
-        : [{ ...(action.group as Group), messages: action.group.messages ?? [] }, ...fenced.groups];
+        : addedRoom(action.group, fenced.groups);
       return { ...fenced, groups };
     }
     case "groupDeleted": {
@@ -2636,7 +2646,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // Pin before any await or optimistic state change, including legacy
       // callers such as keyboard shortcuts and voice controls.
       action = pinBotThreadAction(action, stateRef.current.bots);
-      if (action.type === "taskSwitched") action = { ...action, bot: withTaskWrites(action.bot) as Bot };
+      if (action.type === "taskSwitched") action = { ...action, bot: withTaskWrites(action.bot) };
       if (action.type === "botPatched") action = { ...action, bot: withTaskWrites(action.bot) };
       // One identity drives the optimistic row, HTTP retry protection, and
       // canonical SSE reconciliation. Callers may omit it; the store may not.

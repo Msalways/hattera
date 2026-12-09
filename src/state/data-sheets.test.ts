@@ -10,6 +10,15 @@ import { DATA_ROUTES, type DataSheet } from "../../shared/data-surface";
 import type { ServerFrame } from "../../shared/wire";
 import type { AppState, WireBot } from "./store";
 
+/** GET /api/bots as every server answers it (shared/api/bots.ts BotsSnapshot):
+ * each bot with its page and tasks, and every section the snapshot carries. */
+const snapshotOf = (bots: object[], groups: object[] = []) => ({
+  bots: bots.map((bot) => ({ tasks: [], messages: [], ...bot })),
+  groups: groups.map((group) => ({ messages: [], ...group })),
+  sections: [], computerControl: {}, botQueuedMessages: {},
+});
+
+
 class FixtureEventSource {
   static opened: FixtureEventSource[] = [];
   onopen: (() => void) | null = null;
@@ -64,7 +73,7 @@ beforeAll(async () => {
   vi.stubGlobal("EventSource", FixtureEventSource);
   vi.stubGlobal("fetch", (path: string, init?: RequestInit) => {
     requests.push({ path, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : undefined });
-    return path.startsWith("/api/bots?") ? json({ bots: [bot], groups: [] }) : json(answers[path] ?? {});
+    return path.startsWith("/api/bots?") ? json(snapshotOf([bot])) : json(answers[path] ?? {});
   });
   const container = document.createElement("div");
   document.body.append(container);

@@ -18,6 +18,15 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { ServerFrame } from "../../shared/wire";
 import type { Action, AppState, WireBot } from "./store";
 
+/** GET /api/bots as every server answers it (shared/api/bots.ts BotsSnapshot):
+ * each bot with its page and tasks, and every section the snapshot carries. */
+const snapshotOf = (bots: object[], groups: object[] = []) => ({
+  bots: bots.map((bot) => ({ tasks: [], messages: [], ...bot })),
+  groups: groups.map((group) => ({ messages: [], ...group })),
+  sections: [], computerControl: {}, botQueuedMessages: {},
+});
+
+
 class FixtureEventSource {
   static opened: FixtureEventSource[] = [];
   onopen: (() => void) | null = null;
@@ -84,7 +93,7 @@ beforeAll(() => {
   vi.stubGlobal("Notification", FixtureNotification);
   vi.stubGlobal("fetch", (path: string, init?: RequestInit) => {
     requests.push({ path, ...(typeof init?.body === "string" ? { body: init.body } : {}) });
-    if (path.startsWith("/api/bots?")) return Promise.resolve(json({ bots: [elsewhere, server].map((bot) => ({ ...bot, messages: [] })), groups: [] }));
+    if (path.startsWith("/api/bots?")) return Promise.resolve(json(snapshotOf([elsewhere, server])));
     const switched = path.match(/^\/api\/bots\/scout\/tasks\/([\w-]+)/);
     if (switched && init?.method === "POST") {
       if (!server.tasks!.some((task) => task.threadId === switched[1])) return Promise.resolve(json({ error: "no such task" }, 404));

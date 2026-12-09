@@ -11,6 +11,15 @@ import type { RuntimeEvent } from "../../shared/runtime-events";
 import type { ServerFrame } from "../../shared/wire";
 import type { AppState, WireBot } from "./store";
 
+/** GET /api/bots as every server answers it (shared/api/bots.ts BotsSnapshot):
+ * each bot with its page and tasks, and every section the snapshot carries. */
+const snapshotOf = (bots: object[], groups: object[] = []) => ({
+  bots: bots.map((bot) => ({ tasks: [], messages: [], ...bot })),
+  groups: groups.map((group) => ({ messages: [], ...group })),
+  sections: [], computerControl: {}, botQueuedMessages: {},
+});
+
+
 class FixtureEventSource {
   static opened: FixtureEventSource[] = [];
   onopen: (() => void) | null = null;
@@ -56,7 +65,7 @@ const send = async (frame: ServerFrame) => {
 
 beforeAll(async () => {
   vi.stubGlobal("EventSource", FixtureEventSource);
-  vi.stubGlobal("fetch", (path: string) => path.startsWith("/api/bots?") ? json({ bots: [bot], groups: [] }) : json(answers[path] ?? {}));
+  vi.stubGlobal("fetch", (path: string) => path.startsWith("/api/bots?") ? json(snapshotOf([bot])) : json(answers[path] ?? {}));
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);

@@ -11,6 +11,15 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { ServerFrame } from "../../shared/wire";
 import type { Action, AppState, WireBot, Group } from "@/state/store";
 
+/** GET /api/bots as every server answers it (shared/api/bots.ts BotsSnapshot):
+ * each bot with its page and tasks, and every section the snapshot carries. */
+const snapshotOf = (bots: object[], groups: object[] = []) => ({
+  bots: bots.map((bot) => ({ tasks: [], messages: [], ...bot })),
+  groups: groups.map((group) => ({ messages: [], ...group })),
+  sections: [], computerControl: {}, botQueuedMessages: {},
+});
+
+
 class FixtureEventSource {
   static opened: FixtureEventSource[] = [];
   onopen: (() => void) | null = null;
@@ -87,7 +96,7 @@ beforeAll(() => {
   vi.stubGlobal("EventSource", FixtureEventSource);
   vi.stubGlobal("Notification", FixtureNotification);
   vi.stubGlobal("fetch", (path: string, init?: RequestInit) => {
-    if (path.startsWith("/api/bots?")) return Promise.resolve(json({ bots: bots.map((b) => ({ ...b, messages: [] })), groups: groups.map((g) => ({ ...g, messages: [] })) }));
+    if (path.startsWith("/api/bots?")) return Promise.resolve(json(snapshotOf(bots, groups)));
     const botSwitch = path.match(/^\/api\/bots\/([\w-]+)\/tasks\/([\w-]+)/);
     if (botSwitch && init?.method === "POST") {
       const owner = bots.find((b) => b.id === botSwitch[1]);
