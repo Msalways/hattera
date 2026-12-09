@@ -36,7 +36,8 @@ const fixture = vi.hoisted(() => {
 });
 
 // The panel's useState calls in source order, counted from `phase` (the only
-// one that starts as "checking"). Keep in step with ComputerPanel.tsx.
+// one that starts as "checking"). Keep in step with the panel's hooks in
+// computer-panel/useComputerSelection.ts and useComputerPanelState.ts.
 const PHASE_OFFSETS = { phase: 0, resolved: 2, vmViewerUrl: 10, vmStatus: 11, error: 17 } as const;
 let phaseIndex = -1;
 
