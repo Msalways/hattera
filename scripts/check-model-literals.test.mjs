@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { EXCEPTIONS_PATH, GUARDS, checkModelLiterals, loadExceptions, loadVocabulary } from "./check-model-literals.mjs";
+import { EXCEPTIONS_PATH, GUARDS, UI_ALLOWLIST_PATH, checkModelLiterals, loadExceptions, loadUiAllowlist, loadVocabulary } from "./check-model-literals.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 let vocabulary;
@@ -157,16 +157,98 @@ describe("exceptions", () => {
   });
 });
 
+// UI-09: the UI code guard, as configured in GUARDS.
+describe("UI code", () => {
+  const uiGuard = GUARDS.find((guard) => guard.name === "UI code");
+  const planted = `export const isClaude = (bot) => bot.engine === "claudeAgent";\n`;
+
+  it("covers src/ and the shared view code, after every strict guard", () => {
+    expect(uiGuard).toEqual(expect.objectContaining({ allowlisted: true }));
+    expect(uiGuard.paths).toEqual(expect.arrayContaining(["src/", "shared/place-view.ts"]));
+    expect(GUARDS.at(-1)).toBe(uiGuard);
+  });
+
+  it("fails a literal planted in src/, and tells the author to read the name from data", () => {
+    const dir = fixture({ "src/components/Planted.tsx": planted, "shared/place-view.ts": "export const none = 1;\n", "shared/provider-icon.ts": "export const none = 1;\n" });
+    const result = checkModelLiterals({ root: dir, guards: [uiGuard], exceptions: [], vocabulary });
+    expect(result.ok).toBe(false);
+    expect(result.violations).toEqual([expect.objectContaining({ file: "src/components/Planted.tsx", line: 1, literal: "claudeAgent", kind: "driver kind" })]);
+    expect(result.messages.join("\n")).toMatch(/src\/components\/Planted\.tsx:1.*vendor unknown/);
+  });
+
+  it("fails a vendor name planted in shared view code", () => {
+    const dir = fixture({ "shared/place-view.ts": `export const vendor = "anthropic";\n`, "shared/provider-icon.ts": "export const none = 1;\n" });
+    const result = checkModelLiterals({ root: dir, guards: [uiGuard], exceptions: [], vocabulary });
+    expect(result.violations).toEqual([expect.objectContaining({ file: "shared/place-view.ts", literal: "anthropic", kind: "vendor" })]);
+  });
+
+  it("leaves locale copy and name lists to their own checks", () => {
+    const dir = fixture({
+      "src/locales/en.json": `{ "engine.grok": "Grok" }\n`,
+      "src/data/given-names/female.json": `["Meta"]\n`,
+      "shared/place-view.ts": "export const none = 1;\n",
+      "shared/provider-icon.ts": "export const none = 1;\n",
+    });
+    expect(checkModelLiterals({ root: dir, guards: [uiGuard], exceptions: [], vocabulary })).toMatchObject({ ok: true, violations: [] });
+  });
+
+  describe("allowlist", () => {
+    const files = { "src/components/Planted.tsx": planted, "shared/place-view.ts": "export const none = 1;\n", "shared/provider-icon.ts": "export const none = 1;\n" };
+    const entry = { file: "src/components/Planted.tsx", literals: { claudeAgent: 1 }, why: "fixture" };
+
+    it("lets a listed literal through up to its count, wherever it moves in the file", () => {
+      const dir = fixture({ ...files, "src/components/Planted.tsx": `\n\n${planted}` });
+      expect(checkModelLiterals({ root: dir, guards: [uiGuard], exceptions: [], allowlist: [entry], vocabulary })).toMatchObject({ ok: true, violations: [], staleAllowed: [] });
+    });
+
+    it("fails one occurrence more than the count allows", () => {
+      const dir = fixture({ ...files, "src/components/Planted.tsx": planted + `export const again = "claudeAgent";\n` });
+      const result = checkModelLiterals({ root: dir, guards: [uiGuard], exceptions: [], allowlist: [entry], vocabulary });
+      expect(result.ok).toBe(false);
+      expect(result.violations.map((v) => v.line)).toEqual([1, 2]);
+    });
+
+    it("fails a count above what is found, so the list can only shrink", () => {
+      const dir = fixture({ ...files, "src/components/Planted.tsx": "export const none = 1;\n" });
+      const result = checkModelLiterals({ root: dir, guards: [uiGuard], exceptions: [], allowlist: [entry], vocabulary });
+      expect(result.ok).toBe(false);
+      expect(result.staleAllowed).toEqual([{ file: "src/components/Planted.tsx", literal: "claudeAgent", allowed: 1, found: 0 }]);
+      expect(result.messages.join("\n")).toMatch(/Stale allowance src\/components\/Planted\.tsx "claudeAgent"/);
+    });
+
+    it("never relaxes a file a strict guard names", () => {
+      const dir = fixture({ ...files, "src/components/RoutingPage.tsx": planted });
+      const guards = [{ name: "routing settings UI", paths: ["src/components/RoutingPage.tsx"] }, uiGuard];
+      const allowlist = [entry, { ...entry, file: "src/components/RoutingPage.tsx" }];
+      const result = checkModelLiterals({ root: dir, guards, exceptions: [], allowlist, vocabulary });
+      expect(result.violations).toEqual([expect.objectContaining({ file: "src/components/RoutingPage.tsx", guard: "routing settings UI" })]);
+    });
+
+    it("rejects an entry without a reason or a count", () => {
+      expect(() => loadUiAllowlist(JSON.stringify({ allowed: [{ ...entry, why: " " }] }))).toThrow(/reason/);
+      expect(() => loadUiAllowlist(JSON.stringify({ allowed: [{ ...entry, literals: { claudeAgent: 0 } }] }))).toThrow(/literals/);
+      expect(() => loadUiAllowlist(JSON.stringify({ allowed: [{ ...entry, literals: ["claudeAgent"] }] }))).toThrow(/literals/);
+    });
+  });
+});
+
 describe("today's tree", () => {
   const exceptions = loadExceptions(readFileSync(EXCEPTIONS_PATH, "utf8"));
+  const allowlist = loadUiAllowlist(readFileSync(UI_ALLOWLIST_PATH, "utf8"));
 
   // P1-10 removed every engine-by-name ranking: nothing is excepted any more.
   it("lists no exceptions after P1-10", () => {
     expect(exceptions).toEqual([]);
   });
 
-  it("passes with no exceptions", () => {
-    expect(checkModelLiterals({ root, guards: GUARDS, exceptions: [], vocabulary })).toMatchObject({ ok: true, violations: [], stale: [] });
+  it("passes with no exceptions and the UI allowlist", () => {
+    expect(checkModelLiterals({ root, guards: GUARDS, exceptions: [], allowlist, vocabulary })).toMatchObject({ ok: true, violations: [], stale: [], staleAllowed: [] });
+  });
+
+  it("fails today's UI code without its allowlist", () => {
+    const result = checkModelLiterals({ root, guards: GUARDS, exceptions: [], vocabulary });
+    expect(result.ok).toBe(false);
+    expect(result.violations.every((violation) => violation.guard === "UI code")).toBe(true);
   });
 
   it("guards the declarations that order engines in hosted selection and first-run setup", () => {
