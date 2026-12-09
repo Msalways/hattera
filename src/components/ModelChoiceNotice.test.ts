@@ -22,7 +22,7 @@ describe("ModelChoiceNotice", () => {
   });
 
   it("shows above a chat's composer while its bot has no model, opening its Model settings, unless model routing picks the conversation's model", () => {
-    const chat = readFileSync(new URL("./ChatView.tsx", import.meta.url), "utf8");
+    const chat = readFileSync(new URL("./chat-view/ChatViewDock.tsx", import.meta.url), "utf8");
     expect(chat).toContain("modelChoiceNeeded(bot.modelSelection) && !threadModelRouted(profile, bot.threadId) && (");
     expect(chat).toContain('dispatch({ type: "toggleSettings", open: true, section: "model", botId: bot.id })');
   });
