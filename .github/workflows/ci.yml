@@ -75,7 +75,7 @@ jobs:
         run: pnpm i18n:check
       - name: Validate Hattera identity and legacy compatibility
         run: pnpm check:brand && node --test shared/product-compat.node-test.mjs
-      - name: Keep engine, vendor and model names out of selection and routing code
+      - name: Keep engine, vendor and model names out of selection, routing and UI code
         run: pnpm check:model-literals
       - run: pnpm typecheck
       - run: pnpm lint

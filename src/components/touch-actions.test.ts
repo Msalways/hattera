@@ -25,8 +25,8 @@ const notActions: Array<{ file: string; snippet: string; why: string }> = [
   { file: "components/AttachmentPreview.tsx", snippet: "group-hover/image:opacity-100", why: "zoom hint; the whole image is the tap target" },
   { file: "components/remote-desktop-panel.tsx", snippet: "bg-black/65 py-2", why: "caption; the whole preview is the tap target" },
   { file: "components/routines/CalendarSidebar.tsx", snippet: "text-[8.5px]", why: "'Drag' hint badge, not a control" },
-  { file: "components/RoutineCalendarPage.tsx", snippet: "cursor-ns-resize", why: "mouse drag-resize handle for call events" },
-  { file: "components/ComputerPanel.tsx", snippet: "opacity-80", why: "already visible at 80% without hover" },
+  { file: "components/routines/CalendarGrid.tsx", snippet: "cursor-ns-resize", why: "mouse drag-resize handle for call events" },
+  { file: "components/computer-panel/screen-preview.tsx", snippet: "opacity-80", why: "already visible at 80% without hover" },
 ];
 
 function sourceFiles(dir: string): string[] {

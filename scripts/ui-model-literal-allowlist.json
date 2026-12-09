@@ -1,0 +1,409 @@
+{
+  "about": "UI-09: engine, vendor and model name literals that scripts/check-model-literals.mjs lets through in UI code, each with its reason. Counts are per file and literal: one more occurrence fails the check, and a count above what is found is stale and fails too, so this list can only shrink. A routing or view decision never belongs here: read the name from data and show \"vendor unknown\" when there is none.",
+  "allowed": [
+    {
+      "file": "src/components/ApiKeys.tsx",
+      "literals": {
+        "opencodeGo": 8,
+        "anthropic": 9,
+        "openai": 6,
+        "openrouter": 6,
+        "xai": 6,
+        "mistral": 6,
+        "minimax": 5,
+        "cerebras": 6,
+        "groq": 6
+      },
+      "why": "The API key rows: each row is one provider's own credential, keyed by the config section the server stores it under. Setup for that provider, not a routing or view decision."
+    },
+    {
+      "file": "src/components/ApprovalModeSelector.tsx",
+      "literals": {
+        "antigravityAgent": 5,
+        "codex": 1
+      },
+      "why": "Engine capability rules: these engines do not offer every approval mode, so the selector hides what the engine cannot do. Moves to engine data when the instance reports its approval modes."
+    },
+    {
+      "file": "src/components/AskCard.tsx",
+      "literals": {
+        "meta": 1
+      },
+      "why": "Not a vendor: the catalog lists a provider whose id is also this ordinary word, here used as a prop name (meta)."
+    },
+    {
+      "file": "src/components/AttachmentGallery.tsx",
+      "literals": {
+        "audio/opus": 1
+      },
+      "why": "Not a vendor: the catalog lists a provider whose id is also this ordinary word, here used as a MIME type (audio/opus)."
+    },
+    {
+      "file": "src/components/AvatarImageGenerator.tsx",
+      "literals": {
+        "openai": 4,
+        "OpenAI": 1,
+        "xai": 7
+      },
+      "why": "Avatar image generation: the person picks the image API to pay for; each option is that provider's own key and price note. Setup for that provider, not routing."
+    },
+    {
+      "file": "src/components/BrowserViewport.tsx",
+      "literals": {
+        "Meta": 1
+      },
+      "why": "Not a vendor: the catalog lists a provider whose id is also this ordinary word, here used as the Meta modifier key."
+    },
+    {
+      "file": "src/components/ChatView.tsx",
+      "literals": {
+        "claudeAgent": 1
+      },
+      "why": "The Claude Code update prompt: only that CLI has an in-app update route (/claude-update). The engine's own feature, not a routing decision."
+    },
+    {
+      "file": "src/components/ClaudeAccountSettings.tsx",
+      "literals": {
+        "/api/instances/claude-accounts": 1
+      },
+      "why": "Not a model id: an API route path that names the Claude Code engine's own endpoint."
+    },
+    {
+      "file": "src/components/ClaudeSignIn.tsx",
+      "literals": {
+        "NaN": 1
+      },
+      "why": "Not a vendor: the catalog lists a provider whose id is also this ordinary word, here used as Number.NaN."
+    },
+    {
+      "file": "src/components/ClaudeSignIn.tsx",
+      "literals": {
+        "claude-code-": 2
+      },
+      "why": "Not a model id: the DOM id prefix of the Claude Code sign-in field on that engine's own sign-in screen."
+    },
+    {
+      "file": "src/components/ClaudeUpdatePrompt.tsx",
+      "literals": {
+        "/claude-update": 1
+      },
+      "why": "Not a model id: an API route path that names the Claude Code engine's own endpoint."
+    },
+    {
+      "file": "src/components/CloudEngineSignIn.tsx",
+      "literals": {
+        "codex": 4,
+        "grok": 2,
+        "claudeAgent": 2,
+        "grokAgent": 3
+      },
+      "why": "Cloud sign-in choices: one button per engine that can sign in on My Cloud, each running that engine's own sign-in. Setup for that engine."
+    },
+    {
+      "file": "src/components/CompanyModels.tsx",
+      "literals": {
+        "anthropic": 1,
+        "Anthropic": 1,
+        "openai": 1,
+        "OpenAI": 1,
+        "openrouter": 1,
+        "OpenRouter": 1,
+        "claudeAgent": 1,
+        "codex": 1
+      },
+      "why": "Organisation providers: display names for the three Admin provider ids the organisation bridge sends (it sends no name yet; an unknown id shows as itself), and the two local CLIs a Company model can run without. Follow-up: read the name from the bridge."
+    },
+    {
+      "file": "src/components/CursorAvatar.tsx",
+      "literals": {
+        "morph": 13
+      },
+      "why": "Not a vendor: the catalog lists a provider whose id is also this ordinary word, here used as the avatar's morph animation field."
+    },
+    {
+      "file": "src/components/DeviceSignIn.tsx",
+      "literals": {
+        "NaN": 1
+      },
+      "why": "Not a vendor: the catalog lists a provider whose id is also this ordinary word, here used as Number.NaN."
+    },
+    {
+      "file": "src/components/DeviceSignIn.tsx",
+      "literals": {
+        "grokAgent": 1,
+        "grok": 2,
+        "clineAgent": 1,
+        "kimiAgent": 1,
+        "cursorAgent": 1,
+        "codex": 8
+      },
+      "why": "Device-code sign-in: each CLI has its own sign-in command and link; the flow is that engine's own. Setup for that engine."
+    },
+    {
+      "file": "src/components/EngineLibrary.tsx",
+      "literals": {
+        "clineAgent": 2,
+        "qwenAgent": 2,
+        "piAgent": 2,
+        "hermesAgent": 2,
+        "claudeAgent": 1,
+        "Anthropic": 1,
+        "codex": 1,
+        "OpenAI": 1,
+        "grok": 1,
+        "xAI": 2,
+        "grokAgent": 1,
+        "kimiAgent": 1,
+        "droidAgent": 1,
+        "cursorAgent": 1,
+        "antigravityAgent": 1,
+        "Google": 1,
+        "opencodeGo": 2,
+        "OpenCode": 1,
+        "mistral": 1,
+        "minimax": 1,
+        "MiniMax": 1,
+        "cerebras": 1,
+        "Cerebras": 1,
+        "groq": 1,
+        "Groq": 1
+      },
+      "why": "The engine library: one card per installable engine, with a maker label mapped from its driver kind (an unknown kind shows its own id) and the engines whose install and sign-in facts differ. Follow-up: the maker from the instance's own data."
+    },
+    {
+      "file": "src/components/EngineSetup.tsx",
+      "literals": {
+        "grokAgent": 1,
+        "opencodeGo": 3,
+        "claudeAgent": 1,
+        "grok": 1
+      },
+      "why": "Engine setup steps that differ by engine (install, sign-in, key rows). Setup for that engine."
+    },
+    {
+      "file": "src/components/EnginesSettings.tsx",
+      "literals": {
+        "/claude-update": 1
+      },
+      "why": "Not a model id: an API route path that names the Claude Code engine's own endpoint."
+    },
+    {
+      "file": "src/components/EnginesSettings.tsx",
+      "literals": {
+        "antigravityAgent": 1,
+        "opencodeGo": 2,
+        "claudeAgent": 2
+      },
+      "why": "Engines settings: per-engine actions (Claude Code update, OpenCode provider keys, Antigravity sign-out). The engine's own features."
+    },
+    {
+      "file": "src/components/LinkHoverCard.tsx",
+      "literals": {
+        "above": 1
+      },
+      "why": "Not a vendor: the catalog lists a provider whose id is also this ordinary word, here used as a placement (above)."
+    },
+    {
+      "file": "src/components/ModelPicker.tsx",
+      "literals": {
+        "claudeAgent": 1,
+        "openai": 8
+      },
+      "why": "The picker's sign-in families (Claude accounts, OpenAI accounts) from src/lib/engine-rail.ts, and whether a Claude Code engine with no CLI counts. Follow-up: an account family field on the instance."
+    },
+    {
+      "file": "src/components/OrganizationSettings.tsx",
+      "literals": {
+        "anthropic": 1,
+        "Anthropic": 1,
+        "openai": 1,
+        "OpenAI": 1,
+        "openrouter": 1,
+        "OpenRouter": 1
+      },
+      "why": "Organisation providers: the same display-name map as CompanyModels.tsx for the Admin provider ids the bridge sends; an unknown id shows as itself. Follow-up: read the name from the bridge."
+    },
+    {
+      "file": "src/components/ProviderIcons.tsx",
+      "literals": {
+        "omb-qwen-mark": 1,
+        "grok": 1,
+        "grokAgent": 1,
+        "claudeAgent": 1,
+        "mistral": 3,
+        "codex": 1,
+        "kimiAgent": 1,
+        "droidAgent": 1,
+        "cursorAgent": 1,
+        "antigravityAgent": 1,
+        "opencodeGo": 1,
+        "qwenAgent": 1,
+        "hermesAgent": 1,
+        "piAgent": 1,
+        "openai": 1,
+        "anthropic": 1,
+        "xai": 1,
+        "google": 1,
+        "azure": 1,
+        "meta": 1,
+        "cohere": 1,
+        "openrouter": 1,
+        "deepseek": 1
+      },
+      "why": "Brand icons keyed by data: the icon for a driver kind or vendor id the instance or pool already carries. Labels never come from here."
+    },
+    {
+      "file": "src/components/SettingsModal.tsx",
+      "literals": {
+        "codex": 1,
+        "grok": 1,
+        "xai": 3,
+        "mistral": 3,
+        "minimax": 2,
+        "cerebras": 3,
+        "openrouter": 3,
+        "openai": 3,
+        "anthropic": 3,
+        "groq": 3,
+        "opencode": 1,
+        "opencodeGo": 1
+      },
+      "why": "Settings search keywords and the Connections key list: words a person types to find a provider's settings, and that provider's own key rows."
+    },
+    {
+      "file": "src/components/SidebarPopoverMenu.tsx",
+      "literals": {
+        "above": 3
+      },
+      "why": "Not a vendor: the catalog lists a provider whose id is also this ordinary word, here used as a placement (above)."
+    },
+    {
+      "file": "src/components/VoiceSettings.tsx",
+      "literals": {
+        "xai": 5
+      },
+      "why": "Voice settings: the person picks a speech provider; the xAI option is that provider's own voice and key."
+    },
+    {
+      "file": "src/components/bot-settings/SimpleBotPanel.tsx",
+      "literals": {
+        "antigravityAgent": 1
+      },
+      "why": "Engine capability rule: Antigravity has no Auto approval mode, so the panel shows Ask (same rule as ApprovalModeSelector.tsx)."
+    },
+    {
+      "file": "src/components/bot-settings/ToolSelectionCard.tsx",
+      "literals": {
+        "piAgent": 1,
+        "grokAgent": 2
+      },
+      "why": "Tool name examples: each engine names its native tools differently, so the example shows that engine's own tool names."
+    },
+    {
+      "file": "src/components/onboarding/Spotlight.tsx",
+      "literals": {
+        "above": 1
+      },
+      "why": "Not a vendor: the catalog lists a provider whose id is also this ordinary word, here used as a placement (above)."
+    },
+    {
+      "file": "src/components/onboarding/reel/scenes/Terminal.tsx",
+      "literals": {
+        "claude-sonnet": 1
+      },
+      "why": "The onboarding reel's scripted terminal: a demo transcript drawn on screen, not a model choice."
+    },
+    {
+      "file": "src/lib/browser-control.ts",
+      "literals": {
+        "Meta": 1
+      },
+      "why": "Not a vendor: the catalog lists a provider whose id is also this ordinary word, here used as the Meta modifier key."
+    },
+    {
+      "file": "src/lib/composer-attachments.ts",
+      "literals": {
+        "opus": 1,
+        "audio/opus": 1
+      },
+      "why": "Not a vendor: the catalog lists a provider whose id is also this ordinary word, here used as the Opus audio format and its MIME type."
+    },
+    {
+      "file": "src/lib/engine-rail.ts",
+      "literals": {
+        "opencodeGo": 1,
+        "openai": 3,
+        "claudeAgent": 1,
+        "codex": 1,
+        "OpenAI": 1
+      },
+      "why": "Sign-in families for the picker rail (Claude accounts; Codex and the ChatGPT plan as OpenAI) and the engine that lists with no models. Follow-up: an account family field on the instance."
+    },
+    {
+      "file": "src/lib/first-conversation.ts",
+      "literals": {
+        "above": 2
+      },
+      "why": "Not a vendor: the catalog lists a provider whose id is also this ordinary word, here used as a placement (above)."
+    },
+    {
+      "file": "src/lib/guided-tour.ts",
+      "literals": {
+        "above": 3
+      },
+      "why": "Not a vendor: the catalog lists a provider whose id is also this ordinary word, here used as a placement (above)."
+    },
+    {
+      "file": "src/lib/table-data.ts",
+      "literals": {
+        "meta": 1
+      },
+      "why": "Not a vendor: the catalog lists a provider whose id is also this ordinary word, here used as a parser result field (meta)."
+    },
+    {
+      "file": "src/lib/verify-steps.ts",
+      "literals": {
+        "echo": 1
+      },
+      "why": "Not a vendor: the catalog lists a provider whose id is also this ordinary word, here used as a shell command name (echo)."
+    },
+    {
+      "file": "src/state/store.tsx",
+      "literals": {
+        "xai": 6,
+        "mistral": 4,
+        "minimax": 4,
+        "cerebras": 4,
+        "groq": 4,
+        "anthropic": 4,
+        "openai": 5,
+        "openrouter": 4,
+        "opencodeGo": 4
+      },
+      "why": "The /api/config wire shape: the server reports, per provider config section, whether its key is configured. Field names, not a decision."
+    },
+    {
+      "file": "shared/provider-icon.ts",
+      "literals": {
+        "openai": 2,
+        "anthropic": 2,
+        "google": 2,
+        "azure": 2,
+        "xai": 2,
+        "deepseek": 2,
+        "meta": 2,
+        "mistral": 2,
+        "cohere": 2,
+        "openrouter": 2,
+        "OpenAI": 1,
+        "Anthropic": 1,
+        "xAI": 1,
+        "DeepSeek": 1,
+        "Meta": 1,
+        "Cohere": 1,
+        "OpenRouter": 1
+      },
+      "why": "Brand icons keyed by data: maps a vendor id the pool or catalog already carries to its icon and alt text."
+    }
+  ]
+}
