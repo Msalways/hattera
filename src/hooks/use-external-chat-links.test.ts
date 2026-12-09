@@ -2,13 +2,14 @@ import type { EffectCallback } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { initialState, type Action, type AppState, type Bot } from "@/state/store";
 
-const fixture = vi.hoisted(() => ({ effects: [] as EffectCallback[], link: null as string | null, showThreads: true }));
+const fixture = vi.hoisted(() => ({ effects: [] as EffectCallback[], link: null as string | null }));
 vi.mock("react", async (original) => ({
   ...await original<typeof import("react")>(),
   useState: () => [fixture.link, (next: string | null) => { fixture.link = next; }],
   useEffect: (effect: EffectCallback) => { fixture.effects.push(effect); },
 }));
-vi.mock("@/lib/thread-preferences", () => ({ useShowThreads: () => fixture.showThreads }));
+const navigated = vi.hoisted(() => [] as unknown[]);
+vi.mock("@/lib/router/history", () => ({ navigate: (route: unknown) => { navigated.push(route); } }));
 
 import { useExternalChatLinks } from "./use-external-chat-links";
 
@@ -27,10 +28,10 @@ function render(state: AppState, dispatch: (action: Action) => void) {
   return fixture.effects.map((effect) => effect());
 }
 
-afterEach(() => { vi.unstubAllGlobals(); fixture.effects = []; fixture.link = null; fixture.showThreads = true; });
+afterEach(() => { vi.unstubAllGlobals(); fixture.effects = []; fixture.link = null; navigated.length = 0; });
 
 describe("useExternalChatLinks", () => {
-  it("holds a link that arrives at launch until the bots have loaded, then opens it once", () => {
+  it("holds a link that arrives at launch until the bots have loaded, then opens its route once", () => {
     let deliver: ((link: string) => void) | undefined;
     const unsubscribe = vi.fn();
     vi.stubGlobal("window", { ogb: { onChatLink: (cb: (link: string) => void) => { deliver = cb; return unsubscribe; } } });
@@ -40,45 +41,40 @@ describe("useExternalChatLinks", () => {
     expect(cleanup).toBe(unsubscribe);
     deliver!("hattera://bot/scout");
     render(loading, dispatch);
-    expect(dispatch).not.toHaveBeenCalled();
+    expect(navigated).toEqual([]);
 
     render(loaded, dispatch);
-    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
-      { type: "select", id: "scout" },
-      { type: "revealThread", threadId: "scout-main" },
-    ]);
+    expect(navigated).toEqual([{ view: { kind: "bot", botId: "scout" } }]);
+    expect(dispatch).not.toHaveBeenCalled();
     expect(fixture.link).toBeNull();
 
-    dispatch.mockClear();
     render(loaded, dispatch);
-    expect(dispatch).not.toHaveBeenCalled();
+    expect(navigated).toHaveLength(1);
   });
 
-  it("closes Settings and the shortcuts list so the linked chat is not left behind them", () => {
+  it("opens a thread link by the thread's route", () => {
+    vi.stubGlobal("window", {});
+    fixture.link = "openmausbot://thread/scout-main?bot=scout";
+    render(loaded, vi.fn());
+    expect(navigated).toEqual([{ view: { kind: "bot", botId: "scout", threadId: "scout-main" } }]);
+  });
+
+  it("closes the shortcuts list so the linked chat is not left behind it; Settings closes with the route", () => {
     vi.stubGlobal("window", {});
     fixture.link = "hattera://bot/scout";
     const dispatch = vi.fn();
     render({ ...loaded, appSettingsOpen: true, shortcutsOpen: true, newBotOpen: true }, dispatch);
-    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
-      { type: "toggleAppSettings", open: false },
-      { type: "toggleShortcuts", open: false },
-      { type: "select", id: "scout" },
-      { type: "revealThread", threadId: "scout-main" },
-    ]);
+    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([{ type: "toggleShortcuts", open: false }]);
+    expect(navigated).toEqual([{ view: { kind: "bot", botId: "scout" } }]);
   });
 
-  it("opens a bot's link as its row would: at its main thread while threads are hidden", () => {
+  it("says a link it cannot place is gone, and opens nothing", () => {
     vi.stubGlobal("window", {});
-    fixture.link = "hattera://bot/scout";
-    fixture.showThreads = false;
+    fixture.link = "hattera://thread/missing";
     const dispatch = vi.fn();
-    const left = { ...scout, threadId: "scout-report", mainThreadId: "scout-main",
-      tasks: [...scout.tasks!, { threadId: "scout-report", title: "Report", createdAt: 2, unread: true }] };
-    render({ ...loaded, bots: [left] }, dispatch);
-    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
-      { type: "switchTask", botId: "scout", threadId: "scout-main" },
-      { type: "revealThread", threadId: "scout-main" },
-    ]);
+    render(loaded, dispatch);
+    expect(navigated).toEqual([]);
+    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([{ type: "notice", notice: { kind: "thread-gone", botName: null } }]);
   });
 
   it("does nothing without the desktop bridge", () => {
@@ -86,5 +82,6 @@ describe("useExternalChatLinks", () => {
     const dispatch = vi.fn();
     expect(render(loaded, dispatch)).toEqual([undefined, undefined]);
     expect(dispatch).not.toHaveBeenCalled();
+    expect(navigated).toEqual([]);
   });
 });
