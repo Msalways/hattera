@@ -1,0 +1,298 @@
+// Contracts for the routing spine's routes (v2): /api/routing/*. The types are
+// shared/routing.ts's; each schema here is typed against its interface, so the
+// two cannot drift apart without the compiler saying so.
+import { z } from "zod";
+import { APPROVAL_MODES } from "../approval-mode.ts";
+import {
+  ROOM_THREAD_KINDS,
+  RUN_STATUSES,
+  type CatalogState,
+  type EngineCapabilitiesResponse,
+  type EngineCapability,
+  type LeadSelection,
+  type LeadSelectionView,
+  type PoolEntry,
+  type PoolPatch,
+  type PoolResponse,
+  type ReportBytes,
+  type ReportOutcome,
+  type ReportPrefixReuse,
+  type ReportSelection,
+  type ReportSuccess,
+  type RolePolicy,
+  type RolesPatch,
+  type RolesResponse,
+  type RoomDiscussionState,
+  type RoomOverridesResponse,
+  type RoomThreadKind,
+  type RoomThreadsResponse,
+  type RoomThreadView,
+  type RoutingReportResponse,
+  type RunsResponse,
+  type RunStatusView,
+  type RunView,
+  type ShareFigures,
+  type SpineHealthResponse,
+  type SpineOperation,
+  type SpineStart,
+  type TaskCard,
+} from "../routing.ts";
+import { EFFORT_LEVELS } from "../wire.ts";
+import { route } from "./contract.ts";
+
+const nullable = <T extends z.ZodType>(schema: T) => schema.nullable();
+const runStatus: z.ZodType<RunStatusView> = z.enum(RUN_STATUSES as [RunStatusView, ...RunStatusView[]]);
+const threadKind: z.ZodType<RoomThreadKind> = z.enum(ROOM_THREAD_KINDS);
+const requestedModel = z.object({ instanceId: z.string(), model: z.string(), variant: z.string().optional(), effort: z.string().optional() });
+
+// ── engines ──
+const catalogState: z.ZodType<CatalogState> = z.object({
+  state: z.enum(["ok", "empty", "probe_failed"]),
+  reason: nullable(z.string()),
+  observedAt: nullable(z.number()),
+  models: z.number(),
+});
+const engineCapability: z.ZodType<EngineCapability> = z.object({
+  instanceId: z.string(),
+  driverKind: z.string(),
+  vendors: nullable(z.array(z.string())),
+  needsLogin: nullable(z.enum(["none", "account", "key"])),
+  state: z.enum(["ready", "signed-out", "refused", "disabled", "unavailable"]),
+  reason: nullable(z.string()),
+  sessionModelSwitch: nullable(z.enum(["in-session", "unsupported"])),
+  effortLevels: nullable(z.array(z.enum(EFFORT_LEVELS))),
+  variants: nullable(z.boolean()),
+  toolScopeSupport: nullable(z.enum(["native-and-mcp", "mcp"])),
+  approvalModes: nullable(z.array(z.enum(APPROVAL_MODES))),
+  images: nullable(z.boolean()),
+  contextWindow: nullable(z.number()),
+  agentsMcp: nullable(z.boolean()),
+  place: z.literal("host"),
+  provenance: z.record(z.string(), z.object({ source: z.literal("protocol-schema"), liveCheck: z.literal("pending"), ref: z.string() })),
+  catalog: catalogState.nullable().optional(),
+});
+const engines: z.ZodType<EngineCapabilitiesResponse> = z.object({ engines: z.array(engineCapability) });
+
+// ── pool ──
+const poolEntry: z.ZodType<PoolEntry> = z.object({
+  instanceId: z.string(),
+  model: z.string(),
+  variant: z.string(),
+  vendor: nullable(z.string()),
+  vendorSource: z.enum(["engine", "owner"]),
+  tier: z.string(),
+  tierSource: z.enum(["suggested", "owner"]),
+  tierBasis: z.enum(["free", "price", "no_price", "owner"]),
+  check: z.boolean(),
+  status: z.enum(["in_pool", "removed_by_owner"]),
+  place: z.literal("host"),
+  addedAt: z.number(),
+  addedReason: z.enum(["seed", "catalog_new", "migration"]),
+  updatedAt: z.number(),
+  available: z.boolean(),
+  unavailableReason: nullable(z.string()),
+});
+const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), tiers: z.array(z.string()), entries: z.array(poolEntry) });
+
+// ── roles and the lead ──
+const leadSelection: z.ZodType<LeadSelection> = z.object({ instanceId: z.string(), model: z.string(), variant: z.string().optional(), effort: z.enum(EFFORT_LEVELS).optional() });
+const leadSelectionView: z.ZodType<LeadSelectionView> = z.object({
+  instanceId: z.string(),
+  model: z.string(),
+  variant: z.string().optional(),
+  effort: z.enum(EFFORT_LEVELS).optional(),
+  poolStatus: z.enum(["in_pool", "removed_by_owner", "not_in_pool"]),
+  available: z.boolean(),
+});
+const rolePolicy: z.ZodType<RolePolicy> = z.object({
+  roleId: z.string(),
+  defaultTier: z.string(),
+  allowedTiers: z.array(z.string()),
+  highRiskTiers: z.array(z.string()),
+  diversity: z.array(z.object({ differentFrom: z.string(), level: z.enum(["vendor", "account", "model"]), required: z.boolean() })),
+  required: z.object({ images: z.boolean().optional(), minContext: z.number().optional(), toolScope: z.enum(["native-and-mcp", "mcp"]).optional() }),
+  bots: z.array(z.string()),
+  botsSource: z.enum(["owner", "default", "none"]),
+  source: z.enum(["seed", "owner"]),
+  updatedAt: z.number(),
+});
+const roles: z.ZodType<RolesResponse> = z.object({
+  tiers: z.array(z.string()),
+  roles: z.array(rolePolicy),
+  lead: z.object({ selection: leadSelectionView.nullable(), backups: z.array(leadSelectionView), updatedAt: nullable(z.number()) }),
+});
+
+// ── runs ──
+const runView: z.ZodType<RunView> = z.object({
+  id: z.string(),
+  rootRunId: z.string(),
+  parentRunId: nullable(z.string()),
+  previousRunId: nullable(z.string()),
+  kind: z.enum(["delegation", "room_turn", "lead_turn"]),
+  botId: nullable(z.string()),
+  roleId: nullable(z.string()),
+  requested: requestedModel,
+  actualModel: nullable(z.string()),
+  actualSource: z.enum(["engine_reported", "switch_acknowledged", "unknown"]),
+  selectionSource: z.enum(["lead", "router_top", "owner_override", "bot_default", "recovery"]),
+  chosenBy: z.enum(["router-top", "lead-override"]).nullable(),
+  routeReason: nullable(z.string()),
+  status: runStatus,
+  failureClass: nullable(z.string()),
+  tokens: z.object({ input: z.number(), output: z.number() }).nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+const runs: z.ZodType<RunsResponse> = z.object({ runs: z.array(runView) });
+
+// ── health ──
+const SPINE_OPERATIONS = [
+  "session-started", "usage-fields", "owns-thread", "selects-turn", "delegated-run", "run-starting",
+  "run-tokens", "run-settle", "handoff-ended", "turn-error", "room-plan", "room-run-start",
+  "room-run-end", "running-sessions", "room-run-selection", "room-usage-selection", "lead-turn",
+  "session-model", "session-models-read", "session-model-set", "model-change",
+] as const satisfies readonly SpineOperation[];
+const spineOperation: z.ZodType<SpineOperation> = z.enum(SPINE_OPERATIONS);
+const spineStart: z.ZodType<SpineStart> = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("off") }),
+  z.object({ state: z.literal("started"), at: z.number() }),
+  z.object({
+    state: z.literal("failed"),
+    at: z.number(),
+    reason: z.string(),
+    code: z.enum(["schema_too_new", "checksum_mismatch", "unknown_migration", "migration_failed", "invalid_migrations"]).nullable(),
+    file: z.string(),
+    backupsDir: z.string(),
+    backupFile: nullable(z.string()),
+  }),
+]);
+const health: z.ZodType<SpineHealthResponse> = z.object({
+  status: z.enum(["ok", "failing", "recovered", "not_started"]),
+  start: spineStart,
+  failures: z.number(),
+  firstFailureAt: nullable(z.number()),
+  lastFailureAt: nullable(z.number()),
+  lastOperation: spineOperation.nullable(),
+  lastKind: z.enum(["must", "may"]).nullable(),
+  lastMessage: nullable(z.string()),
+  failingOperations: z.array(spineOperation),
+  recoveredAt: nullable(z.number()),
+});
+
+// ── report ──
+const shareFigures = {
+  turns: z.number(), input: z.number(), output: z.number(), cachedInput: z.number(), tokens: z.number(), turnShare: z.number(), tokenShare: z.number(),
+} satisfies Record<keyof ShareFigures, z.ZodType>;
+const reportSelection: z.ZodType<ReportSelection> = z.object({ instanceId: z.string(), model: z.string(), variant: z.string(), tier: nullable(z.string()) });
+const reportOutcomeFields = { status: runStatus, failureClass: nullable(z.string()), resultStatus: nullable(z.string()) };
+const reportOutcome: z.ZodType<ReportOutcome> = z.object(reportOutcomeFields);
+const successFields = { briefs: z.number(), finished: z.number(), firstTryDone: z.number(), rate: nullable(z.number()) } satisfies Record<keyof ReportSuccess, z.ZodType>;
+const bytes: z.ZodType<ReportBytes> = z.object({ median: z.number(), p90: z.number() });
+const reuse: z.ZodType<ReportPrefixReuse> = z.object({ pairs: z.number(), sameStable: z.number(), share: nullable(z.number()), notMeasured: z.number() });
+const promptCounts = { turns: z.number(), measured: z.number(), notMeasured: z.number() };
+const report: z.ZodType<RoutingReportResponse> = z.object({
+  window: z.object({ since: nullable(z.number()), until: z.number(), sinceSource: z.enum(["given", "first_boot", "none"]) }),
+  tiers: z.array(z.string()),
+  premiumTier: nullable(z.string()),
+  leadBots: z.array(z.string()),
+  leadPrefix: z.object({ leadTurns: z.number(), turnsWithPromptBytes: z.number(), meanStableBytes: nullable(z.number()), meanStableTokens: nullable(z.number()) }),
+  delegations: z.object({ runs: z.number(), briefs: z.number() }),
+  limits: z.array(z.object({ week: z.string(), quotaLimitErrors: z.number(), quotaFailedRuns: z.number() })),
+  runsByRoleTier: z.array(z.object({
+    roleId: nullable(z.string()), tier: nullable(z.string()), runs: z.number(), succeeded: z.number(), failed: z.number(), other: z.number(),
+  })),
+  premiumRuns: z.array(z.object({
+    ...reportOutcomeFields,
+    runId: z.string(),
+    roleId: nullable(z.string()),
+    botId: nullable(z.string()),
+    selection: reportSelection,
+    selectionSource: z.enum(["lead", "router_top", "owner_override", "bot_default", "recovery"]),
+    reason: nullable(z.string()),
+    createdAt: z.number(),
+  })),
+  overrides: z.object({
+    decisions: z.number(),
+    overridden: z.array(z.object({
+      decisionId: z.string(),
+      roleId: z.string(),
+      decidedAt: z.number(),
+      chosen: reportSelection,
+      top: reportSelection.nullable(),
+      reason: z.string(),
+      runId: nullable(z.string()),
+      outcome: reportOutcome.nullable(),
+    })),
+  }),
+  vendorShare: z.array(z.object({
+    roleId: nullable(z.string()),
+    total: z.object({ turns: z.number(), tokens: z.number() }),
+    vendors: z.array(z.object({ ...shareFigures, vendor: nullable(z.string()) })),
+  })),
+  workerSuccess: z.object({ ...successFields, byRole: z.array(z.object({ ...successFields, roleId: nullable(z.string()) })) }),
+  roomTurns: z.object({
+    ...promptCounts,
+    byKind: z.array(z.object({ ...promptCounts, kind: threadKind, totalBytes: bytes.nullable(), turnBytes: bytes.nullable(), reuse })),
+    reuse,
+  }),
+});
+
+// ── rooms: per-thread model overrides and task threads ──
+const overrides: z.ZodType<RoomOverridesResponse> = z.object({
+  threadId: z.string(),
+  overrides: z.array(z.object({
+    botId: z.string(),
+    selection: leadSelection,
+    poolStatus: z.enum(["in_pool", "removed_by_owner", "not_in_pool"]),
+    available: z.boolean(),
+    setAt: z.number(),
+  })),
+});
+const taskCard: z.ZodType<TaskCard> = z.object({ brief: z.string(), doneCheck: z.string(), openQuestions: z.array(z.string()) });
+const roomThread: z.ZodType<RoomThreadView> = z.object({
+  threadId: z.string(),
+  title: z.string(),
+  kind: threadKind,
+  status: z.enum(["open", "closed"]),
+  card: taskCard.nullable(),
+  cardVersion: z.number(),
+  sliceId: nullable(z.string()),
+  createdBy: nullable(z.string()),
+  createdAt: nullable(z.number()),
+  closedAt: nullable(z.number()),
+  closedBy: nullable(z.string()),
+  closeNote: nullable(z.string()),
+  recorded: z.boolean(),
+});
+const roomThreads: z.ZodType<RoomThreadsResponse> = z.object({ groupId: z.string(), threads: z.array(roomThread) });
+const oneThread = z.object({ thread: roomThread });
+const discussion: z.ZodType<RoomDiscussionState> = z.object({
+  discussionId: z.string(), status: z.enum(["open", "waiting_owner"]), roundsUsed: z.number(), budget: z.number(),
+});
+
+/** Query of GET /api/routing/runs: filters and a page size (1 to the server's maximum). */
+export type RunsQuery = { status?: RunStatusView; bot?: string; role?: string; root?: string; limit?: number };
+/** Query of GET /api/routing/report: epoch milliseconds or ISO dates. */
+export type ReportQuery = { since?: string; until?: string };
+/** Body of POST /api/routing/rooms/:groupId/threads. */
+export type CreateRoomThreadRequest = { kind: RoomThreadKind; title: string; card?: TaskCard };
+
+export const routingRoutes = {
+  engines: route()("GET", "/api/routing/engines", engines),
+  health: route()("GET", "/api/routing/health", health),
+  pool: route()("GET", "/api/routing/pool", pool),
+  patchPool: route<PoolPatch>()("PATCH", "/api/routing/pool", pool),
+  roles: route()("GET", "/api/routing/roles", roles),
+  patchRoles: route<RolesPatch>()("PATCH", "/api/routing/roles", roles),
+  runs: route<undefined, RunsQuery>()("GET", "/api/routing/runs", runs),
+  report: route<undefined, ReportQuery>()("GET", "/api/routing/report", report),
+  roomOverrides: route()("GET", "/api/routing/rooms/:threadId/overrides", overrides),
+  setRoomOverride: route<{ selection: LeadSelection }>()("PUT", "/api/routing/rooms/:threadId/overrides/:botId", overrides),
+  clearRoomOverride: route()("DELETE", "/api/routing/rooms/:threadId/overrides/:botId", overrides),
+  roomThreads: route()("GET", "/api/routing/rooms/:groupId/threads", roomThreads),
+  createRoomThread: route<CreateRoomThreadRequest>()("POST", "/api/routing/rooms/:groupId/threads", oneThread),
+  editRoomThreadCard: route<{ card: TaskCard }>()("PATCH", "/api/routing/rooms/:groupId/threads/:threadId", oneThread),
+  closeRoomThread: route<{ note?: string }>()("POST", "/api/routing/rooms/:groupId/threads/:threadId/close", oneThread),
+  reopenRoomThread: route()("POST", "/api/routing/rooms/:groupId/threads/:threadId/reopen", oneThread),
+  grantDiscussionRounds: route()("POST", "/api/routing/rooms/:groupId/threads/:threadId/discussion/grant", z.object({ discussion: discussion.optional() })),
+} as const;

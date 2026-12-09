@@ -5,7 +5,9 @@
 // routing and engine APIs; vendor suggestions are the vendors already in the
 // pool.
 import { useState } from "react";
-import { api, useStore } from "@/state/store";
+import { useStore } from "@/state/store";
+import { request } from "@/lib/api";
+import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { cn } from "@/lib/cn";
@@ -110,7 +112,7 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
     setError("");
     try {
       const body = { entries: [{ instanceId: entry.instanceId, model: entry.model, variant: entry.variant, ...change }] };
-      onChange(await api<PoolResponse>("/api/routing/pool", { method: "PATCH", body: JSON.stringify(body) }));
+      onChange(await request(routingRoutes.patchPool, { body }));
       return true;
     } catch (cause) {
       setError(errorText(cause));

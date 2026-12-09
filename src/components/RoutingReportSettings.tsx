@@ -6,7 +6,8 @@
 // turn prompt size (M1b-C) shows turns written before 1b-06 as not
 // measured, never as zero bytes.
 import { useCallback, useEffect, useState } from "react";
-import { api } from "@/state/store";
+import { request } from "@/lib/api";
+import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import type { ReportBytes, ReportPrefixReuse, ReportSelection, ReportSinceSource, RoomThreadKind, RoutingReportResponse } from "../../shared/routing";
@@ -62,8 +63,7 @@ export function RoutingReportSettings() {
   const load = useCallback(async (from: string) => {
     setError("");
     try {
-      const query = from ? `?${new URLSearchParams({ since: from })}` : "";
-      setReport(await api<RoutingReportResponse>(`/api/routing/report${query}`));
+      setReport(await request(routingRoutes.report, { query: { since: from || undefined } }));
     } catch (cause) {
       setError(errorText(cause));
     }

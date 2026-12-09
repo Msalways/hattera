@@ -3,7 +3,9 @@
 // so App.tsx only mounts it.
 import { useEffect, useRef, useState } from "react";
 import { Bot as BotIcon, MessageSquare, Search, Users } from "lucide-react";
-import { api, openBot, useStore, type Bot, type Group } from "@/state/store";
+import { openBot, useStore, type Bot, type Group } from "@/state/store";
+import { request } from "@/lib/api";
+import { searchRoutes } from "../../shared/api/search";
 import { rankByName } from "@/lib/palette-rank";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { cn } from "@/lib/cn";
@@ -77,8 +79,8 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
     setMessageHits([]);
     let alive = true;
     const timer = setTimeout(() => {
-      api(`/api/search?q=${encodeURIComponent(q)}&limit=12`)
-        .then((result: { hits?: SearchHit[] }) => alive && setMessageHits(result.hits ?? []))
+      request(searchRoutes.search, { query: { q, limit: 12 } })
+        .then((result) => alive && setMessageHits(result.hits))
         .catch(() => alive && setMessageHits([]));
     }, 150);
     return () => {

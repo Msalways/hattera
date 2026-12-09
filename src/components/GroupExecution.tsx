@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, useStore, type Group } from "@/state/store";
+import { request } from "@/lib/api";
+import { settingsRoutes } from "../../shared/api/settings";
 import { t } from "@/lib/i18n";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { terminalExecution, type ExecutionStatus, type ExecutionJob } from "../../shared/collaboration-execution";
@@ -23,7 +25,7 @@ export function GroupExecution({ group, onRemote }: { group: Group; onRemote(rem
   const [manageOpen, setManageOpen] = useState(false);
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const root = `/api/collaboration/${groupId}/execution`;
-  useEffect(() => { let active = true; void api("/api/auth/session").then(session => { if (active) setAdmin(session.scopes.includes("admin")); }).catch(() => {}); return () => { active = false; }; }, []);
+  useEffect(() => { let active = true; void request(settingsRoutes.session).then(session => { if (active) setAdmin(session.scopes.includes("admin")); }).catch(() => {}); return () => { active = false; }; }, []);
   const load = useCallback(async () => {
     if (!groupId) return;
     const groups = await api<{groups: SharedGroupStatus[]}>("/api/collaboration");

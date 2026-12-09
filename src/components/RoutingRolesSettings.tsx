@@ -2,7 +2,9 @@
 // the backup list the owner sets by hand (owner decisions A3/A4). Roles name
 // tiers, never a model; the lead's selection and backups come from the pool.
 import { useState } from "react";
-import { api, useStore } from "@/state/store";
+import { useStore } from "@/state/store";
+import { request } from "@/lib/api";
+import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { LeadSelection, LeadSelectionView, PoolResponse, RolePatch, RolePolicy, RolesPatch, RolesResponse } from "../../shared/routing";
 import { errorText, selectionKey, useSelectionLabel } from "./ModelPoolSettings";
@@ -28,7 +30,7 @@ function usePatchRoles(onChange: (next: RolesResponse) => void) {
     setBusy(true);
     setError("");
     try {
-      onChange(await api<RolesResponse>("/api/routing/roles", { method: "PATCH", body: JSON.stringify(body) }));
+      onChange(await request(routingRoutes.patchRoles, { body }));
     } catch (cause) {
       setError(errorText(cause));
     } finally {

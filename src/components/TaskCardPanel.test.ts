@@ -8,6 +8,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { serveFakeApi } from "@/testing/fake-api";
 import type { RoomThreadsResponse, RoomThreadView } from "../../shared/routing";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -17,14 +18,10 @@ const server = vi.hoisted(() => ({
   handle: (_path: string, _method: string, _body: any): unknown => ({}),
 }));
 
-vi.mock("@/state/store", () => ({
-  api: vi.fn(async (path: string, init?: RequestInit) => {
-    const method = init?.method ?? "GET";
-    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-    server.calls.push({ path, method, body });
-    return server.handle(path, method, body);
-  }),
-}));
+serveFakeApi((path, method, body) => {
+  server.calls.push({ path, method, body });
+  return server.handle(path, method, body);
+});
 
 const { ClosedThreadList, TaskCardPanel, roomThreadFields } = await import("./TaskCardPanel");
 

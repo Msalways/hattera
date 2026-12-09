@@ -5,7 +5,8 @@
 // (A3, `startFailed`): then the page is only the notice saying why and the
 // way out, since the pool, roles and runs routes do not answer.
 import { useCallback, useEffect, useState } from "react";
-import { api } from "@/state/store";
+import { request } from "@/lib/api";
+import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { PoolResponse, RolesResponse } from "../../shared/routing";
 import { ModelPoolSettings, errorText } from "./ModelPoolSettings";
@@ -22,10 +23,10 @@ function RunningModelRoutingSettings() {
   const [pool, setPool] = useState<PoolResponse | null>(null);
   const [roles, setRoles] = useState<RolesResponse | null>(null);
   const [error, setError] = useState("");
-  const loadRoles = useCallback(async () => setRoles(await api<RolesResponse>("/api/routing/roles")), []);
+  const loadRoles = useCallback(async () => setRoles(await request(routingRoutes.roles)), []);
   useEffect(() => {
     let live = true;
-    Promise.all([api<PoolResponse>("/api/routing/pool"), api<RolesResponse>("/api/routing/roles")])
+    Promise.all([request(routingRoutes.pool), request(routingRoutes.roles)])
       .then(([nextPool, nextRoles]) => {
         if (!live) return;
         setPool(nextPool);

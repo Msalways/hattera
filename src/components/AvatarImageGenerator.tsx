@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { Check, Loader2, Sparkles } from "lucide-react";
 
-import { api, useStore, type ConfigStatus } from "@/state/store";
+import { useStore, type ConfigStatus } from "@/state/store";
+import { request } from "@/lib/api";
+import { configRoutes, type ConfigPatchRequest } from "../../shared/api/config";
 import { normalizeImageGenerationUrl, type AvatarImageProvider } from "../../shared/image-generation";
 import { appDisplayName } from "@/lib/brand";
 
@@ -64,22 +66,18 @@ export function AvatarImageGenerator({
     onSavingChange(pending);
   };
 
-  const saveConfig = async (patch: object) => {
-    const status: ConfigStatus = await api("/api/config", {
-      method: "PUT",
-      body: JSON.stringify(patch),
-    });
+  const saveConfig = async (patch: ConfigPatchRequest) => {
+    const status = await request(configRoutes.put, { body: patch });
     dispatch({ type: "configStatus", config: status });
   };
 
   const saveCredential = async (key: string) => {
     const status: ConfigStatus = window.ogb?.setCredential
       ? await window.ogb.setCredential(providerInfo.credential, key)
-      : await api("/api/config", {
-          method: "PUT",
-          body: JSON.stringify(provider === "xai"
+      : await request(configRoutes.put, {
+          body: provider === "xai"
             ? { xai: { key } }
-            : { imageGen: provider === "custom" ? { customApiKey: key } : { key } }),
+            : { imageGen: provider === "custom" ? { customApiKey: key } : { key } },
         });
     dispatch({ type: "configStatus", config: status });
     setImageKey("");

@@ -9,7 +9,8 @@
 // install for a database this build cannot open, the copy taken before a
 // failed migration, then restart; the rest of Hattera keeps working.
 import { useCallback, useEffect, useState } from "react";
-import { api } from "@/state/store";
+import { request } from "@/lib/api";
+import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { SpineHealthResponse, SpineStart } from "../../shared/routing";
 import { errorText } from "./ModelPoolSettings";
@@ -21,7 +22,7 @@ export function RoutingHealthNotice() {
   const [error, setError] = useState("");
   const load = useCallback(async () => {
     try {
-      setHealth(await api<SpineHealthResponse>("/api/routing/health"));
+      setHealth(await request(routingRoutes.health));
       setError("");
     } catch (cause) {
       setError(errorText(cause));
