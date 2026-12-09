@@ -53,6 +53,9 @@ import { t } from "@/lib/i18n";
 import { createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
 import { useChatErrorClear } from "./chat-error";
 import type { OnboardingStatus } from "@/lib/onboarding";
+import { api, ApiError } from "@/lib/api";
+// Moved to src/lib/api.ts (UI-02); re-exported so existing imports keep working.
+export { api, ApiError };
 import { openLiveEvents, publishLiveFrame, publishMissedFrames } from "@/lib/live-events";
 import { setLevelChangeNotice, type LevelChangeResult } from "@/lib/level-change";
 
@@ -2846,18 +2849,6 @@ export function nextLiveCallLookup(): number {
   return liveCallLookups;
 }
 
-export class ApiError extends Error {
-  readonly status: number;
-  /** The refusal's JSON body, for callers that read more than `error`. */
-  readonly body?: Record<string, unknown>;
-  constructor(message: string, status: number, body?: Record<string, unknown>) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-    this.body = body;
-  }
-}
-
 /** Keep the created bot reachable even when applying its optional preset fails.
  * A restricted `visibility` rides the create itself, so the bot is never
  * announced to people who should not see it. */
@@ -2890,28 +2881,6 @@ export async function createBotWithRole(role?: BotRole, request: typeof api = ap
  * Kept at the server's own page maximum so one page fills more than the
  * transcript window mounts. */
 export const MESSAGE_PAGE_SIZE = 200;
-
-export async function api<T = any>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
-  // timeoutMs races the fetch against AbortSignal.timeout, combined with any
-  // caller signal so either can cancel. Omitted means no behavior change.
-  const { timeoutMs, signal, ...rest } = init ?? {};
-  const res = await fetch(path, {
-    headers: { "content-type": "application/json" },
-    ...rest,
-    signal: timeoutMs === undefined
-      ? signal
-      : signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
-        : AbortSignal.timeout(timeoutMs),
-  });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const error = body?.error;
-    const message = typeof error === "string" ? error : typeof error?.message === "string" ? error.message : `${res.status} ${res.statusText}`;
-    throw new ApiError(message, res.status, body);
-  }
-  return body;
-}
 
 type TrustedApprovalBridge = {
   setMode(
