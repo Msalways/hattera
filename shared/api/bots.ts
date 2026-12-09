@@ -64,8 +64,8 @@ export type BotPatchRequest = Partial<Pick<WireBot,
 export type BotProfilePatchRequest = Partial<Pick<WireBot,
   "name" | "title" | "description" | "soul" | "notifications" | "avatarCrop" | "avatarZoom" | "avatarFocusX" | "avatarFocusY" | "mascotBody" | "voice" | "speakReplies"
 >> & {
-  /** A stored image's URL; "" clears the picture. */
-  avatarUrl?: string;
+  /** A stored image's URL; "" or null clears the picture. */
+  avatarUrl?: string | null;
 };
 
 /** A skill as a bot reads it. `origin` is present only with the skills library on. */

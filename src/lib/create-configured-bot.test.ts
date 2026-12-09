@@ -17,8 +17,11 @@ describe("configured bot creation", () => {
       events.push(`${init?.method} ${path}`);
       const body = JSON.parse(String(init?.body ?? "{}"));
       bodies.push(body);
-      if (init?.method === "PATCH") bot = { ...bot, ...body };
-      return { bot };
+      if (init?.method !== "PATCH") return { bot };
+      // A PATCH answers the bot without its transcript, as the server does.
+      bot = { ...bot, ...body };
+      const { messages: _transcript, ...wire } = bot;
+      return { bot: wire };
     }) as unknown as typeof api;
     let grants = 0;
     const approvals = { setMode: vi.fn(async (_id: string, grant: string, options?: { threadId?: string }) => {
@@ -35,6 +38,21 @@ describe("configured bot creation", () => {
     await createConfiguredBot(f.draft, f.request, persistBotUpdate, f.approvals, "admins");
     expect(f.events[0]).toBe("POST /api/bots");
     expect(f.bodies[0]).toMatchObject({ visibility: "admins", useDefaults: false });
+  });
+
+  it("keeps the created bot's greeting through PATCH answers that carry no transcript", async () => {
+    const f = fixture("ask");
+    f.draft.patch({ chiefOfStaff: true });
+    const greeting = { id: "hello", role: "bot" as const, kind: "text" as const, text: "Hi", at: 1 };
+    const post = f.request;
+    const request = vi.fn(async (path: string, init?: RequestInit) => {
+      const answer = await post<{ bot: Bot }>(path, init);
+      return init?.method === "POST" && path === "/api/bots" ? { bot: { ...answer.bot, messages: [greeting] } } : answer;
+    }) as unknown as typeof api;
+    const result = await createConfiguredBot(f.draft, request, persistBotUpdate, f.approvals);
+    expect(f.events).toContain("PATCH /api/bots/created");
+    expect(result.bot.chiefOfStaff).toBe(true);
+    expect(result.bot.messages).toEqual([greeting]);
   });
 
   it("applies tool restrictions atomically before a new bot is published", async () => {

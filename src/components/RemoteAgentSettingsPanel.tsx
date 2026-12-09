@@ -1,7 +1,9 @@
 import { useRef, useState } from "react";
 import { Bell, ChevronLeft, ImagePlus, Loader2, Trash2, X } from "lucide-react";
 
-import { api, useStore, type Bot } from "@/state/store";
+import { useStore, type Bot } from "@/state/store";
+import { request } from "@/lib/api";
+import { botRoutes, type BotProfilePatchRequest } from "../../shared/api/bots";
 import { cn } from "@/lib/cn";
 import { useCaptionChrome } from "@/components/DesktopCapabilities";
 import { VoiceSettings } from "./VoiceSettings";
@@ -11,9 +13,7 @@ import { imageAttachmentFromFile } from "@/lib/composer-attachments";
 import { botAvatarUrlFromStoredPath } from "../../shared/bot-avatar";
 import { BOT_PROFILE_LIMITS } from "../../shared/bot-profile";
 
-type RemoteProfilePatch = Partial<
-  Pick<Bot, "name" | "title" | "description" | "avatarUrl" | "avatarCrop" | "voice" | "speakReplies" | "notifications">
->;
+type RemoteProfilePatch = Pick<BotProfilePatchRequest, "name" | "title" | "description" | "avatarUrl" | "avatarCrop" | "voice" | "speakReplies" | "notifications">;
 
 export function RemoteAgentSettingsPanel({ bot, overlay = false }: {
   bot: Bot;
@@ -43,10 +43,8 @@ export function RemoteAgentSettingsPanel({ bot, overlay = false }: {
         pendingPatch.current = null;
         setError("");
         try {
-          const result: { bot: Bot } = await api(`/api/bots/${bot.id}/profile`, {
-            method: "PATCH",
-            body: JSON.stringify(current),
-          });
+          // The answer is the bot without its transcript (WireBot).
+          const result = await request(botRoutes.patchProfile, { params: { botId: bot.id }, body: current });
           dispatch({ type: "botPatched", bot: result.bot });
         } catch (cause) {
           setError(cause instanceof Error ? cause.message : "Could not update this agent.");
