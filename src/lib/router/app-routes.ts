@@ -26,6 +26,14 @@ export function routeOfState(state: AppState): Route | null {
   return { view: { kind: "home" }, ...settings };
 }
 
+/** Whether what a view names is still here: its bot or room, and its thread. */
+export function viewExists(state: Pick<AppState, "bots" | "groups">, view: View): boolean {
+  if (view.kind !== "bot" && view.kind !== "room") return true;
+  const id = view.kind === "bot" ? view.botId : view.roomId;
+  const owner = state.bots.find((candidate) => candidate.id === id) ?? state.groups.find((candidate) => candidate.id === id);
+  return owner !== undefined && (view.threadId === undefined || owns(owner, view.threadId));
+}
+
 /** Open a view as a row, a link or a pasted URL names it. A bot or room
  * this window does not know, or a thread its owner does not have, opens
  * what is left of it and says what is gone where the person can see it.

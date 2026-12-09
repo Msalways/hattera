@@ -257,6 +257,19 @@ describe("moving around", () => {
     expect(where()).toBe("/bot/scout/thread/scout-side");
     expect(history.length).toBe(before);
   });
+
+  it("records a new thread made here as a step of its own", async () => {
+    await load("/room/standup/thread/standup-1");
+    const before = history.length;
+    // The server answers a new room thread with the room on it (newGroupTask).
+    const made = { ...structuredClone(groups[0]!), threadId: "standup-3", tasks: [...groups[0]!.tasks!, { threadId: "standup-3", title: "standup-3", createdAt: 3 }] };
+    flushSync(() => dispatch({ type: "groupPatched", group: { ...made, messages: [] } }));
+    await settle();
+    expect(where()).toBe("/room/standup/thread/standup-3");
+    expect(history.length).toBe(before + 1);
+    await back();
+    expect(shownThread()).toBe("standup-1");
+  });
 });
 
 describe("opened from outside the view", () => {
