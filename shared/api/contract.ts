@@ -9,7 +9,7 @@
 // from this route are checked by shape (an object with an id), not field by
 // field. The client checks every response against its schema in development
 // and in tests (src/lib/api.ts), never in a production build.
-import type { z } from "zod";
+import { z } from "zod";
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -68,4 +68,14 @@ export function routePath<P extends string>(pattern: P, params: PathParams<P>, q
   for (const [key, value] of Object.entries(query ?? {})) if (value !== undefined) search.set(key, String(value));
   const text = search.toString();
   return text ? `${path}?${text}` : path;
+}
+
+/** A schema for a large record another module already types (a bot, a room,
+ * a routine): checks that it is an object carrying the named fields, and
+ * leaves the record's own fields to the code that reads them. */
+export function recordWith<T>(name: string, fields: readonly string[]): z.ZodType<T> {
+  return z.custom<T>(
+    (value) => typeof value === "object" && value !== null && fields.every((field) => field in value),
+    { message: `expected ${name} with ${fields.join(", ")}` },
+  );
 }

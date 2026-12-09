@@ -5,15 +5,9 @@ import { t } from "@/lib/i18n";
 import { repositoryGuide } from "@/lib/app-links";
 import { Card, CommandLine } from "./SettingsPrimitives";
 
-export interface CustomDomainStatus {
-  publicUrl: string | null;
-  customDomain: string | null;
-  fallbackUrl: string | null;
-  supported: boolean;
-  appPort: number;
-  webhookPort: number;
-  serverIpv4?: string | null;
-}
+import type { CustomDomainStatus } from "../../shared/api/settings";
+// Moved to shared/api/settings.ts with its route contract (UI-02).
+export type { CustomDomainStatus };
 
 /** Preview only; the server remains authoritative for domain validation.
  * Keep the full DNS name instead of guessing a provider's zone (e.g. co.uk). */

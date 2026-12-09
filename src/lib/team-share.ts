@@ -4,7 +4,6 @@
 // part paths into words, and saves the file. No confirm step anywhere.
 import { t, tFromServer } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
-import type { PackageDocument, PackageSummary } from "../../shared/package-format";
 import { skillChoicesFrom, startingTicks } from "./team-share-skills";
 
 // The skill choices are pure and shared with the server's export tests.
@@ -17,38 +16,10 @@ export const PICTURE_MAX_BYTES = 64 * 1024;
 /** Stop adding pictures once their base64 passes this, leaving room in the 4 MB file. */
 export const PICTURES_BASE64_BUDGET = 2 * 1024 * 1024;
 
-export type ShareSkipReason =
-  | "picture_too_large" | "picture_invalid" | "pictures_budget" | "stdio_server" | "insecure_address"
-  | "files_not_shared" | "lead_not_in_group_chat" | "notes_too_large" | "skill_changed"
-  | "skill_conflict" | "bot_skill_limit" | "team_skill_limit" | "preset_empty" | "preset_skill_conflict";
-
-export interface ShareSkip { part: string; reason: ShareSkipReason | string }
-
-export interface ShareChoices {
-  team: string;
-  name?: string;
-  tagline?: string;
-  summary?: string;
-  release?: string;
-  notes?: string;
-  /** "all", or the chosen skill names. */
-  skills: "all" | string[];
-  includeMemory: boolean;
-  avatars?: Record<string, string>;
-  /** "Include my New bot defaults as a preset", with its prepared picture. */
-  includeDefaultsPreset?: boolean;
-  presetAvatar?: string;
-  dryRun?: boolean;
-}
-
-export interface ShareResponse {
-  document: PackageDocument;
-  filename: string;
-  redacted: string[];
-  skipped: ShareSkip[];
-  summary: PackageSummary;
-  choices: { skills: string[] };
-}
+import type { PackageDocument } from "../../shared/package-format";
+import type { ShareChoices, ShareResponse, ShareSkip, ShareSkipReason } from "../../shared/api/teams";
+// Moved to shared/api/teams.ts with the export contract (UI-02).
+export type { ShareChoices, ShareResponse, ShareSkip, ShareSkipReason };
 
 // ── the dialog's state ──────────────────────────────────────────────────────
 

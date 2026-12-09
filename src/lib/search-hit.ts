@@ -1,17 +1,3 @@
-/** One /api/search hit, resolved to the bot or room that owns it. */
-export interface SearchHit {
-  botId?: string;
-  groupId?: string;
-  name: string;
-  threadId: string;
-  task?: string;
-  messageId: string;
-  role: string;
-  kind: string;
-  from?: string;
-  at: number;
-  snippet: string;
-  matchStart: number;
-  matchLength: number;
-  onActivePath: boolean;
-}
+import type { SearchHit } from "../../shared/api/search";
+// Moved to shared/api/search.ts with its route contract (UI-02).
+export type { SearchHit };

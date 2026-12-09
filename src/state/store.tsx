@@ -13,7 +13,7 @@ import {
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
-import type { BotVisibility, CardAnswerer, CloudBackend, ConnectorToolGrant, EffortLevel, InstalledPackageMetadata, LiveCallState, LiveSettings, ServerFrame, GroupThreadUsage, SteerQueueReason, ThreadModelRouting } from "../../shared/wire";
+import type { BotVisibility, CardAnswerer, CloudBackend, ConnectorToolGrant, EffortLevel, InstalledPackageMetadata, LiveCallState, ServerFrame, GroupThreadUsage, SteerQueueReason, ThreadModelRouting } from "../../shared/wire";
 import { DATA_ROUTES, type DataSheet, type DataTable } from "../../shared/data-surface";
 import type { TurnDigest } from "../../shared/digest";
 import type { ToolScope } from "../../shared/tool-scope";
@@ -52,8 +52,11 @@ import { roleProfilePatch, type BotRole } from "@/lib/bot-roles";
 import { t } from "@/lib/i18n";
 import { createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
 import { useChatErrorClear } from "./chat-error";
-import type { OnboardingStatus } from "@/lib/onboarding";
 import { api, ApiError } from "@/lib/api";
+import type { BrowserEngineSummary, BrowserProfile, ConfigStatus, ManagedPolicySummary } from "../../shared/api/config";
+import type { EngineInstall, InstanceInfo } from "../../shared/api/instances";
+// Moved to shared/api with their route contracts (UI-02); re-exported for existing imports.
+export type { BrowserEngineSummary, BrowserProfile, ConfigStatus, EngineInstall, InstanceInfo, ManagedPolicySummary };
 // Moved to src/lib/api.ts (UI-02); re-exported so existing imports keep working.
 export { api, ApiError };
 import { openLiveEvents, publishLiveFrame, publishMissedFrames } from "@/lib/live-events";
@@ -670,135 +673,6 @@ export function visibleMessages(bot: Pick<Bot, "messages" | "activeLeafId">): Me
   return path.reverse();
 }
 
-/** GET /api/config — configured flags only; secrets are never echoed. */
-export interface ConfigStatus {
-  xai?: { configured: boolean };
-  mistral?: { configured: boolean };
-  minimax?: { configured: boolean };
-  cerebras?: { configured: boolean };
-  groq?: { configured: boolean };
-  /** `everyClaudeBot`: the key runs every Claude bot, not only "Claude (API key)". */
-  anthropic?: { configured: boolean; everyClaudeBot?: boolean };
-  openai?: { configured: boolean };
-  openrouter?: { configured: boolean };
-  openaiCompat?: { configured: boolean; url?: string };
-  /** what this server is entitled to; Settings shows only what works here.
-   * `license` reaches admins only, and only while the key is inside its
-   * warning window or grace period. */
-  edition?: {
-    edition: "oss" | "enterprise";
-    features: string[];
-    license?: { expiresAt: string; expiresInDays: number; graceEndsAt?: string };
-  };
-  /** a fleet agent exists on this server (Settings → Workspaces) */
-  fleet?: { available: boolean };
-  budgets?: { monthlyUsd?: number; warnAtPercent?: number };
-  billing?: { currency?: string; prices?: Record<string, { inputPerMillion: number; outputPerMillion: number; cachedInputPerMillion?: number }> };
-  composio: { configured: boolean; mode?: "managed" | "self-hosted" | "unavailable" };
-  /** `included`: cloud computers come with Cloud Pro, no key is saved. */
-  box: { configured: boolean; included?: boolean };
-  vps: { configured: boolean; sshAlias: string };
-  rooms: { turnTimeoutMinutes: number };
-  /** Per-call ceiling (minutes) for a bot's MCP tools. Absent from servers
-   * older than the setting; read it with mcpCallTimeoutMinutes(). */
-  mcp?: { callTimeoutMinutes: number };
-  /** Workspace defaults for new bots; absent effort = no level is sent. */
-  newBots?: { effort?: EffortLevel };
-  threads?: { maxConcurrentPerBot: number; eventLogMaxBytes?: number; eventLogRetentionDays?: number };
-  automaticRecovery?: { enabled: boolean; backup?: ModelSelection };
-  localVm: { mode: "shared" | "per-bot" | "pool"; maxInstances: number; idleTimeoutMinutes?: number };
-  /** `providerKeys`: names of the keys saved for OpenCode's other
-   * providers, never the keys. */
-  opencodeGo?: { configured: boolean; providerKeys?: string[] };
-  /** Voice. `configured` = the engine has what it needs (an ElevenLabs or
-   * Fish Audio key, or a Chatterbox server address); `ready` = that AND a voice, which is
-   * what it takes to actually speak. The key itself is never echoed back;
-   * `baseUrl`/`model` are Chatterbox settings, not credentials. */
-  tts?: {
-    configured: boolean;
-    ready: boolean;
-    voice: string;
-    provider?: "elevenlabs" | "fish" | "system" | "chatterbox" | "xai";
-    baseUrl?: string;
-    model?: string;
-    /** Fish Audio speech model; present only while Fish is the provider. */
-    fishModel?: "s2.1-pro" | "s2.1-pro-free";
-    /** ElevenLabs voice comes with Cloud Pro; no key is saved. */
-    included?: boolean;
-  };
-  /** The decision model: switches and whether a key is on file. The key
-   * itself never comes back. `enabled` is the switch as it takes effect
-   * (off while no key is saved). `included`: Cloud Pro's decisions, no key
-   * saved. */
-  decider?: {
-    provider: "jev";
-    configured: boolean;
-    included?: boolean;
-    enabled: boolean;
-    jobs: { roomRouting: boolean };
-  };
-  /** Live calls (OpenAI GPT-Live): configured-or-not, never the key. */
-  live?: LiveSettings;
-  /** Shared write-only credential for on-demand GPT Image avatars. */
-  imageGen?: {
-    configured: boolean;
-    provider?: "openai" | "xai" | "custom";
-    model?: string;
-    customUrl?: string;
-    customModel?: string;
-    openaiConfigured?: boolean;
-    xaiConfigured?: boolean;
-    customKeyConfigured?: boolean;
-  };
-  /** who's using the app — collected in onboarding, shown in the sidebar */
-  profile?: { name: string; email: string; aboutMe?: string };
-  /** UI language override; "" (or absent) follows the system language. */
-  language?: string;
-  /** Opt-in flags. Absent means off. */
-  features?: { skillAuthoring: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; routingSpineFailed?: boolean };
-  /** First-run progress: whether the welcome tour was finished and which
-   * one-time hints were dismissed. Server-owned so it follows the workspace. */
-  onboarding?: OnboardingStatus;
-  /** Which browser this server can give bots: the desktop app's surface, the
-   * agent-browser engine, or nothing yet (with the reason). */
-  browserEngine?: BrowserEngineSummary;
-  /** Named browser sessions any bot can be pointed at. */
-  browserProfiles?: BrowserProfile[];
-  /** The enrolled organisation's read-only desktop policy; null when this
-   * desktop is not enrolled or its Admin sends no policy. */
-  managedPolicy?: ManagedPolicySummary | null;
-  /** This server is an OMB Cloud home: it offers no "this computer" and no
-   * Local VM (server/cloud-home.ts). Absent everywhere else. */
-  cloudHome?: boolean;
-}
-
-export interface ManagedPolicySummary {
-  organizationName: string;
-  version: number;
-  companyModelsOnly: boolean;
-  allowedEngines: "all" | string[];
-  mcp: { allowCustom: boolean; allowlist: string[] };
-  computers: { thisComputer: boolean; localVm: boolean; box: boolean; vps: boolean };
-  remoteAccess: boolean;
-}
-
-export interface BrowserEngineSummary {
-  kind: "engine" | "unavailable";
-  reason?: string;
-  installable?: boolean;
-  version?: string;
-  installing?: boolean;
-  installError?: string;
-}
-
-export interface BrowserProfile {
-  id: string;
-  name: string;
-  /** Read-only durable Electron routing inherited from legacy profiles.
-   * Config PATCH payloads must omit it. */
-  partitionId?: string;
-}
-
 // Every section the server's config frame carries. A section left out here
 // is wiped from state.config whenever a live frame lands, so whichever of a
 // save's own response and its broadcast frame arrives last decides what
@@ -847,107 +721,6 @@ export function configStatusFromFrame(frame: ConfigStatusFrame): ConfigStatus {
   };
 }
 
-/** How an engine gets installed — declared by its driver, mirrors
- * EngineInstall in server/contracts.ts. Absent for engines that need no
- * local binary. `command` omits platforms that have no one-liner. */
-export interface EngineInstall {
-  /** The server's platform, not the browser device's operating system. */
-  platform?: "darwin" | "win32" | "linux";
-  command?: Partial<Record<"darwin" | "win32" | "linux", string>>;
-  docsUrl?: string;
-  signInCommand?: string;
-  needsNode?: boolean;
-  managed?: { label: string; downloadBytes: number };
-  /** the server can install or update this engine itself, no terminal */
-  server?: { package: string } | { vendor: "cursor" | "hermes" };
-  /** configured with a key in Settings → API keys, not in a terminal */
-  settings?: "connections";
-}
-
-/** One row of GET /api/instances — the model picker's data. */
-export interface InstanceInfo {
-  /** Public setup defaults only; credentials are write-only. */
-  accountSetup?: { region?: string; model?: string; url?: string; form?: import("../../shared/provider-account-setup").ProviderAccountForm };
-  accountProfile?: { canAdd: boolean; isolated: boolean; removable: boolean };
-  instanceId: string;
-  driverKind: string;
-  displayName: string;
-  /** Optional presentation override belonging to this instance, independent
-   * of the driver that runs it. */
-  icon?: import("../../shared/provider-icon").ProviderIcon;
-  /** Company instances are owned by the desktop parent, never editable here. */
-  readOnly?: boolean;
-  /** An Hattera Cloud home's trial Claude credit (read-only): whether it
-   * can still run, or is used up or gone. The person's own engine always wins over it. */
-  trialCredit?: "active" | "used_up" | "ended";
-  managed?: { organizationId: string; organizationName: string };
-  /** The enrolled organisation's desktop policy does not allow bots to run on
-   * this instance: shown, but disabled, with the server's reason. */
-  policy?: { organizationName: string; reason: string };
-  snapshot: {
-    state: "available" | "unavailable";
-    reason?: string;
-    authenticated?: boolean;
-    chatgptPlan?: boolean;
-    authenticationUnavailableReason?: string;
-    account?: { email?: string; organization?: string; method?: "login" | "api-key" };
-    version?: string | null;
-    /** A newer provider version unlocks capabilities, but this installed
-     * version and its current models remain usable. */
-    update?: {
-      title: string;
-      message: string;
-      command: string;
-    };
-    /** a reported cost on a subscription is notional; the UI says so */
-    billing?: "metered" | "subscription";
-    /** a standing condition worth a look, with nothing to run */
-    warning?: {
-      title: string;
-      message: string;
-    };
-  };
-  models: { default: string; options: Array<{ id: string; label: string; custom?: boolean; loaded?: boolean; provider?: string; variants?: ModelVariantOption[] }> };
-  capabilities?: {
-    computerMcp?: boolean;
-    agentsMcp?: boolean;
-    composioMcp?: boolean;
-    browserMcp?: boolean;
-    images?: boolean;
-    effortLevels?: readonly EffortLevel[];
-    modelVariants?: boolean;
-    /** the engine keeps a live session and takes a message mid-turn */
-    queueing?: boolean;
-    localComputerMcp?: boolean;
-    /** This engine can answer a bounded review prompt without changing the
-     * bot's active conversation. */
-    approvalReview?: boolean;
-  };
-  /** `custom` agents sit below the rail divider — no subscription catalog. */
-  access?: "subscription" | "custom" | "api";
-  /** `signOut`: the browser may remove the stored sign-in to switch accounts. */
-  authentication?: { method: "device-code" | "paste-code" | "browser" | "browser-pkce"; methods?: ("device-code" | "browser-pkce")[]; signOut?: boolean };
-  install?: EngineInstall;
-  runtimeRemoval?: { key: string; removed: boolean; managed: boolean; restoreAvailable: boolean; accounts: number };
-  /** Configured CLI path override — set ONLY when the user overrode it;
-   * absent means the driver default is in effect. */
-  cli?: string;
-  /** Driver's default binary name (e.g. "claude"). */
-  cliDefault?: string;
-  /** Absolute paths of every default binary found on PATH, PATH order. */
-  cliCandidates?: string[];
-  /** Where the engine's binary was looked for and what each place gave
-   * (P1-18). Absent for an engine without a binary. */
-  detection?: import("../../shared/routing").DetectionReport;
-  /** What the engine's last model-list probe gave (P1-19); null for an
-   * instance that is not live. */
-  catalog?: import("../../shared/routing").CatalogState | null;
-  /** Server-owned Claude profile; a saved directory does not prove sign-in. */
-  claudeAccount?: { configDir: string; signInCommand: string; signInShell: "powershell" | "sh"; isDefault: boolean };
-  /** This engine can leave large temporary files behind on this server
-   * (Antigravity on Windows); Settings offers to clear them. */
-  freeUpSpace?: boolean;
-}
 
 export type AppSettingsSection =
   | "general"
