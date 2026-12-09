@@ -8,8 +8,9 @@
 // before it answers it (store.switchTask emits), so that frame reaches the
 // window while the bot is still on the thread it leaves. With threads shown
 // the bot is selected first, as it always was. The real provider, its live
-// stream, the real display preference, and a fake server answering in the
-// real one's order.
+// stream, the real display preference, the router that opens a click's
+// route (as the shell mounts it), and a fake server answering in the real
+// one's order.
 import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -60,7 +61,8 @@ const { StoreProvider, useStore, openBot } = await import("./store");
 const { landOnSearchHit } = await import("@/lib/focus-message");
 const { threadsWhenTreeHidden } = await import("@/components/SidebarBotActivity");
 const { setAdvancedMode } = await import("@/lib/interface-mode");
-const { setShowThreads } = await import("@/lib/thread-preferences");
+const { setShowThreads, useShowThreads } = await import("@/lib/thread-preferences");
+const { useRouteSync } = await import("@/hooks/use-route-sync");
 
 let root: Root;
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((resolve) => setTimeout(resolve, 0)); };
@@ -73,6 +75,7 @@ const announcedThen = (body: unknown) => new Promise<Response>((resolve) => setT
 
 function Probe() {
   ({ state, dispatch } = useStore());
+  useRouteSync(state, dispatch, useShowThreads());
   return null;
 }
 
@@ -106,6 +109,7 @@ afterAll(() => vi.unstubAllGlobals());
 // Each test starts from the app as it opens: in the other bot's chat.
 beforeEach(async () => {
   server = structuredClone(scout);
+  history.replaceState(null, "", "/");
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -147,6 +151,7 @@ describe("following a notification", () => {
     // left, and the snapshot that lands after it does not put its dot back.
     expect(reads()).toEqual(["finished"]);
     expect(scoutNow().threadId).toBe("finished");
+    expect(location.pathname).toBe("/bot/scout/thread/finished");
     expect(unread("finished")).toBe(false);
     expect(unread("left-behind")).toBe(true);
     expect(server.tasks!.find((task) => task.threadId === "left-behind")!.unread).toBe(true);
@@ -167,6 +172,7 @@ describe("following a notification", () => {
     server = { ...server, tasks: server.tasks!.filter((task) => task.threadId !== "finished") };
     await followNotification();
     expect(scoutNow().threadId).toBe("left-behind");
+    expect(location.pathname).toBe("/bot/scout/thread/left-behind");
     expect(reads()).toEqual([]);
     // Scout is on screen at the thread it stayed on: news there is read.
     stream().send({ kind: "bot", bot: structuredClone(server) });

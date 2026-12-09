@@ -39,6 +39,7 @@ import { effectiveLanguage, useLanguageChoice } from "@/lib/language-preference"
 import { botShowsUnread } from "@/lib/bot-unread";
 import { phonePairingSettingsAction, takePhonePairingRequest } from "@/lib/phone-pairing";
 import { useExternalChatLinks } from "@/hooks/use-external-chat-links";
+import { useRouteSync } from "@/hooks/use-route-sync";
 import { ChatNotice } from "@/components/ChatErrorBanner";
 
 function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
@@ -91,6 +92,8 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
     window.history.replaceState(null, "", rest);
     dispatch(phonePairingSettingsAction());
   }, [dispatch]);
+  // The router first: a chat link that arrives with the first snapshot opens through it.
+  useRouteSync(state, dispatch, showThreads);
   useExternalChatLinks(state, dispatch);
   // Mobile-only drawer state. Above md, none of these properties are emitted
   // at all — Sidebar scopes every mobile class with max-md: rather than
