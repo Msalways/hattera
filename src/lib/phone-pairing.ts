@@ -16,6 +16,7 @@ import type { LocaleKey } from "@/locales";
 import { cloudPlanView } from "./cloud-plan";
 import type { Action } from "@/state/store";
 import { readMembership } from "./membership";
+import { configRoutes } from "../../shared/api/config";
 import { isOwnerOrAdmin, readSessionState, type SessionState } from "./session";
 
 export type PhonePairingTarget = "computer" | "cloud" | "server";
@@ -117,10 +118,13 @@ let pending: Promise<PhonePairingAccess> | null = null;
 export function loadPhonePairingAccess(fetchImpl: typeof fetch = fetch): Promise<PhonePairingAccess> {
   pending ??= readSessionState(fetchImpl).then(async (session): Promise<PhonePairingAccess> => {
     if (!isOwnerOrAdmin(session)) return { session, pairingCodes: false };
-    const config: unknown = await fetchImpl("/api/config", { credentials: "same-origin" })
+    const body: unknown = await fetchImpl("/api/config", { credentials: "same-origin" })
       .then((res) => (res.ok ? res.json() : null))
       .catch(() => null);
-    return { session, pairingCodes: readMembership(config).pairingCodes };
+    // Read through the route's contract: an answer that does not meet it
+    // counts as no answer, which keeps codes on.
+    const config = configRoutes.get.response.safeParse(body);
+    return { session, pairingCodes: readMembership(config.success ? config.data : null).pairingCodes };
   });
   return pending;
 }

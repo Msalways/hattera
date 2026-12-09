@@ -1,6 +1,7 @@
 // Who decides who may use this workspace, as GET /api/config reports it
 // (server/enterprise.ts workspaceMembership). Settings → People and Remote
 // access read it to stop offering controls the server would ignore or refuse.
+import type { ConfigStatus } from "../../shared/api/config";
 
 /** Who decides who may use the workspace (GET /api/config `membership`). */
 export interface Membership {
@@ -11,18 +12,20 @@ export interface Membership {
   peopleUrl: string | null;
 }
 
-/** Read the server's answer defensively: an older server has no field and
- * means "this list decides", which is what it always meant there. */
-export function readMembership(config: unknown): Membership {
-  const raw = config && typeof config === "object" ? (config as { membership?: unknown }).membership : undefined;
-  const value = raw && typeof raw === "object" ? raw as { authority?: unknown; pairingCodes?: unknown; peopleUrl?: unknown } : {};
-  let peopleUrl: string | null = null;
-  if (typeof value.peopleUrl === "string") {
-    try {
-      if (new URL(value.peopleUrl).protocol === "https:") peopleUrl = value.peopleUrl;
-    } catch {
-      peopleUrl = null;
-    }
+/** An older server sends no `membership` and means "this list decides",
+ * which is what it always meant there; no config at all reads the same. The
+ * People link is offered only over https. */
+export function readMembership(config: Pick<ConfigStatus, "membership"> | null | undefined): Membership {
+  const membership = config?.membership;
+  if (!membership) return { authority: "local", pairingCodes: true, peopleUrl: null };
+  return { authority: membership.authority, pairingCodes: membership.pairingCodes, peopleUrl: httpsUrl(membership.peopleUrl) };
+}
+
+function httpsUrl(value: string | undefined): string | null {
+  if (!value) return null;
+  try {
+    return new URL(value).protocol === "https:" ? value : null;
+  } catch {
+    return null;
   }
-  return { authority: value.authority === "portal" ? "portal" : "local", pairingCodes: value.pairingCodes !== false, peopleUrl };
 }

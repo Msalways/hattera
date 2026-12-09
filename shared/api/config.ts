@@ -6,7 +6,7 @@
 import { z } from "zod";
 import type { ImageGenerationConfig } from "../image-generation.ts";
 import type { NewBotDefaults } from "../new-bot-defaults.ts";
-import type { EffortLevel, LiveSettings, ModelSelection } from "../wire.ts";
+import { EFFORT_LEVELS, type EffortLevel, type LiveSettings, type ModelSelection } from "../wire.ts";
 import { route } from "./contract.ts";
 
 /** How the welcome flow ended. A skip ends every tour; a finish offers the
@@ -28,7 +28,30 @@ export interface OnboardingStatus {
   firstTurnAt?: string;
 }
 
-/** GET /api/config: configured flags only; secrets are never echoed. */
+/** Who decides who may use the workspace (server/enterprise.ts
+ * workspaceMembership): this server's own sign-in list, or the organisation's
+ * Admin portal. */
+export interface WorkspaceMembership {
+  authority: "local" | "portal";
+  /** False on a hosted workspace: sign-in goes through the portal. */
+  pairingCodes: boolean;
+  /** Admin, People for this workspace; present only with portal authority. */
+  peopleUrl?: string;
+}
+
+/** GET /api/config and the `config` live frame: configured flags only;
+ * secrets are never echoed.
+ *
+ * One type for every session, because the server sends every section to
+ * everyone and trims values, not sections. A session that is not an
+ * administrator (a paired client, an email member) gets, from
+ * server/runtime.ts configForAccess, on GET and on its live frames alike:
+ * `profile` without `aboutMe` and with an empty `email`, `edition` without
+ * `license`, `browserProfiles` without `partitionId`, empty `signIn` lists,
+ * an empty `vps.sshAlias` and empty `opencodeGo.providerKeys`. Each of those
+ * is optional or a string or list that may be empty, so the UI must never
+ * read their presence as anything but "an administrator is looking".
+ * PUT and PATCH need the admin scope and always answer the full view. */
 export interface ConfigStatus {
   xai?: { configured: boolean };
   mistral?: { configured: boolean };
@@ -56,6 +79,9 @@ export interface ConfigStatus {
   /** Who may sign in with an emailed code; both lists are empty for a
    * session that is not an administrator. */
   signIn?: { admins: string[]; members: string[] };
+  /** Whether that list decides anything here. Absent from servers older
+   * than the field, which means this server's own list decides. */
+  membership?: WorkspaceMembership;
   billing?: { currency?: string; prices?: Record<string, { inputPerMillion: number; outputPerMillion: number; cachedInputPerMillion?: number }> };
   composio: { configured: boolean; mode?: "managed" | "self-hosted" | "unavailable" };
   /** `included`: cloud computers come with Cloud Pro, no key is saved. */
@@ -211,10 +237,22 @@ export interface ConfigPatchRequest {
   expectedBrowserProfiles?: Array<{ id: string; name: string }>;
 }
 
+/** Every section of ConfigStatus, once. The compiler keeps it complete in
+ * both directions; server/hosted-access.test.ts checks that a real server's
+ * answer, admin and member, carries no section missing from it. */
+export const CONFIG_SECTIONS: { readonly [K in keyof Required<ConfigStatus>]: true } = {
+  xai: true, mistral: true, minimax: true, cerebras: true, groq: true, anthropic: true, openai: true, openrouter: true,
+  openaiCompat: true, edition: true, fleet: true, budgets: true, decisions: true, signIn: true, membership: true, billing: true,
+  composio: true, box: true, vps: true, rooms: true, mcp: true, newBots: true, threads: true, automaticRecovery: true,
+  localVm: true, opencodeGo: true, tts: true, decider: true, live: true, imageGen: true, profile: true, language: true,
+  features: true, onboarding: true, browserEngine: true, browserProfiles: true, managedPolicy: true, cloudHome: true,
+};
+
 const configured = z.object({ configured: z.boolean() });
 /** The sections every server sends, checked field by field; optional
- * sections are checked where the UI decides something from them. */
-const configStatus: z.ZodType<ConfigStatus> = z.object({
+ * sections are checked where the UI decides something from them. A ZodObject
+ * so the live `config` frame (shared/api/frames.ts) can extend it. */
+export const configStatusSchema = z.object({
   composio: z.object({ configured: z.boolean(), mode: z.enum(["managed", "self-hosted", "unavailable"]).optional() }),
   box: z.object({ configured: z.boolean(), included: z.boolean().optional() }),
   vps: z.object({ configured: z.boolean(), sshAlias: z.string() }),
@@ -227,7 +265,10 @@ const configStatus: z.ZodType<ConfigStatus> = z.object({
   features: z.object({ skillAuthoring: z.boolean() }).optional(),
   onboarding: z.object({ completedAt: z.string(), version: z.number(), reelSeen: z.boolean(), hintsSeen: z.array(z.string()) }).optional(),
   signIn: z.object({ admins: z.array(z.string()), members: z.array(z.string()) }).optional(),
+  newBots: z.object({ effort: z.enum(EFFORT_LEVELS).optional() }).optional(),
+  membership: z.object({ authority: z.enum(["local", "portal"]), pairingCodes: z.boolean(), peopleUrl: z.string().optional() }).optional(),
 });
+const configStatus: z.ZodType<ConfigStatus> = configStatusSchema;
 
 export const configRoutes = {
   get: route()("GET", "/api/config", configStatus),

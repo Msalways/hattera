@@ -10,6 +10,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Check, Copy, ExternalLink, Link2, Loader2, Plus, RefreshCw, X } from "lucide-react";
 import { api } from "@/state/store";
+import { request } from "@/lib/api";
+import { configRoutes } from "../../shared/api/config";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { useCopyFeedback } from "@/lib/copy-text";
@@ -215,15 +217,15 @@ export function PeopleSection() {
     setError(null);
     try {
       const [config, sessions, usage, domain, environment] = await Promise.all([
-        api("/api/config"),
+        request(configRoutes.get),
         api("/api/auth/sessions").catch(() => ({ sessions: [] })),
         api("/api/usage?groupBy=user").catch(() => ({ groups: [] })),
         api("/api/settings/custom-domain").catch(() => null),
         fetch("/.well-known/openmausbot/environment").then((res) => (res.ok ? res.json() : null)).catch(() => null),
       ]);
       const current: SignInLists = {
-        admins: Array.isArray(config?.signIn?.admins) ? config.signIn.admins : [],
-        members: Array.isArray(config?.signIn?.members) ? config.signIn.members : [],
+        admins: config.signIn?.admins ?? [],
+        members: config.signIn?.members ?? [],
       };
       const authority = readMembership(config);
       setMembership(authority);
@@ -251,7 +253,7 @@ export function PeopleSection() {
     setBusy(true);
     setError(null);
     try {
-      await api("/api/config", { method: "PUT", body: JSON.stringify({ signIn: next }) });
+      await request(configRoutes.put, { body: { signIn: next } });
       await load();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));

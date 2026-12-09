@@ -92,3 +92,39 @@ describe("route contracts", () => {
     await expect(call()).rejects.toBeInstanceOf(ContractError);
   });
 });
+
+// GET /api/config to a session that is not an administrator is trimmed by
+// server/runtime.ts configForAccess: values, never sections. PUT and PATCH
+// need the admin scope, so only GET (and the member's live frames, see
+// src/state/live-frames.test.ts) ever carry this view.
+describe("a member's trimmed config", () => {
+  const ADMIN = {
+    ...CONFIG,
+    profile: { name: "Desk", email: "desk@example.test", aboutMe: "Runs the desk" },
+    edition: { edition: "enterprise", features: ["budgets"], license: { expiresAt: "2027-01-01", expiresInDays: 20 } },
+    browserProfiles: [{ id: "work", name: "Work", partitionId: "persist:work" }],
+    signIn: { admins: ["desk@example.test"], members: ["ada@example.test"] },
+    vps: { configured: true, sshAlias: "homelab" },
+    opencodeGo: { configured: true, providerKeys: ["groq"] },
+    membership: { authority: "local", pairingCodes: true },
+  };
+  const MEMBER = {
+    ...ADMIN,
+    profile: { name: "Desk", email: "" },
+    edition: { edition: "enterprise", features: ["budgets"] },
+    browserProfiles: [{ id: "work", name: "Work" }],
+    signIn: { admins: [], members: [] },
+    vps: { configured: true, sshAlias: "" },
+    opencodeGo: { configured: true, providerKeys: [] },
+  };
+
+  it.each([["admin", ADMIN], ["member", MEMBER]])("GET accepts the %s view as it comes", async (_who, body) => {
+    answer(body);
+    await expect(request(configRoutes.get)).resolves.toEqual(body);
+  });
+
+  it("refuses a membership the UI cannot read", async () => {
+    answer({ ...MEMBER, membership: { authority: "admin-portal", pairingCodes: true } });
+    await expect(request(configRoutes.get)).rejects.toBeInstanceOf(ContractError);
+  });
+});
