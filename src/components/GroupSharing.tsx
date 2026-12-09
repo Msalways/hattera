@@ -3,6 +3,8 @@ import { Loader2, Share2, X } from "lucide-react";
 import type { SharedGroupStatus } from "../../shared/collaboration";
 import type { PrivateNetworkState } from "../../shared/private-network";
 import { api, type Group } from "@/state/store";
+import { request } from "@/lib/api";
+import { settingsRoutes } from "../../shared/api/settings";
 import { t } from "@/lib/i18n";
 import { PrivateNetworkSettings } from "./PrivateNetworkSettings";
 
@@ -17,7 +19,7 @@ export function GroupSharing({ group }: { group: Group }) {
   const [history, setHistory] = useState(false), [manager, setManager] = useState(false), [confirmRevoke, setConfirmRevoke] = useState("");
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const region = useId();
-  useEffect(() => { let active = true; void api("/api/auth/session").then(session => { if (active) setAdmin(session.scopes.includes("admin")); }).catch(() => {}); return () => { active = false; }; }, []);
+  useEffect(() => { let active = true; void request(settingsRoutes.session).then(session => { if (active) setAdmin(session.scopes.includes("admin")); }).catch(() => {}); return () => { active = false; }; }, []);
   const load = useCallback(async () => {
     const [sharing, connection] = await Promise.all([api<{ groups: SharedGroupStatus[]; error?: string }>("/api/collaboration"), api<PrivateNetworkState>("/api/private-network")]);
     if (groupIdRef.current !== group.id) return;

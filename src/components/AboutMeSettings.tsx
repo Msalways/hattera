@@ -1,6 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { CircleHelp } from "lucide-react";
-import { api, useStore, type ConfigStatus } from "@/state/store";
+import { api, useStore } from "@/state/store";
+import { request } from "@/lib/api";
+import { configRoutes } from "../../shared/api/config";
 import { t } from "@/lib/i18n";
 import { createAboutMeDraft } from "./about-me-draft";
 
@@ -12,9 +14,7 @@ export function AboutMeSettings() {
   let controller = drafts.get(dispatch);
   if (!controller) {
     controller = createAboutMeDraft(confirmed, async (sent) => {
-      const config = await api<ConfigStatus>("/api/config", {
-        method: "PUT", body: JSON.stringify({ profile: { aboutMe: sent } }), timeoutMs: 10_000,
-      });
+      const config = await request(configRoutes.put, { body: { profile: { aboutMe: sent } }, timeoutMs: 10_000 });
       dispatch({ type: "profileSaved", profile: { aboutMe: config.profile?.aboutMe ?? sent } });
     });
     drafts.set(dispatch, controller);

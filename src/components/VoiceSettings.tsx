@@ -7,6 +7,8 @@ import { useEffect, useState } from "react";
 import { Check, Loader2, Volume2 } from "lucide-react";
 
 import { api, useStore, type Bot, type ConfigStatus } from "@/state/store";
+import { request as requestRoute } from "@/lib/api";
+import { configRoutes } from "../../shared/api/config";
 import { useDesktopCapabilities } from "@/components/DesktopCapabilities";
 import { speaker } from "@/lib/tts";
 import {
@@ -160,8 +162,8 @@ export function VoiceSettings({
     setError(null);
     // the provider is a setting, not a secret — it rides the ordinary
     // config write, and the key row reappears or disappears with it
-    api("/api/config", { method: "PUT", body: JSON.stringify({ tts: { provider: next } }) })
-      .then((status: ConfigStatus) => dispatch({ type: "configStatus", config: status }))
+    requestRoute(configRoutes.put, { body: { tts: { provider: next } } })
+      .then((status) => dispatch({ type: "configStatus", config: status }))
       .catch((e: Error) => setError(e.message))
       .finally(() => setSwitching(false));
   };
@@ -197,8 +199,8 @@ export function VoiceSettings({
     setError(null);
     // both fields commit together: an address without its model id (or the
     // reverse) is half a setting
-    return api("/api/config", { method: "PUT", body: JSON.stringify({ tts: { baseUrl: next, model: model.trim() } }) })
-      .then((status: ConfigStatus) => dispatch({ type: "configStatus", config: status }))
+    return requestRoute(configRoutes.put, { body: { tts: { baseUrl: next, model: model.trim() } } })
+      .then((status) => dispatch({ type: "configStatus", config: status }))
       .catch((e: Error) => setError(e.message))
       .finally(() => setSavingServer(false));
   };
@@ -208,8 +210,8 @@ export function VoiceSettings({
     setSavingFishModel(true);
     setError(null);
     // a setting, not a secret: it rides the ordinary config write
-    api("/api/config", { method: "PUT", body: JSON.stringify({ tts: { fishModel: next } }) })
-      .then((status: ConfigStatus) => dispatch({ type: "configStatus", config: status }))
+    requestRoute(configRoutes.put, { body: { tts: { fishModel: next } } })
+      .then((status) => dispatch({ type: "configStatus", config: status }))
       .catch((e: Error) => setError(e.message))
       .finally(() => setSavingFishModel(false));
   };

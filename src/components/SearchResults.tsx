@@ -4,7 +4,9 @@
 // bot, right task, right branch — rather than just opening the chat.
 import { useEffect, useState } from "react";
 import { GitBranch, Wrench } from "lucide-react";
-import { api, useStore, formatTime } from "@/state/store";
+import { useStore, formatTime } from "@/state/store";
+import { request } from "@/lib/api";
+import { searchRoutes } from "../../shared/api/search";
 import { BotAvatar } from "./Avatar";
 import { cn } from "@/lib/cn";
 import type { SearchHit } from "@/lib/search-hit";
@@ -33,8 +35,8 @@ export function SearchResults({ query, onLanded }: { query: string; onLanded: ()
     setError(null);
     let alive = true;
     const t = setTimeout(() => {
-      api(`/api/search?q=${encodeURIComponent(q)}&limit=40`)
-        .then((r: { hits: SearchHit[] }) => alive && (setHits(r.hits), setError(null)))
+      request(searchRoutes.search, { query: { q, limit: 40 } })
+        .then((r) => alive && (setHits(r.hits), setError(null)))
         .catch((e: unknown) => alive && setError(e instanceof Error ? e.message : String(e)));
     }, DEBOUNCE_MS);
     return () => {

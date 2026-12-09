@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 
-import { api, useStore, type ConfigStatus } from "@/state/store";
+import { useStore, type ConfigStatus } from "@/state/store";
+import { request } from "@/lib/api";
+import { configRoutes } from "../../shared/api/config";
 import { liveDisclosure } from "@/lib/call-mode";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
@@ -25,7 +27,7 @@ export function LiveKeySetup({ onSaved, compact = false }: { onSaved: () => void
     try {
       const status: ConfigStatus = window.ogb?.setCredential
         ? await window.ogb.setCredential("openaiLiveKey", value)
-        : await api("/api/config", { method: "PUT", body: JSON.stringify({ live: { key: value } }) });
+        : await request(configRoutes.put, { body: { live: { key: value } } });
       dispatch({ type: "configStatus", config: status });
       // Saving the key may finish after the prompt was dismissed. Do not
       // turn that completed save into a call the user has already cancelled.

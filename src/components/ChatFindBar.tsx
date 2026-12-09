@@ -5,7 +5,9 @@ import { landOnSearchHit } from "@/lib/focus-message";
 import { t } from "@/lib/i18n";
 import type { SearchHit } from "@/lib/search-hit";
 import { useShowThreads } from "@/lib/thread-preferences";
-import { api, useStore } from "@/state/store";
+import { useStore } from "@/state/store";
+import { request as requestRoute } from "@/lib/api";
+import { searchRoutes } from "../../shared/api/search";
 
 export function ChatFindBar({ threadId, onClose }: { threadId: string; onClose: () => void }) {
   const { state, dispatch } = useStore();
@@ -33,10 +35,10 @@ export function ChatFindBar({ threadId, onClose }: { threadId: string; onClose: 
     }
     setLoading(true);
     const timer = window.setTimeout(() => {
-      void api(`/api/search?q=${encodeURIComponent(trimmed)}&limit=100&threadId=${encodeURIComponent(threadId)}`)
+      void requestRoute(searchRoutes.search, { query: { q: trimmed, limit: 100, threadId } })
         .then((body) => {
           if (request !== requestRef.current) return;
-          setHits(Array.isArray(body?.hits) ? body.hits : []);
+          setHits(body.hits);
           setIndex(0);
         })
         .catch((error) => {
