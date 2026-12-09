@@ -44,6 +44,9 @@ import type { ComputerStart } from "@/lib/computer-start";
 import { answerResponse, dismissResponse } from "@/lib/card-answer";
 import { currentCall } from "@/lib/call";
 import { readLastConversation, rememberConversation } from "@/lib/last-conversation";
+import { routeForNotification } from "@/lib/router/app-routes";
+import { navigate } from "@/lib/router/history";
+import { conversationInUrl } from "@/lib/router/routes";
 import { readLastBotSection, rememberBotSection } from "@/lib/last-bot-section";
 import { showNotification, type NotificationTarget } from "@/lib/notify";
 import { useShowThreads } from "@/lib/thread-preferences";
@@ -307,6 +310,10 @@ export interface Group {
   /** The server answered a bounded page and older messages remain in storage.
    * Absent on an unpaged response, which always carries the whole thread. */
   hasMore?: boolean;
+  /** Renderer-only: the thread a switch in this window is opening, until the
+   * room arrives on it or the switch fails. Meanwhile the thread on screen
+   * is about to change, so the URL waits (lib/router/app-routes). */
+  switchingTo?: string;
 }
 
 /** One of a channel's independent conversations. The channel's threadId
@@ -1266,6 +1273,7 @@ export type Action =
   | { type: "deleteGroup"; groupId: string }
   | { type: "newGroupTask"; groupId: string }
   | { type: "switchGroupTask"; groupId: string; threadId: string }
+  | { type: "switchGroupTaskFailed"; groupId: string; threadId: string }
   | { type: "renameGroupTask"; groupId: string; threadId: string; title: string }
   | { type: "pinGroupTask"; groupId: string; threadId: string; pinned: boolean; title: string }
   | { type: "setConversationTurnLimit"; groupId: string; threadId: string; minutes: number | null; dm: boolean }
@@ -1848,6 +1856,8 @@ export function reducer(state: AppState, action: Action): AppState {
             // question with it: a bounded page says so, and a frame sent
             // without that marker is the whole thread.
             hasMore: action.group.messages ? Boolean(action.group.hasMore) : g.hasMore,
+            // Arriving on the thread a switch asked for ends the switch.
+            switchingTo: g.switchingTo !== undefined && action.group.threadId !== g.switchingTo ? g.switchingTo : undefined,
           } : g))
         : [{ ...(action.group as Group), messages: action.group.messages ?? [] }, ...fenced.groups];
       return { ...fenced, groups };
@@ -2587,10 +2597,16 @@ export function reducer(state: AppState, action: Action): AppState {
     }
     case "deleteTask":
     case "newGroupTask":
-    case "switchGroupTask":
     case "deleteGroupTask":
     case "regenerateTaskTitle":
       return state;
+    case "switchGroupTask":
+      return { ...state, groups: state.groups.map((g) => (g.id === action.groupId ? { ...g, switchingTo: action.threadId } : g)) };
+    case "switchGroupTaskFailed":
+      return {
+        ...state,
+        groups: state.groups.map((g) => (g.id === action.groupId && g.switchingTo === action.threadId ? { ...g, switchingTo: undefined } : g)),
+      };
     case "newTask":
       // A chosen folder may fail validation. Keep the conversation beneath
       // its dialog in place until the server confirms the new thread.
@@ -4016,7 +4032,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "switchGroupTask":
           api<{ group?: Partial<Group> & { id: string } }>(`/api/groups/${action.groupId}/tasks/${action.threadId}?messages=${MESSAGE_PAGE_SIZE}`, { method: "POST" })
             .then((r) => r?.group && dispatch({ type: "groupPatched", group: r.group }))
-            .catch(showError);
+            .catch((error) => {
+              rawDispatch({ type: "switchGroupTaskFailed", groupId: action.groupId, threadId: action.threadId });
+              showError(error);
+            });
           break;
         case "renameGroupTask":
           api(`/api/groups/${action.groupId}/tasks/${action.threadId}`, {
@@ -4192,7 +4211,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             sections,
             computerControl: computerControl ?? {},
             botQueuedMessages,
-            resumeId: readLastConversation() ?? undefined,
+            // A pasted or reloaded URL names the conversation; else the one this device had open.
+            resumeId: (globalThis.location && conversationInUrl(globalThis.location.pathname)) ?? readLastConversation() ?? undefined,
           });
         });
       const peripherals = peripheralParts.map((part) => ({
@@ -4334,15 +4354,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // the harness decided this was worth interrupting for; the toggle
         // in each bot's settings is what gates it, server-side
         case "notify":
-          // the wrapped dispatch, not rawDispatch: `select` clears the badge
-          // in local state either way, but only the wrapper PATCHes
-          // unread:false back. Opening a bot from its own notification and
-          // watching the badge return on the next hydration is exactly the
-          // bug that makes notifications feel broken. Opened as the sidebar
-          // shows threads when it is clicked.
+          // A click opens the notification's thread by its URL: the router
+          // opens it through the wrapped dispatch (only the wrapper PATCHes
+          // unread:false back, so the badge does not return on the next
+          // hydration), as the sidebar shows threads when it is clicked, and
+          // Back returns to where the person was.
           showNotification(
             frame.notification,
-            (target) => openNotificationTarget(dispatch, target, stateRef.current, showThreadsRef.current),
+            (target) => navigate(routeForNotification(target, stateRef.current)),
             stateRef.current.bots.find((bot) => bot.id === frame.notification.botId)?.avatarUrl,
             visibleNotificationThread(stateRef.current),
           );
