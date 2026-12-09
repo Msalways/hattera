@@ -9,6 +9,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { serveFakeApi } from "@/testing/fake-api";
 import type { PoolEntry, PoolResponse, RolePolicy, RolesResponse, RoutingReportResponse, RunView, RunsResponse, SpineHealthResponse } from "../../shared/routing";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -19,12 +20,6 @@ const server = vi.hoisted(() => ({
 }));
 
 vi.mock("@/state/store", () => ({
-  api: vi.fn(async (path: string, init?: RequestInit) => {
-    const method = init?.method ?? "GET";
-    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-    server.calls.push({ path, method, body });
-    return server.handle(path, method, body);
-  }),
   useStore: () => ({
     state: {
       bots: [{ id: "bot-a", name: "Bot A" }, { id: "bot-b", name: "Bot B" }],
@@ -33,6 +28,11 @@ vi.mock("@/state/store", () => ({
     dispatch: vi.fn(),
   }),
 }));
+
+serveFakeApi((path, method, body) => {
+  server.calls.push({ path, method, body });
+  return server.handle(path, method, body);
+});
 
 const { ModelRoutingSettings } = await import("./ModelRoutingSettings");
 

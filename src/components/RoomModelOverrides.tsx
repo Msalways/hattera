@@ -5,7 +5,9 @@
 // in hattera.db); every name shown comes from the routing and engine APIs.
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Cpu } from "lucide-react";
-import { api, type Bot } from "@/state/store";
+import type { Bot } from "@/state/store";
+import { request } from "@/lib/api";
+import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import type { LeadSelection, PoolResponse, RoomOverridesResponse } from "../../shared/routing";
@@ -22,14 +24,13 @@ export function RoomModelOverrides({ threadId, members }: { threadId: string; me
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
-  const path = `/api/routing/rooms/${encodeURIComponent(threadId)}/overrides`;
 
   // Read on open, and again for another thread: an override is per thread.
   useEffect(() => {
     if (!open) return;
     let live = true;
     setError("");
-    Promise.all([api<PoolResponse>("/api/routing/pool"), api<RoomOverridesResponse>(path)])
+    Promise.all([request(routingRoutes.pool), request(routingRoutes.roomOverrides, { params: { threadId } })])
       .then(([nextPool, nextOverrides]) => {
         if (!live) return;
         setPool(nextPool);
@@ -39,7 +40,7 @@ export function RoomModelOverrides({ threadId, members }: { threadId: string; me
     return () => {
       live = false;
     };
-  }, [open, path]);
+  }, [open, threadId]);
 
   useEffect(() => {
     if (!open) return;
@@ -64,9 +65,9 @@ export function RoomModelOverrides({ threadId, members }: { threadId: string; me
     setBusy(true);
     setError("");
     try {
-      setOverrides(await api<RoomOverridesResponse>(`${path}/${encodeURIComponent(botId)}`, selection
-        ? { method: "PUT", body: JSON.stringify({ selection }) }
-        : { method: "DELETE" }));
+      setOverrides(await (selection
+        ? request(routingRoutes.setRoomOverride, { params: { threadId, botId }, body: { selection } })
+        : request(routingRoutes.clearRoomOverride, { params: { threadId, botId } })));
     } catch (cause) {
       setError(errorText(cause));
     } finally {

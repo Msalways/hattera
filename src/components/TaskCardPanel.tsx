@@ -9,7 +9,8 @@
 // 3" (rounds that ran out of its budget) and the owner's grant of 3 more.
 import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, ClipboardList } from "lucide-react";
-import { api } from "@/state/store";
+import { request } from "@/lib/api";
+import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { cn } from "@/lib/cn";
@@ -19,7 +20,6 @@ import {
   TASK_CARD_LIMITS,
   type RoomDiscussionState,
   type RoomThreadKind,
-  type RoomThreadsResponse,
   type RoomThreadView,
   type RoomThreadWireFields,
   type TaskCard,
@@ -63,14 +63,14 @@ function discussionOf(value: unknown): RoomDiscussionState | null {
 
 /** The thread's discussion: its round, and the owner's grant. The new
  * budget reaches the card through the room's wire state. */
-function DiscussionLine({ path, discussion, disabled }: { path: string; discussion: RoomDiscussionState; disabled: boolean }) {
+function DiscussionLine({ groupId, threadId, discussion, disabled }: { groupId: string; threadId: string; discussion: RoomDiscussionState; disabled: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const grant = async () => {
     setBusy(true);
     setError("");
     try {
-      await api(`${path}/discussion/grant`, { method: "POST" });
+      await request(routingRoutes.grantDiscussionRounds, { params: { groupId, threadId } });
     } catch (cause) {
       setError(errorText(cause));
     } finally {
@@ -139,27 +139,26 @@ export function TaskCardPanel({ groupId, threadId, fields }: { groupId: string; 
   const [editing, setEditing] = useState<TaskCard | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const base = `/api/routing/rooms/${encodeURIComponent(groupId)}/threads`;
-  const path = `${base}/${encodeURIComponent(threadId)}`;
+  const params = { groupId, threadId };
 
   // Read again whenever the card or the status changes on the wire.
   useEffect(() => {
     let live = true;
     setError("");
-    api<RoomThreadsResponse>(base)
+    request(routingRoutes.roomThreads, { params: { groupId } })
       .then((reply) => live && setView(reply.threads.find((thread) => thread.threadId === threadId) ?? null))
       .catch((cause: unknown) => live && setError(errorText(cause)));
     return () => {
       live = false;
     };
-  }, [base, threadId, fields.cardVersion, fields.status]);
+  }, [groupId, threadId, fields.cardVersion, fields.status]);
 
-  const send = async (url: string, init: RequestInit) => {
+  const send = async (change: () => Promise<{ thread: RoomThreadView }>) => {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      setView((await api<{ thread: RoomThreadView }>(url, init)).thread);
+      setView((await change()).thread);
       setEditing(null);
     } catch (cause) {
       setError(errorText(cause));
@@ -182,20 +181,20 @@ export function TaskCardPanel({ groupId, threadId, fields }: { groupId: string; 
             <button type="button" className={BUTTON} disabled={busy} onClick={() => setEditing({ ...card })}>{t("room.threads.card.edit")}</button>
           )}
           {closed ? (
-            <button type="button" className={BUTTON} disabled={busy} onClick={() => void send(`${path}/reopen`, { method: "POST" })}>{t("room.threads.reopen")}</button>
+            <button type="button" className={BUTTON} disabled={busy} onClick={() => void send(() => request(routingRoutes.reopenRoomThread, { params }))}>{t("room.threads.reopen")}</button>
           ) : (
-            <button type="button" className={BUTTON} disabled={busy} onClick={() => void send(`${path}/close`, { method: "POST", body: JSON.stringify({}) })}>{t("room.threads.close")}</button>
+            <button type="button" className={BUTTON} disabled={busy} onClick={() => void send(() => request(routingRoutes.closeRoomThread, { params, body: {} }))}>{t("room.threads.close")}</button>
           )}
         </div>
         {error && <p role="alert" className="mt-1 text-[12px] text-danger">{error}</p>}
-        {!closed && fields.discussion && <DiscussionLine path={path} discussion={fields.discussion} disabled={busy} />}
+        {!closed && fields.discussion && <DiscussionLine groupId={groupId} threadId={threadId} discussion={fields.discussion} disabled={busy} />}
         {editing ? (
           <div className="mt-2">
             <CardFields draft={editing} onChange={setEditing} disabled={busy} />
             <div className="mt-2 flex justify-end gap-2">
               <button type="button" className={BUTTON} disabled={busy} onClick={() => setEditing(null)}>{t("room.threads.cancel")}</button>
               <button type="button" className={BUTTON} disabled={busy}
-                onClick={() => void send(path, { method: "PATCH", body: JSON.stringify({ card: cleanCard(editing) }) })}>{t("room.threads.save")}</button>
+                onClick={() => void send(() => request(routingRoutes.editRoomThreadCard, { params, body: { card: cleanCard(editing) } }))}>{t("room.threads.save")}</button>
             </div>
           </div>
         ) : card ? (
@@ -255,7 +254,7 @@ export function NewRoomThreadForm({ groupId, onDone }: { groupId: string; onDone
     setBusy(true);
     setError("");
     try {
-      await api(`/api/routing/rooms/${encodeURIComponent(groupId)}/threads`, { method: "POST", body: JSON.stringify({ kind, title: title.trim(), card: cleanCard(draft) }) });
+      await request(routingRoutes.createRoomThread, { params: { groupId }, body: { kind, title: title.trim(), card: cleanCard(draft) } });
       onDone();
     } catch (cause) {
       setError(errorText(cause));
