@@ -368,34 +368,19 @@
       "why": "Not a vendor: the catalog lists a provider whose id is also this ordinary word, here used as a shell command name (echo)."
     },
     {
-      "file": "src/state/store.tsx",
+      "file": "shared/api/config.ts",
       "literals": {
-        "xai": 3,
+        "xai": 6,
         "mistral": 3,
         "minimax": 3,
         "cerebras": 3,
         "groq": 3,
-        "anthropic": 3,
-        "openai": 3,
+        "anthropic": 4,
+        "openai": 5,
         "openrouter": 3,
         "opencodeGo": 3
       },
-      "why": "The /api/config wire shape: the server reports, per provider config section, whether its key is configured. Field names, not a decision."
-    },
-    {
-      "file": "shared/api/config.ts",
-      "literals": {
-        "xai": 5,
-        "mistral": 2,
-        "minimax": 2,
-        "cerebras": 2,
-        "groq": 2,
-        "anthropic": 3,
-        "openai": 4,
-        "openrouter": 2,
-        "opencodeGo": 2
-      },
-      "why": "The /api/config wire shape (ConfigStatus, moved here from src/state/store.tsx by UI-02, and the PUT/PATCH body): per provider config section, whether its key is configured or the key to save, and the voice and avatar provider values the server accepts. Field names and wire values, not a decision."
+      "why": "The /api/config wire shape (ConfigStatus, moved here from src/state/store.tsx by UI-02, the PUT/PATCH body, and CONFIG_SECTIONS, which names each section once so a live config frame keeps every one; UI-03 dropped the store's own copy of the names): per provider config section, whether its key is configured or the key to save, and the voice and avatar provider values the server accepts. Field names and wire values, not a decision."
     },
     {
       "file": "shared/provider-icon.ts",
