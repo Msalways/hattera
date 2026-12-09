@@ -370,17 +370,32 @@
     {
       "file": "src/state/store.tsx",
       "literals": {
-        "xai": 6,
-        "mistral": 4,
-        "minimax": 4,
-        "cerebras": 4,
-        "groq": 4,
-        "anthropic": 4,
-        "openai": 5,
-        "openrouter": 4,
-        "opencodeGo": 4
+        "xai": 3,
+        "mistral": 3,
+        "minimax": 3,
+        "cerebras": 3,
+        "groq": 3,
+        "anthropic": 3,
+        "openai": 3,
+        "openrouter": 3,
+        "opencodeGo": 3
       },
       "why": "The /api/config wire shape: the server reports, per provider config section, whether its key is configured. Field names, not a decision."
+    },
+    {
+      "file": "shared/api/config.ts",
+      "literals": {
+        "xai": 5,
+        "mistral": 2,
+        "minimax": 2,
+        "cerebras": 2,
+        "groq": 2,
+        "anthropic": 3,
+        "openai": 4,
+        "openrouter": 2,
+        "opencodeGo": 2
+      },
+      "why": "The /api/config wire shape (ConfigStatus, moved here from src/state/store.tsx by UI-02, and the PUT/PATCH body): per provider config section, whether its key is configured or the key to save, and the voice and avatar provider values the server accepts. Field names and wire values, not a decision."
     },
     {
       "file": "shared/provider-icon.ts",

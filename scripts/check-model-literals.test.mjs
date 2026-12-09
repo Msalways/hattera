@@ -162,9 +162,9 @@ describe("UI code", () => {
   const uiGuard = GUARDS.find((guard) => guard.name === "UI code");
   const planted = `export const isClaude = (bot) => bot.engine === "claudeAgent";\n`;
 
-  it("covers src/ and the shared view code, after every strict guard", () => {
+  it("covers src/, the shared view code and the route contracts, after every strict guard", () => {
     expect(uiGuard).toEqual(expect.objectContaining({ allowlisted: true }));
-    expect(uiGuard.paths).toEqual(expect.arrayContaining(["src/", "shared/place-view.ts"]));
+    expect(uiGuard.paths).toEqual(expect.arrayContaining(["src/", "shared/api/", "shared/place-view.ts"]));
     expect(GUARDS.at(-1)).toBe(uiGuard);
   });
 

@@ -18,7 +18,10 @@
 // longer appears fails the check too, so that list can only shrink.
 //
 // UI-09 adds the UI code guard: every file in src/ and the view code in
-// shared/, so no view is written with an engine, vendor or model name. A view
+// shared/, so no view is written with an engine, vendor or model name. The
+// UI's route contracts in shared/api/ are guarded with it: UI-02 moved the
+// config shape there from src/state/store.tsx, and a contract must not start
+// deciding by a name the view may not use. A view
 // reads the name from data (the pool, the catalog, the engine's own fields)
 // and shows "vendor unknown" when there is none. Sites that are not routing
 // or view decisions (an engine's own sign-in screen, brand icons keyed by
@@ -67,7 +70,7 @@ export const GUARDS = [
   // UI-09: all UI code. Last, so the strict guards above keep their files.
   // Locale files and the given-name lists are copy a person reads, not code
   // that decides; the locale check (pnpm i18n:check) owns the copy.
-  { name: "UI code", paths: ["src/", "shared/place-view.ts", "shared/provider-icon.ts"], skip: ["src/locales/", "src/data/"], allowlisted: true },
+  { name: "UI code", paths: ["src/", "shared/api/", "shared/place-view.ts", "shared/provider-icon.ts"], skip: ["src/locales/", "src/data/"], allowlisted: true },
 ];
 
 /** Model ids by shape, so an id newer than the bundled catalog is still
