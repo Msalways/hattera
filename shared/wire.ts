@@ -30,6 +30,7 @@ import type { RuntimeEvent } from "./runtime-events.ts";
 import type { Notification } from "./notification.ts";
 import type { Routine, RoutineRun } from "./routines.ts";
 import type { WebhookAttempt, WebhookTrigger } from "./webhooks.ts";
+import type { ConfigStatus } from "./api/config.ts";
 
 /** Reasoning-effort levels, ascending. A union of everything any engine
  * accepts; each driver declares the subset its CLI will take. Lives here
@@ -868,6 +869,8 @@ export type ServerFrame =
   | DataBroadcast
   | { kind: "bot.deleted"; botId: string }
   | { kind: "live.call"; botId: string; threadId: string; call: LiveCallState | null }
-  /** The config status object spread flat into the frame; its full typing
-   * is the deferred client-model extraction (see j1-phase-bc-progress). */
-  | ({ kind: "config" } & Record<string, unknown>);
+  /** The config status spread flat into the frame, trimmed for a session
+   * that is not an administrator exactly as GET /api/config is (see
+   * ConfigStatus). `seq` is the stream's sequence number, which the
+   * transport adds to every frame. */
+  | ({ kind: "config"; seq?: number } & ConfigStatus);

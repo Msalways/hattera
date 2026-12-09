@@ -134,3 +134,63 @@ describe("live frames the store does not keep", () => {
     expect(FixtureEventSource.opened).toHaveLength(1);
   });
 });
+
+// Every section GET /api/config answers; a frame carries the same, spread flat.
+const CONFIG = {
+  composio: { configured: false, mode: "unavailable" as const }, box: { configured: false }, vps: { configured: false, sshAlias: "" },
+  rooms: { turnTimeoutMinutes: 30 }, localVm: { mode: "shared" as const, maxInstances: 1, idleTimeoutMinutes: 30 },
+  profile: { name: "Desk", email: "desk@example.test", aboutMe: "" }, features: { skillAuthoring: false },
+  newBots: { effort: "high" as const }, decisions: { retentionDays: 90 }, signIn: { admins: ["desk@example.test"], members: [] },
+  membership: { authority: "portal" as const, pairingCodes: false, peopleUrl: "https://admin.example.test/people" },
+};
+
+describe("live frames checked at the stream boundary", () => {
+  it("report a frame that breaks its contract and keep it out of the store", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const heard: ServerFrame[] = [];
+    const stop = listenLiveFrames({ onFrame: (frame) => heard.push(frame) });
+    const before = seen;
+    let reported: unknown[];
+    try {
+      stream().send({ kind: "bot", bot: { id: "bot", name: "No thread" } }, `run:${++cursor}`);
+      stream().send({ kind: "routing.unknown", runId: "r1" }, `run:${++cursor}`);
+      await settle();
+      reported = errors.mock.calls.map(([error]) => error);
+    } finally {
+      stop();
+      errors.mockRestore();
+    }
+    expect(reported).toHaveLength(2);
+    expect(reported.every((error) => error instanceof Error && error.name === "FrameContractError")).toBe(true);
+    expect(String(reported[0])).toContain("bot");
+    expect(heard).toEqual([]);
+    expect(seen).toBe(before);
+  });
+
+  it("keep every config section a frame carries, so Settings still reads the new-bot effort", async () => {
+    await send({ kind: "config", ...CONFIG, seq: 41 });
+    expect(seen.config?.newBots?.effort).toBe("high");
+    expect(seen.config?.decisions).toEqual({ retentionDays: 90 });
+    expect(seen.config?.signIn).toEqual({ admins: ["desk@example.test"], members: [] });
+    expect(seen.config?.membership).toEqual(CONFIG.membership);
+    expect(seen.config).not.toHaveProperty("kind");
+    expect(seen.config).not.toHaveProperty("seq");
+  });
+
+  it("take a member's trimmed config frame as it comes", async () => {
+    const trimmed = { ...CONFIG, profile: { name: "Desk", email: "" }, signIn: { admins: [], members: [] }, edition: { edition: "oss" as const, features: [] } };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    let reported: unknown[];
+    try {
+      await send({ kind: "config", ...trimmed });
+      reported = errors.mock.calls.map(([error]) => error);
+    } finally {
+      errors.mockRestore();
+    }
+    expect(reported).toEqual([]);
+    expect(seen.config?.profile).toEqual({ name: "Desk", email: "" });
+    expect(seen.config?.edition).toEqual({ edition: "oss", features: [] });
+    expect(seen.config?.newBots?.effort).toBe("high");
+  });
+});
+

@@ -56,6 +56,7 @@ export type { BrowserEngineSummary, BrowserProfile, ConfigStatus, EngineInstall,
 // Moved to src/lib/api.ts (UI-02); re-exported so existing imports keep working.
 export { api, ApiError };
 import { openLiveEvents, publishLiveFrame, publishMissedFrames } from "@/lib/live-events";
+import { readServerFrame } from "@/lib/live-frame";
 import { setLevelChangeNotice, type LevelChangeResult } from "@/lib/level-change";
 
 const MAX_ROUTINE_RUNS = 2_000;
@@ -256,52 +257,18 @@ export function visibleMessages(bot: Pick<Bot, "messages" | "activeLeafId">): Me
   return path.reverse();
 }
 
-// Every section the server's config frame carries. A section left out here
-// is wiped from state.config whenever a live frame lands, so whichever of a
-// save's own response and its broadcast frame arrives last decides what
-// Settings shows (a saved key's Test button used to vanish that way).
-export type ConfigStatusFrame = Pick<
-  ConfigStatus,
-  "xai" | "mistral" | "minimax" | "cerebras" | "groq" | "anthropic" | "openai" | "openrouter" | "openaiCompat" | "fleet" | "composio" | "box" | "vps" | "rooms" | "mcp" | "threads" | "automaticRecovery" | "localVm" | "opencodeGo" | "tts" | "decider" | "imageGen" | "live" | "profile" | "language" | "features" | "onboarding" | "browserEngine" | "browserProfiles" | "edition" | "budgets" | "billing" | "managedPolicy" | "cloudHome"
->;
+/** The live `config` frame: the config status spread flat, plus the
+ * stream's kind and sequence number. */
+export type ConfigStatusFrame = Extract<ServerFrame, { kind: "config" }>;
 
+/** The config status a live frame carries: every section the server sent,
+ * nothing of the stream's own. Copying sections by name once lost every
+ * section the list did not name (newBots, decisions, signIn, membership), so
+ * whichever of a save's own response and its broadcast frame arrived last
+ * decided what Settings showed. */
 export function configStatusFromFrame(frame: ConfigStatusFrame): ConfigStatus {
-  return {
-    xai: frame.xai,
-    mistral: frame.mistral,
-    minimax: frame.minimax,
-    cerebras: frame.cerebras,
-    groq: frame.groq,
-    anthropic: frame.anthropic,
-    openai: frame.openai,
-    openrouter: frame.openrouter,
-    openaiCompat: frame.openaiCompat,
-    fleet: frame.fleet,
-    composio: frame.composio,
-    box: frame.box,
-    vps: frame.vps,
-    rooms: frame.rooms,
-    mcp: frame.mcp,
-    threads: frame.threads,
-    automaticRecovery: frame.automaticRecovery,
-    localVm: frame.localVm,
-    opencodeGo: frame.opencodeGo,
-    tts: frame.tts,
-    decider: frame.decider,
-    imageGen: frame.imageGen,
-    live: frame.live,
-    profile: frame.profile,
-    language: frame.language,
-    features: frame.features,
-    onboarding: frame.onboarding,
-    browserEngine: frame.browserEngine,
-    browserProfiles: frame.browserProfiles,
-    edition: frame.edition,
-    budgets: frame.budgets,
-    billing: frame.billing,
-    managedPolicy: frame.managedPolicy,
-    ...(frame.cloudHome ? { cloudHome: true } : {}),
-  };
+  const { kind: _kind, seq: _seq, ...status } = frame;
+  return status;
 }
 
 
@@ -3581,7 +3548,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           rawDispatch({ type: "botQueues", queues: frame.queues });
           break;
         case "message": {
-          rawDispatch({ type: "messageAdded", threadId: frame.threadId, message: frame.message as Message });
+          rawDispatch({ type: "messageAdded", threadId: frame.threadId, message: frame.message });
           if (frame.message?.role === "user" && typeof frame.message.queueId === "string") {
             rawDispatch({
               type: "consumePendingQueued",
@@ -3609,13 +3576,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "message.patch":
-          rawDispatch({ type: "messagePatched", threadId: frame.threadId, message: frame.message as Message });
+          rawDispatch({ type: "messagePatched", threadId: frame.threadId, message: frame.message });
           break;
         case "thread":
           rawDispatch({ type: "threadActive", threadId: frame.threadId, activeLeafId: frame.activeLeafId });
           break;
         case "bot": {
-          const bot = frame.bot as WireBot;
+          const bot = frame.bot;
           // reading the selected chat clears its badge immediately: the
           // thread on screen, the one a switch is opening while it is under
           // way (this frame may be its own announcement), never one it leaves
@@ -3637,13 +3604,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "group": {
-          const group = frame.group as Partial<Group> & { id: string };
+          const { group } = frame;
           // reading the selected room clears its badge immediately
-          if (group.unread && group.id === stateRef.current.selectedId) {
-            group.unread = false;
-            fetch(`/api/groups/${group.id}/read`, { method: "POST" }).catch(() => {});
-          }
-          rawDispatch({ type: "groupPatched", group });
+          const read = group.unread && group.id === stateRef.current.selectedId;
+          if (read) fetch(`/api/groups/${group.id}/read`, { method: "POST" }).catch(() => {});
+          rawDispatch({ type: "groupPatched", group: read ? { ...group, unread: false } : group });
           break;
         }
         // the harness decided this was worth interrupting for; the toggle
@@ -3727,7 +3692,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "config":
           rawDispatch({
             type: "configStatus",
-            config: configStatusFromFrame(frame as unknown as ConfigStatusFrame),
+            config: configStatusFromFrame(frame),
           });
           {
             const instances = partByKey.get("instances");
@@ -3751,12 +3716,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         pendingFrames.splice(0);
         return hydrate();
       },
-      onFrame: (frame, lastEventId) => {
+      onFrame: (received, lastEventId) => {
+        // Checked against its contract here, once; a frame that breaks it is
+        // reported and goes nowhere (lib/live-frame).
+        const frame = readServerFrame(received);
+        if (!frame) return;
         // Open panels read what the store does not keep (live screens, raw
         // runtime events) from this same stream.
-        publishLiveFrame(frame as ServerFrame);
-        if (hydrated) handleFrame(frame as ServerFrame, lastEventId);
-        else pendingFrames.push({ frame: frame as ServerFrame, lastEventId });
+        publishLiveFrame(frame);
+        if (hydrated) handleFrame(frame, lastEventId);
+        else pendingFrames.push({ frame, lastEventId });
       },
     });
     return () => {

@@ -991,6 +991,7 @@ describe("notification routing", () => {
 describe("config status frames", () => {
   it("keeps each provider's own key flag through a live config update", () => {
     const status = configStatusFromFrame({
+      kind: "config",
       openai: { configured: true },
       openrouter: { configured: false },
       anthropic: { configured: true, everyClaudeBot: false },
@@ -1003,6 +1004,7 @@ describe("config status frames", () => {
   it("keeps thread capacity and room timeout with the existing config fields", () => {
     expect(
       configStatusFromFrame({
+        kind: "config",
         xai: { configured: true },
         composio: { configured: true, mode: "managed" },
         box: { configured: false },
@@ -1086,6 +1088,7 @@ describe("task rename", () => {
 
 describe("config status", () => {
   const config = configStatusFromFrame({
+    kind: "config",
     composio: { configured: false },
     box: { configured: false },
     vps: { configured: false, sshAlias: "" },
@@ -2379,6 +2382,7 @@ describe("activity panel", () => {
 
 describe("live config frames", () => {
   const baseFrame: ConfigStatusFrame = {
+    kind: "config",
     composio: { configured: false },
     box: { configured: false },
     vps: { configured: false, sshAlias: "" },
