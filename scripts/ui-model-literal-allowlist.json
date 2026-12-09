@@ -55,7 +55,7 @@
       "why": "Not a vendor: the catalog lists a provider whose id is also this ordinary word, here used as the Meta modifier key."
     },
     {
-      "file": "src/components/ChatView.tsx",
+      "file": "src/components/chat-view/FailedRows.tsx",
       "literals": {
         "claudeAgent": 1
       },
