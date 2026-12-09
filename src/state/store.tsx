@@ -44,7 +44,7 @@ import { t } from "@/lib/i18n";
 import { botStatePatch, createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
 import { useChatErrorClear } from "./chat-error";
 import { api, ApiError, ContractError, request } from "@/lib/api";
-import type { MessagePage } from "../../shared/api/bots";
+import { botRoutes, type MessagePage } from "../../shared/api/bots";
 import { configRoutes } from "../../shared/api/config";
 import { instanceRoutes } from "../../shared/api/instances";
 import { roomRoutes } from "../../shared/api/rooms";
@@ -2477,8 +2477,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         send: (botId, patch, signal, currentBot) =>
           persistBotUpdate(botId, patch, signal, api, window.ogb?.approvals, currentBot),
         reconcile: async (botId, signal) => {
-          const result: { bots: WireBot[] } = await api(`/api/bots?messages=${MESSAGE_PAGE_SIZE}`, { signal });
-          return result.bots.find((candidate) => candidate.id === botId) ?? null;
+          const { bots } = await request(botRoutes.snapshot, { query: { messages: MESSAGE_PAGE_SIZE }, signal });
+          return bots.find((candidate) => candidate.id === botId) ?? null;
         },
         onAuthoritative: (bot, optimisticOverlay) => {
           rawDispatch({ type: "botPatched", bot: withTaskWrites({ ...bot, ...optimisticOverlay }) });
@@ -2596,9 +2596,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // write supersedes it: those settings are still unconfirmed.
         if (taskWrites.get(threadId) === pending) {
           pending.patch = {};
-          void api(`/api/bots?messages=${MESSAGE_PAGE_SIZE}`).then(({ bots }) => {
+          void request(botRoutes.snapshot, { query: { messages: MESSAGE_PAGE_SIZE } }).then(({ bots }) => {
             if (taskWrites.get(threadId) !== pending) return;
-            const bot = bots.find((candidate: Bot) => candidate.id === botId);
+            const bot = bots.find((candidate) => candidate.id === botId);
             if (bot) {
               rawDispatch({ type: "botPatched", bot: withTaskWrites(bot) });
               taskWrites.delete(threadId);
@@ -3464,14 +3464,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         })
         .catch(() => {});
       const chat = () =>
-        api(`/api/bots?messages=${MESSAGE_PAGE_SIZE}`).then(({ bots, groups, sections, computerControl, botQueuedMessages }) => {
+        request(botRoutes.snapshot, { query: { messages: MESSAGE_PAGE_SIZE } }).then(({ bots, groups, sections, computerControl, botQueuedMessages }) => {
           if (!alive) return;
           rawDispatch({
             type: "hydrate",
             bots,
-            groups: groups ?? [],
+            groups,
             sections,
-            computerControl: computerControl ?? {},
+            computerControl,
             botQueuedMessages,
             // A pasted or reloaded URL names the conversation; else the one this device had open.
             resumeId: (globalThis.location && conversationInUrl(globalThis.location.pathname)) ?? readLastConversation() ?? undefined,
