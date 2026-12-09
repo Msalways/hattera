@@ -16,7 +16,7 @@ const API_MODULE = "src/lib/api.ts";
 
 const EXACT = {
   // api(path) with no type argument: the answer is `any`.
-  untypedApi: 289,
+  untypedApi: 280,
   // fetch(...) anywhere in src/ but src/lib/api.ts: no contract, no check.
   // Some are not JSON API calls (blobs, data URLs, well-known files); they
   // count too, so a new one is a decision rather than a habit.

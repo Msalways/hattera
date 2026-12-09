@@ -29,9 +29,10 @@ export interface RespondRequest {
   behavior: "allow" | "deny" | "answer";
   message?: string;
   reviewedSha256?: string;
-  always?: true;
-  rememberCommand?: true;
-  dismiss?: true;
+  /** Each flag counts only when true; false is the same as absent. */
+  always?: boolean;
+  rememberCommand?: boolean;
+  dismiss?: boolean;
 }
 
 /** What answering did. Some cards add more: a profile or model request may

@@ -52,7 +52,11 @@ import { roleProfilePatch, type BotRole } from "@/lib/bot-roles";
 import { t } from "@/lib/i18n";
 import { createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
 import { useChatErrorClear } from "./chat-error";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, ContractError, request } from "@/lib/api";
+import { configRoutes } from "../../shared/api/config";
+import { instanceRoutes } from "../../shared/api/instances";
+import { roomRoutes } from "../../shared/api/rooms";
+import { routineRoutes } from "../../shared/api/routines";
 import type { BrowserEngineSummary, BrowserProfile, ConfigStatus, ManagedPolicySummary } from "../../shared/api/config";
 import type { EngineInstall, InstanceInfo } from "../../shared/api/instances";
 // Moved to shared/api with their route contracts (UI-02); re-exported for existing imports.
@@ -3202,10 +3206,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           api("/api/routines", { method: "POST", body: JSON.stringify(action.input) }).catch(showError);
           break;
         case "updateRoutine":
-          api(`/api/routines/${action.routineId}`, {
-            method: "PATCH",
-            body: JSON.stringify(action.patch),
-          }).catch(showError);
+          request(routineRoutes.patch, { params: { id: action.routineId }, body: action.patch }).catch(showError);
           break;
         case "deleteRoutine":
           api(`/api/routines/${action.routineId}`, { method: "DELETE" }).catch(showError);
@@ -3369,16 +3370,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         case "decideRequest": {
           const respond = () =>
-            api(`/api/threads/${action.threadId}/respond`, {
-              method: "POST",
-              body: JSON.stringify({
+            request(roomRoutes.respond, {
+              params: { threadId: action.threadId },
+              body: {
                 requestId: action.requestId,
                 behavior: action.behavior,
                 message: action.message,
                 reviewedSha256: action.reviewedSha256,
                 always: action.always,
                 rememberCommand: action.rememberCommand,
-              }),
+              },
             });
           void waitForExecutionSettings(executionBotsBeforeAction, action.threadId)
             .then(async () => {
@@ -3423,15 +3424,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 const response = card.skillRequest
                   ? { behavior: skillRequestBehavior(action.answer) }
                   : answerResponse(card, action.answer);
-                return api(`/api/threads/${action.threadId ?? host.threadId}/respond`, {
-                  method: "POST",
-                  body: JSON.stringify({
+                return request(roomRoutes.respond, {
+                  params: { threadId: action.threadId ?? host.threadId },
+                  body: {
                     requestId: card.requestId,
                     ...response,
                     reviewedSha256: response.behavior === "allow" && card.skillRequest
                       ? reviewedSkillSha256(card.skillRequest)
                       : undefined,
-                  }),
+                  },
                 });
               }
               if (inRoom) return;
@@ -3449,9 +3450,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (card?.requestId && host) {
             // a question is DECLINED rather than denied — the broker refuses
             // a deny on one (see card-answer.ts)
-            api(`/api/threads/${action.threadId ?? host.threadId}/respond`, {
-              method: "POST",
-              body: JSON.stringify({ requestId: card.requestId, ...dismissResponse(card) }),
+            request(roomRoutes.respond, {
+              params: { threadId: action.threadId ?? host.threadId },
+              body: { requestId: card.requestId, ...dismissResponse(card) },
             }).catch(() => {});
           } else if (!inRoom) {
             persistCard(action.botId, action.messageId, { dismissed: true });
@@ -3604,10 +3605,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "patchGroup":
-          api(`/api/groups/${action.groupId}`, {
-            method: "PATCH",
-            body: JSON.stringify(action.patch),
-          }).catch(showError);
+          request(roomRoutes.patchGroup, { params: { groupId: action.groupId }, body: action.patch }).catch(showError);
           break;
         case "deleteGroup":
           api(`/api/groups/${action.groupId}`, { method: "DELETE" }).catch(showError);
@@ -3834,21 +3832,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       {
         key: "instances",
         request: async () => {
-          const { instances } = await api("/api/instances");
+          const { instances } = await request(instanceRoutes.list);
           return () => rawDispatch({ type: "instances", instances });
         },
       },
       {
         key: "config",
         request: async () => {
-          const config = await api("/api/config");
+          const config = await request(configRoutes.get);
           return () => rawDispatch({ type: "configStatus", config });
         },
       },
       {
         key: "routines",
         request: async () => {
-          const { routines, runs } = await api("/api/routines");
+          const { routines, runs } = await request(routineRoutes.list);
           return () => rawDispatch({ type: "routinesHydrated", routines, runs });
         },
       },
@@ -4204,10 +4202,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const refreshInstances = useCallback(async (options?: { reportErrors?: boolean }) => {
     // Focus and an explicit Check again can arrive together. Share the probe,
     // but let the explicit caller display failure without breaking background callers.
-    const probe = instanceProbe.current ??= api("/api/instances", { timeoutMs: 120_000 }).then(({ instances }) => {
+    const probe = instanceProbe.current ??= request(instanceRoutes.list, { timeoutMs: 120_000 }).then(({ instances }) => {
       // Keep the last usable list if a proxy returns an empty/non-JSON 200.
+      // Production builds do not check the contract, so this test stays.
       if (!Array.isArray(instances)) throw new Error(t("engineSetup.invalidStatus"));
       rawDispatch({ type: "instances", instances });
+    }, (error: unknown) => {
+      // Where the contract is checked (development, tests) the same bad
+      // answer arrives as a ContractError: say it the same way.
+      throw error instanceof ContractError ? new Error(t("engineSetup.invalidStatus"), { cause: error }) : error;
     });
     try {
       await probe;
