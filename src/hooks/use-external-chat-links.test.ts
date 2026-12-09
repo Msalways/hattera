@@ -13,7 +13,7 @@ vi.mock("@/lib/router/history", () => ({ navigate: (route: unknown) => { navigat
 
 import { useExternalChatLinks } from "./use-external-chat-links";
 
-const scout: Bot = {
+const scout: Bot = { avatarUrl: null, createdAt: 0,
   id: "scout", threadId: "scout-main", name: "Scout", title: "", description: "", notifications: true,
   color: "green", unread: false, messages: [], modelSelection: { instanceId: "fake", model: "test" },
   tasks: [{ threadId: "scout-main", title: "Main", createdAt: 1 }],

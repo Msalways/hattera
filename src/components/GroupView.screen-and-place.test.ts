@@ -28,14 +28,14 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-const bot = (patch: Partial<Bot> = {}): Bot => ({
+const bot = (patch: Partial<Bot> = {}): Bot => ({ avatarUrl: null, createdAt: 0,
   id: "aleta", threadId: "t-aleta", name: "Aleta", title: "", description: "", color: "green",
   notifications: true, unread: false, busy: false, messages: [],
   modelSelection: { instanceId: "test", model: "profile-default" },
   ...patch,
 });
 
-const group = (patch: Partial<Group> = {}): Group => ({
+const group = (patch: Partial<Group> = {}): Group => ({ working: false,
   id: "room", threadId: "room-thread", name: "Job search", memberIds: ["aleta"],
   defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1,
   messages: [],

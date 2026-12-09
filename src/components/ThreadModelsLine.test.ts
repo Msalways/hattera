@@ -26,7 +26,7 @@ function nodes(value: ReactNode): Node[] {
 const opus = { instanceId: "claude", model: "claude-opus-5" };
 const codex = { instanceId: "codex", model: "gpt-5-codex" };
 const task = (threadId: string, overrides: Partial<Task> = {}): Task => ({ threadId, title: threadId, createdAt: 1, ...overrides });
-const ada = (tasks: Task[]): Bot => ({
+const ada = (tasks: Task[]): Bot => ({ avatarUrl: null, createdAt: 0,
   id: "ada", threadId: "first", name: "Ada", title: "", description: "", notifications: true, color: "green", unread: false,
   messages: [], modelSelection: opus, tasks,
 });

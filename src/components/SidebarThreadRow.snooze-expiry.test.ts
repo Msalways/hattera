@@ -102,7 +102,7 @@ describe("snooze expiry wake-up", () => {
 
   it("schedules the wake-up from the production thread list so a snoozed row reappears at its deadline", () => {
     const now = Date.now();
-    const bot: Bot = {
+    const bot: Bot = { avatarUrl: null, createdAt: 0,
       id: "maus", threadId: "current", name: "Maus", title: "", description: "", notifications: true,
       color: "green", unread: false, busy: true, messages: [], modelSelection: { instanceId: "fake", model: "fake" },
       tasks: [

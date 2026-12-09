@@ -16,7 +16,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ServerFrame } from "../../shared/wire";
-import type { Action, AppState, BotAnnouncement } from "./store";
+import type { Action, AppState, WireBot } from "./store";
 
 class FixtureEventSource {
   static opened: FixtureEventSource[] = [];
@@ -37,11 +37,11 @@ class FixtureNotification {
 // The person is in another bot's chat. Scout was left on "left-behind",
 // where a routine's reply landed unread; the person last wrote in
 // "main-chat"; "finished" is the side job the notification is about.
-const elsewhere: BotAnnouncement = {
+const elsewhere: WireBot = { avatarUrl: null, createdAt: 0,
   id: "other", threadId: "other-chat", name: "Other", title: "", description: "", notifications: true, unread: false,
   color: "blue", modelSelection: { instanceId: "fake", model: "m" }, tasks: [{ threadId: "other-chat", title: "Chat", createdAt: 1 }],
 };
-const scout: BotAnnouncement = {
+const scout: WireBot = { avatarUrl: null, createdAt: 0,
   id: "scout", threadId: "left-behind", mainThreadId: "main-chat", name: "Scout", title: "", description: "",
   notifications: true, unread: true, color: "green", modelSelection: { instanceId: "fake", model: "m" },
   tasks: [
@@ -53,7 +53,7 @@ const scout: BotAnnouncement = {
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const requests: Array<{ path: string; body?: string }> = [];
 /** Scout as the server keeps it: where it is, and what is unread. */
-let server: BotAnnouncement;
+let server: WireBot;
 let state: AppState;
 let dispatch: (action: Action) => void;
 

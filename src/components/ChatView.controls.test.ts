@@ -58,7 +58,7 @@ const { ChatView, ErrorRow, FailedTurnRow, NewConversationInstead, claudeUpdateT
 const { activityPreview } = await import("@/lib/failed-turn");
 afterAll(() => vi.unstubAllGlobals());
 
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "bot", threadId: "selected", name: "Pepper", title: "", description: "", color: "green",
   notifications: true, unread: false, busy: true, messages: [],
   modelSelection: { instanceId: "test", model: "profile-default" },

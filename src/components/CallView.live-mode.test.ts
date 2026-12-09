@@ -14,7 +14,7 @@ import { setCallMode } from "@/lib/call-mode";
 import { endCall, startCall } from "@/lib/call";
 import { configureLiveMedia, dismissKeyPrompt, resetLiveMedia, startLiveCall } from "@/lib/live-call-media";
 
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "atlas",
   threadId: "thread-atlas",
   name: "Atlas",

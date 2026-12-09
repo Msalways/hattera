@@ -14,7 +14,7 @@ vi.mock("@/state/store", async (importOriginal) => {
 });
 const { EdgeRow } = await import("./TeamMapPage");
 
-const bot = (id: string, extra: Partial<Bot> = {}): Bot => ({
+const bot = (id: string, extra: Partial<Bot> = {}): Bot => ({ avatarUrl: null, createdAt: 0,
   id, threadId: `${id}-chat`, name: id, title: "", description: "", notifications: true, color: "green", unread: false,
   messages: [], modelSelection: { instanceId: "fake", model: "test" }, tasks: [{ threadId: `${id}-chat`, title: "Chat", createdAt: 1 }], ...extra,
 });

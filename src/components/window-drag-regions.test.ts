@@ -31,12 +31,12 @@ const noDragSelector = noDragRule![1].trim();
 
 const CONTROLS = "button, a[href], input, select, textarea, [role=button], [role=menuitem], [tabindex]:not([tabindex='-1'])";
 
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "bot", threadId: "thread", name: "Pepper", title: "", description: "", color: "green",
   notifications: true, unread: false, busy: false, messages: [],
   modelSelection: { instanceId: "test", model: "default" },
 };
-const room: Group = {
+const room: Group = { working: false,
   id: "room", threadId: "room-thread", name: "Launch planning", memberIds: [],
   defaultResponder: { kind: "member", botId: "atlas" }, bulletin: "", unread: false,
   createdAt: 1, setupCompletedAt: 1, messages: [],

@@ -31,7 +31,7 @@ beforeEach(() => { vi.stubGlobal("window", {}); fixture.dispatch.mockReset(); fi
 afterEach(() => vi.unstubAllGlobals());
 
 function makeBot(overrides: Partial<Bot> = {}): Bot {
-  return {
+  return { avatarUrl: null, createdAt: 0,
     id: "bot-1",
     threadId: "thread-1",
     name: "Scout",

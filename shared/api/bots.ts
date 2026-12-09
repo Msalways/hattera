@@ -41,12 +41,16 @@ export interface BotLevelChange {
  * that can be cleared. Profile fields go to /profile instead. A session that
  * is not an administrator may change only a few (server/request-auth.ts). */
 export type BotPatchRequest = Partial<Pick<WireBot,
-  | "modelSelection" | "approvalMode" | "autoApprove" | "alwaysAllow" | "cloudBackend" | "autoStartVps" | "browser" | "browserProfile"
-  | "cwd" | "mcpServers" | "connectorTools" | "connectorScopes" | "composio" | "chiefOfStaff" | "peers" | "approvePeerComms"
+  | "modelSelection" | "approvalMode" | "autoApprove" | "alwaysAllow" | "cloudBackend" | "autoStartVps" | "browser"
+  | "cwd" | "connectorTools" | "connectorScopes" | "composio" | "chiefOfStaff" | "peers" | "approvePeerComms"
   | "outbound" | "voiceNotes" | "parkDirectMessages" | "managedSections" | "visibility" | "unread" | "color" | "mascotExpression"
   | "pinned" | "hidden" | "memoryEnabled" | "memoryUpkeep" | "fallback"
 >> & {
   computer?: Surface | "off" | null;
+  /** null or "" clears the named profile: the bot's own session again. */
+  browserProfile?: string | null;
+  /** null clears the explicit list: every enabled MCP server again. */
+  mcpServers?: string[] | null;
   section?: string | null;
   pinnedMessageId?: string | null;
   toolScope?: ToolScope | null;

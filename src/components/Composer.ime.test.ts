@@ -23,7 +23,7 @@ vi.mock("./CallView", () => ({ CallButton: () => null }));
 
 import { Composer } from "./Composer";
 
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "ime-bot", threadId: "ime-thread", name: "Atlas", title: "", description: "",
   color: "blue", notifications: false, unread: false, busy: false, messages: [],
   modelSelection: { instanceId: "fake", model: "fake" },

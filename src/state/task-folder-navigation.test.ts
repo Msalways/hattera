@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NewTaskFolderDialog } from "@/components/NewTaskFolderDialog";
 import { initialState, StoreProvider, useStore, type Action, type AppState, type Bot } from "./store";
 
-const profile = (id: string): Bot => ({
+const profile = (id: string): Bot => ({ avatarUrl: null, createdAt: 0,
   id, name: id, threadId: `${id}-old`, title: "", description: "", color: "green", unread: false, notifications: true,
   messages: [], modelSelection: { instanceId: "fake", model: "test" },
   tasks: [{ threadId: `${id}-old`, title: "Existing", createdAt: 1 }],

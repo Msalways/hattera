@@ -17,6 +17,8 @@ const routineTemplate = (routine: Routine): BotRoutineTemplate => ({
  * global store; even an unsupported child request fails closed locally. */
 export class BotCreationDraft {
   readonly id = `draft-${crypto.randomUUID()}`;
+  /** When the dialog opened; the server stamps the real bot's on create. */
+  readonly createdAt = Date.now();
   template: NewBotDefaults;
   consent: Pick<BotUpdatePatch, "confirmFullAccess" | "acknowledgeLocalAuto"> & { acknowledgePeerScope?: boolean } = {};
   routines: Routine[];
@@ -31,13 +33,15 @@ export class BotCreationDraft {
   }
 
   get bot(): Bot {
-    const { computer, cwd, peers, toolScope, ...profile } = this.template.profile;
+    // The template writes "cleared" as null; a bot keeps it as an absent field.
+    const { computer, cwd, peers, toolScope, mcpServers, browserProfile, ...profile } = this.template.profile;
     return {
       id: this.id, threadId: this.id, name: "", title: "", description: "", soul: "",
-      color: "green", notifications: true, unread: false, messages: [],
+      color: "green", notifications: true, unread: false, messages: [], createdAt: this.createdAt, avatarUrl: null,
       modelSelection: { instanceId: "", model: "" }, ...profile,
       computer: computer ?? undefined, cwd: cwd ?? undefined, peers: peers ?? undefined,
-      toolScope: toolScope ?? undefined,
+      toolScope: toolScope ?? undefined, mcpServers: mcpServers ?? undefined,
+      browserProfile: browserProfile ?? undefined,
     };
   }
 

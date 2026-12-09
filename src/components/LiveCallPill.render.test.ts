@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot } from "@/state/store";
 
-const atlas: Bot = {
+const atlas: Bot = { avatarUrl: null, createdAt: 0,
   id: "atlas", threadId: "thread-atlas", name: "Atlas", title: "", description: "", notifications: true,
   color: "green", unread: false, messages: [], modelSelection: { instanceId: "claude", model: "test" },
 };

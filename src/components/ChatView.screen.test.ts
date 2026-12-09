@@ -30,7 +30,7 @@ afterAll(() => vi.unstubAllGlobals());
 
 const IMAGE = 'src="/api/threads/t1/messages/shot/image"';
 const greeting: Message = { id: "hi", role: "bot", kind: "text", text: "Hello", at: 1 };
-const bot = (messages: Message[]): Bot => ({
+const bot = (messages: Message[]): Bot => ({ avatarUrl: null, createdAt: 0,
   id: "bot", threadId: "t1", name: "Pepper", title: "", description: "", color: "green",
   notifications: true, unread: false, busy: false, messages, activeLeafId: messages.at(-1)?.id,
   modelSelection: { instanceId: "test", model: "m" },

@@ -47,7 +47,7 @@ const { scheduleLabel } = await import("@/lib/schedule-label");
 
 afterAll(() => vi.unstubAllGlobals());
 
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "runner", threadId: "runner-main", name: "Runner", title: "", description: "", color: "green",
   notifications: true, unread: false, busy: false, messages: [],
   modelSelection: { instanceId: "test", model: "test" },

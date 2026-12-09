@@ -9,7 +9,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ServerFrame } from "../../shared/wire";
-import type { Action, AppState, BotAnnouncement, Group } from "@/state/store";
+import type { Action, AppState, WireBot, Group } from "@/state/store";
 
 class FixtureEventSource {
   static opened: FixtureEventSource[] = [];
@@ -27,17 +27,17 @@ class FixtureNotification {
   constructor(readonly title: string) { FixtureNotification.shown.push(this); }
 }
 
-const bot = (id: string, name: string, threads: string[]): BotAnnouncement => ({
+const bot = (id: string, name: string, threads: string[]): WireBot => ({ avatarUrl: null, createdAt: 0,
   id, threadId: threads[0]!, name, title: "", description: "", notifications: true, unread: false, color: "green",
   modelSelection: { instanceId: "fake", model: "m" }, tasks: threads.map((threadId, index) => ({ threadId, title: threadId, createdAt: index + 1 })),
 });
-const room = (id: string, name: string, threads: string[], dm = false): Omit<Group, "messages"> => ({
+const room = (id: string, name: string, threads: string[], dm = false): Omit<Group, "messages"> => ({ working: false,
   id, threadId: threads[0]!, name, memberIds: ["scout", "ada"], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1, dm,
   ...(dm ? {} : { tasks: threads.map((threadId, index) => ({ threadId, title: threadId, createdAt: index + 1 })) }),
 });
 
 /** The server's records: where each bot and room is now. */
-let bots: BotAnnouncement[];
+let bots: WireBot[];
 let groups: Array<Omit<Group, "messages">>;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const later = <T,>(value: T) => new Promise<T>((resolve) => setTimeout(() => resolve(value), 0));

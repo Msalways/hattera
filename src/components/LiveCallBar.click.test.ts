@@ -12,7 +12,7 @@ import { configureLiveMedia, resetLiveMedia, startLiveCall } from "@/lib/live-ca
 import { StoreProvider, type Bot } from "@/state/store";
 import { LiveCallBar } from "./LiveCallBar";
 
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "atlas",
   threadId: "thread-atlas",
   name: "Atlas",

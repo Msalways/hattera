@@ -38,7 +38,7 @@ afterAll(() => vi.unstubAllGlobals());
 
 const question: Message = { id: "q", role: "user", kind: "text", text: "Summarise the report", at: 1 };
 const answer: Message = { id: "a", role: "bot", kind: "text", text: "Here is the summary.", at: 2, parentId: "q", turnTerminal: true };
-const bot = (busy: boolean, messages: Message[]): Bot => ({
+const bot = (busy: boolean, messages: Message[]): Bot => ({ avatarUrl: null, createdAt: 0,
   id: "bot", threadId: "thread", name: "Pepper", title: "", description: "", color: "green",
   notifications: true, unread: false, busy, activity: busy ? "working" : "idle", messages, activeLeafId: messages.at(-1)?.id,
   modelSelection: { instanceId: "test", model: "m" },

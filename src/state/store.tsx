@@ -13,28 +13,16 @@ import {
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
-import type { BotVisibility, CardAnswerer, CloudBackend, ConnectorToolGrant, EffortLevel, InstalledPackageMetadata, LiveCallState, ServerFrame, GroupThreadUsage, SteerQueueReason, ThreadModelRouting } from "../../shared/wire";
+import type { LiveCallState, ServerFrame, SteerQueueReason, TaskClosedBy, TaskOpenedBy, WireBot, WireGroup, WireMessage, WireTask } from "../../shared/wire";
 import { DATA_ROUTES, type DataSheet, type DataTable } from "../../shared/data-surface";
-import type { TurnDigest } from "../../shared/digest";
-import type { ToolScope } from "../../shared/tool-scope";
 import type { ModelVariantOption, RuntimeEvent } from "../../shared/runtime-events";
 import { foldLiveTurn, parseFrameCursor, THOUGHTS_MAX, thoughtsOf, type LiveCursor, type LiveTurn, type ThoughtRecord } from "@/lib/live-turn";
-import type { MausColor, MausMotion } from "@/lib/mascot";
-import type { BotAvatarCrop } from "../../shared/bot-avatar";
+import type { MausMotion } from "@/lib/mascot";
 import { approvalModeFor, type ApprovalMode } from "../../shared/approval-mode";
 import { sameModelSelection } from "../../shared/thread-model";
-import type { MascotBodyId } from "../../shared/mascot-bodies";
-import type { QuestionRequestCardData } from "../../shared/ask-question";
-import type { ProfileRequestCardData } from "../../shared/profile-request";
-import type { ModelRequestCardData } from "../../shared/model-request";
-import type { RoutineRequestCardData } from "../../shared/routine-request";
-import type { RoutineRunCardData } from "../../shared/routine-run";
-import type { GroupGoalRunCardData } from "../../shared/group-goal-run";
-import type { PlaceRow } from "../../shared/place-view";
 import {
   reviewedSkillSha256,
   skillRequestBehavior,
-  type SkillRequestCardData,
 } from "../../shared/skill-request";
 import type { Routine, RoutineInput, RoutineRun, RoutineRunStatusFilter } from "@/lib/routines";
 import type { WebhookAttempt, WebhookIngressStatus, WebhookTrigger } from "@/lib/webhooks";
@@ -53,9 +41,10 @@ import { useShowThreads } from "@/lib/thread-preferences";
 import { speaker } from "@/lib/tts";
 import { roleProfilePatch, type BotRole } from "@/lib/bot-roles";
 import { t } from "@/lib/i18n";
-import { createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
+import { botStatePatch, createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
 import { useChatErrorClear } from "./chat-error";
 import { api, ApiError, ContractError, request } from "@/lib/api";
+import type { MessagePage } from "../../shared/api/bots";
 import { configRoutes } from "../../shared/api/config";
 import { instanceRoutes } from "../../shared/api/instances";
 import { roomRoutes } from "../../shared/api/rooms";
@@ -91,481 +80,64 @@ function trimRoutineRuns(runs: readonly RoutineRun[]): RoutineRun[] {
 export type { MausColor } from "@/lib/mascot";
 export type { RoutineRunCardData } from "../../shared/routine-run";
 
-export interface OptionCardData {
-  title: string;
-  subtitle: string;
-  options: string[];
-  /** Distinguishes a provider question from an approval after its live run ends. */
-  requestType?: "permission" | "question";
-  /** what each option means, keyed by its label — a question that came with
-   * explanations (AskUserQuestion) shows them under the buttons. Kept beside
-   * `options` rather than inside it so every existing reader of the plain
-   * label list — the phone, call-mode narration, the sidebar preview — keeps
-   * working untouched. */
-  optionHints?: Record<string, string>;
-  /** the question takes more than one option; `answered` is then the chosen
-   * labels joined with ", ", which is the format the asking tool expects */
-  multiSelect?: boolean;
-  answered?: string;
-  /** The words an answered question card was answered with — `answered`
-   * only holds the behavior once the server settles a live ask. */
-  answeredText?: string;
-  /** Who settled the card; `via: "call"` when it was decided by voice on a Live call. */
-  answeredBy?: CardAnswerer;
-  dismissed?: boolean;
-  /** Present when this card is a live provider ask (approval/question). */
-  requestId?: string;
-  /** permission asks: the tool being requested (drives the approval box) */
-  tool?: string;
-  /** why auto mode stopped to ask anyway */
-  held?: string;
-  /** Terminal: this proposal went stale while open (revision mismatch or
-   * a superseding request). Nothing can answer it; a fresh proposal is
-   * needed, and clients must not offer its options. */
-  expired?: boolean;
-  /** catalog key for `held` when it is a fixed note, so it reads in the
-   * viewer's language; absent for free-text errors and older cards */
-  heldCode?: string;
-  /** the level this card was re-read against after the thread's approval level
-   * changed under it, and found still needing the person */
-  recheckedLevel?: string;
-  recheckedWhy?: "question" | "review" | "outbound" | "sandbox" | "native" | "level";
-  /** "level-change": the raised level covered this card, so nobody tapped it */
-  resolvedBy?: "level-change";
-  /** the narrow grant "always allow" remembers, e.g. "Bash:git" */
-  allowKey?: string;
-  allowSession?: boolean;
-  /** Exact provider command eligible for a durable, folder-scoped allow. */
-  commandAllowlist?: { command: string; cwd: string; providerInstanceId: string };
-  approvalScope?: "local-computer";
-  /** The bot's change applied without a person (a change to itself, or Full
-   * access): shown as one line with Undo instead of the approval box. */
-  autoApplied?: boolean;
-  /** A person undid that change. */
-  undone?: boolean;
-  /** Persisted proposal used by the server when the user confirms it. */
-  routineRequest?: RoutineRequestCardData;
-  /** Staged learned-skill change; applied only after the user confirms this card. */
-  skillRequest?: SkillRequestCardData;
-  /** calls: one per outbound call the card covers, in subtitle order. Absent
-   * on cards from older computers. */
-  outboundRequest?: { tool: string; app: string | null; calls?: Array<{ app: string | null; label: string }> };
-  teamMemoryRequest?: { section: string; entryId: string; kind: string };
-  /** Persisted profile proposal used by the server when the user confirms it. */
-  profileRequest?: ProfileRequestCardData;
-  /** Persisted default-model proposal used by the server when the user confirms it. */
-  modelRequest?: ModelRequestCardData;
-  teamSetupRequest?: import("../../shared/team-setup").TeamSetupRequest;
-  /** The model's own questions and options (Claude's AskUserQuestion), so
-   * the card offers choices instead of an unanswerable Allow/Deny. */
-  questionRequest?: QuestionRequestCardData;
-}
+// The client's model of server records is the wire model (shared/wire.ts),
+// not a copy of it (UI-03). Where the renderer keeps more than the server
+// sends (a thread's loaded message page, a switch in flight), the client type
+// extends the wire type with those fields and says so; it never restates a
+// wire field.
+import type { BotProject, BotVisibility, ConnectorCardData, GroupDefaultResponder, GroupTask, ModelSelection, OptionCardData, SecretRequestCardData, TaskUsage } from "../../shared/wire";
+export type { BotProject, ConnectorCardData, GroupDefaultResponder, GroupTask, ModelSelection, OptionCardData, SecretRequestCardData, TaskUsage, WireBot };
 
-export interface ConnectorCardData {
-  slug: string;
-  label: string;
-  description: string;
-  status: "required" | "authorizing" | "connected" | "failed";
-  resumeKey: string;
-  alias?: string;
-  error?: string;
-  dismissed?: boolean;
-  resumed?: boolean;
-}
-
-export interface SecretRequestCardData {
-  target: import("../../shared/credential-request").CredentialTargetId;
-  label: string;
-  description: string;
-  placeholder: string;
-  helpUrl: string;
-  requestKey: string;
-  provided?: boolean;
-  dismissed?: boolean;
-  /** A newer request for the same credential replaced this card; it no
-   * longer offers entry and cannot be provided or dismissed. */
-  superseded?: boolean;
-  resumed?: boolean;
-  error?: string;
-}
-
-export interface Message {
-  shared?: import("../../shared/wire").WireMessage["shared"];
-  id: string;
-  role: "bot" | "user";
-  kind: "text" | "options" | "activity" | "screen" | "connector" | "secret" | "routine.run" | "goal.run" | "digest" | "compaction";
-  text?: string;
-  /** digest messages: what the turn did, rendered in `text` and structured here. */
-  digest?: TurnDigest;
-  compaction?: import("../../shared/wire").WireMessage["compaction"];
-  /** Files attached to this assistant response: provider-generated images, and
-   * voice notes, documents, audio and video a bot attached with attach_file. */
-  attachments?: import("../../shared/wire").WireMessage["attachments"];
-  card?: OptionCardData;
-  connector?: ConnectorCardData;
-  secret?: SecretRequestCardData;
-  /** Lifecycle mirror for a routine whose real work lives in a fresh task. */
-  routineRun?: RoutineRunCardData;
-  /** Durable lifecycle receipt for a goal-driven channel run. */
-  goalRun?: GroupGoalRunCardData;
-  /** How a channel user message should be handled. Absent means ordinary chat. */
-  channelMode?: "chat" | "goal";
-  /** activity messages: tool name + outcome. `spoken` is the server's
-   * narration of the same chip ("reading a file"), used by call mode. */
-  /** `setup` marks an error fixed by installing something, not by retrying.
-   * `summary` is the call's input on one redacted line (the shell command). */
-  tool?: { name: string; ok?: boolean; spoken?: string; setup?: boolean; claudeUpdate?: boolean; place?: PlaceRow; summary?: string; input?: string; output?: string ; itemId?: string; outputPath?: string; fullResult?: boolean; durationMs?: number };
-  /** user messages sent into a running turn — the model saw it mid-turn */
-  steered?: boolean;
-  /** a peer bot's context folded into a running turn: never a new request */
-  aside?: boolean;
-  /** a user message that did not come from typing here: through the
-   * server's API, or spoken during a Live call. */
-  via?: "api" | "call";
-  /** Provider turn that produced this message. */
-  turnId?: string;
-  /** Last assistant text item from a settled provider turn. */
-  turnTerminal?: boolean;
-  /** screen messages: the server holds a frame of the bot's computer,
-   * served by `/api/threads/:threadId/messages/:id/image`. */
-  hasImage?: boolean;
-  /** screen messages in the full (unpaged) shape: the same frame, inline as
-   * base64. Shown through the image route all the same. */
-  png?: string;
-  mime?: string;
-  at: number;
-  /** the message this one follows; null = thread root. Edited messages
-   * share a parentId with the version they replace — that's a fork. */
-  parentId?: string | null;
-  /** Flat reply reference for an inline quote; unrelated to branch ancestry. */
-  replyToId?: string;
-  /** Stable client identity for at-most-once chat POST retries. */
-  sendId?: string;
-  /** rooms: which member said this (sender attribution). */
-  from?: { botId: string; name: string; color: MausColor };
-  /** a user-role line another bot delivered into this conversation
-   * (ask_bot, delegate_bot, start_thread): the words are that bot's, not
-   * the person's. Rendered as the peer speaking — see lib/peer-message. */
-  peerAsk?: { botId: string; name: string; unattended?: boolean };
-  /** coordinate_bots delivery identity, as stored: the request a teammate
-   * sent into this thread, or the result it reported back. */
-  roomRequest?: { id: string; phase: "request" | "result" };
-  /** emoji reactions; by = "user" or a member botId. */
-  reactions?: Array<{ emoji: string; by: string }>;
-  /** comm chips: "Messaged @X" linking to the bot⇄bot channel. */
-  comm?: { groupId: string; threadId?: string; withBotId: string; withName: string; withColor: MausColor };
-  /** thread chips: "Opened thread #Title on Bot" linking to that thread */
-  threadRef?: { botId: string; threadId: string; title: string };
-  dataResult?: import("../../shared/wire").WireMessage["dataResult"];
-  /** A delegated run's result card in a room task thread (1b-07). */
-  runCard?: import("../../shared/routing").RoomRunCard;
-  /** The lead's decision or question that closed a discussion (1b-05). */
-  decision?: import("../../shared/routing").DiscussionMark;
-  /** sent while the bot was mid-turn; auto-sends when the turn settles.
-   * Rendered only while the bot is busy, so a flag stranded by a server
-   * restart never shows a promise nothing will keep. */
-  queued?: boolean;
-  /** steer-queue entry this drained user line came from. Pending chips
-   * match on this id, not on equal text. Absent on ordinary sends. */
-  queueId?: string;
-  /** Auto rooms: the decision model picked this reply's speaker. */
-  routedBy?: import("../../shared/wire").WireMessage["routedBy"];
-}
-
-export type GroupDefaultResponder = import("../../shared/wire").GroupDefaultResponder;
-
-/** A room: several bots + you in one shared thread. */
-export interface Group {
-  sharedGroupId?: string;
-  usage?: GroupThreadUsage | null;
-  id: string;
-  threadId: string;
-  name: string;
-  memberIds: string[];
-  defaultResponder: GroupDefaultResponder;
-  bulletin: string;
-  unread: boolean;
-  /** The newest message on screen the last time the person read this
-   * conversation. The New divider goes after it. */
-  lastReadMessageId?: string;
-  createdAt: number;
-  /** auto-created bot⇄bot channel (ask_bot exchanges mirror here) */
-  dm?: boolean;
-  busyBotId?: string | null;
-  /** when the busy member's turn started — the group-side twin of a task's
-   * turnStartedAt; stamped by the server when the speaker claims the turn */
-  turnStartedAt?: number | null;
-  /** True for the whole orchestrated run, including hand-offs between members. */
-  working?: boolean;
-  /** the room's shared desk — where member turns run their shell tools,
-   * overriding each member's own folder; absent = each member's own */
-  cwd?: string;
-  /** folder the room's turns actually run in, pinned on the first turn;
-   * null = each member's own default; absent = not pinned yet */
-  pinnedCwd?: string | null;
-  /** the one message pinned to the top of this room's transcript */
-  pinnedMessageId?: string;
-  /** sidebar section heading this room is filed under (shared with bots) */
-  section?: string;
-  /** New user-created rooms remain in setup until Save or Skip. */
-  setupCompletedAt?: number | null;
-  setupSkippedAt?: number | null;
-  /** A direct-message conversation's turn ceiling. Null or absent uses the
-   * global group limit. Channel conversations store theirs on each task. */
-  turnTimeoutMinutes?: number | null;
-  /** Separate conversations in this channel. DMs deliberately stay on one
-   * thread and omit this collection. */
-  tasks?: GroupTask[];
-  messages: Message[];
-  /** The server answered a bounded page and older messages remain in storage.
-   * Absent on an unpaged response, which always carries the whole thread. */
-  hasMore?: boolean;
-  /** Renderer-only: the thread a switch in this window is opening, until the
-   * room arrives on it or the switch fails. Meanwhile the thread on screen
-   * is about to change, so the URL waits (lib/router/app-routes). */
-  switchingTo?: string;
-}
-
-/** One of a channel's independent conversations. The channel's threadId
- * points at the active one; folder and pin state belong to the task. */
-export interface GroupTask {
-  sharedTopicId?: string;
-  threadId: string;
-  title: string;
-  createdAt: number;
-  pinnedCwd?: string | null;
-  pinnedMessageId?: string;
-  /** The person pinned this channel thread. Only true is a pin. */
-  pinned?: boolean;
-  /** Newest message time, or createdAt. Server-derived. */
-  updatedAt?: number;
-  /** This conversation's turn ceiling, in whole minutes. Absent uses the
-   * global group limit. */
-  turnTimeoutMinutes?: number;
-  /** Whether a turn is actively running in this thread. */
-  working?: boolean;
-  /** The member bot currently speaking or generating in this thread, if any. */
-  busyBotId?: string | null;
-}
-
-export interface ModelSelection {
-  instanceId: string;
-  model: string;
-  effort?: EffortLevel;
-  variant?: string;
-}
+/** One transcript line, exactly as the server sends it. */
+export type Message = WireMessage;
 
 /** One of a bot's separate contexts: its own thread, transcript and
  * provider session. The bot's threadId points at the active one. */
-export interface Task {
-  waitingForTeammates?: boolean;
-  threadId: string;
-  /** Internal routine execution; reachable through its run receipt, not history menus. */
-  routineRunId?: string;
-  projectId?: string;
-  title: string;
-  createdAt: number;
-  /** The person pinned this thread above the update-ordered list. */
-  pinned?: boolean;
-  /** Newest message time, or createdAt. Server-derived; local bumps use max. */
-  updatedAt?: number;
-  /** what this task has spent, banked once per settled turn */
-  usage?: TaskUsage;
-  /** folder this task's turns run in, pinned on its first turn; null =
-   * legacy home-folder session; absent = not pinned yet */
-  cwd?: string | null;
-  /** The model this thread runs on: its own when a person picked one here,
-   * else its bot's (followsBotModel). */
-  modelSelection?: ModelSelection;
-  /** true: runs on its bot's model and moves with it; false: a model a person
-   * picked in this thread. Absent from servers older than the field. */
-  followsBotModel?: boolean;
-  /** While model routing runs (A6): who chose this thread's model, or
-   * "pending" before the router picks it at the first turn (WireTask). */
-  modelRouting?: ThreadModelRouting;
-  approvalMode?: ApprovalMode;
-  autoApprove?: boolean;
-  alwaysAllow?: string[];
-  activity?: Bot["activity"];
-  busy?: boolean;
-  /** Epoch ms when this task's current turn became busy; the chat's elapsed
-   * readout anchors here so it survives thread switches. Absent while idle. */
-  turnStartedAt?: number;
-  unread?: boolean;
-  /** The newest message on screen the last time the person read this
-   * conversation. The New divider goes after it. */
-  lastReadMessageId?: string;
-  pinnedMessageId?: string;
-  /** where this conversation works, when pinned: by the person from the
-   * composer, or by its first Auto turn to the place it reached. Wins over
-   * the bot's Works on (except Off); absent = follows the bot. */
-  surface?: "cloud" | "vm" | "local" | "browser";
-  /** true when that pin is the machine's own record (an Auto turn's landing
-   * place or the bot's select_computer choice), which the next Works on
-   * change moves; absent on a person's pin or one older than the server's
-   * record of who set it. Server-derived. */
-  surfaceAuto?: true;
-  /** set when a bot (not the person) started this thread — its own or a
-   * teammate's; the sidebar shows a quiet "opened by <name>" under the title */
-  openedBy?: ThreadOpener;
-  /** set when a bot closed this thread with close_thread; the sidebar folds
-   * it out of the default list (still under "show all", never deleted) and
-   * the server clears it when a new turn starts there */
-  closedBy?: ThreadCloser;
-  /** when the person archived this thread: out of the default list, still
-   * under show-all and search, and back the moment it needs them again;
-   * absent = never archived. Syncs like every other task field. */
-  archivedAt?: number;
-  /** when the person snoozed this thread: 0 = until new activity (the
-   * server clears it on the first wake), a future epoch ms = until then
-   * (the server drops it from reads once past); absent = awake */
-  snoozedUntil?: number;
-}
+export type Task = WireTask;
 
 /** The bot that opened a thread on itself or a teammate. */
-export interface ThreadOpener {
-  botId: string;
-  name: string;
-  delegationId?: string;
-  at: number;
-}
+export type ThreadOpener = TaskOpenedBy;
 
 /** The bot that closed a thread it opened (or one of its own). */
-export interface ThreadCloser {
-  botId: string;
-  name: string;
-  at: number;
-}
+export type ThreadCloser = TaskClosedBy;
 
-export type TaskUsage = import("../../shared/wire").TaskUsage;
-
-export interface Bot {
-  /** Owner selection, independent of engine approval mode. */
-  toolScope?: ToolScope;
-  waitingForTeammates?: boolean;
-  id: string;
-  threadId: string;
-  /** The bot's main thread, worked out by the server (WireBot.mainThreadId). */
-  mainThreadId?: string;
-  /** every context this bot has, newest first */
-  tasks?: Task[];
-  projects?: BotProject[];
-  name: string;
-  title: string;
-  description: string;
-  /** Standing instructions (SOUL.md). Canonical on the server; the file is a mirror. */
-  soul?: string;
-  /** The SOUL.md mirror on disk differs from the record; the Soul editor offers apply/discard. */
-  soulDrift?: boolean;
-  notifications: boolean;
-  color: MausColor;
-  mascotExpression?: string | null;
-  /** Which body the bot wears. Unknown/absent values fall back to the cursor. */
-  mascotBody?: MascotBodyId | null;
-  /** App-owned image attachment used for this bot's profile. */
-  avatarUrl?: string | null;
-  /** Mascot, or the crop applied to avatarUrl. */
-  avatarCrop?: BotAvatarCrop;
-  /** Zoom of a custom image. Absent means 1. */
-  avatarZoom?: number;
-  /** Horizontal point of the image kept in the crop, 0–1. Absent means center. */
-  avatarFocusX?: number;
-  /** Vertical point of the image kept in the crop, 0–1. Absent means center. */
-  avatarFocusY?: number;
-  unread: boolean;
-  busy?: boolean;
-  /** what the bot is doing, as the harness sees it; busy is derived from it */
-  activity?: "working" | "waiting-on-you" | "idle" | "no-signal" | "dead" | "parked.computer";
-  /** The selected thread's turn-start anchor (epoch ms) while busy, else null;
-   * fed to the Thinking timer so elapsed time survives thread switches. */
-  turnStartedAt?: number | null;
-  modelSelection: ModelSelection;
-  /** Where this bot works: a computer, only the built-in browser tab, or
-   * nowhere; unset = auto (cloud boat if one exists, else local). */
-  computer?: "cloud" | "vm" | "local" | "browser" | "off";
-  /** Which cloud computer backs `computer: "cloud"`; absent means Boat. */
-  cloudBackend?: CloudBackend;
-  /** Allow Auto to prepare/start the managed VPS container. Off by default. */
-  autoStartVps?: boolean;
-  /** where new tasks run their shell tools; absent = the private bot workspace */
-  cwd?: string;
-  /** auto mode: the bot approves its own tool permissions */
-  autoApprove?: boolean;
-  /** Explicit approval level; absent records use the legacy autoApprove bit. */
-  approvalMode?: ApprovalMode;
-  /** tools this bot may always use without asking */
-  alwaysAllow?: string[];
-  /** speak this bot's replies aloud as they settle */
-  speakReplies?: boolean;
-  /** this bot's own voice id (falls back to the app-wide one) */
-  voice?: string;
-  /** whether this bot may send voice notes (on unless switched off) */
-  voiceNotes?: boolean;
-  /** whether this bot uses native memory (on unless switched off) */
-  memoryEnabled?: boolean;
-  pinned?: boolean;
-  hidden?: boolean;
-  /** Sidebar section this bot renders under; absent = unsectioned. */
-  section?: string;
-  /** the one message pinned to the top of this bot's active thread */
-  pinnedMessageId?: string;
-  /** This sidebar section's primary coordinator. */
-  chiefOfStaff?: boolean;
-  /** Additional teams the owner explicitly lets this Chief work with. */
-  managedSections?: string[];
-  /** When this bot wants to talk to another bot (ask_bot/delegate_bot),
-   * pause and ask the user first. Off by default. */
-  approvePeerComms?: boolean;
-  /** Explicit peer allow-list (bot ids); absent = every bot in its section,
-   * `[]` = none. Read-only on the web today; here so the settings dialog can
-   * refetch the overview when the server changes it. */
-  peers?: string[];
-  /** Whether this bot may use the workspace's connected apps. Unset means
-   * allowed for existing bots; imported bots start with this disabled. */
-  composio?: boolean;
-  /** Which connected-app tools this bot may call, by service slug. Absent
-   * defers to the composio boolean (unset/true = every tool, false = none);
-   * an explicit {} grants no tools. Edited from bot settings → Access. */
-  connectorTools?: Record<string, ConnectorToolGrant>;
-  connectorScopes?: { apps: Record<string, "read" | "write"> };
-  outbound?: { policy: "ask" | "allow"; dailyCap: number };
-  fallback?: Array<{ instanceId: string; model: string }>;
-  /** Whether this bot gets the app's built-in browser (Browser tab). On unless switched off. */
-  browser?: boolean;
-  /** Memory upkeep (Bot settings → Memory): background capture and the
-   * nightly tidy-up. On unless explicitly false. */
-  memoryUpkeep?: boolean;
-  /** Which app-wide MCP servers (Plugins → MCP servers) this bot mounts, by
-   * name. Absent = every enabled server; [] = none (null clears over PATCH). */
-  mcpServers?: string[] | null;
-  /** Named browser profile id (config.browserProfiles); absent/null = the
-   * bot's own session (null is how a clear travels over PATCH). */
-  browserProfile?: string | null;
-  /** Who may see this bot on a shared workspace; only admins receive it. */
-  visibility?: BotVisibility;
-  /** Where a shared or organization package put this bot (its provenance line). */
-  installedPackage?: InstalledPackageMetadata;
+/** What the renderer keeps beside a conversation's server record: the page of
+ * messages it has loaded, and a thread switch this window has started. */
+export interface LoadedThread {
   messages: Message[];
   /** The server answered a bounded page and older messages remain in storage.
    * Absent on an unpaged response, which always carries the whole thread. */
   hasMore?: boolean;
+  /** Renderer-only: the thread a switch in this window is opening, until its
+   * snapshot lands (a bot's taskSwitched, a room arriving on it) or the
+   * switch fails. Meanwhile this is the thread on screen, never threadId:
+   * the one left behind is not read by being left, and the URL waits
+   * (lib/router/app-routes). */
+  switchingTo?: string;
+}
+
+/** A bot as a live frame or a write's answer announces it: the wire bot, and
+ * its thread's message page when the answer carries one (a thread switch or
+ * deletion answered over HTTP, a snapshot). */
+export type AnnouncedBot = WireBot & Partial<MessagePage>;
+
+/** A room as the renderer holds it: the server's room plus its loaded page. */
+export interface Group extends WireGroup, LoadedThread {}
+
+/** A bot as the renderer holds it: the server's bot plus its loaded page and
+ * the state of the conversation on screen. */
+export interface Bot extends WireBot, LoadedThread {
   /** Renderer-only: a deleted selection moved to a thread whose full
    * transcript has not arrived yet. Never carry the deleted chat into it. */
   awaitingThreadSnapshot?: boolean;
-  /** Renderer-only: the thread a switch in this window is opening, until its
-   * snapshot lands (taskSwitched). The server announces the switch before it
-   * answers it, so meanwhile this is the thread on screen, never threadId:
-   * the one left behind is not read by being left (the "bot" frame). */
-  switchingTo?: string;
   /** leaf of the visible conversation branch (see visibleMessages) */
   activeLeafId?: string | null;
+  /** The selected thread's turn-start anchor (epoch ms) while busy, else null;
+   * fed to the Thinking timer so elapsed time survives thread switches.
+   * Derived from the task by currentTaskBot, never sent on a bot. */
+  turnStartedAt?: number | null;
 }
 
-export interface BotProject {
-  id: string;
-  name: string;
-  emoji?: string;
-}
 
 export type ProjectUpdatePatch = { name?: string; emoji?: string | null };
 
@@ -996,8 +568,6 @@ function replaceBotQueues(state: AppState, queues: AppState["pendingQueued"]): A
   return { ...state, pendingQueued, consumedQueueIds };
 }
 
-export type BotAnnouncement = Omit<Bot, "messages"> & { messages?: Message[] };
-
 export type Action =
   | {
       type: "hydrate";
@@ -1139,7 +709,7 @@ export type Action =
   | { type: "botDeletionPending"; botId: string; on: boolean }
   | { type: "duplicateBot"; botId: string }
   | { type: "markUnread"; botId: string }
-  | { type: "botPatched"; bot: BotAnnouncement }
+  | { type: "botPatched"; bot: AnnouncedBot }
   | { type: "messageAdded"; threadId: string; message: Message }
   | { type: "messagePatched"; threadId: string; message: Message }
   /** `restoreLeafId` puts back the branch an optimistic edit replaced; a
@@ -2224,24 +1794,9 @@ export function reducer(state: AppState, action: Action): AppState {
             ),
           }
         : animated;
-      const {
-        acknowledgeLocalAuto: _localAck,
-        confirmFullAccess: _fullConfirmation,
-        applyToAllThreads: _allThreads,
-        computer,
-        connectorTools,
-        connectorScopes,
-        ...rest
-      } = action.patch;
-      const botPatch: Partial<Bot> = { ...rest };
-      if (computer === null) botPatch.computer = undefined;
-      else if (computer !== undefined) botPatch.computer = computer;
-      // A dropped grants record returns the bot to the absent legacy field,
-      // exactly like a cleared computer destination.
-      if (connectorTools === null) botPatch.connectorTools = undefined;
-      else if (connectorTools !== undefined) botPatch.connectorTools = connectorTools;
-      if (connectorScopes === null) botPatch.connectorScopes = undefined;
-      else if (connectorScopes !== undefined) botPatch.connectorScopes = connectorScopes;
+      // Clearing nulls (computer, grants, browser profile, MCP list) become
+      // the absent fields bot state keeps.
+      const botPatch = botStatePatch(action.patch);
       return updateBot(next, action.botId, (b) => ({ ...b, ...botPatch }));
     }
     case "threadActive": {
@@ -2680,7 +2235,7 @@ type TrustedApprovalBridge = {
     botId: string,
     mode: ApprovalMode,
     options?: { acknowledgeLocalAuto?: boolean; threadId?: string; threadOnly?: boolean; allThreads?: boolean; refreshPermissions?: boolean },
-  ): Promise<BotAnnouncement>;
+  ): Promise<WireBot>;
 };
 
 /** Composer changes use the same private bridge as bot settings, but never
@@ -2688,12 +2243,12 @@ type TrustedApprovalBridge = {
 export async function persistTaskApproval(
   botId: string, threadId: string, patch: TaskUpdatePatch,
   bridge: TrustedApprovalBridge | undefined,
-  request: (path: string, init?: RequestInit) => Promise<{ bot: BotAnnouncement; levelChange?: LevelChangeResult }> = api,
+  request: (path: string, init?: RequestInit) => Promise<{ bot: WireBot; levelChange?: LevelChangeResult }> = api,
   /** live: the thread is working. Ask / Edits / Auto then go over the thread
    * route, which hands the level to the running engine; the desktop's private
    * channel refuses while a bot works and carries only Full and Custom. */
   options: { live?: boolean; onLevelChange?: (result: LevelChangeResult) => void } = {},
-): Promise<BotAnnouncement> {
+): Promise<WireBot> {
   const { approvalMode, autoApprove, confirmFullAccess, acknowledgeLocalAuto, ...ordinary } = patch;
   const mode = approvalMode ?? (autoApprove === undefined ? undefined : autoApprove ? "auto" : "ask");
   if (mode === "full" && confirmFullAccess !== true) throw new Error("Confirm Full access for this thread first");
@@ -2717,11 +2272,11 @@ export async function persistBotUpdate(
   botId: string,
   patch: BotUpdatePatch,
   signal: AbortSignal,
-  request: (path: string, init?: RequestInit) => Promise<{ bot: BotAnnouncement }> = api,
+  request: (path: string, init?: RequestInit) => Promise<{ bot: WireBot }> = api,
   trustedApprovals: TrustedApprovalBridge | undefined =
     typeof window === "undefined" ? undefined : window.ogb?.approvals,
-  currentBot?: BotAnnouncement,
-): Promise<BotAnnouncement> {
+  currentBot?: WireBot,
+): Promise<WireBot> {
   const {
     approvalMode,
     confirmFullAccess,
@@ -2892,7 +2447,7 @@ const StoreContext = createContext<{
   state: AppState;
   dispatch: React.Dispatch<Action>;
   /** Commit any debounced profile edits before an operation reads the bot. */
-  flushBotPatches: (botId: string) => Promise<BotAnnouncement | null>;
+  flushBotPatches: (botId: string) => Promise<WireBot | null>;
   /** Re-fetch engine availability — after an install, without a restart. */
   refreshInstances: (options?: { reportErrors?: boolean }) => Promise<void>;
   /** Explicit provider/network model discovery. */
@@ -2923,8 +2478,8 @@ function restoreBotSettingsSection(state: AppState): AppState {
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const taskWrites = useRef(new Map<string, { botId: string; updatesDefault: boolean; promise: Promise<BotAnnouncement>; execution: Promise<unknown>; patch: TaskUpdatePatch }>()).current;
-  const withTaskWrites = (bot: BotAnnouncement): BotAnnouncement => ({
+  const taskWrites = useRef(new Map<string, { botId: string; updatesDefault: boolean; promise: Promise<WireBot>; execution: Promise<unknown>; patch: TaskUpdatePatch }>()).current;
+  const withTaskWrites = <B extends WireBot>(bot: B): B => ({
     ...bot,
     tasks: bot.tasks?.map((task) => ({ ...task, ...taskPatchFields(taskWrites.get(task.threadId)?.patch ?? {}) })),
   });
@@ -2955,7 +2510,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         send: (botId, patch, signal, currentBot) =>
           persistBotUpdate(botId, patch, signal, api, window.ogb?.approvals, currentBot),
         reconcile: async (botId, signal) => {
-          const result: { bots: BotAnnouncement[] } = await api(`/api/bots?messages=${MESSAGE_PAGE_SIZE}`, { signal });
+          const result: { bots: WireBot[] } = await api(`/api/bots?messages=${MESSAGE_PAGE_SIZE}`, { signal });
           return result.bots.find((candidate) => candidate.id === botId) ?? null;
         },
         onAuthoritative: (bot, optimisticOverlay) => {
@@ -3665,7 +3220,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 threadId: action.threadId, threadOnly: true, refreshPermissions: true, acknowledgeLocalAuto,
               })
               : Promise.reject(new Error("This approval change requires the packaged desktop app"))
-            : api<{ bot: BotAnnouncement; levelChange?: LevelChangeResult }>(`/api/bots/${action.botId}/tasks/${action.threadId}`, {
+            : api<{ bot: WireBot; levelChange?: LevelChangeResult }>(`/api/bots/${action.botId}/tasks/${action.threadId}`, {
               method: "PATCH",
               body: JSON.stringify({ refreshPermissions: true, ...(acknowledgeLocalAuto ? { acknowledgeLocalAuto: true } : {}) }),
             }).then((result) => {
@@ -3679,7 +3234,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "followBotModel":
-          void api<{ bot: BotAnnouncement }>(`/api/bots/${action.botId}/threads/follow-model`, { method: "POST", body: "{}" })
+          void api<{ bot: WireBot }>(`/api/bots/${action.botId}/threads/follow-model`, { method: "POST", body: "{}" })
             .then(({ bot }) => rawDispatch({ type: "botPatched", bot: withTaskWrites(bot) }))
             .catch(showError);
           break;
@@ -3758,7 +3313,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             .catch((error) => { showError(error); action.onSettled?.(false); });
           break;
         case "deleteTask":
-          api<{ bot?: BotAnnouncement }>(`/api/bots/${action.botId}/tasks/${action.threadId}`, { method: "DELETE" })
+          api<{ bot?: WireBot }>(`/api/bots/${action.botId}/tasks/${action.threadId}`, { method: "DELETE" })
             .then((r) => r?.bot && dispatch({ type: "botPatched", bot: r.bot }))
             .catch(showError);
           break;
@@ -4060,7 +3615,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           rawDispatch({ type: "threadActive", threadId: frame.threadId, activeLeafId: frame.activeLeafId });
           break;
         case "bot": {
-          const bot = frame.bot as BotAnnouncement;
+          const bot = frame.bot as WireBot;
           // reading the selected chat clears its badge immediately: the
           // thread on screen, the one a switch is opening while it is under
           // way (this frame may be its own announcement), never one it leaves

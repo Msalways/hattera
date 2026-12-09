@@ -46,7 +46,7 @@ vi.mock("./DesktopCapabilities", async (importOriginal) => ({
 const { PlaceChip, usePlaceAvailability } = await import("./PlaceChip");
 afterAll(() => vi.unstubAllGlobals());
 
-const bot = {
+const bot = { avatarUrl: null, createdAt: 0,
   id: "bot",
   threadId: "thread",
   name: "Rio",

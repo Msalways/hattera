@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { initialState, reducer, type AppState, type Bot, type BotAnnouncement, type Message } from "@/state/store";
+import { initialState, reducer, type AppState, type Bot, type WireBot, type Message } from "@/state/store";
 import { botUnreadThreadIds, markBotRead } from "./folder-read";
 
-const owner: Bot = {
+const owner: Bot = { avatarUrl: null, createdAt: 0,
   id: "reviewer", threadId: "selected", name: "Reviewer", title: "", description: "", notifications: true,
   color: "green", unread: true, messages: [], modelSelection: { instanceId: "fake", model: "test" },
   tasks: [
@@ -34,7 +34,7 @@ describe("mark all bot conversations as read", () => {
     let state: AppState = { ...initialState, bots: [bot, other], selectedId: other.id,
       pendingQueued: { working: [{ queueId: "queued", text: "Follow up" }] } };
     const before = structuredClone(state);
-    let current: BotAnnouncement = { ...bot };
+    let current: WireBot = { ...bot };
     const request = vi.fn(async (_path: string, init?: RequestInit) => {
       const { threadId } = JSON.parse(String(init?.body));
       current = { ...current, unread: false, tasks: current.tasks!.map((task) => task.threadId === threadId ? { ...task, unread: false } : task) };

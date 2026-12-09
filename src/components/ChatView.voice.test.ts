@@ -27,7 +27,7 @@ vi.mock("./ApprovalModeSelector", () => ({ ApprovalModeSelector: (_props: Compon
 const { ChatView } = await import("./ChatView");
 afterAll(() => vi.unstubAllGlobals());
 
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "bot", threadId: "t1", name: "Pepper", title: "", description: "", color: "green",
   notifications: true, unread: false, busy: false, messages: [],
   modelSelection: { instanceId: "test", model: "profile-default" },

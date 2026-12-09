@@ -37,7 +37,7 @@ const messages: Message[] = [
   legacyReceipt("c_2", "error: rows with no region", "c_1"),
   { id: "answer", parentId: "c_2", at, role: "bot", kind: "text", text: "Two charts are in Data." },
 ];
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "pepper", threadId: "pepper-thread", name: "Pepper", title: "", description: "", color: "green",
   notifications: true, unread: false, busy: false, messages, activeLeafId: "answer", modelSelection: { instanceId: "test", model: "m" },
   tasks: [{ threadId: "pepper-thread", title: "Thread", createdAt: 1, busy: false, activity: "idle", modelSelection: { instanceId: "test", model: "m" }, approvalMode: "ask" }],
@@ -88,7 +88,7 @@ describe("a Data receipt in the transcript", () => {
 
   it("renders as the result chip in a room too", () => {
     const from: NonNullable<Message["from"]> = { botId: "pepper", name: "Pepper", color: "green" };
-    const group: Group = {
+    const group: Group = { working: false,
       id: "room", threadId: "room-thread", name: "Data review", memberIds: ["pepper"],
       defaultResponder: { kind: "member", botId: "pepper" }, bulletin: "", unread: false, createdAt: 1, setupCompletedAt: 1,
       messages: messages.map((message) => (message.role === "bot" ? { ...message, from } : message)),

@@ -83,7 +83,7 @@ const codex: InstanceInfo = {
 };
 
 function bot(instanceId: string, model: string): Bot {
-  return {
+  return { avatarUrl: null, createdAt: 0,
     id: "atlas", threadId: "thread-atlas", name: "Atlas", title: "", description: "", notifications: true,
     color: "green", unread: false, modelSelection: { instanceId, model }, messages: [],
   };

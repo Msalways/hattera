@@ -52,7 +52,7 @@ const { setPendingIntent } = await import("@/lib/cloud-intent");
 const { setLocale } = await import("@/lib/i18n");
 const { api } = await import("@/state/store");
 
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "bot", threadId: "selected", name: "Pepper", title: "", description: "", color: "green",
   notifications: true, unread: false, busy: false, messages: [],
   modelSelection: { instanceId: "test", model: "profile-default" },

@@ -10,7 +10,7 @@ vi.mock("react-dom", () => ({
 
 import { BotInstructionsDialog } from "./BotInstructionsDialog";
 
-const bot = (description: string): Bot => ({
+const bot = (description: string): Bot => ({ avatarUrl: null, createdAt: 0,
   id: "bot-1",
   threadId: "thread-1",
   name: "Scout",

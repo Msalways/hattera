@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
-import type { Bot, BotAnnouncement } from "./store";
+import { botStatePatch, createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
+import type { Bot, WireBot } from "./store";
 
-const bot = (overrides: Partial<Bot> = {}): Bot => ({
+const bot = (overrides: Partial<Bot> = {}): Bot => ({ avatarUrl: null, createdAt: 0,
   id: "bot-1",
   threadId: "thread-1",
   name: "Maus",
@@ -18,15 +18,15 @@ const bot = (overrides: Partial<Bot> = {}): Bot => ({
 });
 
 interface DeferredBot {
-  promise: Promise<BotAnnouncement>;
-  resolve: (value: BotAnnouncement) => void;
+  promise: Promise<WireBot>;
+  resolve: (value: WireBot) => void;
   reject: (error: Error) => void;
 }
 
 const deferredBot = (): DeferredBot => {
   let resolve!: DeferredBot["resolve"];
   let reject!: DeferredBot["reject"];
-  const promise = new Promise<BotAnnouncement>((onResolve, onReject) => {
+  const promise = new Promise<WireBot>((onResolve, onReject) => {
     resolve = onResolve;
     reject = onReject;
   });
@@ -155,12 +155,7 @@ describe("bot patch queue", () => {
     const queue = createBotPatchQueue({
       send: async (_botId, patch) => {
         sent.push(patch);
-        return bot({
-          ...patch,
-          computer: patch.computer ?? undefined,
-          connectorTools: patch.connectorTools ?? undefined,
-          connectorScopes: patch.connectorScopes ?? undefined,
-        });
+        return bot(botStatePatch(patch));
       },
       reconcile: async () => bot(),
       onAuthoritative: authoritative,
@@ -433,5 +428,17 @@ describe("bot patch queue", () => {
     await vi.advanceTimersByTimeAsync(400);
     await queue.flush("bot-1");
     expect(sent).toEqual([{ title: "still saves" }]);
+  });
+});
+
+describe("botStatePatch", () => {
+  it("turns every clearing null into the absent field bot state keeps", () => {
+    expect(botStatePatch({ computer: null, connectorTools: null, connectorScopes: null, browserProfile: null, mcpServers: null, name: "Maus" }))
+      .toEqual({ computer: undefined, connectorTools: undefined, connectorScopes: undefined, browserProfile: undefined, mcpServers: undefined, name: "Maus" });
+  });
+
+  it("keeps set values and drops the wire-only consent flags", () => {
+    expect(botStatePatch({ browserProfile: "work", mcpServers: [], acknowledgeLocalAuto: true, confirmFullAccess: true, applyToAllThreads: true }))
+      .toEqual({ browserProfile: "work", mcpServers: [] });
   });
 });

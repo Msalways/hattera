@@ -6,7 +6,7 @@ import type { Bot } from "@/state/store";
 import type { HistoryRow } from "./HistorySection";
 import { HistorySection } from "./HistorySection";
 
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "bot-1",
   threadId: "thread-1",
   name: "Scout",

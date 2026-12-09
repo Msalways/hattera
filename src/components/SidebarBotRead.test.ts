@@ -12,7 +12,7 @@ vi.mock("@/lib/interface-mode", async (original) => ({
   ...await original<typeof import("@/lib/interface-mode")>(), useShowThreads: () => false,
 }));
 
-const bot: Bot = { id: "reviewer", threadId: "selected", name: "Reviewer", title: "", description: "", color: "green",
+const bot: Bot = { avatarUrl: null, createdAt: 0, id: "reviewer", threadId: "selected", name: "Reviewer", title: "", description: "", color: "green",
   notifications: true, unread: true, messages: [], modelSelection: { instanceId: "fake", model: "test" },
   tasks: [
     { threadId: "selected", title: "Selected", createdAt: 1, unread: false },

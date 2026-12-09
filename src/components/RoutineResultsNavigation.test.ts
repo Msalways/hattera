@@ -26,7 +26,7 @@ const { initialState } = await import("@/state/store");
 const { EventDetails } = await import("./RoutineCalendarPage");
 const { ChatView } = await import("./ChatView");
 
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "runner", threadId: "execution", name: "Runner", title: "", description: "", color: "green",
   notifications: true, unread: false, busy: false, messages: [],
   modelSelection: { instanceId: "test", model: "test" },
@@ -36,7 +36,7 @@ const bot: Bot = {
     { threadId: "original-source", title: "Original conversation", createdAt: 0 },
   ],
 };
-const group: Group = {
+const group: Group = { working: false,
   id: "room", threadId: "current-room-thread", name: "Team", memberIds: [bot.id],
   createdAt: 0, messages: [], unread: false, defaultResponder: { kind: "mentions" }, bulletin: "",
   tasks: [

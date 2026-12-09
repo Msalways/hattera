@@ -67,7 +67,7 @@ describe("threadOpensUnread", () => {
 
 describe("the divider in the store", () => {
   const transcript = [line("u1", "user"), line("b2", "bot"), line("b3", "bot")];
-  const bot = (id: string, fields: Partial<Bot> = {}): Bot => ({
+  const bot = (id: string, fields: Partial<Bot> = {}): Bot => ({ avatarUrl: null, createdAt: 0,
     id, threadId: `${id}-a`, name: id, title: "", description: "", color: "green", notifications: true, unread: false,
     messages: transcript, modelSelection: { instanceId: "test", model: "m" },
     tasks: [{ threadId: `${id}-a`, title: "A", createdAt: 1 }, { threadId: `${id}-b`, title: "B", createdAt: 1 }],
@@ -75,7 +75,7 @@ describe("the divider in the store", () => {
   });
   const unreadTasks = (id: string, threadId: string, extra: object = {}) =>
     [{ threadId: `${id}-a`, title: "A", createdAt: 1 }, { threadId, title: "B", createdAt: 1, unread: true, ...extra }];
-  const room: Group = { id: "room", threadId: "room-t", name: "Room", memberIds: [], defaultResponder: { kind: "everyone" }, bulletin: "", unread: true, createdAt: 1, messages: transcript };
+  const room: Group = { working: false, id: "room", threadId: "room-t", name: "Room", memberIds: [], defaultResponder: { kind: "everyone" }, bulletin: "", unread: true, createdAt: 1, messages: transcript };
   const base: AppState = {
     ...initialState,
     selectedId: "other",

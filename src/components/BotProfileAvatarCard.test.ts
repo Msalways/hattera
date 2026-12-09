@@ -7,7 +7,7 @@ import { MASCOT_BODY_IDS, MASCOT_BODIES } from "../../shared/mascot-bodies";
 import { BotProfileAvatarCard } from "./BotProfileAvatarCard";
 
 function makeBot(overrides: Partial<Bot> = {}): Bot {
-  return {
+  return { avatarUrl: null, createdAt: 0,
     id: "bot-1",
     threadId: "thread-1",
     name: "Maus",

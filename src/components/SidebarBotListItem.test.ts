@@ -19,7 +19,7 @@ import { BotDeleteMenuItem, BotListItem, botConfirmCopy, botRowProps, currentArc
 import { endCall } from "@/lib/call";
 import { configureLiveMedia, resetLiveMedia, startLiveCall } from "@/lib/live-call-media";
 
-const bot = (overrides: Partial<Bot> = {}): Bot => ({
+const bot = (overrides: Partial<Bot> = {}): Bot => ({ avatarUrl: null, createdAt: 0,
   id: "atlas",
   threadId: "thread-atlas",
   name: "Atlas",

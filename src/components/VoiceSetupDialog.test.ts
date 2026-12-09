@@ -42,7 +42,7 @@ const { VoiceSetupDialog } = await import("./VoiceSetupDialog");
 const { VoiceSection } = await import("./bot-settings/VoiceSection");
 const { useBotSettingsDerived } = await import("./bot-settings/useBotSettingsDerived");
 
-const pepper: Bot = {
+const pepper: Bot = { avatarUrl: null, createdAt: 0,
   id: "pepper", threadId: "t", name: "Pepper", title: "", description: "", color: "green",
   notifications: true, unread: false, messages: [],
   modelSelection: { instanceId: "codex", model: "m" },

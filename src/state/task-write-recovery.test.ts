@@ -1,13 +1,13 @@
 import { createElement, type Dispatch } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { initialState, MESSAGE_PAGE_SIZE, StoreProvider, useStore, type Action, type BotAnnouncement } from "./store";
+import { initialState, MESSAGE_PAGE_SIZE, StoreProvider, useStore, type Action, type WireBot } from "./store";
 
 /** The snapshot path the store reconciles against: a bounded page, so a
  * settings recovery never pulls every transcript with it. */
 const SNAPSHOT = `/api/bots?messages=${MESSAGE_PAGE_SIZE}`;
 
-const bot: BotAnnouncement = {
+const bot: WireBot = { avatarUrl: null, createdAt: 0,
   id: "bot", threadId: "thread", name: "Fixture", title: "", description: "",
   notifications: true, unread: false, color: "green",
   modelSelection: { instanceId: "fake", model: "saved" },

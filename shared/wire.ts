@@ -520,6 +520,10 @@ export interface WireMessage {
   turnTerminal?: boolean;
   /** screen messages: a frame of the bot's computer (base64 image) */
   png?: string;
+  /** screen messages in a page or a live frame: the server holds the frame
+   * and serves it from `/api/threads/:threadId/messages/:id/image` instead
+   * of sending `png` (server/runtime.ts slimMessage). */
+  hasImage?: boolean;
   mime?: string;
   at: number;
   /** the message this one follows; null = thread root. */

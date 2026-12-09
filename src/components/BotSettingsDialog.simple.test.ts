@@ -88,7 +88,7 @@ function nodes(value: ReactNode): Node[] {
 }
 
 function makeBot(extra: Partial<Bot> = {}): Bot {
-  return {
+  return { avatarUrl: null, createdAt: 0,
     id: "scout", threadId: "thread-scout", name: "Scout", title: "Researcher", description: "", soul: "Be brief.",
     notifications: true, color: "green", unread: false, messages: [],
     modelSelection: { instanceId: "claude", model: "claude-opus-5-5" },

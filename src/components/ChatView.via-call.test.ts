@@ -31,7 +31,7 @@ afterAll(() => vi.unstubAllGlobals());
 const message = (id: string, text: string, extra: Partial<Message> = {}): Message =>
   ({ id, role: "user", kind: "text", text, at: 1_700_000_000_000, ...extra }) as Message;
 
-const bot = (messages: Message[]): Bot => ({
+const bot = (messages: Message[]): Bot => ({ avatarUrl: null, createdAt: 0,
   id: "bot", threadId: "t1", name: "Pepper", title: "", description: "", color: "green",
   notifications: true, unread: false, busy: false, messages,
   modelSelection: { instanceId: "test", model: "m" },

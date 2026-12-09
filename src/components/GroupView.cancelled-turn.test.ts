@@ -23,7 +23,7 @@ vi.mock("@/lib/analytics", () => ({ track: vi.fn() }));
 const { Transcript } = await import("./GroupView");
 
 const CANCELLED = "The request was cancelled by the client.";
-const room: Group = {
+const room: Group = { working: false,
   id: "room", threadId: "room-thread", name: "Launch", memberIds: ["lead"],
   defaultResponder: { kind: "member", botId: "lead" }, bulletin: "", unread: false,
   createdAt: 1, messages: [],

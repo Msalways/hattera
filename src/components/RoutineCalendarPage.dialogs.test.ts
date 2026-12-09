@@ -30,7 +30,7 @@ vi.mock("@/lib/analytics", () => ({ track: vi.fn() }));
 const { t } = await import("@/lib/i18n");
 const { EventDetails, PausedList } = await import("./RoutineCalendarPage");
 
-const bot = {
+const bot = { avatarUrl: null, createdAt: 0,
   id: "runner", threadId: "execution", name: "Runner", title: "", description: "", color: "green",
   notifications: true, unread: false, busy: false, messages: [],
   modelSelection: { instanceId: "test", model: "test" },

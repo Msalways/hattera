@@ -77,7 +77,7 @@ for (let turn = 0; turn < 3; turn++) {
 }
 const running = messages.at(-1)!;
 
-const profile = (id: string, extra: Partial<Bot> = {}): Bot => ({
+const profile = (id: string, extra: Partial<Bot> = {}): Bot => ({ avatarUrl: null, createdAt: 0,
   id, threadId: `${id}-thread`, name: id, title: "", description: "", color: "green",
   notifications: true, unread: false, busy: false, messages: [], modelSelection: { instanceId: "test", model: "m" },
   tasks: [{ threadId: `${id}-thread`, title: "Thread", createdAt: 1, busy: false, activity: "idle", modelSelection: { instanceId: "test", model: "m" }, approvalMode: "ask" }],
@@ -162,7 +162,7 @@ describe("chat transcript rows", () => {
   it("renders no row when this bot changes in a way no row shows", async () => {
     expect(await rowRendersAfter((current) => {
       const { messages: _transcript, ...frame } = current.bots.find((bot) => bot.id === "pepper")!;
-      return reducer(current, { type: "botPatched", bot: { ...frame, turnStartedAt: 5, tasks: frame.tasks?.map((task) => ({ ...task, updatedAt: 99 })) } });
+      return reducer(current, { type: "botPatched", bot: { ...frame, tasks: frame.tasks?.map((task) => ({ ...task, updatedAt: 99 })) } });
     })).toEqual({ botText: 0, userText: 0, toolChip: 0, speak: 0 });
   });
 

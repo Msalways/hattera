@@ -8,6 +8,7 @@ import { FailedTurnRow } from "../ChatView";
 import { botEngine, failedTurnCause } from "@/lib/failed-turn";
 import { cn } from "@/lib/cn";
 import { RoomRunCard } from "../RoomRunCard";
+import { mausColor } from "@/lib/mascot";
 
 /** One finished tool step in a room. Same pill the 1:1 chat uses, minus the
  * status glyph — a room reads as a conversation, not a build log. A chip
@@ -44,7 +45,7 @@ export function RoomToolChip({ message, roomId }: { message: Message; roomId?: s
           title={t("room.openBot", { name: comm.withName })}
           className="ui-pill"
         >
-          <BotAvatar bot={withBot ?? { name: comm.withName, color: comm.withColor }} state="happy" size={16} animated={false} />
+          <BotAvatar bot={withBot ?? { name: comm.withName, color: mausColor(comm.withColor) }} state="happy" size={16} animated={false} />
           <span className="max-w-[480px] truncate">{tool.name}</span>
           <ChevronRight size={13} />
         </button>
@@ -60,7 +61,7 @@ export function RoomToolChip({ message, roomId }: { message: Message; roomId?: s
           tool.ok === false && "text-danger",
         )}
       >
-        {comm && <BotAvatar bot={state.bots.find(b => b.id === comm.withBotId) ?? { name: comm.withName, color: comm.withColor }} state="happy" size={16} animated={false} />}
+        {comm && <BotAvatar bot={state.bots.find(b => b.id === comm.withBotId) ?? { name: comm.withName, color: mausColor(comm.withColor) }} state="happy" size={16} animated={false} />}
         <span className={cn("max-w-[480px] truncate", !comm && "font-mono")}>{tool.name}</span>
       </div>
     </div>

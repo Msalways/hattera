@@ -104,7 +104,7 @@ const many = (count: number): Option[] =>
   Array.from({ length: count }, (_, index) => ({ id: `model-${index + 1}`, label: `Model ${index + 1}` }));
 
 function bot(effort?: EffortLevel, instanceId = "claude", model = "claude-opus-5-5"): Bot {
-  return {
+  return { avatarUrl: null, createdAt: 0,
     id: "scout", threadId: "thread-scout", name: "Scout", title: "", description: "", notifications: true,
     color: "green", unread: false, messages: [],
     modelSelection: { instanceId, model, ...(effort ? { effort } : {}) },

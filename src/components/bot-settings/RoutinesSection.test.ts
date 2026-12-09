@@ -21,7 +21,7 @@ vi.mock("@/state/store", () => ({
 
 const { RoutinesSection } = await import("./RoutinesSection");
 
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "bot-1",
   threadId: "thread-1",
   name: "Scout",

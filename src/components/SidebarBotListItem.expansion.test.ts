@@ -38,7 +38,7 @@ vi.mock("@/lib/live-call-media", async (original) => {
 import { BotListItem, botRowProps, type BotRowProps } from "./Sidebar";
 import { forgetSearchDisclosuresForTests } from "@/lib/search-disclosure";
 
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "atlas", threadId: "current", name: "Atlas", title: "", description: "",
   notifications: true, color: "green", unread: false, modelSelection: { instanceId: "claude", model: "test" },
   messages: [{ id: "reply", role: "bot", kind: "text", text: "The latest reply", at: 1 }],

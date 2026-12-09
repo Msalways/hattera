@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Message } from "@/state/store";
 
 const fixture = vi.hoisted(() => ({ dispatch: vi.fn(), showThreads: true }));
-const scout: Bot = {
+const scout: Bot = { avatarUrl: null, createdAt: 0,
   id: "scout", threadId: "scout-main", name: "Scout", title: "", description: "", notifications: true,
   color: "green", unread: false, messages: [], modelSelection: { instanceId: "fake", model: "test" },
   tasks: [

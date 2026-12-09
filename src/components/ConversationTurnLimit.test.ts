@@ -12,7 +12,7 @@ const { StoreProvider } = await import("@/state/store");
 const { ConversationTurnLimit } = await import("./ConversationTurnLimit");
 afterAll(() => vi.unstubAllGlobals());
 
-const room = (tasks: Group["tasks"]): Group => ({
+const room = (tasks: Group["tasks"]): Group => ({ working: false,
   id: "room",
   threadId: "launch",
   name: "Launch",

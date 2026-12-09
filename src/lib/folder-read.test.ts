@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { initialState, reducer, type AppState, type Bot, type BotAnnouncement, type Message } from "@/state/store";
+import { initialState, reducer, type AppState, type Bot, type WireBot, type Message } from "@/state/store";
 import { folderUnreadThreadIds, markFolderRead } from "./folder-read";
 
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "maus", threadId: "elsewhere", name: "Maus", title: "", description: "", notifications: true,
   color: "green", unread: true, messages: [], modelSelection: { instanceId: "fake", model: "test" },
   projects: [{ id: "archive", name: "Archived" }, { id: "work", name: "Work" }],
@@ -33,13 +33,13 @@ describe("mark folder as read", () => {
     const owner = { ...bot, messages: [approval] };
     let state: AppState = { ...initialState, bots: [owner], selectedId: owner.id, pendingQueued: { "archive-waiting": [{ queueId: "queued", text: "Follow up" }] } };
     const before = structuredClone(state);
-    let current: BotAnnouncement = { ...owner };
+    let current: WireBot = { ...owner };
     const request = vi.fn(async (_path: string, init?: RequestInit) => {
       const { threadId } = JSON.parse(String(init?.body));
       current = { ...current, tasks: current.tasks!.map((task) => task.threadId === threadId ? { ...task, unread: false } : task) };
       return { bot: current };
     });
-    const onRead = vi.fn((updated: BotAnnouncement) => { state = reducer(state, { type: "botPatched", bot: updated }); });
+    const onRead = vi.fn((updated: WireBot) => { state = reducer(state, { type: "botPatched", bot: updated }); });
     await markFolderRead(owner, "archive", request, onRead);
 
     expect(request.mock.calls).toEqual([

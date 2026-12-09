@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Group, Message } from "@/state/store";
 const fixtureAt = Date.UTC(2026, 8, 7, 12);
-const avatarBots: Bot[] = ["Atlas", "Juniper"].map((name, i) => ({
+const avatarBots: Bot[] = ["Atlas", "Juniper"].map((name, i) => ({ createdAt: 0,
   id: name.toLowerCase(), threadId: "thread-" + name.toLowerCase(), name,
   title: "Test bot", description: "",
   notifications: false, color: i ? "purple" : "green", unread: false,
@@ -16,7 +16,7 @@ const avatarBots: Bot[] = ["Atlas", "Juniper"].map((name, i) => ({
 const receipt: Message = { id: "receipt", role: "bot", kind: "activity", at: fixtureAt,
   tool: { name: "Message from @Juniper", ok: true },
   comm: { withBotId: "juniper", withName: "Juniper", withColor: "purple", groupId: "fixture-dm" } };
-const avatarGroup: Group = {
+const avatarGroup: Group = { working: false,
   id: "fixture-room", threadId: "thread-room", name: "Group",
   memberIds: ["atlas", "juniper"], defaultResponder: { kind: "member", botId: "atlas" },
   bulletin: "", unread: false, createdAt: fixtureAt, setupCompletedAt: fixtureAt,

@@ -17,7 +17,7 @@ vi.mock("./DesktopCapabilities", () => ({
 
 import { botRowProps, PinnedBotCircle, PinnedCircleThreadSection } from "./Sidebar";
 
-const bot = (overrides: Partial<Bot> = {}): Bot => ({
+const bot = (overrides: Partial<Bot> = {}): Bot => ({ avatarUrl: null, createdAt: 0,
   id: "atlas",
   threadId: "thread-atlas",
   name: "Atlas",

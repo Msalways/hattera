@@ -9,7 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "../../shared/runtime-events";
 import type { ServerFrame } from "../../shared/wire";
-import type { AppState, BotAnnouncement } from "./store";
+import type { AppState, WireBot } from "./store";
 
 class FixtureEventSource {
   static opened: FixtureEventSource[] = [];
@@ -21,7 +21,7 @@ class FixtureEventSource {
   send(frame: object, id?: string) { this.onmessage?.({ data: JSON.stringify(frame), lastEventId: id }); }
 }
 
-const bot: BotAnnouncement = {
+const bot: WireBot = { avatarUrl: null, createdAt: 0,
   id: "bot", threadId: "thread", name: "Fixture", title: "", description: "",
   notifications: true, unread: false, color: "green",
   modelSelection: { instanceId: "fake", model: "m" },

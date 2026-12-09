@@ -11,7 +11,7 @@ vi.mock("@/state/store", async (importOriginal) => ({
 }));
 
 const { TaskPicker, BotActivityPicker, GroupTaskPicker } = await import("./TaskPicker");
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "pepper", name: "Pepper", color: "green", threadId: "current", title: "", description: "",
   notifications: true, unread: false, busy: true, messages: [], modelSelection: { instanceId: "fake", model: "fake" },
   tasks: [
@@ -66,7 +66,7 @@ describe("optional bot thread picker", () => {
 
   it("does not remove channel history controls", () => {
     fixture.showThreads = false;
-    const group: Group = { id: "team", name: "Team", threadId: "team-current", memberIds: [], defaultResponder: { kind: "everyone" }, bulletin: "", createdAt: 1, unread: false, messages: [],
+    const group: Group = { working: false, id: "team", name: "Team", threadId: "team-current", memberIds: [], defaultResponder: { kind: "everyone" }, bulletin: "", createdAt: 1, unread: false, messages: [],
       tasks: [{ threadId: "team-current", title: "Channel discussion", createdAt: 1 }] };
     expect(renderToStaticMarkup(createElement(GroupTaskPicker, { group }))).toContain('aria-label="All threads"');
   });

@@ -11,7 +11,7 @@ vi.mock("@/state/store", async (original) => ({
   useStore: () => ({ dispatch }),
 }));
 
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "maus", threadId: "current", name: "Maus", title: "", description: "", notifications: true,
   color: "green", unread: false, messages: [], modelSelection: { instanceId: "fake", model: "test" },
   projects: [{ id: "mail", name: "Email", emoji: "📬" }],

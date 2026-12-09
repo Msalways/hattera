@@ -14,7 +14,7 @@ vi.mock("@/lib/interface-mode", async (original) => ({
   useAdvancedMode: () => true,
 }));
 
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "maus", threadId: "idle", name: "Maus", title: "", description: "", notifications: true,
   color: "green", unread: true, busy: true, activity: "working", messages: [],
   modelSelection: { instanceId: "fake", model: "test" },
@@ -109,7 +109,7 @@ describe("sidebar bot threads", () => {
   });
 
   it("exposes group history through the same nested thread rows and All threads picker", () => {
-    const group: Group = { id: "team", threadId: "group-current", name: "Launch team", memberIds: [], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1, messages: [],
+    const group: Group = { working: false, id: "team", threadId: "group-current", name: "Launch team", memberIds: [], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1, messages: [],
       tasks: [{ threadId: "group-current", title: "Launch plan", createdAt: 3 }, { threadId: "group-old", title: "Previous review", createdAt: 2 }] };
     const markup = renderToStaticMarkup(createElement(StoreProvider, null, createElement(GroupThreadList, { group, selected: true })));
     expect(markup).toContain('aria-label="Launch team threads"');

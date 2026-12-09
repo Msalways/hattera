@@ -30,7 +30,7 @@ import {
   visibleNotificationThread,
   type AppState,
   type Bot,
-  type BotAnnouncement,
+  type WireBot,
   type ConfigStatusFrame,
   type Group,
   type Message,
@@ -92,7 +92,7 @@ describe("partial profile save responses", () => {
 
 describe("composer thread approval persistence", () => {
   it.each(["ask", "edits", "auto", "full", "custom"] as const)("saves %s through the scoped bridge and returns its committed state", async mode => {
-    const bot = { id: "bot", approvalMode: "ask", tasks: [{ threadId: "thread", approvalMode: mode }] } as BotAnnouncement;
+    const bot = { id: "bot", approvalMode: "ask", tasks: [{ threadId: "thread", approvalMode: mode }] } as WireBot;
     const bridge = { setMode: vi.fn().mockResolvedValue(bot) };
     const request = vi.fn();
     expect(await persistTaskApproval("bot", "thread", { approvalMode: mode, confirmFullAccess: true }, bridge, request)).toBe(bot);
@@ -114,7 +114,7 @@ describe("composer thread approval persistence", () => {
 });
 
 describe("independent bot threads", () => {
-  const bot: Bot = {
+  const bot: Bot = { avatarUrl: null, createdAt: 0,
     id: "thread-bot", threadId: "first", name: "Maus", title: "Helper", description: "",
     notifications: true, color: "green", unread: true, busy: true, activity: "waiting-on-you",
     modelSelection: { instanceId: "default", model: "default-model" }, approvalMode: "ask", alwaysAllow: [],
@@ -371,7 +371,7 @@ describe("Settings opened on the phone pairing", () => {
 });
 
 describe("connector grants persistence", () => {
-  const announcement = () => ({
+  const announcement = (): WireBot => ({ avatarUrl: null, createdAt: 0,
     id: "bot-1",
     threadId: "thread-1",
     name: "Maus",
@@ -404,7 +404,7 @@ describe("connector grants persistence", () => {
 });
 
 describe("trusted approval-mode persistence", () => {
-  const announcement = (approvalMode: Bot["approvalMode"] = "ask") => ({
+  const announcement = (approvalMode: Bot["approvalMode"] = "ask"): WireBot => ({ avatarUrl: null, createdAt: 0,
     id: "bot-1",
     threadId: "thread-1",
     name: "Maus",
@@ -491,8 +491,8 @@ describe("trusted approval-mode persistence", () => {
   });
 
   it("revokes a trusted mode that completes after its save was cancelled", async () => {
-    let finishFull!: (bot: BotAnnouncement) => void;
-    const lateFull = new Promise<BotAnnouncement>((resolve) => {
+    let finishFull!: (bot: WireBot) => void;
+    const lateFull = new Promise<WireBot>((resolve) => {
       finishFull = resolve;
     });
     const calls: string[] = [];
@@ -519,8 +519,8 @@ describe("trusted approval-mode persistence", () => {
   });
 
   it("revokes a late Custom-to-Full grant when a newer save supersedes it", async () => {
-    let finishFull!: (bot: BotAnnouncement) => void;
-    const lateFull = new Promise<BotAnnouncement>((resolve) => {
+    let finishFull!: (bot: WireBot) => void;
+    const lateFull = new Promise<WireBot>((resolve) => {
       finishFull = resolve;
     });
     const calls: string[] = [];
@@ -885,7 +885,7 @@ describe("notification routing", () => {
   describe("openBot", () => {
     // This window last opened "routine-report" from its activity row; the
     // person last wrote in "later-chat", the bot's main thread.
-    const bot: Bot = {
+    const bot: Bot = { avatarUrl: null, createdAt: 0,
       id: "bot-1", threadId: "routine-report", mainThreadId: "later-chat", name: "Scout", title: "", description: "", color: "green",
       notifications: true, unread: true, modelSelection: { instanceId: "test", model: "test" }, messages: [],
       tasks: [
@@ -1035,7 +1035,7 @@ describe("config status frames", () => {
 
 describe("task rename", () => {
   it("updates the task title in local state immediately", () => {
-    const bot = {
+    const bot = { avatarUrl: null, createdAt: 0,
       id: "echo",
       threadId: "t1",
       name: "Echo",
@@ -1060,7 +1060,7 @@ describe("task rename", () => {
   });
 
   it("updates a channel task title in local state immediately", () => {
-    const group = {
+    const group = { working: false,
       id: "room",
       threadId: "room-task-1",
       name: "Launch",
@@ -1114,7 +1114,7 @@ describe("onboarding quiz", () => {
     subtitle: "Pick whatever's closest; we can always expand from there.",
     options: ["Work & projects"],
   };
-  const bot = {
+  const bot = { avatarUrl: null, createdAt: 0,
     id: "echo",
     threadId: "t1",
     name: "Echo",
@@ -1176,7 +1176,7 @@ describe("onboarding quiz", () => {
 
 describe("optimistic sent messages", () => {
   const root: Message = { id: "root", role: "bot", kind: "text", text: "Ready", at: 1 };
-  const bot: Bot = {
+  const bot: Bot = { avatarUrl: null, createdAt: 0,
     id: "preview-bot",
     threadId: "preview-thread",
     name: "Preview",
@@ -1297,7 +1297,7 @@ describe("optimistic sent messages", () => {
   });
 
   it("uses the same immediate reconciliation for a channel", () => {
-    const group: Group = {
+    const group: Group = { working: false,
       id: "preview-room",
       threadId: "preview-room-thread",
       name: "Preview room",
@@ -1342,7 +1342,7 @@ describe("optimistic sent messages", () => {
 
 describe("cross-client bot creation", () => {
   it("adds an announced bot before its greeting frames arrive", () => {
-    const announced = {
+    const announced = { avatarUrl: null, createdAt: 0,
       id: "phone-bot",
       threadId: "phone-thread",
       name: "Scout",
@@ -1468,7 +1468,7 @@ describe("canonical message races", () => {
       at: 2,
       parentId: sent.id,
     } satisfies Message;
-    const bot = {
+    const bot = { avatarUrl: null, createdAt: 0,
       id: "race-bot",
       threadId: "race-thread",
       name: "Race",
@@ -1497,7 +1497,7 @@ describe("canonical message races", () => {
 
 describe("computer destination announcements", () => {
   it.each(["botPatched", "taskSwitched", "botPatchedSwitch"] as const)("clears the old target on Auto via %s", (kind) => {
-    const bot: Bot = {
+    const bot: Bot = { avatarUrl: null, createdAt: 0,
       id: "computer-bot", threadId: "computer-thread", name: "Ziggy", title: "", description: "",
       notifications: true, color: "green", unread: false,
       modelSelection: { instanceId: "codex", model: "default" }, computer: "browser",
@@ -1515,7 +1515,7 @@ describe("computer destination announcements", () => {
 
 describe("tool selection announcements", () => {
   it.each(["botPatched", "taskSwitched", "botPatchedSwitch"] as const)("clears the saved restriction when the server returns to all tools via %s", kind => {
-    const bot: Bot = { id: "scoped", threadId: "old", name: "Scope fixture", title: "", description: "",
+    const bot: Bot = { avatarUrl: null, createdAt: 0, id: "scoped", threadId: "old", name: "Scope fixture", title: "", description: "",
       notifications: false, color: "green", unread: false, modelSelection: { instanceId: "pi", model: "local" },
       toolScope: { allow: [] }, messages: [] };
     const { toolScope: _scope, ...announcement } = bot;
@@ -1528,7 +1528,7 @@ describe("tool selection announcements", () => {
 });
 
 describe("teammate wait announcements", () => {
-  const waiting: Bot = {
+  const waiting: Bot = { avatarUrl: null, createdAt: 0,
     id: "wait-bot", threadId: "wait-thread", name: "Scooter", title: "", description: "",
     notifications: true, color: "green", unread: false,
     modelSelection: { instanceId: "codex", model: "default" }, busy: true, activity: "working", waitingForTeammates: true,
@@ -1561,8 +1561,8 @@ describe("teammate wait announcements", () => {
 });
 
 describe("browser profile announcements", () => {
-  it.each([undefined, null, "guest", "another-profile"])("replaces an old shared profile with %s without losing chat", (profile) => {
-    const bot: Bot = {
+  it.each([undefined, "guest", "another-profile"])("replaces an old shared profile with %s without losing chat", (profile) => {
+    const bot: Bot = { avatarUrl: null, createdAt: 0,
       id: "browser-bot", threadId: "browser-thread", name: "Pepper", title: "", description: "",
       notifications: true, color: "green", unread: false,
       modelSelection: { instanceId: "codex", model: "default" }, browserProfile: "old-profile",
@@ -1578,7 +1578,7 @@ describe("browser profile announcements", () => {
 });
 
 describe("section Chiefs", () => {
-  const bot = (id: string, section: string, chiefOfStaff = false) => ({
+  const bot = (id: string, section: string, chiefOfStaff = false) => ({ avatarUrl: null as string | null, createdAt: 0,
     id,
     threadId: `thread-${id}`,
     name: id,
@@ -1615,7 +1615,7 @@ describe("section Chiefs", () => {
   it("atomically removes a deleted team and its assignments before SSE arrives", () => {
     const member = { ...bot("member", "Delivery"), messages: [] };
     const other = { ...bot("other", "Personal"), messages: [] };
-    const group = { id: "group", threadId: "thread", section: "Delivery", name: "Review", memberIds: [], defaultResponder: { kind: "mentions" }, createdAt: 1, bulletin: "", messages: [], unread: false } satisfies Group;
+    const group = { id: "group", working: false, threadId: "thread", section: "Delivery", name: "Review", memberIds: [], defaultResponder: { kind: "mentions" }, createdAt: 1, bulletin: "", messages: [], unread: false } satisfies Group;
     const next = reducer({ ...initialState, bots: [member, other], groups: [group], sections: ["Delivery", "Personal"] },
       { type: "sectionDeleted", section: "Delivery", sections: ["Personal"] });
     expect(next.sections).toEqual(["Personal"]);
@@ -1634,7 +1634,7 @@ describe("section Chiefs", () => {
   });
 
   it("clears full group membership without treating a partial patch as a move", () => {
-    const group = { id: "group", threadId: "thread", section: "Delivery", name: "Review", memberIds: [], defaultResponder: { kind: "mentions" }, createdAt: 1, bulletin: "", messages: [], unread: false } satisfies Group;
+    const group = { id: "group", working: false, threadId: "thread", section: "Delivery", name: "Review", memberIds: [], defaultResponder: { kind: "mentions" }, createdAt: 1, bulletin: "", messages: [], unread: false } satisfies Group;
     const state = { ...initialState, groups: [group] };
     expect(reducer(state, { type: "groupPatched", group: { id: group.id, unread: true } }).groups[0].section).toBe("Delivery");
     const { section: _oldSection, ...announcement } = group;
@@ -1693,7 +1693,7 @@ describe("section Chiefs", () => {
 });
 
 describe("pending queued chip", () => {
-  const bot = {
+  const bot = { avatarUrl: null, createdAt: 0,
     id: "b1",
     threadId: "t1",
     name: "Ada",
@@ -1871,7 +1871,7 @@ describe("pending queued chip", () => {
   });
 
   it("restores a queued sibling on reload and preserves group-local queues", () => {
-    const group: Group = { id: "team", name: "Team", threadId: "team-thread", memberIds: [], createdAt: 1,
+    const group: Group = { working: false, id: "team", name: "Team", threadId: "team-thread", memberIds: [], createdAt: 1,
       defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, messages: [] };
     const state = { ...initialState, groups: [group], pendingQueued: { "team-thread": [{ queueId: "team-q", text: "team work" }] } };
     const queues = { sibling: [{ queueId: "sibling-q", text: "waiting after refresh", reason: "capacity" as const }] };
@@ -2317,7 +2317,7 @@ describe("bot settings section", () => {
       bot: { ...bot, id: "bot-b", threadId: "thread-b" },
     });
     const room = {
-      id: "room-1", name: "Room", threadId: "room-thread", memberIds: [], createdAt: 1,
+      id: "room-1", name: "Room", threadId: "room-thread", memberIds: [], createdAt: 1, working: false,
       defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, messages: [],
     } as Group;
     state = {
@@ -2468,7 +2468,7 @@ describe("live config frames", () => {
 
 describe("conversation model variant discoveries", () => {
   const selection = { instanceId: "opencode", model: "provider/model", variant: "minimal" };
-  const owner: Bot = { id: "owner", threadId: "first", name: "Owner", title: "", description: "", notifications: true,
+  const owner: Bot = { avatarUrl: null, createdAt: 0, id: "owner", threadId: "first", name: "Owner", title: "", description: "", notifications: true,
     color: "green", unread: false, modelSelection: selection, messages: [],
     tasks: ["first", "second"].map((threadId) => ({ threadId, title: threadId, createdAt: 1, modelSelection: selection })) };
   const start = () => ({ ...initialState, bots: [owner], instances: [{ instanceId: "opencode", driverKind: "opencodeGo", displayName: "OpenCode",
@@ -2697,7 +2697,7 @@ describe("live call state", () => {
 });
 
 describe("restoring the open conversation", () => {
-  const bot = (id: string, extra: Partial<Bot> = {}): Bot => ({
+  const bot = (id: string, extra: Partial<Bot> = {}): Bot => ({ avatarUrl: null, createdAt: 0,
     id,
     threadId: `${id}-thread`,
     name: id,
@@ -2712,7 +2712,7 @@ describe("restoring the open conversation", () => {
   });
   const first = bot("bot-1");
   const second = bot("bot-2");
-  const room: Group = {
+  const room: Group = { working: false,
     id: "room-1", name: "Room", threadId: "room-thread", memberIds: [], createdAt: 1,
     defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, messages: [],
   };

@@ -117,7 +117,7 @@ function open(app: { bridge: Bridge; desktop: Desktop }) {
   cacheDesktopCapabilities(app.desktop.capabilities);
 }
 
-const ada: Bot = {
+const ada: Bot = { avatarUrl: null, createdAt: 0,
   id: "ada", threadId: "thread-ada", name: "Ada", title: "", description: "", color: "green",
   notifications: true, unread: false, messages: [], voice: "voice-1",
   modelSelection: { instanceId: "claude", model: "m" },

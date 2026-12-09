@@ -65,7 +65,7 @@ describe("RoomToolChip", () => {
 });
 
 describe("room header", () => {
-  const room: Group = {
+  const room: Group = { working: false,
     id: "room", threadId: "room-thread", name: "Launch planning", memberIds: [],
     defaultResponder: { kind: "member", botId: "atlas" }, bulletin: "", unread: false,
     createdAt: 1, setupCompletedAt: 1, messages: [],

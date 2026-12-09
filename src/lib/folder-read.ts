@@ -1,4 +1,4 @@
-import type { Bot, BotAnnouncement } from "@/state/store";
+import type { Bot, WireBot } from "@/state/store";
 
 type FolderBot = Pick<Bot, "id" | "threadId" | "unread" | "tasks">;
 
@@ -21,8 +21,8 @@ export function folderUnreadThreadIds(bot: FolderBot, projectId: string): string
 export async function markFolderRead(
   bot: FolderBot,
   projectId: string,
-  request: (path: string, init?: RequestInit) => Promise<{ bot: BotAnnouncement }>,
-  onRead: (bot: BotAnnouncement) => void,
+  request: (path: string, init?: RequestInit) => Promise<{ bot: WireBot }>,
+  onRead: (bot: WireBot) => void,
 ): Promise<void> {
   await markThreadsRead(bot.id, folderUnreadThreadIds(bot, projectId), request, onRead);
 }
@@ -31,8 +31,8 @@ export async function markFolderRead(
  * confirmed read is applied before the next request, even if a later one fails. */
 export async function markBotRead(
   bot: FolderBot,
-  request: (path: string, init?: RequestInit) => Promise<{ bot: BotAnnouncement }>,
-  onRead: (bot: BotAnnouncement) => void,
+  request: (path: string, init?: RequestInit) => Promise<{ bot: WireBot }>,
+  onRead: (bot: WireBot) => void,
 ): Promise<void> {
   await markThreadsRead(bot.id, botUnreadThreadIds(bot), request, onRead);
 }
@@ -40,8 +40,8 @@ export async function markBotRead(
 async function markThreadsRead(
   botId: string,
   threadIds: readonly string[],
-  request: (path: string, init?: RequestInit) => Promise<{ bot: BotAnnouncement }>,
-  onRead: (bot: BotAnnouncement) => void,
+  request: (path: string, init?: RequestInit) => Promise<{ bot: WireBot }>,
+  onRead: (bot: WireBot) => void,
 ): Promise<void> {
   for (const threadId of threadIds) {
     const result = await request(`/api/bots/${botId}/read`, {

@@ -23,7 +23,7 @@ vi.mock("@/lib/cloud-guest", () => ({ useCanWriteIn: () => true }));
 const { Sidebar } = await import("./Sidebar");
 const { BotEditorStore, initialState } = await import("@/state/store");
 const { setLocale } = await import("@/lib/i18n");
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "pepper", name: "Pepper", threadId: "current", title: "", description: "", color: "green", unread: false,
   notifications: true, messages: [], modelSelection: { instanceId: "test", model: "test" }, cwd: "/projects/default",
   tasks: [{ threadId: "current", title: "Current thread", createdAt: 1 }],

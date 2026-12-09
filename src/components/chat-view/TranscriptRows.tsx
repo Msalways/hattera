@@ -4,7 +4,7 @@ import { useShowThreads } from "@/lib/thread-preferences";
 import { ChevronRight } from "lucide-react";
 import { api, useStore, openNotificationTarget, type Bot, type Message } from "@/state/store";
 import { BotAvatar } from "../Avatar";
-import { normalizeState } from "@/lib/mascot";
+import { mausColor, normalizeState } from "@/lib/mascot";
 import { type PeerLine } from "@/lib/peer-message";
 import { ThreadChip } from "../ThreadChip";
 import { ToolActivity } from "../ToolActivity";
@@ -64,7 +64,7 @@ export const ActivityChip = memo(function ActivityChip({ message, place = "auto"
           title={t("chat.openConversationWith", { name: comm.withName })}
           className="ui-pill"
         >
-          <BotAvatar bot={withBot ?? { name: comm.withName, color: comm.withColor }} state="happy" size={16} animated={false} />
+          <BotAvatar bot={withBot ?? { name: comm.withName, color: mausColor(comm.withColor) }} state="happy" size={16} animated={false} />
           <span className="max-w-[480px] truncate">{tool.name}</span>
           <ChevronRight size={13} />
         </button>

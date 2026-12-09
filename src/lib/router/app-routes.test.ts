@@ -2,11 +2,11 @@ import { describe, expect, it } from "vitest";
 import { initialState, reducer, type AppState, type Bot, type Group } from "@/state/store";
 import { routeForNotification, routeOfState } from "./app-routes";
 
-const scout: Bot = {
+const scout: Bot = { avatarUrl: null, createdAt: 0,
   id: "scout", threadId: "s1", name: "Scout", title: "", description: "", notifications: true, color: "green", unread: false,
   messages: [], modelSelection: { instanceId: "fake", model: "m" }, tasks: [{ threadId: "s1", title: "1", createdAt: 1 }, { threadId: "s2", title: "2", createdAt: 2 }],
 };
-const standup: Group = {
+const standup: Group = { working: false,
   id: "standup", threadId: "r1", name: "Standup", memberIds: ["scout"], defaultResponder: { kind: "everyone" }, bulletin: "",
   unread: false, createdAt: 1, messages: [], tasks: [{ threadId: "r1", title: "1", createdAt: 1 }, { threadId: "r2", title: "2", createdAt: 2 }],
 };
