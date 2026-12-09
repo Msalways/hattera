@@ -33,4 +33,23 @@ describe("readServerFrame", () => {
     expect(readServerFrame({ kind: "config", box: { configured: false } }, report)).toBeNull();
     expect(report).toHaveBeenCalledTimes(1);
   });
+
+  it("checks shapes in development and tests by default", () => {
+    expect(import.meta.env.DEV).toBe(true);
+  });
+
+  describe("in a production build (no shape check)", () => {
+    it("passes a known kind through even when its shape drifts, so a strict schema never drops a real update", () => {
+      const report = vi.fn();
+      const frame = { kind: "message", threadId: "thread", message: { id: "m1", role: "bot" } };
+      expect(readServerFrame(frame, report, false)).toBe(frame);
+      expect(report).not.toHaveBeenCalled();
+    });
+
+    it("still reports and drops a kind the app's stream does not have", () => {
+      const report = vi.fn();
+      expect(readServerFrame({ kind: "run.changed" }, report, false)).toBeNull();
+      expect(report.mock.calls[0]![0].kind).toBe("run.changed");
+    });
+  });
 });
