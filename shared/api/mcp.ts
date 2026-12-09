@@ -3,7 +3,7 @@
 import { z } from "zod";
 import { route } from "./contract.ts";
 
-/** A server this computer starts (a command) or one reached at a URL —
+/** A server this computer starts (a command) or one reached at a URL:
  * the two shapes the server stores. Secrets arrive as names only. */
 export interface StdioMcpListing {
   name: string;

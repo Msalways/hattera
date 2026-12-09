@@ -9,7 +9,7 @@ import type { ModelVariantOption } from "../runtime-events.ts";
 import type { EffortLevel } from "../wire.ts";
 import { route } from "./contract.ts";
 
-/** How an engine gets installed — declared by its driver, mirrors
+/** How an engine gets installed, as declared by its driver, mirrors
  * EngineInstall in server/contracts.ts. Absent for engines that need no
  * local binary. `command` omits platforms that have no one-liner. */
 export interface EngineInstall {
@@ -26,7 +26,7 @@ export interface EngineInstall {
   settings?: "connections";
 }
 
-/** One row of GET /api/instances — the model picker's data. */
+/** One row of GET /api/instances: the model picker's data. */
 export interface InstanceInfo {
   /** Public setup defaults only; credentials are write-only. */
   accountSetup?: { region?: string; model?: string; url?: string; form?: ProviderAccountForm };
@@ -85,13 +85,13 @@ export interface InstanceInfo {
      * bot's active conversation. */
     approvalReview?: boolean;
   };
-  /** `custom` agents sit below the rail divider — no subscription catalog. */
+  /** `custom` agents sit below the rail divider: no subscription catalog. */
   access?: "subscription" | "custom" | "api";
   /** `signOut`: the browser may remove the stored sign-in to switch accounts. */
   authentication?: { method: "device-code" | "paste-code" | "browser" | "browser-pkce"; methods?: ("device-code" | "browser-pkce")[]; signOut?: boolean };
   install?: EngineInstall;
   runtimeRemoval?: { key: string; removed: boolean; managed: boolean; restoreAvailable: boolean; accounts: number };
-  /** Configured CLI path override — set ONLY when the user overrode it;
+  /** Configured CLI path override, set ONLY when the user overrode it;
    * absent means the driver default is in effect. */
   cli?: string;
   /** Driver's default binary name (e.g. "claude"). */

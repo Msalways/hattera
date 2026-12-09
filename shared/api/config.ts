@@ -28,7 +28,7 @@ export interface OnboardingStatus {
   firstTurnAt?: string;
 }
 
-/** GET /api/config — configured flags only; secrets are never echoed. */
+/** GET /api/config: configured flags only; secrets are never echoed. */
 export interface ConfigStatus {
   xai?: { configured: boolean };
   mistral?: { configured: boolean };
@@ -113,7 +113,7 @@ export interface ConfigStatus {
     xaiConfigured?: boolean;
     customKeyConfigured?: boolean;
   };
-  /** who's using the app — collected in onboarding, shown in the sidebar */
+  /** who's using the app, collected in onboarding, shown in the sidebar */
   profile?: { name: string; email: string; aboutMe?: string };
   /** UI language override; "" (or absent) follows the system language. */
   language?: string;
