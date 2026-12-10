@@ -246,22 +246,21 @@ describe("sidebar glass head and foot", () => {
 });
 
 describe("sidebar foot in Simple mode", () => {
-  it.each(["comfortable", "compact"] as const)("keeps only the profile row, with Apps at its end (%s)", (density) => {
+  // Simple hides numbers and diagnostics, never places (ui-plan principle 2).
+  it.each(["comfortable", "compact"] as const)("keeps Routines, Triggers and Team map, with Apps at the profile row's end (%s)", (density) => {
     fixture.advanced = false;
     fixture.density = density;
     const html = render();
     const foot = html.indexOf('data-glass-bar="bottom"');
-    expect(html).not.toContain('data-sidebar-nav="routines"');
-    expect(html).not.toContain('data-sidebar-nav="triggers"');
+    for (const id of ["routines", "triggers", "team-map"]) expect(html.indexOf(`data-sidebar-nav="${id}"`), id).toBeGreaterThan(foot);
     expect(html.match(/data-sidebar-nav="apps"/g)).toHaveLength(1);
     expect(html.indexOf('data-sidebar-nav="apps"')).toBeGreaterThan(foot);
   });
 
-  it("keeps Routines and Triggers in Advanced mode, and still one Apps", () => {
+  it("keeps the same places in Advanced mode, and still one Apps", () => {
     fixture.advanced = true;
     const html = render();
-    expect(html).toContain('data-sidebar-nav="routines"');
-    expect(html).toContain('data-sidebar-nav="triggers"');
+    for (const id of ["routines", "triggers", "team-map"]) expect(html).toContain(`data-sidebar-nav="${id}"`);
     expect(html.match(/data-sidebar-nav="apps"/g)).toHaveLength(1);
   });
 });

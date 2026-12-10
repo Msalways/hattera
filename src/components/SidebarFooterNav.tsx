@@ -1,15 +1,15 @@
 // The places at the foot of the sidebar, as direct rows: Routines (the
-// Automations page) and Triggers, then Team map in Advanced mode. They used
-// to hide behind a hover "Tools" menu; a row each is one click instead of a
-// hover and a click. Simple mode keeps none of them: scheduling and webhooks
-// are builder tools. Apps sits beside the profile (SidebarAppsButton), except
-// on the avatars-only rail, where it stays a row just above the avatar.
+// Automations page), Triggers and Team map. They used to hide behind a hover
+// "Tools" menu; a row each is one click instead of a hover and a click.
+// Simple mode shows the same places: it hides numbers and diagnostics, never
+// a feature (ui-plan principle 2). Apps sits beside the profile
+// (SidebarAppsButton), except on the avatars-only rail, where it stays a row
+// just above the avatar.
 import { CalendarDays, Network, Puzzle, Zap } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
-import { useAdvancedMode } from "@/lib/interface-mode";
 import { isRoutineProblemRun } from "@/lib/routines";
 import type { SidebarDensity } from "@/lib/sidebar-preferences";
 import { useStore } from "@/state/store";
@@ -96,18 +96,13 @@ export function SidebarFooterNav({
   onToggleCollapsed?: () => void;
 }) {
   const { state, dispatch } = useStore();
-  const advanced = useAdvancedMode();
   const iconsOnly = density === "icons";
   const iconSize = iconsOnly ? 20 : 18;
   const tone = (active: boolean) => (active ? "text-accent" : "text-ink-secondary");
   const routinesNeedYou = state.routineRuns.some((run) => isRoutineProblemRun(run) && !run.seenAt);
-  // Simple mode on a full-width sidebar has no rows left: draw nothing, so
-  // the profile row is the foot's first line.
-  if (!advanced && !iconsOnly) return null;
-
   const rows = (
     <>
-      {advanced && <NavRow
+      <NavRow
         id="routines"
         label={t("sidebar.nav.routines")}
         tourId="nav-automations"
@@ -116,15 +111,15 @@ export function SidebarFooterNav({
         attention={routinesNeedYou}
         icon={(active) => <CalendarDays size={iconSize} className={tone(active)} />}
         onClick={() => dispatch({ type: "showRoutines" })}
-      />}
-      {advanced && <NavRow
+      />
+      <NavRow
         id="triggers"
         label={t("sidebar.nav.triggers")}
         iconsOnly={iconsOnly}
         active={state.triggersOpen}
         icon={(active) => <Zap size={iconSize} className={tone(active)} />}
         onClick={() => dispatch({ type: "toggleTriggers", open: true })}
-      />}
+      />
       {iconsOnly && <NavRow
         id="apps"
         label={t("sidebar.nav.apps")}
@@ -134,17 +129,15 @@ export function SidebarFooterNav({
         icon={(active) => <Puzzle size={iconSize} className={tone(active)} />}
         onClick={() => dispatch({ type: "togglePlugins", open: true })}
       />}
-      {advanced && (
-        <NavRow
-          id="team-map"
-          label={t("sidebar.nav.teamMap")}
-          tourId="team-tools"
-          iconsOnly={iconsOnly}
-          active={state.activeView === "team-map"}
-          icon={(active) => <Network size={iconSize} className={tone(active)} />}
-          onClick={() => dispatch({ type: "showTeamMap" })}
-        />
-      )}
+      <NavRow
+        id="team-map"
+        label={t("sidebar.nav.teamMap")}
+        tourId="team-tools"
+        iconsOnly={iconsOnly}
+        active={state.activeView === "team-map"}
+        icon={(active) => <Network size={iconSize} className={tone(active)} />}
+        onClick={() => dispatch({ type: "showTeamMap" })}
+      />
     </>
   );
 

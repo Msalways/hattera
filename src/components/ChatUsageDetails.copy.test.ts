@@ -37,15 +37,32 @@ async function open(advanced: boolean) {
 }
 
 describe("Usage panel copy", () => {
-  it("Advanced off: plain Usage title and description, no context or ledger sections", async () => {
+  it("Advanced off: plain Usage title, the context meter in words without numbers, no ledger", async () => {
     const dialog = await open(false);
     expect(dialog.querySelector("h2")!.textContent).toBe("chat.usage.details.titleSimple");
-    expect(dialog.textContent).toContain("chat.usage.details.subtitleSimple");
-    expect(dialog.textContent).not.toContain("chat.usage.details.title\"");
-    expect(dialog.textContent).not.toContain("chat.usage.details.subtitle" + "chat");
-    expect(dialog.textContent).not.toContain("contextOccupancy");
+    expect(dialog.textContent).toContain("chat.usage.details.subtitleSimpleContext");
+    expect(dialog.textContent).toContain("chat.usage.details.contextOccupancy");
+    expect(dialog.textContent).toContain("chat.usage.contextLevel.filling");
+    expect(dialog.querySelector('[role="meter"]')).not.toBeNull();
+    expect(dialog.textContent).not.toContain("contextUsed:");
+    expect(dialog.textContent).not.toMatch(/\d+%/);
     expect(dialog.textContent).not.toContain("ledger");
     expect(container.querySelector("button")!.getAttribute("aria-label")).toBe("chat.usage.details.openAriaSimple");
+  });
+
+  it("draws the context ring on the entry in both modes; only Advanced adds the number", async () => {
+    await open(false);
+    const simple = container.querySelector('[data-testid="chat-usage-entry"]')!;
+    expect(simple.querySelector("[data-context-ring]")).not.toBeNull();
+    expect(simple.textContent).not.toMatch(/\d+%/);
+    expect(simple.textContent).toContain("chat.usage.contextLevel.filling");
+    act(() => { root.unmount(); });
+    container.remove();
+    document.body.innerHTML = "";
+    await open(true);
+    const advanced = container.querySelector('[data-testid="chat-usage-entry"]')!;
+    expect(advanced.querySelector("[data-context-ring]")).not.toBeNull();
+    expect(advanced.textContent).toContain('chat.usage.contextShort:{"value":"50%"}');
   });
 
   it("Advanced on: Context & usage with the context-used line and its explanation", async () => {

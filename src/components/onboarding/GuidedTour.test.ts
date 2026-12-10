@@ -12,7 +12,6 @@ vi.mock("@/state/store", () => ({
   api: vi.fn(async () => ({})),
   useStore: () => ({ state: store.state, dispatch: vi.fn() }),
 }));
-vi.mock("@/lib/interface-mode", () => ({ readAdvancedMode: () => true }));
 vi.mock("./Spotlight", () => ({
   Spotlight: ({ children, secondary }: { children: ReactNode; secondary?: { label: string; onClick: () => void } }) =>
     createElement("div", { "data-testid": "tip" }, children, secondary && createElement("button", { onClick: secondary.onClick }, secondary.label)),
