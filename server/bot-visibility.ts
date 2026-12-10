@@ -455,6 +455,28 @@ export function frameForMember(payload: Record<string, unknown>, ctx: FrameConte
     case "computer":
     case "computer-control":
       return visible.bot(str(payload.botId)) ? payload : undefined;
+    // v2 frames (UI-06). Owner-only parts are already gone from the payload a
+    // member stream starts from (server/live/audience.ts clientPayload).
+    case "presence.changed": {
+      const presence = field("presence");
+      if (!visible.bot(str(presence.botId))) return undefined;
+      const where = presence.where && typeof presence.where === "object" ? presence.where as Record<string, unknown> : null;
+      if (!where || (visible.thread(str(where.threadId)) && (!where.roomId || visible.group(str(where.roomId))))) return payload;
+      return { ...payload, presence: { ...presence, where: null } };
+    }
+    case "tool.event":
+      return visible.bot(str(payload.botId)) && visible.thread(str(payload.threadId)) ? payload : undefined;
+    case "turn.changes":
+    case "thread.changed":
+    case "card.changed":
+      return visible.thread(str(payload.threadId)) ? payload : undefined;
+    case "needs_you.changed":
+      return visible.bot(str(payload.botId)) && (payload.threadId === undefined || visible.thread(str(payload.threadId))) ? payload : undefined;
+    case "run.changed":
+      // A run with no thread names nothing a member can be shown.
+      return typeof payload.threadId === "string" && visible.thread(payload.threadId) ? payload : undefined;
+    case "health.changed":
+      return undefined;
     case "config":
     case "routine.deleted":
     case "webhook.deleted":

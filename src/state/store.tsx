@@ -47,12 +47,15 @@ import { useChatErrorClear } from "./chat-error";
 import { createAppStore, fixedSource, StateSourceContext, StoreActionsContext, type StoreActions } from "./app-store";
 import { createGapRefetch } from "./gap-refetch";
 import { createServerCache, ServerCacheContext } from "./server-cache";
+import { presenceFromList, withPresence, withToolEvent } from "./live-v2";
 import { api, ApiError, ContractError, request } from "@/lib/api";
 import { botRoutes, type MessagePage } from "../../shared/api/bots";
 import { configRoutes } from "../../shared/api/config";
 import { instanceRoutes } from "../../shared/api/instances";
 import { roomRoutes } from "../../shared/api/rooms";
 import { routineRoutes } from "../../shared/api/routines";
+import { presenceRoutes, type Presence } from "../../shared/api/presence";
+import type { ToolEvent } from "../../shared/tool-events";
 import type { BrowserEngineSummary, BrowserProfile, ConfigStatus, ManagedPolicySummary } from "../../shared/api/config";
 import type { EngineInstall, InstanceInfo } from "../../shared/api/instances";
 // Moved to shared/api with their route contracts (UI-02); re-exported for existing imports.
@@ -351,6 +354,12 @@ export interface AppState {
   /** Finished thoughts per thread, kept so one stays reopenable after its turn
    * ends. Display-only; the server does not store reasoning. */
   thoughts: Record<string, ThoughtRecord[]>;
+  /** Live presence per bot id (SV-03), from presence.changed frames and
+   * GET /api/presence. A bot with no entry has not reported one yet. */
+  presence: Record<string, Presence>;
+  /** Structured tool events per thread (SV-02), newest last, bounded
+   * (live-v2.ts). Display-only; the transcript keeps the rows. */
+  toolEvents: Record<string, ToolEvent[]>;
   config: ConfigStatus | null;
   /** The Live call the harness is running, including a call that has just
    * ended; null when no call is known. Follows `live.call` SSE frames and
@@ -550,6 +559,9 @@ function replaceBotQueues(state: AppState, queues: AppState["pendingQueued"]): A
 }
 
 export type Action =
+  | { type: "presenceHydrated"; presence: Presence[] }
+  | { type: "presenceChanged"; presence: Presence }
+  | { type: "toolEvent"; threadId: string; event: ToolEvent }
   | {
       type: "hydrate";
       bots: Bot[];
@@ -1198,6 +1210,16 @@ export function reducer(state: AppState, action: Action): AppState {
       const selectedId = state.selectedId === action.groupId ? (state.bots[0]?.id ?? "") : state.selectedId;
       return { ...state, groups, selectedId };
     }
+    case "presenceHydrated": {
+      const presence = presenceFromList(state.presence, action.presence);
+      return presence === state.presence ? state : { ...state, presence };
+    }
+    case "presenceChanged": {
+      const presence = withPresence(state.presence, action.presence);
+      return presence === state.presence ? state : { ...state, presence };
+    }
+    case "toolEvent":
+      return { ...state, toolEvents: withToolEvent(state.toolEvents, action.threadId, action.event) };
     case "instances":
       return { ...state, instances: action.instances };
     case "configStatus":
@@ -2092,6 +2114,8 @@ export const initialState: AppState = {
   modelVariantSessions: {},
   liveTurns: {},
   thoughts: {},
+  presence: {},
+  toolEvents: {},
   backgroundThreadEvents: {},
   loadingOlder: {},
   transcriptGeneration: {},
@@ -3477,6 +3501,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         })
         .catch(() => {});
     };
+    // A server without the route (older, or presence off) answers 404: the
+    // app then shows no presence, as before, and frames still fold in.
+    const presenceList = () =>
+      request(presenceRoutes.list)
+        .then(({ presence }) => { if (alive) rawDispatch({ type: "presenceHydrated", presence }); })
+        .catch((error) => { if (!(error instanceof ApiError && error.status === 404)) console.warn("snapshot: presence refresh failed", error); });
     const peripheralOwner = (frame: ServerFrame): PeripheralKey | null =>
       frame.kind === "config" ? "config"
         : frame.kind === "routine" || frame.kind === "routine.deleted" || frame.kind === "routine.run" ? "routines"
@@ -3494,11 +3524,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           refetch: () => loadPeripheral(part, false).catch((error) => schedulePeripheralRetry(part, normalizeSnapshotFailure(error))),
         })),
         { key: "liveCall", refetch: liveCallLookup },
+        // Presence is replaced whole: a frame held while this is out is
+        // folded in after the list, so the newer word wins.
+        { key: "presence", refetch: presenceList },
         { key: "serverReads", refetch: () => serverCache.refetchAll() },
       ],
       // A webhook frame on a remote client, which has no webhooks lane, is
       // chat-owned as every other frame.
       ownerOf: ({ frame }) => {
+        if (frame.kind === "presence.changed") return "presence";
         const owner = peripheralOwner(frame);
         return owner && partByKey.has(owner) ? owner : "conversations";
       },
@@ -3524,6 +3558,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         bumpPeripheralVersion("webhooks");
       }
       switch (frame.kind) {
+        case "presence.changed":
+          rawDispatch({ type: "presenceChanged", presence: frame.presence });
+          break;
+        case "tool.event":
+          rawDispatch({ type: "toolEvent", threadId: frame.threadId, event: frame.event });
+          break;
+        // No view reads these yet: each lands with the resource it names
+        // (SV-04 turn changes, UI-07 needs-you, runs after P2-07 and P2-11).
+        case "turn.changes":
+        case "needs_you.changed":
+        case "run.changed":
+        case "thread.changed":
+        case "card.changed":
+        case "health.changed":
+          break;
         case "sections":
           rawDispatch({ type: "sections", sections: frame.sections });
           break;

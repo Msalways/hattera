@@ -5,21 +5,63 @@
 // types (a bot, a room, a message, a routine) are checked by shape, as the
 // route contracts do: an object carrying the fields the store keys on.
 import { z } from "zod";
+import { APPROVAL_MODES } from "../approval-mode.ts";
 import type { DataSheet } from "../data-surface.ts";
 import type { Notification } from "../notification.ts";
 import type { Routine, RoutineRun } from "../routines.ts";
 import type { RuntimeEvent } from "../runtime-events.ts";
 import type { WebhookAttempt, WebhookTrigger } from "../webhooks.ts";
 import type { LiveCallState, ServerFrame, WireBot, WireGroup, WireMessage } from "../wire.ts";
+import { RUN_STATUSES, type RunStatusView } from "../routing.ts";
+import type { ToolEvent } from "../tool-events.ts";
 import { configStatusSchema } from "./config.ts";
 import { recordWith } from "./contract.ts";
+import { presenceSchema } from "./presence.ts";
 
 const message = recordWith<WireMessage>("a message", ["id", "role", "kind", "at"]);
 const bot = recordWith<WireBot>("a bot", ["id", "threadId", "name", "modelSelection"]);
 const group = recordWith<WireGroup>("a room", ["id", "threadId", "name", "memberIds"]);
 const queued = z.record(z.string(), z.array(z.object({ queueId: z.string(), text: z.string(), reason: z.enum(["capacity", "group-turn"]).optional() })));
 
+const hunk = z.object({ oldStart: z.number().optional(), newStart: z.number().optional(), lines: z.array(z.string()) });
+const toolCommon = {
+  id: z.string(),
+  turnId: z.string().optional(),
+  status: z.enum(["running", "done", "failed", "stopped"]),
+  startedAt: z.number(),
+  durationMs: z.number().optional(),
+  allowedBy: z.discriminatedUnion("by", [
+    z.object({ by: z.literal("mode"), mode: z.enum(APPROVAL_MODES) }),
+    z.object({ by: z.literal("answer"), source: z.enum(["user", "auto", "peer", "system"]) }),
+  ]).optional(),
+  exitCode: z.number().nullable().optional(),
+  tail: z.string().optional(),
+  failureLines: z.array(z.string()).optional(),
+};
+const toolEvent: z.ZodType<ToolEvent> = z.discriminatedUnion("type", [
+  z.object({ ...toolCommon, type: z.literal("read"), paths: z.array(z.string()) }),
+  z.object({
+    ...toolCommon, type: z.literal("edit"), path: z.string(), added: z.number(), removed: z.number(), hunks: z.array(hunk),
+    hunksCut: z.boolean().optional(), otherPaths: z.array(z.string()).optional(),
+  }),
+  z.object({ ...toolCommon, type: z.literal("command"), command: z.string(), cwd: z.string().optional() }),
+  z.object({ ...toolCommon, type: z.literal("search"), query: z.string(), path: z.string().optional() }),
+  z.object({ ...toolCommon, type: z.literal("helper"), task: z.string(), agent: z.string().optional() }),
+  z.object({ ...toolCommon, type: z.literal("file_saved"), path: z.string(), lines: z.number() }),
+]);
+
 const frameSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("presence.changed"), presence: presenceSchema }),
+  z.object({ kind: z.literal("tool.event"), botId: z.string(), threadId: z.string(), event: toolEvent }),
+  z.object({
+    kind: z.literal("turn.changes"), threadId: z.string(), turnId: z.string(),
+    files: z.array(z.object({ path: z.string(), added: z.number(), removed: z.number(), undoable: z.boolean() })),
+  }),
+  z.object({ kind: z.literal("needs_you.changed"), itemId: z.string(), botId: z.string(), threadId: z.string().optional(), open: z.boolean() }),
+  z.object({ kind: z.literal("run.changed"), runId: z.string(), threadId: z.string().optional(), status: z.enum(RUN_STATUSES as [RunStatusView, ...RunStatusView[]]) }),
+  z.object({ kind: z.literal("thread.changed"), threadId: z.string(), botId: z.string().optional(), roomId: z.string().optional() }),
+  z.object({ kind: z.literal("card.changed"), threadId: z.string(), messageId: z.string(), open: z.boolean() }),
+  z.object({ kind: z.literal("health.changed"), component: z.string(), status: z.enum(["ok", "degraded", "down"]), detail: z.string().optional() }),
   z.object({ kind: z.literal("sections"), sections: z.array(z.string()) }),
   z.object({ kind: z.literal("bot.queued"), queues: queued }),
   z.object({ kind: z.literal("message"), threadId: z.string(), message }),

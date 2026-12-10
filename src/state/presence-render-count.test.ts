@@ -60,6 +60,7 @@ const answers: Record<string, unknown> = {
   "/api/routines": { routines: [], runs: [] },
   "/api/webhooks": { webhooks: [], attempts: [] },
   "/api/team-map": { collaborations: [], queued: [], running: [] },
+  "/api/presence": { presence: [] },
 };
 
 const { StoreProvider, useStore } = await import("./store");

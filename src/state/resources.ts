@@ -5,6 +5,8 @@
 // as they were; these hooks select by that identity.
 import type { ConfigStatus } from "../../shared/api/config";
 import type { InstanceInfo } from "../../shared/api/instances";
+import type { Presence } from "../../shared/api/presence";
+import type { ToolEvent } from "../../shared/tool-events";
 import type { LiveTurn, ThoughtRecord } from "@/lib/live-turn";
 import { shallowEqual, useAppSelector } from "./app-store";
 import type { AppState, Bot, Group } from "./store";
@@ -59,4 +61,15 @@ export function useBotPresence(botId: string): BotPresence | undefined {
  * thread does not re-render a view that reads these. */
 export function useThreadThinking(threadId: string): { liveTurn: LiveTurn | undefined; thoughts: ThoughtRecord[] | undefined } {
   return useAppSelector((state) => ({ liveTurn: state.liveTurns[threadId], thoughts: state.thoughts[threadId] }), shallowEqual);
+}
+
+/** A bot's live presence (SV-03): state, now doing, where, model, last
+ * result. A frame for another bot does not re-render a view that reads this. */
+export function usePresence(botId: string | null | undefined): Presence | undefined {
+  return useAppSelector((state) => (botId ? state.presence[botId] : undefined));
+}
+
+/** One thread's structured tool events (SV-02), newest last. */
+export function useThreadToolEvents(threadId: string | null | undefined): ToolEvent[] | undefined {
+  return useAppSelector((state) => (threadId ? state.toolEvents[threadId] : undefined));
 }

@@ -28,6 +28,9 @@ import type { RoutineRunCardData } from "./routine-run.ts";
 import type { GroupGoalRunCardData } from "./group-goal-run.ts";
 import type { RuntimeEvent } from "./runtime-events.ts";
 import type { Notification } from "./notification.ts";
+import type { ToolEvent } from "./tool-events.ts";
+import type { Presence } from "./api/presence.ts";
+import type { RunStatusView } from "./routing.ts";
 import type { Routine, RoutineRun } from "./routines.ts";
 import type { WebhookAttempt, WebhookTrigger } from "./webhooks.ts";
 import type { ConfigStatus } from "./api/config.ts";
@@ -839,7 +842,35 @@ export interface BotAssignedSkillsWire {
   skills: string[];
 }
 
+// ── v2 live frames (UI-06) ─────────────────────────────────────────────
+// Each says what changed in one resource. Presence and tool events carry the
+// new record; the others name what changed, and the client asks for that
+// resource again. Emitters: presence and tool events now (SV-02, SV-03);
+// turn changes with SV-04; needs-you with UI-07; runs after phase 2 (P2-07,
+// P2-11); threads, cards and health with the views that read them.
+
+/** One file a turn changed, and whether Undo can restore it (SV-04). */
+export interface TurnFileChange {
+  path: string;
+  added: number;
+  removed: number;
+  /** false for a change a shell command made, which a pre-image cannot undo */
+  undoable: boolean;
+}
+
+export type V2Frame =
+  | { kind: "presence.changed"; presence: Presence }
+  | { kind: "tool.event"; botId: string; threadId: string; event: ToolEvent }
+  | { kind: "turn.changes"; threadId: string; turnId: string; files: TurnFileChange[] }
+  | { kind: "needs_you.changed"; itemId: string; botId: string; threadId?: string; open: boolean }
+  | { kind: "run.changed"; runId: string; threadId?: string; status: RunStatusView }
+  | { kind: "thread.changed"; threadId: string; botId?: string; roomId?: string }
+  | { kind: "card.changed"; threadId: string; messageId: string; open: boolean }
+  /** Owner-only: never sent to a teammate's stream. */
+  | { kind: "health.changed"; component: string; status: "ok" | "degraded" | "down"; detail?: string };
+
 export type ServerFrame =
+  | V2Frame
   | { kind: "sections"; sections: string[] }
   | { kind: "bot.queued"; queues: BotQueuedMessages }
   | { kind: "message"; threadId: string; message: WireMessage }
