@@ -118,7 +118,9 @@ describe("sidebar bot threads", () => {
     // New thread lives on the room row now, not at the end of the list
     expect(markup).not.toContain("New thread");
     const picker = renderToStaticMarkup(createElement(StoreProvider, null, createElement(GroupTaskPicker, { group })));
-    expect(picker).toContain('aria-label="All threads"');
+    // QW-3: the room's picker names the open thread and still offers every thread
+    expect(picker).toContain('aria-label="Thread: Launch plan. Switch thread"');
+    expect(picker).toContain('title="All threads"');
     expect(picker).not.toContain("Tasks");
     const working = renderToStaticMarkup(createElement(StoreProvider, null, createElement(GroupThreadList, { group: { ...group, working: true }, selected: true })));
     expect(working).toContain(`title="Launch plan · ${formatUpdatedAt(3)} · Working"`);

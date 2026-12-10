@@ -89,7 +89,7 @@ describe("SidebarNewChatPanel", () => {
     expect(document.activeElement).toBe(input);
     const text = container!.textContent ?? "";
     expect(text).toContain("Create new bot");
-    expect(text).toContain("Create group chat");
+    expect(text).toContain("Create room");
     expect(text).toContain("Scout");
     // one line per bot: the subtitle moves to the accessible name
     expect(text).not.toContain("Writes the newsletter");
