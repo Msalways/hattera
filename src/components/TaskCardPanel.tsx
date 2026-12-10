@@ -25,6 +25,7 @@ import {
 } from "../../shared/routing";
 import type { GroupTask } from "../../shared/wire";
 import { errorText } from "./ModelPoolSettings";
+import { SideSheet } from "./SideSheet";
 
 const KIND_KEYS: Record<RoomThreadKind, LocaleKey> = {
   overview: "room.threads.kind.overview",
@@ -225,9 +226,15 @@ export function ClosedThreadList({ tasks, activeThreadId, onSwitch }: {
 
 const CREATABLE: RoomThreadKind[] = ["task", "decision", "question"];
 
-/** The owner's new thread with a kind and a card. It does not switch the
- * room to the new thread. */
-export function NewRoomThreadForm({ groupId, onDone }: { groupId: string; onDone: () => void }) {
+/** QW-9: the owner's new thread with a kind and a card, in a side sheet.
+ * Create and open makes it and hands its id to `onCreated`, which opens it;
+ * a plain thread, without a card, stays one step away. */
+export function NewTaskSheet({ groupId, onClose, onCreated, onPlainThread }: {
+  groupId: string;
+  onClose: () => void;
+  onCreated: (threadId: string) => void;
+  onPlainThread: () => void;
+}) {
   const [kind, setKind] = useState<RoomThreadKind>("task");
   const [title, setTitle] = useState("");
   const [draft, setDraft] = useState<TaskCard>({ brief: "", doneCheck: "", openQuestions: [] });
@@ -237,30 +244,60 @@ export function NewRoomThreadForm({ groupId, onDone }: { groupId: string; onDone
     setBusy(true);
     setError("");
     try {
-      await request(routingRoutes.createRoomThread, { params: { groupId }, body: { kind, title: title.trim(), card: cleanCard(draft) } });
-      onDone();
+      const { thread } = await request(routingRoutes.createRoomThread, { params: { groupId }, body: { kind, title: title.trim(), card: cleanCard(draft) } });
+      onCreated(thread.threadId);
     } catch (cause) {
       setError(errorText(cause));
-    } finally {
       setBusy(false);
     }
   };
-  return (
-    <div data-new-room-thread="" className="space-y-2 border-t border-hairline/40 px-3 py-2" onMouseDown={(event) => event.stopPropagation()}>
-      <div className="flex gap-2">
-        <select value={kind} disabled={busy} aria-label={t("room.threads.new.kind")} className={cn(FIELD, "w-auto")}
-          onChange={(event) => setKind(event.target.value as RoomThreadKind)}>
-          {CREATABLE.map((option) => <option key={option} value={option}>{t(KIND_KEYS[option])}</option>)}
-        </select>
-        <input value={title} disabled={busy} maxLength={80} placeholder={t("room.threads.new.title")} aria-label={t("room.threads.new.title")}
-          className={FIELD} onChange={(event) => setTitle(event.target.value)} />
-      </div>
-      <CardFields draft={draft} onChange={setDraft} disabled={busy} />
-      {error && <p role="alert" className="text-[12px] text-danger">{error}</p>}
-      <div className="flex justify-end gap-2">
-        <button type="button" className={BUTTON} disabled={busy} onClick={onDone}>{t("room.threads.cancel")}</button>
-        <button type="button" className={BUTTON} disabled={busy || !title.trim()} onClick={() => void create()}>{t("room.threads.new.create")}</button>
-      </div>
+  const label = "block text-[12.5px] font-medium text-ink";
+  const footer = (
+    <div className="flex items-center gap-2">
+      <button type="button" className="mr-auto text-[12.5px] text-ink-secondary hover:text-ink hover:underline disabled:opacity-40" disabled={busy} onClick={onPlainThread}>
+        {t("room.threads.new.plain")}
+      </button>
+      <button type="button" className={BUTTON} disabled={busy} onClick={onClose}>{t("room.threads.cancel")}</button>
+      <button type="submit" form="new-task-form" disabled={busy || !title.trim()}
+        className="rounded-md bg-accent px-3 py-1 text-[12.5px] font-semibold text-white hover:brightness-110 disabled:opacity-40">
+        {t("room.threads.new.createOpen")}
+      </button>
     </div>
+  );
+  return (
+    <SideSheet title={t("room.threads.new.sheetTitle")} onClose={onClose} footer={footer} testId="new-task-sheet">
+      <form id="new-task-form" data-new-room-thread="" className="space-y-3" onSubmit={(event) => {
+        event.preventDefault();
+        if (!busy && title.trim()) void create();
+      }}>
+        <label className={label}>
+          {t("room.threads.new.name")}
+          <input value={title} disabled={busy} maxLength={80} className={cn(FIELD, "mt-1 py-1.5")} onChange={(event) => setTitle(event.target.value)} />
+        </label>
+        <label className={label}>
+          {t("room.threads.new.brief")}
+          <textarea value={draft.brief} disabled={busy} maxLength={TASK_CARD_LIMITS.brief} rows={4} className={cn(FIELD, "mt-1")}
+            onChange={(event) => setDraft({ ...draft, brief: event.target.value })} />
+        </label>
+        <label className={label}>
+          {t("room.threads.new.doneWhen")}
+          <textarea value={draft.doneCheck} disabled={busy} maxLength={TASK_CARD_LIMITS.doneCheck} rows={2} className={cn(FIELD, "mt-1")}
+            onChange={(event) => setDraft({ ...draft, doneCheck: event.target.value })} />
+        </label>
+        <label className={label}>
+          {t("room.threads.new.questions")}
+          <textarea value={draft.openQuestions.join("\n")} disabled={busy} rows={2} className={cn(FIELD, "mt-1")}
+            onChange={(event) => setDraft({ ...draft, openQuestions: event.target.value.split("\n") })} />
+        </label>
+        <label className={label}>
+          {t("room.threads.new.kind")}
+          <select value={kind} disabled={busy} className={cn(FIELD, "mt-1")}
+            onChange={(event) => setKind(event.target.value as RoomThreadKind)}>
+            {CREATABLE.map((option) => <option key={option} value={option}>{t(KIND_KEYS[option])}</option>)}
+          </select>
+        </label>
+        {error && <p role="alert" className="text-[12px] text-danger">{error}</p>}
+      </form>
+    </SideSheet>
   );
 }

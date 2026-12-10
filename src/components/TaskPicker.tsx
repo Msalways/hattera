@@ -17,7 +17,7 @@ import { FolderIcon, NewThreadButton } from "./BotProjects";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { attentionJumpAction, attentionOwnerName, AttentionThreadRows, crossBotAttentionThreads, threadsWhenTreeHidden, type AttentionThread } from "./SidebarBotActivity";
 import { formatUpdatedAt, orderedThreadList, threadByline, threadRecency, threadUpdatedLabel, useRelativeNow } from "./SidebarThreadRow";
-import { ClosedThreadList, NewRoomThreadForm, roomThreadFields, ThreadKindChip } from "./TaskCardPanel";
+import { ClosedThreadList, NewTaskSheet, roomThreadFields, ThreadKindChip } from "./TaskCardPanel";
 import type { RoomThreadKind } from "../../shared/routing";
 
 /** Click-to-switch used to close this menu immediately, which unmounted the
@@ -105,7 +105,7 @@ function ConversationTaskPicker({
   attention,
   onAttentionJump,
   closed,
-  roomThreadsGroupId,
+  newLabel,
   roomThreadsError,
   namesOpenThread = false,
 }: {
@@ -123,15 +123,14 @@ function ConversationTaskPicker({
   onAttentionJump?: (entry: AttentionThread) => void;
   /** Task threads (phase 1b): closed room threads, listed apart. */
   closed?: PickerTask[];
-  /** Task threads: the room a "New task thread" form creates in. */
-  roomThreadsGroupId?: string;
+  /** The one "new" entry's name when it is not "New thread" (QW-9). */
+  newLabel?: string;
   /** Task threads: why the room's thread kinds could not be read. */
   roomThreadsError?: string;
   /** A room's picker names the open thread on its button (QW-3). */
   namesOpenThread?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const [creatingRoomThread, setCreatingRoomThread] = useState(false);
   const motion = useMenuMotion(open);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -448,12 +447,6 @@ function ConversationTaskPicker({
           </div>
           {roomThreadsError && <p role="alert" className="border-t border-hairline/30 px-3 py-1.5 text-[11.5px] text-danger">{roomThreadsError}</p>}
           {closed && <ClosedThreadList tasks={closed} activeThreadId={threadId} onSwitch={(id) => { if (id !== threadId) onSwitch(id); closeMenu(); }} />}
-          {roomThreadsGroupId && (creatingRoomThread
-            ? <NewRoomThreadForm groupId={roomThreadsGroupId} onDone={() => setCreatingRoomThread(false)} />
-            : <button type="button" onClick={() => { clearDismiss(); setCreatingRoomThread(true); }}
-              className="mt-1 flex w-full items-center gap-2 border-t border-hairline/40 px-3 py-2 text-left text-[13px] text-ink hover:bg-raised/50">
-              <Plus size={13} className="text-ink-secondary" /> {t("room.threads.new.button")}
-            </button>)}
           {bot ? <NewThreadButton bot={bot} onCreated={closeMenu} className="mt-1 w-full rounded-none border-t border-hairline/40" /> : <button
             type="button"
             onClick={() => {
@@ -463,7 +456,7 @@ function ConversationTaskPicker({
             disabled={busy}
             className="mt-1 flex w-full items-center gap-2 border-t border-hairline/40 px-3 py-2 text-left text-[13px] text-ink hover:bg-raised/50 disabled:opacity-40"
           >
-            <Plus size={13} className="text-ink-secondary" /> {t("task.newShort")}
+            <Plus size={13} className="text-ink-secondary" /> {newLabel ?? t("task.newShort")}
           </button>}
         </div>
       )}
@@ -536,15 +529,26 @@ export function GroupTaskPicker({ group }: { group: Group }) {
     return { tasks: all.filter((task) => !task.closed), closed: all.filter((task) => task.closed), recorded: all.some((task) => task.recorded) };
   }, [group.tasks]);
   const roomThreadsError = group.roomThreadsError || null;
+  // QW-9: one "new" entry. While task threads are on it opens the New task
+  // sheet (a remote client cannot create one, so it starts a plain thread).
+  const taskSheet = recorded && window.ogb?.remoteClient?.active !== true;
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const newLabel = taskSheet ? t("room.threads.newTask") : t("task.newShort");
+  const startNew = () => {
+    if (taskSheet) setSheetOpen(true);
+    else dispatch({ type: "newGroupTask", groupId: group.id });
+  };
   return (
+    <div className="flex min-w-0 items-center gap-1">
     <ConversationTaskPicker
       threadId={group.threadId}
       tasks={orderedThreadList(tasks)}
-      {...(recorded ? { closed: orderedThreadList(closed), ...(window.ogb?.remoteClient?.active === true ? {} : { roomThreadsGroupId: group.id }) } : {})}
+      {...(recorded ? { closed: orderedThreadList(closed) } : {})}
       {...(roomThreadsError ? { roomThreadsError } : {})}
       busy={false}
       namesOpenThread
-      onNew={() => dispatch({ type: "newGroupTask", groupId: group.id })}
+      newLabel={newLabel}
+      onNew={startNew}
       onSwitch={(threadId) => dispatch({ type: "switchGroupTask", groupId: group.id, threadId })}
       onRename={(threadId, title) => dispatch({ type: "renameGroupTask", groupId: group.id, threadId, title })}
       onDelete={(threadId) => dispatch({ type: "deleteGroupTask", groupId: group.id, threadId })}
@@ -553,5 +557,31 @@ export function GroupTaskPicker({ group }: { group: Group }) {
         dispatch({ type: "pinGroupTask", groupId: group.id, threadId, pinned, title });
       }}
     />
+    <button
+      type="button"
+      data-new-task=""
+      onClick={startNew}
+      aria-label={newLabel}
+      title={newLabel}
+      className="flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink"
+    >
+      <Plus size={14} aria-hidden="true" />
+      <span>{newLabel}</span>
+    </button>
+    {sheetOpen && (
+      <NewTaskSheet
+        groupId={group.id}
+        onClose={() => setSheetOpen(false)}
+        onCreated={(threadId) => {
+          setSheetOpen(false);
+          dispatch({ type: "switchGroupTask", groupId: group.id, threadId });
+        }}
+        onPlainThread={() => {
+          setSheetOpen(false);
+          dispatch({ type: "newGroupTask", groupId: group.id });
+        }}
+      />
+    )}
+    </div>
   );
 }
