@@ -61,6 +61,8 @@ import {
 } from "../shared/credential-request.ts";
 
 import { createRoomTurnLevels } from "./room-turn-level.ts";
+import { createRoomApprovalRoutes } from "./routes/room-approval.ts";
+import { createRoomTrustedApproval, memberApprovals, roomApprovalMode, roomMemberLevel, roomTurnLevel } from "./room-approval.ts";
 import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, levelChangeVerdict } from "./auto-approve.ts";
 import { CommandAllowlistStore, commandAllowlistCandidate } from "./command-allowlist.ts";
 import type { CommandAllowlistCandidate, CommandAllowlistResponse } from "../shared/command-allowlist.ts";
@@ -4711,6 +4713,11 @@ function sourceApprovalMode(botId: string, threadId: string): ApprovalMode {
   const owner = connectorThread(botId, threadId);
   if (!owner) return "ask";
   const bot = store.projectBotForTask(botId, threadId) ?? owner.bot;
+  // In a room with a level of its own (SV-08) the member is at the room's
+  // level there: the running turn's, else the room's for it.
+  if (owner.group && roomApprovalMode(owner.group) !== undefined) {
+    return roomTurnLevels.forRequest(threadId, botId, () => roomMemberLevelOutsideTurn(owner.bot, threadId, () => "ask"));
+  }
   // Origin changes Custom to Auto, never Full; no live-turn state is needed.
   return approvalModeForTurn(bot, false, threadId);
 }
@@ -4784,18 +4791,62 @@ function applyDelegatedLevel(from: BotRecord, fromThreadId: string, target: BotR
   });
 }
 
-/** A room member's level for one turn. Work a Chief hands out in a room runs
- * at the Chief's level for that turn: the room thread is shared, so the
- * level is not stored on it — it rides the handoff. */
-function roomTurnApprovalMode(bot: BotRecord, threadId: string, orchestration?: GroupTurnOrchestration): ApprovalMode {
-  // On a Cloud home a room turn a guest drives runs in Ask (cloudGuestDriven).
-  if (cloudGuestDriven(threadId)) return "ask";
-  const handoff = orchestration?.roomHandoffId ? roomHandoffs.nodes.get(orchestration.roomHandoffId) : undefined;
-  const source = handoff?.parentId ? roomHandoffs.nodes.get(handoff.parentId) : undefined;
-  const from = source ? store.bot(source.botId) : undefined;
-  const own = approvalModeForTurn(bot, Boolean(orchestration?.roomHandoffId), threadId);
-  return (from && source && delegatedLevel(from, source.threadId, bot, own)) || own;
+/** A room member's level for one turn. In a room with a level of its own
+ * (SV-08) that is the room's level, stepped down to what the engine the turn
+ * runs on implements; neither the bot's own level nor a Chief's delegated
+ * level applies there (server/room-approval.ts has the rule). In a room
+ * without one, work a Chief hands out runs at the Chief's level for that
+ * turn: the room thread is shared, so the level is not stored on it, it
+ * rides the handoff. `selection` is the turn's engine when known. */
+function roomTurnApprovalMode(bot: BotRecord, threadId: string, orchestration?: GroupTurnOrchestration, selection: ModelSelection = bot.modelSelection): ApprovalMode {
+  const room = store.groupByThread(threadId);
+  return roomTurnLevel({
+    // On a Cloud home a room turn a guest drives runs in Ask (cloudGuestDriven).
+    guestDriven: cloudGuestDriven(threadId),
+    roomMode: room ? roomApprovalMode(room) : undefined,
+    supports: (mode) => supportsApprovalMode(selection, mode),
+    peerInitiated: Boolean(orchestration?.roomHandoffId),
+    withoutRoomLevel: () => {
+      const handoff = orchestration?.roomHandoffId ? roomHandoffs.nodes.get(orchestration.roomHandoffId) : undefined;
+      const source = handoff?.parentId ? roomHandoffs.nodes.get(handoff.parentId) : undefined;
+      const from = source ? store.bot(source.botId) : undefined;
+      const own = approvalModeForTurn(bot, Boolean(orchestration?.roomHandoffId), threadId);
+      return (from && source && delegatedLevel(from, source.threadId, bot, own)) || own;
+    },
+  });
 }
+
+/** The level a room member is at outside a recorded turn: the room's level
+ * for it when the room has one, else `own`. */
+function roomMemberLevelOutsideTurn(bot: BotRecord, threadId: string, own: () => ApprovalMode): ApprovalMode {
+  const room = store.groupByThread(threadId);
+  const mode = room?.memberIds.includes(bot.id) ? roomApprovalMode(room) : undefined;
+  if (mode === undefined) return own();
+  if (cloudGuestDriven(threadId)) return "ask";
+  return roomMemberLevel(mode, (level) => supportsApprovalMode(bot.modelSelection, level)).mode;
+}
+
+/** Whether any member of the room works on this computer: Approve for me
+ * there needs the same confirmed warning a bot's does. */
+function roomMemberOnThisComputer(group: GroupRecord): boolean {
+  return group.memberIds.some((id) => store.bot(id)?.computer === "local");
+}
+
+/** The room half of the trusted transitions (SV-08): the same messages and
+ * phases, addressed by groupId. */
+const handleRoomTrustedApproval = createRoomTrustedApproval({
+  group: (groupId) => store.group(groupId),
+  patchGroup: (groupId, patch) => store.patchGroup(groupId, patch),
+  working: (group) => groupIsWorking(group),
+  memberOnThisComputer: roomMemberOnThisComputer,
+  stopRoom: async (groupId) => {
+    await Promise.all((store.group(groupId)?.memberIds ?? []).map(async (botId) => {
+      const bot = store.bot(botId);
+      if (bot) await stopGroupTurnsForBot(bot, activeGroupTurnsForBot(botId).filter((turn) => turn.group.id === groupId));
+    }));
+  },
+  post: (message) => postDesktopPrivateMessage(message as DesktopPrivateMessage),
+});
 
 /** Privileged approval-mode transitions are deliberately absent from the
  * loopback HTTP authority model: a bot with shell access can curl that
@@ -4804,6 +4855,7 @@ function roomTurnApprovalMode(bot: BotRecord, threadId: string, orchestration?: 
 function handleDesktopTrustedApprovalMessage(raw: unknown): boolean {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
   const message = raw as Record<string, unknown>;
+  if (handleRoomTrustedApproval(message)) return true;
   const grantTarget = (bot: BotRecord) => bot.approvalGrant?.threadOnly
     ? store.projectBotForTask(bot.id, bot.approvalGrant.threadId!) : bot;
   const grantBusy = (bot: BotRecord) => bot.approvalGrant?.threadOnly
@@ -5950,8 +6002,15 @@ function readCursor(threadId: string): { lastReadMessageId?: string } {
 }
 
 function publicGroupState(record: GroupRecord): WireGroup {
-  // The organization library's part hashes stay server-side.
-  const { installedPackage: _installedPackage, ...group } = record;
+  // The organization library's part hashes and a room's pending elevation
+  // journal stay server-side.
+  const { installedPackage: _installedPackage, approvalGrant: _approvalGrant, ...group } = record;
+  // SV-08: each member's level here, judged on its default engine (a turn
+  // re-checks against the engine it actually runs on).
+  const memberApproval = record.dm ? undefined : memberApprovals(record, (botId) => {
+    const member = store.bot(botId);
+    return (mode) => Boolean(member && supportsApprovalMode(member.modelSelection, mode));
+  });
   let usage: WireGroup["usage"];
   try { usage = groupUsageReader.forThread(shownThreadForDisplay(group)); } catch { /* accounting must not block chat */ }
   const openHandoffs = [...roomHandoffs.nodes.values()].filter(n => n.groupId === group.id && !["completed", "failed", "cancelled"].includes(n.status));
@@ -5976,6 +6035,7 @@ function publicGroupState(record: GroupRecord): WireGroup {
     ...group,
     tasks: threads?.tasks,
     ...(threads?.error ? { roomThreadsError: threads.error } : {}),
+    ...(record.dm ? {} : { approvalMode: record.approvalMode ?? null, memberApproval: memberApproval ?? [] }),
     // Always present so a client can tell "back to the group default"
     // apart from a partial patch that did not mention the field.
     turnTimeoutMinutes: record.turnTimeoutMinutes ?? null,
@@ -8739,6 +8799,16 @@ async function localVmInventoryPayload() {
 
 const liveFrames = createLiveFrames({ broadcast, store, botFor: (threadId) => store.botByThread(threadId)?.id ?? groupSpeakers.get(threadId)?.botId,
   modeFor: (botId, threadId) => { const bot = botForThread(botId, threadId); return bot ? approvalModeFor(bot) : undefined; } });
+ROUTES.push(createRoomApprovalRoutes({
+  group: (groupId) => store.group(groupId),
+  setLevel: (groupId, mode) => store.patchGroup(groupId, { approvalMode: mode ?? undefined }),
+  publicGroup: publicGroupState,
+  working: groupIsWorking,
+  memberOnThisComputer: roomMemberOnThisComputer,
+  widenRefused,
+  provesPerson: (auth) => provesPerson(auth, DESKTOP_MANAGED),
+  cloudRefusal: (auth) => CLOUD_HOME && !cloudOwnerSession(auth) ? "On this Cloud only its owner can change how a room's bots ask for approval." : null,
+}));
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.json"), openCardsAtStart: openRequestCardMessages, broadcast, routineRuns: () => routines?.listRuns() ?? null,
   routineReportsTo: (run) => routineSourceOwner(run)?.threadId, waitingOwner: () => discussionHost.discussions()?.waitingOwner() ?? null });
@@ -8968,7 +9038,7 @@ bus.subscribe((event: RuntimeEvent) => {
       // handoff may have raised (roomTurnApprovalMode). The bot's own level
       // would make a Full room turn ask on engines that leave requests to us.
       const effectiveApprovalMode = !asker || guestDriven ? "ask"
-        : group && speaker?.botId === asker.id ? roomTurnLevels.forRequest(event.threadId, asker.id, () => ownApprovalMode(asker))
+        : group && speaker?.botId === asker.id ? roomTurnLevels.forRequest(event.threadId, asker.id, () => roomMemberLevelOutsideTurn(asker, event.threadId, () => ownApprovalMode(asker)))
           : ownApprovalMode(asker);
       // Native shell descriptors are distinct from computer/MCP permissions;
       // choosing a local desktop must not disable an exact shell grant.
@@ -14662,11 +14732,6 @@ async function runGroupMemberTurn(
   }
   revokeEarlierTurnCapabilities(threadId);
   spoken.add(botId);
-  // Must be the SAME resolver the readiness re-check uses below, or a Chief's
-  // delegated Full elevation makes the two disagree by construction: every
-  // such room turn then reads as "settings changed", retries once, and
-  // settles as busy without ever dispatching.
-  const preparedApprovalMode = roomTurnApprovalMode(bot, threadId, orchestration);
   // P1-21: the turn runs on its run's selection, read once here: the
   // owner's override for this bot in this thread, else the lead's ask
   // (1b-04), else the bot's default (always the default while the routing
@@ -14689,6 +14754,12 @@ async function runGroupMemberTurn(
   }
   const turnPlan = planned.plan;
   const preparedSelection = turnPlan.selection;
+  // Must be the SAME resolver the readiness re-check uses below, or a Chief's
+  // delegated Full elevation makes the two disagree by construction: every
+  // such room turn then reads as "settings changed", retries once, and
+  // settles as busy without ever dispatching. A room's own level is checked
+  // against the engine this turn runs on (SV-08).
+  const preparedApprovalMode = roomTurnApprovalMode(bot, threadId, orchestration, preparedSelection);
   const preparedDefault = { ...bot.modelSelection };
   const preparedComposio = bot.composio;
   const instance = registry.get(preparedSelection.instanceId);
@@ -14910,7 +14981,7 @@ async function runGroupMemberTurn(
   if (!readyGroup || !stillOwnsThread || !readyGroup.memberIds.includes(readyBot.id)) return false;
   const setupChanged =
     registry.get(preparedSelection.instanceId) !== instance ||
-    roomTurnApprovalMode(readyBot, threadId, orchestration) !== preparedApprovalMode ||
+    roomTurnApprovalMode(readyBot, threadId, orchestration, preparedSelection) !== preparedApprovalMode ||
     readyBot.modelSelection.instanceId !== preparedDefault.instanceId ||
     readyBot.modelSelection.model !== preparedDefault.model ||
     readyBot.modelSelection.effort !== preparedDefault.effort ||
@@ -15489,7 +15560,7 @@ async function runGroupMemberTurn(
     const roomRecalled = cardContinuation ? "" : autoRecallPrompt(bot, threadId, resolvedLatestImages.text, { conversations: false, userName });
     // The permission requests this turn raises are judged at the level it
     // was sent with, a Chief's delegated level included (request.opened).
-    const turnApprovalMode = roomTurnApprovalMode(readyBot, threadId, orchestration);
+    const turnApprovalMode = roomTurnApprovalMode(readyBot, threadId, orchestration, preparedSelection);
     if (!done) releaseTurnLevel = roomTurnLevels.dispatched(threadId, readyBot.id, turnApprovalMode);
     guardTurnDispatch(instance.adapter.sendTurn({
         threadId,

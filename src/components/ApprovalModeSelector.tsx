@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { Check, FilePen, Hand, ListChecks, Settings, ShieldAlert, ShieldCheck } from "lucide-react";
+import { Check, FilePen, Hand, ListChecks, Settings, ShieldAlert, ShieldCheck, Users } from "lucide-react";
 
 import { approvalModeFor, hasNativeAutoReview, supportsApprovalMode, type ApprovalMode } from "../../shared/approval-mode";
 import { cn } from "@/lib/cn";
@@ -99,8 +99,12 @@ export function ApprovalModeSelector({
   trustedModesAvailable = true,
   trustedModesNotice,
   onManageCommandAllowlist,
+  availableModes,
+  unset,
+  onClear,
+  question,
 }: {
-  approvalMode?: ApprovalMode;
+  approvalMode?: ApprovalMode | null;
   autoApprove?: boolean;
   providerName: string;
   /** The bot whose actions are being approved; the question names it, not the engine. */
@@ -118,23 +122,38 @@ export function ApprovalModeSelector({
   trustedModesAvailable?: boolean;
   trustedModesNotice?: string;
   onManageCommandAllowlist?: () => void;
+  /** The levels to list instead of the ones `driverKind` supports: a room's
+   * level spans its members' engines (SV-08). */
+  availableModes?: readonly ApprovalMode[];
+  /** A first entry for "no level of its own"; shown as current while
+   * approvalMode is null. Chosen through onClear. */
+  unset?: { label: string; chip: string; description: string };
+  onClear?: () => void;
+  /** The menu's question, when it is not about one bot. */
+  question?: string;
 }) {
   const [open, setOpen] = useState(false);
   const motion = useMenuMotion(open);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const savedMode = approvalModeFor({ approvalMode, autoApprove });
+  const isUnset = Boolean(unset) && approvalMode == null;
+  const savedMode = approvalModeFor({ approvalMode: approvalMode ?? undefined, autoApprove });
   // Old Antigravity Auto settings still ask. Do not display or silently grant
   // the new Auto/full-access behavior until the user explicitly selects it.
   const mode = driverKind === "antigravityAgent" && savedMode === "auto" ? "ask" : savedMode;
   const allOptions = approvalModeOptions();
-  const current = approvalModeOptionsFor(driverKind).find((option) => option.mode === mode)
-    ?? allOptions.find((option) => option.mode === mode)
-    ?? allOptions[0];
   // Every mode the provider supports is listed; the ones this window cannot
   // grant are greyed with their reason rather than hidden (QW-5).
-  const visibleOptions = approvalModeOptionsFor(driverKind);
-  const grantable = new Set(approvalModeOptionsFor(driverKind, trustedModesAvailable).map((option) => option.mode));
+  const visibleOptions = availableModes
+    ? allOptions.filter((option) => availableModes.includes(option.mode))
+    : approvalModeOptionsFor(driverKind);
+  const grantable = new Set(availableModes
+    ? visibleOptions.filter((option) => trustedModesAvailable || (option.mode !== "full" && option.mode !== "custom")).map((option) => option.mode)
+    : approvalModeOptionsFor(driverKind, trustedModesAvailable).map((option) => option.mode));
+  const current = (isUnset && unset ? { mode, ...unset, Icon: Users } : undefined)
+    ?? visibleOptions.find((option) => option.mode === mode)
+    ?? allOptions.find((option) => option.mode === mode)
+    ?? allOptions[0];
   const requiresLocalDesktop = approvalModeSelectionRequiresLocalDesktop(
     mode,
     trustedModesAvailable,
@@ -190,7 +209,7 @@ export function ApprovalModeSelector({
           wide
             ? "flex h-10 w-full items-center justify-between rounded-lg border border-hairline/40 bg-inset px-3.5 text-[13px] text-ink hover:bg-raised"
             : cn("flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[13px] transition-colors",
-              mode === "full"
+              mode === "full" && !isUnset
                 ? "border-warning/40 bg-warning/10 text-warning hover:bg-warning/15"
                 : "border-hairline/20 text-ink-secondary hover:bg-control hover:text-ink"),
           triggerDisabled && "cursor-not-allowed opacity-45 hover:bg-transparent hover:text-ink-secondary",
@@ -225,7 +244,7 @@ export function ApprovalModeSelector({
         >
           <div className="border-b border-hairline/20 px-4 py-3">
             <div className="text-[14px] font-medium text-ink">
-              {botName?.trim() ? t("approvalMode.question", { botName: botName.trim() }) : t("approvalMode.questionNoName")}
+              {question ?? (botName?.trim() ? t("approvalMode.question", { botName: botName.trim() }) : t("approvalMode.questionNoName"))}
             </div>
             <button
               type="button"
@@ -236,8 +255,32 @@ export function ApprovalModeSelector({
             </button>
           </div>
           <div className="flex flex-col py-1.5">
+            {unset && onClear && (
+              <button
+                type="button"
+                role="menuitemradio"
+                aria-checked={isUnset}
+                disabled={modesDisabled}
+                onClick={() => {
+                  if (modesDisabled) return;
+                  onClear();
+                  setOpen(false);
+                }}
+                className={cn("flex items-start gap-3 px-4 py-3 text-left hover:bg-raised-hover",
+                  modesDisabled && "cursor-not-allowed opacity-45 hover:bg-transparent")}
+              >
+                <Users size={18} className="mt-0.5 shrink-0 opacity-80" />
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="flex items-center justify-between gap-3 text-[14px] text-ink">
+                    {unset.label}
+                    {isUnset && <Check size={15} className="shrink-0" />}
+                  </span>
+                  <span className="text-[12.5px] leading-snug text-ink-secondary">{unset.description}</span>
+                </span>
+              </button>
+            )}
             {visibleOptions.map((option) => {
-              const selected = option.mode === mode;
+              const selected = !isUnset && option.mode === mode;
               const Icon = option.Icon;
               const needsLocal = !grantable.has(option.mode);
               const trusted = option.mode === "full" || option.mode === "custom";

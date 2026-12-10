@@ -62,10 +62,17 @@ export interface GroupPackageStamp {
 
 /** A room record excludes working state and ledger usage, both computed by
  * publicGroupState at projection time. */
-export type GroupRecord = Omit<WireGroup, "working" | "usage"> & { installedPackage?: GroupPackageStamp };
-/** The one private field is stripped; projection adds computed display fields. */
-export type GroupWirePrivateKeys = "installedPackage";
-export type GroupWireProjection = Omit<GroupRecord, GroupWirePrivateKeys> & Pick<WireGroup, "usage"> & { working: boolean };
+export type GroupRecord = Omit<WireGroup, "working" | "usage" | "memberApproval"> & {
+  installedPackage?: GroupPackageStamp;
+  /** Server-private elevation journal for the room's level (SV-08), the
+   * room twin of BotRecord.approvalGrant: Full or Custom runs as Ask until
+   * Electron has carried the request through every phase over its private
+   * channel. One surviving a restart is revoked to Ask during Store load. */
+  approvalGrant?: { requestId: string; mode: "full" | "custom"; phase: "prepared" | "confirmed" | "activated" | "committed" };
+};
+/** The private fields are stripped; projection adds computed display fields. */
+export type GroupWirePrivateKeys = "installedPackage" | "approvalGrant";
+export type GroupWireProjection = Omit<GroupRecord, GroupWirePrivateKeys> & Pick<WireGroup, "usage" | "memberApproval"> & { working: boolean };
 export type GroupWireProjectionIsExact = AssertExact<WireGroup, GroupWireProjection> & AssertSameKeys<WireGroup, GroupWireProjection>;
 export const groupWireProjectionIsExact: GroupWireProjectionIsExact = true;
 
@@ -831,6 +838,18 @@ export class Store {
     for (const g of this.groups) {
       g.busyBotId = null;
       delete g.turnStartedAt;
+      // A room's level that is not one of the five is dropped (members run
+      // at their own again), and a Full or Custom elevation that did not
+      // finish before the restart is revoked to Ask, as for a bot.
+      if (g.approvalMode !== undefined && !isApprovalMode(g.approvalMode)) {
+        delete g.approvalMode;
+        groupsMigrated = true;
+      }
+      if (g.approvalGrant !== undefined) {
+        g.approvalMode = "ask";
+        delete g.approvalGrant;
+        groupsMigrated = true;
+      }
       // A deleted bot used to stay a member for good: counted on the room's
       // Save button and refused by the roster check on every save (MOCA-264).
       // Bot-to-bot channels keep their pair; they are not edited as rooms.
@@ -1295,7 +1314,7 @@ export class Store {
     );
   }
 
-  patchGroup(id: string, patch: Partial<Pick<GroupRecord, "name" | "memberIds" | "defaultResponder" | "bulletin" | "unread" | "lastReadMessageId" | "busyBotId" | "cwd" | "pinnedMessageId" | "section" | "setupCompletedAt" | "setupSkippedAt" | "audienceFloor" | "installedPackage" | "turnTimeoutMinutes" | "sharedGroupId">>): GroupRecord | null {
+  patchGroup(id: string, patch: Partial<Pick<GroupRecord, "name" | "memberIds" | "defaultResponder" | "bulletin" | "unread" | "lastReadMessageId" | "busyBotId" | "cwd" | "pinnedMessageId" | "section" | "setupCompletedAt" | "setupSkippedAt" | "audienceFloor" | "installedPackage" | "turnTimeoutMinutes" | "sharedGroupId" | "approvalMode" | "approvalGrant">>): GroupRecord | null {
     const group = this.group(id);
     if (!group) return null;
     if (Object.prototype.hasOwnProperty.call(patch, "section")) {
@@ -1314,6 +1333,9 @@ export class Store {
     }
     if (Object.prototype.hasOwnProperty.call(patch, "turnTimeoutMinutes") && patch.turnTimeoutMinutes == null) {
       delete group.turnTimeoutMinutes;
+    }
+    for (const key of ["approvalMode", "approvalGrant"] as const) {
+      if (Object.prototype.hasOwnProperty.call(patch, key) && patch[key] === undefined) delete group[key];
     }
     if (!group.dm && Object.prototype.hasOwnProperty.call(patch, "pinnedMessageId")) {
       const active = this.activeGroupTask(group.id);

@@ -54,6 +54,37 @@ function trustedApprovalModeRequest(requestId, botId, mode, acknowledgeLocalAuto
   };
 }
 
+/** A room's level (SV-08): the same message, addressed by groupId. Full and
+ * Custom go through the same phases as a bot's. */
+function trustedRoomApprovalModeRequest(requestId, groupId, mode, acknowledgeLocalAuto = false) {
+  if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) {
+    throw new Error("invalid trusted approval-mode request id");
+  }
+  if (typeof groupId !== "string" || !BOT_ID.test(groupId)) {
+    throw new Error("invalid room id for trusted approval mode");
+  }
+  if (!APPROVAL_MODES.has(mode)) throw new Error("invalid trusted approval mode");
+  if (typeof acknowledgeLocalAuto !== "boolean") throw new Error("invalid local Auto acknowledgement");
+  return {
+    type: "approval-trusted-mode-set",
+    requestId,
+    groupId,
+    mode,
+    ...(acknowledgeLocalAuto ? { acknowledgeLocalAuto: true } : {}),
+  };
+}
+
+/** The confirm, activate, finalize and commit messages, for a bot or a room. */
+function phaseMessage(type, requestId, target, mode) {
+  if (target.groupId !== undefined) {
+    if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) throw new Error("invalid trusted approval-mode confirmation id");
+    if (typeof target.groupId !== "string" || !BOT_ID.test(target.groupId)) throw new Error("invalid room id for trusted approval-mode confirmation");
+    if (mode !== "full" && mode !== "custom") throw new Error("only elevated approval modes require confirmation");
+    return { type, requestId, groupId: target.groupId, mode };
+  }
+  return { ...trustedApprovalModeConfirmation(requestId, target.botId, mode), type };
+}
+
 function trustedApprovalModeConfirmation(requestId, botId, mode) {
   if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) {
     throw new Error("invalid trusted approval-mode confirmation id");
@@ -119,6 +150,17 @@ function decodeTrustedApprovalModeResult(rawMessage) {
     throw new Error("invalid trusted approval-mode result id");
   }
   if (typeof message.ok !== "boolean") throw new Error("invalid trusted approval-mode result status");
+  if (message.ok && message.group !== undefined) {
+    if (
+      !plainObject(message.group) ||
+      typeof message.group.id !== "string" ||
+      !BOT_ID.test(message.group.id) ||
+      !APPROVAL_MODES.has(message.group.approvalMode)
+    ) {
+      throw new Error("invalid room in trusted approval-mode result");
+    }
+    return { requestId: message.requestId, ok: true, group: message.group };
+  }
   if (message.ok) {
     if (
       !plainObject(message.bot) ||
@@ -185,6 +227,28 @@ function createTrustedApprovalModeCoordinator({ randomId, timeoutMs = 10_000 } =
     } catch (error) {
       return Promise.reject(error);
     }
+    return post(proc, message);
+  }
+
+  /** A room's level (SV-08). Resolves with the room's `{ id, approvalMode }`
+   * once the server has committed it; Full and Custom wait for the commit
+   * acknowledgement, as a thread's grant does. */
+  function requestRoom(proc, groupId, mode, options = {}) {
+    if (!plainObject(options)) {
+      return Promise.reject(new Error("invalid trusted approval-mode options"));
+    }
+    let message;
+    try {
+      message = trustedRoomApprovalModeRequest(randomId(), groupId, mode, options.acknowledgeLocalAuto ?? false);
+      if (usedRequestIds.has(message.requestId)) throw new Error("Trusted approval-mode request id was reused");
+      usedRequestIds.add(message.requestId);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    return post(proc, message);
+  }
+
+  function post(proc, message) {
     if (!proc || typeof proc.postMessage !== "function") {
       return Promise.reject(new Error("The embedded bot server is unavailable"));
     }
@@ -200,6 +264,7 @@ function createTrustedApprovalModeCoordinator({ randomId, timeoutMs = 10_000 } =
       pending.set(message.requestId, {
         proc,
         botId: message.botId,
+        groupId: message.groupId,
         mode: message.mode,
         modelThreadId: message.modelSelection ? message.threadId : undefined,
         threadOnly: Boolean(message.threadOnly),
@@ -216,7 +281,7 @@ function createTrustedApprovalModeCoordinator({ randomId, timeoutMs = 10_000 } =
         proc.postMessage(message);
         const waiting = pending.get(message.requestId);
         if (waiting) waiting.posted = true;
-        latestRequestByBot.set(message.botId, message.requestId);
+        latestRequestByBot.set(message.groupId !== undefined ? `room:${message.groupId}` : message.botId, message.requestId);
       } catch (error) {
         settle(message.requestId, ({ reject: rejectPending }) => {
           rejectPending(error instanceof Error ? error : new Error(String(error)));
@@ -232,12 +297,13 @@ function createTrustedApprovalModeCoordinator({ randomId, timeoutMs = 10_000 } =
   function failAmbiguously(requestId, error) {
     settle(requestId, (waiting) => {
       const elevated = waiting.mode === "full" || waiting.mode === "custom";
-      const isLatest = latestRequestByBot.get(waiting.botId) === requestId;
+      const room = waiting.groupId !== undefined;
+      const isLatest = latestRequestByBot.get(room ? `room:${waiting.groupId}` : waiting.botId) === requestId;
       if (!waiting.posted || !elevated || !isLatest) {
         waiting.reject(error);
         return;
       }
-      request(waiting.proc, waiting.botId, "ask", waiting.allThreads ? { allThreads: true } : waiting.threadOnly ? { threadId: waiting.threadId, threadOnly: true } : {}).then(
+      (room ? requestRoom(waiting.proc, waiting.groupId, "ask") : request(waiting.proc, waiting.botId, "ask", waiting.allThreads ? { allThreads: true } : waiting.threadOnly ? { threadId: waiting.threadId, threadOnly: true } : {})).then(
         () => waiting.reject(error),
         (recoveryError) => waiting.reject(new Error(
           `${error instanceof Error ? error.message : String(error)}; the pending ${waiting.mode} selection could not be cleared: ${
@@ -261,6 +327,12 @@ function createTrustedApprovalModeCoordinator({ randomId, timeoutMs = 10_000 } =
     if (message.type === "approval-trusted-mode-commit-result") {
       const waiting = pending.get(message.requestId);
       if (!waiting || waiting.proc !== proc || waiting.phase !== "committing") return true;
+      if (waiting.groupId !== undefined) {
+        if (message.ok !== true || message.group?.id !== waiting.groupId || message.group?.approvalMode !== waiting.mode) {
+          failAmbiguously(message.requestId, new Error("The room approval change was not committed"));
+        } else settle(message.requestId, ({ resolve }) => resolve(message.group));
+        return true;
+      }
       const taskMode = message.bot?.tasks?.find(task => task.threadId === waiting.threadId)?.approvalMode;
       const matches = waiting.allThreads
         ? message.bot?.approvalMode === waiting.mode && Array.isArray(message.bot?.tasks) &&
@@ -277,17 +349,17 @@ function createTrustedApprovalModeCoordinator({ randomId, timeoutMs = 10_000 } =
         "approval-trusted-mode-confirm-result": {
           phase: "confirming",
           nextPhase: "activating",
-          nextMessage: trustedApprovalModeActivation,
+          nextType: "approval-trusted-mode-activate",
         },
         "approval-trusted-mode-activate-result": {
           phase: "activating",
           nextPhase: "finalizing",
-          nextMessage: trustedApprovalModeFinalization,
+          nextType: "approval-trusted-mode-finalize",
         },
         "approval-trusted-mode-finalize-result": {
           phase: "finalizing",
           nextPhase: null,
-          nextMessage: null,
+          nextType: null,
         },
       };
       const step = steps[message.type];
@@ -307,33 +379,28 @@ function createTrustedApprovalModeCoordinator({ randomId, timeoutMs = 10_000 } =
         settle(requestId, ({ reject }) => reject(new Error(error)));
         return true;
       }
-      if (!step.nextMessage || !step.nextPhase) {
+      const target = waiting.groupId !== undefined ? { groupId: waiting.groupId } : { botId: waiting.botId };
+      // A room waits for the commit acknowledgement, as a thread's grant does.
+      const awaitsCommit = waiting.threadOnly || waiting.allThreads || waiting.groupId !== undefined;
+      if (!step.nextType || !step.nextPhase) {
         // The server ACKs while a durable `committed` journal still keeps the
         // mode inert. Only after this client-visible commit point do we send
         // the exact one-way release. If the child dies before handling it,
         // startup revokes the surviving journal to Ask; a reported failure
         // can therefore never leave the bot elevated.
         try {
-          if (waiting.threadOnly || waiting.allThreads) waiting.phase = "committing";
-          proc.postMessage(trustedApprovalModeCommit(
-            requestId,
-            waiting.botId,
-            waiting.mode,
-          ));
+          if (awaitsCommit) waiting.phase = "committing";
+          proc.postMessage(phaseMessage("approval-trusted-mode-commit", requestId, target, waiting.mode));
         } catch (error) {
           failAmbiguously(requestId, error instanceof Error ? error : new Error(String(error)));
           return true;
         }
-        if (!waiting.threadOnly && !waiting.allThreads) settle(requestId, ({ resolve, resultBot }) => resolve(resultBot));
+        if (!awaitsCommit) settle(requestId, ({ resolve, resultBot }) => resolve(resultBot));
         return true;
       }
       try {
         waiting.phase = step.nextPhase;
-        proc.postMessage(step.nextMessage(
-          requestId,
-          waiting.botId,
-          waiting.mode,
-        ));
+        proc.postMessage(phaseMessage(step.nextType, requestId, target, waiting.mode));
       } catch (error) {
         failAmbiguously(requestId, error instanceof Error ? error : new Error(String(error)));
         return true;
@@ -357,6 +424,24 @@ function createTrustedApprovalModeCoordinator({ randomId, timeoutMs = 10_000 } =
     if (!waiting || waiting.proc !== proc || waiting.phase !== "setting") return true;
     if (!result.ok) {
       settle(result.requestId, ({ reject }) => reject(new Error(result.error)));
+      return true;
+    }
+    if ((waiting.groupId !== undefined) !== (result.group !== undefined) ||
+      (result.group && (result.group.id !== waiting.groupId || result.group.approvalMode !== waiting.mode))) {
+      failAmbiguously(result.requestId, new Error("Approval-mode result did not match the request"));
+      return true;
+    }
+    if (result.group) {
+      if (waiting.mode !== "full" && waiting.mode !== "custom") {
+        settle(result.requestId, ({ resolve }) => resolve(result.group));
+        return true;
+      }
+      try {
+        waiting.phase = "confirming";
+        proc.postMessage(phaseMessage("approval-trusted-mode-confirm", result.requestId, { groupId: waiting.groupId }, waiting.mode));
+      } catch (error) {
+        failAmbiguously(result.requestId, error instanceof Error ? error : new Error(String(error)));
+      }
       return true;
     }
     const resultMode = waiting.threadOnly && (waiting.mode === "full" || waiting.mode === "custom")
@@ -402,7 +487,7 @@ function createTrustedApprovalModeCoordinator({ randomId, timeoutMs = 10_000 } =
     }
   }
 
-  return { request, receive, rejectProcess };
+  return { request, requestRoom, receive, rejectProcess };
 }
 
 module.exports = {
@@ -413,4 +498,5 @@ module.exports = {
   trustedApprovalModeConfirmation,
   trustedApprovalModeFinalization,
   trustedApprovalModeRequest,
+  trustedRoomApprovalModeRequest,
 };

@@ -1,7 +1,8 @@
 // Contracts for room (group) routes and thread routes the UI calls most:
 // PATCH /api/groups/:groupId and POST /api/threads/:threadId/respond.
 import { z } from "zod";
-import type { GroupDefaultResponder, WireGroup } from "../wire.ts";
+import { APPROVAL_MODES, type ApprovalMode } from "../approval-mode.ts";
+import type { GroupDefaultResponder, RoomMemberApproval, WireGroup } from "../wire.ts";
 import { recordWith, route } from "./contract.ts";
 
 /** Fields of PATCH /api/groups/:groupId. A session that is not an
@@ -59,7 +60,34 @@ const respond: z.ZodType<RespondResponse> = z.object({
   message: z.string().optional(),
 });
 
+/** Body of PATCH /api/groups/:groupId/approval-mode (SV-08), admin only.
+ * Null clears the room's level: each member runs at its own again. Full
+ * access and Custom are refused here; only the desktop's private channel
+ * sets them. */
+export interface RoomApprovalModeRequest {
+  mode: ApprovalMode | null;
+  /** Approve for me while a member works on this computer: the person saw
+   * the warning. */
+  acknowledgeLocalAuto?: boolean;
+}
+
+const approvalMode = z.enum(APPROVAL_MODES);
+
+export const roomMemberApprovalSchema: z.ZodType<RoomMemberApproval> = z.object({
+  botId: z.string(),
+  mode: approvalMode,
+  stepDown: z.enum(["no-edits", "no-full", "no-custom"]).nullable(),
+});
+
+/** A room as this route answers it: the shape check every room route uses,
+ * plus the two SV-08 fields checked field by field. */
+const roomWithApproval = recordWith<WireGroup>("a room", ["id", "name", "memberIds"]).and(z.object({
+  approvalMode: approvalMode.nullable(),
+  memberApproval: z.array(roomMemberApprovalSchema),
+})) as z.ZodType<WireGroup & { approvalMode: ApprovalMode | null; memberApproval: RoomMemberApproval[] }>;
+
 export const roomRoutes = {
+  setApprovalMode: route<RoomApprovalModeRequest>()("PATCH", "/api/groups/:groupId/approval-mode", z.object({ group: roomWithApproval })),
   patchGroup: route<GroupPatchRequest>()("PATCH", "/api/groups/:groupId", z.object({ group: recordWith<WireGroup>("a room", ["id", "name", "memberIds"]) })),
   respond: route<RespondRequest>()("POST", "/api/threads/:threadId/respond", respond),
 } as const;

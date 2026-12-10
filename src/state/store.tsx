@@ -621,6 +621,9 @@ export type Action =
       patch: Partial<Pick<Group, "name" | "bulletin" | "memberIds" | "defaultResponder" | "pinnedMessageId" | "section">>;
     }
   | { type: "deleteGroup"; groupId: string }
+  /** SV-08: the room's permission level; null lets each member run at its own. */
+  | { type: "setRoomApprovalMode"; groupId: string; mode: ApprovalMode | null; current: ApprovalMode | null;
+      acknowledgeLocalAuto?: boolean; confirmFullAccess?: boolean }
   | { type: "newGroupTask"; groupId: string }
   | { type: "switchGroupTask"; groupId: string; threadId: string }
   | { type: "switchGroupTaskFailed"; groupId: string; threadId: string }
@@ -2062,6 +2065,7 @@ export function reducer(state: AppState, action: Action): AppState {
     case "reorderProjects":
     case "interrupt":
     case "deleteGroup":
+    case "setRoomApprovalMode":
     case "interruptGroup":
     case "steerGroupQueued":
     case "createRoutine":
@@ -2258,6 +2262,33 @@ type TrustedApprovalBridge = {
     options?: { acknowledgeLocalAuto?: boolean; threadId?: string; threadOnly?: boolean; allThreads?: boolean; refreshPermissions?: boolean },
   ): Promise<WireBot>;
 };
+
+type TrustedRoomApprovalBridge = {
+  setRoomMode?(groupId: string, mode: ApprovalMode, options?: { acknowledgeLocalAuto?: boolean }): Promise<{ id: string; approvalMode: ApprovalMode }>;
+};
+
+/** A room's level (SV-08). Full and Custom, and leaving Custom, go over the
+ * desktop's private channel, never HTTP; Full needs the person's confirmed
+ * warning first. Everything else is the admin route. */
+export async function persistRoomApproval(
+  groupId: string,
+  mode: ApprovalMode | null,
+  current: ApprovalMode | null,
+  options: { acknowledgeLocalAuto?: boolean; confirmFullAccess?: boolean },
+  bridge: TrustedRoomApprovalBridge | undefined,
+  send: (groupId: string, body: { mode: ApprovalMode | null; acknowledgeLocalAuto?: boolean }) => Promise<{ group: Partial<Group> & { id: string } }> =
+    (id, body) => request(roomRoutes.setApprovalMode, { params: { groupId: id }, body }),
+): Promise<(Partial<Group> & { id: string }) | null> {
+  const trusted = mode === "full" || mode === "custom" || (current === "custom" && mode !== null);
+  if (mode === "full" && options.confirmFullAccess !== true) throw new Error("Confirm Full access for this room first");
+  if (trusted) {
+    if (!bridge?.setRoomMode) throw new Error("This approval change requires the packaged desktop app");
+    await bridge.setRoomMode(groupId, mode!, { acknowledgeLocalAuto: options.acknowledgeLocalAuto === true });
+    return null; // the room's frame carries the new level
+  }
+  const { group } = await send(groupId, { mode, ...(options.acknowledgeLocalAuto ? { acknowledgeLocalAuto: true } : {}) });
+  return group;
+}
 
 /** Composer changes use the same private bridge as bot settings, but never
  * change profile defaults. Confirmation is UI state, never an HTTP credential. */
@@ -3183,6 +3214,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         case "deleteGroup":
           api(`/api/groups/${action.groupId}`, { method: "DELETE" }).catch(showError);
+          break;
+        case "setRoomApprovalMode":
+          persistRoomApproval(action.groupId, action.mode, action.current,
+            { acknowledgeLocalAuto: action.acknowledgeLocalAuto, confirmFullAccess: action.confirmFullAccess }, window.ogb?.approvals)
+            .then((group) => group && dispatch({ type: "groupPatched", group }))
+            .catch(showError);
           break;
         case "setModel":
           if (action.threadId) {

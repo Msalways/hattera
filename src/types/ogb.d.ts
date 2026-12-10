@@ -197,6 +197,13 @@ const __APP_VERSION__: string;
             refreshPermissions?: boolean;
             modelSelection?: import("../state/store").ModelSelection; updateBotDefault?: boolean },
         ): Promise<import("../state/store").Bot>;
+        /** A room's level (SV-08), over the same private channel. Absent in
+         * desktop builds older than room levels. */
+        setRoomMode?(
+          groupId: string,
+          mode: import("../../shared/approval-mode").ApprovalMode,
+          options?: { acknowledgeLocalAuto?: boolean },
+        ): Promise<{ id: string; approvalMode: import("../../shared/approval-mode").ApprovalMode }>;
       };
       localControl: {
         status(): Promise<LinuxLocalControlStatus>;

@@ -39,6 +39,57 @@ test("all-thread grants wait for committed thread modes and compensate the same 
   }
 });
 
+test("a room's Full access goes through every phase and resolves only on its commit", async () => {
+  const proc = fakeProcess();
+  const coordinator = createTrustedApprovalModeCoordinator({ randomId: () => REQUEST_ID });
+  let settled = false;
+  const pending = coordinator.requestRoom(proc, "room-1", "full").then(group => { settled = true; return group; });
+  assert.deepEqual(proc.messages[0], { type: "approval-trusted-mode-set", requestId: REQUEST_ID, groupId: "room-1", mode: "full" });
+  coordinator.receive(proc, { type: "approval-trusted-mode-result", requestId: REQUEST_ID, ok: true, group: { id: "room-1", approvalMode: "full" } });
+  for (const phase of ["confirm", "activate", "finalize"]) {
+    assert.deepEqual(proc.messages.at(-1), { type: `approval-trusted-mode-${phase}`, requestId: REQUEST_ID, groupId: "room-1", mode: "full" });
+    coordinator.receive(proc, { type: `approval-trusted-mode-${phase}-result`, requestId: REQUEST_ID, ok: true });
+  }
+  assert.deepEqual(proc.messages.at(-1), { type: "approval-trusted-mode-commit", requestId: REQUEST_ID, groupId: "room-1", mode: "full" });
+  await Promise.resolve(); assert.equal(settled, false);
+  coordinator.receive(proc, { type: "approval-trusted-mode-commit-result", requestId: REQUEST_ID, ok: true, group: { id: "room-1", approvalMode: "full" } });
+  assert.deepEqual(await pending, { id: "room-1", approvalMode: "full" });
+});
+
+test("an uncertain room commit is revoked to Ask for that room", async () => {
+  const proc = fakeProcess();
+  const coordinator = createTrustedApprovalModeCoordinator({ randomId: idSequence(REQUEST_ID, REQUEST_ID_2) });
+  const pending = coordinator.requestRoom(proc, "room-1", "full");
+  coordinator.receive(proc, { type: "approval-trusted-mode-result", requestId: REQUEST_ID, ok: true, group: { id: "room-1", approvalMode: "full" } });
+  for (const phase of ["confirm", "activate", "finalize"]) coordinator.receive(proc, { type: `approval-trusted-mode-${phase}-result`, requestId: REQUEST_ID, ok: true });
+  coordinator.receive(proc, { type: "approval-trusted-mode-commit-result", requestId: REQUEST_ID, ok: false });
+  assert.deepEqual(proc.messages.at(-1), { type: "approval-trusted-mode-set", requestId: REQUEST_ID_2, groupId: "room-1", mode: "ask" });
+  coordinator.receive(proc, { type: "approval-trusted-mode-result", requestId: REQUEST_ID_2, ok: true, group: { id: "room-1", approvalMode: "ask" } });
+  await assert.rejects(pending, /not committed/);
+});
+
+test("a room reply for another room, or a bot reply to a room request, is revoked", async () => {
+  for (const reply of [{ group: { id: "room-2", approvalMode: "full" } }, { bot: { id: "room-1", approvalMode: "full" } }]) {
+    const proc = fakeProcess();
+    const coordinator = createTrustedApprovalModeCoordinator({ randomId: idSequence(REQUEST_ID, REQUEST_ID_2) });
+    const pending = coordinator.requestRoom(proc, "room-1", "full");
+    coordinator.receive(proc, { type: "approval-trusted-mode-result", requestId: REQUEST_ID, ok: true, ...reply });
+    assert.deepEqual(proc.messages.at(-1), { type: "approval-trusted-mode-set", requestId: REQUEST_ID_2, groupId: "room-1", mode: "ask" });
+    coordinator.receive(proc, { type: "approval-trusted-mode-result", requestId: REQUEST_ID_2, ok: true, group: { id: "room-1", approvalMode: "ask" } });
+    await assert.rejects(pending, /did not match/);
+  }
+});
+
+test("a room's ordinary level resolves on the server's answer", async () => {
+  const proc = fakeProcess();
+  const coordinator = createTrustedApprovalModeCoordinator({ randomId: () => REQUEST_ID });
+  const pending = coordinator.requestRoom(proc, "room-1", "auto", { acknowledgeLocalAuto: true });
+  assert.equal(proc.messages[0].acknowledgeLocalAuto, true);
+  coordinator.receive(proc, { type: "approval-trusted-mode-result", requestId: REQUEST_ID, ok: true, group: { id: "room-1", approvalMode: "auto" } });
+  assert.deepEqual(await pending, { id: "room-1", approvalMode: "auto" });
+  await assert.rejects(coordinator.requestRoom(proc, "../room", "full"), /invalid room id/);
+});
+
 test("all-thread grants reject mixed scopes", () => {
   for (const mode of ["auto", "custom", "edits"]) assert.throws(() => trustedApprovalModeRequest(REQUEST_ID, "bot-1", mode, false, undefined, undefined, undefined, false, true), /all-threads/);
   assert.throws(() => trustedApprovalModeRequest(REQUEST_ID, "bot-1", "full", false, "thread", undefined, undefined, false, true), /all-threads/);

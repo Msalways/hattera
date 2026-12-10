@@ -17,6 +17,7 @@ import { ExportTranscriptMenu } from "../ExportTranscriptMenu";
 import { GroupCallButton } from "../GroupCallView";
 import { DefaultResponderSelect } from "./RoomLines";
 import { RoomWorkingFolder } from "./RoomWorkingFolder";
+import { RoomApprovalSection } from "./RoomApproval";
 
 type RoomSetupFields = {
   setupPending?: boolean;
@@ -437,6 +438,11 @@ export function RoomSetupSheet({ group, members, remoteClient, onClose, onOpenMe
       {owner && (
         <SheetSection title={t("room.setup.whoAnswers")} detail={t("room.setup.responderDetail")}>
           <DefaultResponderSelect group={group} members={members} />
+        </SheetSection>
+      )}
+      {owner && (
+        <SheetSection title={t("room.setup.permissions")} detail={t("room.setup.permissionsDetail")}>
+          <RoomApprovalSection group={group} />
         </SheetSection>
       )}
       <SheetSection title={t("room.setup.timePerTurn")} detail={t("room.setup.timePerTurnDetail")}>

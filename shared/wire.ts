@@ -9,7 +9,7 @@
  * fails compilation until it is either declared here or explicitly listed
  * as server-private. */
 import type { DataBroadcast } from "./data-surface.ts";
-import type { ApprovalMode } from "./approval-mode.ts";
+import type { ApprovalMode, RoomApprovalStepDown } from "./approval-mode.ts";
 import type { ToolScope } from "./tool-scope.ts";
 import type { CommandAllowlistCandidate } from "./command-allowlist.ts";
 import type { TurnDigest } from "./digest.ts";
@@ -802,6 +802,22 @@ export interface WireGroup {
   /** features.taskThreads only: the room's thread records could not be
    * read from hattera.db, so its tasks carry no kind. The reason. */
   roomThreadsError?: string;
+  /** SV-08: the permission level the room's members run at in it. Null
+   * (always sent, so a client can tell a cleared level from a frame that
+   * did not mention it) means each member runs at its own level, as before
+   * rooms had one. */
+  approvalMode?: ApprovalMode | null;
+  /** SV-08: per member, the level its turns here start at, and why when it
+   * is lower than the room's (its engine has no such level). Computed at
+   * projection time; empty while the room has no level. */
+  memberApproval?: RoomMemberApproval[];
+}
+
+/** One member's level in a room with a level of its own (SV-08). */
+export interface RoomMemberApproval {
+  botId: string;
+  mode: ApprovalMode;
+  stepDown: RoomApprovalStepDown | null;
 }
 
 // ── live wire frames ───────────────────────────────────────────────────
