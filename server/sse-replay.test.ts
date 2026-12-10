@@ -5,7 +5,7 @@
 // import, so this logic is in its own file.
 import { describe, expect, it } from "vitest";
 
-import { createReplayBuffer, isStreamDelta, type ReplayEntry } from "./sse-replay.ts";
+import { createReplayBuffer, isStreamDelta, supersedeKey, type ReplayEntry } from "./sse-replay.ts";
 
 const delta = (seq: number) => ({ kind: "runtime", event: { type: "content.delta", streamKind: "assistant_text", delta: "x", seq } });
 const durable = (seq: number, kind = "message") => ({ kind, seq });
@@ -85,5 +85,44 @@ describe("replay buffer", () => {
     buffer.push(screen(3), p);
     expect(buffer.entries.map((e) => e.seq)).toEqual([2, 3]);
     expect(buffer.canResume(0, 3)).toBe(false);
+  });
+});
+
+// S-UI-7: presence is replaced whole, a few times a second per busy bot.
+describe("frames a later one supersedes", () => {
+  const presence = (botId: string, state: string) => ({ kind: "presence.changed", presence: { botId, state } });
+  const step = (id: string, status: string) => ({ kind: "tool.event", threadId: "t", botId: "b", event: { id, status } });
+
+  it("keys presence by bot and a tool step by thread and id, nothing else", () => {
+    expect(supersedeKey(presence("a", "idle"))).toBe("presence:a");
+    expect(supersedeKey(step("c1", "done"))).toBe("tool:t:c1");
+    expect(supersedeKey(durable(1))).toBeUndefined();
+  });
+
+  it("keep only the newest presence per bot, so a long burst never pushes durable frames out", () => {
+    const buffer = createReplayBuffer(500);
+    const payloads: Record<string, unknown>[] = [durable(1)];
+    for (let i = 0; i < 5_000; i++) payloads.push(presence(`bot-${i % 10}`, `s${i}`));
+    payloads.push(durable(0));
+    const last = feed(buffer, payloads);
+    expect(buffer.entries).toHaveLength(12);
+    expect(buffer.entries[0]!.seq).toBe(1);
+    expect(buffer.canResume(0, last)).toBe(true);
+    // the newest word for each bot is what a resuming client gets
+    expect(buffer.entries.filter((e) => e.kind === "presence.changed").map((e) => (e.payload!.presence as { state: string }).state))
+      .toEqual(Array.from({ length: 10 }, (_, i) => `s${4_990 + i}`));
+  });
+
+  it("keep one slot per tool step, at the place of its newest version", () => {
+    const buffer = createReplayBuffer(500);
+    feed(buffer, [step("c1", "running"), durable(0), step("c1", "done"), step("c2", "running")]);
+    expect(buffer.entries.map((e) => e.kind === "tool.event" ? (e.payload!.event as { status: string }).status : e.kind)).toEqual(["message", "done", "running"]);
+  });
+
+  it("forget a superseded key once its frame is evicted", () => {
+    const buffer = createReplayBuffer(2);
+    const last = feed(buffer, [presence("a", "1"), durable(0), durable(0), presence("a", "2")]);
+    expect(buffer.entries.map((e) => e.seq)).toEqual([3, 4]);
+    expect(buffer.canResume(1, last)).toBe(false);
   });
 });
