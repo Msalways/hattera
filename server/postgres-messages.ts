@@ -103,6 +103,13 @@ export class PostgresMessages {
     return rows.map((row) => ({ threadId: row.thread_id, message: row.json }));
   }
 
+  async openRequestCardMessages(): Promise<Array<{ threadId: string; message: Message }>> {
+    const rows = await this.db<{ thread_id: string; json: Message }>("omb_messages")
+      .where("kind", "options").whereRaw("json->'card'->>'requestId' IS NOT NULL AND json->'card'->'answered' IS NULL")
+      .select("thread_id", "json");
+    return rows.map((row) => ({ threadId: row.thread_id, message: row.json }));
+  }
+
   async latestMessageAts(threadIds: readonly string[], personOnly = false): Promise<Map<string, number>> {
     if (!threadIds.length) return new Map();
     const query = this.db("omb_messages").whereIn("thread_id", [...new Set(threadIds)])

@@ -17,6 +17,7 @@
 // in this table. Other query parameters (one-shot desktop requests such as
 // ?desktop-settings=) belong to their own readers and are left alone.
 import type { AppSettingsSection } from "@/state/store";
+import { botPath, roomPath } from "../../../shared/app-paths";
 
 export type View =
   | { kind: "home" }
@@ -79,14 +80,13 @@ export function parseRoute(pathname: string, search: string): Route | null {
 }
 
 function viewPath(view: View): string {
-  const segment = encodeURIComponent;
   switch (view.kind) {
     case "home":
       return "/";
     case "bot":
-      return `/bot/${segment(view.botId)}${view.threadId === undefined ? "" : `/thread/${segment(view.threadId)}`}`;
+      return botPath(view.botId, view.threadId);
     case "room":
-      return `/room/${segment(view.roomId)}${view.threadId === undefined ? "" : `/thread/${segment(view.threadId)}`}`;
+      return roomPath(view.roomId, view.threadId);
     case "routines":
     case "team-map":
       return `/${view.kind}`;

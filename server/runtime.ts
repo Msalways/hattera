@@ -291,7 +291,7 @@ import type { GroupGoalRunCardData, GroupGoalRunStatus } from "../shared/group-g
 import { BUILT_IN_DRIVERS } from "./drivers/builtIn.ts";
 import { openCodeProviderKeysAllowed, setOpenCodeProviderKeyPolicy } from "./drivers/acp/opencode-go.ts";
 import { getOrCreateChannel, mirrorActivity, mirrorExchange, mirrorReply, type CommsBus } from "./comms-visibility.ts";
-import { readMessageText, recallMessages, recentMessages, searchMessagesAsync, closeMessageSearch, closeMessageDb, chatFollowups, cancelledChatFollowup, settleChatFollowups, threadsReferencing } from "./message-db.ts";
+import { readMessageText, recallMessages, recentMessages, searchMessagesAsync, closeMessageSearch, closeMessageDb, chatFollowups, cancelledChatFollowup, settleChatFollowups, threadsReferencing, openRequestCardMessages } from "./message-db.ts";
 import { briefCrossingLabel, claimRecallCrossings, recallCrossingLabel } from "./recall-disclosure.ts";
 import { parseSince, parseUntil, recentWork, recentWorkPrompt, turnOutcomeLine } from "./recent-work.ts";
 import { chiefForBot, INCIDENTS_THREAD_TITLE, IncidentLedger, incidentChip, incidentRequest, incidentText, type Incident, type IncidentKind } from "./incidents.ts";
@@ -710,6 +710,7 @@ import { PROFILE_DRIVERS, profileConfig, publicAccountSetup } from "./provider-p
 import { findAntigravityLeftovers, removeAntigravityLeftovers } from "./drivers/antigravity-temp.ts";
 import { createLiveRoutes } from "./routes/live.ts";
 import { clientPayload, createLiveFrames, createPresenceRoutes, publicRuntimeEvent } from "./live/index.ts";
+import { createNeedsYouRoutes, createServerNeedsYou } from "./needs-you/server.ts";
 import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
@@ -8739,6 +8740,9 @@ async function localVmInventoryPayload() {
 const liveFrames = createLiveFrames({ broadcast, store, botFor: (threadId) => store.botByThread(threadId)?.id ?? groupSpeakers.get(threadId)?.botId,
   modeFor: (botId, threadId) => { const bot = botForThread(botId, threadId); return bot ? approvalModeFor(bot) : undefined; } });
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
+const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.json"), openCardsAtStart: openRequestCardMessages, broadcast, routineRuns: () => routines?.listRuns() ?? null,
+  routineReportsTo: (run) => routineSourceOwner(run)?.threadId, waitingOwner: () => discussionHost.discussions()?.waitingOwner() ?? null });
+ROUTES.push(createNeedsYouRoutes({ needsYou, visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 bus.subscribe((event: RuntimeEvent) => {
   if (shouldIgnoreProviderEvent(event)) return;
   const localVmTarget = localVmThreadTargets.get(event.threadId);
@@ -13363,7 +13367,7 @@ routines = new RoutineManager({
     }
   },
   interruptGoal: interruptRoutineGroupGoal,
-  onRunChanged: syncRoutineRunToSource,
+  onRunChanged: (run) => { syncRoutineRunToSource(run); needsYou.routineRunChanged(); },
   onRunFailed: (run) => {
     if (run.threadId) {
       pendingDelegationWakes.delete(run.threadId);
