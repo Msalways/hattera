@@ -602,6 +602,10 @@ it("tells a teammate the person's job is its task, and a routine's handoff is no
   // A call acts only if it got the computer within a second (production: 5).
   await f.restart("SIGTERM", { OMB_USER_DATA: userData, OMB_COMPUTER_CALL_ACT_WITHIN_MS: "1000" });
   const kai = await f.bot("Kai", "Engineering");
+  // P1-10: the loopback engine is ready by now too, so a new bot with no
+  // saved default gets no engine; Kai takes Mira's scripted one.
+  expect(f.mira.modelSelection.instanceId).toBeTruthy();
+  expect((await f.api("PATCH", `/api/bots/${kai.id}`, { modelSelection: f.mira.modelSelection })).status).toBe(200);
   f.script(f.clive.id,
     { key: "S0", match: ["PHASE-SCREEN-MARCH"], steps: [{ arguments: { bot_ids: [f.mira.id], message: "EXPORT-MARCH: export March from the invoice app on screen." } }], reply: "S0: Mira is exporting March." },
     { key: "S1", match: [SETTLED, "PHASE-SCREEN-MARCH"], reply: "MARCH-FINAL: March is exported." },

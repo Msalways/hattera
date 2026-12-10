@@ -22,6 +22,7 @@ import { providerAccountForm } from "../../shared/provider-account-setup";
 import { ProviderAccountSetup } from "./ProviderAccountSetup";
 import { EngineRuntimeRemoval } from "./EngineRuntimeRemoval";
 import { ApiKeyRow, OpenCodeProviderKeys } from "./ApiKeys";
+import type { DetectionPlace, DetectionReport } from "../../shared/routing";
 
 interface ProbeResult {
   ok: boolean;
@@ -205,6 +206,38 @@ function CustomPicker({ instance, cliDefault, onClose, onSaved }: {
   );
 }
 
+const PLACE_RESULT = {
+  "found": "engines.detection.found",
+  "not-found": "engines.detection.notFound",
+  "no-folder": "engines.detection.noFolder",
+  "timed-out": "engines.detection.timedOut",
+  "skipped": "engines.detection.skipped",
+} as const satisfies Record<DetectionPlace["result"], string>;
+
+/** Every place the engine's binary was looked for, what each gave and why
+ * (P1-18). Set CLI, beside it, points Hattera at a binary. */
+function DetectionReportView({ report }: { report: DetectionReport }) {
+  return (
+    <div data-detection-report className="mt-3">
+      <p className="text-[12px] font-medium text-ink">{t("engines.detection.title", { cli: report.cli })}</p>
+      {report.setByYou && <p className="mt-1 text-[12px] text-ink-secondary">{t("engines.detection.setByYou")}</p>}
+      <p className="mt-1 break-all text-[12px] text-ink-secondary">
+        {report.chosen ? t("engines.detection.runs", { path: report.chosen }) : t("engines.detection.none")}
+      </p>
+      <ul className="mt-2 flex flex-col gap-1.5">
+        {report.places.map((place, index) => (
+          <li key={`${place.kind}:${place.place}:${index}`} data-place-result={place.result} className="text-[11.5px] leading-relaxed">
+            <span className={cn("font-medium", place.result === "found" ? "text-success" : "text-ink-secondary")}>{t(PLACE_RESULT[place.result])}</span>
+            <span className="text-ink-secondary"> · {place.label}</span>
+            <span className="block break-all font-mono text-[11px] text-ink-secondary">{place.path ?? place.place}</span>
+            {place.reason && <span className="block text-ink-secondary">{place.reason}</span>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function EngineRow({ instance }: { instance: InstanceInfo }) {
   const { refreshInstances } = useStore();
   const [open, setOpen] = useState(false);
@@ -279,6 +312,16 @@ function EngineRow({ instance }: { instance: InstanceInfo }) {
       {engineReady(instance) && (providerAccountForm(instance.driverKind, instance.instanceId, instance.accountSetup)
         ? <details className="mt-3"><summary className="cursor-pointer text-[12px] text-ink-secondary">{t("engineSetup.account.change")}</summary><ProviderAccountSetup instance={instance} /></details>
         : <ApiKeyEngineManage instance={instance} className="mt-3" />)}
+      {instance.snapshot.state === "available" && instance.catalog?.models === 0 && (
+        <div role="status" data-catalog-state={instance.catalog.state} className="mt-3 flex gap-1.5 rounded-lg border border-warning/25 bg-warning/10 px-2.5 py-2 text-[12px] leading-relaxed text-warning">
+          <TriangleAlert size={13} className="mt-0.5 shrink-0" />
+          <span>
+            <span className="font-medium">{t("engines.catalog.noModels")}</span>
+            {instance.catalog.reason && <span className="block">{instance.catalog.reason}</span>}
+            <span className="block">{t("engines.catalog.noModelsBody")}</span>
+          </span>
+        </div>
+      )}
       {instance.snapshot.update && <EngineUpdateNotice update={instance.snapshot.update} instance={instance} className="mt-3" />}
       {instance.snapshot.warning && <EngineWarningNotice warning={instance.snapshot.warning} className="mt-3" />}
       {instance.claudeAccount && !instance.accountProfile?.isolated && <ClaudeAccountSettings instance={instance} />}
@@ -302,11 +345,16 @@ function EngineRow({ instance }: { instance: InstanceInfo }) {
         <div className="mt-3 space-y-3"><ApiKeyRow section="opencodeGo" /><OpenCodeProviderKeys /></div>
       </details>}
       <ProviderProfiles instance={instance} />
-      {!instance.runtimeRemoval?.removed && (instance.cli || instance.cliDefault || instance.install?.command || instance.install?.server || instance.install?.managed) && <details className="mt-4 border-t border-hairline/40 pt-3">
+      {!instance.runtimeRemoval?.removed && (instance.cli || instance.cliDefault || instance.install?.command || instance.install?.server || instance.install?.managed) && <details
+        data-engine-advanced
+        // Open while the engine cannot run: where its binary was looked for is the answer to "why not".
+        open={instance.snapshot.state === "unavailable" && instance.detection !== undefined ? true : undefined}
+        className="mt-4 border-t border-hairline/40 pt-3">
         <summary className="cursor-pointer rounded-md py-1 text-[12px] font-medium text-ink-secondary outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-accent">{t("engines.library.advanced")}</summary>
         {instance.snapshot.state === "available" && instance.install?.server && instance.driverKind !== "claudeAgent" && !instance.cli && !instance.snapshot.update && (
           <ServerEngineInstall instance={instance} mode="update" />
         )}
+        {instance.detection && <DetectionReportView report={instance.detection} />}
         <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{t("engines.footer")}</p>
         <div className="mt-3 flex flex-wrap items-center gap-2 text-[13px]">
           {instance.cli ? (

@@ -1,0 +1,413 @@
+// Runs (P1-04): one row per unit of model work, with the selection frozen at
+// creation (invariant 2: the model belongs to the run). A different model is
+// a new run whose previous_run_id points back; nothing here updates
+// requested_json, and a trigger refuses it in SQL as well.
+//
+// Every status change writes one append-only run_transitions row in the same
+// transaction. A boot pass marks runs an earlier boot left unfinished as
+// interrupted (reason restart).
+import type { DatabaseSync } from "node:sqlite";
+
+import { ulid } from "../hdb/ulid.ts";
+import type { ActualModel } from "./actual-model.ts";
+import { inTransaction } from "./transaction.ts";
+
+export type RunKind = "delegation" | "room_turn" | "lead_turn";
+export type RunStatus = "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "interrupted";
+export type SelectionSource = "lead" | "router_top" | "owner_override" | "bot_default" | "recovery";
+/** rnd/spikes/SP-3-actual-model.md: never a copy of the request. */
+export type ActualSource = "engine_reported" | "switch_acknowledged" | "unknown";
+/** Phase 1 waits only on quota. */
+export type WaitKind = "quota";
+
+export interface RequestedSelection {
+  instanceId: string;
+  model: string;
+  variant?: string;
+  effort?: string;
+}
+
+export interface FrozenSelection extends RequestedSelection {
+  frozen: true;
+}
+
+export interface NewRun {
+  kind: RunKind;
+  requested: RequestedSelection;
+  selectionSource: SelectionSource;
+  parentRunId?: string;
+  botId?: string;
+  roleId?: string;
+  threadId?: string;
+  /** The engine session the run works in. At most one live run (queued,
+   * running or waiting) holds a session key at a time (P1-22). */
+  sessionKey?: string;
+  /** The run is its own engine session: its session key is its id (a room
+   * turn, P1-22), so two bots in one thread never share a session. Not
+   * together with `sessionKey`. */
+  ownSession?: boolean;
+  routeDecisionId?: string;
+  /** Why this run was asked for (a lead's reason), kept on its first
+   * transition. */
+  reason?: string;
+  /** The ended run this one redoes (a lead's re-delegation after a
+   * failure): linked as previous_run_id, in the same root. */
+  previousRunId?: string;
+}
+
+/** What a run on another selection may set beyond its selection: a fresh
+ * thread and session (P1-16 recovery), the decision that chose it, and why. */
+export interface NextSelection {
+  requested: RequestedSelection;
+  selectionSource: SelectionSource;
+  threadId?: string;
+  sessionKey?: string;
+  routeDecisionId?: string;
+  reason?: string;
+}
+
+export interface Run {
+  id: string;
+  parentRunId: string | null;
+  rootRunId: string;
+  previousRunId: string | null;
+  kind: RunKind;
+  botId: string | null;
+  roleId: string | null;
+  threadId: string | null;
+  sessionKey: string | null;
+  principalId: string;
+  placeId: string;
+  requested: FrozenSelection;
+  routeDecisionId: string | null;
+  selectionSource: SelectionSource;
+  actualModel: string | null;
+  actualSource: ActualSource;
+  status: RunStatus;
+  waitKind: WaitKind | null;
+  failureClass: string | null;
+  result: unknown;
+  bootId: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface RunTransition {
+  id: number;
+  runId: string;
+  fromStatus: RunStatus | null;
+  toStatus: RunStatus;
+  reason: string | null;
+  at: number;
+  bootId: string;
+}
+
+export interface TransitionDetails {
+  reason?: string;
+  /** Required with `waiting`, refused otherwise. */
+  waitKind?: WaitKind;
+  /** Only with `failed`. */
+  failureClass?: string;
+  /** Only with `succeeded` or `failed`. */
+  result?: unknown;
+}
+
+export interface RunFilter {
+  rootRunId?: string;
+  parentRunId?: string;
+  botId?: string;
+  roleId?: string;
+  status?: RunStatus;
+  threadId?: string;
+  kind?: RunKind;
+}
+
+export interface RunStore {
+  create(input: NewRun): Run;
+  get(id: string): Run | null;
+  list(filter: RunFilter): Run[];
+  transition(id: string, to: RunStatus, details?: TransitionDetails): Run;
+  transitions(id: string): RunTransition[];
+  /** The newest running or waiting run of `botId` in `threadId`. */
+  liveRunFor(threadId: string, botId: string): Run | null;
+  /** The live run holding this session key, if any (the per-session lock,
+   * P1-22). */
+  liveOnSession(sessionKey: string): Run | null;
+  /** The sessions `botId`'s running runs hold: each run's session key, else
+   * its thread, else its id. A waiting run (on quota) holds no slot, so it
+   * is not here (per-bot capacity, P1-22). */
+  runningSessions(botId: string): string[];
+  /** What the engine said it ran (P1-06). Only on a live run; a later
+   * session replaces an earlier answer, including with unknown. */
+  recordActual(id: string, actual: ActualModel): Run;
+  /** A new run on another selection, after `previousId` ended. */
+  retryWith(previousId: string, next: NextSelection): Run;
+  /** Boot pass: unfinished runs from an earlier boot become interrupted. */
+  interruptStale(): Run[];
+}
+
+/** Phase 1 has one principal and one place (phase-1-slices section 2). */
+const OWNER_PRINCIPAL = "owner";
+const HOST_PLACE = "host";
+
+const MOVES: Record<RunStatus, readonly RunStatus[]> = {
+  queued: ["running", "failed", "cancelled", "interrupted"],
+  running: ["waiting", "succeeded", "failed", "cancelled", "interrupted"],
+  waiting: ["running", "failed", "cancelled", "interrupted"],
+  succeeded: [],
+  failed: [],
+  cancelled: [],
+  interrupted: [],
+};
+const UNFINISHED: readonly RunStatus[] = ["queued", "running", "waiting"];
+const UNFINISHED_SQL = UNFINISHED.map((status) => `'${status}'`).join(", ");
+const DETAIL_KEYS = new Set(["reason", "waitKind", "failureClass", "result"]);
+
+/** A runs row as SQLite returns it; toRun reads it. */
+export interface RunRow {
+  id: string;
+  parent_run_id: string | null;
+  root_run_id: string;
+  previous_run_id: string | null;
+  kind: RunKind;
+  bot_id: string | null;
+  role_id: string | null;
+  thread_id: string | null;
+  session_key: string | null;
+  principal_id: string;
+  place_id: string;
+  requested_json: string;
+  route_decision_id: string | null;
+  selection_source: SelectionSource;
+  actual_model: string | null;
+  actual_source: ActualSource;
+  status: RunStatus;
+  wait_kind: WaitKind | null;
+  failure_class: string | null;
+  result_json: string | null;
+  boot_id: string;
+  created_at: number;
+  updated_at: number;
+}
+
+interface TransitionRow {
+  id: number;
+  run_id: string;
+  from_status: RunStatus | null;
+  to_status: RunStatus;
+  reason: string | null;
+  at: number;
+  boot_id: string;
+}
+
+export function toRun(row: RunRow): Run {
+  return {
+    id: row.id,
+    parentRunId: row.parent_run_id,
+    rootRunId: row.root_run_id,
+    previousRunId: row.previous_run_id,
+    kind: row.kind,
+    botId: row.bot_id,
+    roleId: row.role_id,
+    threadId: row.thread_id,
+    sessionKey: row.session_key,
+    principalId: row.principal_id,
+    placeId: row.place_id,
+    requested: JSON.parse(row.requested_json) as FrozenSelection,
+    routeDecisionId: row.route_decision_id,
+    selectionSource: row.selection_source,
+    actualModel: row.actual_model,
+    actualSource: row.actual_source,
+    status: row.status,
+    waitKind: row.wait_kind,
+    failureClass: row.failure_class,
+    result: row.result_json === null ? null : JSON.parse(row.result_json),
+    bootId: row.boot_id,
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+/** Only the selection fields, in a fixed order, so the stored JSON is the
+ * selection and nothing a caller happened to attach. */
+function freeze(requested: RequestedSelection): FrozenSelection {
+  if (!requested.instanceId || !requested.model) throw new Error("A run needs an instance and a model.");
+  return {
+    instanceId: requested.instanceId,
+    model: requested.model,
+    ...(requested.variant !== undefined ? { variant: requested.variant } : {}),
+    ...(requested.effort !== undefined ? { effort: requested.effort } : {}),
+    frozen: true,
+  };
+}
+
+export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: () => number = Date.now): RunStore {
+  const { db, bootId } = hdb;
+
+  function get(id: string): Run | null {
+    const row = db.prepare("SELECT * FROM runs WHERE id = ?").get(id) as RunRow | undefined;
+    return row ? toRun(row) : null;
+  }
+
+  function mustGet(id: string): Run {
+    const run = get(id);
+    if (!run) throw new Error(`There is no run ${id}.`);
+    return run;
+  }
+
+  function writeTransition(runId: string, from: RunStatus | null, to: RunStatus, reason: string | null, at: number): void {
+    db.prepare("INSERT INTO run_transitions (run_id, from_status, to_status, reason, at, boot_id) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(runId, from, to, reason, at, bootId);
+  }
+
+  function liveOnSession(sessionKey: string): Run | null {
+    const row = db.prepare(`SELECT * FROM runs WHERE session_key = ? AND status IN (${UNFINISHED_SQL}) ORDER BY created_at, id LIMIT 1`)
+      .get(sessionKey) as RunRow | undefined;
+    return row ? toRun(row) : null;
+  }
+
+  function insert(input: NewRun, previousRunId: string | null, rootOverride?: string): Run {
+    const requested = freeze(input.requested);
+    if (input.ownSession && input.sessionKey !== undefined) throw new Error("A run on its own session takes no other session key.");
+    return inTransaction(db, () => {
+      const at = now();
+      const id = ulid(at);
+      const sessionKey = input.ownSession ? id : input.sessionKey ?? null;
+      const parent = input.parentRunId ? mustGet(input.parentRunId) : null;
+      // The per-session lock (P1-22): one live run per engine session.
+      const holder = sessionKey === null ? null : liveOnSession(sessionKey);
+      if (holder) throw new Error(`Session ${sessionKey} already has live run ${holder.id} (${holder.status}); a session holds one live run at a time.`);
+      const rootRunId = rootOverride ?? parent?.rootRunId ?? id;
+      db.prepare(`INSERT INTO runs (
+        id, parent_run_id, root_run_id, previous_run_id, kind, bot_id, role_id, thread_id, session_key,
+        principal_id, place_id, requested_json, route_decision_id, selection_source, actual_source,
+        status, boot_id, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?)`).run(
+        id, parent?.id ?? null, rootRunId, previousRunId, input.kind, input.botId ?? null, input.roleId ?? null,
+        input.threadId ?? null, sessionKey, OWNER_PRINCIPAL, HOST_PLACE, JSON.stringify(requested),
+        input.routeDecisionId ?? null, input.selectionSource, bootId, at, at,
+      );
+      writeTransition(id, null, "queued", input.reason ?? null, at);
+      return mustGet(id);
+    });
+  }
+
+  function transition(id: string, to: RunStatus, details: TransitionDetails = {}): Run {
+    for (const key of Object.keys(details)) {
+      if (!DETAIL_KEYS.has(key)) throw new Error(`A status change cannot change ${key}; a run's selection is frozen at creation.`);
+    }
+    if ((to === "waiting") !== (details.waitKind !== undefined)) {
+      throw new Error(to === "waiting" ? "A waiting run needs a wait kind." : `A wait kind belongs only to a waiting run, not ${to}.`);
+    }
+    if (details.failureClass !== undefined && to !== "failed") throw new Error(`A failure class belongs only to a failed run, not ${to}.`);
+    if (details.result !== undefined && to !== "succeeded" && to !== "failed") throw new Error(`A result belongs only to a finished run, not ${to}.`);
+    return inTransaction(db, () => {
+      const run = mustGet(id);
+      if (!MOVES[run.status].includes(to)) throw new Error(`Run ${id} cannot move from ${run.status} to ${to}.`);
+      const at = now();
+      db.prepare(`UPDATE runs SET status = ?, wait_kind = ?, failure_class = coalesce(?, failure_class),
+        result_json = coalesce(?, result_json), boot_id = ?, updated_at = ? WHERE id = ?`).run(
+        to, details.waitKind ?? null, details.failureClass ?? null,
+        details.result === undefined ? null : JSON.stringify(details.result), bootId, at, id,
+      );
+      writeTransition(id, run.status, to, details.reason ?? null, at);
+      return mustGet(id);
+    });
+  }
+
+  /** The run a new one redoes, which must have ended. */
+  function endedPrevious(previousId: string): Run {
+    const previous = mustGet(previousId);
+    if (UNFINISHED.includes(previous.status)) throw new Error(`Run ${previousId} is still ${previous.status}; end it before starting a run on another selection.`);
+    return previous;
+  }
+
+  return {
+    create(input) {
+      if (!input.previousRunId) return insert(input, null);
+      return inTransaction(db, () => {
+        const previous = endedPrevious(input.previousRunId!);
+        return insert(input, previous.id, previous.rootRunId);
+      });
+    },
+    get,
+    list(filter) {
+      const clauses: string[] = [];
+      const values: string[] = [];
+      const columns: Record<keyof RunFilter, string> = { rootRunId: "root_run_id", parentRunId: "parent_run_id", botId: "bot_id", roleId: "role_id", status: "status", threadId: "thread_id", kind: "kind" };
+      for (const [key, column] of Object.entries(columns) as [keyof RunFilter, string][]) {
+        const value = filter[key];
+        if (value === undefined) continue;
+        clauses.push(`${column} = ?`);
+        values.push(value);
+      }
+      const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+      return (db.prepare(`SELECT * FROM runs ${where} ORDER BY created_at, id`).all(...values) as unknown as RunRow[]).map(toRun);
+    },
+    transition,
+    liveOnSession,
+    runningSessions(botId) {
+      const rows = db.prepare("SELECT DISTINCT coalesce(session_key, thread_id, id) AS session FROM runs WHERE bot_id = ? AND status = 'running' ORDER BY session")
+        .all(botId) as { session: string }[];
+      return rows.map((row) => row.session);
+    },
+    liveRunFor(threadId, botId) {
+      const row = db.prepare("SELECT * FROM runs WHERE thread_id = ? AND bot_id = ? AND status IN ('running', 'waiting') ORDER BY created_at DESC, id DESC LIMIT 1")
+        .get(threadId, botId) as RunRow | undefined;
+      return row ? toRun(row) : null;
+    },
+    recordActual(id, actual) {
+      if ((actual.actualSource === "unknown") !== (actual.actualModel === null)) {
+        throw new Error("An actual model is stored only with an engine source, and unknown only without one.");
+      }
+      return inTransaction(db, () => {
+        const run = mustGet(id);
+        if (run.status !== "running" && run.status !== "waiting") throw new Error(`Run ${id} is ${run.status}; only a live run records the model it runs on.`);
+        db.prepare("UPDATE runs SET actual_model = ?, actual_source = ?, updated_at = ? WHERE id = ?").run(actual.actualModel, actual.actualSource, now(), id);
+        return mustGet(id);
+      });
+    },
+    transitions(id) {
+      return (db.prepare("SELECT * FROM run_transitions WHERE run_id = ? ORDER BY id").all(id) as unknown as TransitionRow[]).map((row) => ({
+        id: Number(row.id),
+        runId: row.run_id,
+        fromStatus: row.from_status,
+        toStatus: row.to_status,
+        reason: row.reason,
+        at: Number(row.at),
+        bootId: row.boot_id,
+      }));
+    },
+    retryWith(previousId, next) {
+      return inTransaction(db, () => {
+        const previous = endedPrevious(previousId);
+        const threadId = next.threadId ?? previous.threadId;
+        // A run that was its own session hands its successor a session of
+        // its own, never the ended run's id.
+        const ownSession = next.sessionKey === undefined && previous.sessionKey === previous.id;
+        const sessionKey = next.sessionKey ?? (ownSession ? null : previous.sessionKey);
+        return insert({
+          kind: previous.kind,
+          requested: next.requested,
+          selectionSource: next.selectionSource,
+          ...(previous.parentRunId ? { parentRunId: previous.parentRunId } : {}),
+          ...(previous.botId ? { botId: previous.botId } : {}),
+          ...(previous.roleId ? { roleId: previous.roleId } : {}),
+          ...(threadId ? { threadId } : {}),
+          ...(sessionKey ? { sessionKey } : {}),
+          ...(ownSession ? { ownSession: true } : {}),
+          ...(next.routeDecisionId ? { routeDecisionId: next.routeDecisionId } : {}),
+          ...(next.reason ? { reason: next.reason } : {}),
+        }, previous.id, previous.rootRunId);
+      });
+    },
+    interruptStale() {
+      return inTransaction(db, () => {
+        const marks = UNFINISHED.map(() => "?").join(", ");
+        const stale = db.prepare(`SELECT id FROM runs WHERE status IN (${marks}) AND boot_id != ? ORDER BY created_at, id`)
+          .all(...UNFINISHED, bootId) as { id: string }[];
+        return stale.map((row) => transition(row.id, "interrupted", { reason: "restart" }));
+      });
+    },
+  };
+}

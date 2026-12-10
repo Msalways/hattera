@@ -23,7 +23,7 @@ import type { ModelSelection } from "./contracts.ts";
 import * as mdb from "./message-db.ts";
 import { peerAllowKey } from "./peer-approval-key.ts";
 import { canAccessTeam } from "./peer-roster.ts";
-import { Store, toWireTask, type BotRecord } from "./store.ts";
+import { Store, toWireTask, UNTITLED_TASK, type BotRecord } from "./store.ts";
 import type { TeamSetupRequest } from "../shared/team-setup.ts";
 import { SECTION_CONTEXTS_FILE, readSectionContext, writeSectionContext } from "./section-context.ts";
 import { TeamComputers } from "./team-computers.ts";
@@ -1841,6 +1841,17 @@ describe("Store change stream", () => {
     expect(store.groupTaskByThread(group.id, fresh)!.title).toBe("Draft announcement");
   });
 
+  it("first-message titling names the thread the message is in, not the shown one", () => {
+    const store = new Store(selection);
+    const bot = store.createBot({ name: "Scout" });
+    const group = store.createGroup("Ops", [bot.id])!;
+    const working = group.threadId;
+    const shown = store.createGroupTask(group.id)!.threadId;
+    expect(store.titleGroupTaskFromFirstMessage(group.id, "Audit the payroll", working)?.threadId).toBe(working);
+    expect(store.groupTaskByThread(group.id, working)?.title).toBe("Audit the payroll");
+    expect(store.groupTaskByThread(group.id, shown)?.title).toBe(UNTITLED_TASK);
+  });
+
   it("loading collapses the duplicate live pair rows an older server minted, and a second load changes nothing", () => {
     const store = new Store(selection);
     const recipient = store.createBot({ name: "Scout" });
@@ -2348,26 +2359,52 @@ describe("Store room working folder", () => {
     store.patchGroup(group.id, { cwd: "/tmp/project-a" });
 
     // first turn: nothing pinned yet → takes the room's folder
-    expect(store.pinGroupCwd(group.id)).toBe("/tmp/project-a");
+    expect(store.pinGroupCwd(group.id, group.threadId)).toBe("/tmp/project-a");
     expect(store.group(group.id)?.pinnedCwd).toBe("/tmp/project-a");
 
     // the room's folder moves on; the thread stays where it started working
     store.patchGroup(group.id, { cwd: "/tmp/project-b" });
-    expect(store.pinGroupCwd(group.id)).toBe("/tmp/project-a");
+    expect(store.pinGroupCwd(group.id, group.threadId)).toBe("/tmp/project-a");
 
     // the pin is durable — a restart must not re-pin from the new folder
     const reloaded = new Store(selection);
-    expect(reloaded.pinGroupCwd(group.id)).toBe("/tmp/project-a");
+    expect(reloaded.pinGroupCwd(group.id, group.threadId)).toBe("/tmp/project-a");
   });
 
   it("pins the default (null) when the room has no folder, so a later folder can't move a running room", () => {
     const store = new Store(selection);
     const bot = store.createBot();
     const group = store.createGroup("Team", [bot.id]);
-    expect(store.pinGroupCwd(group.id)).toBeNull();
+    expect(store.pinGroupCwd(group.id, group.threadId)).toBeNull();
     store.patchGroup(group.id, { cwd: "/tmp/project-a" });
-    expect(store.pinGroupCwd(group.id)).toBeNull();
+    expect(store.pinGroupCwd(group.id, group.threadId)).toBeNull();
     expect(store.group(group.id)?.pinnedCwd).toBeNull();
+  });
+
+  it("pins the thread the turn runs in, not the one the owner is looking at", () => {
+    const store = new Store(selection);
+    const bot = store.createBot();
+    const group = store.createGroup("Team", [bot.id]);
+    const working = group.threadId;
+    const shown = store.createGroupTask(group.id)!.threadId;
+    store.patchGroup(group.id, { cwd: "/tmp/project-a" });
+    expect(store.group(group.id)?.threadId).toBe(shown);
+
+    expect(store.pinGroupCwd(group.id, working)).toBe("/tmp/project-a");
+    expect(store.groupTaskByThread(group.id, working)?.pinnedCwd).toBe("/tmp/project-a");
+    expect(store.groupTaskByThread(group.id, shown)?.pinnedCwd).toBeUndefined();
+    expect(store.group(group.id)?.pinnedCwd).toBeUndefined();
+    // a thread the room does not own pins nothing
+    expect(store.pinGroupCwd(group.id, "elsewhere")).toBeNull();
+  });
+
+  it("a bot-to-bot channel pins its one thread only", () => {
+    const store = new Store(selection);
+    const a = store.createBot(), b = store.createBot();
+    const channel = store.createGroup("a-b", [a.id, b.id], true);
+    store.patchGroup(channel.id, { cwd: "/tmp/project-a" });
+    expect(store.pinGroupCwd(channel.id, "elsewhere")).toBeNull();
+    expect(store.pinGroupCwd(channel.id, channel.threadId)).toBe("/tmp/project-a");
   });
 });
 

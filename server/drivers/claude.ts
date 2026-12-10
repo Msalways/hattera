@@ -42,7 +42,7 @@ import type {
 import { gateServer, resultBudget } from "../mcp-gate-config.ts";
 import { canUseMcpServer } from "../../shared/tool-scope.ts";
 import { assertToolScopeSupported } from "../../shared/tool-scope-support.ts";
-import { newEventId, newId } from "../contracts.ts";
+import { newEventId, newId, sessionKeyOf } from "../contracts.ts";
 import { askInputSummary, commandSummary, toolDetailPreview } from "../tool-summary.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS, USAGE_LIMIT } from "./retry.ts";
 import { sessionIdlePolicy } from "./session-idle.ts";
@@ -571,6 +571,20 @@ function extrasFromUnknown(value: unknown): Array<{ id: string; label: string }>
   });
 }
 
+const envFlagOn = (value: unknown): boolean => typeof value === "string" && value !== "" && value !== "0" && value.toLowerCase() !== "false";
+
+/** Who serves the official Claude rows, from the settings Claude Code itself
+ *  reads (settings.json `env` over the process environment, as for ANTHROPIC_MODEL): Anthropic's
+ *  own API by default, Bedrock or Vertex when the CLI is switched to them.
+ *  A custom ANTHROPIC_BASE_URL or Foundry can be anything, so unknown. */
+export function claudeServingVendor(env: Record<string, unknown>): string | undefined {
+  if (typeof env.ANTHROPIC_BASE_URL === "string" && env.ANTHROPIC_BASE_URL.trim()) return undefined;
+  if (envFlagOn(env.CLAUDE_CODE_USE_FOUNDRY)) return undefined;
+  if (envFlagOn(env.CLAUDE_CODE_USE_BEDROCK)) return envFlagOn(env.CLAUDE_CODE_USE_VERTEX) ? undefined : "amazon-bedrock";
+  if (envFlagOn(env.CLAUDE_CODE_USE_VERTEX)) return "google-vertex-anthropic";
+  return "anthropic";
+}
+
 /** Extra ids from ~/.claude/settings.json. Official extraModels stay untagged.
  *  `model` is Claude Code's last-used slug, not a catalog — listing it as
  *  Custom put a non-inject id in the picker and the turn then had no
@@ -596,7 +610,11 @@ export function readClaudeModelCatalog(env: Record<string, string | undefined> =
   const envModel = nestedEnv.ANTHROPIC_MODEL ?? env.ANTHROPIC_MODEL;
   if (typeof envModel === "string") extras.push(...extrasFromUnknown([envModel]).map((extra) => ({ ...extra, custom: true })));
 
-  const options = STATIC_CLAUDE_MODELS.options.map((option) => ({ ...option }));
+  // The official rows run on whatever Claude Code is pointed at; custom
+  // rows are the person's own and their serving provider is not known.
+  const vendor = claudeServingVendor({ ...env, ...nestedEnv });
+  const official = vendor ? { vendor } : {};
+  const options: ModelCatalog["options"] = STATIC_CLAUDE_MODELS.options.map((option) => ({ ...option, ...official }));
   const seen = new Set(options.map((option) => option.id));
   for (const extra of extras) {
     if (seen.has(extra.id)) continue;
@@ -605,7 +623,7 @@ export function readClaudeModelCatalog(env: Record<string, string | undefined> =
     // override stays custom even when its id also appears in that list.
     options.push(extra.custom || extra.id === envModel
       ? { id: extra.id, label: extra.label, custom: true }
-      : { id: extra.id, label: extra.label });
+      : { id: extra.id, label: extra.label, ...official });
   }
   return { default: STATIC_CLAUDE_MODELS.default, options };
 }
@@ -1326,10 +1344,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       return read.done;
     };
     const listeners = new Set<RuntimeEventListener>();
-    // one active turn per thread; a second send while busy is a caller bug
+    // one active turn per session key; a second send while busy is a caller bug
     const active = new Map<string, { stop: () => void; turnId: string; broker?: Awaited<ReturnType<typeof createPermissionBroker>> }>();
 
-    // One live CLI process per thread, kept across turns. Under
+    // One live CLI process per session key (the thread unless the turn names
+    // another, SendTurnInput.sessionKey), kept across turns. Under
     // --input-format stream-json the CLI settles a turn with `result` while
     // stdin stays open, takes the next user message on the same stdin as a
     // new turn, and folds a message that arrives MID-turn into the running
@@ -1338,6 +1357,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     // spawn contract (args, MCP config, cwd, model) is unchanged, closed
     // after SESSION_IDLE_MS of quiet, and resumed by --resume when needed.
     interface Session {
+      /** the thread this process serves, for its native log; the map key is
+       * the session key (SendTurnInput.sessionKey) */
+      threadId: string;
       child: ReturnType<typeof spawnCli>;
       broker?: Awaited<ReturnType<typeof createPermissionBroker>>;
       mcpConfigPath: string | null;
@@ -1432,8 +1454,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         if (stopped) void session.finishClose?.();
       });
     };
-    const closeSession = (threadId: string, why: string) => {
-      const s = sessions.get(threadId);
+    const closeSession = (key: string, why: string) => {
+      const s = sessions.get(key);
       if (!s || s.closing) return;
       s.closing = true;
       if (s.idleTimer) clearTimeout(s.idleTimer);
@@ -1443,7 +1465,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const broker = s.broker;
       s.broker = undefined;
       broker?.close();
-      appendNative(threadId, { dir: "out", source: "claude.session", msg: { close: why } });
+      appendNative(s.threadId, { dir: "out", source: "claude.session", msg: { close: why } });
       // stdin EOF is the CLI's exit signal; give it a moment, then insist
       try {
         s.child.stdin.end();
@@ -1453,11 +1475,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       }, 5_000);
       kill.unref?.();
     };
-    const armIdle = (threadId: string) => {
-      const s = sessions.get(threadId);
+    const armIdle = (key: string) => {
+      const s = sessions.get(key);
       if (!s) return;
       if (s.idleTimer) clearTimeout(s.idleTimer);
-      s.idleTimer = setTimeout(() => closeSession(threadId, "idle"), SESSION_IDLE_MS);
+      s.idleTimer = setTimeout(() => closeSession(key, "idle"), SESSION_IDLE_MS);
       s.idleTimer.unref?.();
     };
     const writeUser = (s: Session, threadId: string, promptMsg: ClaudeUserMessage): Promise<boolean> => {
@@ -1489,7 +1511,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       turnId,
       createdAt: new Date().toISOString(),
     });
-    // retry bookkeeping lives PER THREAD, not per sendTurn call: a relaunch
+    // retry bookkeeping lives PER SESSION, not per sendTurn call: a relaunch
     // is a fresh sendTurn, and the attempt cap must survive across launches
     const retryState = new Map<string, { attempt: number; cancelled: boolean; rebuilt?: boolean }>();
 
@@ -1503,6 +1525,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         throw new Error("Company model access is unavailable. Reconnect your organization; personal billing will not be used.");
       }
       const { threadId, botId } = turn;
+      // Process, stop handle, broker socket, hook token and retry state all
+      // belong to the session, so two keys on one thread never meet.
+      const key = sessionKeyOf(turn);
       // An internal relaunch (transient failure, rejected resume) keeps the
       // logical turn's stop handle in `active` while it sets up, so Stop is
       // never a silent no-op between two CLI processes of the same turn.
@@ -1514,10 +1539,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         // a turn is still starting lets the harness send the next message
         // before then. That turn waits for the stopped process to be gone,
         // never overlapping its helpers, instead of being refused.
-        const stopped = sessions.get(threadId);
-        if (stopped?.turn?.stopRequested && active.get(threadId)?.turnId === stopped.turn.turnId &&
+        const stopped = sessions.get(key);
+        if (stopped?.turn?.stopRequested && active.get(key)?.turnId === stopped.turn.turnId &&
             await killCliTree(stopped.child)) await stopped.closed;
-        if (active.has(threadId)) throw new Error("a turn is already running on this thread");
+        if (active.has(key)) throw new Error("a turn is already running in this session");
       }
       // A bot-level mode is authoritative for this turn. In particular, an
       // old provider instance may still be configured with
@@ -1541,14 +1566,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // its capability, coordination result or queued continuation ownership.
       const turnId = logicalTurnId ?? newId();
       const retryAbort = new AbortController();
-      const retry = retryState.get(threadId) ?? { attempt: 0, cancelled: false };
+      const retry = retryState.get(key) ?? { attempt: 0, cancelled: false };
       // A fresh user turn starts un-cancelled. A relaunch must keep a Stop
       // that landed while it was being scheduled.
       if (!relaunch) {
         retry.cancelled = false;
         retry.rebuilt = false;
       }
-      retryState.set(threadId, retry);
+      retryState.set(key, retry);
       // a retry relaunches the whole CLI; the backoff is scaled down in tests
       // so a fake's transient failures don't stall real seconds
       const retryScale = Number(process.env.FAKE_CLAUDE_RETRY_SCALE ?? "1");
@@ -1750,7 +1775,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // Keep ask_user available even in Full access. Native bypass skips
       // permission prompts, not questions requiring a person's answer.
       let broker: Awaited<ReturnType<typeof createPermissionBroker>> | undefined;
-      const socketPath = permissionSocketPath(threadId, botId);
+      const socketPath = permissionSocketPath(key, botId);
       if (permissionMode !== "bypassPermissions") {
         args.push("--permission-prompt-tool", "mcp__ogb__approve");
       }
@@ -1782,7 +1807,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // presents a stale token. Registered through the same private
       // --settings file as the auth override; both are 0600 and per launch.
       const hooks = turn.integrations?.hooks;
-      const hookTokenPath = hooks ? hookTokenFile(threadId, botId) : null;
+      const hookTokenPath = hooks ? hookTokenFile(key, botId) : null;
       if (hooks && hookTokenPath) {
         mkdirSync(dirname(hookTokenPath), { recursive: true, mode: 0o700 });
         // The bearer is usually the same as last turn, and it only lives in
@@ -1838,13 +1863,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // Reuse the live process when it is idle, unchanged, and is the session
       // the harness wants resumed. Clearing a cursor alone does not opt out
       // of legacy reuse: an explicit rebuild must discard the idle context.
-      const live = sessions.get(threadId);
+      const live = sessions.get(key);
       if (!turn.sessionReset && live && !live.turn && !live.closing && live.child.exitCode === null && live.argsKey === argsKey && (!sessionId || sessionId === live.sessionId)) {
         if (live.idleTimer) clearTimeout(live.idleTimer);
         live.turn = { turnId, input: turn, retryAbort, settled: false, sawStreamDelta: false, awaitingInit: true, pendingSteers: new Set(), deferred: null, continuationGrace: null, continuationSilence: null };
-        active.set(threadId, { stop: () => {
+        active.set(key, { stop: () => {
           if (live.turn) live.turn.stopRequested = true;
-          closeSession(threadId, "interrupted");
+          closeSession(key, "interrupted");
           retry.cancelled = true;
           retryAbort.abort();
           stopSession(live);
@@ -1861,7 +1886,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         // gets to it (later still on Windows), so the check above can find it
         // live and the write then fail. Nothing was submitted; its close
         // resumes this same turn on a fresh process (see `awaitingInit`).
-        if (!(await writeUser(live, threadId, message)) && !running?.stopRequested) closeSession(threadId, "stdin write failed");
+        if (!(await writeUser(live, threadId, message)) && !running?.stopRequested) closeSession(key, "stdin write failed");
         // the MCP config was for the first spawn; nothing to clean here
         if (mcpConfigPath) {
           try {
@@ -1870,7 +1895,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         }
         return { turnId };
       }
-      if (live) closeSession(threadId, turn.sessionReset ? "context reset" : "spawn contract changed");
+      if (live) closeSession(key, turn.sessionReset ? "context reset" : "spawn contract changed");
 
       // Until sessions.set() below, this turn owns every launch resource.
       // Any bind, private-config or synchronous spawn failure must release
@@ -1888,7 +1913,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           removePrivateTempDir(systemPromptPath);
           systemPromptPath = null;
         }
-        retryState.delete(threadId);
+        retryState.delete(key);
       };
 
       try {
@@ -1906,17 +1931,17 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           // event can scope approvals to real desktop-control tools only
           const askTools = new Map<string, string | undefined>();
           broker = await createPermissionBroker({
-            socketPaths: brokerSocketCandidates(threadId, botId),
-            isActive: () => Boolean(sessions.get(threadId)?.turn),
+            socketPaths: brokerSocketCandidates(key, botId),
+            isActive: () => Boolean(sessions.get(key)?.turn),
             onAsk: (ask) => {
-              const eventTurnId = sessions.get(threadId)?.turn?.turnId ?? turnId;
+              const eventTurnId = sessions.get(key)?.turn?.turnId ?? turnId;
               askTools.set(ask.id, typeof ask.tool === "string" ? ask.tool : undefined);
               // Auto was requested: say whether the CLI's reviewer is actually
               // running, from init, so the harness can tell a classifier's
               // verdict from a Manual session asking about everything.
-              const nativeMode = sessions.get(threadId)?.nativePermissionMode ?? null;
+              const nativeMode = sessions.get(key)?.nativePermissionMode ?? null;
               const nativeReview =
-                (sessions.get(threadId)?.liveApprovalMode ?? (permissionMode === "auto" ? "auto" : null)) === "auto" && nativeMode !== null
+                (sessions.get(key)?.liveApprovalMode ?? (permissionMode === "auto" ? "auto" : null)) === "auto" && nativeMode !== null
                   ? nativeMode === "auto" ? "active" : "inactive"
                   : undefined;
               const questions = askQuestions(ask);
@@ -1945,7 +1970,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               });
             },
             onResolve: (resolved) => {
-              const eventTurnId = sessions.get(threadId)?.turn?.turnId ?? turnId;
+              const eventTurnId = sessions.get(key)?.turn?.turnId ?? turnId;
               emit({
                 ...base(threadId, eventTurnId),
                 type: "request.resolved",
@@ -1987,7 +2012,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // instead of spawning a process nobody wants.
       if (relaunch && retry.cancelled) {
         cleanupUnownedLaunch();
-        if (active.get(threadId)?.turnId === turnId) active.delete(threadId);
+        if (active.get(key)?.turnId === turnId) active.delete(key);
         emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "interrupted", cost: null });
         return { turnId };
       }
@@ -2006,6 +2031,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       let markClosed!: () => void;
       const session: Session = {
         closed: new Promise<void>((resolve) => { markClosed = resolve; }),
+        threadId,
         child,
         broker,
         mcpConfigPath,
@@ -2023,7 +2049,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         stderr: "",
         costTotal: undefined,
       };
-      sessions.set(threadId, session);
+      sessions.set(key, session);
 
       // settles the TURN, not the process: the CLI stays for the next
       // message until it has been quiet for SESSION_IDLE_MS
@@ -2059,21 +2085,21 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         if (session.systemPromptPath) {
           if (removePrivateTempDir(session.systemPromptPath)) session.systemPromptPath = null;
         }
-        active.delete(threadId);
+        active.delete(key);
         session.turn = null;
         // A settled turn owns no retry budget. Retained CLI sessions may run
         // many later turns on this thread, and each must start fresh.
-        retryState.delete(threadId);
+        retryState.delete(key);
         // Updating the executable cannot update code already loaded by this
         // pooled child. Retire it before announcing completion so an explicit
         // retry resumes on a fresh process; healthy sibling sessions stay warm.
-        if (stopReason === "update_required") closeSession(threadId, "update required");
+        if (stopReason === "update_required") closeSession(key, "update required");
         // `total` is the CLI's running total for this process; the harness
         // books turn.completed.cost as this turn's own spend
         const cost = turnCostFromRunningTotal(total, session.costTotal ?? null);
         if (total !== null) session.costTotal = total;
         emit({ ...base(threadId, t.turnId), type: "turn.completed", ok, stopReason, cost, ...(usage ? { usage } : {}) });
-        if (session.child.exitCode === null && !session.closing) armIdle(threadId);
+        if (session.child.exitCode === null && !session.closing) armIdle(key);
       };
       const settleResult = (result: NativeTurnResult) => settle(result.ok, result.stopReason, result.cost, result.usage);
       const currentTurnId = () => session.turn?.turnId ?? turnId;
@@ -2087,7 +2113,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         t.limitReached = t.explained = true;
         t.limit = claudeLimitRefusal(frame.api_error_params?.rate_limit_info) ?? t.limit;
         const said = typeof words === "string" && USAGE_LIMIT.test(words) ? words : undefined;
-        emit({ ...base(threadId, currentTurnId()), type: "runtime.error", message: claudeLimitMessage(t.limit ?? null, said) });
+        emit({
+          ...base(threadId, currentTurnId()), type: "runtime.error", message: claudeLimitMessage(t.limit ?? null, said),
+          ...(t.limit?.resetsAt ? { quotaResetsAt: t.limit.resetsAt * 1000 } : {}),
+        });
       };
       // The process's first result with a cost says what --resume restored,
       // which its turns are measured from; every result is kept for a later
@@ -2169,7 +2198,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                 }, STEERED_CONTINUATION_SILENCE_MS * steerSilenceScale());
                 held.continuationSilence.unref?.();
               }
-              emit({ ...base(threadId, currentTurnId()), type: "session.started", sessionId: o.session_id, model: o.model, ...(retry.rebuilt ? { rebuilt: true } : {}) });
+              // init.model is the CLI's own resolved model. A missing one, or
+              // the "<synthetic>" placeholder its error frames use, is no answer.
+              const initModel = typeof o.model === "string" && o.model && o.model !== "<synthetic>" ? o.model : null;
+              emit({ ...base(threadId, currentTurnId()), type: "session.started", sessionId: o.session_id, model: initModel, modelSource: initModel ? "engine" : "requested", ...(retry.rebuilt ? { rebuilt: true } : {}) });
               // the person reads what did not carry over; announced once: a
               // steered continuation's own init re-reports the same session,
               // which is no new rebuild
@@ -2298,7 +2330,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             // conversation on a fresh session, once, as for a CLI that exits
             // before `init` (classifyResumeFailure).
             if (o.is_error === true && sessionId && !session.sawInit && session.turn && !session.turn.settled) {
-              closeSession(threadId, "resume refused");
+              closeSession(key, "resume refused");
               break;
             }
             // The usage limit refused this turn even if no frame said so: the
@@ -2473,7 +2505,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           // A retained process may be running a later user turn. Its close
           // handler must retry that request, not the process's first prompt.
           const { turnId, input: turn, retryAbort } = session.turn;
-          const retry = retryState.get(threadId) ?? { attempt: 0, cancelled: false };
+          const retry = retryState.get(key) ?? { attempt: 0, cancelled: false };
           const message = `claude exited ${code} before result${session.stderr ? `: ${session.stderr.trim().slice(-300)}` : ""}`;
           const verdict = classifyError({ exitCode: code, stderr: message });
           // A process kept warm from an earlier turn ended before it
@@ -2510,7 +2542,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               removePrivateTempDir(session.systemPromptPath);
               session.systemPromptPath = null;
             }
-            sessions.delete(threadId);
+            sessions.delete(key);
             session.turn = null;
             let delayMs = 0;
             if (!endedBeforeTurn) {
@@ -2530,8 +2562,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               // an interrupt during the backoff landed here via stop(); the
               // turn settles as interrupted and no zombie relaunch happens
               if (retry.cancelled) {
-                active.delete(threadId);
-                retryState.delete(threadId);
+                active.delete(key);
+                retryState.delete(key);
                 emit({
                   ...base(threadId, turnId),
                   type: "turn.completed",
@@ -2544,16 +2576,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               // Keep Stop reachable while the relaunch sets up: there is no
               // process yet, so this handle only records the cancellation and
               // the relaunched sendTurn honors it before spawning.
-              retryState.set(threadId, retry);
-              active.set(threadId, { stop: () => { retry.cancelled = true; retryAbort.abort(); }, turnId });
+              retryState.set(key, retry);
+              active.set(key, { stop: () => { retry.cancelled = true; retryAbort.abort(); }, turnId });
               try {
                 const cursor = session.sessionId ?? sessionId ?? undefined;
                 // The reset was consumed by the initial launch. Retry the
                 // new session, never the context that launch replaced.
                 await sendTurn({ ...turn, sessionReset: false, resumeCursor: cursor }, turnId);
               } catch (e) {
-                if (active.get(threadId)?.turnId === turnId) active.delete(threadId);
-                retryState.delete(threadId);
+                if (active.get(key)?.turnId === turnId) active.delete(key);
+                retryState.delete(key);
                 emit({
                   ...base(threadId, turnId),
                   type: "runtime.error",
@@ -2603,7 +2635,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               removePrivateTempDir(session.systemPromptPath);
               session.systemPromptPath = null;
             }
-            sessions.delete(threadId);
+            sessions.delete(key);
             session.turn = null;
             // Same relaunch handle as the transient-retry path above. The new
             // session is announced as rebuilt only when it is actually given
@@ -2611,15 +2643,15 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             // That announcement, with its notice, is what the person is told;
             // this is no retry of a failure.
             retry.rebuilt = recovery.replayed;
-            retryState.set(threadId, retry);
-            active.set(threadId, { stop: () => { retry.cancelled = true; retryAbort.abort(); }, turnId });
+            retryState.set(key, retry);
+            active.set(key, { stop: () => { retry.cancelled = true; retryAbort.abort(); }, turnId });
             void (async () => {
               try {
                 // no cursor: a fresh session, carrying the rebuild
                 await sendTurn({ ...turn, resumeCursor: undefined, recoveryText: undefined, text: recovery.text }, turnId);
               } catch (e) {
-                if (active.get(threadId)?.turnId === turnId) active.delete(threadId);
-                retryState.delete(threadId);
+                if (active.get(key)?.turnId === turnId) active.delete(key);
+                retryState.delete(key);
                 emit({
                   ...base(threadId, turnId),
                   type: "runtime.error",
@@ -2630,7 +2662,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             })();
             return;
           }
-          retryState.delete(threadId);
+          retryState.delete(key);
           emit({
             ...base(threadId, currentTurnId()),
             type: "runtime.error",
@@ -2646,7 +2678,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           } catch {}
         }
         removePrivateTempDir(session.systemPromptPath);
-        if (sessions.get(threadId) === session) sessions.delete(threadId);
+        if (sessions.get(key) === session) sessions.delete(key);
       };
       child.on("close", (code) => {
         session.finishClose = () => finalizeClose(code);
@@ -2657,12 +2689,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         if (session.turn) session.turn.stopRequested = true;
         // taskkill is asynchronous on Windows. Retire steering and approvals
         // now, before a still-connected child can submit more work.
-        closeSession(threadId, "interrupted");
+        closeSession(key, "interrupted");
         retry.cancelled = true;
         retryAbort.abort();
         stopSession(session);
       };
-      active.set(threadId, { stop, turnId, broker });
+      active.set(key, { stop, turnId, broker });
       emit({ ...base(threadId, turnId), type: "turn.started" });
 
       // prompt over stdin as a stream-json message — never argv (ARG_MAX).
@@ -2670,7 +2702,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // mid-turn steer or the next turn; closeSession() ends it.
       if (!(await writeUser(session, threadId, promptMsg))) {
         if (!session.turn?.stopRequested) settle(false, "stdin_write_failed");
-        closeSession(threadId, "stdin write failed");
+        closeSession(key, "stdin write failed");
       }
 
       return { turnId };
@@ -2681,8 +2713,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
      * native turn, which this driver keeps inside the same logical turn.
      * "refused" when nothing is running here to steer or the stdin write
      * provably failed; the caller queues those words. */
-    const steer = async (threadId: string, text: string): Promise<SteerOutcome> => {
-      const s = sessions.get(threadId);
+    const steer = async (key: string, text: string): Promise<SteerOutcome> => {
+      const s = sessions.get(key);
       if (!s || !s.turn || s.turn.settled || s.closing || s.child.exitCode !== null) return "refused";
       const turn = s.turn;
       // Counted before the write: a `result` read while the words are still
@@ -2690,7 +2722,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // The uuid is what the CLI's echo names when a model call takes it in.
       const id = randomUUID();
       turn.pendingSteers.add(id);
-      if (!(await writeUser(s, threadId, { ...claudeUserMessage(text, undefined), uuid: id }))) {
+      if (!(await writeUser(s, s.threadId, { ...claudeUserMessage(text, undefined), uuid: id }))) {
         turn.pendingSteers.delete(id);
         return "refused";
       }
@@ -2705,8 +2737,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
      * pipe, or no answer within the grace is "unsupported" so the caller
      * falls back to the next turn instead of claiming a change that did not
      * land. Never sends bypassPermissions. */
-    const setApprovalMode = async (threadId: string, mode: "ask" | "edits" | "auto"): Promise<"applied" | "unsupported"> => {
-      const s = sessions.get(threadId);
+    const setApprovalMode = async (key: string, mode: "ask" | "edits" | "auto"): Promise<"applied" | "unsupported"> => {
+      const s = sessions.get(key);
       if (!s || !s.turn || s.turn.settled || s.closing || s.child.exitCode !== null) return "unsupported";
       const native = mode === "auto" ? "auto" : mode === "edits" ? "acceptEdits" : "default";
       const requestId = randomUUID();
@@ -2862,6 +2894,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         provider: DRIVER_KIND,
         capabilities: {
           sessionModelSwitch: "in-session",
+          // Turns need the CLI's account sign-in (the login flow above).
+          login: "account",
           // A guest's turn runs with no command-running tool and no read
           // outside its folder (guestConfined, GUEST_CLAUDE_TOOLS).
           guestTurns: "confined",
@@ -2893,20 +2927,26 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         sendTurn,
         steer,
         setApprovalMode,
-        interruptTurn: async (threadId) => active.get(threadId)?.stop(),
-        respondToRequest: async (threadId, requestId, decision) => {
+        interruptTurn: async (key) => active.get(key)?.stop(),
+        // A running turn is stopped (its process killed); an idle warm
+        // process gets stdin EOF, its exit signal, with the usual kill grace.
+        closeSession: async (key) => {
+          active.get(key)?.stop();
+          closeSession(key, "closed by the harness");
+        },
+        respondToRequest: async (key, requestId, decision) => {
           // fail-closed by construction: no broker, or an ask that already
           // timed out / settled, is `unavailable` — the caller denies
-          const broker = sessions.get(threadId)?.broker ?? active.get(threadId)?.broker;
+          const broker = sessions.get(key)?.broker ?? active.get(key)?.broker;
           if (!broker) return "unavailable";
           const behavior = decision.behavior === "answer" ? "answer" : decision.behavior;
           if (!broker.answer(requestId, behavior, decision.message, decision.always)) return "unavailable";
           return behavior === "allow" ? "allowed-once" : behavior === "answer" ? "answered" : "rejected";
         },
-        hasSession: (threadId) => active.has(threadId),
+        hasSession: (key) => active.has(key),
         stopAll: async () => {
           for (const { stop } of active.values()) stop();
-          for (const threadId of Array.from(sessions.keys())) closeSession(threadId, "stopAll");
+          for (const key of Array.from(sessions.keys())) closeSession(key, "stopAll");
         },
         onEvent: (listener) => {
           listeners.add(listener);
@@ -2920,7 +2960,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           await login.dispose();
         } finally {
           for (const { stop } of active.values()) stop();
-          for (const threadId of Array.from(sessions.keys())) closeSession(threadId, "dispose");
+          for (const key of Array.from(sessions.keys())) closeSession(key, "dispose");
           listeners.clear();
         }
       },

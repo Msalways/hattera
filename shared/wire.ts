@@ -18,6 +18,7 @@ import type { MascotBodyId } from "./mascot-bodies.ts";
 import type { CredentialTargetId } from "./credential-request.ts";
 import type { TeamSetupRequest } from "./team-setup.ts";
 import type { RoutineRequestCardData } from "./routine-request.ts";
+import type { DiscussionMark, RoomRunCard, RoomThreadKind, RoomThreadStatus } from "./routing.ts";
 import type { ProfileRequestCardData } from "./profile-request.ts";
 import type { PlaceRow } from "./place-view.ts";
 import type { ModelRequestCardData } from "./model-request.ts";
@@ -50,6 +51,17 @@ export interface ModelSelection {
   effort?: EffortLevel;
   /** Explicit model-specific variant. Omitted leaves the native session alone. */
   variant?: string;
+}
+
+/** The refusal code of a turn asked of a bot with no model chosen yet. */
+export const MODEL_CHOICE_NEEDED = "model_choice_needed";
+
+/** No engine chosen yet: a bot made while several engines could run and the
+ * owner had saved no default and set no pool order. Nothing ranks engines
+ * by name (invariant 1), so the owner picks; until then every turn is
+ * refused with MODEL_CHOICE_NEEDED and the app asks for a model. */
+export function modelChoiceNeeded(selection: ModelSelection | null | undefined): boolean {
+  return !selection?.instanceId.trim();
 }
 
 /** Which cloud computer backs computer: "cloud"; absent means Boat. */
@@ -124,6 +136,9 @@ export interface GroupThreadUsage extends TaskUsage {
 /** One task = one conversation with its own context, thread and provider
  * session. Wire form: no resumeCursors or lastInstanceId — the harness's
  * own bookkeeping that no client has ever used. */
+/** Who chose a thread's model while the routing spine runs (A6). */
+export type ThreadModelRouting = "pending" | "router" | "person";
+
 export interface WireTask {
   /** Outstanding handoffs, not an active provider turn. */
   waitingForTeammates?: boolean;
@@ -162,6 +177,13 @@ export interface WireTask {
    * person picked this thread's model. Derived at projection, never stored;
    * absent from servers older than this field. */
   followsBotModel?: boolean;
+  /** Only while the routing spine runs (A6): who chose this thread's model.
+   * "pending": the router picks it at the thread's first turn (modelSelection
+   * is then only the bot's setting, which the turn does not use); "router":
+   * the router's frozen pick; "person": the owner switched it here. Absent
+   * for a thread whose bot keeps its own model (the lead) and while the
+   * spine is off. Derived at projection, never stored. */
+  modelRouting?: ThreadModelRouting;
   approvalMode?: ApprovalMode;
   autoApprove?: boolean;
   alwaysAllow?: string[];
@@ -529,6 +551,12 @@ export interface WireMessage {
   comm?: { groupId: string; threadId?: string; withBotId: string; withName: string; withColor: string };
   /** thread chips: "Opened thread #Title on @X". */
   threadRef?: { botId: string; threadId: string; title: string };
+  /** A delegated run's result card in the room task thread it was started
+   * from (1b-07), with `threadRef` naming the run's own thread. */
+  runCard?: RoomRunCard;
+  /** The lead's message that closed a discussion in a room task thread
+   * (1b-05): its decision, or its question to the owner. */
+  decision?: DiscussionMark;
   /** A published Data result, linked to its bot's main viewer. */
   dataResult?: { botId: string; cardId: string; title: string; kind: "table" | "chart" | "text"; sql?: string };
   /** user messages: the Data result the person was viewing when they sent
@@ -707,6 +735,12 @@ export interface GroupTask {
   working?: boolean;
   /** The member bot currently speaking or generating in this thread, if any. */
   busyBotId?: string | null;
+  /** features.taskThreads only (phase 1b): what the thread is for, whether
+   * it is open, and its card's state. Absent while the flag is off. */
+  kind?: RoomThreadKind;
+  status?: RoomThreadStatus;
+  hasCard?: boolean;
+  cardVersion?: number;
 }
 
 /** A room as a client may see it: the record plus the computed working
@@ -759,6 +793,9 @@ export interface WireGroup {
   /** A direct-message channel's turn ceiling. Null on the wire means the
    * global group limit. Channel conversations store theirs on each task. */
   turnTimeoutMinutes?: number | null;
+  /** features.taskThreads only: the room's thread records could not be
+   * read from hattera.db, so its tasks carry no kind. The reason. */
+  roomThreadsError?: string;
 }
 
 // ── live wire frames ───────────────────────────────────────────────────

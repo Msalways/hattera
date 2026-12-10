@@ -12,6 +12,7 @@ import { expect, it } from "vitest";
 
 import { launchVerificationServer, runControlOmb, verificationServerEnvironment } from "../scripts/control-hattera.ts";
 import { waitForExit } from "./testing/cleanup.ts";
+import { STATIC_CLAUDE_MODELS } from "./drivers/claude.ts";
 
 const jsonl = (path: string) => existsSync(path)
   ? readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
@@ -56,6 +57,9 @@ async function fixture(test: (f: any) => Promise<void>, { thisComputer = false }
       config: { cli: fileURLToPath(new URL("./testing/fake-acp-cli.ts", import.meta.url)) },
       environment: { FAKE_ACP_MODELS: "fixture/warm", FAKE_ACP_RPC_APPEND_FILE: rpcPath, FAKE_ACP_DUMP: acpDump },
     };
+    // Several engines are ready and none is ranked by its name (P1-10): the
+    // fixture saves its default the way a person would, the fake Claude.
+    config.defaultModelSelection = { instanceId: "claude", model: STATIC_CLAUDE_MODELS.default };
     writeFileSync(configPath, JSON.stringify(config));
     if (thisComputer) {
       // What the desktop app publishes once its CUA driver is running.

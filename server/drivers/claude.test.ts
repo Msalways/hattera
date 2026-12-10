@@ -667,6 +667,8 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     const errors = recorder.events.filter((event) => event.type === "runtime.error");
     expect(errors).toEqual([expect.objectContaining({ message: claudeLimitMessage({ window: "seven_day", resetsAt }) })]);
     expect((errors[0] as any).message).toMatch(/^This Claude account has reached its weekly limit, which resets .+\. Until then, /);
+    // the reset as data too, for the quota ledger (P1-12)
+    expect(errors[0]).toMatchObject({ quotaResetsAt: resetsAt * 1000 });
     expect(errors[0]).not.toHaveProperty("setup");
     expect(errors[0]).not.toHaveProperty("claudeUpdate");
     expect(recorder.events.some((event) => event.type === "item.completed" && event.itemType === "assistant_text")).toBe(false);
@@ -2106,6 +2108,30 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     ]);
   });
 
+  // P1-06 / SP-3: init.model is the engine's own answer; a missing or
+  // synthetic one is no answer, and is never replaced by the request.
+  it.each([
+    ["reports a different model", "model-x", { model: "model-x", modelSource: "engine" }],
+    ["omits the model", "", { model: null, modelSource: "requested" }],
+    ["sends a synthetic model", "<synthetic>", { model: null, modelSource: "requested" }],
+  ])("marks where session.started's model came from when init %s", async (_label, initModel, expected) => {
+    process.env.FAKE_CLAUDE_INIT_MODEL = initModel;
+    try {
+      await create("echo");
+      await instance.adapter.sendTurn({ threadId: `t-init-model-${initModel || "none"}`, text: "hi", model: "model-y" });
+      const started = await recorder.until((e) => e.type === "session.started");
+      expect(started).toMatchObject(expected);
+    } finally {
+      delete process.env.FAKE_CLAUDE_INIT_MODEL;
+    }
+  });
+
+  it("marks init.model as engine-reported when it names the requested model", async () => {
+    await create("echo");
+    await instance.adapter.sendTurn({ threadId: "t-init-model-same", text: "hi", model: "model-y" });
+    expect(await recorder.until((e) => e.type === "session.started")).toMatchObject({ model: "model-y", modelSource: "engine" });
+  });
+
   it("rejects a second turn while one is in flight", async () => {
     await create("hang");
     await instance.adapter.sendTurn({ threadId: "t-busy", text: "one" });
@@ -2139,6 +2165,104 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     // the new turn began only once the stopped one had settled
     const order = recorder.events.filter((e) => (e.type === "turn.completed" && e.turnId === first.turnId) || (e.type === "turn.started" && e.turnId === turnId));
     expect(order.map((e) => e.type)).toEqual(["turn.completed", "turn.started"]);
+  });
+
+  // P1-07: two bots on one engine instance in one group thread each get a
+  // session key, so each runs in its own process and stops on its own.
+  it("runs two session keys on one thread in two processes, and stops only the key it is asked to", async () => {
+    const release = join(scratch, "two-keys-release");
+    const dump = join(scratch, "two-keys-dump.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await create("hang", { FAKE_CLAUDE_RELEASE: release });
+    const threadId = "t-two-keys";
+    const a = await instance.adapter.sendTurn({ threadId, sessionKey: "run-a", text: "a" });
+    await recorder.until((e) => e.type === "session.started" && e.turnId === a.turnId);
+    const pidA = dumpedPid(dump);
+    const b = await instance.adapter.sendTurn({ threadId, sessionKey: "run-b", text: "b" });
+    await recorder.until((e) => e.type === "session.started" && e.turnId === b.turnId);
+    const pidB = dumpedPid(dump);
+    expect(pidB).not.toBe(pidA);
+    expect(instance.adapter.hasSession("run-a")).toBe(true);
+    expect(instance.adapter.hasSession("run-b")).toBe(true);
+    // the thread id itself names no session here
+    expect(instance.adapter.hasSession(threadId)).toBe(false);
+
+    await instance.adapter.interruptTurn("run-a");
+    expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === a.turnId)).toMatchObject({ ok: false, stopReason: "interrupted", threadId });
+    expect(instance.adapter.hasSession("run-a")).toBe(false);
+    expect(instance.adapter.hasSession("run-b")).toBe(true);
+    expect(recorder.events.some((e) => e.type === "turn.completed" && e.turnId === b.turnId)).toBe(false);
+
+    writeFileSync(release, "go");
+    expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === b.turnId)).toMatchObject({ ok: true, threadId });
+  });
+
+  it("keeps a keyless 1:1 turn in its own warm session, apart from a keyed one on the same thread", async () => {
+    await create();
+    const dump = join(scratch, "keyed-resume.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    const threadId = "t-keyed-resume";
+    const own = await instance.adapter.sendTurn({ threadId, text: "one" });
+    const ownStarted = await recorder.until((e) => e.type === "session.started" && e.turnId === own.turnId) as { sessionId: string };
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === own.turnId);
+    const ownPid = dumpedPid(dump);
+
+    const keyed = await instance.adapter.sendTurn({ threadId, sessionKey: "run-x", text: "two", resumeCursor: "sess-run-x" });
+    expect(await recorder.until((e) => e.type === "session.started" && e.turnId === keyed.turnId)).toMatchObject({ sessionId: "sess-run-x" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === keyed.turnId);
+    expect(dumpedPid(dump)).not.toBe(ownPid);
+    expect(JSON.parse(readFileSync(dump, "utf8")).argv).toEqual(expect.arrayContaining(["--resume", "sess-run-x"]));
+
+    // the 1:1 chat's next turn goes back to its own process and session
+    const again = await instance.adapter.sendTurn({ threadId, text: "three", resumeCursor: ownStarted.sessionId });
+    expect(await recorder.until((e) => e.type === "session.started" && e.turnId === again.turnId)).toMatchObject({ sessionId: ownStarted.sessionId });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === again.turnId);
+    expect(dumpedPid(dump)).toBe(ownPid);
+  });
+
+  // 1b-08: a room run's session is closed when the run ends, not left warm
+  // until the idle timeout; a 1:1 session on the same engine keeps its process.
+  it("closes a keyed session's warm process on request and leaves the 1:1 session running", async () => {
+    await create();
+    const dump = join(scratch, "close-keyed.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const threadId = "t-close-keyed";
+    const own = await instance.adapter.sendTurn({ threadId, text: "one" });
+    const ownStarted = await recorder.until((e) => e.type === "session.started" && e.turnId === own.turnId) as { sessionId: string };
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === own.turnId);
+    const ownPid = dumpedPid(dump);
+    const keyed = await instance.adapter.sendTurn({ threadId, sessionKey: "run-close", text: "two" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === keyed.turnId);
+    const keyedPid = dumpedPid(dump);
+    expect(keyedPid).not.toBe(ownPid);
+    expect(alive(keyedPid)).toBe(true);
+
+    await instance.adapter.closeSession!("run-close");
+    await expect.poll(() => alive(keyedPid), { timeout: 2_000 }).toBe(false);
+    expect(alive(ownPid)).toBe(true);
+    expect(readFileSync(join(NATIVE_DIR, `${threadId}.ndjson`), "utf8")).toContain('"close":"closed by the harness"');
+    // a key with no session left is a no-op
+    await instance.adapter.closeSession!("run-close");
+
+    const again = await instance.adapter.sendTurn({ threadId, text: "three", resumeCursor: ownStarted.sessionId });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === again.turnId);
+    expect(dumpedPid(dump)).toBe(ownPid);
+  });
+
+  it("closing a keyed session with a turn still running stops that turn", async () => {
+    const release = join(scratch, "close-running-release");
+    const dump = join(scratch, "close-running.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await create("hang", { FAKE_CLAUDE_RELEASE: release });
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const running = await instance.adapter.sendTurn({ threadId: "t-close-running", sessionKey: "run-busy", text: "go" });
+    await recorder.until((e) => e.type === "session.started" && e.turnId === running.turnId);
+    const pid = dumpedPid(dump);
+    await instance.adapter.closeSession!("run-busy");
+    expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === running.turnId)).toMatchObject({ ok: false, stopReason: "interrupted" });
+    await expect.poll(() => alive(pid), { timeout: 2_000 }).toBe(false);
+    expect(instance.adapter.hasSession("run-busy")).toBe(false);
   });
 
   // A process kept warm between turns can end just before the next one is

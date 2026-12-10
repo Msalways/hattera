@@ -696,9 +696,13 @@ export function ModelPicker({
   };
 
   // A thread's picker knows whether the thread follows its bot's model
-  // (absent from a server too old to say).
+  // (absent from a server too old to say). While model routing picks each
+  // conversation's model (A6), the thread has no bot model to follow and a
+  // pick changes this conversation only.
   const profile = state.bots.find((candidate) => candidate.id === bot.id) ?? bot;
-  const follows = threadId ? profile.tasks?.find((task) => task.threadId === threadId)?.followsBotModel : undefined;
+  const routing = threadId ? profile.tasks?.find((task) => task.threadId === threadId)?.modelRouting : undefined;
+  const routed = routing !== undefined;
+  const follows = threadId && !routed ? profile.tasks?.find((task) => task.threadId === threadId)?.followsBotModel : undefined;
   const botModelInstance = state.instances.find((instance) => instance.instanceId === profile.modelSelection.instanceId);
   const botModelName = botModelInstance
     ? `${botModelInstance.displayName} · ${modelLabel(botModelInstance, profile.modelSelection.model)}`
@@ -726,7 +730,7 @@ export function ModelPicker({
     const nextSelection = modelSelectionForPick(selection, instance, model);
     // Simple mode has no scope choice: an owner's pick is also the bot's
     // default, while a Cloud guest changes only their own conversation.
-    const updateBotDefault = !threadId || (simpleView ? simpleUpdatesBotDefault : scope === "bot");
+    const updateBotDefault = !routed && (!threadId || (simpleView ? simpleUpdatesBotDefault : scope === "bot"));
     const targets = updateBotDefault ? [currentTaskBot(profile, threadId ?? bot.threadId), profile] : [bot];
     if (targets.some((target) => modelSwitchNeedsAsk(approvalModeFor(target),
       state.instances.find((candidate) => candidate.instanceId === target.modelSelection.instanceId)?.driverKind,
@@ -824,7 +828,7 @@ export function ModelPicker({
     current: selection.effort,
     // Follow the same Cloud authority rule as a Simple model pick.
     onPick: (level: EffortLevel) => dispatch({ type: "setModel", botId: bot.id, threadId,
-      ...(threadId && simpleUpdatesBotDefault ? { updateBotDefault: true } : {}), selection: { ...selection, effort: level } }),
+      ...(threadId && simpleUpdatesBotDefault && !routed ? { updateBotDefault: true } : {}), selection: { ...selection, effort: level } }),
   } : null;
 
   // In a thread's picker the bot's model says so, beside the thread's own.
@@ -847,7 +851,9 @@ export function ModelPicker({
         modelProvider(active, selection.model) ? ` · ${modelProvider(active, selection.model)}` : ""
       }${selectedVariantLabel ? ` · ${selectedVariantLabel}` : selection.effort ? ` · ${effortLabel(selection.effort)} effort` : ""}`
     : selection.model;
-  const followLine = follows === true ? `\n${t("model.followsBot", { name: profile.name })}` : follows === false ? `\n${t("model.ownModel")}` : "";
+  const followLine = routing === "pending" ? `\n${t("model.routing.pendingHint")}` : routing === "router" ? `\n${t("model.routing.router")}`
+    : routing === "person" ? `\n${t("model.routing.person")}`
+      : follows === true ? `\n${t("model.followsBot", { name: profile.name })}` : follows === false ? `\n${t("model.ownModel")}` : "";
 
   const trigger = (
     <button data-tour="model"
@@ -879,8 +885,12 @@ export function ModelPicker({
         // Multiple Claude accounts keep their name even in the compact chip.
         !contained && active && !showActiveAccount && COMPACT_SQUARE,
       )}
-      title={bot.busy ? `${summary}${followLine}\n${t(threadId ? "model.threadBusy" : "model.busy")}` : `${summary}${followLine}`}
+      title={routing === "pending" ? `${t("model.routing.pending")}${followLine}`
+        : bot.busy ? `${summary}${followLine}\n${t(threadId ? "model.threadBusy" : "model.busy")}` : `${summary}${followLine}`}
     >
+      {routing === "pending" ? (
+        <span data-model-routing-pending className="max-w-[160px] truncate text-ink-secondary">{t("model.routing.pending")}</span>
+      ) : <>
       {active && <InstanceProviderMark instance={active} size={14} />}
       {!contained && active && showActiveAccount && (
         <span data-model-account-compact className="hidden max-w-20 truncate @max-4xl/chathead:inline">{active.displayName}</span>
@@ -905,6 +915,7 @@ export function ModelPicker({
           </span>
         )}
       </span>
+      </>}
       <ChevronDown
         size={14}
         className={cn(
@@ -993,7 +1004,7 @@ export function ModelPicker({
               onPick={(model) => railInstance && pick(railInstance, model)}
               variantsRow={active?.capabilities?.modelVariants ? (
                 // A closed select shows only its choice, so it keeps a short name.
-                <ModelVariantRow compact wide bot={bot} threadId={threadId} updateBotDefault={Boolean(threadId) && simpleUpdatesBotDefault}
+                <ModelVariantRow compact wide bot={bot} threadId={threadId} updateBotDefault={Boolean(threadId) && simpleUpdatesBotDefault && !routed}
                   label={<span className="shrink-0 text-[12px] font-medium text-ink-secondary">{t("model.simple.reasoning")}</span>} />
               ) : undefined}
               effort={simpleEffort}
@@ -1008,7 +1019,10 @@ export function ModelPicker({
             onAddApiKeys={window.ogb?.remoteClient?.active === true ? undefined : openApiKeys} />}
 
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-            {threadId && (
+            {threadId && routed && (
+              <p data-model-routing-scope className="shrink-0 border-b border-hairline/40 px-3 py-2 text-[11px] text-ink-secondary">{t("model.routing.threadOnly")}</p>
+            )}
+            {threadId && !routed && (
               <div className="shrink-0 border-b border-hairline/40 px-3 py-2">
                 <div role="group" aria-label="Apply model changes to" className="flex gap-1">
                   {(["thread", "bot"] as const).map((value) => (
@@ -1219,7 +1233,7 @@ export function ModelPicker({
                     compact
                     bot={bot}
                     threadId={threadId}
-                    updateBotDefault={Boolean(threadId && scope === "bot")}
+                    updateBotDefault={Boolean(threadId && scope === "bot" && !routed)}
                     className="shrink-0 border-t border-hairline/40 px-4 py-2"
                     label={<span className="text-[12.5px] font-medium text-ink">{active?.capabilities?.modelVariants ? "Reasoning" : "Effort"}</span>}
                   />

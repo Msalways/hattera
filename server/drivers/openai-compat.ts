@@ -3,6 +3,7 @@
 import type { ModelCatalog, ProviderDriver } from "../contracts.ts";
 import { bedrockConverseFetch } from "./bedrock-converse.ts";
 import { createOpenAIChatRuntime } from "./openai-chat.ts";
+import { withCatalogVendor } from "./catalog-vendor.ts";
 
 const DRIVER_KIND = "openai-compat";
 const DEFAULT_IDLE_TIMEOUT_MS = 180_000;
@@ -132,8 +133,17 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       : !ownKeyVariable || OWN_KEY_ENVS.has(config.apiKeyEnv)
       ? "No API key — open Settings → API keys."
       : `no API key — set ${config.apiKeyEnv} or add it to the instance config`;
+    // Who serves this instance's models, as its own config says: OpenAI's
+    // or Bedrock's own API (the built-in instances), or OpenRouter by its
+    // address. A company gateway or any other compatible server can serve
+    // anything, so unknown (hosted-models names a company gateway's own).
+    const vendor = config.managedModels ? undefined
+      : config.catalog === "openai" ? "openai"
+      : config.catalog === "bedrock" ? "amazon-bedrock"
+      : isOpenRouterUrl(config.url) ? "openrouter"
+      : undefined;
     const seeded = config.catalog === "bedrock" ? { default: "", options: [] } : config.catalog === "openai" ? OPENAI_MODELS : DEFAULT_MODELS;
-    let catalog: ModelCatalog = config.managedModels
+    let catalog: ModelCatalog = withCatalogVendor(config.managedModels
       ? { default: config.managedModels[0], options: config.managedModels.map(id => ({ id, label: id })) }
       : config.model
       ? {
@@ -142,7 +152,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
             ? seeded.options
             : [{ id: config.model, label: config.model, custom: true }, ...seeded.options],
         }
-      : seeded;
+      : seeded, vendor);
 
     const fetchModels = async () => {
       // Bedrock's native model discovery requires separate control-plane permissions.
@@ -183,7 +193,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
         if (config.model && !options.some((model) => model.id === config.model)) {
           options.unshift({ id: config.model, label: config.model, custom: true });
         }
-        catalog = { default: config.model ?? options[0].id, options };
+        catalog = withCatalogVendor({ default: config.model ?? options[0].id, options }, vendor);
       } catch {
         // Catalog refresh is opportunistic; keep the seeded options.
       }

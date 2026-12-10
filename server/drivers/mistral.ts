@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { ModelCatalog, ProviderDriver } from "../contracts.ts";
+import { firstPartyVendor, withCatalogVendor } from "./catalog-vendor.ts";
 import { createOpenAIChatRuntime } from "./openai-chat.ts";
 
 const DEFAULT_URL = "https://api.mistral.ai/v1";
@@ -63,8 +64,10 @@ export const MistralDriver: ProviderDriver<MistralConfig> = {
       if (config.model && !options.some((option) => option.id === config.model)) {
         options = [{ id: config.model, label: config.model }, ...options];
       }
-      return { default: options.some((option) => option.id === preferred) ? preferred : options[0].id, options };
+      return withCatalogVendor({ default: options.some((option) => option.id === preferred) ? preferred : options[0].id, options }, vendor);
     };
+    // Mistral's own API serves every row; another address can serve anything.
+    const vendor = firstPartyVendor(config.url, { [DEFAULT_URL]: "mistral" });
     let catalog = withConfiguredModel(DEFAULT_MODELS.options);
     const refreshModels = async () => {
       if (!apiKey) return;

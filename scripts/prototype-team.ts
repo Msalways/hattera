@@ -6,12 +6,8 @@ import { join } from "node:path";
 import { launchVerificationServer, runControlOmb } from "./control-hattera.ts";
 import { request } from "./mcp-server.ts";
 
-const launch = () => launchVerificationServer(process.env, undefined, undefined, undefined, undefined, { scripted: true });
-const session = await launch().catch(error => {
-  // A cold Windows install can exceed the fixture's 20-second startup limit.
-  if (!String(error).includes("did not become ready")) throw error;
-  return launch();
-});
+// The launch waits for the server however long a cold install takes.
+const session = await launchVerificationServer(process.env, undefined, undefined, undefined, undefined, { scripted: true });
 const cli = (...args: string[]) => runControlOmb(args, { env: { OPENMAUSBOT_URL: session.info.url } }) as Promise<any>;
 const api = (path: string, body?: unknown, method = "POST") => request(path,
   body === undefined ? {} : { method, body: JSON.stringify(body) }, session.info.url) as Promise<any>;

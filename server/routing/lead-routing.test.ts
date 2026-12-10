@@ -1,0 +1,221 @@
+// P1-14: the lead-facing catalog. What the lead reads from route_preview, how
+// a candidate id it passes back resolves, which role an ask routes by, and
+// how a routed delegate records its source. Pure, over plain records with
+// neutral names; the end-to-end acceptance is in delegate.e2e.test.ts.
+import { describe, expect, it } from "vitest";
+
+import type { EngineCapability, ModelPrice, PoolEntry, PoolKey, RolePolicy } from "../../shared/routing.ts";
+import { candidateId, leadLabel, parsePreviewAsk, policyFor, previewRoute, previewText, refusalText, relatedRunOf, requesterVendorOf, resolvePick, selectionSourceOf, verifiedKeys } from "./lead-routing.ts";
+import { candidates, decide, UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
+import type { Run } from "./runs.ts";
+
+const TIERS = ["economy", "standard", "premium"];
+
+function entry(instanceId: string, model: string, vendor: string | null, tier: string, overrides: Partial<PoolEntry> = {}): PoolEntry {
+  return {
+    instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
+    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, ...overrides,
+  };
+}
+
+function capability(instanceId: string, overrides: Partial<EngineCapability> = {}): EngineCapability {
+  return {
+    instanceId, driverKind: `${instanceId}-driver`, vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null,
+    effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], images: true,
+    contextWindow: null, agentsMcp: true, place: "host", provenance: {}, ...overrides,
+  };
+}
+
+function role(roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy {
+  return {
+    roleId, defaultTier: "standard", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none",
+    source: "seed", updatedAt: 1, ...overrides,
+  };
+}
+
+const keyText = (key: PoolKey) => `${key.instanceId}/${key.model}`;
+
+function world(entries: PoolEntry[], options: { prices?: Record<string, ModelPrice>; context?: Record<string, number>; engines?: EngineCapability[] } = {}): RouterWorld {
+  return {
+    pool: { version: 3, tiers: TIERS, entries },
+    engines: options.engines ?? [...new Set(entries.map((candidate) => candidate.instanceId))].map((instanceId) => capability(instanceId)),
+    models: (key) => ({ price: options.prices?.[keyText(key)] ?? { basis: "subscription" }, contextWindow: options.context?.[keyText(key)] ?? null, verified: false }),
+    quota: UNKNOWN_HEADROOM,
+    now: 1_800_000_000_000,
+  };
+}
+
+// No bot uses the no-login engine; it is in the pool all the same.
+const fixture = () => world([
+  entry("work-account", "house-mid", "vendor-a", "standard"),
+  entry("api-key", "metered-mid", "vendor-b", "standard"),
+  entry("no-login", "free-small", "vendor-c", "economy"),
+  entry("no-login", "free-large", "vendor-c", "economy"),
+  entry("work-account", "house-top", "vendor-a", "premium"),
+  entry("signed-out", "gone-mid", "vendor-d", "standard", { available: false, unavailableReason: "sign in again" }),
+], {
+  prices: { "no-login/free-small": { basis: "free" }, "no-login/free-large": { basis: "free" }, "api-key/metered-mid": { basis: "metered", usdPerMTok: { input: 3, output: 15 } } },
+  context: { "work-account/house-mid": 200_000, "no-login/free-small": 128_000 },
+  engines: [capability("work-account"), capability("api-key", { images: false }), capability("no-login", { images: null }), capability("signed-out", { state: "signed-out", reason: "sign in again" })],
+});
+
+describe("candidate ids (P1-14)", () => {
+  it("are short, stable for a key, and differ between keys", () => {
+    const key = { instanceId: "work-account", model: "house-mid", variant: "" };
+    expect(candidateId(key)).toMatch(/^[0-9a-z]{5}$/);
+    expect(candidateId({ ...key })).toBe(candidateId(key));
+    expect(candidateId({ ...key, variant: "fast" })).not.toBe(candidateId(key));
+    expect(candidateId({ ...key, model: "house-top" })).not.toBe(candidateId(key));
+  });
+
+  it("resolve back to their pool key; an unknown id or an incomplete selection is refused", () => {
+    const pool = fixture().pool;
+    const free = pool.entries.find((candidate) => candidate.model === "free-large")!;
+    expect(resolvePick(pool, { id: candidateId(free) })).toEqual({ ok: true, value: { instanceId: "no-login", model: "free-large", variant: "" } });
+    expect(resolvePick(pool, { id: ` ${candidateId(free).toUpperCase()} ` })).toEqual({ ok: true, value: { instanceId: "no-login", model: "free-large", variant: "" } });
+    expect(resolvePick(pool, { instanceId: "api-key", model: "metered-mid" })).toEqual({ ok: true, value: { instanceId: "api-key", model: "metered-mid", variant: "" } });
+    const unknown = resolvePick(pool, { id: "zzzzz" });
+    expect(unknown).toMatchObject({ ok: false });
+    expect(!unknown.ok && unknown.error).toContain("route_preview");
+    expect(resolvePick(pool, { model: "free-large" })).toMatchObject({ ok: false });
+  });
+});
+
+describe("which role an ask routes by (P1-14)", () => {
+  const roles = [role("builder", { bots: ["worker-1", "both"] }), role("verifier", { bots: ["both"] }), role("mechanical")];
+
+  it("a named role, whoever the bot", () => {
+    expect(policyFor({ role: "mechanical", botId: "worker-1" }, roles)).toMatchObject({ ok: true, value: { roleId: "mechanical" } });
+  });
+
+  it("refuses a role that does not exist, naming the roles there are", () => {
+    expect(policyFor({ role: "astronaut" }, roles)).toEqual({ ok: false, error: "There is no role astronaut; the roles are builder, verifier, mechanical." });
+  });
+
+  it("a bot's one bound role; none when it serves no role or several", () => {
+    expect(policyFor({ botId: "worker-1" }, roles)).toMatchObject({ ok: true, value: { roleId: "builder" } });
+    expect(policyFor({ botId: "nobody" }, roles)).toEqual({ ok: true, value: null });
+    expect(policyFor({ botId: "both" }, roles)).toEqual({ ok: true, value: null });
+  });
+});
+
+describe("route_preview text (P1-14)", () => {
+  it("lists candidates by tier with id, cost, context, images, headroom and account, never a model, engine or vendor name", () => {
+    const view = fixture();
+    const list = candidates(view, role("builder"));
+    const text = previewText(view, role("builder"), {}, list, "vendor-a");
+    const ids = list.candidates.map((candidate) => candidateId(candidate.key));
+    expect(text.split("\n")).toEqual([
+      "Role builder, default tier standard. Candidates, best first: rank id cost context images headroom account [notes].",
+      "standard:",
+      `1 ${ids[0]} sub 200k img quota? D yours`,
+      `2 ${ids[1]} $3/$15 ctx? no-img quota? A`,
+      "economy:",
+      `3 ${ids[2]} free ctx? img? quota? B`,
+      `4 ${ids[3]} free 128k img? quota? B`,
+      "premium:",
+      `5 ${ids[4]} sub ctx? img quota? D yours above-default`,
+      "Excluded: 1 not-ready.",
+      "delegate with no selection takes rank 1. To take another, pass selection {\"id\"} and a reason; a tier above the default needs one too.",
+    ]);
+    for (const name of ["work-account", "house-mid", "vendor-a", "no-login", "free-small", "api-key"]) expect(text).not.toContain(name);
+  });
+
+  it("says so when nothing can serve the role", () => {
+    const view = world([entry("signed-out", "gone-mid", "vendor-d", "standard", { available: false, unavailableReason: "sign in again" })], {
+      engines: [capability("signed-out", { state: "signed-out", reason: "sign in again" })],
+    });
+    expect(previewText(view, role("builder"), {}, candidates(view, role("builder")), null))
+      .toBe("Role builder, default tier standard. No pool entry can serve it now.\nExcluded: 1 not-ready.");
+  });
+
+  it("stays under 2,000 characters for 30 pool entries (tool contract)", () => {
+    const entries = Array.from({ length: 30 }, (_, index) => entry(`account-${index % 7}`, `model-number-${index}`, `vendor-${index % 4}`, TIERS[index % 3]!));
+    const view = world(entries, { context: Object.fromEntries(entries.map((candidate) => [keyText(candidate), 1_000_000])) });
+    const list = candidates(view, role("builder"));
+    expect(list.candidates).toHaveLength(30);
+    const text = previewText(view, role("builder"), { highRisk: true }, list, "vendor-0");
+    expect(text.length).toBeLessThan(2_000);
+  });
+});
+
+describe("routed decisions for the lead (P1-14)", () => {
+  it("no selection takes the router's top candidate and records router_top; a pick that needs a reason is refused with compact alternatives", () => {
+    const view = fixture();
+    const top = decide(view, { role: role("builder"), requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: "vendor-b" });
+    expect(top.ok && selectionSourceOf(top.decision)).toBe("router_top");
+    const premium = view.pool.entries.find((candidate) => candidate.tier === "premium")!;
+    const refused = decide(view, { role: role("builder"), requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: "vendor-a", pick: premium, brandFree: leadLabel });
+    if (refused.ok) throw new Error("expected a refusal");
+    const text = refusalText(view, refused, "vendor-a");
+    expect(text.split("\n")).toEqual([
+      `A pick other than the top candidate needs a reason: id ${candidateId(premium)} is not the top candidate (id ${candidateId(top.ok ? top.decision.chosen : premium)}); its tier premium is above the builder role's default tier (standard): say why a better brief on the default tier is not enough.`,
+      "Candidates: rank id tier cost context images headroom account [notes].",
+      expect.stringMatching(/^1 [0-9a-z]{5} standard sub 200k img quota\? D yours$/),
+      expect.stringMatching(/^2 [0-9a-z]{5} standard \$3\/\$15 ctx\? no-img quota\? A$/),
+      expect.stringMatching(/^3 /),
+      expect.stringMatching(/^4 /),
+      expect.stringMatching(/^5 [0-9a-z]{5} premium .* above-default$/),
+    ]);
+    const overridden = decide(view, { role: role("builder"), requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: "vendor-b", pick: premium, reason: "schema migration" });
+    expect(overridden.ok && selectionSourceOf(overridden.decision)).toBe("lead");
+  });
+
+  it("a refusal for the lead names entries by id and no vendor, engine or model", () => {
+    const view = fixture();
+    const own = view.pool.entries.find((candidate) => candidate.model === "house-mid")!;
+    // The lead (vendor-a) picks its own entry below a cheaper one of vendor-c.
+    const economy = world([entry("no-login", "free-small", "vendor-c", "standard"), entry("work-account", "house-mid", "vendor-a", "standard")], {
+      prices: { "no-login/free-small": { basis: "free" } },
+    });
+    const refused = decide(economy, { role: role("builder"), requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: "vendor-a", pick: own, brandFree: leadLabel });
+    if (refused.ok) throw new Error("expected a refusal");
+    expect(refused.error).toContain("it is your own vendor, while id ");
+    for (const name of ["work-account", "house-mid", "vendor-a", "no-login", "free-small", "vendor-c"]) expect(refusalText(economy, refused, "vendor-a")).not.toContain(name);
+    const gone = view.pool.entries.find((candidate) => candidate.model === "gone-mid")!;
+    const excluded = decide(view, { role: role("builder"), requestedBy: { kind: "lead", botId: "lead" }, pick: gone, brandFree: leadLabel });
+    expect(!excluded.ok && excluded.error).toBe(`id ${candidateId(gone)} is excluded (not-ready). Pick one of the candidates.`);
+  });
+
+  it("the lead's vendor is the vendor of its own selection's pool entry, unknown when it is not in the pool", () => {
+    const pool = fixture().pool;
+    expect(requesterVendorOf(pool, { instanceId: "api-key", model: "metered-mid" })).toBe("vendor-b");
+    expect(requesterVendorOf(pool, { instanceId: "elsewhere", model: "x" })).toBeNull();
+    expect(requesterVendorOf(pool, undefined)).toBeNull();
+  });
+
+  it("an entry is verified once a run on it had its model reported by the engine", () => {
+    const run = (model: string, actualModel: string | null, actualSource: Run["actualSource"]) =>
+      ({ requested: { instanceId: "work-account", model, frozen: true }, actualModel, actualSource }) as Run;
+    const verified = verifiedKeys([run("house-mid", "house-mid", "engine_reported"), run("house-top", "house-top", "switch_acknowledged"), run("free-small", "other", "engine_reported")]);
+    expect(verified({ instanceId: "work-account", model: "house-mid", variant: "" })).toBe(true);
+    expect(verified({ instanceId: "work-account", model: "house-top", variant: "" })).toBe(false);
+    expect(verified({ instanceId: "work-account", model: "free-small", variant: "" })).toBe(false);
+  });
+});
+
+describe("verifier diversity from the lead (related_run, phase-1-slices section 10)", () => {
+  const verifier = role("verifier", { diversity: [{ differentFrom: "builder", level: "vendor", required: false }] });
+  const builderRun = (instanceId: string, model: string, overrides: Partial<Run> = {}) =>
+    ({ id: "run-b", kind: "delegation", roleId: "builder", requested: { instanceId, model, frozen: true }, ...overrides }) as Run;
+
+  it("names the related run's role, selection and vendor from the pool", () => {
+    const pool = fixture().pool;
+    expect(relatedRunOf("run-b", builderRun("work-account", "house-mid"), pool)).toEqual({ ok: true, value: { roleId: "builder", instanceId: "work-account", model: "house-mid", vendor: "vendor-a" } });
+    expect(relatedRunOf("run-x", null, pool)).toMatchObject({ ok: false, error: expect.stringContaining("There is no delegated run run-x") });
+    expect(relatedRunOf("run-b", builderRun("work-account", "house-mid", { roleId: null }), pool)).toMatchObject({ ok: false, error: expect.stringContaining("serves no role") });
+    expect(parsePreviewAsk({ role: "verifier", relatedRun: "run-b" })).toEqual({ ok: true, value: { role: "verifier", relatedRun: "run-b" } });
+  });
+
+  it("the builder run's vendor ranks below the others for the verifier, with a diversity note", () => {
+    const view = fixture();
+    const related = relatedRunOf("run-b", builderRun("work-account", "house-mid"), view.pool);
+    if (!related.ok) throw new Error(related.error);
+    const plain = previewRoute(view, [verifier], { role: "verifier" }, undefined);
+    const diverse = previewRoute(view, [verifier], { role: "verifier" }, undefined, related.value);
+    const top = (text: string) => /^1 ([0-9a-z]{5}) /m.exec(text)?.[1];
+    expect(plain.ok && top(plain.value)).toBe(candidateId({ instanceId: "work-account", model: "house-mid", variant: "" }));
+    expect(diverse.ok && top(diverse.value)).toBe(candidateId({ instanceId: "api-key", model: "metered-mid", variant: "" }));
+    expect(diverse.ok && diverse.value).toMatch(new RegExp(`${candidateId({ instanceId: "work-account", model: "house-mid", variant: "" })} .* diversity$`, "m"));
+  });
+});

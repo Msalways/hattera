@@ -46,6 +46,7 @@ const { marker } = vi.hoisted(() => ({
 }));
 vi.mock("./EnginesSettings", () => ({ EnginesSettings: marker("engines") }));
 vi.mock("./DecisionModelSettings", () => ({ DecisionModelSettings: marker("decisionModel") }));
+vi.mock("./ModelRoutingSettings", () => ({ ModelRoutingSettings: ({ startFailed }: { startFailed?: boolean }) => `MARKER:routing;${startFailed ? "STARTFAILED;" : ""}` }));
 vi.mock("./ApiKeys", () => ({
   ApiKeyRow: marker("apiKey"),
   AnthropicEveryClaudeBot: marker("anthropicEvery"),
@@ -135,6 +136,26 @@ describe("Settings in Simple mode", () => {
     expect(headings).toEqual(["Model providers", "API keys", "Decision model"]);
     expect(markers(html).filter((name) => name === "engines" || name === "decisionModel")).toEqual(["engines", "decisionModel"]);
     expect(html).toContain("More providers for OpenCode bots");
+  });
+
+  it("offers Model routing on AI only while the routing spine runs (P1-20)", () => {
+    fixture.section = "engines";
+    expect(blocks(render())).toEqual(["engines", "connections", "decisionModel"]);
+    fixture.config = { ...fixture.config, features: { browser: false, routingSpine: true } };
+    const html = render();
+    expect(blocks(html)).toEqual(["engines", "connections", "decisionModel", "routing"]);
+    expect(markers(html)).toContain("routing");
+    expect(html).toContain(">Model routing</h3>");
+    expect(html).not.toContain("STARTFAILED");
+  });
+
+  it("offers Model routing when the routing spine is on in config but failed to start (A3), opened in that state", () => {
+    fixture.section = "engines";
+    fixture.config = { ...fixture.config, features: { browser: false, routingSpine: false, routingSpineFailed: true } };
+    const html = render();
+    expect(blocks(html)).toEqual(["engines", "connections", "decisionModel", "routing"]);
+    expect(markers(html)).toContain("routing");
+    expect(html).toContain("MARKER:routing;STARTFAILED;");
   });
 
   it("stacks Remote access, Servers, Local VM and the built-in browser on Computers", () => {

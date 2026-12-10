@@ -331,7 +331,13 @@ it("sends new bots to a Company model that can run while enrolled, and disconnec
   const before = selectDefaultModelSelection(await described(), undefined, { company });
   expect(before.instanceId).toBe("personal");
   await manager.apply(value);
-  expect(selectDefaultModelSelection(await described(), undefined, { company })).toEqual({ instanceId: companyClaude, model: "claude-fixture" });
+  // Several Company models can run and, without the owner's pool, nothing
+  // orders them: setup asks rather than picking one by its engine (P1-10).
+  expect(selectDefaultModelSelection(await described(), undefined, { company })).toEqual({ instanceId: "", model: "" });
+  // The owner's pool orders them: Company Claude in the cheapest tier wins.
+  const pool = { tiers: () => ["cheap", "strong"], get: ({ instanceId }: { instanceId: string }) =>
+    ({ tier: instanceId === companyClaude ? "cheap" : "strong", status: "in_pool" as const }) };
+  expect(selectDefaultModelSelection(await described(), undefined, { company, pool })).toEqual({ instanceId: companyClaude, model: "claude-fixture" });
   expect(selectDefaultModelSelection(await described(true), undefined, { company }).instanceId).toBe("personal");
   const personalBot = store.createBot({ modelSelection: { instanceId: "personal", model: "fake-default" } }, { seedMessages: false });
   const companyBot = store.createBot({ modelSelection: { instanceId: companyClaude, model: "claude-fixture" } }, { seedMessages: false });

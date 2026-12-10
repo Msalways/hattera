@@ -537,15 +537,35 @@ describe("OpenCode catalog discovery from the ACP session", () => {
     expect(catalogFromOpenCodeSession(V1_SESSION)).toEqual({
       current: "opencode/big-pickle",
       options: [
-        { id: "opencode/big-pickle", label: "Zen · Big Pickle" },
-        { id: "opencode/mimo-v2.5-free", label: "Zen · MiMo V2.5 Free" },
-        { id: "opencode/nemotron-3.5-lightning-free", label: "Zen · Nemotron 3.5 Lightning Free" },
+        { id: "opencode/big-pickle", label: "Zen · Big Pickle", vendor: "opencode" },
+        { id: "opencode/mimo-v2.5-free", label: "Zen · MiMo V2.5 Free", vendor: "opencode" },
+        { id: "opencode/nemotron-3.5-lightning-free", label: "Zen · Nemotron 3.5 Lightning Free", vendor: "opencode" },
       ],
     });
     expect(catalogFromOpenCodeSession(V2_SESSION)?.options[1]).toEqual({
-      id: "opencode/longcat-2.5-preview-free", label: "Zen · LongCat 2.5 Preview Free",
+      id: "opencode/longcat-2.5-preview-free", label: "Zen · LongCat 2.5 Preview Free", vendor: "opencode",
     });
     expect(catalogFromOpenCodeSession({ configOptions: [] })).toBeNull();
+  });
+
+  // A2: OpenCode names the provider serving each model.
+  it("reports each model's vendor from OpenCode's providerID, never for a model on this machine", () => {
+    // `opencode models --verbose`: header lines, each with a pretty JSON record.
+    const catalog = parseOpenCodeModelsOutput([
+      "openrouter/vendor-x/model-y",
+      JSON.stringify({ id: "vendor-x/model-y", providerID: "openrouter", name: "Model Y" }, null, 2),
+      "zen-alias/model-z",
+      JSON.stringify({ id: "model-z", providerID: "opencode", name: "Model Z" }, null, 2),
+      "lab/local-model",
+      JSON.stringify({ id: "local-model", providerID: "lab", name: "Local", api: { url: "http://127.0.0.1:11434/v1" } }, null, 2),
+      "header-only/model-w",
+    ].join("\n"));
+    expect(catalog?.options.map((option) => [option.id, option.vendor])).toEqual([
+      ["openrouter/vendor-x/model-y", "openrouter"],
+      ["zen-alias/model-z", "opencode"],
+      ["lab/local-model", undefined],
+      ["header-only/model-w", "header-only"],
+    ]);
   });
 
   it("prefers OpenCode's own pick when it is free, and a free model when it is not", () => {
@@ -605,10 +625,9 @@ describe("OpenCode catalog discovery from the ACP session", () => {
     }
   });
 
-  it("offers nothing rather than an invented id when OpenCode cannot answer", async () => {
-    await expect(discoverOpenCodeModels({ ...process.env }, join(tmpdir(), "no-such-opencode-binary"))).resolves.toEqual({
-      default: "", options: [],
-    });
+  it("offers nothing rather than an invented id when OpenCode cannot answer, and says why (P1-19)", async () => {
+    const cli = join(tmpdir(), "no-such-opencode-binary");
+    await expect(discoverOpenCodeModels({ ...process.env }, cli)).rejects.toThrow(`OpenCode could not list its models. Run \`${cli} models\` on the server to see why.`);
   });
 });
 

@@ -26,6 +26,10 @@ const nodeSchema = z.object({
    * was cut. Cleared when that turn settles (a node ended another way keeps
    * it, inert). */
   restart: z.enum(["rerun", "cut", "teammates"]).optional(),
+  /** A room lead's ask in a task thread (1b-04): its turn runs on the
+   * selection the ask froze (server/routing/room-asks.ts), never on the
+   * bot's default. */
+  ask: z.literal(true).optional(),
 });
 export type RoomHandoff = z.infer<typeof nodeSchema>;
 export type RoomAddress = Pick<RoomHandoff, "groupId" | "threadId" | "botId">;
@@ -40,6 +44,10 @@ export interface RoomHandoffHooks {
   /** Recheck addresses and route permission immediately before every dispatch. */
   validate(node: RoomHandoff, parent?: RoomHandoff): string | undefined;
   busy(node: RoomHandoff): boolean;
+  /** Why a queued node is given up on now (a lead's ask whose bot stayed
+   * busy past the room's wait, 1b-04), or undefined. It ends failed with
+   * that reason, reported to its requester. */
+  expired?(node: RoomHandoff): string | undefined;
   run(node: RoomHandoff, resumed: boolean, signal: AbortSignal): Promise<{ ok: boolean; text: string }>;
   /** A settled child, to its requester; a root a restart ended, alone. */
   report(child: RoomHandoff, parent?: RoomHandoff): void;
@@ -397,7 +405,7 @@ export class RoomHandoffs {
 
   enqueue(source: RoomAddress, generation: string, parentId: string | undefined,
     target: RoomAddress, key: string, text: string, approvalGranted = false,
-    rework = false, sourceText = "", requestBatchKey?: string, origin?: WorkOrigin): { node: RoomHandoff; duplicate: boolean } {
+    rework = false, sourceText = "", requestBatchKey?: string, origin?: WorkOrigin, options: { ask?: boolean } = {}): { node: RoomHandoff; duplicate: boolean } {
     if (this.loadError) throw new Error(this.loadError);
     let parent = parentId ? this.nodes.get(parentId) : this.nodes.get(generation);
     if (parentId && (!parent || parent.status !== "running")) throw new Error("The originating room task is no longer running");
@@ -449,7 +457,7 @@ export class RoomHandoffs {
     }
     const node: RoomHandoff = { ...target, id: randomUUID(), rootId: parent.rootId, parentId: parent.id,
       key, text, createdAt: this.now(), status: "queued", result: "", reported: false, executions: 0, approvalGranted,
-      kind, restarts: 0, ...(target.groupId && requestBatchKey ? { requestBatchKey } : {}) };
+      kind, restarts: 0, ...(target.groupId && requestBatchKey ? { requestBatchKey } : {}), ...(target.groupId && options.ask ? { ask: true as const } : {}) };
     const problem = this.hooks.validate(node, parent);
     if (problem) throw new Error(problem);
     if (fresh) this.nodes.set(parent.id, parent);
@@ -495,6 +503,23 @@ export class RoomHandoffs {
     for (const n of this.nodes.values()) {
       if (n.groupId === groupId && (!threadId || n.threadId === threadId) && !terminal(n)) this.cancelTree(n, reason, status);
     }
+  }
+  /** A turn of this room thread's work is running: a node of the thread
+   * runs (or is the source turn), or waits on work of its own that does.
+   * Work queued there but not started does not count. */
+  runningIn(groupId: string, threadId: string): boolean {
+    const live = (n: RoomHandoff): boolean => n.status === "running" || n.status === "source" || this.children(n.id).some(c => !terminal(c) && live(c));
+    return [...this.nodes.values()].some(n => n.groupId === groupId && n.threadId === threadId && !terminal(n) && live(n));
+  }
+  /** Cancels the unsettled work of a room thread none of whose turns runs
+   * (runningIn is false), each node with `reason` for its requester; how
+   * many requests sent into the thread were cancelled (a source's own
+   * waiting root is cancelled too, but is not a request). */
+  cancelNotStarted(groupId: string, threadId: string, reason: string): number {
+    if (this.runningIn(groupId, threadId)) throw new Error("A turn of this room thread is still running");
+    const open = [...this.nodes.values()].filter(n => n.groupId === groupId && n.threadId === threadId && !terminal(n));
+    for (const n of open) if (!terminal(n)) this.cancelTree(n, reason);
+    return open.filter(n => n.parentId).length;
   }
   cancelDirect(threadId: string, reason = "Stopped by user") {
     for (const n of this.nodes.values()) {
@@ -607,6 +632,8 @@ export class RoomHandoffs {
       // dropped with it. A teammate mid-turn keeps its process and reports,
       // and so does one the person left working that a restart then cut.
       if (parent && terminal(parent) && n.status === "queued" && n.startedAt === undefined) { this.cancelTree(n, "Originating request has ended"); continue; }
+      const expired = n.status === "queued" ? this.hooks.expired?.(n) : undefined;
+      if (expired) { this.cancelTree(n, expired, "failed"); continue; }
       if (this.hooks.busy(n)) continue;
       const root = this.root(n);
       const executionCost = 1;

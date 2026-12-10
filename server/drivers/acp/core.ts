@@ -72,14 +72,16 @@ import type {
   RuntimeEvent,
   RuntimeEventListener,
   SendTurnInput,
+  SessionModelSource,
   ProviderErrorCode,
   RequestOutcome,
   TextGenerationOptions,
   TurnImageInput,
 } from "../../contracts.ts";
-import { newEventId, newId, TurnNotStartedError } from "../../contracts.ts";
-import { augmentedPath } from "../../env-path.ts";
+import { newEventId, newId, sessionKeyOf, TurnNotStartedError } from "../../contracts.ts";
+import { augmentedPath, locateCli } from "../../env-path.ts";
 import { supportsApprovalMode } from "../../../shared/approval-mode.ts";
+import type { CatalogState, LoginNeed } from "../../../shared/routing.ts";
 import { MAX_QUESTION_TEXT, parseAskQuestions, parseChoices, questionAnswersByQuestion } from "../../../shared/ask-question.ts";
 
 import { appendNative } from "../native.ts";
@@ -211,6 +213,12 @@ interface AcpConnection {
  *  later turns prompt the live session. The pool shape is the Claude
  *  driver's: spawn contract in, quiet-timeout out, crash drops the record. */
 interface AcpSession {
+  /** the thread this process serves, for its native log */
+  threadId: string;
+  /** what the driver pools this process under: the turn's session key
+   * (SendTurnInput.sessionKey), which is the thread id unless the caller
+   * named another. Not `sessionKey` below, the establishment inputs. */
+  poolKey: string;
   child: ReturnType<typeof spawnCli>;
   acp: AcpConnection;
   launch: { command: string; args?: string[] };
@@ -379,10 +387,12 @@ export interface AcpSupport {
   /** Bound provider-native tool payloads before writing diagnostic logs. */
   sanitizeToolPayload?: boolean;
   /** Mutate the child env after the turn model is known. Catalog refresh and
-   *  snapshot share `transformEnv` and must not see a per-turn overlay. */
+   *  snapshot share `transformEnv` and must not see a per-turn overlay.
+   *  `sessionKey` names the process the env is for (SendTurnInput.sessionKey,
+   *  the thread id unless the turn named another): per-process files key on it. */
   applyTurnEnv?(
     env: Record<string, string | undefined>,
-    ctx: { model?: string; requestedModel?: string; fullAuto: boolean; botId?: string; cwd: string; toolScope?: SendTurnInput["toolScope"]; threadId: string; mcpServers: Array<{ name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }> },
+    ctx: { model?: string; requestedModel?: string; fullAuto: boolean; botId?: string; cwd: string; toolScope?: SendTurnInput["toolScope"]; sessionKey: string; mcpServers: Array<{ name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }> },
   ): void;
   /** Pick the ACP authenticate methodId from initialize's advertised
    * authMethods; return null to skip the authenticate step. `env` is the
@@ -392,6 +402,10 @@ export interface AcpSupport {
    * "fail-request": cached API credentials need no method, but a requested
    * OAuth login must succeed. "continue": proceed on an ambient login. */
   authFailure: "fail" | "fail-request" | "continue";
+  /** What a person must do before a turn can run, declared beside
+   * isAuthenticated so the two agree (ProviderAdapter capabilities.login).
+   * Omit when undecided: the capability registry then reports unknown. */
+  login?: LoginNeed;
   /** snapshot(): can this harness actually run a turn? (env already carries the
    *  merged config). May be async for harnesses that have to ask the CLI. */
   isAuthenticated(
@@ -714,6 +728,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       // Models this account itself offered (see sessionModelEnv): the
       // discovered catalog, never the static one, or a live session's list.
       let accountModels: ReadonlySet<string> | null = null;
+      // What the last probe gave (P1-19): a failed or empty probe keeps the
+      // last usable catalog, and says so instead of going quiet.
+      let catalogProbe: Omit<CatalogState, "models"> = { state: models.options.length ? "ok" : "empty",
+        reason: models.options.length ? null : `${support.displayName} has not listed its models yet.`, observedAt: null };
       const refreshModels = async () => {
         if (!support.resolveModels) return;
         try {
@@ -721,9 +739,13 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           if (resolved.options.length) {
             models = resolved;
             accountModels = new Set(resolved.options.map((option) => option.id));
+            catalogProbe = { state: "ok", reason: null, observedAt: Date.now() };
+          } else {
+            catalogProbe = { state: "empty", reason: `${support.displayName} answered with no models.`, observedAt: Date.now() };
           }
-        } catch {
+        } catch (error) {
           // Keep the last usable catalog when an optional discovery source is down.
+          catalogProbe = { state: "probe_failed", reason: error instanceof Error ? error.message : String(error), observedAt: Date.now() };
         }
         try { writeStartupModelCache(instanceId, models); } catch { /* derived cache */ }
       };
@@ -753,8 +775,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         asks: Map<string, AcpAskFinish>;
       }
       const active = new Map<string, Turn>();
-      // One live agent process per thread, kept across turns — the Claude
-      // driver's pool. The ACP handshake (initialize, authenticate) and the
+      // One live agent process per session key (the thread unless the turn
+      // names another, SendTurnInput.sessionKey), kept across turns, like the
+      // Claude driver's pool. The ACP handshake (initialize, authenticate) and the
       // native session are established once; a later turn on the same spawn
       // contract prompts the live session instead of paying the handshake
       // again. An idle session closes after SESSION_IDLE_MS of quiet.
@@ -763,34 +786,34 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       // Retain every closing Qwen child until its process tree is gone, even
       // when Stop or a failed turn lets another turn start during cleanup.
       const retiring = new Map<string, Set<ReturnType<typeof spawnCli>>>();
-      const retireChild = async (threadId: string, child: ReturnType<typeof spawnCli>): Promise<boolean> => {
-        let children = retiring.get(threadId);
-        if (!children) retiring.set(threadId, children = new Set());
+      const retireChild = async (key: string, child: ReturnType<typeof spawnCli>): Promise<boolean> => {
+        let children = retiring.get(key);
+        if (!children) retiring.set(key, children = new Set());
         children.add(child);
         const stopped = await killCliTree(child);
         if (stopped) {
           children.delete(child);
-          if (!children.size && retiring.get(threadId) === children) retiring.delete(threadId);
+          if (!children.size && retiring.get(key) === children) retiring.delete(key);
         }
         return stopped;
       };
       const { idleMs: SESSION_IDLE_MS } = sessionIdlePolicy("ACP");
 
-      const closeSession = (threadId: string, why: string) => {
-        const session = sessions.get(threadId);
+      const closeSession = (key: string, why: string) => {
+        const session = sessions.get(key);
         if (!session || session.closing) return;
         session.closing = true;
         if (session.idleTimer) clearTimeout(session.idleTimer);
-        appendNative(threadId, { dir: "out", source: SOURCE, msg: { close: why } });
+        appendNative(session.threadId, { dir: "out", source: SOURCE, msg: { close: why } });
         // a new turn must never adopt a closing session
-        sessions.delete(threadId);
+        sessions.delete(key);
         session.acp.close();
         // EOF is not a guaranteed exit signal. Qwen must be tracked before
         // another turn can resume its history; other agents keep their grace.
         try {
           session.child.stdin.end();
         } catch {}
-        if (support.restartOnMcpChange) void retireChild(threadId, session.child);
+        if (support.restartOnMcpChange) void retireChild(key, session.child);
         else {
           const kill = setTimeout(() => {
             void killCliTree(session.child);
@@ -798,11 +821,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           kill.unref?.();
         }
       };
-      const armIdle = (threadId: string) => {
-        const session = sessions.get(threadId);
+      const armIdle = (key: string) => {
+        const session = sessions.get(key);
         if (!session) return;
         if (session.idleTimer) clearTimeout(session.idleTimer);
-        session.idleTimer = setTimeout(() => closeSession(threadId, "idle"), SESSION_IDLE_MS);
+        session.idleTimer = setTimeout(() => closeSession(key, "idle"), SESSION_IDLE_MS);
         session.idleTimer.unref?.();
       };
       // "Always allow this session", remembered by the driver when the agent
@@ -810,7 +833,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       // title, command, input, locations) a person allowed for the session,
       // per thread. A repeat is answered the way they did, once, for as long
       // as the native session lasts. A generic title with no input identifies
-      // nothing and is never remembered.
+      // nothing and is never remembered. Kept per session key.
       const sessionAllows = new Map<string, Set<string>>();
 
       const emit = (event: RuntimeEvent) => {
@@ -1036,7 +1059,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         // detach before the final events: a listener that starts the next
         // turn synchronously must find this session free
         session.current = null;
-        active.delete(threadId);
+        active.delete(session.poolKey);
         current.flushAssistantText();
         // `end_turn` with nothing to show for it — no reply, no image, no
         // tool result — is a lost turn, not a success. An engine can report
@@ -1058,10 +1081,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         }
         emit({ ...base(threadId, current.turnId), type: "turn.completed", ok: finalOk, stopReason: finalStopReason, cost: null });
         if (session.child.exitCode === null && !session.closing && !session.dead) {
-          armIdle(threadId);
-        } else if (session.dead && sessions.get(threadId) === session) {
+          armIdle(session.poolKey);
+        } else if (session.dead && sessions.get(session.poolKey) === session) {
           // a dead session is never pooled; the next turn respawns
-          sessions.delete(threadId);
+          sessions.delete(session.poolKey);
         }
       };
 
@@ -1072,6 +1095,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
        *  (never brokered) instead of left hanging. */
       const openSession = (
         threadId: string,
+        key: string,
         launch: { command: string; args?: string[] },
         argv: string[],
         env: Record<string, string | undefined>,
@@ -1292,7 +1316,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           const kind = String(toolCall.kind ?? "");
           // an earlier "Always allow this session" on this exact operation
           const operationKey = isQuestion || current.controlsHost ? null : sessionOperationKey(toolCall);
-          if (operationKey && sessionAllows.get(threadId)?.has(operationKey)) {
+          if (operationKey && sessionAllows.get(key)?.has(operationKey)) {
             const allow = optionFor("allow");
             if (allow) {
               return send({ jsonrpc: "2.0", id: msg.id, result: { outcome: { outcome: "selected", optionId: allow } } });
@@ -1345,9 +1369,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             // the agent keeps its own allow_always; when it offered none, the
             // driver keeps the operation for the session instead
             if (forSession && !optionAlways && optionId && operationKey) {
-              const remembered = sessionAllows.get(threadId) ?? new Set<string>();
+              const remembered = sessionAllows.get(key) ?? new Set<string>();
               remembered.add(operationKey);
-              sessionAllows.set(threadId, remembered);
+              sessionAllows.set(key, remembered);
             }
             if (behavior !== "cancel" && !optionId) {
               if (!isQuestion) missing(want);
@@ -1367,7 +1391,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             // prompt turn, so an agent may wait for session/cancel after it
             // (Antigravity does, and the turn sat on Thinking). Follow the
             // contract: end the turn instead of leaving it hanging.
-            if (!optionId && behavior !== "cancel" && session.current === current) active.get(threadId)?.interrupt();
+            if (!optionId && behavior !== "cancel" && session.current === current) active.get(key)?.interrupt();
             emit({
               ...base(threadId, current.turnId),
               type: "request.resolved",
@@ -1498,6 +1522,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         };
 
         const session: AcpSession = {
+          threadId,
+          poolKey: key,
           child,
           acp,
           launch,
@@ -1588,11 +1614,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               message: `${DRIVER_KIND} exited ${code} before the prompt result${session.stderr ? `: ${session.stderr.trim().slice(-300)}` : ""}`,
             });
             settle(threadId, session, false, "exit_before_result");
-          } else if (sessions.get(threadId) === session) {
+          } else if (sessions.get(key) === session) {
             // drop the record between turns; a later turn respawns. The
             // identity check keeps an old child's exit from unlinking a
             // session that already replaced this one.
-            sessions.delete(threadId);
+            sessions.delete(key);
           }
         });
         return session;
@@ -1607,7 +1633,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           throw new Error(`${support.displayName}: native tool selection is not supported by this engine. Keep native:* in the selection or choose a supported engine.`);
         }
         const { threadId } = turn;
-        if (active.has(threadId)) throw new Error("a turn is already running on this thread");
+        // Process, stop handle, remembered allows and retiring children all
+        // belong to the session, so two keys on one thread never meet.
+        const key = sessionKeyOf(turn);
+        if (active.has(key)) throw new Error("a turn is already running in this session");
         // Provider-instance `fullAuto` predates per-bot approval levels. Every
         // harness turn now carries the bot's mode, so Ask/Auto must explicitly
         // put the native agent back into its interactive mode. Otherwise a
@@ -1639,7 +1668,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const mcpServers = acpMcpServers(turn);
         support.applyTurnEnv?.(env, {
           model: resolvedModel, requestedModel: turn.model, fullAuto: turnConfig.fullAuto === true, botId: turn.botId, cwd, toolScope: turn.toolScope,
-          threadId, mcpServers,
+          sessionKey: key, mcpServers,
         });
         // Rebound once, before the prompt, when a fallbackModel support swaps
         // a model this session does not offer for one it does.
@@ -1708,7 +1737,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         // list is then current, not a pooled process's older one
         let launchedThisTurn = false;
         const launchSession = () => {
-          const opened = openSession(threadId, launch, [...(launch.args ?? []), ...spawnArgs], launchEnv, cwd, contractKey);
+          const opened = openSession(threadId, key, launch, [...(launch.args ?? []), ...spawnArgs], launchEnv, cwd, contractKey);
           opened.launchModel = launchModel;
           launchedThisTurn = true;
           return opened;
@@ -1716,10 +1745,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const sessionKey = JSON.stringify([mcpServers, turn.toolScope ?? null, inheritedScopeFingerprint]);
 
         if (turn.sessionReset) {
-          closeSession(threadId, "reset");
-          sessionAllows.delete(threadId);
+          closeSession(key, "reset");
+          sessionAllows.delete(key);
         }
-        const pooled = sessions.get(threadId);
+        const pooled = sessions.get(key);
         let session: AcpSession;
         if (pooled && !pooled.dead && !pooled.closing && pooled.contractKey === contractKey
             && (!support.restartOnMcpChange || pooled.sessionKey === sessionKey)) {
@@ -1731,11 +1760,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           if (pooled) {
             // a dead child already exited — just drop the record; a live one
             // gets the full close (contract changed)
-            if (pooled.dead) sessions.delete(threadId);
-            else closeSession(threadId, "contract");
+            if (pooled.dead) sessions.delete(key);
+            else closeSession(key, "contract");
           }
           session = launchSession();
-          sessions.set(threadId, session);
+          sessions.set(key, session);
         }
         // `session` rebinds mid-turn: when the establishment retry below
         // respawns the child, every wire call must reach the live record, so
@@ -1831,16 +1860,16 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             if (current.interruptTimer) clearTimeout(current.interruptTimer);
             current.interruptTimer = setTimeout(() => {
               // an agent that ignores session/cancel must not stay pooled
-              closeSession(threadId, "cancel-timeout");
+              closeSession(key, "cancel-timeout");
               settle(threadId, session, true, "cancelled");
             }, 5_000);
             current.interruptTimer.unref?.();
           } else {
             // no native session to cancel — the close handler settles
-            closeSession(threadId, "stop");
+            closeSession(key, "stop");
           }
         };
-        active.set(threadId, { stop: () => { state.stopped = true; closeSession(threadId, "stop"); }, interrupt, turnId, asks });
+        active.set(key, { stop: () => { state.stopped = true; closeSession(key, "stop"); }, interrupt, turnId, asks });
         emit({ ...base(threadId, turnId), type: "turn.started" });
         session.current = current;
 
@@ -1855,11 +1884,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             const handshake = async (): Promise<boolean> => {
               // Also covers timeout/reset/re-establishment, not just rotated
               // MCP credentials. Stop remains wired while cleanup is pending.
-              for (const child of retiring.get(threadId) ?? []) {
-                const stopped = await retireChild(threadId, child);
+              for (const child of retiring.get(key) ?? []) {
+                const stopped = await retireChild(key, child);
                 if (state.settled || session.closing) throw new Error("session closed");
                 if (!stopped) {
-                  closeSession(threadId, "replace-failed");
+                  closeSession(key, "replace-failed");
                   throw new Error(`${support.displayName} could not close its previous tool session. Try again.`);
                 }
               }
@@ -1968,9 +1997,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 // the session is genuinely gone; the loop falls through to
                 // session/new on the replacement child.
                 session.current = null;
-                closeSession(threadId, "reestablish");
+                closeSession(key, "reestablish");
                 session = launchSession();
-                sessions.set(threadId, session);
+                sessions.set(key, session);
                 session.current = current;
                 runtimeAcceptsImages = await handshake();
                 init = session.initResult;
@@ -1978,7 +2007,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               }
               // a genuinely fresh native session forgets what the previous
               // one allowed
-              sessionAllows.delete(threadId);
+              sessionAllows.delete(key);
               if (cursor) {
                 const recovery = recoveryPromptFor({
                   recoveryText: turn.recoveryText,
@@ -1998,16 +2027,27 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             // every establishment path leaves a native session id behind
             const sessionId = session.sessionId;
             if (sessionId === null) throw new Error("session/new returned no sessionId");
+            // selectedModel and where it came from (rnd/spikes/SP-3): the
+            // session's own config (engine), a session/set_model the engine
+            // accepted (switch_ack), or a copy of the request (requested).
             let selectedModel: string | null = null;
+            let selectedSource: SessionModelSource = "requested";
             let sessionStarted = false;
             const emitSessionStarted = () => {
               if (sessionStarted) return;
               sessionStarted = true;
+              // initialize's currentModelId is the process default: the
+              // engine's word only when nothing session-level was selected.
+              const initModel = init?._meta?.modelState?.currentModelId;
+              const processModel = typeof initModel === "string" && initModel ? initModel : null;
+              const model = selectedModel ?? processModel ?? cliTurn.model ?? null;
+              const modelSource: SessionModelSource = selectedModel ? selectedSource : processModel ? "engine" : "requested";
               emit({
                 ...base(threadId, turnId),
                 type: "session.started",
                 sessionId,
-                model: selectedModel ?? init?._meta?.modelState?.currentModelId ?? cliTurn.model ?? null,
+                model,
+                modelSource,
                 ...(rebuiltFromReplay ? { rebuilt: true } : {}),
               });
             };
@@ -2016,6 +2056,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               if (support.selectModel) {
                 const { configId } = support.selectModel;
                 selectedModel = modelOf(session.sessionConfigResult);
+                selectedSource = "engine";
                 const wanted = cliTurn.model;
                 const offered = offeredModels(session.sessionConfigResult, configId);
                 // A process started without a default model lists exactly
@@ -2072,11 +2113,14 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
 
               if (support.configureSession) {
                 approvalUnconfirmed = support.sessionScopedApproval === true;
+                // the model id of the last session/set_model the engine accepted
+                let acknowledgedModel = null as string | null;
                 await support.configureSession({
                   request: async (method, params, timeoutMs) => {
                     const result = await request(method, params, timeoutMs ?? SESSION_CONFIG_TIMEOUT);
                     if (method === "session/set_model" && params && typeof params === "object" &&
                         "modelId" in params && typeof params.modelId === "string") {
+                      acknowledgedModel = params.modelId;
                       session.sessionConfigResult = {
                         ...session.sessionConfigResult,
                         models: { ...session.sessionConfigResult?.models, currentModelId: params.modelId },
@@ -2102,7 +2146,14 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 // initialize's currentModelId is the CLI default,
                 // not the model this turn asked for. After a successful pin,
                 // report the slug we set so the UI does not claim otherwise.
-                if (!selectedModel && cliTurn.model) selectedModel = cliTurn.model;
+                // Without one, the requested slug is shown but marked a copy.
+                if (!selectedModel && acknowledgedModel) {
+                  selectedModel = acknowledgedModel;
+                  selectedSource = "switch_ack";
+                } else if (!selectedModel && cliTurn.model) {
+                  selectedModel = cliTurn.model;
+                  selectedSource = "requested";
+                }
               }
               if (variant !== undefined) {
                 const option = requestedVariantOption();
@@ -2287,10 +2338,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 state.settled = true;
                 session.current = null;
                 if (current.interruptTimer) clearTimeout(current.interruptTimer);
-                closeSession(threadId, "startup-recovery");
+                closeSession(key, "startup-recovery");
                 const stopped = await killCliTree(session.child).catch(() => false);
                 if (current.interruptTimer) clearTimeout(current.interruptTimer);
-                active.delete(threadId);
+                active.delete(key);
                 if (stopped && !state.stopped) {
                   rejectStartup(new TurnNotStartedError(turnId, message));
                   return;
@@ -2314,15 +2365,15 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               // resume the recorded session on a fresh process.
               if (!needsAuth && !accountError && ((e as any)?.acpPromptStall === true || (e as any)?.acpSessionFailure === true
                   || code === "upstream_outage") && session.child.exitCode === null && !session.closing) {
-                closeSession(threadId, (e as any)?.acpPromptStall === true ? "prompt-stall" : "rpc-failure");
+                closeSession(key, (e as any)?.acpPromptStall === true ? "prompt-stall" : "rpc-failure");
               } else if (approvalUnconfirmed && session.child.exitCode === null && !session.closing) {
                 // Fail closed: the session may still hold a looser mode from
                 // an earlier turn. Nothing was prompted; the next turn starts
                 // a fresh process, whose session begins in the runtime's own
                 // default mode, and applies its mode there.
-                closeSession(threadId, "approval-unconfirmed");
+                closeSession(key, "approval-unconfirmed");
               } else if (staleProcess && !state.promptSent && session.child.exitCode === null && !session.closing) {
-                closeSession(threadId, "stale-models");
+                closeSession(key, "stale-models");
               }
               settle(threadId, session, false, needsAuth ? "auth_required" : "rpc_error");
             }
@@ -2336,6 +2387,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const env = childEnv();
         if (support.snapshot) return support.snapshot(env, config, instanceId);
         const versionProbeTimeoutMs = support.versionProbeTimeoutMs ?? 8_000;
+        // Name the binary that ran, not only the setting: a bare name can
+        // resolve to any of several installs (P1-18).
+        const located = locateCli(config.cli);
+        const ran = located && located !== config.cli.trim() ? `${config.cli}\` (${located})` : `${config.cli}\``;
         const probe = await new Promise<{ version?: string; reason?: string }>((resolve) => {
           execCli(config.cli, ["--version"], { timeout: versionProbeTimeoutMs, env }, (err, stdout, stderr) => {
             if (err) {
@@ -2343,16 +2398,16 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               const reason = failure.code === "ENOENT"
                 ? `\`${config.cli}\` isn't installed, or isn't on this app's PATH. Install it for the user running Hattera or use Set CLI, then check again.`
                 : failure.code === "EACCES" || failure.code === "EPERM"
-                  ? `\`${config.cli}\` isn't executable. Check its file permissions, then check again.`
+                  ? `\`${ran} isn't executable. Check its file permissions, then check again.`
                   : failure.killed && failure.code == null
-                    ? `\`${config.cli}\` version check timed out after ${versionProbeTimeoutMs / 1000} seconds. Check it in a terminal on the server, then try again.`
-                    : `\`${config.cli}\` version check failed. Run it with --version on the server to diagnose the installation, then check again.`;
+                    ? `\`${ran} version check timed out after ${versionProbeTimeoutMs / 1000} seconds. Check it in a terminal on the server, then try again.`
+                    : `\`${ran} version check failed. Run it with --version on the server to diagnose the installation, then check again.`;
               // Do not echo arbitrary CLI output or its environment into Settings.
               resolve({ reason });
               return;
             }
             const version = versionFromProbe(stdout, stderr);
-            resolve(version ? { version } : { reason: `\`${config.cli}\` returned no version. Check the configured executable with --version, then try again.` });
+            resolve(version ? { version } : { reason: `\`${ran} returned no version. Check the configured executable with --version, then try again.` });
           });
         });
         if (!probe.version) return { state: "unavailable", reason: probe.reason };
@@ -2374,7 +2429,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const cwd = mkdtempSync(join(tmpdir(), "omb-acp-memory-"));
         try {
           const turn = { threadId: `memory-text-${newId()}`, text: prompt, approvalMode: "ask", cwd } as SendTurnInput;
-          support.applyTurnEnv?.(env, { fullAuto: false, cwd, threadId: turn.threadId, mcpServers: [] });
+          support.applyTurnEnv?.(env, { fullAuto: false, cwd, sessionKey: turn.threadId, mcpServers: [] });
           const launch = support.resolveCommand ? await support.resolveCommand(env, turnConfig, instanceId) : { command: turnConfig.cli };
           const spawnEnv = launch.env ?? env;
           return await runAcpOneShot({
@@ -2422,6 +2477,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           return models;
         },
         refreshModels: support.resolveModels ? refreshModels : undefined,
+        ...(support.resolveModels ? { catalogState: (): CatalogState => ({ ...catalogProbe, models: models.options.length }) } : {}),
         ...(startupModelRefresh ? { startupModelRefresh } : {}),
         ...(deviceSignIn ? {
           startAuthentication: () => deviceSignIn.start(),
@@ -2433,6 +2489,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           provider: DRIVER_KIND,
           capabilities: {
             sessionModelSwitch: "unsupported",
+            ...(support.login ? { login: support.login } : {}),
             agentsMcp: true,
         customMcp: true,
             computerMcp: true,
@@ -2449,20 +2506,26 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             localComputerMcp: true,
           },
           sendTurn,
-          interruptTurn: async (threadId) => active.get(threadId)?.interrupt(),
-          respondToRequest: async (threadId, requestId, decision) => {
-            const turn = active.get(threadId);
+          interruptTurn: async (key) => active.get(key)?.interrupt(),
+          // A running turn is stopped (its session closed under it); a pooled
+          // idle process gets stdin EOF, killed after the usual grace.
+          closeSession: async (key) => {
+            active.get(key)?.stop();
+            closeSession(key, "closed by the harness");
+          },
+          respondToRequest: async (key, requestId, decision) => {
+            const turn = active.get(key);
             const finish = turn?.asks.get(requestId);
             if (!finish) return "unavailable"; // settled, timed out, or turn gone
             return finish(decision.behavior, "user", decision.message, decision.always === true);
           },
-          hasSession: (threadId) => active.has(threadId),
+          hasSession: (key) => active.has(key),
           stopAll: async () => {
             for (const { stop } of active.values()) stop();
             // idle pooled sessions have no running turn — close them too
-            for (const threadId of Array.from(sessions.keys())) closeSession(threadId, "stopAll");
-            for (const [threadId, children] of retiring) {
-              for (const child of children) void retireChild(threadId, child);
+            for (const key of Array.from(sessions.keys())) closeSession(key, "stopAll");
+            for (const [key, children] of retiring) {
+              for (const child of children) void retireChild(key, child);
             }
           },
           onEvent: (listener) => {
@@ -2473,9 +2536,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         dispose: async () => {
           await deviceSignIn?.dispose();
           for (const { stop } of active.values()) stop();
-          for (const threadId of Array.from(sessions.keys())) closeSession(threadId, "dispose");
-          for (const [threadId, children] of retiring) {
-            for (const child of children) void retireChild(threadId, child);
+          for (const key of Array.from(sessions.keys())) closeSession(key, "dispose");
+          for (const [key, children] of retiring) {
+            for (const child of children) void retireChild(key, child);
           }
           listeners.clear();
         },

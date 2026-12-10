@@ -119,6 +119,7 @@ import {
 } from "./avatar-image.ts";
 import { fitsOnOneLine, parseBotProfilePatch } from "./bot-profile.ts";
 import { groupTurnCwd } from "./room-cwd.ts";
+import { botRoomThread, roomOwnsThread, roomThreadIds, roomThreadListing, shownThreadForDisplay, shownThreadForLegacyClient, type RoomThreadListing } from "./room-thread-address.ts";
 import { RoomTurnDeadline, RoomTurnStallRegistry, effectiveRoomTurnTimeoutMinutes, parseConversationTurnTimeout, roomTurnTimeoutMessage } from "./room-turn-timeout.ts";
 import { roomTurnEnd, type RoomClaimEnd } from "./room-turn-end.ts";
 import { pickComputer } from "./computer-selection.ts";
@@ -131,7 +132,7 @@ import { createDataRoutes } from "./data/routes.ts";
 import { DataSheetRegistry } from "./data/sheet.ts";
 import { DataFailure } from "./data/types.ts";
 import { TeamComputers, teamComputerAssignment, teamComputerCreate, teamComputerOwner, type TeamComputerRecord } from "./team-computers.ts";
-import { isEffortLevel, type BotVisibility, type CardAnswerer, type ResolvedSender, type SteerQueueReason, type WireBot, type WireGroup, type WireTask } from "../shared/wire.ts";
+import { isEffortLevel, MODEL_CHOICE_NEEDED, modelChoiceNeeded, type BotVisibility, type CardAnswerer, type ResolvedSender, type SteerQueueReason, type WireBot, type WireGroup, type WireTask } from "../shared/wire.ts";
 import { isPersistentQuestionCard, QUESTION_DISMISS_MESSAGE, shouldSettleRequestCard } from "../shared/ask-question.ts";
 import { parseToolScope, toolScopeWidens } from "../shared/tool-scope.ts";
 import type { TeamComputersPayload } from "../shared/team-computer.ts";
@@ -212,6 +213,9 @@ import {
   browserEngineAttachCdpUrl,
   DATA_DIR,
   skillsLibraryEnabled,
+  routingSpineEnabled,
+  taskThreadsEnabled,
+  legacyBotLockEnabled,
   EVENTS_DIR,
   NATIVE_DIR,
   customMcpServers,
@@ -226,7 +230,7 @@ import { sweepThreadEventLogs, type ThreadLogRetentionCandidate } from "./thread
 import { ComputerControl } from "./computer-control.ts";
 import { augmentedPath, findCliCandidates, resetPathCache } from "./env-path.ts";
 import { registerEnginesBinDir } from "./engine-install.ts";
-import { appendUsage, parseUsageRange, flushUsageLedger, type UsageRow, type UsageTrigger } from "./usage-ledger.ts";
+import { appendUsage, parseUsageRange, flushUsageLedger, readUsage, type PromptBytes, type UsageRow, type UsageTrigger } from "./usage-ledger.ts";
 import { AccountUsageCollector } from "./account-usage.ts";
 import { PrivateNetwork } from "./private-network.ts";
 import { createPrivateNetworkRoutes } from "./routes/private-network.ts";
@@ -342,6 +346,8 @@ import {
 } from "./send-idempotency.ts";
 import { EventBus } from "./harness/bus.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
+import { TurnSessions } from "./harness/session-routing.ts";
+import { RoomClaims } from "./room-claims.ts";
 import { ManagedDesktopProviders } from "./managed-desktop.ts";
 import { mainThread, oldestThread } from "./main-thread.ts";
 import { computerKindForResource, ManagedDesktopPolicy, type ComputerKind } from "./managed-policy.ts";
@@ -357,7 +363,7 @@ import { holdIncludedServices, trialCreditCredential } from "./included-services
 import { CloudCreditProvider } from "./cloud-credit-provider.ts";
 import { TRIAL_CREDIT_OWN_AI } from "./trial-credit.ts";
 import type { ProviderInstance } from "./contracts.ts";
-import { readyToRun, selectDefaultModelSelection, withNewBotEffort, type SelectableInstance } from "./default-model-selection.ts";
+import { readyToRun, selectDefaultModelSelection, signedOut, withNewBotEffort, type SelectableInstance } from "./default-model-selection.ts";
 import { threadModelFallback, type ThreadEngine } from "./thread-model.ts";
 import { computerEngineMoveText, removedComputerInstanceIds, writeComputerEngineMoveLines } from "./computer-engine-removal.ts";
 import { cancelPeerApprovalsFor, cancelPeerApprovalsForThread, dismissStalePeerCards, peerApprovalFailure, requestPeerApproval, resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
@@ -378,6 +384,7 @@ import {
   type GroupRecord,
   type Message,
   type TaskRecord,
+  type TaskPatch,
   toWireTask,
 } from "./store.ts";
 import * as tts from "./tts/index.ts";
@@ -554,6 +561,25 @@ import {
 } from "./skill-library.ts";
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
+import {
+  currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteSessionStarted, noteTurnError, settleDelegatedRun,
+  spineOwnsThread, spineUsageFields, startRoutingSpine, stopRoutingSpine, type RoutingSpine,
+  endRoomRun, onHandoffRunEnded, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText,
+  chooseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute,
+} from "./routing/spine.ts";
+import { checkOverride, endWhenStopped, RoomOverrideError, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurnPlan } from "./routing/room-turns.ts";
+import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
+import { resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
+import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
+import type { Run } from "./routing/runs.ts";
+import type { EngineFacts, Recovery } from "./routing/delegate.ts";
+import { routerWorld } from "./routing/lead-routing.ts";
+import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
+import type { RouterWorld } from "./routing/router.ts";
+import type { LeadSelection } from "../shared/routing.ts";
+import { createModelChanges } from "./routing/model-changes.ts";
+import { createCatalogRefresher, registryCatalogSource } from "./routing/catalog-refresh.ts";
+import type { LeadTurn } from "./routing/lead.ts";
 import { installedPlaybookInstructions } from "./installed-playbooks.ts";
 import { createBotPackageExport, createLibraryPackageExport, createTeamPackageExport, picture as sharedPicture, TeamExportError, type ExportablePackageSkill, type TeamExportSkip } from "./package-export.ts";
 import { importPackageDocument, importTeamManifest, PackageImportError, type PackageImportDeps, type PackageImportResult } from "./package-import.ts";
@@ -684,6 +710,23 @@ import { PROFILE_DRIVERS, profileConfig, publicAccountSetup } from "./provider-p
 import { findAntigravityLeftovers, removeAntigravityLeftovers } from "./drivers/antigravity-temp.ts";
 import { createLiveRoutes } from "./routes/live.ts";
 import { createAwarenessRoutes } from "./routes/awareness.ts";
+import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
+import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
+import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
+import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-overrides.ts";
+import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
+import { roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
+import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
+import { createDelegateInternal, DELEGATED_RESULT_PATH } from "./routing/delegate-internal.ts";
+import { BUDGET_SPENT_LINE, discussionState, threadDecisionsFrom, type DiscussionHost } from "./routing/discussions.ts";
+import { LEAD_ROLE } from "./routing/roles.ts";
+import {
+  admitLeadAsk, askFailedText, askSelectionProblem, capacityWaitExpiredText, leadAskOf, parseAskRouting, ROUTING_OUTSIDE_ASK, type RoutedAsk,
+} from "./routing/room-asks.ts";
+import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
+import { createRoutingHealthRoutes } from "./routes/routing-health.ts";
+import { recordSpineFailure, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
+import { createRoutingReportRoutes } from "./routes/routing-report.ts";
 import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts";
 import { createTokenLedgerRoutes } from "./routes/token-ledger.ts";
 import { createUsageRoutes } from "./routes/usage.ts";
@@ -936,7 +979,15 @@ function customDomainStatus() {
     serverIpv4: DESKTOP_MANAGED ? null : customDomainIpv4(),
   };
 }
-const registry = new ProviderRegistry(BUILT_IN_DRIVERS);
+// A room turn runs in its run's own engine session (P1-22). Callers address
+// it by its thread; the registry's adapters resolve that thread to the
+// session key bound here, so stop, steer, answers and approval levels reach
+// the turn they mean (harness/session-routing.ts).
+const turnSessions = new TurnSessions();
+/** Room turns each bot holds, one per thread (room-claims.ts). The bot's
+ * legacy activity reads working while it holds any. */
+const roomClaims = new RoomClaims();
+const registry = new ProviderRegistry(BUILT_IN_DRIVERS, { sessions: (key) => turnSessions.resolve(key) });
 // The approval gates below hand this their model selection — or a driver
 // view they already hold — and let the registry resolve the driver, instead
 // of each site unwrapping registry.cliTarget(...)?.driverKind itself.
@@ -1088,10 +1139,18 @@ function cloudLendingRefusal(capability: Pick<InternalCapability, "botId" | "thr
 }
 
 /** Who opened a conversation, and the room it is in: on a Cloud home a
- * person who can name, title and steer it (see cloudThreadRefusal). */
+ * person who can name, title and steer it (see cloudThreadRefusal). The
+ * room's opener is kept by room (POST /api/groups), never read through
+ * whichever thread the room shows. */
 function cloudThreadStarters(threadId: string): (string | undefined)[] {
   const room = store.groupByThread(threadId);
-  return [threadStarters.get(threadId), ...(room && room.threadId !== threadId ? [threadStarters.get(room.threadId)] : [])];
+  return [threadStarters.get(threadId), ...(room ? [threadStarters.roomOpener(room.id)] : [])];
+}
+
+/** On a Cloud home: why this person may not rename a room or change its
+ * bulletin, or null: only the person who opened the room may. */
+function cloudRoomRefusal(auth: RequestAuth, room: GroupRecord): string | null {
+  return cloudStarterRefusal(auth, threadStarters.roomOpener(room.id));
 }
 
 /** On a Cloud home: a turn that may use the owner's lent Mac, as far as its
@@ -1167,8 +1226,13 @@ const CLOUD_OWNER_PROFILE_FIELDS = ["name", "title", "description", "soul", "not
  * themselves (a guest's own session). Sends are checked by
  * cloudGuestSendRefusal instead. Elsewhere always null. */
 function cloudThreadRefusal(auth: RequestAuth, threadId: string): string | null {
+  return cloudStarterRefusal(auth, threadStarters.get(threadId));
+}
+
+/** …given who started the conversation or opened the room. */
+function cloudStarterRefusal(auth: RequestAuth, starter: string | undefined): string | null {
   if (!CLOUD_HOME || cloudOwnerSession(auth)) return null;
-  if (auth.kind === "session" && threadStarters.get(threadId) === actorKey(auth)) return null;
+  if (auth.kind === "session" && starter === actorKey(auth)) return null;
   return "On this Cloud you can only change conversations you started.";
 }
 
@@ -1666,8 +1730,7 @@ function autoRecallPrompt(bot: BotRecord, threadId: string, message: string, opt
   if (opts.conversations) {
     for (const group of store.groups) {
       if (!group.memberIds.includes(bot.id) || !roomFeedsBot(group, bot)) continue;
-      roomByThread.set(group.threadId, group);
-      for (const task of group.tasks ?? []) roomByThread.set(task.threadId, group);
+      for (const threadId of roomThreadIds(group)) roomByThread.set(threadId, group);
     }
   }
   const threadIds = opts.conversations
@@ -2033,6 +2096,9 @@ function resyncOpenCodeProviderKeys(): void {
   }
 }
 await registry.load(providerConfigs(), decorateHostedProvider);
+// The first detection pass (P1-18): asks the login shell for any engine
+// binary no folder has. In the background: boot never waits on a shell.
+void registry.detect();
 const bundledSkills = loadBundledSkills();
 const availableSkills = () => mergeSkills(bundledSkills, loadUserSkills(join(DATA_DIR, "skills")));
 
@@ -2323,6 +2389,8 @@ type InternalCapability = {
    * waited on until a later turn, so the teammate gets to work first. */
   delegatedThisTurn?: Set<string>;
   externalRuntime?: ExternalRuntimeGrant;
+  /** A delegated run's worker turn (P1-08): it may only submit its result. */
+  delegatedRunId?: string;
 };
 const MAX_ATTACHED_FILES_PER_TURN = 10;
 const MAX_ROOM_POSTS_PER_TURN = 3;
@@ -2644,6 +2712,36 @@ function agentsIntegration(
       // And for a role: team setup, bot creation and deletion, rooms and
       // retries are shown only to a Chief of Staff, whom their routes require.
       OMB_CHIEF_OF_STAFF: store.bot(botId)?.chiefOfStaff === true ? "1" : "0",
+      // The routing spine's delegate tool (P1-08), only while it is on.
+      ...(currentRoutingSpine() ? { OMB_ROUTING_SPINE: "1" } : {}),
+      // The lead's room thread tools (1b-02), only while task threads are on.
+      ...(roomThreadToolsMounted(botId) ? { OMB_TASK_THREADS: "1" } : {}),
+    },
+  };
+}
+
+/** A delegated run's worker gets one agents tool, submit_result, and no
+ * teammate tools: it runs past the comms depth limit, so it cannot delegate
+ * further (MAX_COMMS_DEPTH). Null when the thread holds no live run of this
+ * bot. */
+function delegatedRunIntegration(botId: string, threadId: string, generation: string) {
+  const runId = delegatedRunFor(threadId, botId);
+  if (!runId) return null;
+  const token = mintInternalCapability({
+    botId, threadId, generation, depth: MAX_COMMS_DEPTH, kind: "agents", skillAuthoring: false,
+    createdBots: 0, openedThreads: 0, roomCoordination: false, ownThreadCreation: false, delegatedRunId: runId,
+  });
+  return {
+    command: process.execPath,
+    args: [agentsProxyPath],
+    env: {
+      ...AGENTS_NODE_FLAG,
+      OMB_HARNESS_URL: `http://127.0.0.1:${PORT}`,
+      OMB_BOT_ID: botId,
+      OMB_THREAD_ID: threadId,
+      OMB_COMMS_TOKEN: token,
+      OMB_TURN_DEPTH: String(MAX_COMMS_DEPTH),
+      OMB_DELEGATED_RUN: "1",
     },
   };
 }
@@ -2789,7 +2887,7 @@ const directTurnBots = new Map<string, BotRecord>();
 /** Prompt bytes for the turn in flight, by thread, until the settled turn
  * books them next to its token usage: stable bytes ride the cacheable
  * prefix, volatile bytes are the part that legitimately changes. */
-const turnPromptBytes = new Map<string, { stable: number; volatile: number }>();
+const turnPromptBytes = new Map<string, PromptBytes>();
 let providerFleetReloading = false;
 const turnResources = new TurnResources();
 const sharedComputerControl = new SharedComputerControl(turnResources, () => store.bots.some(bot => botComputerControlSnapshot(bot.id).held));
@@ -2958,10 +3056,67 @@ function parksBehindCoordination(botId: string, threadId: string): boolean {
   return (store.projectBotForTask(botId, threadId) ?? store.bot(botId))?.parkDirectMessages === true;
 }
 
-function botAtThreadCapacity(botId: string): boolean {
+/** P1-22: a lock per engine session and a per-bot capacity replace the
+ * one-turn-per-bot guard. A room turn then runs in its own session and takes
+ * one of the bot's slots like any thread, instead of holding the whole bot,
+ * and a bot busy elsewhere answers in a room while it has a free slot. It
+ * needs the routing spine (a room turn is a run only there, P1-21); with the
+ * spine off, or the fallback flag on (features.legacyBotLock), the old guard
+ * applies. */
+function perSessionLock(): boolean {
+  return currentRoutingSpine() !== null && !legacyBotLockEnabled(cfg);
+}
+
+/** The sessions a bot's work holds now. Under the old guard: its busy
+ * threads. With the per-session lock also each room turn it holds and each
+ * session its running runs hold elsewhere (a run waiting on quota holds
+ * none; a run in one of the bot's threads holds that thread's slot while the
+ * thread is busy), so the count is the bot's running runs plus the owner's
+ * chats, which have no run. */
+function botSessionsInUse(botId: string): number {
   // Setup/dispatch reservations still occupy a slot even if an early
   // completion event has already cleared the stored busy flag.
-  return store.tasks(botId).filter((task) => threadBusy(botId, task.threadId)).length >= maxConcurrentBotThreads(cfg);
+  const sessions = new Set(store.tasks(botId).filter((task) => threadBusy(botId, task.threadId)).map((task) => task.threadId));
+  if (!perSessionLock()) return sessions.size;
+  for (const session of roomClaims.sessions(botId)) sessions.add(session);
+  // A run in one of the bot's own threads takes its slot when that thread
+  // is busy: a delegated run is marked running just before its turn is
+  // admitted, and must not take the very slot it is admitted to.
+  for (const session of runningRunSessions(botId)) {
+    if (!store.taskByThread(botId, session)) sessions.add(session);
+  }
+  return sessions.size;
+}
+
+function botAtThreadCapacity(botId: string): boolean {
+  return botSessionsInUse(botId) >= maxConcurrentBotThreads(cfg);
+}
+
+/** A room turn holds the whole bot, blocking its direct work: only under the
+ * old guard. With the per-session lock it takes a slot instead
+ * (botSessionsInUse). */
+function groupTurnHoldsBot(botId: string): boolean {
+  return !perSessionLock() && Boolean(activeGroupTurnForBot(botId));
+}
+
+/** A room member cannot start a room turn now: busy anywhere under the old
+ * guard, out of slots with the per-session lock. */
+function roomMemberBusy(bot: BotRecord): boolean {
+  return perSessionLock() ? botAtThreadCapacity(bot.id) : bot.busy === true;
+}
+
+function claimRoomTurn(botId: string, threadId: string): void {
+  roomClaims.claim(botId, threadId);
+  store.setActivity(botId, "working");
+}
+
+/** This bot's room turn on the thread ended or was stopped. False when it
+ * held none there (another path released it first). The bot goes idle with
+ * its last room turn. */
+function releaseRoomTurn(botId: string, threadId: string): boolean {
+  const left = roomClaims.release(botId, threadId);
+  if (left === "last") store.setActivity(botId, "idle");
+  return left !== "none";
 }
 
 function hasDirectDispatch(botId: string): boolean {
@@ -2978,7 +3133,7 @@ function canAdmitDirectTurn(botId: string, threadId: string): boolean {
   return admit("peer", {}, {
     threadBusy: threadBusy(botId, threadId),
     atCapacity: botAtThreadCapacity(botId),
-    groupTurn: Boolean(activeGroupTurnForBot(botId)),
+    groupTurn: groupTurnHoldsBot(botId),
   }).action === "start";
 }
 
@@ -2993,7 +3148,7 @@ function unattendedDispatchState(botId: string): "ready" | "busy" | "missing" {
   const decision = admit("unattended", {}, {
     botPresent: Boolean(bot),
     atCapacity: Boolean(bot) && botAtThreadCapacity(botId),
-    groupTurn: Boolean(bot) && Boolean(activeGroupTurnForBot(botId)),
+    groupTurn: Boolean(bot) && groupTurnHoldsBot(botId),
   });
   if (decision.action === "refuse") return decision.code === "missing" ? "missing" : "busy";
   return "ready";
@@ -3121,7 +3276,9 @@ function shouldIgnoreProviderEvent(event: RuntimeEvent): boolean {
   if (isTurnEventQuarantined(pendingCancelledProviderHandshakes, retiredProviderTurns, event)) return true;
   if (event.type !== "session.exited" || event.turnId !== undefined) return false;
   const bot = store.botByThread(event.threadId);
-  return Boolean(bot && threadBusy(bot.id, event.threadId)) || Boolean(store.groupByThread(event.threadId)?.busyBotId);
+  // A room thread is busy while it has its own speaker: the room-level
+  // busyBotId mirror says only that some thread of the room has one.
+  return Boolean(bot && threadBusy(bot.id, event.threadId)) || groupSpeakers.has(event.threadId);
 }
 
 function directTurnClaimIsCurrent(botId: string, claimId: string, threadId: string): boolean {
@@ -3528,9 +3685,11 @@ function selectableInstances<T extends SelectableInstance>(instances: readonly T
 }
 
 // New bots honor setup's saved choice; without one, an engine that can run a
-// turn now (Claude first). While enrolled, a Company model that can run beats
-// a signed-out personal engine, and the organisation's policy is respected;
-// otherwise inert. `null` leaves the saved choice out (moveOffComputerEngine).
+// turn now, in the owner's pool order while the routing spine is on, and only
+// when it is the one such engine while it is off (several: setup asks). While
+// enrolled, a Company model that can run beats a signed-out personal engine,
+// and the organisation's policy is respected; otherwise inert. `null` leaves
+// the saved choice out (moveOffComputerEngine).
 // On a Cloud home, the trial's Claude credit counts like a Company engine: a
 // working engine of the person's own wins over it.
 async function defaultSelection(saved: ModelSelection | null = cfg.defaultModelSelection ?? null, instances?: readonly SelectableInstance[]) {
@@ -3538,6 +3697,13 @@ async function defaultSelection(saved: ModelSelection | null = cfg.defaultModelS
   return selectDefaultModelSelection(selectableInstances<SelectableInstance>(instances ?? await registry.describe()), saved ?? undefined, {
     company: (instanceId) => managedDesktop.owns(instanceId) || cloudCredit?.owns(instanceId) === true,
     refusal: (instance) => policyModelRefusal(instance),
+    pool: currentRoutingSpine()?.pool,
+  });
+}
+/** The refusal of a turn for a bot with no model chosen yet (modelChoiceNeeded). */
+function modelChoiceError(botName: string): Error & { status: number; code: string } {
+  return Object.assign(new Error(`${botName} has no model yet. Choose one in this bot's settings, under Model.`), {
+    status: 409, code: MODEL_CHOICE_NEEDED,
   });
 }
 /** Engines that are not the person's own: a Company one, and the trial's
@@ -3557,7 +3723,7 @@ async function refreshUnsetModelSelections(instances?: readonly SelectableInstan
   const selection = withNewBotEffort(bootSelection, cfg.newBots?.effort,
     registry.get(bootSelection.instanceId)?.adapter.capabilities.effortLevels);
   for (const bot of store.bots) {
-    if (!bot.modelSelection.instanceId && !bot.modelSelection.model) store.applyModelDefault(bot.id, selection);
+    if (!bot.modelSelection.instanceId && !bot.modelSelection.model) modelChanges.change({ source: "policy", actor: "unset-model-fill", reason: "the bot had no model yet; the new-bot default filled it" }, () => store.applyModelDefault(bot.id, selection));
   }
 }
 
@@ -3573,9 +3739,10 @@ function moveOffTrialCredit(instances: readonly SelectableInstance[]): void {
   const defaults = onCredit(cfg.defaultModelSelection) || onCredit(cfg.newBotDefaults?.profile.modelSelection);
   if (!defaults && !onCredit(bootSelection) && !store.bots.some(bot => onCredit(bot.modelSelection) || store.tasks(bot.id).some(task => onCredit(task.modelSelection)))) return;
   const own = instances.filter(instance => !selectionContext.company(instance.instanceId) && readyToRun(instance, selectionContext));
-  const replacement = own.length ? selectDefaultModelSelection(own, undefined, selectionContext) : null;
+  const replacement = own.length ? selectDefaultModelSelection(own, undefined, { ...selectionContext, pool: currentRoutingSpine()?.pool }) : null;
   if (!replacement?.instanceId) return;
-  if (defaults) {
+  const moved = { source: "policy", actor: "trial-credit-move", reason: "the person's own engine can run here, so nothing runs on the trial credit" } as const;
+  if (defaults) modelChanges.change(moved, () => {
     // One write keeps both saved defaults on it (saveConfig syncs them), as moveOffComputerEngine does.
     const newBotDefaults = cfg.newBotDefaults && newBotDefaultsSchema.parse({
       ...cfg.newBotDefaults, profile: { ...cfg.newBotDefaults.profile, modelSelection: replacement },
@@ -3583,7 +3750,7 @@ function moveOffTrialCredit(instances: readonly SelectableInstance[]): void {
     saveConfig(newBotDefaults ? { newBotDefaults } : { defaultModelSelection: replacement });
     cfg.defaultModelSelection = replacement;
     if (newBotDefaults) cfg.newBotDefaults = newBotDefaults;
-  }
+  });
   if (onCredit(bootSelection)) bootSelection = replacement;
   const engine = registry.get(replacement.instanceId)?.displayName ?? replacement.instanceId;
   const line = (threadId: string) => store.appendMessage(threadId, { role: "bot", kind: "activity",
@@ -3593,9 +3760,9 @@ function moveOffTrialCredit(instances: readonly SelectableInstance[]): void {
     const moving = tasks.filter(task => onCredit(task.modelSelection ?? bot.modelSelection));
     if (!moving.length && !onCredit(bot.modelSelection)) continue;
     if (moving.some(task => threadBusy(bot.id, task.threadId))) continue;
-    if (onCredit(bot.modelSelection)) store.applyModelDefault(bot.id, replacement);
+    if (onCredit(bot.modelSelection)) modelChanges.change(moved, () => store.applyModelDefault(bot.id, replacement));
     const own = moving.filter(task => task.modelSelection !== undefined).map(task => task.threadId);
-    if (own.length) store.followBotModel(bot.id, own);
+    if (own.length) modelChanges.followBot(moved, bot.id, own);
     for (const task of moving) line(task.threadId);
   }
 }
@@ -3630,7 +3797,8 @@ async function moveOffComputerEngine(): Promise<void> {
     console.warn("[engines] the Computer engine was removed and no other engine is available yet; its bots move when one is");
     return;
   }
-  if (defaults) {
+  const retired = { source: "migration", actor: "computer-engine-removal", reason: "the Computer engine was removed" } as const;
+  if (defaults) modelChanges.change(retired, () => {
     // One write keeps both saved defaults on the replacement (saveConfig
     // syncs them), and the copies in memory follow at once, so a bot made
     // before the next start never lands on the removed engine.
@@ -3640,14 +3808,14 @@ async function moveOffComputerEngine(): Promise<void> {
     saveConfig(newBotDefaults ? { newBotDefaults } : { defaultModelSelection: replacement });
     cfg.defaultModelSelection = replacement;
     if (newBotDefaults) cfg.newBotDefaults = newBotDefaults;
-  }
+  });
   const instance = registry.get(replacement.instanceId);
   const engine = instance?.displayName ?? instance?.driverKind ?? replacement.instanceId;
-  const moves = store.retireInstances(removed, replacement, {
+  const moves = modelChanges.change(retired, () => store.retireInstances(removed, replacement, {
     driverKind: instance?.driverKind,
     canWorkOnCloud: canWorkOnCloud(cloudEngine(instance)),
     keepCloud: (bot) => boat.boatConfigured(cfg) && bot.cloudBackend !== "vps" && !inheritedTeamComputer(bot),
-  });
+  }));
   writeComputerEngineMoveLines(moves, (move) => {
     const bot = store.bot(move.botId);
     if (bot) store.appendMessage(move.threadId, { role: "bot", kind: "activity", tool: { name: computerEngineMoveText(move, bot.name, engine), ok: true } });
@@ -3776,6 +3944,49 @@ function checkedTaskModelSwitch(current: BotRecord, raw: unknown, updateBotDefau
   return checked;
 }
 
+/** A6: the owner's per-thread model switch while the routing spine chooses
+ * the thread's model. It replaces the thread's frozen selection in
+ * hattera.db (one `person` ModelChange of scope thread); the bot's own
+ * model is neither read nor written, so a switch that asks to change it is
+ * refused. The pick must be an in-pool entry, as a room override is.
+ * `{ routed: false }`: the thread's model is not the spine's (the spine is
+ * off, the bot is the lead, or a delegated run owns the thread), and the
+ * caller switches it as before. */
+function switchRoutedThreadModel(botId: string, threadId: string, raw: unknown, options: {
+  updateBotDefault: boolean; resetApprovalToAsk: boolean; requireAvailableModel?: boolean; trusted?: boolean; taskPatch?: TaskPatch;
+}): { routed: false } | { routed: true; ok: false; status: number; error: string } | { routed: true; ok: true; task: TaskRecord } {
+  const spine = currentRoutingSpine();
+  if (!spine || !sessionModelsOf(botId, chiefBotIds())?.routed || spineOwnsThread(threadId)) return { routed: false };
+  if (options.updateBotDefault) {
+    return { routed: true, ok: false, status: 400, error: "Model routing picks each conversation's model, so this bot has no model of its own to change. Switch this conversation's model only." };
+  }
+  const current = projectThread(botId, threadId);
+  if (!current) return { routed: true, ok: false, status: 404, error: "no such task" };
+  const checked = checkedTaskModelSwitch(current, raw, false, options.resetApprovalToAsk, options.requireAvailableModel === true, options.trusted === true);
+  if (!checked.ok) return { routed: true, ...checked };
+  let selection: LeadSelection;
+  try {
+    selection = checkOverride(checked.selection, syncedSpinePool(spine), engineFactsOf);
+  } catch (error) {
+    if (error instanceof RoomOverrideError) return { routed: true, ok: false, status: error.status, error: error.message };
+    throw error;
+  }
+  try {
+    setSessionModel(threadId, botId, selection, "person");
+  } catch (error) {
+    if (error instanceof SpineStoreError) return { routed: true, ok: false, status: 503, error: `The model switch could not be saved: ${error.message}` };
+    throw error;
+  }
+  const { modelSelection: _ignored, ...rest } = options.taskPatch ?? {};
+  const patch: TaskPatch = { ...rest, ...(options.resetApprovalToAsk ? { approvalMode: "ask" as const, autoApprove: false, alwaysAllow: [] } : {}) };
+  // The thread's other settings change with it; the store's bot event tells
+  // every client, whose wire thread now carries the new pick.
+  const task = Object.keys(patch).length ? store.patchTask(botId, threadId, patch) : store.taskByThread(botId, threadId);
+  if (!task) return { routed: true, ok: false, status: 404, error: "no such task" };
+  if (!Object.keys(patch).length) broadcast({ kind: "bot", bot: wireBot(store.bot(botId)!) });
+  return { routed: true, ok: true, task };
+}
+
 /** An engine as a turn's start sees it, without waiting on its CLI: the live
  * instance and what its last read said (registry.lastSnapshot). Before the
  * first read it counts as available, so only what is known stops a pick. */
@@ -3803,8 +4014,11 @@ function threadModelGivingWay(botId: string, threadId: string): ModelSelection |
   }) ? own : null;
 }
 
-/** The model a turn in this thread would run on now (healThreadModel). */
+/** The model a turn in this thread would run on now: the routing spine's
+ * frozen pick (A6), else its own or its bot's (healThreadModel). */
 function turnSelection(botId: string, threadId: string): ModelSelection | undefined {
+  const pick = sessionModelsOf(botId, chiefBotIds())?.threads.get(threadId);
+  if (pick) return { ...pick.selection };
   return threadModelGivingWay(botId, threadId) ? store.bot(botId)?.modelSelection : store.projectBotForTask(botId, threadId)?.modelSelection;
 }
 
@@ -3826,7 +4040,11 @@ function healThreadModel(botId: string, threadId: string): void {
   const bot = store.bot(botId);
   const own = threadModelGivingWay(botId, threadId);
   if (!bot || !own || bot.approvalGrant || threadBusy(botId, threadId)) return;
-  if (!store.followBotModel(botId, [threadId], (from, to) => hostedModels?.resetTask(from, to) ?? {}).length) return;
+  // A delegated run's thread keeps the run's frozen selection; its failures
+  // end the run and go back to the lead (P1-08), never to the bot's model.
+  if (spineOwnsThread(threadId)) return;
+  if (!modelChanges.followBot({ source: "heal", actor: "healThreadModel", reason: `${modelName(own)} is not available here` },
+    botId, [threadId], (from, to) => hostedModels?.resetTask(from, to) ?? {}).length) return;
   store.appendMessage(threadId, { role: "bot", kind: "activity", tool: {
     name: `notice: This thread's model (${modelName(own)}) isn't available, so it now uses ${bot.name}'s model (${modelName(bot.modelSelection)}).`,
     ok: true,
@@ -4038,6 +4256,128 @@ const store = new Store(
   (selection) => withNewBotEffort(selection, cfg.newBots?.effort, registry.get(selection.instanceId)?.adapter.capabilities.effortLevels),
   (instanceId) => registry.cliTarget(instanceId)?.driverKind,
 );
+// Rooms opened before their openers were kept by room id name the person of
+// the thread each opened with, its oldest (once; see ThreadStarters).
+threadStarters.adoptRoomOpeners(store.groups.filter((group) => !group.dm).map((group) => ({
+  id: group.id,
+  openedWith: store.groupTasks(group.id).reduce<{ threadId: string; createdAt: number } | undefined>(
+    (oldest, task) => (!oldest || task.createdAt < oldest.createdAt ? task : oldest), undefined)?.threadId,
+})));
+// Every model change goes through here (P1-09): recorded while the routing
+// spine is on, exactly as before while it is off.
+const modelChanges = createModelChanges({ store, workspaceDefault: () => cfg.defaultModelSelection, ledger: () => currentRoutingSpine()?.modelChanges ?? null });
+// Routing spine (features.routingSpine): hattera.db, its boot pass and the
+// v1 import, before any startup pass changes a model, so each is recorded.
+// Off boots never open or create hattera.db. A database this build cannot open
+// (newer schema, edited migration, failed migration) leaves the spine off
+// and every turn routes as before; the reason is logged and recorded by
+// startRoutingSpine for GET /api/routing/health and Settings (A3), and the
+// next restart tries again.
+if (routingSpineEnabled(cfg)) {
+  try {
+    startRoutingSpine({ dataDir: DATA_DIR, appVersion: serverVersion(), engineSignedOut: (instanceId) => {
+      const engine = threadEngine(instanceId);
+      return engine ? signedOut(engine) : false;
+    }, readAllowance: () => loadPlanUsage({ accounts: planAccountsFromInstances(instanceConfigs(cfg)), refresh: true }),
+    v1Models: () => ({ bots: store.bots, workspaceDefault: cfg.defaultModelSelection, newBotDefault: cfg.newBotDefaults?.profile.modelSelection }) });
+  } catch (error) {
+    console.error(`[routing-spine] not started: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+// Room thread records (phase 1b, features.taskThreads): what each room
+// thread is for, its status and its task card, kept in hattera.db beside the
+// GroupTask in groups.json. The owner's routes and the lead's tools share
+// these hooks; while the flag or the spine is off, records() is null and
+// every room behaves as after phase 1.
+const roomThreadHost: RoomThreadHost = {
+  records: () => {
+    const spine = currentRoutingSpine();
+    return spine && taskThreadsEnabled(cfg) ? spine.roomThreads : null;
+  },
+  room: (groupId) => {
+    const group = store.group(groupId);
+    return group && !group.dm ? { id: group.id, memberIds: group.memberIds, tasks: store.groupTasks(group.id) } : null;
+  },
+  roomOfThread: (threadId) => {
+    const group = store.groupByThread(threadId);
+    return group && !group.dm ? { id: group.id, memberIds: group.memberIds, tasks: store.groupTasks(group.id) } : null;
+  },
+  createTask: (groupId, title) => store.createGroupTask(groupId, title, false),
+  removeTask: (groupId, threadId) => {
+    if (!store.deleteGroupTask(groupId, threadId)) throw new Error(`room ${groupId} kept thread ${threadId}`);
+  },
+  working: (groupId, threadId) => groupThreadIsWorking(groupId, threadId) || roomHandoffs.runningIn(groupId, threadId),
+  cancelQueued: (groupId, threadId, reason) => {
+    // A closed thread is read-only: a held lead wake goes too.
+    dropRoomLeadWakes(threadId);
+    return roomHandoffs.cancelNotStarted(groupId, threadId, reason);
+  },
+  postActivity: (threadId, text, by) => {
+    const bot = store.bot(by);
+    store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: text, ok: true },
+      ...(bot ? { from: { botId: bot.id, name: bot.name, color: bot.color } } : {}) });
+  },
+  changed: (groupId) => {
+    const group = store.group(groupId);
+    if (group) broadcast({ kind: "group", group: publicGroupState(group) });
+  },
+};
+const notWritable = (check: ThreadWritable): string | undefined => (check.ok ? undefined : check.error);
+/** Plan open point 8: whether a bot (or the owner) may write to, or start
+ * work in, this room thread. Every bot path into a room thread asks this
+ * (closed-threads.test.ts lists them); the check is roomThreadWritable. */
+function roomThreadWriteCheck(threadId: string, writer: ThreadWriter = "bot"): ThreadWritable {
+  const group = store.groupByThread(threadId);
+  const title = group && !group.dm ? store.groupTaskByThread(group.id, threadId)?.title : undefined;
+  return roomThreadWritable(roomThreadHost.records(), { threadId, ...(title ? { title } : {}) }, writer);
+}
+// 1b-05: discussions in room task threads. Live only with the thread
+// records: the same flag and the spine.
+const discussionHost: DiscussionHost = {
+  discussions: () => (roomThreadHost.records() ? currentRoutingSpine()?.roomDiscussions ?? null : null),
+  postOutcome: (threadId, botId, text, mark) => {
+    const bot = store.bot(botId);
+    if (!bot) throw new Error(`bot ${botId} no longer exists`);
+    const message = store.appendMessage(threadId, { role: "bot", kind: "text", text, decision: mark, from: { botId: bot.id, name: bot.name, color: bot.color } });
+    const group = store.groupByThread(threadId);
+    if (group) store.patchGroup(group.id, { unread: true });
+    return message.id;
+  },
+  notifyOwner: (groupId, threadId, botId, text) => {
+    const bot = store.bot(botId);
+    const group = store.group(groupId);
+    if (!bot || !group) return;
+    notify(buildNotification("question", bot, threadId, text, { avatarUrl: bot.avatarUrl, group: { id: group.id, name: group.name } }));
+  },
+};
+// 1b-06 speaker context reads the decided outcomes of a thread from the
+// discussion store (empty while task threads are off).
+const threadDecisions = threadDecisionsFrom(() => discussionHost.discussions());
+/** 1b-05: the line a lead's resume turn reads when the round that settled
+ * spent its thread's discussion budget; empty otherwise. */
+function discussionResumeLine(node: RoomHandoff): string {
+  if (!roomHandoffs.children(node.id).some(child => child.ask)) return "";
+  try {
+    const discussion = discussionHost.discussions()?.current(node.threadId);
+    return discussion && discussion.roundsUsed >= discussion.budget ? `${BUDGET_SPENT_LINE}\n\n` : "";
+  } catch (error) {
+    return `The discussion budget of this thread could not be read (${error instanceof Error ? error.message : String(error)}).\n\n`;
+  }
+}
+// Detection passes and catalog re-probes (P1-18, P1-19): a pass every few
+// minutes notices an engine that became available and probes its model list
+// then and on a schedule, so a catalog that timed out at boot fills without a
+// restart. Part of the routing spine: passes do nothing while it is off.
+{
+  const engines = registryCatalogSource(registry);
+  createCatalogRefresher({ ...engines, engines: async () => (currentRoutingSpine() ? engines.engines() : []) }, {
+    onProbed: () => {
+      const spine = currentRoutingSpine();
+      if (spine) syncedSpinePool(spine);
+      broadcast({ kind: "config", ...configStatus() });
+    },
+  }).start();
+}
 const teamComputers = new TeamComputers(join(DATA_DIR, "team-computers.json"), ENVIRONMENT_ID);
 let followupsReady = false;
 const sendSequencer = new SendSequencer();
@@ -4069,7 +4409,19 @@ for (const pending of startupCatalogs) {
   }, () => {});
 }
 store.seedIfEmpty();
-hostedModels?.reconcile(store);
+modelChanges.change({ source: "migration", actor: "hosted-reconcile", reason: "the hosted workspace assigns its own models" }, () => hostedModels?.reconcile(store));
+// The hosted Claude tier pin is a model choice too: recorded while the spine
+// is on. A row that cannot be written is logged, as for every model change.
+const hostedPinSpine = currentRoutingSpine();
+if (hostedModels && hostedPinSpine) {
+  try { hostedModels.recordTierPin(hostedPinSpine.modelChanges); }
+  catch (error) {
+    // May, like every model change's ledger row: the pin itself applies.
+    const message = `could not record the hosted tier pin: ${error instanceof Error ? error.message : String(error)}`;
+    recordSpineFailure("model-change", "may", message);
+    console.error(`[routing-spine] ${message}`);
+  }
+}
 // Skills library boot sweep (features.skillsLibrary): migrate per-bot
 // copies into the shared library and apply assignments. Flag-off boots
 // never enter this block, keeping per-bot behavior byte-identical.
@@ -4121,16 +4473,29 @@ if (browserCleanupReferencesReconciled) browserCleanup.startPending();
  * than the desktop window did. Stripped here rather than at each call site
  * so a new broadcast cannot forget. */
 let activeCoordinationForThread = (_threadId: string): boolean => false;
-/** One thread as a client sees it. `botModel` is its bot's model: a thread
- * without a model of its own runs on it (toWireTask). */
-const wireTask = (task: TaskRecord, botModel: ModelSelection): WireTask => {
+/** One thread as a client sees it. A thread without a model of its own runs
+ * on its bot's (toWireTask). While the routing spine runs, a routed bot's
+ * thread shows its frozen pick, or that the router picks at the first turn
+ * (A6); `routing` is the bot's sessionModelsOf, read once per bot. */
+const wireTask = (task: TaskRecord, bot: Pick<BotRecord, "id" | "modelSelection">, routing = sessionModelsOf(bot.id, chiefBotIds())): WireTask => {
   // Time-based snoozes heal on read against the server clock — no client
   // timer, no device skew. The 0 sentinel ("until new activity") is not a
   // time and survives reads; only a wake event in the store clears it.
-  const { snoozedUntil, ...base } = toWireTask(task, botModel);
+  const { snoozedUntil, ...projected } = toWireTask(task, bot.modelSelection);
+  const pick = routing?.routed ? routing.threads.get(task.threadId) : undefined;
+  // A delegated run's thread shows the run's selection, as before.
+  const base: Omit<WireTask, "snoozedUntil"> = !routing?.routed || routing.delegated.has(task.threadId) ? projected
+    : pick ? { ...projected, modelSelection: { ...pick.selection }, followsBotModel: false, modelRouting: pick.source }
+      : { ...projected, modelRouting: "pending" };
   const coordinated = { ...base, waitingForTeammates: activeCoordinationForThread(task.threadId) && !task.busy };
   const asleep = snoozedUntil === 0 || (snoozedUntil !== undefined && snoozedUntil > Date.now());
   return asleep ? { ...coordinated, snoozedUntil } : coordinated;
+};
+
+/** A bot's threads as a client sees them, its routing read once. */
+const wireTasks = (bot: Pick<BotRecord, "id" | "modelSelection">, tasks: readonly TaskRecord[]): WireTask[] => {
+  const routing = sessionModelsOf(bot.id, chiefBotIds());
+  return tasks.map((task) => wireTask(task, bot, routing));
 };
 
 const wireBot = (bot: BotRecord): WireBot => {
@@ -4143,7 +4508,7 @@ const wireBot = (bot: BotRecord): WireBot => {
     : rest;
   return { ...visible, waitingForTeammates: activeCoordinationForThread(bot.threadId) && !threadBusy(bot.id, bot.threadId),
     mainThreadId: botMainThread(bot.id),
-    avatarUrl: visible.avatarUrl ?? null, ...(tasks ? { tasks: tasks.map((task) => wireTask(task, bot.modelSelection)) } : {}) };
+    avatarUrl: visible.avatarUrl ?? null, ...(tasks ? { tasks: wireTasks(bot, tasks) } : {}) };
 };
 
 function toolScopeForTurn(botId: string) {
@@ -4158,7 +4523,7 @@ function toolScopeForTurn(botId: string) {
  * can validate it before sending the confirmation that makes it effective. */
 const wireTrustedApprovalBot = (bot: NonNullable<ReturnType<typeof store.bot>>) => {
   const { resumeCursors: _resumeCursors, tasks, approvalGrant: _approvalGrant, lastProfileRequestId: _lastProfileRequestId, lastTeamSetupReceipt: _lastTeamSetupReceipt, packageBase: _packageBase, assignedSkills: _assignedSkills, ...rest } = bot;
-  return { ...rest, approvalMode: approvalModeFor(rest), mainThreadId: botMainThread(bot.id), avatarUrl: rest.avatarUrl ?? null, ...(tasks ? { tasks: tasks.map((task) => wireTask(task, bot.modelSelection)) } : {}) };
+  return { ...rest, approvalMode: approvalModeFor(rest), mainThreadId: botMainThread(bot.id), avatarUrl: rest.avatarUrl ?? null, ...(tasks ? { tasks: wireTasks(bot, tasks) } : {}) };
 };
 
 /** A settings-based preview, not a receipt of a dispatched turn. No
@@ -4773,15 +5138,23 @@ function handleDesktopTrustedApprovalMessage(raw: unknown): boolean {
     return true;
   }
   if (message.modelSelection !== undefined) {
-    const target = typeof threadId === "string" ? store.projectBotForTask(botId, threadId) : null;
+    const target = typeof threadId === "string" ? projectThread(botId, threadId) : null;
     if (mode !== "ask" || !target || typeof message.updateBotDefault !== "boolean") {
       respond({ ok: false, error: "A confirmed model switch must select a thread and Ask permissions" });
+      return true;
+    }
+    const routed = switchRoutedThreadModel(botId, threadId as string, message.modelSelection,
+      { updateBotDefault: message.updateBotDefault, resetApprovalToAsk: true, trusted: true });
+    if (routed.routed) {
+      if (!routed.ok) { respond({ ok: false, error: routed.error }); return true; }
+      const fresh = { ...wireBot(store.bot(botId)!), approvalMode: approvalModeFor(store.bot(botId)!) };
+      respond({ ok: true, bot: fresh });
       return true;
     }
     const checked = checkedTaskModelSwitch(target, message.modelSelection, message.updateBotDefault, true, false, true);
     if (!checked.ok) { respond({ ok: false, error: checked.error }); return true; }
     try {
-      store.switchTaskModel(botId, threadId as string, checked.selection, message.updateBotDefault, true,
+      modelChanges.switchThreadModel({ source: "person", actor: "person" }, botId, threadId as string, checked.selection, message.updateBotDefault, true,
         hostedModels?.resetTask(target.modelSelection, checked.selection));
       const fresh = { ...wireBot(store.bot(botId)!), approvalMode: approvalModeFor(store.bot(botId)!) };
       broadcast({ kind: "bot", bot: fresh });
@@ -4884,7 +5257,7 @@ const storedAvatarExists = (avatarUrl: string): boolean =>
 const publicBot = (bot: NonNullable<ReturnType<typeof store.bot>>) => ({
   ...wireBot(bot),
   ...messagePage(bot.threadId, DEFAULT_PAGE),
-  tasks: store.tasks(bot.id).map((task) => wireTask(task, bot.modelSelection)),
+  tasks: wireTasks(bot, store.tasks(bot.id)),
 });
 const publicBotQueuedMessages = () => queuedSteerSnapshot((botId, threadId) => Boolean(store.taskByThread(botId, threadId)));
 
@@ -4930,15 +5303,16 @@ function groupThreadIsWorking(groupId: string, threadId: string): boolean {
   return false;
 }
 
+/** A speaker of the room, for its room-level busyBotId mirror: the shown
+ * thread's first, for display, then any other thread's. The mirror says only
+ * that the room has a speaker; code about one thread reads that thread's
+ * entry in groupSpeakers instead. */
 function activeGroupSpeaker(groupId: string): { botId: string; name: string; color: string } | undefined {
   const group = store.group(groupId);
   if (!group) return undefined;
-  const activeSpeaker = groupSpeakers.get(group.threadId);
-  if (activeSpeaker) return activeSpeaker;
-  const tasks = store.groupTasks(groupId);
-  for (const task of tasks) {
-    const s = groupSpeakers.get(task.threadId);
-    if (s) return s;
+  for (const threadId of roomThreadIds(group)) {
+    const speaker = groupSpeakers.get(threadId);
+    if (speaker) return speaker;
   }
   return undefined;
 }
@@ -5020,6 +5394,23 @@ function groupGoalCoordinatorTurnForEvent(event: RuntimeEvent): GroupGoalCoordin
 
 function groupIsWorking(group: GroupRecord): boolean {
   return Boolean(group.busyBotId) || Boolean(groupTurnOperations.get(group.id)?.size);
+}
+
+/** A room's threads as list_rooms and list_room_targets show them: with task
+ * threads on, each with its kind and status from hattera.db, closed ones
+ * last, so bots do not post or ask where they would be refused (A4); off,
+ * titles only, as before. Throws when the records cannot be read. */
+function botRoomThreadListing(group: GroupRecord): RoomThreadListing[] {
+  const records = roomThreadHost.records();
+  if (!records) return roomThreadListing(group);
+  const rows = new Map(records.forRoom(group.id).map((record) => [record.threadId, record]));
+  return roomThreadListing(group, (threadId) => wireFieldsOf(rows.get(threadId) ?? null));
+}
+
+function roomListingFailure(error: unknown): string {
+  const reason = error instanceof Error ? error.message : String(error);
+  console.error(`[routing-spine] could not read room thread records for a listing: ${reason}`);
+  return `Hattera could not read which room threads are closed (${reason}). Try again later; do not post into a room thread meanwhile.`;
 }
 
 // The public and Chief room tools use the same synchronous validation and write.
@@ -5329,20 +5720,52 @@ function noteQueuedBehindPerson(node: RoomHandoff): void {
   });
 }
 
+/** 1b-04: when each lead's ask still queued began waiting for a free slot of
+ * its bot (node id to time). In memory: like the handoff clocks, a wait
+ * starts again after a restart. */
+const askCapacityWaits = new Map<string, number>();
+/** A lead's ask in a task thread waits only for its own thread and for a
+ * free slot of its bot (with the per-session lock; the whole bot under the
+ * old guard), never for other threads of the room (phase-1b fact 2). */
+function askWaits(node: RoomHandoff): boolean {
+  const bot = store.bot(node.botId);
+  if (bot && roomMemberBusy(bot)) {
+    if (!askCapacityWaits.has(node.id)) askCapacityWaits.set(node.id, Date.now());
+    return true;
+  }
+  askCapacityWaits.delete(node.id);
+  return groupThreadIsWorking(node.groupId!, node.threadId);
+}
+/** An ask whose bot stayed busy past the room's wait cap goes back to the
+ * lead as capacity_wait_expired (phase-1b open point 6). */
+function askWaitExpired(node: RoomHandoff): string | undefined {
+  const since = askCapacityWaits.get(node.id);
+  if (since === undefined || Date.now() - since < GROUP_GOAL_WAIT_MAX_MS) return undefined;
+  askCapacityWaits.delete(node.id);
+  return capacityWaitExpiredText(store.bot(node.botId)?.name ?? "The asked teammate", Math.max(1, Math.round(GROUP_GOAL_WAIT_MAX_MS / 60_000)));
+}
+
 const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
   validate: (node, parent) => roomHandoffProblem(node, parent) ??
-    (parent && store.bot(parent.botId)?.approvePeerComms && !fullAccessForSource(parent.botId, parent.threadId) && !node.approvalGranted ? "Sender now requires peer approval; submit a new approved request" : undefined),
+    (parent && store.bot(parent.botId)?.approvePeerComms && !fullAccessForSource(parent.botId, parent.threadId) && !node.approvalGranted ? "Sender now requires peer approval; submit a new approved request" : undefined) ??
+    // Plan open point 8: no turn starts in a closed room thread, neither a
+    // request (checked when it is sent and before it starts) nor a
+    // requester's resume. A turn already running is never cut by it:
+    // closing waits for running turns.
+    (node.groupId && (node.status === "queued" || node.status === "resume") ? notWritable(roomThreadWriteCheck(node.threadId)) : undefined),
   // Delegations' admission (canAdmitDirectTurn): a free slot admits work
   // beside a sibling that is running (#1589) or waiting on the person, so a
   // card holds only its own thread. Never overlap the addressed thread,
   // exceed capacity, or race a group turn. Work that waits for a slot such
   // a card holds says so, once, where it was sent.
   busy: n => {
+    if (n.groupId && n.ask) return askWaits(n);
     if (n.groupId) return Boolean(store.bot(n.botId)?.busy || (store.group(n.groupId) && groupIsWorking(store.group(n.groupId)!)));
     if (canAdmitDirectTurn(n.botId, n.threadId)) return false;
     noteQueuedBehindPerson(n);
     return true;
   },
+  expired: n => askWaitExpired(n),
   changed: (groupIds, directThreadIds) => {
     for (const id of groupIds) {
       const group = store.group(id);
@@ -5360,6 +5783,7 @@ const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
     if (directThreadIds.size > 0) drainQueuedSends();
   },
   report: (child, parent) => {
+    askCapacityWaits.delete(child.id);
     // A root a restart ended has no requester to tell but the person: its
     // own conversation says why it stopped.
     if (!parent) {
@@ -5420,7 +5844,7 @@ const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
     const parent = node.parentId ? roomHandoffs.nodes.get(node.parentId) : undefined;
     const sender = parent ? store.bot(parent.botId) : undefined;
     const result: GroupTurnOrchestration["result"] = {};
-    const brief = `${restartTurnNote(node)}${coordinationTurnText(node, resumed)}`;
+    const brief = `${restartTurnNote(node)}${resumed && group ? discussionResumeLine(node) : ""}${coordinationTurnText(node, resumed)}`;
     const liveRoster = resumed ? undefined : coordinationLiveRosterBlock(bot);
     const turnText = liveRoster ? `${brief}\n\n${liveRoster}` : brief;
     const systemInstructions = node.parentId ? coordinationSystemInstructions() : "";
@@ -5493,7 +5917,11 @@ const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
       const problem = roomHandoffProblem(node, parent);
       if (problem) throw new Error(problem);
       const available = await waitForChatRoomMember(operation, node.threadId, bot);
-      if (available !== "run") { result.outcome = "cancelled"; return; }
+      if (available !== "run") {
+        result.outcome = "cancelled";
+        if (available === "expired" && node.ask) result.stopReason = capacityWaitExpiredText(bot.name, Math.max(1, Math.round(GROUP_GOAL_WAIT_MAX_MS / 60_000)));
+        return;
+      }
       await runGroupMemberTurn(group.id, node.threadId, bot.id, MAX_COMMS_DEPTH, new Set(),
         undefined, error => { result.stopReason = error; }, () => operation.cancelled,
         () => groupProviderHandshakeStarted(operation), () => groupProviderHandshakeSettled(operation),
@@ -5509,6 +5937,7 @@ const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
   },
 }, Date.now, roomHandoffLimits(cfg));
 activeCoordinationForThread = threadId => roomHandoffs.activeDirect(threadId);
+onHandoffRunEnded(postEndedHandoffRunCard);
 const groupUsageReader = new GroupUsageReader(DATA_DIR);
 try { groupUsageReader.refresh(); } catch { /* accounting must not block startup */ }
 /** Where the person stopped reading a conversation: its newest message now.
@@ -5522,7 +5951,7 @@ function publicGroupState(record: GroupRecord): WireGroup {
   // The organization library's part hashes stay server-side.
   const { installedPackage: _installedPackage, ...group } = record;
   let usage: WireGroup["usage"];
-  try { usage = groupUsageReader.forThread(group.threadId); } catch { /* accounting must not block chat */ }
+  try { usage = groupUsageReader.forThread(shownThreadForDisplay(group)); } catch { /* accounting must not block chat */ }
   const openHandoffs = [...roomHandoffs.nodes.values()].filter(n => n.groupId === group.id && !["completed", "failed", "cancelled"].includes(n.status));
   // A task works while a turn runs in it or its hand-offs are still out: its
   // composer locks on this, so another task stays free to talk in.
@@ -5535,11 +5964,16 @@ function publicGroupState(record: GroupRecord): WireGroup {
       busyBotId: speaker?.botId ?? null,
     };
   });
-  const currentSpeaker = groupSpeakers.get(group.threadId);
-  const activeWorking = groupThreadIsWorking(record.id, group.threadId);
+  const shownThread = shownThreadForDisplay(group);
+  const currentSpeaker = groupSpeakers.get(shownThread);
+  const activeWorking = groupThreadIsWorking(record.id, shownThread);
+  // 1b-01: each thread's kind, status and card state while task threads are on.
+  const threads = record.dm ? null : withRoomThreadFields(roomThreadHost.records(), record.id, tasks,
+    (threadId) => discussionState(discussionHost.discussions()?.current(threadId) ?? null));
   return {
     ...group,
-    tasks: record.dm ? undefined : tasks,
+    tasks: threads?.tasks,
+    ...(threads?.error ? { roomThreadsError: threads.error } : {}),
     // Always present so a client can tell "back to the group default"
     // apart from a partial patch that did not mention the field.
     turnTimeoutMinutes: record.turnTimeoutMinutes ?? null,
@@ -5657,9 +6091,7 @@ function finishGroupGoalRun(
     }
   }
   const group = store.group(groupId);
-  const ownsThread = group?.dm
-    ? group.threadId === operation.threadId
-    : Boolean(group && store.groupTaskByThread(group.id, operation.threadId));
+  const ownsThread = Boolean(group && roomOwnsThread(group, operation.threadId));
   if (!ownsThread) return;
   const fallbackState = status === "completed"
     ? "completed"
@@ -5703,11 +6135,12 @@ function groupMemberBotAvailability(botId: string, operation: GroupTurnOperation
   if (operation.cancelled || operation.cancellation.signal.aborted) return "cancelled";
   const bot = store.bot(botId);
   if (!bot || bot.hidden) return "unavailable";
-  return bot.busy ? "busy" : "ready";
+  return roomMemberBusy(bot) ? "busy" : "ready";
 }
 
 /** A room is patient with a member's work already in progress: a busy bot
- * is woken later, never dropped. Goal runs and ordinary chat rounds share
+ * (with the per-session lock, one with no free slot) is woken later, never
+ * dropped. Goal runs and ordinary chat rounds share
  * this wait; only the note they leave differs (`onWaiting` fires once, when
  * the wait actually begins). Store changes are the wake-up signal, so waiting
  * consumes neither a model turn nor a polling loop. The operation's abort
@@ -5744,7 +6177,7 @@ async function waitForGroupMemberBot(
       if (availability !== "busy") finish(availability);
     };
     const onAbort = () => finish("cancelled");
-    unsubscribe = store.onChange((change) => {
+    const unsubscribeStore = store.onChange((change) => {
       if (
         (change.type === "bot" && change.botId === bot.id) ||
         (change.type === "bot.deleted" && change.botId === bot.id)
@@ -5752,6 +6185,15 @@ async function waitForGroupMemberBot(
         check();
       }
     });
+    // A room turn that ends while the bot keeps others frees a slot without
+    // changing the bot's activity.
+    const unsubscribeClaims = roomClaims.onRelease((botId) => {
+      if (botId === bot.id) check();
+    });
+    unsubscribe = () => {
+      unsubscribeStore();
+      unsubscribeClaims();
+    };
     operation.cancellation.signal.addEventListener("abort", onAbort, { once: true });
     // Close the read→subscribe race: the bot may have settled between the
     // initial check and listener registration.
@@ -5770,7 +6212,7 @@ async function waitForChatRoomMember(
   operation: GroupTurnOperation,
   threadId: string,
   bot: BotRecord,
-): Promise<"run" | "skip" | "stop"> {
+): Promise<"run" | "skip" | "expired" | "stop"> {
   const waitTool = {
     name: `${bot.name} is finishing another conversation — will reply here when free`,
     spoken: `${bot.name} is finishing another conversation`,
@@ -5818,7 +6260,7 @@ async function waitForChatRoomMember(
           tool: { name, ok: false },
         });
       }
-      return "skip";
+      return "expired";
     }
   }
 }
@@ -5889,24 +6331,51 @@ function groupProviderHandshakeSettled(operation: GroupTurnOperation): void {
 }
 
 function activeGroupTurnForBot(botId: string): { group: GroupRecord; threadId: string } | null {
+  return activeGroupTurnsForBot(botId)[0] ?? null;
+}
+
+/** Every room turn holding this bot, one per room thread, in the order
+ * activeGroupTurnForBot looks. Under the old guard there is at most one;
+ * with the per-session lock (P1-22) a bot may answer in several rooms at
+ * once, and stopping the bot stops each. */
+function activeGroupTurnsForBot(botId: string): { group: GroupRecord; threadId: string }[] {
+  const turns: { group: GroupRecord; threadId: string }[] = [];
+  const seen = new Set<string>();
+  const add = (group: GroupRecord, threadId: string) => {
+    if (seen.has(threadId)) return;
+    seen.add(threadId);
+    turns.push({ group, threadId });
+  };
   for (const group of store.groups) {
     for (const operation of groupTurnOperations.get(group.id) ?? []) {
-      if (!operation.cancelled && operation.botIds.has(botId)) {
-        return { group, threadId: operation.threadId };
-      }
+      if (!operation.cancelled && operation.botIds.has(botId)) add(group, operation.threadId);
     }
     for (const [threadId, speaker] of groupSpeakers) {
       if (speaker.botId !== botId) continue;
-      const ownsThread = group.dm
-        ? group.threadId === threadId
-        : Boolean(store.groupTaskByThread(group.id, threadId));
-      if (ownsThread) return { group, threadId };
-    }
-    if (group.busyBotId === botId) {
-      return { group, threadId: group.threadId };
+      const ownsThread = roomOwnsThread(group, threadId);
+      if (ownsThread) add(group, threadId);
     }
   }
-  return null;
+  return turns;
+}
+
+/** The room turns stopping the bot stops: every one with the per-session
+ * lock, the one that holds it under the old guard. */
+function groupTurnsToStop(botId: string): { group: GroupRecord; threadId: string }[] {
+  if (perSessionLock()) return activeGroupTurnsForBot(botId);
+  const turn = activeGroupTurnForBot(botId);
+  return turn ? [turn] : [];
+}
+
+/** Stop this bot's room turns: each one's room operation, capabilities,
+ * engine turn (reached by its session, session-routing.ts) and open asks. */
+async function stopGroupTurnsForBot(bot: BotRecord, turns = groupTurnsToStop(bot.id)): Promise<void> {
+  await Promise.all(turns.map(async (turn) => {
+    cancelGroupTurnOperations(turn.group.id, turn.threadId);
+    revokeInternalCapabilitiesForThread(turn.threadId);
+    await runningTurnInstance(bot, turn.threadId)?.adapter.interruptTurn(turn.threadId).catch(() => {});
+    closeOpenApprovals(turn.threadId);
+  }));
 }
 
 /** A room with its open thread's newest page, for HTTP replies and a
@@ -5915,7 +6384,7 @@ const groupWithThread = (group: GroupRecord) => {
   const state = publicGroupState(group);
   return {
     ...state,
-    ...messagePage(group.threadId, DEFAULT_PAGE),
+    ...messagePage(shownThreadForDisplay(group), DEFAULT_PAGE),
     ...(group.dm ? {} : { tasks: state.tasks ?? store.groupTasks(group.id) }),
   };
 };
@@ -5932,7 +6401,8 @@ const groupWithThread = (group: GroupRecord) => {
 // composer locked until a page arrives). Every other frame stays slim, and
 // clients keep the transcript they hold when a frame carries none.
 const sentThreads = new Map<string, string>();
-for (const record of [...store.bots, ...store.groups]) sentThreads.set(record.id, record.threadId);
+for (const bot of store.bots) sentThreads.set(bot.id, bot.threadId);
+for (const group of store.groups) sentThreads.set(group.id, shownThreadForDisplay(group));
 function pageIfThreadChanged(id: string, threadId: string) {
   if (sentThreads.get(id) === threadId) return {};
   sentThreads.set(id, threadId);
@@ -5984,7 +6454,7 @@ store.onChange((change) => {
       break;
     case "group": {
       const group = store.group(change.groupId);
-      if (group) broadcast({ kind: "group", group: { ...publicGroupState(group), ...pageIfThreadChanged(group.id, group.threadId) } });
+      if (group) broadcast({ kind: "group", group: { ...publicGroupState(group), ...pageIfThreadChanged(group.id, shownThreadForDisplay(group)) } });
       if (group) settleRoomFloor(group);
       break;
     }
@@ -6835,7 +7305,7 @@ const watchdog = new TurnWatchdog({
         stopScreenPoller(currentBot.id, turn.threadId);
         vpsThreadEnded(currentBot.id, turn.threadId);
         if (store.taskByThread(currentBot.id, turn.threadId)) store.setTaskActivity(currentBot.id, turn.threadId, "idle");
-        else store.setActivity(currentBot.id, "idle");
+        else releaseRoomTurn(currentBot.id, turn.threadId);
         directTurnBots.delete(turn.threadId);
         retryDelegationsWaitingOn(currentBot.id);
         // The grace fallback replaces a missing turn.completed event. Release
@@ -8395,6 +8865,7 @@ bus.subscribe((event: RuntimeEvent) => {
         store.setResumeCursor(bot.id, event.providerInstanceId, event.sessionId, event.threadId);
       }
       if (typeof event.model === "string" && event.model) sessionModelByThread.set(event.threadId, event.model);
+      noteSessionStarted({ threadId: event.threadId, botId: bot?.id ?? speaker?.botId, model: event.model, modelSource: event.modelSource });
       break;
     case "item.completed":
       if (event.itemType === "assistant_text") {
@@ -8706,6 +9177,7 @@ bus.subscribe((event: RuntimeEvent) => {
       pushMessage({ role: "bot", kind: "activity", tool: { name: `notice: ${event.message.slice(0, 240)}`, ok: true } });
       break;
     case "runtime.error":
+      noteTurnError({ instanceId: event.providerInstanceId, threadId: event.threadId, message: event.message, resetsAt: event.quotaResetsAt, setup: event.setup });
       if (errorTranscript(event.message).kind === "stopped") {
         pushStoppedTurn(event.turnId);
         break;
@@ -8893,6 +9365,7 @@ bus.subscribe((event: RuntimeEvent) => {
           ? `${measuredSelection.instanceId}:${measuredSelection.model}` : undefined });
         const promptBytes = turnPromptBytes.get(event.threadId);
         turnPromptBytes.delete(event.threadId);
+        noteRunTokens(event.threadId, bot.id, tokens?.input ?? 0, tokens?.output ?? 0);
         bookTurnUsage({
           botId: bot.id,
           botName: bot.name,
@@ -8905,6 +9378,7 @@ bus.subscribe((event: RuntimeEvent) => {
           ...(typeof tokens?.cachedInput === "number" ? { cachedInput: tokens.cachedInput } : {}),
           ...(promptBytes ? { promptBytes } : {}),
           costUsd: event.cost ?? null,
+          ...spineUsageFields(event.threadId, bot.id),
           trigger: routineRun
             ? { kind: "routine", routineId: routineRun.routineId, label: routineRun.routineName }
             : internal
@@ -8974,7 +9448,10 @@ bus.subscribe((event: RuntimeEvent) => {
         // against the workspace cap and the ledger. Book it under the speaker.
         const tokens = event.usage ?? lastReported;
         const speakingBot = store.bot(speaker.botId);
-        const selection = speakingBot?.modelSelection;
+        // P1-21: booked to the room run's frozen selection (its id and the
+        // actual model come with spineUsageFields); the bot's default only
+        // while the spine is off.
+        const selection = roomRunUsageSelection(event.threadId, speaker.botId) ?? speakingBot?.modelSelection;
         const promptBytes = turnPromptBytes.get(event.threadId);
         turnPromptBytes.delete(event.threadId);
         bookTurnUsage({
@@ -8989,6 +9466,7 @@ bus.subscribe((event: RuntimeEvent) => {
           ...(typeof tokens?.cachedInput === "number" ? { cachedInput: tokens.cachedInput } : {}),
           ...(promptBytes ? { promptBytes } : {}),
           costUsd: event.cost ?? null,
+          ...spineUsageFields(event.threadId, speaker.botId),
           trigger: routineRun
             ? { kind: "routine", routineId: routineRun.routineId, label: routineRun.routineName }
             : turnTriggers.get(event.threadId) ?? { kind: "owner" },
@@ -9017,11 +9495,7 @@ bus.subscribe((event: RuntimeEvent) => {
         groupSpeakers.delete(event.threadId);
         const remaining = group ? activeGroupSpeaker(group.id) : undefined;
         if (group) store.patchGroup(group.id, { busyBotId: remaining?.botId ?? null, unread: true });
-        const speakingBot = store.bot(speaker.botId);
-        if (speakingBot?.busy) {
-          store.setActivity(speakingBot.id, "idle");
-          retryDelegationsWaitingOn(speakingBot.id);
-        }
+        if (releaseRoomTurn(speaker.botId, event.threadId)) retryDelegationsWaitingOn(speaker.botId);
       }
       // A delegated turn's terminal state belongs in the A⇄B channel:
       // the request was mirrored there when the delegation drained, and a
@@ -9060,6 +9534,8 @@ const delegationWatch = new Map<string, {
   oneWay?: boolean;
   /** An external runtime's handoff: record the receipt, never wake the source. */
   completionOwner?: "external";
+  /** Where the handed work started, for a delegated run's recovery (P1-16). */
+  origin?: WorkOrigin;
 }>();
 
 /** The card in this thread that is waiting on the person: an approval, a
@@ -9119,6 +9595,21 @@ function settleWaitingOnPersonChips(threadId: string, resolved?: Extract<Runtime
 // the cardContinuation resume pattern used for connector/credential cards.
 const delegationWakeBudget = new DelegationWakeBudget();
 const pendingDelegationWakes = new Map<string, { botId: string; targetName: string; failureReason?: string; routineRunId?: string; budgetAcquired?: boolean }>();
+/** Room lead wakes waiting for the thread's speaker or a slot of the lead,
+ * by room thread, oldest first; each has already spent its follow-up budget.
+ * In memory only: a restart loses a held wake (the result card stays in the
+ * thread for the lead's next turn there). Durable timers are phase 2. */
+interface RoomLeadWake {
+  roomId: string;
+  leadId: string;
+  workerName: string;
+  failure: string | null;
+  /** The thread was told once that the lead reads the result when free. */
+  noted?: boolean;
+}
+const pendingRoomLeadWakes = new Map<string, RoomLeadWake[]>();
+/** Room threads whose wake is queued or running now: one at a time each. */
+const roomLeadWakesInFlight = new Set<string>();
 
 function activeRoutineRunForThread(threadId: string): RoutineRun | null {
   const run = routines?.runForThread(threadId);
@@ -9170,7 +9661,7 @@ function wakeDelegationSource(source: BotRecord, threadId: string, targetName: s
   // delegated reply is already in the thread, so nothing is lost, and the
   // source processes it the moment it is free rather than only on a later
   // user nudge.
-  if (threadBusy(source.id, threadId) || botAtThreadCapacity(source.id) || activeGroupTurnForBot(source.id)) {
+  if (threadBusy(source.id, threadId) || botAtThreadCapacity(source.id) || groupTurnHoldsBot(source.id)) {
     pendingDelegationWakes.set(threadId, { botId: source.id, targetName, failureReason, routineRunId });
     return;
   }
@@ -9317,7 +9808,7 @@ function reportIncident(input: { kind: IncidentKind; bot: BotRecord; threadId: s
   const decision = admit("incident", {}, {
     threadBusy: threadBusy(chief.id, incidents.threadId),
     atCapacity: botAtThreadCapacity(chief.id),
-    groupTurn: Boolean(activeGroupTurnForBot(chief.id)),
+    groupTurn: groupTurnHoldsBot(chief.id),
   });
   if (decision.action === "queue") {
     queueSteeredMessage(chief.id, incidents.threadId, text, { reason: decision.reason, unattended: true, peerAsk });
@@ -9329,6 +9820,7 @@ function reportIncident(input: { kind: IncidentKind; bot: BotRecord; threadId: s
 }
 
 function drainDelegationWakes(): void {
+  drainRoomLeadWakes();
   for (const [threadId, entry] of pendingDelegationWakes) {
     if (!store.taskByThread(entry.botId, threadId) || !routineDelegationCanResume(threadId, entry.routineRunId)) {
       pendingDelegationWakes.delete(threadId);
@@ -9337,7 +9829,7 @@ function drainDelegationWakes(): void {
     // Completion can precede asynchronous digest/resource settlement. Keep
     // the wake parked until a slot is actually free; a rejected async start
     // could otherwise requeue after the last idle-release drain has run.
-    if (threadBusy(entry.botId, threadId) || botAtThreadCapacity(entry.botId) || activeGroupTurnForBot(entry.botId)) continue;
+    if (threadBusy(entry.botId, threadId) || botAtThreadCapacity(entry.botId) || groupTurnHoldsBot(entry.botId)) continue;
     pendingDelegationWakes.delete(threadId);
     dispatchDelegationWake(entry.botId, threadId, entry.targetName, entry.failureReason, entry.routineRunId, entry.budgetAcquired);
   }
@@ -9498,13 +9990,15 @@ const handoffs = new Handoffs({
 /** Whether another bot awaits the result of the turn in flight on this
  * thread, and is handed it when the turn ends: a teammate's coordinated
  * assignment (its assigner resumes), a delegation whose requester is woken
- * or polls its receipt, or an ask_bot caller still waiting. A one-way send
- * hands the work over, a delegation made from a room or a group DM only
- * lands in that transcript (no one turn there is woken), and a Chief's
- * resume answers its person: each is owned like work a person started. */
+ * or polls its receipt (a room task thread's lead too, wakeRoomThreadLead),
+ * or an ask_bot caller still waiting. A one-way send hands the work over,
+ * any other delegation made from a room or a group DM only lands in that
+ * transcript (no one turn there is woken), and a Chief's resume answers its
+ * person: each is owned like work a person started. */
 function reportsToRequester(threadId: string): boolean {
   const watched = delegationWatch.get(threadId);
-  return Boolean(watched && delegationReportsBack(watched)) || [...awaitedAsks].some(ask => ask.threadId === threadId)
+  return Boolean(watched && (delegationReportsBack(watched) || reportsToRoomThread(threadId, watched)))
+    || [...awaitedAsks].some(ask => ask.threadId === threadId)
     || [...roomHandoffs.nodes.values()].some(node => node.status === "running" && node.threadId === threadId && node.parentId !== undefined);
 }
 
@@ -9519,6 +10013,224 @@ function delegationReportsBack(watched: NonNullable<ReturnType<typeof delegation
     && store.taskByThread(sourceId, watched.sourceThreadId));
 }
 
+/** The delegated run in `threadId` was started from the room task thread
+ * its watch reports to, whose lead is woken with its card. */
+function reportsToRoomThread(threadId: string, watched: NonNullable<ReturnType<typeof delegationWatch.get>>): boolean {
+  if (watched.oneWay || !watched.sourceThreadId || !taskThreadsEnabled(cfg)) return false;
+  const run = delegationRunOf(threadId);
+  if (!run) return false;
+  try {
+    return currentRoutingSpine()?.roomThreadRuns.threadOf(run) === watched.sourceThreadId;
+  } catch (error) {
+    console.error(`[routing-spine] could not read the room thread of run ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
+}
+
+/** 1b-07: the result card of `run`, which ran in `workerThreadId`, when
+ * the lead delegated it from the room thread `roomThreadId`; else null.
+ * `report` is what the lead reads in place of a reply. A store that cannot
+ * be read is logged and null is returned, so the caller posts the plain
+ * result line and the result still reaches the thread. */
+function roomRunCardMessage(run: Run | null, workerThreadId: string, roomThreadId: string, report: string, worker: BotRecord): Omit<Message, "id" | "at"> | null {
+  const spine = currentRoutingSpine();
+  if (!spine || !run) return null;
+  try {
+    if (spine.roomThreadRuns.threadOf(run) !== roomThreadId) return null;
+    const runCard = runCardOf(run, report, spine.runs.transitions(run.id).at(-1)?.reason ?? null);
+    return {
+      role: "bot",
+      kind: "activity",
+      tool: { name: `${worker.name}: run ${run.id} ${runCard.outcome ?? runCard.runStatus}`, ok: runCard.runStatus === "succeeded" },
+      threadRef: { botId: worker.id, threadId: workerThreadId, title: store.taskByThread(worker.id, workerThreadId)?.title ?? worker.name },
+      from: { botId: worker.id, name: worker.name, color: worker.color },
+      runCard,
+    };
+  } catch (error) {
+    console.error(`[routing-spine] could not write the result card of run ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
+}
+
+/** The delegated run of a worker thread, in any status; null while the
+ * spine is off or its store cannot be read (logged). */
+function delegationRunOf(threadId: string): Run | null {
+  try {
+    return currentRoutingSpine()?.delegations.owning(threadId) ?? null;
+  } catch (error) {
+    console.error(`[routing-spine] could not read the run of thread ${threadId}: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
+}
+
+// 1b-07: a run delegated from a room thread whose handoff ended before its
+// turn ran (dropped, expired, refused, discarded on Stop) still posts its
+// card there; nothing else would tell the thread. Registered with the spine
+// beside roomHandoffs, whose ended handoffs are what end such a run.
+function postEndedHandoffRunCard(run: Run, sourceStopped: boolean): void {
+  const spine = currentRoutingSpine();
+  const worker = run.botId ? store.bot(run.botId) : undefined;
+  if (!spine || !worker || !run.threadId) return;
+  let roomThreadId: string | null;
+  let why: string;
+  try {
+    roomThreadId = spine.roomThreadRuns.threadOf(run);
+    why = spine.runs.transitions(run.id).at(-1)?.reason ?? run.status;
+  } catch (error) {
+    console.error(`[routing-spine] could not read the room thread of run ${run.id}: ${error instanceof Error ? error.message : String(error)}`);
+    return;
+  }
+  const room = roomThreadId ? store.groupByThread(roomThreadId) : undefined;
+  if (!roomThreadId || !room) return;
+  const card = roomRunCardMessage(run, run.threadId, roomThreadId, `Delegated run ${run.status} before it started [run id: ${run.id}] [thread id: ${run.threadId}]\nreason: ${why}`, worker);
+  if (!card) return;
+  store.appendMessage(roomThreadId, card);
+  store.patchGroup(room.id, { unread: true });
+  // As in a one-to-one conversation, a handoff that never ran wakes its
+  // lead, unless the lead's own turn did not finish (discardDelegations).
+  if (!sourceStopped) wakeRoomThreadLead(room, roomThreadId, worker.name, `the run ${run.status} before it started: ${why}`);
+}
+
+/** A run the lead delegated from the room task thread `roomThreadId` has
+ * ended, and its result card is in the thread: the room's lead resumes there
+ * once and reads the card's report, as a lead in a one-to-one conversation
+ * resumes with its result (wakeDelegationSource; the same prompts and the
+ * same follow-up budget). The wake is held (pendingRoomLeadWakes) while the
+ * thread has a speaker, even one still stopping, or the lead has no free
+ * slot, and re-sent when one settles, however long that takes. The thread's
+ * Stop, the thread closing or the lead leaving the room drop it. It is no
+ * lead ask, so it spends no discussion round (1b-05). Only this thread is
+ * touched, never the room's shown one. `failure` is null for a run that
+ * succeeded. */
+function wakeRoomThreadLead(room: GroupRecord, roomThreadId: string, workerName: string, failure: string | null): void {
+  if (!taskThreadsEnabled(cfg)) return;
+  const say = (name: string) => sayRoomLeadNotResumed(room.id, roomThreadId, name);
+  let lead: BotRecord | undefined;
+  try {
+    // A closed thread takes no more turns; the card is its last word.
+    if (roomThreadHost.records()?.get(roomThreadId)?.status !== "open") return;
+    const leads = roomLeadBots();
+    lead = room.memberIds.map((id) => store.bot(id)).find((bot): bot is BotRecord => Boolean(bot && !bot.hidden && leads.includes(bot.id)));
+  } catch (error) {
+    return say(`The lead was not resumed with the result: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!lead) return say("The lead was not resumed with the result: no active member of this room is bound to the lead role");
+  if (!delegationWakeBudget.tryAcquire(roomThreadId)) return say("The lead was not resumed with the result: the delegation follow-up limit was reached; review the runs before delegating again");
+  // One entry per settled run: two results that land while the lead is busy
+  // are two wakes, sent one after the other.
+  const held = pendingRoomLeadWakes.get(roomThreadId) ?? [];
+  held.push({ roomId: room.id, leadId: lead.id, workerName, failure });
+  pendingRoomLeadWakes.set(roomThreadId, held);
+  drainRoomLeadWakes();
+}
+
+function sayRoomLeadNotResumed(roomId: string, roomThreadId: string, name: string): void {
+  store.appendMessage(roomThreadId, { role: "bot", kind: "activity", tool: { name, ok: false } });
+  store.patchGroup(roomId, { unread: true });
+}
+
+/** The thread's Stop or its closing drops its held wakes. */
+function dropRoomLeadWakes(roomThreadId: string): void {
+  pendingRoomLeadWakes.delete(roomThreadId);
+}
+
+/** Sends each held room lead wake whose thread has no speaker and whose lead
+ * has a free slot. Runs at every point drainDelegationWakes does: a lead or
+ * a room speaker settling. */
+function drainRoomLeadWakes(): void {
+  for (const [roomThreadId, held] of pendingRoomLeadWakes) {
+    const wake = held[0];
+    if (!wake) {
+      pendingRoomLeadWakes.delete(roomThreadId);
+      continue;
+    }
+    if (roomLeadWakesInFlight.has(roomThreadId)) continue;
+    const room = store.group(wake.roomId);
+    if (!room || !roomOwnsThread(room, roomThreadId)) {
+      pendingRoomLeadWakes.delete(roomThreadId);
+      continue;
+    }
+    let open: boolean;
+    try {
+      open = roomThreadHost.records()?.get(roomThreadId)?.status === "open";
+    } catch (error) {
+      // Held, not dropped: the next settle reads the thread again.
+      console.error(`[routing-spine] could not read whether room thread ${roomThreadId} is open: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
+    if (!open) {
+      pendingRoomLeadWakes.delete(roomThreadId);
+      continue;
+    }
+    const lead = store.bot(wake.leadId);
+    if (!lead || lead.hidden || !room.memberIds.includes(wake.leadId)) {
+      pendingRoomLeadWakes.delete(roomThreadId);
+      sayRoomLeadNotResumed(room.id, roomThreadId, "The lead was not resumed with the result: it left the room");
+      continue;
+    }
+    if (groupSpeakers.has(roomThreadId) || groupThreadIsWorking(room.id, roomThreadId)) continue;
+    if (roomMemberBusy(lead)) {
+      if (!wake.noted) {
+        wake.noted = true;
+        store.appendMessage(roomThreadId, { role: "bot", kind: "activity", from: { botId: lead.id, name: lead.name, color: lead.color },
+          tool: { name: `${lead.name} is finishing another conversation, and will read the result here when free` } });
+      }
+      continue;
+    }
+    held.shift();
+    if (!held.length) pendingRoomLeadWakes.delete(roomThreadId);
+    dispatchRoomLeadWake(room, roomThreadId, wake);
+  }
+}
+
+/** Puts a wake that could not run yet back at the head of its thread. */
+function holdRoomLeadWake(roomThreadId: string, wake: RoomLeadWake): void {
+  pendingRoomLeadWakes.set(roomThreadId, [wake, ...(pendingRoomLeadWakes.get(roomThreadId) ?? [])]);
+}
+
+function dispatchRoomLeadWake(room: GroupRecord, roomThreadId: string, wake: RoomLeadWake): void {
+  roomLeadWakesInFlight.add(roomThreadId);
+  const prompt = wake.failure === null ? buildDelegationRevivalPrompt(wake.workerName) : buildDelegationFailurePrompt(wake.workerName, wake.failure);
+  const operation = beginGroupTurnOperation(room.id, roomThreadId, [wake.leadId]);
+  let started = false;
+  let heldAgain = false;
+  const holdAgain = () => {
+    heldAgain = true;
+    holdRoomLeadWake(roomThreadId, wake);
+  };
+  const next = (groupQueues.get(roomThreadId) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    // The thread's Stop cancelled it: dropped, as the 1:1 Stop drops a wake.
+    if (operation.cancelled) return;
+    const current = store.bot(wake.leadId);
+    // Another turn took the thread or the lead's slot first: held again,
+    // for the next settle (never re-sent at once, which could spin).
+    if (!current || groupSpeakers.has(roomThreadId) || roomMemberBusy(current)) return holdAgain();
+    const ready = await waitForChatRoomMember(operation, roomThreadId, current);
+    if (ready === "stop") return;
+    if (ready !== "run") return holdAgain();
+    started = true;
+    await runGroupMemberTurn(room.id, roomThreadId, wake.leadId, 0, new Set(), prompt, undefined, () => operation.cancelled,
+      () => groupProviderHandshakeStarted(operation), () => groupProviderHandshakeSettled(operation), undefined, undefined, operation);
+  });
+  // Errors are handled before the wake leaves flight, so a wake held again
+  // after one is never re-sent by this turn's own drain.
+  groupQueues.set(roomThreadId, next.catch((error) => {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`room lead wake in thread ${roomThreadId} failed: ${message}`);
+    // Before the turn started nothing ran: the wake is held and retried at
+    // the next settle. A turn that started may have run, so it is not sent
+    // again.
+    if (!started) return holdAgain();
+    sayRoomLeadNotResumed(room.id, roomThreadId, `The lead was not resumed with the result: ${message}`);
+  }).finally(() => {
+    finishGroupTurnOperation(room.id, operation);
+    roomLeadWakesInFlight.delete(roomThreadId);
+    // The thread's next held wake, if any; a wake held again waits for the
+    // next settle instead.
+    if (!heldAgain) queueMicrotask(drainRoomLeadWakes);
+  }).catch((error) => console.error(`room lead wake in thread ${roomThreadId} did not settle: ${error instanceof Error ? error.message : String(error)}`)));
+}
+
 /** Consume one delegated-turn watch and mirror exactly one terminal state.
  * Some harness paths settle a busy bot without a provider turn.completed
  * event, so they call this same finalizer explicitly. */
@@ -9531,6 +10243,15 @@ function finalizeDelegationWatch(
   const watched = delegationWatch.get(threadId);
   if (!watched) return false;
   delegationWatch.delete(threadId);
+  // A delegated run (P1-08) reports its short structured result instead,
+  // or the failure table keeps it going (P1-16) and the lead hears later.
+  const lastText = ok ? undefined : store.activePath(threadId).findLast((m) => m.role === "bot" && m.kind === "text" && !m.from)?.text;
+  const settled = settleDelegatedRun(threadId, { ok, reply, failure: failureName, ...(lastText ? { lastText } : {}) });
+  if (settled?.recovery) {
+    recoverDelegatedRun(threadId, watched, settled.recovery);
+    return true;
+  }
+  if (settled) ({ ok, reply, failure: failureName } = settled);
   const target = store.bot(watched.toBotId);
   const targetName = target?.name ?? watched.toBotName ?? watched.toBotId;
   const source = watched.sourceBotId
@@ -9589,7 +10310,15 @@ function finalizeDelegationWatch(
           channel = undefined;
         }
       }
-      if (terminalThreadId) {
+      // 1b-07: a run the lead delegated from this room task thread posts
+      // its result card there, in place of the reply line.
+      const card = terminalThreadId && target ? roomRunCardMessage(delegationRunOf(threadId), threadId, terminalThreadId, ok ? reply : failureName, target) : null;
+      if (terminalThreadId && card) {
+        store.appendMessage(terminalThreadId, card);
+        store.patchGroup(sourceGroup.id, { unread: true });
+        // The lead resumes there with it, as in a one-to-one conversation.
+        wakeRoomThreadLead(sourceGroup, terminalThreadId, targetName, ok ? null : failureName || "the delegated turn did not finish");
+      } else if (terminalThreadId) {
         if (ok && reply.trim()) {
           const sourceReply: Omit<Message, "id" | "at"> = {
             role: "bot",
@@ -9614,9 +10343,10 @@ function finalizeDelegationWatch(
           store.patchGroup(channel.id, { unread: true });
         }
       }
-      // Group/DM sources do not have a single direct task to mark or wake.
-      // The delegated result is already in the shared transcript; a group
-      // continuation is the responsibility of the room's own turn engine.
+      // Other group/DM sources do not have a single direct task to mark or
+      // wake. The delegated result is already in the shared transcript; a
+      // group continuation is the responsibility of the room's own turn
+      // engine. A room task thread's card wakes the room's lead (above).
     } else if (store.taskByThread(source.id, watched.sourceThreadId)) {
       // 1:1 source: the source thread is the delegating bot's own task.
       if (ok && reply.trim()) {
@@ -9663,6 +10393,77 @@ function finalizeDelegationWatch(
     else mirrorActivity(commsBus, target, channel, failureChip, false);
   }
   return true;
+}
+
+/** P1-16: a delegated run the failure table keeps going, parked until its
+ * account resets or moved to the router's next candidate in a fresh thread
+ * on the same teammate. The handoff goes through the same queue as the
+ * lead's own delegate call. When the recovery cannot go on, the run fails
+ * and the lead reads why through this thread's watch, as for any failure. */
+function recoverDelegatedRun(threadId: string, watched: NonNullable<ReturnType<typeof delegationWatch.get>>, recovery: Recovery): void {
+  const spine = currentRoutingSpine();
+  const report = (text: string | null) => {
+    delegationWatch.set(threadId, watched);
+    finalizeDelegationWatch(threadId, false, "", text ?? "Delegated run could not recover");
+  };
+  const lead = watched.sourceBotId ? store.bot(watched.sourceBotId) : undefined;
+  const leadThreadId = watched.sourceThreadId;
+  // The lead's conversation: its own thread, or the room thread it
+  // delegated from (1b-07).
+  const leadConversation = lead && leadThreadId ? connectorThread(lead.id, leadThreadId) : null;
+  if (!spine || !lead || !leadThreadId || !leadConversation) {
+    return report(spine?.delegations.failRecovery(recovery.runId, "the delegating lead's conversation is gone") ?? null);
+  }
+  const failedRun = spine.runs.get(recovery.runId);
+  const fromRoomThread = failedRun !== null && spine.roomThreadRuns.threadOf(failedRun) === leadThreadId;
+  // The old handoff is over; check_delegation on it says where the work went.
+  if (watched.taskId) {
+    recordDelegationReceipt({ id: watched.taskId, sourceThreadId: leadThreadId, toBotId: watched.toBotId, toBotName: watched.toBotName ?? watched.toBotId,
+      status: "failed", result: recovery.kind === "wait" ? `Run ${recovery.runId} waits for its account's quota reset and resumes in the same thread.` : `Run ${recovery.runId} failed and continues as a new run; its result comes back when that run ends.` });
+  }
+  /** Queue the worker's turn in `targetThreadId` as a handoff from the lead's
+   * conversation, and start it now unless the lead is mid-turn. */
+  const handOff = (worker: BotRecord, targetThreadId: string, message: string, runId: string): string | null => {
+    // A rerouted run is a new run and starts like one; a waiting run resumes.
+    const announce = recovery.kind === "wait" ? resumeLine(worker.name, runId) : startLine(worker.name, runId);
+    const queued = queueDelegation(commsBus, lead, { toBotId: worker.id, message, depth: 0, targetThreadId, oneWay: false, ...(watched.origin ? { origin: watched.origin } : {}),
+      ...(fromRoomThread ? { roomThreadRun: { announce } } : {}) },
+      MAX_COMMS_DEPTH, leadThreadId);
+    if (queued.result !== "ok" || !queued.id) return null;
+    const leadBusy = leadConversation.group ? groupThreadIsWorking(leadConversation.group.id, leadThreadId) : threadBusy(lead.id, leadThreadId);
+    if (!leadBusy) drainThreadDelegations(leadThreadId);
+    return queued.id;
+  };
+  if (recovery.kind === "wait") {
+    spine.waiter.schedule(recovery.runId, recovery.until, () => {
+      const worker = store.bot(watched.toBotId);
+      const handoff = worker && store.taskByThread(worker.id, threadId) ? handOff(worker, threadId, spine.delegations.resumeText(recovery.runId), recovery.runId) : null;
+      if (handoff) spine.delegations.bindHandoff(recovery.runId, handoff);
+      else report(spine.delegations.failRecovery(recovery.runId, "the run could not resume after its quota reset"));
+    });
+    return;
+  }
+  void (async () => {
+    const planned = spine.delegations.planReroute(recovery.runId, await spineRouterWorld(spine), spineRoles(spine));
+    if (!planned.ok) return report(planned.report);
+    const { plan } = planned;
+    const worker = store.bot(plan.botId);
+    const task = worker && !peerHandoffRefusal(lead, worker)
+      ? store.createTask(worker.id, plan.title, false, undefined, { botId: lead.id, name: lead.name, at: Date.now() }, undefined, plan.selection)
+      : null;
+    if (!worker || !task) return report(spine.delegations.failRecovery(recovery.runId, "the teammate can no longer take the run"));
+    threadStarters.set(task.threadId, openerFrom(leadThreadId));
+    applyDelegatedLevel(lead, leadThreadId, worker, task.threadId);
+    const canSubmit = registry.get(plan.selection.instanceId)?.adapter.capabilities.agentsMcp === true;
+    const next = spine.delegations.commitReroute(plan, task.threadId, canSubmit);
+    const handoff = handOff(worker, task.threadId, next.message, next.run.id);
+    if (!handoff) {
+      store.deleteTask(worker.id, task.threadId);
+      return report(spine.delegations.failRecovery(next.run.id, "the next run could not be queued"));
+    }
+    store.setTaskOpenedBy(worker.id, task.threadId, { botId: lead.id, name: lead.name, delegationId: handoff, at: Date.now() });
+    spine.delegations.bindHandoff(next.run.id, handoff);
+  })().catch((error) => report(spine.delegations.failRecovery(recovery.runId, error instanceof Error ? error.message : String(error))));
 }
 
 // A bot going in circles — the same call with the same arguments, over and
@@ -9734,6 +10535,7 @@ const runDelegatedTurn: DelegationRunner = (toBotId, rawText, commsDepth, source
         startedAtMs: Date.now(),
         ...(oneWay ? { oneWay: true } : {}),
         ...(completionOwner ? { completionOwner } : {}),
+        origin,
       });
     }
     let failureReported = false;
@@ -9759,6 +10561,14 @@ const runDelegatedTurn: DelegationRunner = (toBotId, rawText, commsDepth, source
         tool: failedTurnTool(`delegation to @${bot?.name ?? toBotId} could not start — ${why}`),
       });
     };
+    // A run that cannot be marked running does not start: its turn would
+    // run with the run still queued in hattera.db.
+    try {
+      if (targetThreadId) noteDelegatedRunStarting(targetThreadId);
+    } catch (error) {
+      reportStartFailure(error);
+      return Promise.resolve();
+    }
     return startTurn(toBotId, text, {
       threadId: targetThreadId,
       commsDepth,
@@ -9774,6 +10584,117 @@ const runDelegatedTurn: DelegationRunner = (toBotId, rawText, commsDepth, source
       reportStartFailure(err);
     });
 };
+
+/** Why `from` may not hand a fresh thread to `target` (section, visibility,
+ * allowed peers), or null when it may. */
+function peerHandoffRefusal(from: BotRecord, target: BotRecord | null | undefined): string | null {
+  if (!target || !canAccessTeam(from, target.section) || target.hidden) return "that bot belongs to a different section or is unavailable";
+  if (!peerAllowed(from, target)) return "that bot is not on this bot's allowed peers";
+  return null;
+}
+
+/** Thread slots a bot has left for a new handoff: its limit less its busy
+ * threads and the fresh-thread handoffs already waiting for it (`except`
+ * leaves one of those out). Zero or below: a new one waits in line. */
+function freeThreadSlots(botId: string, except?: string): number {
+  const running = botSessionsInUse(botId);
+  const ahead = pendingDelegationSnapshot().filter(
+    (pending) => pending.toBotId === botId && pending.targetThreadId !== undefined && pending.targetThreadId !== except,
+  ).length;
+  return maxConcurrentBotThreads(cfg) - running - ahead;
+}
+
+/** A handoff into a fresh thread on a teammate (start_thread with bot_id,
+ * send_to_bot, delegate): every gate the classic handoff has applies
+ * unchanged, here at queue time and again in the drain at dispatch time.
+ * `modelSelection` freezes the new thread on a model (a delegated run);
+ * without it the thread follows the target bot. `onThreadCreated` runs once
+ * the thread exists and before it is queued; `onQueueRefused` when the queue
+ * then refused it and the thread was taken back. */
+function openPeerHandoffThread(
+  capability: InternalCapability,
+  from: BotRecord,
+  fromThreadId: string,
+  owner: NonNullable<ReturnType<typeof connectorThread>>,
+  target: BotRecord,
+  opts: {
+    title: string;
+    /** The first message, or how to write it once the thread exists. */
+    message: string | ((task: TaskRecord) => string);
+    oneWay: boolean;
+    projectId?: string;
+    modelSelection?: ModelSelection;
+    onThreadCreated?: (task: TaskRecord) => void;
+    onQueueRefused?: (task: TaskRecord, error: string) => void;
+    /** A delegated run from a room task thread (1b-07): the thread's start
+     * line, written once the thread exists. The exchange is not mirrored. */
+    roomThreadStart?: (task: TaskRecord) => string;
+  },
+): { status: number; body: Record<string, unknown>; task?: TaskRecord } {
+  const { title, oneWay, projectId } = opts;
+  const depth = capability.depth;
+  if (!oneWay && depth >= MAX_COMMS_DEPTH) {
+    return { status: 200, body: { error: "thread chains are limited to one hop — open the thread on yourself, or do this one here" } };
+  }
+  const refused = peerHandoffRefusal(from, target);
+  if (refused) return { status: 403, body: { error: `${refused}. ${PEER_ACCESS_HELP}` } };
+  const task = store.createTask(target.id, title, false, projectId, { botId: from.id, name: from.name, at: Date.now() },
+    undefined, opts.modelSelection);
+  if (!task) return { status: 500, body: { error: "couldn't create that thread" } };
+  // The work is still for the person whose request the opener is on.
+  threadStarters.set(task.threadId, openerFrom(fromThreadId));
+  applyDelegatedLevel(from, fromThreadId, target, task.threadId);
+  opts.onThreadCreated?.(task);
+  const message = typeof opts.message === "function" ? opts.message(task) : opts.message;
+  const sourceUrl = threadRefUrl({ botId: owner.group?.id ?? from.id, threadId: fromThreadId });
+  const queued = queueDelegation(
+    commsBus,
+    from,
+    { toBotId: target.id, message: oneWay
+      ? `${message}\n\n[Source conversation](${sourceUrl}). This link grants no additional access and contains no copied transcript.`
+      : message, depth, targetThreadId: task.threadId, oneWay, origin: turnOrigin(capability),
+      ...(opts.roomThreadStart ? { roomThreadRun: { announce: opts.roomThreadStart(task) } } : {}) },
+    MAX_COMMS_DEPTH,
+    fromThreadId,
+  );
+  if (queued.result !== "ok" || !queued.id) {
+    // nothing will ever run there: take the row back before the person
+    // sees a thread that goes nowhere
+    store.deleteTask(target.id, task.threadId);
+    const said: Record<Exclude<QueueResult, "ok">, string> = {
+      self: "a bot cannot hand a thread to itself this way — leave bot_id out",
+      too_deep: "thread chains are limited to one hop — open the thread on yourself, or do this one here",
+      no_target: "no such bot",
+      too_many: "too many handoffs queued on this turn — finish your turn and open the rest next time",
+    };
+    const error = said[queued.result === "ok" ? "no_target" : queued.result];
+    opts.onQueueRefused?.(task, error);
+    return { status: 200, body: { error } };
+  }
+  store.setTaskOpenedBy(target.id, task.threadId, { botId: from.id, name: from.name, delegationId: queued.id, at: task.openedBy?.at ?? Date.now() });
+  capability.openedThreads += 1;
+  (capability.delegatedThisTurn ??= new Set()).add(queued.id);
+  // An honest forecast, not a promise: the handoff starts when this
+  // turn ends, and by then the target's slots are taken by whatever is
+  // running there plus the threads this turn already opened ahead.
+  const limit = maxConcurrentBotThreads(cfg);
+  const position = limit - freeThreadSlots(target.id, task.threadId) + 1;
+  return {
+    status: 201,
+    task,
+    body: {
+      threadId: task.threadId,
+      title: task.title,
+      botId: target.id,
+      botName: target.name,
+      self: false,
+      delegationId: queued.id,
+      approvalRequired: peerReviewRequired(from, fromThreadId),
+      limit,
+      ...(position > limit ? { state: "queued", position: position - limit } : { state: "pending" }),
+    },
+  };
+}
 
 function drainThreadDelegations(threadId: string): void {
   const routineRunId = activeRoutineRunForThread(threadId)?.id;
@@ -9886,7 +10807,7 @@ function drainQueuedSends() {
     // intact until that exact handshake releases its runtime-only claim.
     // Team incidents reports never park behind handed-on work (admission's
     // "incident" surface says why).
-    (botId, threadId, head) => threadBusy(botId, threadId) || botAtThreadCapacity(botId) || Boolean(activeGroupTurnForBot(botId))
+    (botId, threadId, head) => threadBusy(botId, threadId) || botAtThreadCapacity(botId) || groupTurnHoldsBot(botId)
       || (!head.peerAsk?.incident && parksBehindCoordination(botId, threadId)),
   );
   // Asides always drain after person follow-ups (see drainAsideLane): the
@@ -9938,7 +10859,7 @@ function drainAsideLane() {
           resolve();
         }).catch(reject);
       }),
-    isBlocked: (botId, threadId) => threadBusy(botId, threadId) || botAtThreadCapacity(botId) || Boolean(activeGroupTurnForBot(botId))
+    isBlocked: (botId, threadId) => threadBusy(botId, threadId) || botAtThreadCapacity(botId) || groupTurnHoldsBot(botId)
       || parksBehindCoordination(botId, threadId),
   }).catch((error) => console.warn("aside-queue: drain failed", error));
 }
@@ -9952,7 +10873,7 @@ async function startOrQueueDirectMessage(botId: string, threadId: string, text: 
     // here rather than bounce off startTurn's 409.
     atCapacity: botAtThreadCapacity(botId),
     threadBusy: threadBusy(botId, threadId),
-    groupTurn: Boolean(activeGroupTurnForBot(botId)),
+    groupTurn: groupTurnHoldsBot(botId),
     parksBehindCoordination: parksBehindCoordination(botId, threadId),
   });
   if (decision.action === "queue") {
@@ -10177,9 +11098,7 @@ async function deliverLateQuestionAnswer(
 ): Promise<{ queued: boolean }> {
   const group = store.groupByThread(threadId);
   const roomTarget = group
-    ? group.dm
-      ? group.threadId === threadId
-      : Boolean(store.groupTaskByThread(group.id, threadId))
+    ? roomOwnsThread(group, threadId)
     : false;
   if (group && (!roomTarget || !group.memberIds.includes(owner.id))) {
     throw Object.assign(new Error("the bot that asked this question is no longer in this conversation"), { status: 409 });
@@ -10233,7 +11152,7 @@ async function deliverLateQuestionAnswer(
         });
         return { queued: true, queueId: queued.id };
       }
-      startGroupTurn(current.id, text, cardMessage, sendId, "chat", undefined, { threadId, sender, trigger });
+      startGroupTurn(current.id, threadId, text, cardMessage, sendId, "chat", undefined, { sender, trigger });
       return { queued: false };
     }
     const direct = await startOrQueueDirectMessage(owner.id, threadId, text, cardMessage, sendId, sender, trigger, via);
@@ -10270,7 +11189,7 @@ async function startOrQueueOpenedThread(
     // one); the drain's own block check already waits for it, so the words
     // queue here rather than bounce.
     atCapacity: botAtThreadCapacity(botId),
-    groupTurn: Boolean(activeGroupTurnForBot(botId)),
+    groupTurn: groupTurnHoldsBot(botId),
   });
   if (decision.action === "queue") {
     queueSteeredMessage(botId, threadId, text, {
@@ -10566,9 +11485,34 @@ async function startTurn(
     };
   }
   // A thread whose own model can't run runs on its bot's from now on.
-  healThreadModel(botId, threadId);
-  const bot = store.projectBotForTask(botId, threadId);
-  if (!bot) throw Object.assign(new Error("no such task"), { status: 404 });
+  // The lead runs on its constant selection or a backup (P1-17), for this
+  // turn only: the bot's and the thread's models stay. When hattera.db
+  // cannot say which model the turn runs on, it does not run, and its
+  // conversation says why.
+  // Every other bot runs on its thread's frozen selection while the routing
+  // spine is on (A6): the router picks it at the thread's first turn.
+  let leadTurn: LeadTurn | null;
+  let sessionModel: ModelSelection | null = null;
+  try {
+    leadTurn = leadTurnFor(botId, threadId);
+    if (!leadTurn) sessionModel = sessionModelFor(botId, threadId);
+    // The bot's model is not this turn's: nothing gives way to it.
+    if (!sessionModel) healThreadModel(botId, threadId);
+  } catch (error) {
+    if (!(error instanceof SpineStoreError)) throw error;
+    const why = turnModelFailedText(store.bot(botId)?.name ?? botId, error.message);
+    if (store.taskByThread(botId, threadId)) store.appendMessage(threadId, { role: "bot", kind: "activity", tool: failedTurnTool(why) });
+    throw Object.assign(new Error(why), { status: 503 });
+  }
+  const projected = store.projectBotForTask(botId, threadId);
+  if (!projected) throw Object.assign(new Error("no such task"), { status: 404 });
+  if (leadTurn?.notice) store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `notice: ${leadTurn.notice}`, ok: true } });
+  if (leadTurn?.kind === "wait") throw Object.assign(new Error(leadTurn.error), { status: 409 });
+  const bot = leadTurn?.kind === "run" ? { ...projected, modelSelection: leadTurn.selection }
+    : sessionModel ? { ...projected, modelSelection: sessionModel } : projected;
+  // No model chosen yet (several engines could run and nothing chose one):
+  // the owner picks, and this says so instead of naming an empty engine.
+  if (modelChoiceNeeded(bot.modelSelection)) throw modelChoiceError(bot.name);
   // Routines and legacy peer delivery already have their own completion
   // owners. Only ordinary chats opt into this scheduler; its child turns
   // carry an exact node id rather than inheriting a routine's lifetime.
@@ -10599,7 +11543,7 @@ async function startTurn(
     computerSkipped ??= changing;
   }
   if (threadBusy(botId, threadId)) throw Object.assign(new Error("this thread is already working — interrupt it first"), { status: 409, code: "thread_busy" });
-  if (activeGroupTurnForBot(botId)) {
+  if (groupTurnHoldsBot(botId)) {
     throw Object.assign(new Error("the bot is already working in a channel — wait for it to finish"), { status: 409, code: "thread_busy" });
   }
   if (botAtThreadCapacity(botId)) {
@@ -11630,6 +12574,14 @@ async function startTurn(
       const profilePrompt = integrations.agents ? PROFILE_PROMPT : "";
       const recallPrompt = integrations.agents && bot.memoryEnabled !== false ? SESSION_SEARCH_SYSTEM_PROMPT : "";
       const learnPrompt = skillAuthoring ? LEARN_PROMPT : "";
+      // Whether the teammate tools are mounted, before a delegated run's
+      // worker gets its one tool (the prompts above and below describe the
+      // full set, which that worker does not have).
+      const agentsToolsMounted = Boolean(integrations.agents);
+      if (!integrations.agents && instance.adapter.capabilities.agentsMcp === true) {
+        const delegated = delegatedRunIntegration(bot.id, threadId, dispatchClaimId);
+        if (delegated) integrations.agents = delegated;
+      }
 
       // (activeVpsThreads was already claimed above, before the provision or
       // reuse await, so the backend guards saw this turn the whole time.)
@@ -11736,7 +12688,7 @@ async function startTurn(
         // to a turn whose engine actually mounted them (setupMode is already
         // false when they are not — see agentsMounted above)
         { id: "setup", label: "Setup", text: setupSystemPrompt(setupMode, { skills: skillAuthoring, cwd: liveBot?.cwd ?? bot.cwd }) },
-        { id: "files", label: "File locations", text: worksInWorkspace ? workspaceLocationsPrompt(bot.id, cwd, liveBot?.cwd ?? bot.cwd, { attachFile: Boolean(integrations.agents) && !CLOUD_HOME && !HOSTED_WORKSPACE }) : "" },
+        { id: "files", label: "File locations", text: worksInWorkspace ? workspaceLocationsPrompt(bot.id, cwd, liveBot?.cwd ?? bot.cwd, { attachFile: agentsToolsMounted && !CLOUD_HOME && !HOSTED_WORKSPACE }) : "" },
         { id: "computer", label: "Computer", text: computerPrompt(computerPromptKind) },
         { id: "team-computer", label: "Team computer", text: teamComputerPrompt(teamComputer) },
         { id: "plan", label: "Surface", text: surfacePrompt({ computer: mountedComputer, browser: Boolean(integrations.browser) }, { pinned: plan.pinned, note: plan.note + vpsUnavailableNote + (computerSkipped && plan.computer !== "off" ? computerSkippedNote(redactSecretsInText(computerSkipped)) : ""), canSelect: computerSelectionTurns.has(threadId), cloudHome: Boolean(CLOUD_HOME) }) },
@@ -11810,7 +12762,7 @@ async function startTurn(
       const dispatch = await guardTurnDispatch(instance.adapter.sendTurn({
         threadId,
         botId: bot.id,
-        startupRecovery: cfg.automaticRecovery?.enabled === true &&
+        startupRecovery: cfg.automaticRecovery?.enabled === true && !spineSelectsTurn(bot.id, threadId) &&
           (opts?.automaticRecoveryIndex ?? 0) < ((liveBot ?? bot).fallback?.length || (cfg.automaticRecovery.backup ? 1 : 0)),
         text: withTurnClock(clock, withRecalled(recalled, dispatchContext.turnText)),
         ...(recalled ? { recalled } : {}),
@@ -11985,7 +12937,7 @@ async function startTurn(
         registry.get(candidate.instanceId)?.enabled &&
         (candidate.instanceId !== instanceId || candidate.model !== model));
       const backup = backups[nextIndex];
-      if (mayRecover && backup && current && (!opts?.cardContinuation || opts.coordination) &&
+      if (mayRecover && backup && current && !spineSelectsTurn(bot.id, threadId) && (!opts?.cardContinuation || opts.coordination) &&
           !directRequestOwners.get(threadId)?.stopped && !hasQueuedSteeredMessages(bot.id, threadId) &&
           JSON.stringify(current.modelSelection) === JSON.stringify(bot.modelSelection) &&
           (backup.instanceId !== instanceId || backup.model !== model) &&
@@ -12004,9 +12956,8 @@ async function startTurn(
         if (!refusal && checked.ok && target) {
           try {
             assertWithinBudget(cfg, DATA_DIR);
-            store.switchTaskModel(bot.id, threadId, checked.selection, false, false, {
-              ...hostedModels?.resetTask(current.modelSelection, checked.selection), rewound: true,
-            });
+            modelChanges.switchThreadModel({ source: "recovery", actor: "automatic-recovery", reason: `${instance.displayName || instance.driverKind} could not start` },
+              bot.id, threadId, checked.selection, false, false, { ...hostedModels?.resetTask(current.modelSelection, checked.selection), rewound: true });
             store.appendMessage(threadId, { role: "bot", kind: "activity", tool: {
               name: `recovery: Automatic recovery: ${instance.displayName || instance.driverKind} could not start. Trying ${target.displayName || target.driverKind} · ${checked.selection.model} once in this thread.`, ok: true,
             } });
@@ -12271,15 +13222,17 @@ async function stopBotForEmergencyApprovalDowngrade(botId: string): Promise<void
     return;
   }
 
-  const groupTurn = activeGroupTurnForBot(bot.id);
-  if (groupTurn) {
-    revokeInternalCapabilitiesForThread(groupTurn.threadId);
-    cancelGroupTurnOperations(groupTurn.group.id, groupTurn.threadId);
+  const groupTurns = groupTurnsToStop(bot.id);
+  if (groupTurns.length) {
+    for (const groupTurn of groupTurns) {
+      revokeInternalCapabilitiesForThread(groupTurn.threadId);
+      cancelGroupTurnOperations(groupTurn.group.id, groupTurn.threadId);
+    }
     const results = await Promise.allSettled([
       directStop,
-      runningTurnInstance(bot, groupTurn.threadId)?.adapter.interruptTurn(groupTurn.threadId),
+      ...groupTurns.map((groupTurn) => runningTurnInstance(bot, groupTurn.threadId)?.adapter.interruptTurn(groupTurn.threadId)),
     ]);
-    closeOpenApprovals(groupTurn.threadId);
+    for (const groupTurn of groupTurns) closeOpenApprovals(groupTurn.threadId);
     const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
     if (failure) throw failure.reason;
     return;
@@ -12392,8 +13345,7 @@ routines = new RoutineManager({
     await startTurn(botId, prompt, { threadId, runOn, automationSource: triggerSource, onDispatchError });
   },
   startGoal: async (groupId, threadId, prompt, coordinatorBotId, runId, _onDispatchError) => {
-    startGroupTurn(groupId, prompt, undefined, undefined, "goal", undefined, {
-      threadId,
+    startGroupTurn(groupId, threadId, prompt, undefined, undefined, "goal", undefined, {
       goalCoordinatorBotId: coordinatorBotId,
       goalRunId: runId,
     });
@@ -12471,7 +13423,7 @@ if (CLOUD_HOME && CLOUD_OWNER_KEY && cloudRoutineAuthors) {
     lines: () => {
       const senders = new Set<string>(), answerers = new Set<string>();
       const approvals: Array<[string, string, string]> = [];
-      const threads = new Set([...store.bots.flatMap((bot) => store.tasks(bot.id).map((task) => task.threadId)), ...store.groups.map((group) => group.threadId)]);
+      const threads = new Set([...store.bots.flatMap((bot) => store.tasks(bot.id).map((task) => task.threadId)), ...store.groups.flatMap(roomThreadIds)]);
       for (const threadId of threads) {
         for (const line of store.messagesFor(threadId)) {
           const sender = linePersonKey(line);
@@ -12882,7 +13834,12 @@ const validateModelProposal = (selection: ModelSelection, current?: BotRecord): 
   if (!registry.lastSnapshot(selection.instanceId) || !engine || !readyToRun(selectableInstances([engine])[0]!, selectionContext)) {
     return `model instance "${selection.instanceId}" is not ready to run; sign in or choose a ready engine`;
   }
-  if (!configuredBotModels().get(selection.instanceId)?.has(selection.model)) {
+  // With the routing spine on, the owner's model pool is the gate (P1-14).
+  const spine = currentRoutingSpine();
+  if (spine) {
+    const refused = poolProposalRefusal(syncedSpinePool(spine), selection);
+    if (refused) return refused;
+  } else if (!configuredBotModels().get(selection.instanceId)?.has(selection.model)) {
     return `model "${selection.model}" on instance "${selection.instanceId}" has not been configured in app settings or on a bot`;
   }
   if (current?.approvalGrant) return "Wait for the approval-level confirmation before changing this bot's model";
@@ -13043,7 +14000,7 @@ function dispatchTeamSetupResume(entry: TeamSetupResumeEntry): void {
       if (operation.cancelled || cancelled()) return;
       const current = connectorThread(request.botId, request.threadId);
       if (!current?.group) return;
-      if (current.bot.busy) { pendingTeamSetupResumes.set(request.requestId, entry); return; }
+      if (roomMemberBusy(current.bot)) { pendingTeamSetupResumes.set(request.requestId, entry); return; }
       await runGroupMemberTurn(groupId, request.threadId, request.botId, 0, new Set(), prompt, failed,
         () => operation.cancelled, () => groupProviderHandshakeStarted(operation), () => groupProviderHandshakeSettled(operation));
     });
@@ -13481,45 +14438,80 @@ function teammateReportContext(requestId: string, readerBotId?: string): string 
   return `${reportNote(bot ?? "Teammate")}\n${JSON.stringify({ bot, task: escapeNotes(node.text), status: node.status, result: escapeNotes(node.result) })}`;
 }
 
+/** One room line as a speaker reads it: escaping, post provenance,
+ * teammate results, run cards and turn digests. Shared by the overview
+ * window below and the task-thread context (server/routing/room-context.ts). */
+function roomContextRenderer(
+  threadId: string,
+  userName: string,
+  textOverrides?: ReadonlyArray<{ messageId: string; text: string }>,
+  readerBotId?: string,
+): { messages: Message[]; render: (m: Message) => string } {
+  const messages = store.messagesFor(threadId);
+  const messagesById = new Map(messages.map((message) => [message.id, message]));
+  const overrides = new Map(textOverrides?.map((override) => [override.messageId, override.text]));
+  const render = (m: Message): string => {
+    // 1b-07: a delegated run's result card, as the harness reported it.
+    if (m.runCard) return `${m.from ? peerName(m.from.name) : "Bot"}: ${escapeNotes(m.runCard.report)}`;
+    if (m.kind === "digest" && m.digest) {
+      return digestPromptLine(m.digest, m.from ? peerName(m.from.name) : "a bot");
+    }
+    if (m.roomRequest?.phase === "result") {
+      // Keep the chat receipt small without erasing the report from later
+      // turns. Resolve from the existing bounded store and recheck access.
+      return teammateReportContext(m.roomRequest.id, readerBotId);
+    }
+    const overridden = overrides.get(m.id);
+    const rendered = overridden !== undefined ? { ...m, text: overridden } : m;
+    // a bot's name is quoted on the speaker line, so it gets one line; a
+    // user line that came through the API says so, since the reader would
+    // otherwise take it for the person typing
+    const person = m.sender?.name ?? userName;
+    const speaker = m.role === "user"
+      ? m.via === "api" ? `${person} (sent through the local API, not typed)` : person
+      : m.from ? peerName(m.from.name) : "Bot";
+    const line = `${speaker}: ${escapeNotes(transcriptText(rendered, messagesById, userName))}`;
+    // A room reply is the room talking. A post_to_room message is another
+    // bot's text carried in from somewhere else, so it says so — the
+    // reader's own posts excepted, which would only be telling it about
+    // itself.
+    if (!m.peerPost || !m.from || m.from.botId === readerBotId) return line;
+    return `${peerProvenanceNote({ botName: m.from.name, delivery: "post_to_room", unattended: m.peerPost.unattended })}\n${line}`;
+  };
+  return { messages, render };
+}
+
 function serializeRoomContext(
   threadId: string,
   userName: string,
   textOverrides?: ReadonlyArray<{ messageId: string; text: string }>,
   readerBotId?: string,
 ): string {
-  const messages = store.messagesFor(threadId);
-  const messagesById = new Map(messages.map((message) => [message.id, message]));
-  const overrides = new Map(textOverrides?.map((override) => [override.messageId, override.text]));
+  const { messages, render } = roomContextRenderer(threadId, userName, textOverrides, readerBotId);
   return messages
-    .filter((m) => (m.kind === "text" && m.text) || (m.kind === "digest" && m.digest) || m.roomRequest?.phase === "result")
+    .filter(isRoomContextLine)
     .slice(-GROUP_CONTEXT_MESSAGES)
-    .map((m) => {
-      if (m.kind === "digest" && m.digest) {
-        return digestPromptLine(m.digest, m.from ? peerName(m.from.name) : "a bot");
-      }
-      if (m.roomRequest?.phase === "result") {
-        // Keep the chat receipt small without erasing the report from later
-        // turns. Resolve from the existing bounded store and recheck access.
-        return teammateReportContext(m.roomRequest.id, readerBotId);
-      }
-      const overridden = overrides.get(m.id);
-      const rendered = overridden !== undefined ? { ...m, text: overridden } : m;
-      // a bot's name is quoted on the speaker line, so it gets one line; a
-      // user line that came through the API says so, since the reader would
-      // otherwise take it for the person typing
-      const person = m.sender?.name ?? userName;
-      const speaker = m.role === "user"
-        ? m.via === "api" ? `${person} (sent through the local API, not typed)` : person
-        : m.from ? peerName(m.from.name) : "Bot";
-      const line = `${speaker}: ${escapeNotes(transcriptText(rendered, messagesById, userName))}`;
-      // A room reply is the room talking. A post_to_room message is another
-      // bot's text carried in from somewhere else, so it says so — the
-      // reader's own posts excepted, which would only be telling it about
-      // itself.
-      if (!m.peerPost || !m.from || m.from.botId === readerBotId) return line;
-      return `${peerProvenanceNote({ botName: m.from.name, delivery: "post_to_room", unattended: m.peerPost.unattended })}\n${line}`;
-    })
+    .map(render)
     .join("\n");
+}
+
+/** The context of a room turn (1b-06): the overview window, or for a task,
+ * decision or question thread its card, decisions and latest lines, with
+ * the text skills are chosen from. Null `skillInput`: choose from the whole
+ * context, as before 1b. A record that cannot be read fails the turn. */
+function roomTurnContext(
+  threadId: string,
+  userName: string,
+  textOverrides: ReadonlyArray<{ messageId: string; text: string }> | undefined,
+  readerBotId: string,
+  burstQueueIds: ReadonlySet<string>,
+  recallMounted: boolean,
+): { text: string; skillInput: string | null } | { unreadable: string } {
+  const plan = roomContextPlan(roomThreadHost.records(), threadDecisions, threadId);
+  if (plan.kind === "unreadable") return { unreadable: plan.reason };
+  if (plan.kind === "overview") return { text: serializeRoomContext(threadId, userName, textOverrides, readerBotId), skillInput: null };
+  const { messages, render } = roomContextRenderer(threadId, userName, textOverrides, readerBotId);
+  return taskThreadContext({ plan, messages, burstQueueIds, render, recallMounted });
 }
 
 
@@ -13578,6 +14570,42 @@ const approvalBus: ApprovalBus = { store, broadcast, notify, autoApply: fullAcce
   if (stale) console.log(`peer approvals: dismissed ${stale} card(s) left by a previous run`);
 }
 
+/** A timed-out room turn's run ends once its engine confirms the stop: its
+ * session has no turn now, or the engine reports the turn's end. `giveUp`
+ * is the room's grace deadline (P1-22). Its own session is closed once the
+ * stop is confirmed, after the run ends if it was still stopping (1b-08). */
+function endTimedOutRoomRun(turn: { runId: string; threadId: string; sessionKey: string | null; instance: ProviderInstance; turnId: string | undefined }): { giveUp(): void } {
+  const { runId, threadId, sessionKey, instance, turnId } = turn;
+  const signal: StopSignal = {
+    stillRunning: () => instance.adapter.hasSession(sessionKey ?? threadId),
+    // Raw bus events: the room retired this turn's id, so the runtime's own
+    // handlers ignore its end.
+    onStopped: (stopped) => bus.subscribe((event: RuntimeEvent) => {
+      if (event.type === "turn.completed" && event.threadId === threadId && (!turnId || event.turnId === turnId)) stopped();
+    }),
+  };
+  return endWhenStopped({
+    ...signal,
+    end: (confirmed) => {
+      endRoomRun(runId, "timed_out", confirmed ? TIMED_OUT_STOPPED : TIMED_OUT_STILL_STOPPING);
+      if (!sessionKey) return;
+      turnSessions.release(threadId, sessionKey);
+      const close = () => closeRoomRunSession(instance.adapter, threadId, sessionKey);
+      if (confirmed) close();
+      else closeWhenStopped(signal, close);
+    },
+  });
+}
+
+/** The room line for a member skipped because it could not take the turn:
+ * busy elsewhere under the old guard, out of slots with the per-session
+ * lock. */
+function roomMemberBusyText(name: string, verb: "is" | "became"): string {
+  if (!perSessionLock()) return `${name} ${verb} busy in another conversation — skipped this round`;
+  const limit = `its limit of ${maxConcurrentBotThreads(cfg)} parallel conversations`;
+  return verb === "is" ? `${name} is at ${limit}, so it skipped this round` : `${name} reached ${limit} while starting, so it skipped this round`;
+}
+
 async function runGroupMemberTurn(
   groupId: string,
   threadId: string,
@@ -13608,10 +14636,22 @@ async function runGroupMemberTurn(
   if (isCancelled?.()) return false;
   const group = store.group(groupId);
   const bot = store.bot(botId);
-  const ownsThread = group?.dm
-    ? group.threadId === threadId
-    : Boolean(group && store.groupTaskByThread(group.id, threadId));
+  const ownsThread = Boolean(group && roomOwnsThread(group, threadId));
   if (!group || !bot || !ownsThread) return false;
+  // Plan open point 8: the last line for every bot turn in a room thread
+  // (a responder, a chained mention, a hand-off, a requester's resume, a
+  // goal step, a resume after a grant): none starts in a closed thread.
+  const writable = roomThreadWriteCheck(threadId);
+  if (!writable.ok) {
+    store.appendMessage(threadId, { role: "bot", kind: "activity", from: { botId: bot.id, name: bot.name, color: bot.color },
+      tool: failedTurnTool(writable.error) });
+    onDispatchError?.(writable.error);
+    if (orchestration) {
+      orchestration.result.outcome = "dispatch_failed";
+      orchestration.result.stopReason = writable.error;
+    }
+    return false;
+  }
   if (bot.approvalGrant) {
     onDispatchError?.(`${bot.name}'s approval level is still being confirmed — skipped this round`);
     return true;
@@ -13623,11 +14663,33 @@ async function runGroupMemberTurn(
   // such room turn then reads as "settings changed", retries once, and
   // settles as busy without ever dispatching.
   const preparedApprovalMode = roomTurnApprovalMode(bot, threadId, orchestration);
-  const preparedSelection = { ...bot.modelSelection };
+  // P1-21: the turn runs on its run's selection, read once here: the
+  // owner's override for this bot in this thread, else the lead's ask
+  // (1b-04), else the bot's default (always the default while the routing
+  // spine is off). A later override change applies from the next turn; the
+  // bot record is never written.
+  const planned = roomTurnPlanFor(threadId, bot, orchestration?.roomHandoffId);
+  if (!planned.ok) {
+    store.appendMessage(threadId, {
+      role: "bot",
+      kind: "activity",
+      from: { botId: bot.id, name: bot.name, color: bot.color },
+      tool: failedTurnTool(planned.error),
+    });
+    onDispatchError?.(planned.error);
+    if (orchestration) {
+      orchestration.result.outcome = "dispatch_failed";
+      orchestration.result.stopReason = planned.error;
+    }
+    return true;
+  }
+  const turnPlan = planned.plan;
+  const preparedSelection = turnPlan.selection;
+  const preparedDefault = { ...bot.modelSelection };
   const preparedComposio = bot.composio;
-  const instance = registry.get(bot.modelSelection.instanceId);
+  const instance = registry.get(preparedSelection.instanceId);
   const userName = cfg.profile?.name?.trim() || "User";
-  if (providerInstancesChanging.has(bot.modelSelection.instanceId)) {
+  if (providerInstancesChanging.has(preparedSelection.instanceId)) {
     onDispatchError?.(`${bot.name}'s provider account is being updated — try again shortly`);
     return true;
   }
@@ -13638,7 +14700,8 @@ async function runGroupMemberTurn(
   const roomGuestConfined = cloudGuestDriven(threadId) || cloudGuestDrivenHandoff(orchestration?.roomHandoffId);
   const roomGuestRefusal = roomGuestConfined && instance?.adapter.capabilities.guestTurns !== "confined" ? guestEngineRefusal(threadId) : undefined;
   if (!instance || roomPolicyRefusal || roomGuestRefusal) {
-    const message = roomPolicyRefusal ?? roomGuestRefusal ?? `${bot.name}'s model is unavailable`;
+    const message = roomPolicyRefusal ?? roomGuestRefusal ??
+      (modelChoiceNeeded(preparedSelection) ? modelChoiceError(bot.name).message : `${bot.name}'s model is unavailable`);
     store.appendMessage(threadId, {
       role: "bot",
       kind: "activity",
@@ -13648,19 +14711,21 @@ async function runGroupMemberTurn(
     onDispatchError?.(message);
     return true;
   }
-  // One turn per bot at a time, across BOTH engines. Without this a bot
-  // could run its 1:1 turn and a room turn concurrently — two provider
-  // processes, interleaved token spend, and an interrupt that only ever
-  // reached one of them. Callers wait for a busy member before getting here
-  // (waitForChatRoomMember / the goal wait), so this is the last-line guard
-  // for the narrow window in which a 1:1 re-claims the bot between that wait
-  // settling and this turn starting.
-  if (bot.busy) {
+  // Under the old guard (spine off, or features.legacyBotLock): one turn per
+  // bot at a time, across BOTH engines, because a 1:1 turn and a room turn
+  // shared the thread's session and an interrupt only ever reached one of
+  // them. With the per-session lock (P1-22) this turn runs in its run's own
+  // session and every stop reaches it by its key (session-routing.ts), so
+  // the bot only needs a free slot. Callers wait for a busy member before
+  // getting here (waitForChatRoomMember / the goal wait), so this is the
+  // last-line guard for the narrow window in which other work takes the
+  // bot between that wait settling and this turn starting.
+  if (roomMemberBusy(bot)) {
     if (orchestration) {
       orchestration.result.outcome = "busy";
       return true;
     }
-    const message = `${bot.name} is busy in another conversation — skipped this round`;
+    const message = roomMemberBusyText(bot.name, "is");
     store.appendMessage(threadId, {
       role: "bot",
       kind: "activity",
@@ -13705,6 +14770,21 @@ async function runGroupMemberTurn(
     releaseTurnResources(resourceOwner);
   };
   let roomHandoffSourceSucceeded = false;
+  // The run this turn's dispatch started (P1-21); null while the spine is off.
+  let roomRunId: string | null = null;
+  // The engine session that run works in, its own (P1-22); null when the
+  // turn runs in the thread's session (spine off, or the fallback flag).
+  let roomSessionKey: string | null = null;
+  // Why the run could not be dispatched, when it was refused before the
+  // engine was asked (1b-04); the run ends dispatch_failed with it.
+  let roomDispatchFailure: string | null = null;
+  // The run has ended: unbind its session and close it (1b-08), once.
+  const releaseRoomSession = () => {
+    if (!roomSessionKey) return;
+    turnSessions.release(threadId, roomSessionKey);
+    closeRoomRunSession(instance.adapter, threadId, roomSessionKey);
+    roomSessionKey = null;
+  };
   try {
   // A workspace at its monthly spend limit rechecks the cap at execution time
   // for every room, goal, queued, calendar, and chained-mention turn.
@@ -13750,7 +14830,7 @@ async function runGroupMemberTurn(
   const resolvedLatestImages = latestUser?.text && !cardContinuation && !latestInBurst
     ? extractTurnImages(latestUser.text)
     : { text: latestUser?.text ?? "", images: [] };
-  const roomContext = serializeRoomContext(
+  const turnContext = roomTurnContext(
     threadId,
     userName,
     usesNativeImageInput && latestUser
@@ -13760,12 +14840,24 @@ async function runGroupMemberTurn(
         ]
       : undefined,
     bot.id,
+    burstIds,
+    Boolean(integrations.agents),
   );
+  if ("unreadable" in turnContext) {
+    const message = `${bot.name} did not reply: ${turnContext.unreadable}`;
+    store.appendMessage(threadId, { role: "bot", kind: "activity", from: { botId: bot.id, name: bot.name, color: bot.color }, tool: failedTurnTool(message) });
+    onDispatchError?.(message);
+    return true;
+  }
+  const roomContext = turnContext.text;
+  // A task thread chooses skills and playbooks from its card and latest
+  // message, so its stable prompt half survives new lines (1b-06).
+  const skillInput = turnContext.skillInput ?? roomContext;
   const turnImages = usesNativeImageInput ? [...burstImages, ...resolvedLatestImages.images] : [];
   const skills = availableSkills();
   const selectedSkills = mergeSkills(
     selectBundledSkills(
-      roomContext,
+      skillInput,
       instance.adapter.capabilities.phoneMcp === true ? ["phoneMcp"] : [],
       skills,
     ),
@@ -13810,17 +14902,15 @@ async function runGroupMemberTurn(
   if (!readyBot) return false;
   toolScopeForTurn(readyBot.id);
   const readyGroup = store.group(group.id);
-  const stillOwnsThread = readyGroup?.dm
-    ? readyGroup.threadId === threadId
-    : Boolean(readyGroup && store.groupTaskByThread(readyGroup.id, threadId));
+  const stillOwnsThread = Boolean(readyGroup && roomOwnsThread(readyGroup, threadId));
   if (!readyGroup || !stillOwnsThread || !readyGroup.memberIds.includes(readyBot.id)) return false;
   const setupChanged =
-    registry.get(readyBot.modelSelection.instanceId) !== instance ||
+    registry.get(preparedSelection.instanceId) !== instance ||
     roomTurnApprovalMode(readyBot, threadId, orchestration) !== preparedApprovalMode ||
-    readyBot.modelSelection.instanceId !== preparedSelection.instanceId ||
-    readyBot.modelSelection.model !== preparedSelection.model ||
-    readyBot.modelSelection.effort !== preparedSelection.effort ||
-    readyBot.modelSelection.variant !== preparedSelection.variant ||
+    readyBot.modelSelection.instanceId !== preparedDefault.instanceId ||
+    readyBot.modelSelection.model !== preparedDefault.model ||
+    readyBot.modelSelection.effort !== preparedDefault.effort ||
+    readyBot.modelSelection.variant !== preparedDefault.variant ||
     readyBot.composio !== preparedComposio;
   if (setupChanged) {
     if (setupRetry === 0) {
@@ -13886,7 +14976,7 @@ async function runGroupMemberTurn(
     onDispatchError?.(message);
     return true;
   }
-  if (readyBot.busy) {
+  if (roomMemberBusy(readyBot)) {
     if (orchestration) {
       // Connected-app discovery yields. A direct turn can legitimately win
       // the claim during that gap; tell goal mode to wait and retry instead
@@ -13894,7 +14984,7 @@ async function runGroupMemberTurn(
       orchestration.result.outcome = "busy";
       return true;
     }
-    const message = `${bot.name} became busy in another conversation — skipped this round`;
+    const message = roomMemberBusyText(bot.name, "became");
     store.appendMessage(threadId, {
       role: "bot",
       kind: "activity",
@@ -13904,7 +14994,7 @@ async function runGroupMemberTurn(
     onDispatchError?.(message);
     return true;
   }
-  store.setActivity(bot.id, "working");
+  claimRoomTurn(bot.id, threadId);
   // Claim cleanup ownership before browser preparation can yield or reject.
   // The finally block must release exactly this setup, never a newer turn.
   roomSpeaker = { botId: bot.id, name: bot.name, color: bot.color };
@@ -13951,7 +15041,7 @@ async function runGroupMemberTurn(
   // The same one rule as a bot thread, before anything is provisioned: an
   // engine that cannot use the cloud computer is refused, never swapped.
   if (!roomTeamComputer && roomPlan.computer === "cloud") {
-    const unsupported = cloudPlaceRefusal(cloudEngine(instance, readyBot.modelSelection.model), "room", readyBot.name)
+    const unsupported = cloudPlaceRefusal(cloudEngine(instance, preparedSelection.model), "room", readyBot.name)
       ?? computerToolsRefusal(readyBot.toolScope, "room", readyBot.name);
     if (unsupported) throw unsupported;
   }
@@ -13969,8 +15059,7 @@ async function runGroupMemberTurn(
   // Stop/delete may land while browser state is being prepared. Capability
   // publication and this exact claim are both fenced; finally releases only
   // this setup, so a replacement turn's busy state is never cleared here.
-  const browserReadyBot = store.bot(readyBot.id);
-  if (isCancelled?.() || !browserReadyBot?.busy ||
+  if (isCancelled?.() || !roomClaims.held(readyBot.id, threadId) ||
       groupSpeakers.get(threadId) !== roomSpeaker ||
       activeInternalGenerationByThread.get(threadId) !== internalGeneration) {
     return false;
@@ -13993,7 +15082,7 @@ async function runGroupMemberTurn(
   // A lazily claimed desktop (the VPS, the member's Boat) shows in the room
   // from the moment its first computer call claims it.
   const showClaimedScreen = (capture: () => Promise<{ png: string; format: string }>) => {
-    if (roomSetupIsCurrent() && store.group(readyGroup.id)?.busyBotId === readyBot.id) {
+    if (roomSetupIsCurrent()) {
       roomScreenBotId = readyBot.id;
       startScreenPoller(readyBot.id, threadId, { computer: capture });
     }
@@ -14063,7 +15152,7 @@ async function runGroupMemberTurn(
     // Claim the same lease as direct turns before asynchronous VM setup.
     if (readyBot.computer === "vm") {
       if (instance.adapter.capabilities.computerMcp !== true) {
-        throw placeUnavailable("vm", { state: "vm-cannot", params: { bot: readyBot.name, model: cloudEngine(instance, readyBot.modelSelection.model).name }, source: "room" }, Boolean(CLOUD_HOME));
+        throw placeUnavailable("vm", { state: "vm-cannot", params: { bot: readyBot.name, model: cloudEngine(instance, preparedSelection.model).name }, source: "room" }, Boolean(CLOUD_HOME));
       }
       // A distinct identity fences cleanup even in shared mode on the same room thread.
       const target = { ...localVmTargetForThread(readyBot.id, threadId) };
@@ -14083,8 +15172,7 @@ async function runGroupMemberTurn(
         groupSpeakers.get(threadId) === roomSpeaker &&
         activeInternalGenerationByThread.get(threadId) === internalGeneration &&
         store.group(readyGroup.id)?.memberIds.includes(readyBot.id) === true &&
-        store.bot(readyBot.id)?.busy === true &&
-        store.group(readyGroup.id)?.busyBotId === readyBot.id;
+        roomClaims.held(readyBot.id, threadId);
       const vm = await readyLocalVmForTurn(readyBot.id, target, setupIsCurrent);
       if (!setupIsCurrent()) {
         return false;
@@ -14238,7 +15326,7 @@ async function runGroupMemberTurn(
     // that window must still reach this turn's prompt.
     { id: "skills", label: "Skills index", text: workspace ? skillsSystemPrompt(bot.id, skillsLibraryEnabled(cfg) ? (store.bot(bot.id)?.assignedSkills ?? bot.assignedSkills) : undefined) : "" },
     { id: "skill-instructions", label: "Skill instructions", text: renderSkillInstructions(selectedSkills, { includeRoot: Boolean(workspace) }) },
-    { id: "playbooks", label: "Playbooks", text: installedPlaybookInstructions(text, bot.playbooks) },
+    { id: "playbooks", label: "Playbooks", text: installedPlaybookInstructions(turnContext.skillInput ?? text, bot.playbooks) },
   ]);
 
   // The engines read at start is part of setup (it learns what this engine
@@ -14256,21 +15344,20 @@ async function runGroupMemberTurn(
   await pendingCancelledProviderHandshakes.waitForClear(threadId);
   if (
     isCancelled?.() ||
-    store.group(group.id)?.busyBotId !== bot.id ||
-    store.bot(bot.id)?.busy !== true
+    groupSpeakers.get(threadId) !== roomSpeaker ||
+    !roomClaims.held(bot.id, threadId)
   ) {
     groupSpeakers.delete(threadId);
     const remaining = activeGroupSpeaker(group.id);
     store.patchGroup(group.id, { busyBotId: remaining?.botId ?? null, unread: true });
-    if (store.bot(bot.id)?.busy) {
-      store.setActivity(bot.id, "idle");
-      retryDelegationsWaitingOn(bot.id);
-    }
+    if (releaseRoomTurn(bot.id, threadId)) retryDelegationsWaitingOn(bot.id);
     watchdog.settle(threadId);
     return false;
   }
   let replyText = "";
   let providerTurnId: string | undefined;
+  // How the engine ended the turn, for its run's record.
+  let engineEnd: { ok: boolean; stopReason: string | null } | null = null;
   let abandoned = false;
   const retirementOwner = `room-abandoned:${randomUUID()}`;
   const abandonProviderTurn = () => {
@@ -14319,6 +15406,7 @@ async function runGroupMemberTurn(
       if (providerTurnId && e.turnId && e.turnId !== providerTurnId) return;
       if (e.type === "item.completed" && e.itemType === "assistant_text") replyText += `\n${e.text}`;
       else if (e.type === "turn.completed") {
+        engineEnd = { ok: e.ok, stopReason: e.stopReason ?? null };
         const end = roomTurnEnd(e, Boolean(orchestration), roomClaimFailure);
         // An assignment's requester hears the runtime's cause, not "error".
         if (orchestration && end.stopReason !== undefined) {
@@ -14354,7 +15442,43 @@ async function runGroupMemberTurn(
     });
     onProviderHandshakeStarted?.();
     providerDispatched = true;
-    turnPromptBytes.set(threadId, { stable: Buffer.byteLength(roomSystem.stable), volatile: Buffer.byteLength(roomSystem.volatile) });
+    try {
+      const roomRun = startRoomRun(threadId, readyBot.id, turnPlan, { ownSession: perSessionLock() });
+      roomRunId = roomRun?.runId ?? null;
+      roomSessionKey = roomRun?.sessionKey ?? null;
+      if (roomSessionKey) {
+        // From here every per-session call on this thread reaches this turn's
+        // own session, and the bot's slot is that session. A thread already
+        // bound to another turn's session throws (1b-04): this turn never
+        // starts, rather than take over that turn's stops and answers.
+        turnSessions.bind(threadId, roomSessionKey, readyBot.id);
+        roomClaims.bindSession(readyBot.id, threadId, roomSessionKey);
+      }
+    } catch (error) {
+      // The run could not start (a lead's ask whose run cannot be written, or
+      // a session collision): the turn ends dispatch_failed with the reason,
+      // as a refused engine dispatch does below.
+      const message = error instanceof Error ? error.message : String(error);
+      roomDispatchFailure = message;
+      if (orchestration) orchestration.result.stopReason = message;
+      store.appendMessage(threadId, {
+        role: "bot",
+        kind: "activity",
+        from: { botId: bot.id, name: bot.name, color: bot.color },
+        tool: failedTurnTool(message),
+      });
+      onDispatchError?.(message);
+      onProviderHandshakeSettled?.();
+      watchdog.settle(threadId);
+      finish("dispatch_failed");
+      return;
+    }
+    turnPromptBytes.set(threadId, {
+      stable: Buffer.byteLength(roomSystem.stable),
+      volatile: Buffer.byteLength(roomSystem.volatile),
+      turn: Buffer.byteLength(text),
+      stableHash: createHash("sha256").update(roomSystem.stable).digest("hex").slice(0, 16),
+    });
     runningTurnEngines.set(threadId, instance);
     // notes only in a room: a private chat reaches a room through the
     // explicit, disclosed session_search, never automatically
@@ -14365,6 +15489,7 @@ async function runGroupMemberTurn(
     if (!done) releaseTurnLevel = roomTurnLevels.dispatched(threadId, readyBot.id, turnApprovalMode);
     guardTurnDispatch(instance.adapter.sendTurn({
         threadId,
+        ...(roomSessionKey ? { sessionKey: roomSessionKey } : {}),
         botId: readyBot.id,
         text: withTurnClock(turnClockLine(Date.now(), hostTimeZone()), withRecalled(roomRecalled, text)),
         ...(roomRecalled ? { recalled: roomRecalled } : {}),
@@ -14380,8 +15505,8 @@ async function runGroupMemberTurn(
         ...(integrations.browser && browserIsThePlace(roomPlan) ? { preloadBrowserTools: true } : {}),
         mcpFromUserConfig: claudeUserMcpEnabled(cfg) && !managedPolicy.restrictsMcp(),
         mcpCallTimeoutMs: mcpCallTimeoutMinutes(cfg) * 60_000,
-        ...(instance.instanceId === readyBot.modelSelection.instanceId
-          ? memberTurnSelection(readyBot.modelSelection)
+        ...(instance.instanceId === preparedSelection.instanceId
+          ? memberTurnSelection(preparedSelection)
           : { model: instance.models.default }),
       }), () => abandoned || Boolean(isCancelled?.()), async () => {
         // Stop may have landed while the adapter was authenticating, before
@@ -14421,6 +15546,23 @@ async function runGroupMemberTurn(
         finish("dispatch_failed");
       });
   });
+  // turn.completed booked its usage to the live run before this line runs.
+  // A timed-out turn was only told to stop: its run ends once the engine
+  // confirms the stop, or at the room's grace deadline below, saying it was
+  // still stopping (P1-22).
+  let timedOutRun: { giveUp(): void } | null = null;
+  if (outcome === "timed_out" && roomRunId) {
+    timedOutRun = endTimedOutRoomRun({ runId: roomRunId, threadId, sessionKey: roomSessionKey, instance, turnId: providerTurnId });
+    // The settle owns the run and its session now; the finally below must
+    // not end or unbind them.
+    roomRunId = null;
+    roomSessionKey = null;
+  }
+  if (roomRunId) {
+    const ended = roomRunOutcome(outcome, engineEnd);
+    endRoomRun(roomRunId, ended.outcome, ended.reason ?? roomDispatchFailure ?? undefined);
+  }
+  releaseRoomSession();
   // The provider turn is terminal now. Revoke before any chained teammate
   // work so a retained proxy from this member cannot act during the next
   // member's generation.
@@ -14444,11 +15586,7 @@ async function runGroupMemberTurn(
     groupSpeakers.delete(threadId);
     const remaining = activeGroupSpeaker(group.id);
     store.patchGroup(currentGroup?.id ?? group.id, { busyBotId: remaining?.botId ?? null, unread: true });
-    const currentBot = store.bot(bot.id);
-    if (currentBot?.busy) {
-      store.setActivity(currentBot.id, "idle");
-      retryDelegationsWaitingOn(currentBot.id);
-    }
+    if (releaseRoomTurn(bot.id, threadId)) retryDelegationsWaitingOn(bot.id);
     watchdog.settle(threadId);
     drainQueuedSends();
     drainConnectorResumes();
@@ -14463,6 +15601,7 @@ async function runGroupMemberTurn(
     // same bounded cleanup as the stall watchdog. An unbound goal handshake
     // keeps the room closed until attribution becomes safe.
     const releaseOwnership = () => {
+      timedOutRun?.giveUp();
       if (turnResourceOwners.get(threadId)?.generation !== resourceOwner.generation) return;
       if (hasUnboundDiscardedGroupGoalTurn(threadId)) {
         const retry = setTimeout(releaseOwnership, 1_000);
@@ -14476,9 +15615,7 @@ async function runGroupMemberTurn(
         const remaining = activeGroupSpeaker(group.id);
         store.patchGroup(group.id, { busyBotId: remaining?.botId ?? null, unread: true });
       }
-      const currentBot = store.bot(bot.id);
-      if (currentBot?.busy) {
-        store.setActivity(bot.id, "idle");
+      if (releaseRoomTurn(bot.id, threadId)) {
         retryDelegationsWaitingOn(bot.id);
         drainQueuedSends();
         drainConnectorResumes();
@@ -14498,10 +15635,7 @@ async function runGroupMemberTurn(
   groupSpeakers.delete(threadId);
   const remaining = activeGroupSpeaker(group.id);
   store.patchGroup(group.id, { busyBotId: remaining?.botId ?? null, unread: true });
-  if (store.bot(bot.id)?.busy) {
-    store.setActivity(bot.id, "idle");
-    retryDelegationsWaitingOn(bot.id);
-  }
+  if (releaseRoomTurn(bot.id, threadId)) retryDelegationsWaitingOn(bot.id);
   if (outcome === "dispatch_failed") {
     if (skillAuthoring) skillAuthoringClaim.claimed = false;
     // No turn.completed follows a rejected room dispatch. Anything that was
@@ -14524,7 +15658,8 @@ async function runGroupMemberTurn(
     !roomHandoffs.nodes.has(internalGeneration) &&
     !isCancelled?.() &&
     hop < MAX_GROUP_HOPS &&
-    replyText.trim()
+    replyText.trim() &&
+    botMentionsFollowed(threadId, replyText)
   ) {
     const members = group.memberIds
       .map((id) => store.bot(id))
@@ -14557,7 +15692,7 @@ async function runGroupMemberTurn(
         // direct responder of the same round
         const verdict = await waitForChatRoomMember(operation, threadId, next);
         if (verdict === "stop") return false;
-        if (verdict === "skip") {
+        if (verdict === "skip" || verdict === "expired") {
           spoken.add(next.id);
           continue;
         }
@@ -14628,6 +15763,10 @@ async function runGroupMemberTurn(
     // Covers connector/setup failures, cancellation before dispatch, and all
     // other early returns that never produce a provider terminal event.
     unregisterSetupStall();
+    // A run still running here never reached its outcome (a throw after
+    // dispatch); one that ended keeps its end.
+    if (roomRunId) endRoomRun(roomRunId, "abandoned");
+    releaseRoomSession();
     revokeInternalCapabilityGeneration(threadId, internalGeneration);
     roomHandoffs.sourceSettled(internalGeneration, roomHandoffSourceSucceeded);
     if (!retainRoomVmLease) releaseRoomVmLease();
@@ -14636,10 +15775,7 @@ async function runGroupMemberTurn(
       watchdog.settle(threadId);
       const remaining = activeGroupSpeaker(group.id);
       store.patchGroup(group.id, { busyBotId: remaining?.botId ?? null });
-      if (store.bot(bot.id)?.busy) {
-        store.setActivity(bot.id, "idle");
-        retryDelegationsWaitingOn(bot.id);
-      }
+      if (releaseRoomTurn(bot.id, threadId)) retryDelegationsWaitingOn(bot.id);
       drainQueuedSends();
       drainConnectorResumes();
       drainComputerResumes();
@@ -14996,8 +16132,6 @@ async function runGroupGoalOperation(args: {
 }
 
 type StartGroupTurnOptions = {
-  /** Run against an existing background room task instead of the active UI task. */
-  threadId?: string;
   /** Internal routine goals choose their lead explicitly rather than by @mention/default. */
   goalCoordinatorBotId?: string;
   /** Correlates a room goal card with its durable RoutineRun receipt. */
@@ -15018,6 +16152,7 @@ type StartGroupTurnOptions = {
 
 function startGroupTurn(
   groupId: string,
+  threadId: string,
   text: string,
   replyTo?: Message,
   sendId?: string,
@@ -15030,15 +16165,17 @@ function startGroupTurn(
   if (roomSetupPending(group)) {
     throw Object.assign(new Error("finish room setup before sending the first message"), { status: 409 });
   }
-  // Capture the chosen thread once. Manual sends use the active task; a
-  // scheduled team goal supplies its detached background task explicitly.
-  const threadId = options.threadId ?? group.threadId;
-  const ownsThread = group.dm
-    ? group.threadId === threadId
-    : Boolean(store.groupTaskByThread(group.id, threadId));
+  // Every caller names the thread: the owner's send, a queued burst, a
+  // scheduled goal's background task, a calendar call's own thread.
+  const ownsThread = roomOwnsThread(group, threadId);
   if (!ownsThread) {
     throw Object.assign(new Error("no such room task"), { status: 404 });
   }
+  // Plan open point 8: a closed thread takes no message until the owner
+  // reopens it (the owner's send, a queued burst, an answered card, a
+  // scheduled goal, a calendar call).
+  const writable = roomThreadWriteCheck(threadId, "owner");
+  if (!writable.ok) throw Object.assign(new Error(writable.error), { status: writable.status });
   const members = group.memberIds
     .map((id) => store.bot(id))
     .filter((bot): bot is NonNullable<typeof bot> => Boolean(bot));
@@ -15048,6 +16185,23 @@ function startGroupTurn(
     : undefined;
   if (options.goalCoordinatorBotId && (channelMode !== "goal" || !requestedGoalCoordinator)) {
     throw Object.assign(new Error("the selected goal coordinator is not an active room member"), { status: 409 });
+  }
+  // 1b-04 (D6): in a task, decision or question thread a chat message that
+  // names nobody goes to the room's lead only (with no lead among the
+  // members, to the room's default responder). When the thread's record or
+  // the lead role cannot be read, the room's usual responders answer and
+  // the thread says why, below the message.
+  let threadLead: BotRecord | undefined;
+  let threadRecordError: string | undefined;
+  if (!group.dm && channelMode === "chat") {
+    try {
+      if (isWorkThread(threadId)) {
+        const leads = roomLeadBots();
+        threadLead = availableMembers.find((member) => leads.includes(member.id));
+      }
+    } catch (error) {
+      threadRecordError = error instanceof Error ? error.message : String(error);
+    }
   }
   // An Auto room may ask the decision model who answers. It reads the room
   // as it stood before this message, which is appended just below.
@@ -15099,6 +16253,10 @@ function startGroupTurn(
         via: options.via,
         sender: options.sender,
       });
+  if (threadRecordError) {
+    store.appendMessage(threadId, { role: "bot", kind: "activity",
+      tool: { name: `This thread's record could not be read (${threadRecordError}), so the room's usual responder answers instead of the lead`, ok: false } });
+  }
   // Admitted (see startTurn): the room's speakers are booked to this sender.
   if (options.trigger) turnTriggers.set(threadId, options.trigger);
   const titled = group.dm ? null : store.titleGroupTaskFromFirstMessage(group.id, text, threadId);
@@ -15116,8 +16274,9 @@ function startGroupTurn(
       },
     });
   }
-  let responders = roomResponders(text, members, group.defaultResponder);
-  const explicitlyMentionedLead = roomResponders(text, availableMembers, { kind: "mentions" })[0];
+  const addressed = roomResponders(text, availableMembers, { kind: "mentions" });
+  let responders = threadLead && !addressed.length ? [threadLead] : roomResponders(text, members, group.defaultResponder);
+  const explicitlyMentionedLead = addressed[0];
   const goalCoordinator = channelMode === "goal"
     ? requestedGoalCoordinator ?? explicitlyMentionedLead ?? selectGroupGoalCoordinator(availableMembers, group.defaultResponder)
     : null;
@@ -15151,8 +16310,8 @@ function startGroupTurn(
   // Auto with nobody addressed: the responders above are only the fallback
   // until the decision model answers, in the async round below. The append
   // and this function's return stay synchronous either way.
-  const autoRoute = autoCandidate && !goalCoordinator && availableMembers.length > 1 &&
-    roomResponders(text, availableMembers, { kind: "mentions" }).length === 0;
+  const autoRoute = autoCandidate && !goalCoordinator && !threadLead && availableMembers.length > 1 &&
+    addressed.length === 0;
 
   // The snippet is only the fallback name here too. The member about to
   // answer supplies the same cheap one-shot the bot path uses, and the
@@ -15269,7 +16428,7 @@ function startGroupTurn(
         // that vanished meanwhile, is passed over for this round only.
         const verdict = await waitForChatRoomMember(operation, threadId, responder);
         if (verdict === "stop") break;
-        if (verdict === "skip") {
+        if (verdict === "skip" || verdict === "expired") {
           spoken.add(responder.id);
           continue;
         }
@@ -15311,9 +16470,7 @@ function drainQueuedChannelSends(): void {
     (groupId, threadId) => groupThreadIsWorking(groupId, threadId),
     ({ groupId, threadId, items }) => {
       const group = store.group(groupId);
-      const ownsThread = group?.dm
-        ? group.threadId === threadId
-        : Boolean(group && store.groupTaskByThread(group.id, threadId));
+      const ownsThread = Boolean(group && roomOwnsThread(group, threadId));
       if (!group || !ownsThread) return;
       // The burst runs as ONE room turn: the joined text routes responders
       // and titles the task, while every queued line still lands under its
@@ -15322,8 +16479,7 @@ function drainQueuedChannelSends(): void {
       const last = items[items.length - 1]!;
       const joined = items.map((item) => item.text).join("\n\n");
       try {
-        startGroupTurn(groupId, joined, resolveReplyTarget(threadId, last.replyToId), last.sendId, last.mode, last.id, {
-          threadId,
+        startGroupTurn(groupId, threadId, joined, resolveReplyTarget(threadId, last.replyToId), last.sendId, last.mode, last.id, {
           sender: head.sender,
           trigger: queuedTurnTrigger({ trigger: head.trigger, sender: head.sender }),
           queuedGroup: items,
@@ -15354,7 +16510,10 @@ function sameCalendarRoster(group: GroupRecord, botIds: readonly string[]): bool
   return group.memberIds.every((id) => wanted.has(id));
 }
 
-function ensureCalendarCallRoom(call: CalendarCall): GroupRecord {
+/** A calendar call's room and the thread it posts into: the thread it was
+ * linked with while that thread lasts, else the room's oldest one. Never the
+ * thread the owner is looking at. */
+function ensureCalendarCallRoom(call: CalendarCall): { group: GroupRecord; threadId: string } {
   const linked = call.roomId ? store.group(call.roomId) : undefined;
   let group = linked && sameCalendarRoster(linked, call.botIds) && !roomSetupPending(linked)
     ? linked
@@ -15367,17 +16526,21 @@ function ensureCalendarCallRoom(call: CalendarCall): GroupRecord {
     defaultResponder: { kind: "everyone" },
     completed: true,
   });
-  if (call.roomId !== group.id) calendarCalls!.linkRoom(call.id, group.id);
-  return group;
+  const linkedThread = call.roomThreadId && roomOwnsThread(group, call.roomThreadId) ? call.roomThreadId : undefined;
+  // A room made just now has one thread; a room linked before calls named
+  // their thread keeps the one it opened with.
+  const threadId = linkedThread ?? oldestThread(store.groupTasks(group.id)) ?? roomThreadIds(group)[0]!;
+  if (call.roomId !== group.id || call.roomThreadId !== threadId) calendarCalls!.linkRoom(call.id, group.id, threadId);
+  return { group, threadId };
 }
 
 function deliverCalendarCall(call: CalendarCall, scheduledFor: number): void {
   // A one-bot calendar entry remains a reminder that opens that bot's chat.
   // Multi-bot entries are rooms and begin with the shared event prompt.
   if (call.botIds.length < 2) return;
-  let group: GroupRecord;
+  let room: ReturnType<typeof ensureCalendarCallRoom>;
   try {
-    group = ensureCalendarCallRoom(call);
+    room = ensureCalendarCallRoom(call);
   } catch (error) {
     console.warn(`calendar call "${call.name}" did not start: ${error instanceof Error ? error.message : String(error)}`);
     return;
@@ -15389,10 +16552,9 @@ function deliverCalendarCall(call: CalendarCall, scheduledFor: number): void {
     ),
   ].join("\n\n");
   const sendId = `calendar_${call.id}_${scheduledFor}`;
-  const threadIds = new Set([group.threadId, ...(group.tasks ?? []).map((task) => task.threadId)]);
-  const messages = [...threadIds].flatMap((threadId) => store.messagesFor(threadId));
+  const messages = roomThreadIds(room.group).flatMap((threadId) => store.messagesFor(threadId));
   if (messages.some((message) => message.sendId === sendId)) return;
-  startGroupTurn(group.id, text, undefined, sendId);
+  startGroupTurn(room.group.id, room.threadId, text, undefined, sendId);
 }
 
 function roomSetupPending(group: GroupRecord): boolean {
@@ -15404,7 +16566,7 @@ function roomSetupPending(group: GroupRecord): boolean {
     hasMarker &&
     group.setupCompletedAt == null &&
     group.setupSkippedAt == null &&
-    store.messagesFor(group.threadId).length === 0
+    roomThreadIds(group).every((threadId) => store.messagesFor(threadId).length === 0)
   );
 }
 
@@ -15437,7 +16599,7 @@ function messageFileRootsForThread(senderId: string, threadId: string): string[]
     configuredCwd = directBot.cwd;
   } else if (group) {
     const task = store.groupTaskByThread(group.id, threadId);
-    pinnedCwd = task ? task.pinnedCwd : group.threadId === threadId ? group.pinnedCwd : undefined;
+    pinnedCwd = task ? task.pinnedCwd : roomOwnsThread(group, threadId) ? group.pinnedCwd : undefined;
     configuredCwd = group.cwd;
   }
   return messageFileRoots({
@@ -15471,7 +16633,7 @@ function connectorThread(botId: string, threadId: string) {
   return null;
 }
 
-/** When a person last wrote into the room's current conversation, if one
+/** When a person last wrote into this room thread, if one
  * ever has. The posting budget's ceiling counts only the bot posts nobody
  * has answered since, so this is read fresh on every attempt rather than
  * remembered — the room's transcript is already the record of who spoke
@@ -15484,8 +16646,8 @@ function connectorThread(botId: string, threadId: string) {
  * with no session behind it, stamps what it lets in (Message.via), and a
  * line so stamped does not count here — so a bot cannot re-arm the ceiling
  * it just spent. */
-function lastHumanRoomMessageAt(group: GroupRecord): number | undefined {
-  const messages = store.messagesFor(group.threadId);
+function lastHumanRoomMessageAt(threadId: string): number | undefined {
+  const messages = store.messagesFor(threadId);
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
     if (message.role === "user" && message.kind === "text" && !message.via) return message.at;
@@ -15899,7 +17061,7 @@ function dispatchConnectorResume(entry: { botId: string; threadId: string; resum
       if (operation.cancelled) return;
       const current = connectorThread(entry.botId, entry.threadId);
       if (!current?.group) return;
-      if (current.bot.busy) {
+      if (roomMemberBusy(current.bot)) {
         pendingConnectorResumes.set(`${entry.threadId}:${entry.resumeKey}`, entry);
         return;
       }
@@ -16005,7 +17167,7 @@ function dispatchComputerResume(entry: ComputerResumeEntry): void {
       if (operation.cancelled) return;
       const current = connectorThread(entry.botId, entry.threadId);
       if (!current?.group) return;
-      if (current.bot.busy) {
+      if (roomMemberBusy(current.bot)) {
         pendingComputerResumes.set(entry.threadId, entry);
         return;
       }
@@ -16160,7 +17322,7 @@ function dispatchSecretResume(entry: SecretResumeEntry) {
       if (operation.cancelled) return;
       const current = connectorThread(entry.botId, entry.threadId);
       if (!current?.group) return;
-      if (current.bot.busy) {
+      if (roomMemberBusy(current.bot)) {
         pendingSecretResumes.set(`${entry.threadId}:${entry.messageId}`, entry);
         return;
       }
@@ -16598,6 +17760,12 @@ function configStatus() {
       autoRecall: autoRecallEnabled(cfg),
       // hand-edited config.json only; the thread menu offers Regenerate title from it
       llmThreadTitles: llmThreadTitlesEnabled(cfg),
+      // hand-edited config.json only, read at boot: whether the routing spine
+      // runs now, so Settings offers its page only while its routes answer
+      routingSpine: currentRoutingSpine() !== null,
+      // on in config but failed to start at boot (A3): Settings still offers
+      // the page, which shows only why and the way out
+      ...(spineStart().state === "failed" ? { routingSpineFailed: true } : {}),
     },
     // first-run progress — not a secret; the app decides whether to show
     // the welcome tour from this, never from browser storage
@@ -16708,19 +17876,19 @@ async function describeInstances() {
       ...(entry?.access ? { access: entry.access } : {}),
     };
     if (hostedModels) return { ...described, readOnly: true,
-      install: undefined, authentication: undefined, cli: undefined, cliCandidates: [],
+      install: undefined, authentication: undefined, cli: undefined, cliCandidates: [], detection: undefined,
     };
     // The trial's Claude credit: nothing to install or sign in to, and once
     // the person's own engine can run, not an engine for bots any more.
     if (cloudCredit?.owns(instance.instanceId)) return { ...described, readOnly: true, trialCredit: cloudCredit.status(),
-      install: undefined, authentication: undefined, cli: undefined, cliCandidates: [],
+      install: undefined, authentication: undefined, cli: undefined, cliCandidates: [], detection: undefined,
       ...(ownReady && described.snapshot.state === "available" ? { snapshot: { state: "unavailable" as const, reason: TRIAL_CREDIT_OWN_AI } } : {}),
     };
     const policyReason = policyModelRefusal(instance);
     const policy = policyReason ? { policy: { organizationName: managedPolicy.current()!.organizationName, reason: policyReason } } : {};
     if (managedDesktop.owns(instance.instanceId)) return {
       ...described, ...policy, readOnly: true, managed: managedDesktop.info(instance.instanceId),
-      install: undefined, authentication: undefined, cli: undefined, cliCandidates: [],
+      install: undefined, authentication: undefined, cli: undefined, cliCandidates: [], detection: undefined,
     };
     // Windows keeps what Antigravity's runtime unpacked whenever it is
     // stopped by force; its Settings card offers to clear that.
@@ -16795,8 +17963,9 @@ async function stopCompanyInstances(ids: string[]) {
     releaseLocalVmThread(threadId);
     watchdog.settle(threadId); closeOpenApprovals(threadId);
     groupSpeakers.delete(threadId);
-    if (group) store.patchGroup(group.id, { busyBotId: null });
-    store.setActivity(bot.id, "idle");
+    // The mirror moves to the room's remaining speaker, if any.
+    if (group) store.patchGroup(group.id, { busyBotId: activeGroupSpeaker(group.id)?.botId ?? null });
+    releaseRoomTurn(bot.id, threadId);
   }
   for (const id of ids) { providerAuthSessions.clearInstance(id); bus.detach(id); }
 }
@@ -16911,8 +18080,9 @@ async function reloadProviders(before: Record<string, unknown>) {
       runningTurnEngines.delete(threadId);
       groupSpeakers.delete(threadId);
       const group = store.groupByThread(threadId);
-      if (group) store.patchGroup(group.id, { busyBotId: null });
-      store.setActivity(speaker.botId, "idle");
+      // The mirror moves to the room's remaining speaker, if any.
+      if (group) store.patchGroup(group.id, { busyBotId: activeGroupSpeaker(group.id)?.botId ?? null });
+      releaseRoomTurn(speaker.botId, threadId);
     }
     for (const id of changed) providerInstancesChanging.delete(id);
     providerFleetReloading = false;
@@ -17120,7 +18290,7 @@ function sharedBotFingerprint(botId: string): string {
 }
 sharedExecution = new CollaborationExecution({ dataDir: DATA_DIR, service: collaboration, runtime: {
   fingerprint: sharedBotFingerprint,
-  capacity: botId => !botAtThreadCapacity(botId) && !activeGroupTurnForBot(botId),
+  capacity: botId => !botAtThreadCapacity(botId) && !groupTurnHoldsBot(botId),
   describe: async (botId, cached = false) => {
     const bot = store.bot(botId); if (!bot) throw new Error("The shared bot was removed.");
     const fingerprint = sharedBotFingerprint(botId);
@@ -17176,6 +18346,215 @@ sharedExecution = new CollaborationExecution({ dataDir: DATA_DIR, service: colla
 } });
 ROUTES.push(createCollaborationRoutes(collaboration, collaborationGroups, store, collaborationAllowed, sharedExecution));
 ROUTES.push(createAwarenessRoutes({ describe: () => registry.describe(), allowance: (refresh) => loadPlanUsage({ accounts: planAccountsFromInstances(instanceConfigs(cfg)), refresh }) }));
+ROUTES.push(createRoutingEngineRoutes({ describe: async () => selectableInstances(await registry.describe()),
+  declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, refusal: selectionContext.refusal }));
+ROUTES.push(createRoutingPoolRoutes({ pool: () => currentRoutingSpine()?.pool ?? null,
+  describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal }));
+/** What a pool selection check needs to know about an engine: the effort
+ * levels its driver takes and the variants its catalog offers for a model. */
+function engineFactsOf(instanceId: string, model: string): EngineFacts | null {
+  const instance = registry.get(instanceId);
+  if (!instance) return null;
+  return {
+    effortLevels: instance.adapter.capabilities.effortLevels ?? null,
+    variants: (instance.models.options.find((option) => option.id === model)?.variants ?? []).map((variant) => variant.id),
+  };
+}
+/** The pool synced with the engines as they stand (P1-14 gates). `engines`
+ * defaults to every live instance's last-known state. */
+function syncedSpinePool(spine: RoutingSpine, engines: readonly SelectableInstance[] = selectableInstances(registry.instances().flatMap((instance) => threadEngine(instance.instanceId) ?? []))) {
+  spine.pool.sync(engines, selectionContext);
+  return spine.pool.list(engines, selectionContext);
+}
+/** The router's world now: engines described, the pool synced (P1-14). */
+async function spineRouterWorld(spine: RoutingSpine): Promise<RouterWorld> {
+  const engines = selectableInstances(await registry.describe());
+  return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: selectionContext,
+    pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now() });
+}
+const spineRoles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id) });
+function chiefBotIds(): string[] {
+  return store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id);
+}
+/** A6: what the router reads for a bot's own session (a direct chat's
+ * thread, a group turn nothing else decides): the engines as their last
+ * read left them, the pool synced, the roles. Synchronous, so a turn's start
+ * never waits on an engine's CLI. */
+const sessionRoute: SessionRoute = {
+  world: (spine) => {
+    const engines = selectableInstances(registry.instances().flatMap((instance) => threadEngine(instance.instanceId) ?? []));
+    return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: selectionContext,
+      pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now() });
+  },
+  roles: (spine) => spineRoles(spine),
+  get chiefBotIds() {
+    return chiefBotIds();
+  },
+};
+/** A6: the model a direct chat's turn runs on with the routing spine on:
+ * its thread's frozen selection, picked by the router at the first turn
+ * (which says so in the conversation). Null while the spine is off, for the
+ * lead (its constant selection, or its bot's model), and for a thread a
+ * delegated run owns (the run's frozen selection). Throws SpineStoreError
+ * when the store cannot be read or the router cannot pick: startTurn fails
+ * the turn in its conversation, never on the bot's own model. */
+function sessionModelFor(botId: string, threadId: string): ModelSelection | null {
+  if (spineOwnsThread(threadId)) return null;
+  const chosen = chooseSessionModel(threadId, botId, sessionRoute);
+  if (!chosen) return null;
+  const selection: ModelSelection = {
+    instanceId: chosen.selection.instanceId,
+    model: chosen.selection.model,
+    ...(chosen.selection.variant ? { variant: chosen.selection.variant } : {}),
+    ...(chosen.selection.effort ? { effort: chosen.selection.effort } : {}),
+  };
+  if (chosen.picked) {
+    store.appendMessage(threadId, { role: "bot", kind: "activity", tool: {
+      name: `notice: This conversation runs on ${modelName(selection)}, picked by model routing for ${store.bot(botId)?.name ?? botId}. Switch it for this conversation in the model menu.`,
+      ok: true,
+    } });
+  }
+  return selection;
+}
+/** A thread as a turn on it would run: its bot's settings with the model the
+ * turn runs on, the routing spine's frozen pick where it has one (A6). */
+function projectThread(botId: string, threadId: string): BotRecord | null {
+  const projected = store.projectBotForTask(botId, threadId);
+  const pick = projected ? sessionModelsOf(botId, chiefBotIds())?.threads.get(threadId) : undefined;
+  return projected && pick ? { ...projected, modelSelection: { ...pick.selection } } : projected;
+}
+/** P1-17: what a lead's turn runs on (its constant or a backup), or null
+ * when the spine does not choose this turn's model. A store failure throws
+ * SpineStoreError (recorded in the spine's health): startTurn fails the turn
+ * in its conversation rather than run the lead on its bot's model. */
+function leadTurnFor(botId: string, threadId: string): LeadTurn | null {
+  if (spineOwnsThread(threadId)) return null;
+  return chooseLeadTurn(threadId, botId, (spine) => syncedSpinePool(spine), chiefBotIds());
+}
+/** The spine chooses this turn's model (a delegated run's frozen selection,
+ * or the lead's), so no bot fallback chain or automatic recovery applies.
+ * When hattera.db cannot say (recorded in the spine's health), it fails
+ * closed: the turn is taken as the spine's, so nothing moves it to a backup
+ * model. It is read inside a failed turn's cleanup, where a throw would
+ * strand the thread. */
+function spineSelectsTurn(botId: string, threadId: string): boolean {
+  try {
+    return spineChoosesTurn(threadId, botId, chiefBotIds());
+  } catch (error) {
+    if (error instanceof SpineStoreError) return true;
+    throw error;
+  }
+}
+/** The selection a lead runs on in its conversation, for vendor neutrality. */
+/** The selection the lead's turn runs on: its thread's own, the room run's
+ * in a room thread (1b-07), else the bot's. */
+const leadOwnSelection = (bot: BotRecord, threadId: string) =>
+  store.taskByThread(bot.id, threadId)?.modelSelection ?? roomRunSelection(threadId, bot.id) ?? bot.modelSelection;
+ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
+  describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal,
+  facts: (instanceId, model) => engineFactsOf(instanceId, model), botExists: (botId) => Boolean(store.bot(botId)),
+  chiefBotIds: () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id),
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+ROUTES.push(createRoutingRoomOverridesRoutes({ spine: () => currentRoutingSpine(),
+  describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal,
+  facts: (instanceId, model) => engineFactsOf(instanceId, model),
+  roomMembers: (threadId) => store.groupByThread(threadId)?.memberIds ?? null,
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+ROUTES.push(createRoutingRoomThreadsRoutes({ host: roomThreadHost, discussions: discussionHost,
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+/** 1b-02: the bots bound to the lead role. Throws when the roles cannot be read. */
+function roomLeadBots(): readonly string[] {
+  const spine = currentRoutingSpine();
+  return spine ? spineRoles(spine).find((role) => role.roleId === LEAD_ROLE)?.bots ?? [] : [];
+}
+/** 1b-04: the thread is a task, decision or question thread and task threads
+ * are on (phase-1b D6 rules apply there). Throws when its record cannot be
+ * read. */
+function isWorkThread(threadId: string): boolean {
+  const records = roomThreadHost.records();
+  return Boolean(records) && (records!.get(threadId)?.kind ?? "overview") !== "overview";
+}
+/** P1-21 and 1b-04: what this bot's room turn runs on. A lead's ask (its
+ * room handoff node says so) runs on the selection the ask froze unless the
+ * owner's override wins. An ask that cannot be read, or whose selection
+ * cannot run now, fails back to the lead: never the bot's default. */
+function roomTurnPlanFor(threadId: string, bot: BotRecord, handoffId: string | undefined): { ok: true; plan: RoomTurnPlan } | { ok: false; error: string } {
+  if (!handoffId || !roomHandoffs.nodes.get(handoffId)?.ask) {
+    // An owner's override that cannot be read stops the turn: it never runs
+    // on the bot's default in the override's place.
+    try {
+      return { ok: true, plan: planRoomTurn(threadId, bot.id, bot.modelSelection, sessionRoute) };
+    } catch (error) {
+      if (!(error instanceof SpineStoreError)) throw error;
+      return { ok: false, error: turnModelFailedText(bot.name, error.message) };
+    }
+  }
+  let plan: RoomTurnPlan;
+  let problem: string | null;
+  try {
+    const spine = currentRoutingSpine();
+    if (!spine) throw new Error("the routing spine is off");
+    const ask = spine.roomAsks.get(handoffId);
+    if (!ask) throw new Error("the ask has no record");
+    plan = planRoomTurn(threadId, bot.id, bot.modelSelection, sessionRoute, leadAskOf(ask));
+    problem = plan.source === "lead" ? askSelectionProblem(plan.selection, syncedSpinePool(spine)) : null;
+  } catch (error) {
+    return { ok: false, error: askFailedText(bot.name, `Hattera could not read the ask (${error instanceof Error ? error.message : String(error)})`) };
+  }
+  return problem ? { ok: false, error: askFailedText(bot.name, problem) } : { ok: true, plan };
+}
+/** 1b-04 (D6): a bot's @mention starts no turn in a task, decision or
+ * question thread. When the thread's record cannot be read the mentions are
+ * not followed either, and the thread says why. */
+function botMentionsFollowed(threadId: string, replyText: string): boolean {
+  if (!replyText.includes("@")) return true;
+  try {
+    return !isWorkThread(threadId);
+  } catch (error) {
+    store.appendMessage(threadId, { role: "bot", kind: "activity",
+      tool: { name: `Mentions in this reply were not followed: this thread's record could not be read (${error instanceof Error ? error.message : String(error)})`, ok: false } });
+    return false;
+  }
+}
+/** The lead's room thread tools are shown to a bot bound to the lead role
+ * while task threads are on. Roles that cannot be read are logged and the
+ * tools are shown: each call then answers with the store's error, so the
+ * failure reaches the lead instead of the tools quietly going missing. */
+function roomThreadToolsMounted(botId: string): boolean {
+  if (!roomThreadHost.records()) return false;
+  try {
+    return roomLeadBots().includes(botId);
+  } catch (error) {
+    console.error(`[routing-spine] could not read the lead role for the room thread tools: ${error instanceof Error ? error.message : String(error)}`);
+    return true;
+  }
+}
+const roomThreadInternal = createRoomThreadInternal({ host: roomThreadHost, discussions: discussionHost, leadBots: roomLeadBots,
+  sourceOk: (botId, threadId) => Boolean(connectorThread(botId, threadId)) });
+const delegateInternal = createDelegateInternal({
+  spine: () => currentRoutingSpine(),
+  world: (spine) => spineRouterWorld(spine),
+  roles: (spine) => spineRoles(spine),
+  owner: (botId, threadId) => connectorThread(botId, threadId),
+  leadSelection: (bot, threadId) => leadOwnSelection(bot, threadId),
+  roomThreads: roomThreadHost,
+  leadBots: roomLeadBots,
+  maxDepth: MAX_COMMS_DEPTH,
+  maxThreadsOpened: MAX_THREADS_OPENED_PER_TURN,
+  bot: (botId) => store.bot(botId),
+  handoffRefusal: (from, target) => peerHandoffRefusal(from, target),
+  freeSlots: (botId) => freeThreadSlots(botId),
+  engineFacts: (instanceId, model) => engineFactsOf(instanceId, model),
+  live: (capability: InternalCapability) => internalCapabilityIsActive(capability),
+  canSubmit: (instanceId) => registry.get(instanceId)?.adapter.capabilities.agentsMcp === true,
+  openHandoff: (capability, from, fromThreadId, owner, target, opts) => openPeerHandoffThread(capability, from, fromThreadId, owner, target, opts),
+});
+ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range),
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+ROUTES.push(createRoutingHealthRoutes({ health: spineHealthIfOn,
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+ROUTES.push(createRoutingReportRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range), chiefBotIds,
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createTokenLedgerRoutes({ dataDir: DATA_DIR }));
 ROUTES.push(createUsageRoutes({
   accountName: (id) => instanceConfigs(cfg)[id]?.displayName,
@@ -17188,7 +18567,7 @@ ROUTES.push(createUsageRoutes({
 ROUTES.push(createThreadModelRoutes({
   bot: (id) => store.bot(id),
   busy: (botId, threadId) => threadBusy(botId, threadId),
-  follow: (botId, threadIds) => store.followBotModel(botId, threadIds, (from, to) => hostedModels?.resetTask(from, to) ?? {}),
+  follow: (botId, threadIds) => modelChanges.followBot({ source: "person", actor: "person" }, botId, threadIds, (from, to) => hostedModels?.resetTask(from, to) ?? {}),
   // Like updateBotDefault on a thread: on a Cloud home, the owner's alone.
   mayChangeModel: (auth) => !CLOUD_HOME || cloudOwnerSession(auth),
   reply: (botId) => publicBot(store.bot(botId)!),
@@ -17893,6 +19272,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (internalCapability.generation === EXTERNAL_RUNTIME_GENERATION && !externalRuntimeMayCall(method, path)) {
         return json(res, 403, { error: "an external runtime can only list, ask and delegate to its peers and read its delegations" });
       }
+      if (internalCapability.delegatedRunId && !(method === "POST" && path === DELEGATED_RESULT_PATH)) {
+        return json(res, 403, { error: "a delegated run can only submit its result; it cannot delegate further" });
+      }
       const requiredCapabilityKind = path === "/api/internal/hook"
         ? "hooks"
         : path === "/api/internal/browser/mcp"
@@ -18400,23 +19782,28 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!connectorThread(from.id, fromThreadId)) {
           return json(res, 403, { error: "source conversation does not belong to sender" });
         }
-        const rooms: Array<{ id: string; name: string; members: string[] }> = [];
+        const rooms: Array<{ id: string; name: string; members: string[]; threads: RoomThreadListing[] }> = [];
         const unpostable: Array<{ name: string; reason: string }> = [];
-        for (const group of store.groups) {
-          if (group.dm || !group.memberIds.includes(from.id)) continue;
-          const eligibility = roomPostEligibility(from, group);
-          if (!eligibility.ok) {
-            unpostable.push({ name: group.name, reason: eligibility.error });
-            continue;
+        try {
+          for (const group of store.groups) {
+            if (group.dm || !group.memberIds.includes(from.id)) continue;
+            const eligibility = roomPostEligibility(from, group);
+            if (!eligibility.ok) {
+              unpostable.push({ name: group.name, reason: eligibility.error });
+              continue;
+            }
+            rooms.push({
+              id: group.id,
+              name: group.name,
+              members: group.memberIds
+                .map((id) => store.bot(id))
+                .filter((member): member is BotRecord => Boolean(member))
+                .map((member) => member.name),
+              threads: botRoomThreadListing(group),
+            });
           }
-          rooms.push({
-            id: group.id,
-            name: group.name,
-            members: group.memberIds
-              .map((id) => store.bot(id))
-              .filter((member): member is BotRecord => Boolean(member))
-              .map((member) => member.name),
-          });
+        } catch (error) {
+          return json(res, 503, { error: roomListingFailure(error) });
         }
         return json(res, 200, { rooms: rooms.slice(0, 50), unpostable: unpostable.slice(0, 50) });
       }
@@ -18643,8 +20030,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         let chief = store.bot(internalCapability.botId)!;
         if (!chief.chiefOfStaff || chief.hidden) return json(res, 403, { error: "Only an active Chief may plan team setup" });
         const configured = configuredBotModels();
-        const instances = selectableInstances(await registry.describe()).flatMap((instance) => {
+        const described = selectableInstances(await registry.describe());
+        // With the routing spine on, the owner's model pool decides what is offered (P1-14).
+        const spine = currentRoutingSpine();
+        const pool = spine ? syncedSpinePool(spine, described) : null;
+        const instances = described.flatMap((instance) => {
           if (!readyToRun(instance, selectionContext)) return [];
+          if (pool) return [poolCatalogInstance(instance, pool)];
           // Every ready engine is listed, chosen model or not: an engine nobody selected yet is still a
           // real option to point the Chief at. Models stay gated: only chosen ones are offered, and
           // validateModelProposal still refuses any the owner has not configured.
@@ -18663,7 +20055,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             .map((bot) => ({ id: bot.id, name: bot.name, title: bot.title, section: bot.section ?? "", modelSelection: bot.modelSelection, chiefOfStaff: Boolean(bot.chiefOfStaff) })),
           instances: instances.map((instance) => ({ instanceId: instance.instanceId, driverKind: instance.driverKind, displayName: instance.displayName,
             state: instance.snapshot.state, ready: readyToRun(instance, selectionContext), modelsChosen: instance.modelsChosen, models: instance.models, effortLevels: instance.capabilities?.effortLevels ?? [] })),
-          scope: "Every ready engine is listed. Only models chosen in app settings or on a bot are offered; an engine with modelsChosen false has none chosen yet, so its models cannot be requested until the owner chooses one. Bot model defaults apply to groups and new threads; existing threads retain their models. Full Access applies requested team setup immediately; other modes return a review card. Existing unauthorized teams remain outside this Chief's scope.",
+          scope: pool ? POOL_CATALOG_SCOPE : "Every ready engine is listed. Only models chosen in app settings or on a bot are offered; an engine with modelsChosen false has none chosen yet, so its models cannot be requested until the owner chooses one. Bot model defaults apply to groups and new threads; existing threads retain their models. Full Access applies requested team setup immediately; other modes return a review card. Existing unauthorized teams remain outside this Chief's scope.",
         });
       }
       if (method === "POST" && path === "/api/internal/team-setup-requests") {
@@ -18754,8 +20146,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           // A room fewer people can see than this bot stays out of its recall
           // (bot-visibility.ts roomFeeds): its lines would otherwise reach them.
           if (!group.memberIds.includes(from.id) || !roomFeedsBot(group, from)) continue;
-          roomByThread.set(group.threadId, group);
-          for (const task of group.tasks ?? []) roomByThread.set(task.threadId, group);
+          for (const threadId of roomThreadIds(group)) roomByThread.set(threadId, group);
         }
         const ownThreads = [...new Set([from.threadId, ...(from.tasks ?? []).map((task) => task.threadId), ...roomByThread.keys()])]
           // On a Cloud home a turn that may use the lent Mac searches only the
@@ -19417,27 +20808,69 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const problem = roomHandoffProblem(address);
         if (problem) return json(res, 403, { error: problem });
         if (method === "GET" && path === "/api/internal/room-targets") {
-          const rooms = store.groups.filter(g => !g.dm).map(g => ({
-            id: g.id, name: g.name, workingFolder: g.cwd || null,
-            members: g.memberIds.map(id => store.bot(id)).filter(b => b && b.id !== internalSender.id &&
-              !roomHandoffProblem({ groupId: g.id, threadId: g.id === source?.id ? address.threadId : g.threadId, botId: b.id }, address))
-              .map(b => ({ id: b!.id, name: b!.name, title: b!.title, busy: b!.busy })),
-          })).filter(g => g.members.length);
+          // A thread's kind and status, from hattera.db with task threads
+          // on; a record that cannot be read answers 503, never a listing
+          // that hides which threads are closed.
+          const listings = new Map<string, RoomThreadListing[]>();
+          try {
+            for (const g of store.groups) if (!g.dm) listings.set(g.id, botRoomThreadListing(g));
+          } catch (error) {
+            return json(res, 503, { error: roomListingFailure(error) });
+          }
+          const listing = (g: GroupRecord) => listings.get(g.id) ?? [];
+          const rooms = store.groups.filter(g => !g.dm).map(g => {
+            // In this room, work stays in this conversation. In another, who
+            // may be asked does not depend on the thread, only on one existing.
+            const probe = g.id === source?.id ? address.threadId : roomThreadIds(g)[0]!;
+            return {
+              id: g.id, name: g.name, workingFolder: g.cwd || null,
+              threads: g.id === source?.id ? listing(g).filter(thread => thread.id === address.threadId) : listing(g),
+              members: g.memberIds.map(id => store.bot(id)).filter(b => b && b.id !== internalSender.id &&
+                !roomHandoffProblem({ groupId: g.id, threadId: probe, botId: b.id }, address))
+                .map(b => ({ id: b!.id, name: b!.name, title: b!.title, busy: b!.busy })),
+            };
+          }).filter(g => g.members.length);
           return json(res, 200, { currentRoom: source ? { id: source.id, name: source.name, workingFolder: source.cwd || null } : null,
             bots: reachablePeers(store.bots, internalSender).map(bot => ({ id: bot.id, name: bot.name, title: bot.title, section: bot.section, busy: bot.busy })),
-            rooms, note: "Each bot uses its own environment and permissions. Files are not transferred: pass absolute paths only when accessible to the recipient, otherwise pass the content." });
+            rooms, note: "Each bot uses its own environment and permissions. Files are not transferred: pass absolute paths only when accessible to the recipient, otherwise pass the content."
+              + (roomThreadHost.records() ? " A thread with status \"closed\" is read-only: do not ask or assign work there." : "") });
         }
         if (method === "POST" && path === "/api/internal/coordinate-bots") {
+          const body = await readInternalBody();
           const parsed = z.object({
             groupId: z.string().min(1).max(128).optional(),
+            // threadId on an internal body is the sender's own conversation.
+            roomThreadId: z.string().min(1).max(128).optional(),
             botIds: z.array(z.string().min(1).max(128)).min(1).max(4).refine(ids => new Set(ids).size === ids.length),
             message: z.string().trim().min(1).max(4000),
             rework: z.boolean().default(false),
-          }).safeParse(await readInternalBody());
+          }).safeParse(body);
           if (!parsed.success) return json(res, 400, { error: "Provide 1-4 distinct botIds and a message of 1-4000 characters." });
+          const askRouting = parseAskRouting(body);
+          if (!askRouting.ok) return json(res, 400, { error: askRouting.error });
           const groupId = parsed.data.groupId ?? source?.id;
           const destination = groupId ? store.group(groupId) : undefined;
           if (groupId && !destination) return json(res, 404, { error: "No such room; use list_room_targets." });
+          if (parsed.data.roomThreadId !== undefined && !destination) {
+            return json(res, 400, { error: "thread_id names a room's thread; give the room's group_id too." });
+          }
+          // This room: the conversation the ask comes from (a different thread
+          // of it is refused below). Another room: the thread the ask names.
+          let destinationThread: string | undefined;
+          if (destination && destination.id === source?.id) {
+            destinationThread = parsed.data.roomThreadId ?? address.threadId;
+          } else if (destination) {
+            const addressed = botRoomThread(destination, parsed.data.roomThreadId, { taskThreads: taskThreadsEnabled(cfg), listTool: "list_room_targets" });
+            if (!addressed.ok) return json(res, addressed.status, { error: addressed.error });
+            destinationThread = addressed.threadId;
+          }
+          // Plan open point 8: nothing is asked into a closed room thread.
+          // The enqueue's own check (validate) catches a close that lands
+          // after this one; this answers with the thread's name first.
+          if (destination && destinationThread) {
+            const writable = roomThreadWriteCheck(destinationThread);
+            if (!writable.ok) return json(res, writable.status, { error: writable.error });
+          }
           // A slot may carry a teammate's name instead of its id — the
           // roster shows both, list_bots shows both, and a Chief reading its
           // prompt reaches for the name. A unique reachable name resolves;
@@ -19451,7 +20884,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           }
           if (new Set(botIds).size !== botIds.length) return json(res, 400, { error: "bot_ids name the same teammate twice — send each teammate once" });
           const targets = botIds.map(botId => ({ groupId: destination?.id,
-            threadId: destination ? destination.id === source?.id ? address.threadId : destination.threadId : store.bot(botId)?.threadId ?? "", botId,
+            threadId: destinationThread ?? store.bot(botId)?.threadId ?? "", botId,
           }));
           for (const target of targets) {
             // roomHandoffProblem's "no longer exists" is written for a route
@@ -19468,6 +20901,41 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               : roomHandoffProblem(target, address);
             if (eligibility) return json(res, 403, { error: eligibility });
           }
+          // 1b-04: in a task, decision or question thread only the room's
+          // lead asks, and each asked bot is routed now, on the selection
+          // its turn will run on. A refusal sends nothing.
+          let askRoutes: RoutedAsk[] | null = null;
+          if (destination && destinationThread) {
+            let leads: readonly string[] | null;
+            try {
+              leads = isWorkThread(destinationThread) ? roomLeadBots() : null;
+            } catch (error) {
+              return json(res, 503, { error: `This thread's record could not be read, so nothing was sent: ${error instanceof Error ? error.message : String(error)}` });
+            }
+            if (leads) {
+              const spine = currentRoutingSpine()!;
+              let admitted: Awaited<ReturnType<typeof admitLeadAsk>>;
+              try {
+                admitted = await admitLeadAsk({ threadId: destinationThread, senderId: internalSender.id, leadBots: leads,
+                  bots: targets.map(target => ({ id: target.botId, name: store.bot(target.botId)!.name })), routing: askRouting.value,
+                  world: () => spineRouterWorld(spine), roles: spineRoles(spine), facts: engineFactsOf,
+                  discussion: {
+                    refusal: () => spine.roomDiscussions.askRefusal(destinationThread!, (nodeId) => {
+                      const node = roomHandoffs.nodes.get(nodeId);
+                      return Boolean(node) && !["completed", "failed", "cancelled"].includes(node!.status);
+                    }),
+                    accepted: () => { spine.roomDiscussions.noteAsk(destinationThread!); },
+                  },
+                  requester: { botId: internalSender.id, selection: roomRunSelection(address.threadId, internalSender.id) ?? leadOwnSelection(internalSender, address.threadId) } });
+              } catch (error) {
+                return json(res, 503, { error: `The ask could not be routed, so nothing was sent: ${error instanceof Error ? error.message : String(error)}` });
+              }
+              requireActiveInternalCapability();
+              if (!admitted.ok) return json(res, admitted.status, { error: admitted.error });
+              askRoutes = admitted.value;
+            }
+          }
+          if (askRouting.value && !askRoutes) return json(res, 400, { error: ROUTING_OUTSIDE_ASK });
           let approvalGranted = false;
           if (peerReviewRequired(internalSender, address.threadId)) {
             const verdicts = await Promise.all(targets.map(target =>
@@ -19513,7 +20981,21 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               }
               const { node, duplicate } = roomHandoffs.enqueue(address, internalCapability.generation, internalCapability.roomHandoffId,
                 target, target.botId, parsed.data.message, approvalGranted, parsed.data.rework, [...store.messagesFor(address.threadId)].reverse().find(m => m.role === "user" && m.kind === "text")?.text ?? "",
-                requestBatchKey, origin);
+                requestBatchKey, origin, { ask: Boolean(askRoutes) });
+              const route = askRoutes?.find(candidate => candidate.botId === target.botId);
+              if (route && !duplicate) {
+                // The ask's frozen selection and its decision. Nothing runs
+                // between the enqueue and this write; a failed write ends the
+                // node, so it never runs on anything else.
+                try {
+                  currentRoutingSpine()!.roomAsks.record({ nodeId: node.id, askId: requestBatchKey!, groupId: destination!.id, threadId: node.threadId, botId: node.botId,
+                    askedBy: internalSender.id, selection: route.selection, selectionSource: route.source, reason: askRouting.value?.reason ?? null }, route.decision);
+                } catch (error) {
+                  const said = `The ask could not be recorded: ${error instanceof Error ? error.message : String(error)}`;
+                  roomHandoffs.cancelTree(node, said, "failed");
+                  throw new Error(said);
+                }
+              }
               // A repeat lands on the request already made, possibly in a
               // thread the person archived meanwhile; a thread opened for it
               // is never used.
@@ -19593,6 +21075,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (body.attachVoiceNote !== undefined && typeof body.attachVoiceNote !== "boolean") {
           return json(res, 400, { error: "attachVoiceNote must be true or false" });
         }
+        // The room thread travels as roomThreadId: threadId on an internal
+        // body is the sender's own conversation (checked above).
+        if (body.roomThreadId !== undefined && typeof body.roomThreadId !== "string") {
+          return json(res, 400, { error: "thread_id must be a thread id from list_rooms" });
+        }
+        const requestedThread = typeof body.roomThreadId === "string" && body.roomThreadId.trim() ? body.roomThreadId.trim() : undefined;
         if (!groupId || !message) {
           return json(res, 400, { error: "post_to_room needs group_id (from list_rooms) and message" });
         }
@@ -19617,6 +21105,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
         const eligibility = roomPostEligibility(from, room);
         if (!eligibility.ok) return json(res, eligibility.status, { error: eligibility.error });
+        const addressed = botRoomThread(room, requestedThread, { taskThreads: taskThreadsEnabled(cfg), listTool: "list_rooms" });
+        if (!addressed.ok) return json(res, addressed.status, { error: addressed.error });
+        const threadId = addressed.threadId;
+        // Plan open point 8: a closed room thread takes no bot post.
+        const writable = roomThreadWriteCheck(threadId);
+        if (!writable.ok) return json(res, writable.status, { error: writable.error });
         // The budget is read BEFORE any approval card and CHARGED only on
         // the path that actually appends. Reading it early is what stops a
         // bot in a loop turning that loop into a queue of cards for a person
@@ -19640,7 +21134,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           // there. A room-sourced post has no such person; its room is the
           // conversation, and what a person wrote in it is already counted.
           const askedAt = owner.group ? undefined : personAskAt.get(fromThreadId);
-          const spokeAt = Math.max(lastHumanRoomMessageAt(group) ?? -Infinity, askedAt ?? -Infinity);
+          const spokeAt = Math.max(lastHumanRoomMessageAt(threadId) ?? -Infinity, askedAt ?? -Infinity);
           if (Number.isFinite(spokeAt)) attempt.lastHumanAt = spokeAt;
           return decideRoomPost(roomPostBudgets.get(group.id) ?? emptyRoomPostBudget(), attempt);
         };
@@ -19677,6 +21171,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           if (!freshFrom || !freshRoom) return json(res, 404, { error: "that bot or room no longer exists" });
           const stillEligible = roomPostEligibility(freshFrom, freshRoom);
           if (!stillEligible.ok) return json(res, stillEligible.status, { error: stillEligible.error });
+          if (!roomOwnsThread(freshRoom, threadId)) return json(res, 404, { error: "that room thread no longer exists" });
+          // The owner may have closed the thread while the card was open.
+          const stillWritable = roomThreadWriteCheck(threadId);
+          if (!stillWritable.ok) return json(res, stillWritable.status, { error: stillWritable.error });
           poster = freshFrom;
           room = freshRoom;
         }
@@ -19726,7 +21224,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               parked.filter((attachment) => attachment.kind !== "audio"),
             );
         }
-        const posted = store.appendMessage(room.threadId, {
+        const posted = store.appendMessage(threadId, {
           role: "bot",
           kind: "text",
           text: message,
@@ -19747,11 +21245,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           role: "bot",
           kind: "activity",
           tool: { name: `Posted in ${room.name}`, ok: true },
-          comm: { groupId: room.id, withBotId: poster.id, withName: room.name, withColor: poster.color },
+          comm: { groupId: room.id, threadId, withBotId: poster.id, withName: room.name, withColor: poster.color },
         };
         if (owner.group) chip.from = { botId: poster.id, name: poster.name, color: poster.color };
         store.appendMessage(fromThreadId, chip);
-        return json(res, 201, { ok: true, messageId: posted.id, roomName: room.name, attachedVoiceNote });
+        return json(res, 201, { ok: true, messageId: posted.id, roomName: room.name, roomThreadId: threadId, threadTitle: store.groupTaskByThread(room.id, threadId)?.title, attachedVoiceNote });
       }
       // start_thread: a bot opens a real thread — on itself for separate
       // work, or on a teammate as a handoff that should run on its own.
@@ -19837,70 +21335,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             ...outcome,
           });
         }
-        // A peer thread is a handoff into a fresh thread: every gate the
-        // classic handoff has applies unchanged, here at queue time and
-        // again in the drain at dispatch time.
-        const depth = internalCapability.depth;
-        if (!oneWay && depth >= MAX_COMMS_DEPTH) {
-          return json(res, 200, { error: "thread chains are limited to one hop — open the thread on yourself, or do this one here" });
-        }
-        if (!canAccessTeam(from, target.section) || target.hidden) {
-          return json(res, 403, { error: `that bot belongs to a different section or is unavailable. ${PEER_ACCESS_HELP}` });
-        }
-        if (!peerAllowed(from, target)) {
-          return json(res, 403, { error: `that bot is not on this bot's allowed peers. ${PEER_ACCESS_HELP}` });
-        }
-        const task = store.createTask(target.id, title, false, projectId, { botId: from.id, name: from.name, at: Date.now() });
-        if (!task) return json(res, 500, { error: "couldn't create that thread" });
-        // The work is still for the person whose request the opener is on.
-        threadStarters.set(task.threadId, openerFrom(fromThreadId));
-        applyDelegatedLevel(from, fromThreadId, target, task.threadId);
-        const sourceUrl = threadRefUrl({ botId: owner.group?.id ?? from.id, threadId: fromThreadId });
-        const queued = queueDelegation(
-          commsBus,
-          from,
-          { toBotId: target.id, message: oneWay
-            ? `${message}\n\n[Source conversation](${sourceUrl}). This link grants no additional access and contains no copied transcript.`
-            : message, depth, targetThreadId: task.threadId, oneWay, origin: turnOrigin(internalCapability) },
-          MAX_COMMS_DEPTH,
-          fromThreadId,
-        );
-        if (queued.result !== "ok" || !queued.id) {
-          // nothing will ever run there: take the row back before the person
-          // sees a thread that goes nowhere
-          store.deleteTask(target.id, task.threadId);
-          const said: Record<Exclude<QueueResult, "ok">, string> = {
-            self: "a bot cannot hand a thread to itself this way — leave bot_id out",
-            too_deep: "thread chains are limited to one hop — open the thread on yourself, or do this one here",
-            no_target: "no such bot",
-            too_many: "too many handoffs queued on this turn — finish your turn and open the rest next time",
-          };
-          return json(res, 200, { error: said[queued.result === "ok" ? "no_target" : queued.result] });
-        }
-        store.setTaskOpenedBy(target.id, task.threadId, { botId: from.id, name: from.name, delegationId: queued.id, at: task.openedBy?.at ?? Date.now() });
-        internalCapability.openedThreads += 1;
-        delegatedThisTurn(queued.id);
-        // An honest forecast, not a promise: the handoff starts when this
-        // turn ends, and by then the target's slots are taken by whatever is
-        // running there plus the threads this turn already opened ahead.
-        const limit = maxConcurrentBotThreads(cfg);
-        const running = store.tasks(target.id).filter((candidate) => threadBusy(target.id, candidate.threadId)).length;
-        const ahead = pendingDelegationSnapshot().filter(
-          (pending) => pending.toBotId === target.id && pending.targetThreadId !== undefined && pending.targetThreadId !== task.threadId,
-        ).length;
-        const position = running + ahead + 1;
-        return json(res, 201, {
-          threadId: task.threadId,
-          title: task.title,
-          botId: target.id,
-          botName: target.name,
-          self: false,
-          delegationId: queued.id,
-          approvalRequired: peerReviewRequired(from, fromThreadId),
-          limit,
-          ...(position > limit ? { state: "queued", position: position - limit } : { state: "pending" }),
-        });
+        const opened = openPeerHandoffThread(internalCapability, from, fromThreadId, owner, target, { title, message, oneWay, projectId });
+        return json(res, opened.status, opened.body);
       }
+      // create_room_thread, update_task_card, close_room_thread (1b-02).
+      const roomThreadReply = await roomThreadInternal(method, path, readInternalBody, internalCapability);
+      if (roomThreadReply) return json(res, roomThreadReply.status, roomThreadReply.body);
+      // route_preview (P1-14), delegate (P1-08) and submit_result (routing/delegate-internal.ts).
+      const delegateReply = await delegateInternal(method, path, readInternalBody, internalCapability, internalSender);
+      if (delegateReply) return json(res, delegateReply.status, delegateReply.body);
       if (method === "POST" && path === "/api/internal/create-bot") {
         const body = await readInternalBody();
         const chief = internalSender;
@@ -20386,7 +21829,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               tool: outboundTool, summary, decision: "card-shown", source: "outbound",
             });
             if (owner?.group) {
-              if (activeGroupTurnForBot(currentSender.id)?.threadId === threadId) store.setActivity(currentSender.id, "waiting-on-you");
+              if (roomClaims.held(currentSender.id, threadId)) store.setActivity(currentSender.id, "waiting-on-you");
             } else if (store.taskByThread(currentSender.id, threadId)?.busy) {
               store.setTaskActivity(currentSender.id, threadId, "waiting-on-you");
             }
@@ -20396,7 +21839,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             if (internalCapabilityIsActive(internalCapability)) {
               const waiting = store.bot(currentSender.id);
               if (owner?.group) {
-                if (activeGroupTurnForBot(currentSender.id)?.threadId === threadId && waiting?.activity === "waiting-on-you") store.setActivity(waiting.id, "working");
+                if (roomClaims.held(currentSender.id, threadId) && waiting?.activity === "waiting-on-you") store.setActivity(waiting.id, "working");
               } else if (store.taskByThread(currentSender.id, threadId)?.activity === "waiting-on-you") {
                 store.setTaskActivity(currentSender.id, threadId, "working");
               }
@@ -20602,7 +22045,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         .map((group) => ({
           groupId: group.id,
           botIds: [group.memberIds[0], group.memberIds[1]] as [string, string],
-          lastAt: store.messagesFor(group.threadId).at(-1)?.at ?? group.createdAt,
+          lastAt: store.messagesFor(shownThreadForDisplay(group)).at(-1)?.at ?? group.createdAt,
         }))
         .sort((a, b) => b.lastAt - a.lastAt);
       const queued = pendingDelegationSnapshot().flatMap((item) => {
@@ -20750,8 +22193,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (call.botIds.length < 2) {
         return json(res, 400, { error: "single-bot events open that bot's chat directly" });
       }
-      const group = ensureCalendarCallRoom(call);
-      return json(res, 200, { group: { ...publicGroupState(group), messages: store.messagesFor(group.threadId) } });
+      // The call's room opens on the call's own thread, with its messages,
+      // whatever thread the owner last looked at there.
+      const { group, threadId } = ensureCalendarCallRoom(call);
+      const shown = store.switchGroupTask(group.id, threadId) ?? group;
+      return json(res, 200, { group: { ...publicGroupState(shown), messages: store.messagesFor(threadId) } });
     }
     const calendarCallMatch = path.match(/^\/api\/calendar-calls\/([\w-]+)$/);
     if (calendarCallMatch && method === "PATCH") {
@@ -20978,13 +22424,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 200, {
         bots: shownBots.map((bot) => memberBot({
           ...wireBot(bot),
-          tasks: store.tasks(bot.id).map((task) => wireTask(task, bot.modelSelection)),
+          tasks: wireTasks(bot, store.tasks(bot.id)),
           ...messagePage(bot.threadId, limit),
         }, visible)),
         botQueuedMessages: visible.everything ? queued : Object.fromEntries(Object.entries(queued).filter(([threadId]) => visible.thread(threadId))),
         sections: visible.sections(store.sections),
         groups: store.groups.filter((g) => visible.group(g.id)).map((g) => {
-          const room = { ...publicGroupState(g), ...messagePage(g.threadId, limit) };
+          const room = { ...publicGroupState(g), ...messagePage(shownThreadForDisplay(g), limit) };
           return visible.everything ? room : memberGroup(room);
         }),
         computerControl: Object.fromEntries(
@@ -21445,8 +22891,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const hiddenMember = Array.isArray(body?.memberIds) ? body.memberIds.find((id: unknown) => typeof id === "string" && store.bot(id) && !visible.bot(id)) : undefined;
       if (hiddenMember) return json(res, 400, { error: `unknown channel member: ${String(hiddenMember)}` });
       const group = createChannel(body);
-      // On a Cloud home whoever opens a room names it (cloudThreadRefusal).
-      if (CLOUD_HOME && auth.kind === "session") threadStarters.set(group.threadId, actorKey(auth));
+      // On a Cloud home whoever opens a room names it (cloudRoomRefusal),
+      // kept by the room's id; its one thread is theirs too.
+      if (CLOUD_HOME && auth.kind === "session") {
+        threadStarters.setRoomOpener(group.id, actorKey(auth));
+        for (const threadId of roomThreadIds(group)) threadStarters.set(threadId, actorKey(auth));
+      }
       return json(res, 201, { group: { ...publicGroupState(group), messages: [] } });
     }
     if (method === "POST" && path === "/api/teams/export") {
@@ -21815,7 +23265,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (group.setupCompletedAt != null || group.setupSkippedAt != null) {
         return json(res, 200, { group: publicGroupState(group) });
       }
-      if (store.messagesFor(group.threadId).length > 0) {
+      if (roomThreadIds(group).some((threadId) => store.messagesFor(threadId).length > 0)) {
         return json(res, 409, { error: "room setup must be finished before the first message" });
       }
 
@@ -21890,7 +23340,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // materialises it.
       const responseGroup = requestedMessages === "0"
         ? switchedSettings
-        : { ...switchedSettings, ...messagePage(switched.threadId, switchLimit) };
+        : { ...switchedSettings, ...messagePage(shownThreadForDisplay(switched), switchLimit) };
       return json(res, 200, { group: responseGroup });
     }
     if (m && method === "PATCH") {
@@ -21960,6 +23410,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       cancelTeamSetupResumesForThread(m[2]);
       const updated = store.deleteGroupTask(group.id, m[2]);
       if (!updated) return json(res, 400, { error: "a channel keeps at least one task" });
+      // 1b-01: the thread's record goes with it (hattera.db keeps no orphan).
+      roomThreadHost.records()?.forget(m[2]);
+      // 1b-05: and its discussions.
+      discussionHost.discussions()?.forget(m[2]);
+      // 1b-07: and its links to delegated runs (the runs themselves stay).
+      currentRoutingSpine()?.roomThreadRuns.forget(m[2]);
       clearTurnDigestState(m[2]);
       revokeInternalCapabilitiesForThread(m[2]);
       rejectDeletedThreadSkillStages(stagedSkillCleanups);
@@ -21977,7 +23433,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const renamed = store.group(m[1]);
       if (renamed && body && typeof body === "object" &&
         ((body.name !== undefined && body.name !== renamed.name) || (body.bulletin !== undefined && body.bulletin !== (renamed.bulletin ?? "")))) {
-        const notYours = cloudThreadRefusal(auth, renamed.threadId);
+        const notYours = cloudRoomRefusal(auth, renamed);
         if (notYours) return json(res, 403, { error: notYours });
       }
       const group = updateChannel(m[1], body);
@@ -21987,7 +23443,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (m && method === "POST") {
       const room = store.group(m[1]);
       if (!room) return json(res, 404, { error: "no such room" });
-      const group = store.patchGroup(room.id, { unread: false, ...readCursor(room.threadId) })!;
+      const group = store.patchGroup(room.id, { unread: false, ...readCursor(shownThreadForDisplay(room)) })!;
       broadcast({ kind: "group", group: publicGroupState(group) });
       return json(res, 200, { group: publicGroupState(group) });
     }
@@ -22001,7 +23457,18 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (groupIsWorking(group)) {
         return json(res, 409, { error: "this channel is working — stop that turn first" });
       }
-      const threadIds = new Set([group.threadId, ...(group.tasks ?? []).map((task) => task.threadId)]);
+      const threadIds = new Set(roomThreadIds(group));
+      // A4: the room's thread records and discussions go with it, before
+      // anything else changes, so a hattera.db that cannot be written leaves
+      // the room and its records as they were (the owner can try again).
+      // Its asks stay: they are append-only history (RoutingSpine.forgetRoom).
+      try {
+        currentRoutingSpine()?.forgetRoom(group.id, [...threadIds]);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        console.error(`[routing-spine] could not remove the thread records of room ${group.id}: ${reason}`);
+        return json(res, 503, { error: `Hattera could not remove this room's thread records from hattera.db (${reason}), so the room was not deleted. Try again.` });
+      }
       const stagedSkillCleanups = [...threadIds].flatMap(stagedSkillCleanupsForThread);
       for (const threadId of threadIds) {
         cancelTeamSetupResumesForThread(threadId);
@@ -22033,16 +23500,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (body.threadId !== undefined && (typeof body.threadId !== "string" || !/^[\w-]+$/.test(body.threadId))) {
         return json(res, 400, { error: "threadId must be a task id" });
       }
-      const threadId = body.threadId ?? group.threadId;
+      // An older client that names no thread means the one it shows.
+      const threadId: string = body.threadId ?? shownThreadForLegacyClient(group);
       const trigger = usageTriggerFor(auth);
       try {
         if (!group.sharedGroupId || group.memberIds.length) assertWithinBudget(cfg, DATA_DIR);
       } catch (error) {
         return json(res, 409, { error: error instanceof Error ? error.message : String(error), code: "spend_cap" });
       }
-      const ownsThread = group.dm
-        ? group.threadId === threadId
-        : Boolean(store.groupTaskByThread(group.id, threadId));
+      const ownsThread = roomOwnsThread(group, threadId);
       if (!ownsThread) {
         return json(res, 409, { error: "the channel switched tasks before it could receive the message" });
       }
@@ -22091,12 +23557,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           }
           const current = store.group(group.id);
           if (!current) throw Object.assign(new Error("no such group"), { status: 404 });
-          const ownsTarget = current.threadId === threadId || store.groupTasks(current.id).some((task) => task.threadId === threadId);
+          const ownsTarget = roomOwnsThread(current, threadId);
           if (!ownsTarget) {
             throw Object.assign(new Error("no such thread in channel"), {
               status: 404,
             });
           }
+          // A closed thread is refused here too, before a message could be
+          // stored or queued behind a turn (plan open point 8).
+          const writable = roomThreadWriteCheck(threadId, "owner");
+          if (!writable.ok) throw Object.assign(new Error(writable.error), { status: writable.status });
           if (current.sharedGroupId && current.memberIds.length === 0 && channelMode === "chat") {
             const message = store.appendMessage(threadId, { role: "user", kind: "text", text, sendId, replyToId: replyTo?.id, via, sender: messageSender(auth) });
             return { ok: true as const, threadId, message };
@@ -22114,7 +23584,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             });
             return { ok: true as const, queued: true as const, queueId: queued.id, threadId };
           }
-          const message = startGroupTurn(current.id, text, replyTo, sendId, channelMode, undefined, { via, sender: messageSender(auth), trigger, threadId });
+          const message = startGroupTurn(current.id, threadId, text, replyTo, sendId, channelMode, undefined, { via, sender: messageSender(auth), trigger });
           return { ok: true as const, threadId, message };
         },
       );
@@ -22147,10 +23617,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       const group = store.group(m[1]);
       if (!group) return json(res, 404, { error: "no such room" });
-      const targetThreadId = threadId ?? group.threadId;
-      const ownsThread = group.dm
-        ? group.threadId === targetThreadId
-        : Boolean(store.groupTaskByThread(group.id, targetThreadId));
+      // An older client that names no thread means the one it shows.
+      const targetThreadId = threadId ?? shownThreadForLegacyClient(group);
+      const ownsThread = roomOwnsThread(group, targetThreadId);
       if (!ownsThread) {
         return json(res, 409, { error: "the channel switched tasks before it could receive the message" });
       }
@@ -22159,11 +23628,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const current = store.group(group.id);
       if (!current) return json(res, 404, { error: "no such room" });
       // Which engine owns the running room turn on this thread? The same
-      // resolution the room's own Stop uses: the live speaker, else the busy
-      // bot on the channel's main thread.
-      const speakerBotId =
-        groupSpeakers.get(targetThreadId)?.botId ??
-        (targetThreadId === current.threadId ? current.busyBotId : undefined);
+      // resolution the room's own Stop uses: this thread's live speaker.
+      const speakerBotId = groupSpeakers.get(targetThreadId)?.botId;
       const speaker = speakerBotId ? store.bot(speakerBotId) : undefined;
       const instance = speaker ? runningTurnInstance(speaker, targetThreadId) : undefined;
       // Lift the queue atomically: the room settling can drain it as the
@@ -22235,10 +23701,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // speaker change, a channel switch, or a settled room restores the
       // queue instead of recording words the new turn never saw.
       const after = store.group(current.id);
-      const afterSpeakerBotId = after
-        ? groupSpeakers.get(targetThreadId)?.botId ??
-          (targetThreadId === after.threadId ? after.busyBotId : undefined)
-        : undefined;
+      const afterSpeakerBotId = after ? groupSpeakers.get(targetThreadId)?.botId : undefined;
       // "indeterminate" (timeout after delivery, lost transport, a settle
       // race) never restores: the words may already be folded into the turn
       // that was live when they were sent, and replaying them into a new
@@ -22292,31 +23755,29 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return json(res, 400, { error: "threadId must be a task id" });
       }
       if (body.threadId !== undefined) {
-        const ownsThread = group.dm
-          ? body.threadId === group.threadId
-          : Boolean(store.groupTaskByThread(group.id, body.threadId));
+        const ownsThread = roomOwnsThread(group, body.threadId);
         if (!ownsThread) {
           return json(res, 409, { error: "the channel switched tasks before it could be interrupted" });
         }
       }
       const activeOperations = [...(groupTurnOperations.get(group.id) ?? [])]
         .filter((operation) => !operation.cancelled);
-      // Without an explicit task, Stop means the room's live operation—not
-      // merely whichever task the UI was showing when a detached routine
-      // began. There is normally one operation; cancel every active thread
-      // defensively so no queued handoff survives a room-level stop.
+      // Without an explicit task, Stop means the whole room: every thread
+      // with a live operation or a speaker, never whichever task the UI was
+      // showing. Cancel each so no queued handoff survives a room-level stop.
+      // A room with neither still has work a Stop ends (parked turns waiting
+      // for a seat, approvals nobody answered): an older client that names
+      // no thread means the one it shows, as before 1b-03.
+      const liveThreadIds = [...new Set([
+        ...activeOperations.map((operation) => operation.threadId),
+        ...roomThreadIds(group).filter((threadId) => groupSpeakers.has(threadId)),
+      ])];
       const targetThreadIds = body.threadId !== undefined
         ? [body.threadId]
-        : activeOperations.length > 0
-          ? [...new Set(activeOperations.map((operation) => operation.threadId))]
-          : [group.threadId];
+        : liveThreadIds.length > 0 ? liveThreadIds : [shownThreadForLegacyClient(group)];
       const interruptTargets = targetThreadIds.map((threadId) => {
         const speaker = groupSpeakers.get(threadId);
-        const busy = speaker
-          ? store.bot(speaker.botId)
-          : threadId === group.threadId && group.busyBotId
-            ? store.bot(group.busyBotId)
-            : undefined;
+        const busy = speaker ? store.bot(speaker.botId) : undefined;
         return {
           threadId,
           instance: busy ? runningTurnInstance(busy, threadId) : undefined,
@@ -22326,6 +23787,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // otherwise one queued task could begin while Stop awaits interruption
       // of the task ahead of it.
       for (const { threadId } of interruptTargets) cancelGroupTurnOperations(group.id, threadId);
+      // Stop drops a lead wake held for the thread (all of the room's
+      // threads for a room-level Stop).
+      for (const threadId of body.threadId !== undefined ? [body.threadId] : roomThreadIds(group)) dropRoomLeadWakes(threadId);
       for (const { threadId, instance } of interruptTargets) {
         revokeInternalCapabilitiesForThread(threadId);
         await instance?.adapter.interruptTurn(threadId).catch(() => {});
@@ -23280,13 +24744,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         await interruptAllDirectThreads(existingBot.id);
         const routine = routines!.activeBotRunForBot(existingBot.id);
         if (routine) await routines!.cancelRun(routine.id);
-        const groupTurn = activeGroupTurnForBot(existingBot.id);
-        if (groupTurn) {
-          cancelGroupTurnOperations(groupTurn.group.id, groupTurn.threadId);
-          revokeInternalCapabilitiesForThread(groupTurn.threadId);
-          await runningTurnInstance(existingBot, groupTurn.threadId)?.adapter.interruptTurn(groupTurn.threadId).catch(() => {});
-          closeOpenApprovals(groupTurn.threadId);
-        }
+        await stopGroupTurnsForBot(existingBot);
       }
       const chiefMovedSections =
         Boolean(existingBot?.chiefOfStaff) &&
@@ -23415,13 +24873,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               }
               await routines!.cancelRun(routineRun.id);
             }
-            const groupTurn = activeGroupTurnForBot(bot.id);
-            if (groupTurn) {
-              cancelGroupTurnOperations(groupTurn.group.id, groupTurn.threadId);
-              revokeInternalCapabilitiesForThread(groupTurn.threadId);
-              await runningTurnInstance(bot, groupTurn.threadId)?.adapter.interruptTurn(groupTurn.threadId).catch(() => {});
-              closeOpenApprovals(groupTurn.threadId);
-            }
+            await stopGroupTurnsForBot(bot);
           }),
       );
       return json(res, 200, { ok: true });
@@ -23937,7 +25389,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               threadBusy: threadBusy(bot.id, threadId),
               atCapacity: botAtThreadCapacity(bot.id),
               parksBehindCoordination: parksBehindCoordination(bot.id, threadId),
-              groupTurn: Boolean(activeGroupTurnForBot(bot.id)),
+              groupTurn: groupTurnHoldsBot(bot.id),
             });
             if (guardedAdmission.action === "refuse") {
               throw Object.assign(new Error("wait for a free thread slot before retrying this message"), { status: 409, code: "guarded_busy" });
@@ -24118,6 +25570,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // A thread's own model that can't run gives way to the bot's when the
       // rerun starts (healThreadModel), so check the model it will run on.
       const rerunSelection = turnSelection(bot.id, bot.threadId) ?? bot.modelSelection;
+      if (modelChoiceNeeded(rerunSelection)) {
+        const refusal = modelChoiceError(bot.name);
+        return json(res, refusal.status, { error: refusal.message, code: refusal.code });
+      }
       if (!registry.get(rerunSelection.instanceId)) {
         return json(res, 409, {
           error: `provider instance "${rerunSelection.instanceId}" is unavailable — pick another model in settings`,
@@ -24336,7 +25792,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           return json(res, 200, { ok: true, outcome: behavior === "allow" ? "allowed-once" : "rejected" });
         }
         const group = store.groupByThread(threadId);
-        // busyBotId is in-memory only, so an approval that outlives its turn — or
+        // The thread's speaker is in-memory only, so an approval that outlives its turn — or
         // the process — leaves a durable card with no speaker behind it. Fall back
         // to the member that raised it, and answer even when that member is gone:
         // answerRequest closes an unreachable card, and a pending approval owns
@@ -24351,10 +25807,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           return json(res, 200, { ok: true, dismissed: true });
         }
         const persistentQuestion = isPersistentQuestionCard(pending?.card);
+        const speaker = groupSpeakers.get(threadId);
         const owner = group
           ? persistentQuestion
             ? (pending?.from ? store.bot(pending.from.botId) : undefined)
-            : (group.busyBotId ? store.bot(group.busyBotId) : undefined) ??
+            : (speaker ? store.bot(speaker.botId) : undefined) ??
               (pending?.from ? store.bot(pending.from.botId) : undefined)
           : store.botByThread(threadId);
         // A surviving question belongs to its original asker, never a later speaker.
@@ -24420,7 +25877,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const instance = registry.get((botForThread(bot.id, expectedThreadId ?? bot.threadId) ?? bot).modelSelection.instanceId);
       // a bot busy in a ROOM is running on the room's thread — stopping it
       // from its own chat must reach that turn, not just the 1:1 thread
-      const busyGroup = activeGroupTurnForBot(bot.id);
+      // With the per-session lock (P1-22) the bot may be in several rooms:
+      // a named room thread stops that turn only, no thread stops them all.
+      const roomTurns = perSessionLock() ? activeGroupTurnsForBot(bot.id) : [];
+      if (roomTurns.length) {
+        const named = expectedThreadId === undefined ? roomTurns : roomTurns.filter((turn) => turn.threadId === expectedThreadId);
+        if (!named.length) return json(res, 409, { error: `this bot is working in channel ${roomTurns[0]!.group.name}` });
+        await stopGroupTurnsForBot(bot, named);
+        return json(res, 200, { ok: true });
+      }
+      const busyGroup = perSessionLock() ? null : activeGroupTurnForBot(bot.id);
       if (busyGroup) {
         if (expectedThreadId !== undefined && busyGroup.threadId !== expectedThreadId) {
           return json(res, 409, { error: `this bot is working in channel ${busyGroup.group.name}` });
@@ -24534,7 +26000,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (!task) return json(res, 500, { error: "couldn't create that task" });
       // Who opened it decides who may answer its cards on a shared workspace.
       if (auth.kind === "session") threadStarters.set(task.threadId, actorKey(auth));
-      return json(res, 201, { bot: publicBot(store.bot(bot.id)!), task: wireTask(task, store.bot(bot.id)!.modelSelection) });
+      return json(res, 201, { bot: publicBot(store.bot(bot.id)!), task: wireTask(task, store.bot(bot.id)!) });
     }
     m = path.match(/^\/api\/bots\/([\w-]+)\/tasks\/([\w-]+)$/);
     if (m && method === "POST") {
@@ -24549,7 +26015,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (switchLimit === null) return json(res, 400, { error: "messages must be a non-negative whole number" });
       const switched = store.switchTask(bot.id, m[2]);
       if (!switched) return json(res, 404, { error: "no such task" });
-      const switchedSettings = { ...wireBot(switched), tasks: store.tasks(switched.id).map((task) => wireTask(task, switched.modelSelection)) };
+      const switchedSettings = { ...wireBot(switched), tasks: wireTasks(switched, store.tasks(switched.id)) };
       // "0" is settings only, a positive page is a bounded transcript, and no
       // parameter is the whole thread — the one branch that materialises it.
       // Search results land through that branch (src/lib/focus-message.ts):
@@ -24562,7 +26028,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (m && method === "PATCH") {
       const body = await readBody(req);
       if (!body || typeof body !== "object" || Array.isArray(body)) return json(res, 400, { error: "body must be a JSON object" });
-      const current = store.projectBotForTask(m[1], m[2]);
+      const current = projectThread(m[1], m[2]);
       if (!current) return json(res, 404, { error: "no such task" });
       const allowed = new Set(["title", "projectId", "modelSelection", "updateBotDefault", "resetApprovalToAsk", "approvalMode", "autoApprove", "requireAvailableModel", "pinnedMessageId", "acknowledgeLocalAuto", "archivedAt", "pinned", "snoozedUntil", "surface", "refreshPermissions"]);
       if (Object.keys(body).some((key) => !allowed.has(key))) return json(res, 400, { error: "unsupported thread setting" });
@@ -24628,7 +26094,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const refreshChange = levelBefore !== nextMode
           ? await applyLevelToRunningTurn(profile.id, m[2], levelBefore, nextMode, refreshWasBusy)
           : undefined;
-        return json(res, 200, { task: wireTask(task, store.bot(profile.id)!.modelSelection), bot: publicBot(store.bot(profile.id)!), ...(refreshChange ? { levelChange: refreshChange } : {}) });
+        return json(res, 200, { task: wireTask(task, store.bot(profile.id)!), bot: publicBot(store.bot(profile.id)!), ...(refreshChange ? { levelChange: refreshChange } : {}) });
       }
       const patch: Parameters<typeof store.patchTask>[2] = {};
       if (body.projectId !== undefined) {
@@ -24711,9 +26177,20 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }, patch.modelSelection, body.updateBotDefault === true, body.resetApprovalToAsk === true, body.requireAvailableModel === true);
         if (!checked.ok) return json(res, checked.status, { error: checked.error });
       }
+      if (patch.modelSelection) {
+        const routed = switchRoutedThreadModel(m[1], m[2], patch.modelSelection, { updateBotDefault: body.updateBotDefault === true,
+          resetApprovalToAsk: body.resetApprovalToAsk === true, requireAvailableModel: body.requireAvailableModel === true, taskPatch: patch });
+        if (routed.routed) {
+          if (!routed.ok) return json(res, routed.status, { error: routed.error });
+          const levelChange = patch.approvalMode !== undefined
+            ? await applyLevelToRunningTurn(current.id, current.threadId, approvalModeFor(current), patch.approvalMode, threadBusy(current.id, current.threadId))
+            : undefined;
+          return json(res, 200, { task: wireTask(routed.task, store.bot(m[1])!), bot: publicBot(store.bot(m[1])!), ...(levelChange ? { levelChange } : {}) });
+        }
+      }
       const wasBusy = patch.approvalMode !== undefined && threadBusy(current.id, current.threadId);
       const task = patch.modelSelection
-        ? store.switchTaskModel(m[1], m[2], patch.modelSelection, body.updateBotDefault === true, body.resetApprovalToAsk === true,
+        ? modelChanges.switchThreadModel({ source: "person", actor: "person" }, m[1], m[2], patch.modelSelection, body.updateBotDefault === true, body.resetApprovalToAsk === true,
           { ...patch, ...hostedModels?.resetTask(current.modelSelection, patch.modelSelection) })!
         : store.patchTask(m[1], m[2], patch)!;
       // A level changed under a running turn is handed to the engine at once
@@ -24723,7 +26200,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const levelChange = patch.approvalMode !== undefined
         ? await applyLevelToRunningTurn(current.id, current.threadId, approvalModeFor(current), patch.approvalMode, wasBusy)
         : undefined;
-      return json(res, 200, { task: wireTask(task, store.bot(m[1])!.modelSelection), bot: publicBot(store.bot(m[1])!), ...(levelChange ? { levelChange } : {}) });
+      return json(res, 200, { task: wireTask(task, store.bot(m[1])!), bot: publicBot(store.bot(m[1])!), ...(levelChange ? { levelChange } : {}) });
     }
     if (m && method === "DELETE") {
       const bot = store.bot(m[1]);
@@ -24782,7 +26259,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (!title) return json(res, 502, { error: "couldn't generate a title — try again, or rename the thread" });
         const task = store.retitleTask(m[1], m[2], startedFrom, title) ?? store.taskByThread(m[1], m[2]);
         if (!task) return json(res, 404, { error: "no such task" });
-        return json(res, 200, { task: wireTask(task, store.bot(m[1])!.modelSelection) });
+        return json(res, 200, { task: wireTask(task, store.bot(m[1])!) });
       } finally {
         titleRegenerations.delete(m[2]);
       }
@@ -25387,6 +26864,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // Windows never pushes PATH changes into a live process, so without
       // this the answer is frozen at boot and "check again" is a no-op.
       resetPathCache();
+      // A detection pass for "check again": its login-shell answer shows on
+      // the next read, so this one never waits on a shell.
+      void registry.detect();
       return json(res, 200, { instances: await describeInstances() });
     }
     const companyMutation = /^\/api\/instances\/(company\.[\w.-]+)(?:\/|$)/.exec(path);
@@ -27020,7 +28500,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
   } catch (e) {
     const status = (e as any)?.status ?? 500;
     const candidateCode = (e as { code?: unknown })?.code;
-    const code = typeof candidateCode === "string" && ["guarded_busy", "guarded_branch", "guarded_permissions", "guarded_request_changed", "guarded_request_untracked", "outside_workspace"].includes(candidateCode)
+    const code = typeof candidateCode === "string" && ["guarded_busy", "guarded_branch", "guarded_permissions", "guarded_request_changed", "guarded_request_untracked", "outside_workspace", MODEL_CHOICE_NEEDED].includes(candidateCode)
       ? candidateCode : undefined;
     return json(res, status, { error: e instanceof Error ? e.message : String(e), ...(code ? { code } : {}) });
   } finally {
@@ -27319,6 +28799,7 @@ const gracefulShutdown = createGracefulShutdown({
         exitCode = 1;
       }
       closeMessageDb();
+      stopRoutingSpine();
       if (PG_RUNTIME) {
         try {
           await PG_RUNTIME.bridge.close();

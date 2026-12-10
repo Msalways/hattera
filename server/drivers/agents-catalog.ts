@@ -13,6 +13,7 @@
 import { CREDENTIAL_TARGETS } from "../../shared/credential-request.ts";
 import { OPTIONS_CARD_LIMITS, WATCHER_OPTIONS_CARD_BOT_ID } from "../../shared/options-card.ts";
 import { agentToolAnnotations } from "../agent-tool-policy.ts";
+import { roomThreadTools } from "./room-thread-tools.ts";
 
 /** Which tools a turn is shown. The harness decides each of these when it
  * builds the integration (server/index.ts agentsIntegration); the server
@@ -39,6 +40,15 @@ export interface CatalogProfile {
   chief: boolean;
   /** Written into start_thread's schema in a coordinating turn. */
   botId: string;
+  /** The routing spine is on (server features.routingSpine): `delegate` is
+   * offered. Off by default, so the catalog stays as it was. */
+  routingSpine?: boolean;
+  /** Phase 1b: the lead's room thread tools are shown (features.taskThreads
+   * with the spine on, and the bot is bound to the lead role). */
+  taskThreads?: boolean;
+  /** This turn is a delegated run's worker (P1-08): it is shown only
+   * `submit_result`, and cannot delegate further. */
+  delegatedRun?: boolean;
 }
 
 /** The profile a spawned proxy was given. Everything is off unless the
@@ -56,6 +66,9 @@ export function catalogProfileFromEnv(env: NodeJS.ProcessEnv): CatalogProfile {
     memoryEnabled: env.OMB_MEMORY_ENABLED !== "0",
     chief: env.OMB_CHIEF_OF_STAFF === "1",
     botId: env.OMB_BOT_ID ?? "",
+    routingSpine: env.OMB_ROUTING_SPINE === "1",
+    taskThreads: env.OMB_TASK_THREADS === "1",
+    delegatedRun: env.OMB_DELEGATED_RUN === "1",
   };
 }
 
@@ -260,9 +273,10 @@ const toolDefinitions = (externalRuntime: boolean) => [
   },
   {
     name: "coordinate_bots",
-    description: "Ask existing Hattera teammates for advice or assign concrete work. In a room it defaults to this room; use group_id from list_room_targets for a specific room. Outside a room, everything you send a teammate from this conversation goes to one thread with them and runs after anything still running there. Give 1-4 bot_ids — teammate ids as list_bots or your roster prints them; a unique teammate name also resolves: they see only what you send them and use their own model, tools and permissions. They can consult their specialists; all results return here and resume you automatically. Include exact file paths, constraints and what must be verified. After sending all assignments, END your turn; do not poll or wait. On return, resolve tradeoffs, verify the requested outcome and request concrete corrections if necessary before giving one final answer. Do not send acknowledgements as new work.",
+    description: "Ask existing Hattera teammates for advice or assign concrete work. In a room it defaults to this room's thread; for another room give group_id and thread_id from list_room_targets. Outside a room, everything you send a teammate from this conversation goes to one thread with them and runs after anything still running there. Give 1-4 bot_ids — teammate ids as list_bots or your roster prints them; a unique teammate name also resolves: they see only what you send them and use their own model, tools and permissions. They can consult their specialists; all results return here and resume you automatically. Include exact file paths, constraints and what must be verified. After sending all assignments, END your turn; do not poll or wait. On return, resolve tradeoffs, verify the requested outcome and request concrete corrections if necessary before giving one final answer. Do not send acknowledgements as new work.",
     inputSchema: { type: "object", additionalProperties: false, properties: {
       group_id: { type: "string", description: "Optional destination room; omit for this room or, outside a room, your thread with each teammate." },
+      thread_id: { type: "string", description: "With another room's group_id: its thread's id from list_room_targets." },
       bot_ids: { type: "array", items: { type: "string", description: "A teammate's id exactly as list_bots or your roster prints it ([id: …]). A teammate's unique display name also resolves; a name shared by two reachable teammates is refused." }, minItems: 1, maxItems: 4, uniqueItems: true },
       message: { type: "string", minLength: 1, maxLength: 4000, description: "Question or task for these teammates; later requests in the same conversation can build on earlier ones. Send separate requests when responsibilities differ." },
       rework: { type: "boolean", description: "True only to send concrete work again to someone whose request already finished or failed: a correction, a re-check or a retry." },
@@ -286,7 +300,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
   {
     name: "list_rooms",
     description:
-      "List the shared rooms (team channels) you belong to, with the other members of each. Call this before post_to_room. One-to-one bot channels are never listed; discover individual teammates with list_bots. A room you are in but cannot post into is named without an id, together with the reason, so you can tell the user why.",
+      "List the shared rooms (team channels) you belong to, with the other members and the threads of each. Call this before post_to_room. One-to-one bot channels are never listed; discover individual teammates with list_bots. A room you are in but cannot post into is named without an id, together with the reason, so you can tell the user why.",
     inputSchema: { type: "object", additionalProperties: false, properties: {} },
   },
   {
@@ -376,6 +390,100 @@ const toolDefinitions = (externalRuntime: boolean) => [
     },
   },
   {
+    name: "route_preview",
+    description:
+      "The ranked model candidates for one slice, before you delegate it: by tier, best first, each with a short id, its cost, context window, image input, quota headroom and account letter. Give the role the slice serves, or a bot_id that serves exactly one role. Read it, then call delegate: with no selection it takes rank 1; any other pick, or a tier above the role's default, needs a one-line reason.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        role: { type: "string", description: "The role the slice serves, for example builder or verifier." },
+        bot_id: { type: "string", description: "A teammate from list_bots; its role is used when no role is given." },
+        related_run: { type: "string", description: "The run id of another role's run on the same slice (for a verifier, the builder's run), so the role's diversity rule ranks that run's vendor lower." },
+        profile: {
+          type: "object",
+          additionalProperties: false,
+          description: "What the slice needs.",
+          properties: {
+            tier: { type: "string", description: "Only this tier's candidates." },
+            high_risk: { type: "boolean", description: "Auth, money, migrations or concurrency: opens the role's high-risk tiers." },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: "delegate",
+    description:
+      "Hand one slice of work to a teammate as a delegated run on a model from the model pool. The run gets its own fresh thread and session, frozen on that model; it starts when your turn ends, and its short result (status, summary, artifacts, open questions, the model requested and the model that actually ran, tokens, duration) is delivered here automatically. Write the brief so a mid-tier model can finish alone: the goal, what is in and out of scope, the files, and how to check it is done. Name the teammate with bot_id, or give only role and Hattera hands it to a free teammate that serves the role (it waits in line when none is free). Hattera routes the model by the role the run serves (role, or the one role bot_id serves): with no selection it takes the top candidate of route_preview; a tier picks within that tier; selection with a candidate id picks that one. Any pick but the top, or a tier above the role's default, needs a reason. Several calls in one turn run in parallel, up to the teammate's capacity. Do not check or wait for a run in this turn.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        bot_id: { type: "string", description: "The teammate's id from list_bots. Omit it to let Hattera pick a free teammate that serves role." },
+        role: { type: "string", description: "The role the run serves; routes the model, and picks the teammate when bot_id is omitted. Required when bot_id serves no role or several." },
+        title: { type: "string", description: "The run's thread title: one short line, at most 80 characters." },
+        brief: {
+          type: "object",
+          additionalProperties: false,
+          description: "Everything the run needs; it does not see this conversation.",
+          properties: {
+            goal: { type: "string", description: "What to achieve." },
+            scope_in: { type: "string", description: "What is in scope." },
+            scope_out: { type: "string", description: "What must not be touched." },
+            files: { type: "array", items: { type: "string" }, description: "Files and interfaces involved." },
+            done_check: { type: "string", description: "How to check it is done: the tests or command that must pass." },
+          },
+          required: ["goal", "done_check"],
+        },
+        selection: {
+          type: "object",
+          additionalProperties: false,
+          description: "Optional pool entry to run on: a candidate id from route_preview, or instance_id and model. Omit it to take the top candidate.",
+          properties: {
+            id: { type: "string", description: "A candidate id from route_preview." },
+            instance_id: { type: "string", description: "The engine instance of the pool entry." },
+            model: { type: "string", description: "The model of the pool entry." },
+            variant: { type: "string", description: "Optional model variant the engine offers." },
+          },
+        },
+        tier: { type: "string", description: "Optional: route within this tier of the role." },
+        high_risk: { type: "boolean", description: "Auth, money, migrations or concurrency: opens the role's high-risk tiers." },
+        effort: { type: "string", description: "Optional reasoning effort the engine supports." },
+        reason: { type: "string", description: "One line on why, when you pick other than the top candidate or above the role's default tier; stored with the route." },
+        related_run: { type: "string", description: "The run id of another role's run on the same slice (for a verifier, the builder's run), so the role's diversity rule applies." },
+        previous_run: { type: "string", description: "The run id of a failed run this one redoes, after you re-split or sharpened its brief. A tier above the role's default on its first failure needs a reason saying why a better brief is not enough." },
+      },
+      required: ["title", "brief"],
+    },
+  },
+  {
+    name: "submit_result",
+    description:
+      "Finish this delegated run: report its outcome to the teammate who delegated it. Call it once, at the end. status: done (finished and checked), partial (part of it), blocked (cannot continue without an answer), too_big (should be split; propose the split), failed (could not do it). The summary is cut to 1,500 characters; your full transcript stays in this thread.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        status: { type: "string", enum: ["done", "partial", "blocked", "too_big", "failed"] },
+        summary: { type: "string", description: "What was done and what the delegator must know, at most 1,500 characters." },
+        artifacts: { type: "array", items: { type: "string" }, description: "Files changed or made, as paths or other references." },
+        open_questions: { type: "array", items: { type: "string" } },
+        proposed_split: {
+          type: "array",
+          description: "With too_big: the smaller slices to delegate instead.",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            properties: { title: { type: "string" }, goal: { type: "string" } },
+            required: ["title", "goal"],
+          },
+        },
+      },
+      required: ["status", "summary"],
+    },
+  },
+  {
     name: "start_thread",
     description:
       "Open a new thread: one conversation with its own history and its own run, shown to the person as a row under the bot it belongs to. Leave bot_id out to open it on yourself, for a separate job that should run on its own (\"review each pull request\" — one thread per pull request) instead of inside this conversation. Give bot_id (from list_bots) to open it on a teammate: that is a handoff into a fresh thread, which starts after your current turn ends and whose result is delivered here, like delegate_bot. The title becomes the row's name, so make it short and specific; write it as #Title when you mention it to the person. Do not use it for a question you need answered right now (ask_bot), for one task where the teammate's usual conversation is fine (delegate_bot), or for a note nobody has to act on. If a call is refused, do not retry it: say what you still wanted opened.",
@@ -422,12 +530,13 @@ const toolDefinitions = (externalRuntime: boolean) => [
   {
     name: "post_to_room",
     description:
-      "Put one message into a shared room you belong to, for example when the user asks you to tell the team something. Get group_id from list_rooms. This posts and returns: no room member's turn starts, nobody replies, and nothing comes back except confirmation — so never use it to ask a question or hand out work (use ask_bot or delegate_bot for those). Post once, say it in full, and tell the user what you posted. Set attach_voice_note true to attach this turn's voice note. If a post is refused, do not retry it: say what you wanted to post in your reply instead.",
+      "Put one message into a thread of a shared room you belong to, for example when the user asks you to tell the team something. Get group_id and thread_id from list_rooms. This posts and returns: no room member's turn starts, nobody replies, and nothing comes back except confirmation — so never use it to ask a question or hand out work (use ask_bot or delegate_bot for those). Post once, say it in full, and tell the user what you posted. Set attach_voice_note true to attach this turn's voice note. If a post is refused, do not retry it: say what you wanted to post in your reply instead.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
         group_id: { type: "string", description: "The room's id, copied exactly from list_rooms." },
+        thread_id: { type: "string", description: "The thread's id from list_rooms. Required in rooms with task threads." },
         message: { type: "string", description: "The complete message to post, written for the room to read as it stands." },
         attach_voice_note: { type: "boolean", description: "True to attach this turn's send_voice_note recording; the message is its caption. Call send_voice_note first." },
       },
@@ -983,8 +1092,36 @@ export function availableTools(profile: CatalogProfile) {
     : tools;
 }
 
+// The routing spine's tools (P1-08, P1-14): `delegate` and `route_preview` only while the spine is on,
+// and `submit_result` only to a delegated run's worker, which gets nothing else.
+const DELEGATE_TOOL = "delegate";
+const ROUTE_PREVIEW_TOOL = "route_preview";
+const SUBMIT_RESULT_TOOL = "submit_result";
+
+// 1b-04: the lead's ask in a task thread routes each asked bot. Only a bot
+// shown the room thread tools (bound to the lead role, task threads on) is
+// shown these fields; the server refuses them anywhere but such an ask.
+const LEAD_ASK_FIELDS = {
+  tier: { type: "string", description: "Task threads only: route each asked bot within this tier of its role. Above the role's default needs a reason." },
+  selection: {
+    type: "object",
+    additionalProperties: false,
+    description: "Task threads only: the pool entry each asked bot runs on, a candidate id from route_preview. Omit it for the router's top candidate.",
+    properties: { id: { type: "string" } },
+    required: ["id"],
+  },
+  reason: { type: "string", description: "Task threads only: why, when the pick is not the top candidate or the tier is above default." },
+} as const;
+
+function withLeadAsk<T extends { name: string; inputSchema: { properties: object } }>(tool: T): T {
+  return tool.name === "coordinate_bots" ? { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, ...LEAD_ASK_FIELDS } } } : tool;
+}
+
 function catalogTools(profile: CatalogProfile) {
-  const TOOLS = toolDefinitions(profile.externalRuntime);
+  const definitions = toolDefinitions(profile.externalRuntime);
+  const ALL_TOOLS = [...(profile.taskThreads ? definitions.map(withLeadAsk) : definitions), ...roomThreadTools(profile)];
+  if (profile.delegatedRun && !profile.externalRuntime) return ALL_TOOLS.filter((tool) => tool.name === SUBMIT_RESULT_TOOL);
+  const TOOLS = ALL_TOOLS.filter((tool) => tool.name !== SUBMIT_RESULT_TOOL && ((tool.name !== DELEGATE_TOOL && tool.name !== ROUTE_PREVIEW_TOOL) || profile.routingSpine === true));
   const BOT_SCOPED_TOOLS = TOOLS.filter((tool) =>
     (profile.botId === WATCHER_OPTIONS_CARD_BOT_ID || !WATCHER_TOOL_NAMES.has(tool.name)) &&
     (profile.memoryEnabled !== false || (tool.name !== "memory_update" && tool.name !== "memory_log")));

@@ -1,0 +1,501 @@
+// The routing spine's process-wide handle: hattera.db and the records kept in
+// it (runs, the model pool, roles, route decisions, the quota ledger, the
+// ModelChange ledger). The server starts it at boot only when features.routingSpine is
+// on (config.ts routingSpineEnabled) and stops it at exit; starting it runs
+// the boot pass. While it is not started, currentRoutingSpine() is null and
+// every hook is a no-op.
+import { openHdb, type Hdb } from "../hdb/open.ts";
+import type { PlanUsageReport } from "../plan-usage.ts";
+import { actualModelOf, type ActualModel, type SessionStartedModel } from "./actual-model.ts";
+import { createDelegations, type Delegations, type EngineSignedOut, type Settled, type WorkerOutcome } from "./delegate.ts";
+import { createRoomDiscussions, type RoomDiscussions } from "./discussions.ts";
+import { createRunWaiter, type RunWaiter } from "./failures.ts";
+import { createLeadTurns, type LeadTurn, type LeadTurns } from "./lead.ts";
+import { createModelChangeLedger, type ModelChangeLedger, type V1ModelState } from "./model-changes.ts";
+import { createPoolStore, type PoolStore } from "./pool.ts";
+import { createAllowanceReader, createQuotaLedger, isQuotaFailure, routerHeadroom, type AllowanceReader, type QuotaLedger } from "./quota.ts";
+import { createRoleStore, LEAD_ROLE, type RoleStore } from "./roles.ts";
+import { createRoomThreadRuns, type RoomThreadRuns } from "./room-thread-runs.ts";
+import { createRoomAsks, type RoomAsks } from "./room-asks.ts";
+import { createRoomThreads, type RoomThreads } from "./room-threads.ts";
+import { createRoomTurns, type LeadAsk, type RoomTurnPlan, type RoomTurns } from "./room-turns.ts";
+import { createRouteDecisionStore, type RouteDecisionStore } from "./route-decisions.ts";
+import type { QuotaHeadroom, RouterWorld } from "./router.ts";
+import { createRunStore, type Run, type RunStore } from "./runs.ts";
+import { createSessionModels, routeSession, type SessionModels, type ThreadSelection } from "./session-models.ts";
+import { inTransaction } from "./transaction.ts";
+import type { LeadSelection, PoolResponse, RolePolicy } from "../../shared/routing.ts";
+import type { ModelSelection } from "../../shared/wire.ts";
+import { recordSpineFailure, recordSpineStarted, recordSpineStartFailed, recordSpineStopped, recordSpineSuccess, resetSpineHealth, type SpineFailureKind, type SpineOperation } from "./spine-health.ts";
+
+/** What a usage row records about the model that ran (P1-06). */
+export interface UsageRunFields extends ActualModel {
+  runId?: string;
+}
+
+export interface RoutingSpine {
+  readonly hdb: Hdb;
+  readonly runs: RunStore;
+  readonly pool: PoolStore;
+  readonly roles: RoleStore;
+  readonly routeDecisions: RouteDecisionStore;
+  readonly delegations: Delegations;
+  readonly quota: QuotaLedger;
+  /** The router's view of `quota` for worker runs, with the lead's accounts
+   * read from `roles` at each call. */
+  readonly headroom: QuotaHeadroom;
+  readonly modelChanges: ModelChangeLedger;
+  /** Delegated runs parked on quota, resumed at their reset (P1-16). */
+  readonly waiter: RunWaiter;
+  /** The lead's turns on its constant selection or its backups (P1-17). */
+  readonly leadTurns: LeadTurns;
+  /** Group turns on a per-run selection, and the owner's per-thread
+   * overrides (P1-21). */
+  readonly roomTurns: RoomTurns;
+  /** Room thread kinds, status and task cards (phase 1b, 1b-01). Read and
+   * written only while features.taskThreads is on. */
+  readonly roomThreads: RoomThreads;
+  /** Delegated runs the lead started from a room task thread (1b-07). */
+  readonly roomThreadRuns: RoomThreadRuns;
+  /** The lead's asks in room task threads, each on a routed selection
+   * (phase 1b, 1b-04). Written only while features.taskThreads is on. */
+  readonly roomAsks: RoomAsks;
+  /** Discussion budgets and decisions in room task threads (1b-05). */
+  readonly roomDiscussions: RoomDiscussions;
+  /** Each bot's frozen selection per thread, for the sessions no run holds
+   * (A6): direct chats, and group turns nothing else decides. */
+  readonly sessionModels: SessionModels;
+  /** Runtime hook for every session.started: keeps the engine's answer for
+   * the bot's session in the thread and writes it to that bot's live run.
+   * Returns the run it wrote to, if any. */
+  onSessionStarted(event: SessionStartedModel & { threadId: string; botId?: string }): Run | null;
+  /** The run id and actual model for a usage row of this bot's turn in the
+   * thread; null when nothing is known about it. */
+  usageFields(threadId: string, botId?: string): UsageRunFields | null;
+  /** A room is being deleted (A4): its thread records, discussions and links
+   * to delegated runs go, in one transaction, for `threadIds` (the room's
+   * threads in groups.json) and any thread hattera.db files under the room.
+   * The room's asks stay: room_asks and room_ask_runs are append-only by
+   * trigger (0010_room_asks), kept as history, and nothing reads them by
+   * room once the room is gone. The runs themselves stay too. */
+  forgetRoom(groupId: string, threadIds: readonly string[]): void;
+}
+
+let current: RoutingSpine | null = null;
+let allowanceReader: AllowanceReader | null = null;
+
+/** `engineSignedOut` reads the registry; without one, no engine is known
+ * to be signed out. `readAllowance` reads every account's allowance
+ * (plan-usage's loadPlanUsage); without one, the quota ledger learns only
+ * from limit errors. `v1Models` is what v1 holds, imported once per choice
+ * (P1-09). */
+export function startRoutingSpine(options: {
+  dataDir: string;
+  appVersion: string;
+  engineSignedOut?: EngineSignedOut;
+  readAllowance?: () => Promise<PlanUsageReport>;
+  allowanceMinGapMs?: number;
+  v1Models?: () => V1ModelState;
+  now?: () => number;
+}): RoutingSpine {
+  if (current) throw new Error("The routing spine is already started.");
+  // A start that throws is recorded for the owner (A3): the health route
+  // and Settings, AI, Model routing say why, and that a restart retries.
+  let hdb: Hdb;
+  try {
+    hdb = openHdb({ dataDir: options.dataDir, appVersion: options.appVersion });
+  } catch (error) {
+    recordSpineStartFailed(error, options.dataDir);
+    throw error;
+  }
+  resetSpineHealth();
+  try {
+    const runs = createRunStore(hdb);
+    const interrupted = runs.interruptStale();
+    if (interrupted.length) console.log(`[routing-spine] ${interrupted.length} run(s) left unfinished by an earlier boot marked interrupted`);
+    const quota = createQuotaLedger(hdb);
+    const modelChanges = createModelChangeLedger(hdb, options.now);
+    const roles = createRoleStore(hdb, modelChanges, options.now);
+    const pool = createPoolStore(hdb, options.now, { tiersNamedElsewhere: () => roles.tiersInUse() });
+    const routeDecisions = createRouteDecisionStore(hdb);
+    // The failure table (P1-16) reads a worker's view of the account: the
+    // lead's reserve and the avoid threshold apply.
+    const delegations = createDelegations(runs, options.engineSignedOut ?? (() => false), options.now, {
+      headroom: (account) => quota.headroom(account, { purpose: "worker", leadAccounts: roles.leadAccounts() }),
+      decisions: routeDecisions,
+      modelChanges,
+      markUnavailable: (key, reason) => pool.markUnavailableForAccount(key, reason),
+    });
+    const roomAsks = createRoomAsks(hdb.db, routeDecisions, options.now);
+    const roomTurns = createRoomTurns({ db: hdb.db, runs, ledger: modelChanges, ...(options.now ? { now: options.now } : {}),
+      askStarted: (askNodeId, runId) => roomAsks.noteStarted(askNodeId, runId) });
+    const sessionModels = createSessionModels({ db: hdb.db, decisions: routeDecisions, ledger: modelChanges, ...(options.now ? { now: options.now } : {}) });
+    current = createSpine(hdb, runs, pool, roles, routeDecisions, delegations, quota, modelChanges, createRunWaiter(options.now), roomTurns, createRoomThreads(hdb.db, options.now), roomAsks,
+      createRoomDiscussions(hdb.db, roomAsks, options.now), sessionModels);
+    if (options.v1Models) {
+      // The import is bookkeeping: a failure leaves the choices unimported
+      // (the next start tries again), never the spine off.
+      try {
+        const imported = modelChanges.importV1(options.v1Models(), pool);
+        if (imported.length) console.log(`[routing-spine] imported ${imported.length} model choice(s) found in v1 as migration records`);
+      } catch (error) {
+        console.error(`[routing-spine] could not import the v1 model choices: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    if (options.readAllowance) {
+      allowanceReader = createAllowanceReader({ ledger: quota, load: options.readAllowance, ...(options.allowanceMinGapMs !== undefined ? { minGapMs: options.allowanceMinGapMs } : {}) });
+      allowanceReader.start();
+    }
+    recordSpineStarted();
+    return current;
+  } catch (error) {
+    // No silent partial spine: nothing of this start stays.
+    current = null;
+    allowanceReader?.stop();
+    allowanceReader = null;
+    hdb.close();
+    recordSpineStartFailed(error, options.dataDir);
+    throw error;
+  }
+}
+
+export function currentRoutingSpine(): RoutingSpine | null {
+  return current;
+}
+
+// ── Hooks ──────────────────────────────────────────────────────────────
+// Each hook is a no-op while the spine is off (it returns `whileOff`) and
+// reads or writes hattera.db through `guarded`, which records every failure
+// in the spine's health (spine-health.ts, GET /api/routing/health, shown at
+// the top of Settings, Model routing). Each use is classified, and the
+// reason is written beside it:
+//
+// - "must": a failure would let a frozen selection or the owner's override
+//   be ignored, or a run go unrecorded. It throws a SpineStoreError, and the
+//   operation fails where its caller shows it (a room turn posts the reason
+//   in its own thread, a turn start fails with it).
+// - "may": bookkeeping that cannot change what model runs. It goes on with
+//   `whileOff` as its fallback; the failure is still recorded.
+//
+// guarded-uses.test.ts fails when a use is added without a classification.
+
+/** A hattera.db read or write behind a "must" hook failed: the operation
+ * fails instead of going on without the spine. */
+export class SpineStoreError extends Error {
+  readonly operation: SpineOperation;
+  constructor(operation: SpineOperation, what: string, cause: unknown) {
+    super(`${what}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = "SpineStoreError";
+    this.operation = operation;
+  }
+}
+
+function guarded<T>(kind: SpineFailureKind, operation: SpineOperation, what: string, whileOff: T, work: (spine: RoutingSpine) => T): T {
+  if (!current) return whileOff;
+  let value: T;
+  try {
+    value = work(current);
+  } catch (error) {
+    const failure = new SpineStoreError(operation, what, error);
+    recordSpineFailure(operation, kind, failure.message);
+    console.error(`[routing-spine] ${failure.message}${kind === "may" ? " (went on without it)" : ""}`);
+    if (kind === "must") throw failure;
+    return whileOff;
+  }
+  recordSpineSuccess(operation);
+  return value;
+}
+
+/** Runtime hook for session.started. May: the record only names the model
+ * that already runs (and books it later); it never chooses one. */
+export function noteSessionStarted(event: SessionStartedModel & { threadId: string; botId?: string }): void {
+  guarded("may", "session-started", `could not record the model of thread ${event.threadId}`, null, (spine) => spine.onSessionStarted(event));
+}
+
+/** Fields for a usage row: none while the spine is off or nothing is known.
+ * May: a usage row booked without its run id and actual model is
+ * bookkeeping; the turn has already run. */
+export function spineUsageFields(threadId: string, botId?: string): UsageRunFields | Record<string, never> {
+  return guarded("may", "usage-fields", `could not read the run of thread ${threadId} for its usage row`, {}, (spine) => spine.usageFields(threadId, botId) ?? {});
+}
+
+/** A thread a delegated run owns keeps the run's frozen selection: nothing
+ * may move it to the bot's model (healThreadModel). Must: answering "no"
+ * when the store cannot be read would let the heal or a fallback move a
+ * delegated run off its frozen selection. */
+export function spineOwnsThread(threadId: string): boolean {
+  return guarded("must", "owns-thread", `could not read the run of thread ${threadId}`, false, (spine) => spine.delegations.owning(threadId) !== null);
+}
+
+/** The spine chooses this turn's model (a delegated run's frozen selection,
+ * the lead's, or, for every bot but the lead, its thread's frozen selection,
+ * A6), so no bot fallback chain or automatic recovery applies.
+ * Must: answering "no" when the store cannot be read would let automatic
+ * recovery move the turn to a backup model. */
+export function spineChoosesTurn(threadId: string, botId: string, chiefBotIds: readonly string[]): boolean {
+  return guarded("must", "selects-turn", `could not read who chooses the model of thread ${threadId}`, false,
+    (spine) => spine.delegations.owning(threadId) !== null || spine.leadTurns.routes(botId, { chiefBotIds: [...chiefBotIds] })
+      || !servesLead(spine, botId, chiefBotIds));
+}
+
+/** P1-17: what a lead's turn runs on (its constant or a backup), or null
+ * when the spine does not choose this turn's model. `pool` syncs and reads
+ * the pool. Must: a lead whose choice cannot be read would otherwise run on
+ * its bot's model in place of the owner's lead selection; the turn fails
+ * and its conversation says why. */
+export function chooseLeadTurn(threadId: string, botId: string, pool: (spine: RoutingSpine) => PoolResponse, chiefBotIds: readonly string[]): LeadTurn | null {
+  return guarded("must", "lead-turn", `could not choose the lead's model for thread ${threadId}`, null,
+    (spine) => spine.leadTurns.forTurn(botId, pool(spine), { chiefBotIds: [...chiefBotIds] }));
+}
+
+/** The line a turn posts in its own conversation when the spine could not
+ * say what model it runs on. */
+export const turnModelFailedText = (botName: string, why: string) =>
+  `${botName}'s turn did not run: Hattera ${why}. ${botName}'s own model was not used in its place; Settings, AI, Model routing shows when this is working again.`;
+
+/** The run id of this worker's live delegated run in the thread, if any.
+ * Must: without it the worker's turn would start as a plain turn, with no
+ * submit_result and nothing recorded on its run. */
+export function delegatedRunFor(threadId: string, botId: string): string | null {
+  return guarded("must", "delegated-run", `could not read the run of thread ${threadId}`, null, (spine) => spine.delegations.live(threadId, botId)?.id ?? null);
+}
+
+/** A delegated thread's worker turn is about to be dispatched. Must: a run
+ * left queued (or waiting) while its turn runs is not recorded as running,
+ * so it would hold no slot and read as never started. */
+export function noteDelegatedRunStarting(threadId: string): void {
+  guarded("must", "run-starting", `could not start the run of thread ${threadId}`, null, (spine) => spine.delegations.starting(threadId));
+}
+
+/** The tokens a turn used, for its delegated run's result. May: a count on
+ * the run; the usage ledger books the same tokens on its own. */
+export function noteRunTokens(threadId: string, botId: string, input: number, output: number): void {
+  guarded("may", "run-tokens", `could not count the tokens of thread ${threadId}`, undefined, (spine) => spine.delegations.noteTokens(threadId, botId, input, output));
+}
+
+/** A delegated worker's turn ended: what the lead reads instead of the raw
+ * reply, a recovery to carry out (P1-16), or null when the thread is no
+ * delegated run. Must: the run's end would not be recorded, and the lead
+ * would read the raw reply as if no run were behind it. The turn has
+ * already ended, so the failure reaches the lead as the run's failed result
+ * instead of a throw at turn end. */
+export function settleDelegatedRun(threadId: string, outcome: WorkerOutcome): Settled | null {
+  try {
+    return guarded("must", "run-settle", `could not finish the run of thread ${threadId}`, null, (spine) => spine.delegations.settle(threadId, outcome));
+  } catch (error) {
+    if (!(error instanceof SpineStoreError)) throw error;
+    return { ok: false, reply: "", failure: `The delegated run's result could not be recorded, so it is not reported as done. ${error.message}` };
+  }
+}
+
+let handoffRunEnded: ((run: Run, sourceStopped: boolean) => void) | null = null;
+
+/** 1b-07: the runtime is told of each run a handoff ended without its turn
+ * running, so a run delegated from a room thread still posts its card.
+ * `sourceStopped`: the turn that queued it did not finish (recordDelegationReceipt). */
+export function onHandoffRunEnded(listener: (run: Run, sourceStopped: boolean) => void): void {
+  handoffRunEnded = listener;
+}
+
+/** A handoff reached a terminal receipt; one that never ran ends its run.
+ * May: the handoff has already ended and its receipt is the lead's answer;
+ * no turn runs on the run, and the boot pass ends a run left open.
+ * `sourceStopped`: the turn that queued it did not finish. */
+export function noteHandoffEnded(handoffId: string, status: string, why: string | undefined, sourceStopped = false): void {
+  const ended = guarded("may", "handoff-ended", `could not end the run of handoff ${handoffId}`, null, (spine) => spine.delegations.handoffEnded(handoffId, status, why));
+  if (ended) handoffRunEnded?.(ended, sourceStopped);
+}
+
+/** Runtime hook for a turn's error. A quota-class error on an engine
+ * instance marks that account limited (until `resetsAt` when the engine
+ * reported one) and asks for a fresh allowance read. A delegated run in the
+ * thread keeps the engine's words, and whether it could not even start
+ * (`setup`), for the failure table (P1-16). May: the turn has already
+ * failed and says so in its thread; settle then classifies the run from the
+ * turn's own failure text, and the allowance reader still learns the limit. */
+export function noteTurnError(error: { instanceId?: string; threadId: string; message: string; resetsAt?: number | null; setup?: boolean }): void {
+  guarded("may", "turn-error", `could not record the error of thread ${error.threadId}`, undefined, (spine) => {
+    spine.delegations.noteError(error.threadId, { message: error.message, setup: error.setup === true });
+    if (!error.instanceId || !isQuotaFailure(error.message)) return;
+    spine.quota.recordLimitError(error.instanceId, { message: error.message, resetsAt: error.resetsAt ?? null });
+    void allowanceReader?.readSoon();
+  });
+}
+
+// Group turns (P1-21). While the spine is off a room turn runs on the bot's
+// default exactly as before and no run is recorded.
+
+/** What the router reads for a bot's own session (A6): the world as it
+ * stands (the pool synced) and the roles. */
+export interface SessionRoute {
+  world(spine: RoutingSpine): RouterWorld;
+  roles(spine: RoutingSpine): readonly RolePolicy[];
+  chiefBotIds: readonly string[];
+}
+
+/** The bot serves the lead role: it keeps its own model (lead.ts), so no
+ * session of its is routed here. */
+const servesLead = (spine: RoutingSpine, botId: string, chiefBotIds: readonly string[]) =>
+  spine.roles.get(LEAD_ROLE, { chiefBotIds: [...chiefBotIds] })?.bots.includes(botId) === true;
+
+/** This bot's frozen selection in the thread: the router's pick at its
+ * first turn there, by its role (the general role when it has none). */
+function freezeSession(spine: RoutingSpine, threadId: string, botId: string, route: SessionRoute): { thread: ThreadSelection; picked: boolean } {
+  return spine.sessionModels.freeze(threadId, botId, () => routeSession(route.world(spine), route.roles(spine), botId));
+}
+
+/** What this bot's turn in the group thread runs on: the owner's override,
+ * else the lead's ask when there is one, else (A6) the bot's frozen
+ * selection in this thread, picked by the router at its first turn here
+ * (the lead keeps its bot's default; always the default while the spine is
+ * off, unless there is an ask: an ask needs the spine). Must: a store that
+ * cannot be read, or a router that cannot pick, throws, so an owner's
+ * override, the lead's ask or the frozen pick is never skipped for the
+ * bot's default; the turn does not run and says why in its thread. */
+export function planRoomTurn(threadId: string, botId: string, botDefault: ModelSelection, route: SessionRoute, leadAsk?: LeadAsk): RoomTurnPlan {
+  if (leadAsk && !current) throw new Error("the routing spine is off");
+  return guarded("must", "room-plan", `could not choose the model of thread ${threadId}`, { selection: { ...botDefault }, source: "bot_default" },
+    (spine) => spine.roomTurns.plan(threadId, botId, servesLead(spine, botId, route.chiefBotIds)
+      ? { kind: "bot_default", selection: botDefault }
+      : { kind: "session", freeze: () => freezeSession(spine, threadId, botId, route).thread }, leadAsk));
+}
+
+/** A6: the model a direct chat's turn runs on, its thread's frozen
+ * selection, picked by the router at the thread's first turn (`picked`).
+ * Null while the spine is off and for a bot that serves the lead role (it
+ * keeps its constant selection, lead.ts). The caller skips a thread a
+ * delegated run owns. Must: a store that cannot be read, or a router that
+ * cannot pick (an empty pool for the tier), throws: the turn fails in its
+ * conversation with the reason and never runs on the bot's own model. */
+export function chooseSessionModel(threadId: string, botId: string, route: SessionRoute): { selection: LeadSelection; picked: boolean; source: ThreadSelection["source"] } | null {
+  return guarded("must", "session-model", `could not choose the model of thread ${threadId}`, null, (spine) => {
+    if (servesLead(spine, botId, route.chiefBotIds)) return null;
+    const { thread, picked } = freezeSession(spine, threadId, botId, route);
+    return { selection: thread.selection, picked, source: thread.source };
+  });
+}
+
+/** A6: what clients show of this bot's thread models: whether its threads
+ * are routed (not for a bot that serves the lead role), each thread's
+ * frozen selection, and the threads a delegated run owns (they show the
+ * run's selection); null while the spine is off. May: a display read; a
+ * turn reads its selection through chooseSessionModel. */
+export function sessionModelsOf(botId: string, chiefBotIds: readonly string[]): { routed: boolean; threads: Map<string, ThreadSelection>; delegated: Set<string> } | null {
+  return guarded("may", "session-models-read", `could not read the thread models of bot ${botId}`, null, (spine) => servesLead(spine, botId, chiefBotIds)
+    ? { routed: false, threads: new Map<string, ThreadSelection>(), delegated: new Set<string>() }
+    : { routed: true, threads: spine.sessionModels.forBot(botId),
+      delegated: new Set(spine.runs.list({ botId, kind: "delegation" }).flatMap((run) => (run.threadId ? [run.threadId] : []))) });
+}
+
+/** A6: the owner switches the model of one thread (the per-thread picker),
+ * one `person` ModelChange of scope thread. Null while the spine is off.
+ * Must: a switch that cannot be recorded is refused, never applied only on
+ * screen. */
+export function setSessionModel(threadId: string, botId: string, selection: LeadSelection, actor: string): ThreadSelection | null {
+  return guarded("must", "session-model-set", `could not save the model of thread ${threadId}`, null, (spine) => spine.sessionModels.setByPerson(threadId, botId, selection, actor));
+}
+
+/** The room turn is dispatched: its run, frozen on the plan's selection,
+ * and the engine session it runs in (its own, keyed by the run id, with
+ * `ownSession`; else none, the thread's), or null while the spine is off.
+ * Must: a store failure throws instead of the turn running unrecorded, on a
+ * selection nothing holds it to. */
+export function startRoomRun(threadId: string, botId: string, plan: RoomTurnPlan, options: { ownSession: boolean }): { runId: string; sessionKey: string | null } | null {
+  if (plan.askNodeId && !current) throw new Error("the routing spine is off");
+  const started = guarded("must", "room-run-start", `could not start the room run of thread ${threadId}`, null, (spine) => {
+    const run = spine.roomTurns.start(threadId, botId, plan, options);
+    return run ? { runId: run.id, sessionKey: run.sessionKey } : null;
+  });
+  // A turn answering a lead's ask (1b-04) must have its run.
+  if (plan.askNodeId && !started) throw new Error(`the lead's ask ${plan.askNodeId} has no model to run on`);
+  return started;
+}
+
+/** The room turn ended with this outcome (and why, when the outcome alone
+ * does not say). May: the turn has already ended, so there is nothing left
+ * to fail; a run left running is ended by the next boot pass. */
+export function endRoomRun(runId: string, outcome: string, reason?: string): void {
+  guarded("may", "room-run-end", `could not end room run ${runId}`, null, (spine) => spine.roomTurns.end(runId, outcome, reason));
+}
+
+/** Per-bot capacity (P1-22): the sessions this bot's running runs hold. A
+ * waiting run holds none. Empty while the spine is off. May: capacity is
+ * read on every admission and status read; a miss can let one more session
+ * start, never change the model any turn runs on. */
+export function runningRunSessions(botId: string): string[] {
+  return guarded("may", "running-sessions", `could not read the running runs of bot ${botId}`, [], (spine) => spine.runs.runningSessions(botId));
+}
+
+/** The selection this bot's room turn runs on: its run's, or null when no
+ * room run is live (or the spine is off). Must: routing reads it as the
+ * requester's selection (vendor neutrality), so the bot's default in its
+ * place could change what model a delegation or an ask is routed to. */
+export function roomRunSelection(threadId: string, botId: string): ModelSelection | null {
+  return guarded("must", "room-run-selection", `could not read the room run of thread ${threadId}`, null, (spine) => spine.roomTurns.liveSelection(threadId, botId));
+}
+
+/** roomRunSelection for a usage row of this bot's room turn. May: the turn
+ * has run; a row booked to the bot's default is bookkeeping. */
+export function roomRunUsageSelection(threadId: string, botId: string): ModelSelection | null {
+  return guarded("may", "room-usage-selection", `could not read the room run of thread ${threadId} for its usage row`, null, (spine) => spine.roomTurns.liveSelection(threadId, botId));
+}
+
+export function stopRoutingSpine(): void {
+  const spine = current;
+  current = null;
+  recordSpineStopped();
+  allowanceReader?.stop();
+  allowanceReader = null;
+  spine?.waiter.stop();
+  spine?.hdb.close();
+}
+
+function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, waiter: RunWaiter, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels): RoutingSpine {
+  // The latest session answer per bot and thread, so a turn with no run
+  // (an owner's chat) still books the model it ran on. In memory only: a
+  // restarted server learns it again from the next session.started.
+  const sessions = new Map<string, ActualModel>();
+  const key = (threadId: string, botId: string | undefined) => `${botId ?? ""}\u0000${threadId}`;
+  const roomThreadRuns = createRoomThreadRuns(hdb.db);
+  return {
+    hdb,
+    runs,
+    pool,
+    roles,
+    routeDecisions,
+    delegations,
+    quota,
+    headroom: routerHeadroom(quota, () => roles.leadAccounts()),
+    modelChanges,
+    waiter,
+    leadTurns: createLeadTurns({ roles, quota, modelChanges }),
+    roomTurns,
+    roomThreads,
+    roomThreadRuns,
+    roomAsks,
+    roomDiscussions,
+    sessionModels,
+    onSessionStarted(event) {
+      const actual = actualModelOf(event);
+      sessions.set(key(event.threadId, event.botId), actual);
+      const run = event.botId ? runs.liveRunFor(event.threadId, event.botId) : null;
+      return run ? runs.recordActual(run.id, actual) : null;
+    },
+    forgetRoom(groupId, threadIds) {
+      inTransaction(hdb.db, () => {
+        const threads = new Set([...threadIds, ...roomThreads.forRoom(groupId).map((record) => record.threadId)]);
+        for (const threadId of threads) {
+          roomDiscussions.forget(threadId);
+          roomThreadRuns.forget(threadId);
+          roomThreads.forget(threadId);
+        }
+      });
+    },
+    usageFields(threadId, botId) {
+      const run = botId ? runs.liveRunFor(threadId, botId) : null;
+      if (run) return { runId: run.id, actualModel: run.actualModel, actualSource: run.actualSource };
+      const session = sessions.get(key(threadId, botId));
+      return session ? { ...session } : null;
+    },
+  };
+}

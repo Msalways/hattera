@@ -17,6 +17,8 @@ import { FolderIcon, NewThreadButton } from "./BotProjects";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { attentionJumpAction, attentionOwnerName, AttentionThreadRows, crossBotAttentionThreads, threadsWhenTreeHidden, type AttentionThread } from "./SidebarBotActivity";
 import { formatUpdatedAt, orderedThreadList, threadByline, threadRecency, threadUpdatedLabel, useRelativeNow } from "./SidebarThreadRow";
+import { ClosedThreadList, NewRoomThreadForm, roomThreadFields, roomThreadsErrorOf, ThreadKindChip } from "./TaskCardPanel";
+import type { RoomThreadKind } from "../../shared/routing";
 
 /** Click-to-switch used to close this menu immediately, which unmounted the
  * row before a double-click (or right-click) could start a rename. Linger
@@ -77,7 +79,7 @@ function TaskUsage({ usage }: { usage: Task["usage"] }) {
   );
 }
 
-type PickerTask = Pick<Task, "threadId" | "title" | "createdAt" | "updatedAt" | "pinned" | "busy" | "activity" | "unread" | "projectId" | "openedBy" | "closedBy" | "archivedAt" | "snoozedUntil" | "waitingForTeammates"> & { usage?: Task["usage"] };
+type PickerTask = Pick<Task, "threadId" | "title" | "createdAt" | "updatedAt" | "pinned" | "busy" | "activity" | "unread" | "projectId" | "openedBy" | "closedBy" | "archivedAt" | "snoozedUntil" | "waitingForTeammates"> & { usage?: Task["usage"]; kind?: RoomThreadKind };
 
 /** The full picker searches both thread titles and their project names.
  * Legacy/orphaned project IDs remain visible under Ungrouped. */
@@ -102,6 +104,9 @@ function ConversationTaskPicker({
   onPin,
   attention,
   onAttentionJump,
+  closed,
+  roomThreadsGroupId,
+  roomThreadsError,
 }: {
   threadId: string;
   tasks: PickerTask[];
@@ -115,8 +120,15 @@ function ConversationTaskPicker({
   onPin?: (threadId: string, pinned: boolean) => void;
   attention?: AttentionThread[];
   onAttentionJump?: (entry: AttentionThread) => void;
+  /** Task threads (phase 1b): closed room threads, listed apart. */
+  closed?: PickerTask[];
+  /** Task threads: the room a "New task thread" form creates in. */
+  roomThreadsGroupId?: string;
+  /** Task threads: why the room's thread kinds could not be read. */
+  roomThreadsError?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [creatingRoomThread, setCreatingRoomThread] = useState(false);
   const motion = useMenuMotion(open);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -359,7 +371,7 @@ function ConversationTaskPicker({
                       className="min-w-0 flex-1 text-left"
                       title={t("task.renameHint")}
                     >
-                      <div dir="auto" className="truncate text-[13px] text-ink">{task.title}</div>
+                      <div className="flex min-w-0 items-center gap-1.5"><span dir="auto" className="truncate text-[13px] text-ink">{task.title}</span>{task.kind && <ThreadKindChip kind={task.kind} />}</div>
                       <div className="text-[11px] text-ink-secondary">
                         {task.activity === "waiting-on-you" ? `${t("task.waiting")} · ` : task.waitingForTeammates ? `${t("task.waitingOnTeammate")} · ` : task.busy ? `${t("chat.activity.working")} · ` : task.unread ? `${t("task.unread")} · ` : ""}
                         <TaskUpdatedTime task={task} now={now} />
@@ -414,6 +426,14 @@ function ConversationTaskPicker({
               );
             })}
           </div>
+          {roomThreadsError && <p role="alert" className="border-t border-hairline/30 px-3 py-1.5 text-[11.5px] text-danger">{roomThreadsError}</p>}
+          {closed && <ClosedThreadList tasks={closed} activeThreadId={threadId} onSwitch={(id) => { if (id !== threadId) onSwitch(id); closeMenu(); }} />}
+          {roomThreadsGroupId && (creatingRoomThread
+            ? <NewRoomThreadForm groupId={roomThreadsGroupId} onDone={() => setCreatingRoomThread(false)} />
+            : <button type="button" onClick={() => { clearDismiss(); setCreatingRoomThread(true); }}
+              className="mt-1 flex w-full items-center gap-2 border-t border-hairline/40 px-3 py-2 text-left text-[13px] text-ink hover:bg-raised/50">
+              <Plus size={13} className="text-ink-secondary" /> {t("room.threads.new.button")}
+            </button>)}
           {bot ? <NewThreadButton bot={bot} onCreated={closeMenu} className="mt-1 w-full rounded-none border-t border-hairline/40" /> : <button
             type="button"
             onClick={() => {
@@ -486,16 +506,22 @@ export function TaskPicker({ bot }: { bot: Bot }) {
  * transcript is the private bot-to-bot exchange rather than user work. */
 export function GroupTaskPicker({ group }: { group: Group }) {
   const { dispatch } = useStore();
-  const tasks = useMemo(() => {
-    return (group.tasks ?? []).map((task) => ({
-      ...task,
-      busy: Boolean(task.working || task.busyBotId),
-    }));
+  // Task threads (phase 1b): each task carries its kind and status only
+  // while the server has them on; closed threads are listed apart.
+  const { tasks, closed, recorded } = useMemo(() => {
+    const all = (group.tasks ?? []).map((task) => {
+      const fields = roomThreadFields(task);
+      return { ...task, busy: Boolean(task.working || task.busyBotId), ...(fields ? { kind: fields.kind } : {}), closed: fields?.status === "closed", recorded: fields !== null };
+    });
+    return { tasks: all.filter((task) => !task.closed), closed: all.filter((task) => task.closed), recorded: all.some((task) => task.recorded) };
   }, [group.tasks]);
+  const roomThreadsError = roomThreadsErrorOf(group);
   return (
     <ConversationTaskPicker
       threadId={group.threadId}
       tasks={orderedThreadList(tasks)}
+      {...(recorded ? { closed: orderedThreadList(closed), ...(window.ogb?.remoteClient?.active === true ? {} : { roomThreadsGroupId: group.id }) } : {})}
+      {...(roomThreadsError ? { roomThreadsError } : {})}
       busy={false}
       onNew={() => dispatch({ type: "newGroupTask", groupId: group.id })}
       onSwitch={(threadId) => dispatch({ type: "switchGroupTask", groupId: group.id, threadId })}

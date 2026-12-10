@@ -88,6 +88,9 @@ import { ApprovalCard } from "./ApprovalCard";
 import { QuestionCard } from "./QuestionCard";
 import { Composer } from "./Composer";
 import { ChatErrorBanner, ChatNotice } from "./ChatErrorBanner";
+import { ModelChoiceNotice } from "./ModelChoiceNotice";
+import { modelChoiceNeeded } from "../../shared/wire";
+import { threadModelRouted } from "../../shared/thread-model";
 import { ChatFindBar } from "./ChatFindBar";
 import { ReplyQuote } from "./ReplyQuote";
 import { ConnectorCard } from "./ConnectorCard";
@@ -1744,6 +1747,10 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
           composer so the transcript stays in view. In the dock, so the
           transcript pad grows with it. */}
       <LiveCallBar bot={bot} />
+      {/* A conversation whose model the router picks (A6) needs no model of the bot's own. */}
+      {canWrite !== false && modelChoiceNeeded(bot.modelSelection) && !threadModelRouted(profile, bot.threadId) && (
+        <ModelChoiceNotice botName={bot.name} onChoose={() => dispatch({ type: "toggleSettings", open: true, section: "model", botId: bot.id })} />
+      )}
       {canWrite === false ? (
         <NewConversationInstead onNew={() => dispatch({ type: "newTask", botId: bot.id })} />
       ) : (

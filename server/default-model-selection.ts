@@ -1,4 +1,5 @@
 import type { EffortLevel, EngineAccess, ModelCatalog, ModelSelection, ProviderSnapshot } from "./contracts.ts";
+import type { CatalogState, PoolEntryStatus, PoolKey } from "../shared/routing.ts";
 
 export interface SelectableInstance {
   instanceId: string;
@@ -8,6 +9,8 @@ export interface SelectableInstance {
   capabilities?: { effortLevels?: readonly EffortLevel[]; modelVariants?: boolean };
   access?: EngineAccess;
   enabled?: boolean;
+  /** What the last catalog probe gave (P1-19); absent where nobody read it. */
+  catalog?: CatalogState | null;
 }
 
 /** What an enrolled organisation adds to the choice. Both are omitted (or
@@ -17,10 +20,17 @@ export interface DefaultSelectionContext {
   company?: (instanceId: string) => boolean;
   /** Why the organisation's desktop policy refuses an instance for bots. */
   refusal?: (instance: SelectableInstance) => string | undefined;
+  /** The owner's model pool (routing spine on, P1-05). Without it there is no
+   * owner order to choose by. */
+  pool?: OwnerPool | null;
 }
 
-const claudeFirst = (instances: readonly SelectableInstance[]) =>
-  instances.find((instance) => instance.driverKind === "claudeAgent") ?? instances[0];
+/** What the choice reads from the pool: its tiers in the owner's order and
+ * each entry's tier and status. */
+export interface OwnerPool {
+  tiers(): string[];
+  get(key: PoolKey): { tier: string; status: PoolEntryStatus } | null;
+}
 
 /** Installed and waiting on a sign-in. A custom endpoint brings its own
  * credential, so its sign-in state does not count. */
@@ -43,9 +53,19 @@ const defaultModel = (instance: SelectableInstance) => instance.models.default.t
  *
  * A saved choice is intentional: an unavailable provider or removed model
  * sends new bots to setup instead of silently changing their provider.
- * Without one, an engine that can run a turn now wins (Claude first), then the
- * first available one. On an enrolled desktop a working personal engine
- * still beats a Company one, so billing stays the person's explicit choice. */
+ * Without one, the engines that can run a turn now are the candidates, else
+ * the available ones. On an enrolled desktop a working personal engine still
+ * beats a Company one, so billing stays the person's explicit choice.
+ *
+ * No engine is ever ranked by its name (invariant 1). With the owner's pool,
+ * the candidates follow pool order (ownerOrder), then their configured
+ * order. Without a pool there is no owner order: one candidate is the
+ * choice, and with several, setup asks. The configured order is not an
+ * owner order without a pool: the default fleet's order is the product's
+ * own list of engine ids, so choosing by it would rank engines by name.
+ * "Setup asks" is the empty selection, a state of its own
+ * (modelChoiceNeeded in shared/wire.ts): turns refuse it with
+ * MODEL_CHOICE_NEEDED and the app asks the owner for a model. */
 export function selectDefaultModelSelection(
   instances: readonly SelectableInstance[],
   preferred?: ModelSelection,
@@ -77,10 +97,29 @@ export function selectDefaultModelSelection(
   const ready = available.filter((instance) => readyToRun(instance, context));
   const company = context.company;
   const personal = company && instances.some((instance) => company(instance.instanceId))
-    ? claudeFirst(ready.filter((instance) => !company(instance.instanceId)))
-    : undefined;
-  const pick = personal ?? claudeFirst(ready) ?? claudeFirst(available);
+    ? ready.filter((instance) => !company(instance.instanceId))
+    : [];
+  const candidates = personal.length ? personal : ready.length ? ready : available;
+  const ordered = context.pool ? ownerOrder(candidates, context.pool) : candidates;
+  const pick = context.pool || ordered.length === 1 ? ordered[0] : undefined;
   return { instanceId: pick?.instanceId ?? "", model: pick ? defaultModel(pick) : "" };
+}
+
+/** Pool order: by the position of the tier holding each engine's default
+ * model in the owner's tier list; an engine whose model is not in the pool
+ * yet comes after those that are, and one the owner removed is left out.
+ * Equal positions keep the given (configured) order. */
+function ownerOrder(instances: readonly SelectableInstance[], pool: OwnerPool): SelectableInstance[] {
+  const tiers = pool.tiers();
+  return instances
+    .map((instance, index) => ({ instance, index, entry: pool.get({ instanceId: instance.instanceId, model: defaultModel(instance), variant: "" }) }))
+    .filter(({ entry }) => entry?.status !== "removed_by_owner")
+    .map(({ instance, index, entry }) => {
+      const position = entry ? tiers.indexOf(entry.tier) : -1;
+      return { instance, index, position: position < 0 ? tiers.length : position };
+    })
+    .sort((a, b) => a.position - b.position || a.index - b.index)
+    .map(({ instance }) => instance);
 }
 
 /** Complete a new bot's selection with the workspace's new-bot effort. An

@@ -1,7 +1,7 @@
 {
   "name": "hattera",
   "private": true,
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "A local-first chat app for running a team of AI agents.",
   "homepage": "https://github.com/Msalways/hattera",
   "repository": {
@@ -34,6 +34,7 @@
     "storage:pg:migrate": "node --experimental-strip-types server/postgres-migrate.ts",
     "mcp": "node --experimental-strip-types scripts/mcp-server.ts",
     "control:hattera": "node --experimental-strip-types scripts/control-hattera.ts",
+    "measure:routing": "node --experimental-strip-types scripts/measure-routing.ts",
     "verify:hattera": "node --experimental-strip-types scripts/verify-hattera-app.ts",
     "test:e2e": "node --experimental-strip-types scripts/verify-hattera-e2e.ts",
     "eval": "node --experimental-strip-types evals/runners/run-evals.ts",
@@ -88,6 +89,7 @@
     "hattera": "node --experimental-strip-types server/hattera.ts",
     "build:icons": "node scripts/build-hattera-icons.mjs",
     "check:brand": "node scripts/check-hattera-brand.mjs",
+    "check:model-literals": "node scripts/check-model-literals.mjs",
     "control:omb": "node --experimental-strip-types scripts/control-hattera.ts"
   },
   "dependencies": {

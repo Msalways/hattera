@@ -39,10 +39,19 @@ export interface RuntimeEventBase {
   synthetic?: boolean;
 }
 
+/** `engine`: the engine's own message named the model. `switch_ack`: the
+ * engine accepted an explicit model switch without echoing the model, which
+ * is then the id that was sent. `requested`: no engine answer; `model` is a
+ * copy of what was asked, or absent. */
+export type SessionModelSource = "engine" | "switch_ack" | "requested";
+
 export type RuntimeEvent = RuntimeEventBase &
   (
     | {
         type: "session.started"; sessionId: string | null; model?: string | null;
+        /** Where `model` came from (rnd/spikes/SP-3-actual-model.md). Absent
+         * from a driver that does not say: read it as `requested`. */
+        modelSource?: SessionModelSource;
         /** the provider refused the turn's resumeCursor and this new session
          * was started from the turn's recoveryText */
         rebuilt?: boolean;
@@ -189,7 +198,10 @@ export type RuntimeEvent = RuntimeEventBase &
     // longer on this Cloud, paused for now, or too little left for this
     // request); its engine stops offering itself only when used up or gone
     // (server/cloud-credit-provider.ts).
-    | { type: "runtime.error"; message: string; setup?: boolean; terminal?: boolean; claudeUpdate?: boolean; trialCredit?: "used_up" | "ended" | "paused" | "too_low" }
+    // `quotaResetsAt`: the account's usage limit refused the turn and the
+    // engine reported when that window resets (epoch milliseconds); the
+    // quota ledger keeps the account limited until then (P1-12).
+    | { type: "runtime.error"; message: string; setup?: boolean; terminal?: boolean; claudeUpdate?: boolean; trialCredit?: "used_up" | "ended" | "paused" | "too_low"; quotaResetsAt?: number }
     /** Something the person should know that did not fail the turn — for
      * example, a saved model the engine no longer offers was replaced. */
     | { type: "runtime.notice"; message: string }

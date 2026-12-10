@@ -12,6 +12,8 @@ import { handleToolCall, request, validateBaseUrl } from "./mcp-server.ts";
 import { launchUi, runControlOmbUi } from "./testing/control-hattera-ui.ts";
 import { removeTempDir, waitForExit } from "../server/testing/cleanup.ts";
 import { freePortBlock } from "../server/testing/ports.ts";
+import { waitForServerReady } from "../server/testing/server-ready.ts";
+import { STATIC_CLAUDE_MODELS } from "../server/drivers/claude.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 /** Deterministic name for the seeded starter bot of a verification fixture,
@@ -19,6 +21,10 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
  * that collides with the starter (#1257). */
 export const FIXTURE_STARTER_BOT_NAME = "Fixture Starter";
 const FAKE_CLI = join(ROOT, "server", "testing", "fake-claude-cli.ts");
+/** Fake engines a fixture may run beside the fake Claude. */
+export const FIXTURE_ENGINES = ["codex", "cline", "opencode", "qwen", "grok", "kimi", "droid", "gemini", "grok-api", "antigravity"] as const;
+export type FixtureEngine = (typeof FIXTURE_ENGINES)[number];
+
 // `ui` verbs never discover anything: each takes the handle its launch printed.
 const MUTATING = new Set([
   "new-bot", "new-channel", "send", "send-channel", "interrupt", "set-model", "edit",
@@ -81,7 +87,9 @@ mutating (an explicit --url or OPENMAUSBOT_URL/OMB_PORT is required):
 ${HELP_UI}
 
 isolated fixture:
-  node --experimental-strip-types scripts/control-hattera.ts launch
+  node --experimental-strip-types scripts/control-hattera.ts launch [--routing-spine] [--engines ${FIXTURE_ENGINES.join(",")}]
+    --routing-spine turns on features.routingSpine (model pool, roles, runs);
+    --engines adds fake engines beside the fake Claude.
 
 Output is JSON. launch and ui launch own a temporary fake-engine server until interrupted.`;
 
@@ -322,6 +330,33 @@ export async function runControlOmb(
   throw new ControlOmbError(`unknown command ${JSON.stringify(command)}`, "run control-hattera help");
 }
 
+/** What `launch` sets up beyond the plain fixture. */
+export interface LaunchOptions {
+  /** features.routingSpine in the fixture's config.json. */
+  routingSpine: boolean;
+  engines: FixtureEngine[];
+}
+
+/** `launch [--routing-spine] [--engines a,b]`, strictly: an unknown flag or
+ * engine is refused rather than ignored. */
+export function parseLaunchOptions(args: string[]): LaunchOptions {
+  const values = parse("launch", args, { "routing-spine": { type: "boolean" }, engines: { type: "string" } });
+  if (values.url !== undefined) throw new ControlOmbError("launch starts its own fixture; it takes no --url");
+  const engines: FixtureEngine[] = [];
+  if (values.engines !== undefined) {
+    const names = required(values.engines, "--engines").split(",").map((name) => name.trim()).filter(Boolean);
+    if (!names.length) throw new ControlOmbError("--engines needs at least one fake engine");
+    for (const name of names) {
+      if (!(FIXTURE_ENGINES as readonly string[]).includes(name)) {
+        throw new ControlOmbError(`unknown fake engine "${name}"`, `choose from ${FIXTURE_ENGINES.join(", ")}`);
+      }
+      if (engines.includes(name as FixtureEngine)) throw new ControlOmbError(`fake engine "${name}" is named more than once`);
+      engines.push(name as FixtureEngine);
+    }
+  }
+  return { routingSpine: values["routing-spine"] === true, engines };
+}
+
 export interface VerificationServer {
   info: { url: string; pid: number; dataDir: string; logPath: string };
   fixtureDumpPath: string;
@@ -443,9 +478,11 @@ export async function launchVerificationServer(
   enterprise?: { dir: string; licenseKey: string },
   room?: { scripted: boolean },
   /** Optional repository-owned fake providers for multi-engine setup checks. */
-  extraProviders: Array<"codex" | "cline" | "opencode" | "qwen" | "grok" | "kimi" | "droid" | "gemini" | "grok-api" | "antigravity"> = [],
+  extraProviders: FixtureEngine[] = [],
   /** Programmatic tests only: an owned loopback Boat provider, never a live account. */
   boatFixtureApi?: string,
+  /** Server features the fixture's config.json turns on. */
+  features: { routingSpine?: boolean } = {},
 ): Promise<VerificationServer> {
   if (boatFixtureApi) {
     if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(boatFixtureApi)) {
@@ -474,6 +511,11 @@ export async function launchVerificationServer(
   const logPath = join(evidenceDir, `server-${Date.now()}-${process.pid}.log`);
   writeFileSync(join(dataDir, "config.json"), JSON.stringify({
     ...(boatFixtureApi ? { box: { token: "box_verification_fixture" } } : {}),
+    // With several engines ready and no saved choice, new bots wait for the
+    // person to choose (P1-10: no engine wins by its name). A fixture with
+    // extra engines saves its default the way a person would: the fake Claude.
+    ...(extraProviders.length ? { defaultModelSelection: { instanceId: "claude", model: STATIC_CLAUDE_MODELS.default } } : {}),
+    ...(features.routingSpine ? { features: { routingSpine: true } } : {}),
     instances: {
       ...(extraProviders.includes("codex") ? { codex: {
         driver: "codex", displayName: "Verification Codex", config: { cli: fileURLToPath(new URL("../server/testing/fake-codex-app-server.ts", import.meta.url)) },
@@ -539,29 +581,21 @@ export async function launchVerificationServer(
   });
   closeSync(log);
 
-  const deadline = Date.now() + (process.platform === "win32" ? 60_000 : 20_000);
+  // Ready when it answers health, failed when it exits first: no clock of
+  // our own, which only measured how loaded the machine was
+  // (server/testing/server-ready.ts). The caller's signal (Ctrl-C, a test's
+  // own budget) is what stops a server that never answers.
   try {
-    for (;;) {
-      if (signal?.aborted) throw new ControlOmbError("verification launch cancelled");
-      if (child.exitCode !== null || child.signalCode !== null) {
-        throw new Error(`verification server exited before it was ready; see ${logPath}`);
-      }
-      try {
-        const timeout = AbortSignal.timeout(1_000);
-        const response = await fetch(`${url}/api/health`, {
-          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-        });
-        const body = response.ok ? await response.json() as { app?: string } : null;
-        if (body?.app === "openmausbot") break;
-      } catch {
-        // The server is still starting.
-      }
-      if (Date.now() >= deadline) throw new Error(`verification server did not become ready; see ${logPath}`);
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    }
+    await waitForServerReady(child, url, {
+      name: "verification server",
+      signal,
+      output: () => `see ${logPath}`,
+      accept: async (response) => response.ok && (await response.json() as { app?: string }).app === "openmausbot",
+    });
   } catch (error) {
     await waitForExit(child, { signal: "SIGTERM" });
     await removeTempDir(dataDir);
+    if (signal?.aborted) throw new ControlOmbError("verification launch cancelled");
     throw error;
   }
 
@@ -572,24 +606,20 @@ export async function launchVerificationServer(
   // deterministic for every suite built on this launcher; identity remains
   // the honest comparison in tests either way.
   try {
-    // Seeding is part of launch, not a one-second health probe. First-run
-    // filesystem work can exceed a second on Windows; keep the launch deadline.
-    const timeout = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
-    const list = await fetch(`${url}/api/bots`, {
-      headers: { origin: url },
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    });
+    // Seeding is part of launch, not a one-second health probe: first-run
+    // filesystem work can exceed a second on Windows, so it gets no clock of
+    // its own either, only the caller's signal.
+    const list = await fetch(`${url}/api/bots`, { headers: { origin: url }, signal });
     const body = list.ok ? await list.json() as { bots?: Array<{ id: string }> } : null;
     const seeded = body?.bots;
     if (!Array.isArray(seeded) || seeded.length !== 1) {
       throw new Error(`verification fixture did not seed exactly one starter bot; see ${logPath}`);
     }
-    const renameTimeout = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
     const rename = await fetch(`${url}/api/bots/${seeded[0].id}/profile`, {
       method: "PATCH",
       headers: { "content-type": "application/json", origin: url },
       body: JSON.stringify({ name: FIXTURE_STARTER_BOT_NAME }),
-      signal: signal ? AbortSignal.any([signal, renameTimeout]) : renameTimeout,
+      signal,
     });
     if (!rename.ok) throw new Error(`verification starter rename failed (${rename.status}); see ${logPath}`);
   } catch (error) {
@@ -637,6 +667,7 @@ async function main() {
     return;
   }
   if (command === "launch") {
+    const options = parseLaunchOptions(process.argv.slice(3));
     requireForegroundTerminal("launch");
     const startup = new AbortController();
     const cancelStartup = () => startup.abort();
@@ -644,12 +675,13 @@ async function main() {
     process.once("SIGTERM", cancelStartup);
     let session: VerificationServer;
     try {
-      session = await launchVerificationServer(process.env, startup.signal);
+      session = await launchVerificationServer(process.env, startup.signal, undefined, undefined, undefined, undefined,
+        options.engines, undefined, { routingSpine: options.routingSpine });
     } finally {
       process.removeListener("SIGINT", cancelStartup);
       process.removeListener("SIGTERM", cancelStartup);
     }
-    process.stdout.write(`${JSON.stringify({ ok: true, ...session.info }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ ok: true, ...session.info, routingSpine: options.routingSpine, engines: ["claude", ...options.engines] }, null, 2)}\n`);
     await new Promise<void>((resolve) => {
       let stopping = false;
       const stop = () => {

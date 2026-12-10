@@ -2,9 +2,11 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { launchVerificationServer, runControlOmb, verificationServerEnvironment } from "../scripts/control-hattera.ts";
 import { waitForExit } from "./testing/cleanup.ts";
+import { waitForServerReady } from "./testing/server-ready.ts";
+import { STATIC_CLAUDE_MODELS } from "./drivers/claude.ts";
 
 const primary = { instanceId: "opencodeGo", model: "fixture/recovery" };
 const backup = { instanceId: "claude", model: "claude-sonnet-5" };
@@ -25,9 +27,36 @@ async function withRecoveryFixture(
     backupPrompts: () => any[];
     backupReceipt: () => { argv: string[]; prompt: unknown; systemPrompt: string };
     dataDir: string; failureFile: string; gateFile: string; evidence: unknown[];
+    waitFor: (what: string, check: () => boolean) => Promise<void>;
   }) => Promise<void>,
 ) {
-  const fixture = await launchVerificationServer({}, undefined, undefined, undefined, undefined,
+  // Waits below watch files and the server, with no clock of their own: the
+  // test's timeout is the one budget. When it fires, this stops them, so the
+  // finally block still stops both servers before the next test starts.
+  const stop = new AbortController();
+  let cleanedUp = () => {};
+  const cleaned = new Promise<void>((resolve) => { cleanedUp = resolve; });
+  onTestFinished(async () => { stop.abort(); await cleaned; });
+  const waitFor = async (what: string, check: () => boolean) => {
+    while (!check()) {
+      if (stop.signal.aborted) throw new Error(`stopped waiting: ${what}`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  };
+  try {
+    await runRecoveryFixture(options, check, stop.signal, waitFor);
+  } finally {
+    cleanedUp();
+  }
+}
+
+async function runRecoveryFixture(
+  options: Parameters<typeof withRecoveryFixture>[0],
+  check: Parameters<typeof withRecoveryFixture>[1],
+  signal: AbortSignal,
+  waitFor: (what: string, check: () => boolean) => Promise<void>,
+) {
+  const fixture = await launchVerificationServer({}, signal, undefined, undefined, undefined,
     options.scripted ? { scripted: true } : undefined);
   const { dataDir, url, logPath } = fixture.info;
   const failureFile = join(dataDir, "startup-failure.json");
@@ -77,6 +106,10 @@ async function withRecoveryFixture(
       FAKE_CLAUDE_MODE: options.backupFails ? "not-logged-in" : "happy",
     };
     config.automaticRecovery = { enabled: options.enabled !== false, backup };
+    // Four engines are ready now and none is ranked by its name (P1-10):
+    // the fixture saves its default the way a person would, as
+    // launchVerificationServer does when it adds engines: the fake Claude.
+    config.defaultModelSelection = { instanceId: "claude", model: STATIC_CLAUDE_MODELS.default };
     writeFileSync(configPath, JSON.stringify(config));
     const log = openSync(logPath, "a", 0o600);
     server = spawn(process.execPath, ["--experimental-strip-types", fileURLToPath(new URL("./index.ts", import.meta.url))], {
@@ -84,11 +117,16 @@ async function withRecoveryFixture(
       env: verificationServerEnvironment({}, dataDir, Number(new URL(url).port)), stdio: ["ignore", log, log],
     });
     closeSync(log);
-    await expect.poll(async () => {
-      try { return (await fetch(url + "/api/health", { signal: AbortSignal.timeout(1_000) })).ok; } catch { return false; }
-    }, { timeout: 20_000 }).toBe(true);
-    // Armed once the server is up: the failure is the turns' to meet, not the
-    // model discovery the server runs while it starts.
+    await waitForServerReady(server, url, { signal, output: () => `see ${logPath}` });
+    // The failure is the turns' to meet, not the model discovery the server
+    // runs while it starts. That discovery runs behind listen: on a slow
+    // start both fixtures were still probing when health answered, and one
+    // armed by then took the failure at its own initialize (held there by the
+    // gate), so the turn, which waits for that read, never started. Armed
+    // once each fixture's probe has passed initialize (its session/new).
+    await waitFor("both primary fixtures' model discovery", () => new Set(jsonLines(rpcFile)
+      .filter((call) => call.method === "session/new" && String(call.cwd ?? "").endsWith(CATALOG_PROBE_FOLDER))
+      .map((call) => call.pid)).size >= 2);
     writeFileSync(failureFile, JSON.stringify(options.error ?? transient));
     await check({
       api, control, calls: () => turnCalls(rpcFile), backupPrompts: () => jsonLines(backupFile),
@@ -96,7 +134,7 @@ async function withRecoveryFixture(
         const { argv, prompt, systemPrompt } = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8"));
         return { argv, prompt, systemPrompt };
       },
-      dataDir, failureFile, gateFile, evidence,
+      dataDir, failureFile, gateFile, evidence, waitFor,
     });
   } finally {
     evidence.push({ calls: jsonLines(rpcFile), backupPrompts: jsonLines(backupFile) });
@@ -303,12 +341,12 @@ it("stops after one failed backup instead of looping between engines", async () 
 }, 90_000);
 
 it.each(["Stop", "new message"])("does not recover a superseded turn after %s", async (action) => {
-  await withRecoveryFixture({ gated: true }, async ({ api, control, calls, backupPrompts, failureFile, gateFile }) => {
+  await withRecoveryFixture({ gated: true }, async ({ api, control, calls, backupPrompts, failureFile, gateFile, waitFor }) => {
     const { bot } = await control("new-bot", "--name", "Respect changed intent");
     const threadId = bot.activeTaskId;
     await api("PATCH", `/api/bots/${bot.id}/tasks/${threadId}`, { modelSelection: primary, updateBotDefault: true });
     const pendingSend = control("send", "--bot", bot.id, "--task", threadId, "--text", "SUPERSEDED_WORK_5U");
-    await expect.poll(() => calls().some((call) => call.method === "initialize"), { timeout: 20_000 }).toBe(true);
+    await waitFor("the turn's initialize", () => calls().some((call) => call.method === "initialize"));
     if (action === "Stop") await control("interrupt", "--bot", bot.id, "--task", threadId);
     else await control("send", "--bot", bot.id, "--task", threadId, "--text", "NEW_INTENT_6V");
     // The process already holds the first failure. A new process will work;
@@ -318,7 +356,8 @@ it.each(["Stop", "new message"])("does not recover a superseded turn after %s", 
     await pendingSend;
     if (action === "Stop") await control("send", "--bot", bot.id, "--task", threadId, "--text", "NEW_INTENT_6V");
     const state = async () => (await api("GET", "/api/bots")).bots.find((entry: any) => entry.id === bot.id);
-    await expect.poll(() => calls().filter((call) => call.method === "session/prompt.result").length, { timeout: 20_000 }).toBe(1);
+    await waitFor("the new intent's prompt result", () => calls().some((call) => call.method === "session/prompt.result"));
+    expect(calls().filter((call) => call.method === "session/prompt.result")).toHaveLength(1);
     expect((await control("wait", "--bot", bot.id, "--task", threadId, "--timeout", "30")).status).toBe("settled");
     expect(backupPrompts()).toHaveLength(0);
     expect((await state()).tasks.find((task: any) => task.threadId === threadId)).toMatchObject({ modelSelection: primary, busy: false });

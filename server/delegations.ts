@@ -23,6 +23,7 @@ import { peerApprovalFailure, requestPeerApproval, type ApprovalBus, type PeerAp
 import { OUTSIDE, workOriginSchema, type WorkOrigin } from "./peer-provenance.ts";
 import { canAccessTeam, peerAllowed } from "./peer-roster.ts";
 import { type BotRecord, type GroupRecord, type Message, type Store } from "./store.ts";
+import { noteHandoffEnded } from "./routing/spine.ts";
 
 export interface DelegationItem {
   toBotId: string;
@@ -55,6 +56,10 @@ export interface DelegationItem {
   /** Where the sender's work started, from the harness's records at queue
    * time. Absent (older queues) is outside. */
   origin?: WorkOrigin;
+  /** A delegated run the lead started from a room task thread (1b-07): the
+   * thread shows `announce` as its start line and gets the run's result
+   * card, and nothing of the exchange is mirrored into a channel. */
+  roomThreadRun?: { announce: string };
 }
 
 /** Starts a drained handoff's turn on its target. `message` is the sender's
@@ -172,8 +177,10 @@ function saveReceipts(): void {
 }
 
 /** Record one terminal outcome. Newest first; pruned by count and age so the
- * drawer can never grow without bound. */
-export function recordDelegationReceipt(receipt: Omit<DelegationReceipt, "finishedAt"> & { finishedAt?: number }): void {
+ * drawer can never grow without bound. `sourceStopped`: the handoff was
+ * discarded because the turn that queued it did not finish (the person's
+ * Stop, or a failure); its requester is not woken for it. */
+export function recordDelegationReceipt(receipt: Omit<DelegationReceipt, "finishedAt"> & { finishedAt?: number }, sourceStopped = false): void {
   const now = Date.now();
   const bounded: DelegationReceipt = {
     id: receipt.id,
@@ -192,6 +199,8 @@ export function recordDelegationReceipt(receipt: Omit<DelegationReceipt, "finish
     .filter((existing) => now - existing.finishedAt <= RECEIPT_MAX_AGE_MS)
     .slice(0, MAX_RECEIPTS);
   saveReceipts();
+  // A delegated run (P1-08) whose handoff ended without its turn running ends too.
+  noteHandoffEnded(bounded.id, bounded.status, bounded.result, sourceStopped);
 }
 
 export function findDelegationReceipt(id: string): DelegationReceipt | null {
@@ -306,6 +315,7 @@ export function _loadPending(): void {
         }
         if (item.oneWay === true) loaded.oneWay = true;
         if (item.completionOwner === "external") loaded.completionOwner = "external";
+        if (typeof item.roomThreadRun?.announce === "string") loaded.roomThreadRun = { announce: item.roomThreadRun.announce };
         const origin = workOriginSchema.safeParse(item.origin);
         if (origin.success) loaded.origin = origin.data;
         return [loaded];
@@ -425,7 +435,9 @@ export function queueDelegation(
     // settled at birth: queueing is the whole act. Left open, the chip
     // would spin until the transcript is closed — the chat never patches it
     tool: {
-      name: openedThread
+      name: item.roomThreadRun
+        ? item.roomThreadRun.announce
+        : openedThread
         ? `Opened thread #${openedThread.title} on ${target.name}`
         : `Delegated to @${target.name}${item.reason ? `: ${item.reason}` : ""}`,
       ok: true,
@@ -688,7 +700,7 @@ export function discardDelegations(bus: CommsBus, threadId: string): void {
       toBotName: bus.store.bot(item.toBotId)?.name ?? item.toBotId,
       status: "dropped",
       result: "the delegating turn did not finish",
-    });
+    }, true);
   }
   if (!dropped.length) return;
   const from =
@@ -841,7 +853,7 @@ async function processOne(
   const originatingGroup =
     (item.originatingGroupId ? bus.store.group(item.originatingGroupId) : undefined) ??
     (sourceThreadId ? bus.store.groupByThread(sourceThreadId) : undefined);
-  const channel = item.oneWay ? undefined : getOrCreateChannel(bus.store, sender, target, originatingGroup);
+  const channel = item.oneWay || item.roomThreadRun ? undefined : getOrCreateChannel(bus.store, sender, target, originatingGroup);
   if (channel) mirrorExchange(bus, sender, target, item.message, channel, sourceThreadId);
   // Every shape gets its note from the harness at dispatch (runTarget),
   // which knows whether the sender was unattended; a classic handoff also

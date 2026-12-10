@@ -192,9 +192,10 @@ function GroupCall({ group, members }: { group: Group; members: Bot[] }) {
     speaker.stop();
     setSpeakingMemberId(null);
     allowBargeIn.current = true;
-    if (wasBusy) dispatch({ type: "interruptGroup", groupId: group.id });
+    // The call talks in the thread it shows; Stop names that thread.
+    if (wasBusy) dispatch({ type: "interruptGroup", groupId: group.id, threadId: group.threadId });
     listen();
-  }, [dispatch, group.id, listen]);
+  }, [dispatch, group.id, group.threadId, listen]);
 
   useEffect(() => {
     alive.current = true;

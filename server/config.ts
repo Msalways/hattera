@@ -344,6 +344,18 @@ const featureConfigSchema = z.object({
    * read by assignment instead of per-workspace copies. Off until
    * explicitly enabled — see skillsLibraryEnabled. */
   skillsLibrary: z.boolean().optional(),
+  /** Hattera v2 routing spine (hattera.db, runs, pool, router). Off until
+   * explicitly enabled, so a live upgrade can be turned back; see
+   * routingSpineEnabled. */
+  routingSpine: z.boolean().optional(),
+  /** Phase 1b task threads: room threads with a kind, status and task card,
+   * and the lead's thread tools. Effective only while routingSpine is on;
+   * see taskThreadsEnabled. */
+  taskThreads: z.boolean().optional(),
+  /** P1-22 fallback, for one release: restores the one-turn-per-bot guard
+   * (a room turn holds the bot, a busy bot waits in rooms) and room turns in
+   * the thread's session. Off by default; see legacyBotLockEnabled. */
+  legacyBotLock: z.boolean().optional(),
 });
 /** First-run progress. Kept in the workspace config rather than a browser so
  * it survives cleared site data and is shared by every paired client. Hint
@@ -662,7 +674,7 @@ export interface AppConfig {
    * seats shared by all conversations, with per-thread affinity (#1654). */
   localVm?: { mode?: "shared" | "per-bot" | "pool"; maxInstances?: number; idleTimeoutMinutes?: number };
   /** Opt-in product experiments. Every flag defaults to disabled. */
-  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean };
+  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; taskThreads?: boolean; legacyBotLock?: boolean };
   /** First-run progress; see onboardingConfigSchema. */
   onboarding?: { completedAt?: string; version?: number; outcome?: "finished" | "skipped"; reelSeen?: boolean; hintsSeen?: string[]; firstTurnAt?: string };
   /** Named browser sessions any bot can be pointed at. */
@@ -939,6 +951,32 @@ export function llmThreadTitlesEnabled(cfg: AppConfig): boolean {
 export function skillsLibraryEnabled(cfg: AppConfig): boolean {
   return cfg.features?.skillsLibrary === true;
  }
+
+/** Opt-in Hattera v2 routing spine: hattera.db in the data folder and the
+ * routing records kept there. Off unless enabled by hand in config.json
+ * (`{"features": {"routingSpine": true}}`) and the server restarted; while
+ * off, nothing opens or creates hattera.db and every turn routes as before. */
+export function routingSpineEnabled(cfg: AppConfig): boolean {
+  return cfg.features?.routingSpine === true;
+}
+
+/** Phase 1b task threads (`{"features": {"routingSpine": true, "taskThreads":
+ * true}}`): room threads have a kind, a status and a task card, and the lead
+ * gets its thread tools. The records live in hattera.db, so the flag takes
+ * effect only while the routing spine is on; off, every room behaves as it
+ * does after phase 1. */
+export function taskThreadsEnabled(cfg: AppConfig): boolean {
+  return routingSpineEnabled(cfg) && cfg.features?.taskThreads === true;
+}
+
+/** The P1-22 fallback flag (`{"features": {"legacyBotLock": true}}`), kept
+ * for one release. On: one turn per bot across rooms and direct chats, as
+ * before P1-22. Off (the default): a lock per engine session and a per-bot
+ * capacity, which needs the routing spine's runs; with the spine off the old
+ * guard applies whatever this says. */
+export function legacyBotLockEnabled(cfg: AppConfig): boolean {
+  return cfg.features?.legacyBotLock === true;
+}
 
 /** What each engine is launched with, as far as a config write can change
  * it: its instance config (driver, settings, and the credentials

@@ -39,7 +39,7 @@ import type {
   StdioMcpSpec,
   SteerOutcome,
 } from "../contracts.ts";
-import { newEventId, newId } from "../contracts.ts";
+import { newEventId, newId, sessionKeyOf } from "../contracts.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, readCodexModelCatalog, STATIC_CODEX_MODELS } from "./codex-catalog.ts";
 import { codexLocalProviderArgs } from "./local-inject.ts";
 import { augmentedPath, splitCliString } from "../env-path.ts";
@@ -846,6 +846,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       // now rather than after the full wait.
       const stopSignal = new AbortController();
       const { threadId } = turn;
+      // The app-server process and its stop handle belong to the session, so
+      // two keys on one thread run side by side and stop separately.
+      const key = sessionKeyOf(turn);
       // Direct adapter callers predating the per-bot selector retain the
       // instance's legacy fullAuto setting. Harness turns always send an
       // explicit mode, which takes precedence.
@@ -858,7 +861,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         }
       }
       let autoAcceptPermissions = approvalMode === "full";
-      if (active.has(threadId)) throw new Error("a turn is already running on this thread");
+      if (active.has(key)) throw new Error("a turn is already running in this session");
       const turnId = newId();
       // a retry relaunches the whole app-server; the backoff is scaled down in
       // tests so a fake's transient failures don't stall real seconds
@@ -1163,8 +1166,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         for (const p of rpcPending.values()) p.reject(new Error("turn settled"));
         rpcPending.clear();
         const complete = () => {
-          if (active.get(threadId)?.stop !== stop) return;
-          active.delete(threadId);
+          if (active.get(key)?.stop !== stop) return;
+          active.delete(key);
           emit({ ...base(threadId, turnId), type: "turn.completed", ok, stopReason, cost: null, ...(state.usage ? { usage: state.usage } : {}) });
         };
         completeStoppedTurn = complete;
@@ -1781,7 +1784,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         void settle(false, "exit_before_result");
       });
 
-      active.set(threadId, { stop, turnId, asks, steer: steerActiveTurn });
+      active.set(key, { stop, turnId, asks, steer: steerActiveTurn });
       // Relaunching the app-server is still the same logical turn. Keep the
       // active process current on every attempt, but announce the turn once.
       if (attempt === 0) emit({ ...base(threadId, turnId), type: "turn.started" });
@@ -1925,6 +1928,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             }
             approvalParams = withResolvedSandbox(approvalParams, resumed);
             codexThreadId = resumed?.thread?.id ?? cursor;
+            startedModel = typeof resumed?.model === "string" && resumed.model ? resumed.model : null;
             resumedNativeThread = true;
           } catch (error) {
             const failure = classifyResumeFailure({
@@ -1970,7 +1974,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           }
           approvalParams = withResolvedSandbox(approvalParams, started);
           codexThreadId = started?.thread?.id ?? null;
-          startedModel = started?.model ?? null;
+          startedModel = typeof started?.model === "string" && started.model ? started.model : null;
         }
         if (!codexThreadId) throw new Error("Codex did not return a native thread id");
         const { deliverVolatile, hadVolatile, commitVolatile } = await syncCodexInstructions(
@@ -1992,7 +1996,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             promptText,
           );
         }
-        emit({ ...base(threadId, turnId), type: "session.started", sessionId: codexThreadId, model: startedModel ?? turn.model ?? null, ...(rebuiltFromReplay ? { rebuilt: true } : {}) });
+        emit({ ...base(threadId, turnId), type: "session.started", sessionId: codexThreadId, model: startedModel ?? turn.model ?? null, modelSource: startedModel ? "engine" : "requested", ...(rebuiltFromReplay ? { rebuilt: true } : {}) });
         if (rebuiltFromReplay) emit({ ...base(threadId, turnId), type: "runtime.notice", message: rebuiltSessionNotice("Codex") });
         const turnInput = [
           ...(promptText ? [{ type: "text" as const, text: promptText }] : []),
@@ -2184,7 +2188,21 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     adapter: {
       provider: DRIVER_KIND,
       capabilities: {
-        sessionModelSwitch: "unsupported",
+        // The app-server protocol takes `model` (and `effort`) on turn/start,
+        // sticky for later turns; no provider change and no clearing back to
+        // the default (TurnStartParams, rust-v0.160.1). This driver itself
+        // switches by thread/resume with `model` each turn. Nothing branches
+        // on this flag; it feeds the capability registry only.
+        sessionModelSwitch: "in-session",
+        provenance: {
+          sessionModelSwitch: {
+            source: "protocol-schema",
+            liveCheck: "pending",
+            ref: "codex app-server TurnStartParams model/effort at rust-v0.160.1; Hattera v2 spike SP-2 (owner live check not run)",
+          },
+        },
+        // Turns need a Codex sign-in (device code or ChatGPT plan login).
+        login: "account",
         // A guest's turn runs with no environment and the shell off (guestConfined).
         guestTurns: "confined",
         queueing: true,
@@ -2202,21 +2220,21 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         strictResume: true,
       },
       sendTurn,
-      interruptTurn: async (threadId) => {
-        await active.get(threadId)?.stop();
+      interruptTurn: async (key) => {
+        await active.get(key)?.stop();
       },
-      steer: async (threadId, text) => {
-        const turn = active.get(threadId);
+      steer: async (key, text) => {
+        const turn = active.get(key);
         return turn?.steer ? await turn.steer(text) : "refused";
       },
-      respondToRequest: async (threadId, requestId, decision) => {
-        const turn = active.get(threadId);
+      respondToRequest: async (key, requestId, decision) => {
+        const turn = active.get(key);
         const finish = turn?.asks.get(requestId);
         if (!finish) return "unavailable"; // settled, timed out, or turn gone
         finish(decision.behavior, decision.message, "user");
         return decision.behavior === "allow" ? "allowed-once" : decision.behavior === "answer" ? "answered" : "rejected";
       },
-      hasSession: (threadId) => active.has(threadId),
+      hasSession: (key) => active.has(key),
       stopAll: async () => {
         await Promise.all([...active.values()].map(({ stop }) => stop()));
       },

@@ -3,6 +3,8 @@ import vm from "node:vm";
 import ts from "typescript";
 import { expect, it } from "vitest";
 import { changedInstanceIds, engineLaunches } from "./config.ts";
+import { RoomClaims } from "./room-claims.ts";
+import { roomThreadIds } from "./room-thread-address.ts";
 
 // Execute the actual cleanup functions without importing runtime.ts, which would
 // start a server. State and adapters are synthetic; this is an ownership-race
@@ -23,15 +25,30 @@ function section(start: string, end: string) {
   if (from < 0 || to <= from) throw new Error(`Cleanup test section moved: ${start}`);
   return source.slice(from, to);
 }
+// A stopped room turn hands the room's busyBotId mirror to its remaining
+// speaker and releases the bot's claim on the thread (P1-22, 1b): both
+// cleanups below call these, so they run as the real code too.
+const roomTurnRelease = [
+  section("/** A speaker of the room, for its room-level busyBotId mirror", "/** The central runtime fold"),
+  section("function releaseRoomTurn(", "function hasDirectDispatch("),
+];
 const code = ts.transpileModule([
+  ...roomTurnRelease,
   section("async function interruptDirectThread(", "/** Stop left teammates"),
   section("function releaseTurnResources(", "async function bindTurnComputer("),
   section("async function stopCompanyInstances(", "async function persistProviderInstance("),
 ].join("\n"), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
 const reloadProvidersCode = ts.transpileModule(
-  section("/** The engine a bot's process in a conversation runs on", "// Config writes replace the engines they change."),
+  [...roomTurnRelease, section("/** The engine a bot's process in a conversation runs on", "// Config writes replace the engines they change.")].join("\n"),
   { compilerOptions: { target: ts.ScriptTarget.ESNext } },
 ).outputText;
+
+/** Each room's speaker holds its claim on the room's thread, as a started room turn does. */
+function roomClaimsFor(rooms: Map<string, { botId: string }>) {
+  const claims = new RoomClaims();
+  for (const [threadId, room] of rooms) claims.claim(room.botId, threadId);
+  return claims;
+}
 
 function deferred() {
   let resolve!: () => void;
@@ -43,7 +60,8 @@ type Bot = { id: string; busy: boolean; modelSelection: { instanceId: string } }
 type Speaker = { botId: string; name: string };
 function fixture(kind: "direct" | "group", threadIds = ["first"]) {
   const bots = new Map<string, Bot>(), tasks = new Map<string, { threadId: string; busy: boolean }>();
-  const groups = new Map<string, { id: string; busyBotId: string | null }>();
+  const groups = new Map<string, { id: string; threadId: string; busyBotId: string | null }>();
+  const roomClaims = new RoomClaims();
   const owners = new Map<string, Owner>(), generations = new Map<string, string>();
   const directBots = new Map<string, Bot>(), speakers = new Map<string, Speaker>();
   const vmLeases = new Map<string, object>(), approvals = new Set<string>(), screens = new Set<string>(), watched = new Set<string>();
@@ -64,7 +82,10 @@ function fixture(kind: "direct" | "group", threadIds = ["first"]) {
     owners.set(threadId, { threadId, generation: `company-${threadId}` });
     generations.set(threadId, `company-${threadId}`);
     if (kind === "direct") directBots.set(threadId, bot);
-    else { speakers.set(threadId, { botId: threadId, name: "Company turn" }); groups.set(threadId, { id: threadId, busyBotId: threadId }); }
+    else {
+      speakers.set(threadId, { botId: threadId, name: "Company turn" }); groups.set(threadId, { id: threadId, threadId, busyBotId: threadId });
+      roomClaims.claim(threadId, threadId);
+    }
     vmLeases.set(threadId, {}); approvals.add(threadId); screens.add(threadId); watched.add(threadId);
     autoVmClaims.set(threadId, { owner: { threadId, generation: `company-${threadId}` } });
     started.set(threadId, deferred()); interrupted.set(threadId, deferred());
@@ -79,6 +100,7 @@ function fixture(kind: "direct" | "group", threadIds = ["first"]) {
       get bots() { return [...bots.values()]; },
       tasks: (botId: string) => kind === "direct" ? [tasks.get(botId)] : [],
       bot: (botId: string) => bots.get(botId), groupByThread: (threadId: string) => groups.get(threadId),
+      group: (groupId: string) => groups.get(groupId),
       taskByThread: (_botId: string, threadId: string) => tasks.get(threadId),
       appendMessage: (threadId: string) => messages.push(threadId),
       setTaskActivity: (_botId: string, threadId: string) => { tasks.get(threadId)!.busy = false; },
@@ -91,6 +113,7 @@ function fixture(kind: "direct" | "group", threadIds = ["first"]) {
       interruptCalls.push(threadId); started.get(threadId)!.resolve(); return interrupted.get(threadId)!.promise;
     } } }) },
     turnResourceOwners: owners, directTurnGenerationByThread: generations, directTurnBots: directBots, groupSpeakers: speakers,
+    roomClaims, roomThreadIds,
     directRequestOwners: new Map(),
     autoVmClaims,
     turnResources: { release() {} }, settlingResourceOwners: new Map(), turnComputerResources: new Map(), teamComputerTurns: new Map(),
@@ -131,7 +154,10 @@ function fixture(kind: "direct" | "group", threadIds = ["first"]) {
       owners.set(threadId, { threadId, generation: `personal-${threadId}` });
       generations.set(threadId, `personal-${threadId}`);
       if (kind === "direct") directBots.set(threadId, bot);
-      else if (replaceSpeaker) speakers.set(threadId, { botId: threadId, name: "Personal turn" });
+      else {
+        if (replaceSpeaker) speakers.set(threadId, { botId: threadId, name: "Personal turn" });
+        roomClaims.claim(threadId, threadId);
+      }
       vmLeases.set(threadId, {}); approvals.add(threadId); screens.add(threadId); watched.add(threadId);
       autoVmClaims.set(threadId, { owner: { threadId, generation: `personal-${threadId}` } });
     },
@@ -407,11 +433,13 @@ function reloadFixture() {
       taskByThread: (_botId: string, threadId: string) => threads.find(thread => thread.threadId === threadId),
       appendMessage: (threadId: string, message: { tool: { name: string } }) => log.push(`message:${threadId}:${message.tool.name}`),
       setTaskActivity: (_botId: string, threadId: string) => { threads.find(thread => thread.threadId === threadId)!.busy = false; },
-      groupByThread: (threadId: string) => rooms.has(threadId) ? { id: `group-${threadId}` } : undefined,
+      groupByThread: (threadId: string) => rooms.has(threadId) ? { id: `group-${threadId}`, threadId } : undefined,
+      group: (groupId: string) => rooms.has(groupId.replace(/^group-/, "")) ? { id: groupId, threadId: groupId.replace(/^group-/, "") } : undefined,
       patchGroup() {}, setActivity() {},
     },
     threadBusy: (_botId: string, threadId: string) => threads.find(thread => thread.threadId === threadId)!.busy,
-    groupSpeakers: new Map([...rooms].map(([threadId, room]) => [threadId, { botId: room.botId }])), turnResourceOwners: new Map(threads.map(thread => [thread.threadId, { threadId: thread.threadId, generation: `gen-${thread.threadId}` }])),
+    groupSpeakers: new Map([...rooms].map(([threadId, room]) => [threadId, { botId: room.botId }])),
+    roomClaims: roomClaimsFor(rooms), roomThreadIds, turnResourceOwners: new Map(threads.map(thread => [thread.threadId, { threadId: thread.threadId, generation: `gen-${thread.threadId}` }])),
     providerAuthSessions: { clearInstance: (id: string) => log.push(`auth:${id}`) },
     bus: { detach: (id: string) => log.push(`detach:${id}`), attach: (instances: Array<{ instanceId: string }>) => log.push(`attach:${instances.map(instance => instance.instanceId)}`) },
     registry: {

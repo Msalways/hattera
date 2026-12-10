@@ -133,6 +133,33 @@ describe("bot draft dialog", () => {
     expect(fixture.setDraft.mock.calls[0]![0].bot.modelSelection).toEqual(selection);
   });
 
+  it("asks for a model while the draft has none (several engines ready, none chosen)", () => {
+    fixture.ready = true;
+    const result = render();
+    expect(result.html).toContain("data-model-choice-needed");
+    expect(result.html).toContain("No model is chosen for this bot yet.");
+    const choose = result.nodes.find(node => node.type === "button" && Children.toArray(node.props.children).includes("Choose a model"));
+    expect(choose).toBeDefined();
+    // Create stays the last action: choosing is asked for, never forced.
+    expect(result.nodes.filter(node => node.type === "button").at(-1)).not.toBe(choose);
+    // A template's empty model means "the workspace default at creation".
+    expect(render(true).html).not.toContain("data-model-choice-needed");
+  });
+
+  it("asks for no model while model routing picks each conversation's model (A6)", async () => {
+    fixture.ready = true;
+    const store = await import("@/state/store");
+    const before = store.initialState.config;
+    (store.initialState as { config: unknown }).config = { ...before, features: { ...before?.features, routingSpine: true } };
+    try {
+      const result = render();
+      expect(result.html).not.toContain("data-model-choice-needed");
+      expect(result.html).not.toContain("No model is chosen for this bot yet.");
+    } finally {
+      (store.initialState as { config: unknown }).config = before;
+    }
+  });
+
   it("can cancel a loading draft without creating or deleting a bot", () => {
     const result = render();
     result.nodes.find(node => node.type === "button" && node.props["aria-label"] === "Close")!.props.onClick!();

@@ -20,13 +20,12 @@ import { execCli, killCliTree, spawnCli } from "../../procs.ts";
  * exactly what broke bots when Zen retired `x-preview-f-free`. */
 const NO_MODELS: ModelCatalog = { default: "", options: [] };
 
-/** The last catalog each OpenCode binary reported, so a failed refresh keeps
- * a usable picker and the setup check needs no process of its own. */
-const lastSuccessfulCatalog = new Map<string, ModelCatalog>();
 /** Zen prices from `models --verbose` (V1): cost 0 means free. V2 prints no
  * metadata, so an id ending in `-free` is the fallback signal. */
 const freeModels = new Set<string>();
 const paidModels = new Set<string>();
+/** Zen's per-million-token prices for paid models, when V1 printed them. */
+const paidPrices = new Map<string, { input: number; output: number }>();
 
 // OpenCode's first ACP session can take over a minute on a 0.1 CPU host.
 const DISCOVERY_TIMEOUT_MS = 180_000;
@@ -95,6 +94,7 @@ interface ParsedModels {
   options: ModelCatalog["options"];
   free: string[];
   paid: string[];
+  prices: Map<string, { input: number; output: number }>;
 }
 
 /** Parse the metadata printed by `opencode models --verbose` (V1 only).
@@ -107,6 +107,7 @@ function parseOpenCodeModels(stdout: string): ParsedModels {
   const options: ModelCatalog["options"] = [];
   const free: string[] = [];
   const paid: string[] = [];
+  const prices = new Map<string, { input: number; output: number }>();
   const seen = new Set<string>();
   let slug: string | null = null;
   let jsonLines: string[] = [];
@@ -134,6 +135,7 @@ function parseOpenCodeModels(stdout: string): ParsedModels {
       : null;
     if (cost && typeof cost.input === "number" && typeof cost.output === "number") {
       (cost.input === 0 && cost.output === 0 ? free : paid).push(slug);
+      if (cost.input > 0 || cost.output > 0) prices.set(slug, { input: cost.input, output: cost.output });
     }
     const name = typeof record.name === "string" && record.name.trim()
       ? record.name.trim()
@@ -151,10 +153,16 @@ function parseOpenCodeModels(stdout: string): ParsedModels {
         )).map(([id]) => ({ id, label: labelForModel(id) }))
       : undefined;
     seen.add(slug);
+    const local = localModelRecord(record);
+    // OpenCode names the provider serving each model: the record's
+    // providerID, and the header's `providerID/modelID` form itself. A
+    // model on this machine is the person's own setup, so no vendor.
+    const vendor = local ? "" : typeof record.providerID === "string" && record.providerID.trim() ? record.providerID.trim() : provider;
     options.push({
       id: slug,
       label: `${providerLabel(provider)} · ${name}`,
-      ...(localModelRecord(record) ? { custom: true, loaded: true } : {}),
+      ...(local ? { custom: true, loaded: true } : {}),
+      ...(vendor ? { vendor } : {}),
       ...(contextWindow ? { contextWindow } : {}),
       ...(variants ? { variants } : {}),
     });
@@ -171,18 +179,34 @@ function parseOpenCodeModels(stdout: string): ParsedModels {
     if (slug) jsonLines.push(line);
   }
   flush();
-  return { options, free, paid };
+  return { options, free, paid, prices };
 }
 
-function rememberPrices(parsed: Pick<ParsedModels, "free" | "paid">) {
+function rememberPrices(parsed: Pick<ParsedModels, "free" | "paid" | "prices">) {
   for (const id of parsed.free) {
     freeModels.add(id);
     paidModels.delete(id);
+    paidPrices.delete(id);
   }
   for (const id of parsed.paid) {
     paidModels.add(id);
     freeModels.delete(id);
+    const price = parsed.prices.get(id);
+    if (price) paidPrices.set(id, price);
+    else paidPrices.delete(id);
   }
+}
+
+/** What each model costs, as far as OpenCode said (isFreeOpenCodeModel): free,
+ * or metered with Zen's price when V1 printed one. A model it said nothing
+ * about carries no price. */
+function withPrices(options: ModelCatalog["options"]): ModelCatalog["options"] {
+  return options.map((option) => {
+    if (isFreeOpenCodeModel(option.id)) return { ...option, price: { basis: "free" as const } };
+    if (!paidModels.has(option.id)) return option;
+    const usdPerMTok = paidPrices.get(option.id);
+    return { ...option, price: { basis: "metered" as const, ...(usdPerMTok ? { usdPerMTok } : {}) } };
+  });
 }
 
 /** The `models --verbose` inventory as a catalog (V1). Discovery prefers the
@@ -192,7 +216,7 @@ export function parseOpenCodeModelsOutput(stdout: string): ModelCatalog | null {
   const parsed = parseOpenCodeModels(stdout);
   if (!parsed.options.length) return null;
   rememberPrices(parsed);
-  return { default: preferredOpenCodeModel(parsed.options.map((option) => option.id)), options: parsed.options };
+  return { default: preferredOpenCodeModel(parsed.options.map((option) => option.id)), options: withPrices(parsed.options) };
 }
 
 /** The catalog OpenCode itself offers a session, from the `model` select in
@@ -221,7 +245,9 @@ export function catalogFromOpenCodeSession(result: unknown): { options: ModelCat
     // provider comes from the id either way.
     const raw = names.get(id)?.trim() ?? "";
     const name = (raw.includes("/") ? raw.slice(raw.indexOf("/") + 1) : raw).trim() || labelForModel(id.slice(separator + 1));
-    return { id, label: `${providerLabel(id.slice(0, separator))} · ${name}` };
+    // The value is OpenCode's own `providerID/modelID` reference.
+    const vendor = id.slice(0, separator);
+    return { id, label: `${providerLabel(vendor)} · ${name}`, ...(vendor ? { vendor } : {}) };
   });
   return options.length
     ? { options, current: typeof (model as any).currentValue === "string" ? (model as any).currentValue : null }
@@ -385,7 +411,8 @@ export async function probeOpenCodeSession(
 }
 
 /** Ask the same OpenCode binary that will run ACP for its effective catalog.
- * The ACP session lists the models this environment actually offers. Run
+ * The ACP session lists the models this environment actually offers. Throws
+ * with a reason when OpenCode gives no list at all. Run
  * only one OpenCode process at a time: simultaneous probes compete for the
  * tiny CPU on free hosts and can both time out. OpenCode 1's verbose listing
  * is a fallback when ACP cannot answer; OpenCode 2 rejects that flag. */
@@ -402,21 +429,27 @@ export async function discoverOpenCodeModels(
   }
   let catalog: ModelCatalog | null = live && {
     default: preferredOpenCodeModel(live.options.map((option) => option.id), live.current),
-    options: live.options,
+    options: withPrices(live.options),
   };
   if (!catalog && !timedOut) {
-    try { catalog = parseOpenCodeModelsOutput(await runOpenCodeModelsVerbose(cli, environment)); } catch { /* keep last good list */ }
+    try { catalog = parseOpenCodeModelsOutput(await runOpenCodeModelsVerbose(cli, environment)); } catch { /* reported below */ }
   }
-  if (!catalog) return lastSuccessfulCatalog.get(cli) ?? NO_MODELS;
-  lastSuccessfulCatalog.set(cli, catalog);
+  // No answer is a failed probe, said as such (P1-19): the driver keeps the
+  // instance's last usable list and shows why it could not refresh it. The
+  // CLI's own output is never echoed into Settings.
+  if (!catalog) {
+    throw new Error(timedOut
+      ? `OpenCode did not list its models within ${DISCOVERY_TIMEOUT_MS / 1000} seconds.`
+      : `OpenCode could not list its models. Run \`${cli} models\` on the server to see why.`);
+  }
   return catalog;
 }
 
 export function resetOpenCodeModelCache() {
   discoveryFolder = null;
-  lastSuccessfulCatalog.clear();
   freeModels.clear();
   paidModels.clear();
+  paidPrices.clear();
 }
 
 /** Compatibility export for older tests/imports while the product migrates
@@ -827,6 +860,8 @@ const support = (loadCatalog: OpenCodeCatalogLoader): AcpSupport => ({
   // unavailable, which says nothing about whether sign-in is required.
   // Account errors are reported from the actual turn instead.
   isAuthenticated: async () => true,
+  // Same fact as isAuthenticated above: nothing to sign in to first.
+  login: "none",
   classifyError: classifyOpenCodeError,
   describeAccountError: describeOpenCodeAccountError,
   resolveModels: async (environment, config) => mergeLocalInject(

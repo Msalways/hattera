@@ -7,6 +7,13 @@
 // whose session may answer the cards raised in that thread
 // (server/index.ts cardAnswerRefusal). A thread with no entry names nobody,
 // and then anyone who may chat may answer, as before.
+//
+// It also names who opened each room, by the room's id (A4), under the file's
+// `rooms` key: on a Cloud home that person may rename the room, and the
+// room's opener counts as a starter of each of its threads. A room is never
+// looked up through whichever of its threads is shown. Rooms opened before
+// openers were kept by room take the person of the thread they opened with
+// (adoptRoomOpeners), once.
 import { readFileSync } from "node:fs";
 
 import { writeFileAtomic } from "./atomic.ts";
@@ -18,6 +25,9 @@ const MAX_ENTRIES = 50_000;
 
 export class ThreadStarters {
   private readonly starters = new Map<string, string>();
+  private readonly rooms = new Map<string, string>();
+  /** The file already keeps rooms by id: nothing left to adopt. */
+  private roomsKept = false;
   private readonly file: string;
 
   constructor(file: string) {
@@ -32,6 +42,39 @@ export class ThreadStarters {
     for (const [threadId, person] of Object.entries(raw)) {
       if (THREAD.test(threadId) && typeof person === "string" && KEY.test(person)) this.starters.set(threadId, person);
     }
+    const rooms = (raw as Record<string, unknown>).rooms;
+    if (rooms && typeof rooms === "object" && !Array.isArray(rooms)) {
+      this.roomsKept = true;
+      for (const [roomId, person] of Object.entries(rooms)) {
+        if (THREAD.test(roomId) && typeof person === "string" && KEY.test(person)) this.rooms.set(roomId, person);
+      }
+    }
+  }
+
+  /** Who opened the room, when a signed-in person can be named. */
+  roomOpener(roomId: string): string | undefined {
+    return this.rooms.get(roomId);
+  }
+
+  /** Record once; a room keeps the person who opened it. */
+  setRoomOpener(roomId: string, person: string | undefined): void {
+    if (!person || !KEY.test(person) || !THREAD.test(roomId) || this.rooms.has(roomId)) return;
+    this.rooms.set(roomId, person);
+    while (this.rooms.size > MAX_ENTRIES) this.rooms.delete(this.rooms.keys().next().value!);
+    this.save();
+  }
+
+  /** Once, for a file written before rooms were kept by id: each room's
+   * opener is the person of the thread it opened with (its oldest thread),
+   * as recorded when the room was made. Later boots keep what this wrote. */
+  adoptRoomOpeners(rooms: ReadonlyArray<{ id: string; openedWith: string | undefined }>): void {
+    if (this.roomsKept) return;
+    this.roomsKept = true;
+    for (const room of rooms) {
+      const person = room.openedWith ? this.starters.get(room.openedWith) : undefined;
+      if (person && THREAD.test(room.id) && !this.rooms.has(room.id)) this.rooms.set(room.id, person);
+    }
+    this.save();
   }
 
   get(threadId: string): string | undefined {
@@ -65,7 +108,13 @@ export class ThreadStarters {
       this.starters.set(threadId, to);
       moved.push(threadId);
     }
-    if (moved.length) writeFileAtomic(this.file, JSON.stringify(Object.fromEntries(this.starters)) + "\n", { mode: 0o600 });
+    let roomsMoved = false;
+    for (const [roomId, person] of this.rooms) {
+      if (person === to || !move(person)) continue;
+      this.rooms.set(roomId, to);
+      roomsMoved = true;
+    }
+    if (moved.length || roomsMoved) writeFileAtomic(this.file, this.serialized(), { mode: 0o600 });
     return moved;
   }
 
@@ -74,10 +123,21 @@ export class ThreadStarters {
     if (!person || !KEY.test(person) || !THREAD.test(threadId) || this.starters.has(threadId)) return;
     this.starters.set(threadId, person);
     while (this.starters.size > MAX_ENTRIES) this.starters.delete(this.starters.keys().next().value!);
+    this.save();
+  }
+
+  /** `rooms` is written once rooms are kept by id (adopted or recorded),
+   * even empty, so the one-time adoption never runs again. */
+  private serialized(): string {
+    const rooms = this.roomsKept || this.rooms.size ? { rooms: Object.fromEntries(this.rooms) } : {};
+    return JSON.stringify({ ...Object.fromEntries(this.starters), ...rooms }) + "\n";
+  }
+
+  private save(): void {
     try {
-      writeFileAtomic(this.file, JSON.stringify(Object.fromEntries(this.starters)) + "\n", { mode: 0o600 });
+      writeFileAtomic(this.file, this.serialized(), { mode: 0o600 });
     } catch (error) {
-      // Kept in memory for this run; after a restart the thread names nobody.
+      // Kept in memory for this run; after a restart the thread or room names nobody.
       console.warn(`thread starters: could not save ${this.file}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }

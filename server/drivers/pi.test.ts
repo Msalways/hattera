@@ -40,9 +40,14 @@ describe("parsePiCatalog", () => {
     const catalog = parsePiCatalog(MODELS_LINE + "\n");
     expect(catalog.default).toBe("ollama-cloud/glm-5.2");
     expect(catalog.options).toEqual([
-      { id: "ollama-cloud/glm-5.2", label: "glm-5.2", custom: true, provider: "ollama-cloud" },
-      { id: "openai/gpt-4o", label: "GPT-4o", custom: true, provider: "openai" },
+      { id: "ollama-cloud/glm-5.2", label: "glm-5.2", custom: true, provider: "ollama-cloud", vendor: "ollama-cloud" },
+      { id: "openai/gpt-4o", label: "GPT-4o", custom: true, provider: "openai", vendor: "openai" },
     ]);
+  });
+
+  it("reports each model's vendor from pi's own provider field (A2)", () => {
+    const catalog = parsePiCatalog(MODELS_LINE + "\n");
+    expect(catalog.options.map((option) => option.vendor)).toEqual(["ollama-cloud", "openai"]);
   });
 
   it("uses the fallback default when the response omits one and a settings file is absent", () => {
@@ -270,8 +275,8 @@ describe("PiDriver catalog (fake CLI)", () => {
   it("probes the live catalog and flags every option custom", async () => {
     const catalog = await fetchPiModels(FAKE_CLI, { PATH: process.env.PATH ?? "", HOME: join(tmpdir(), "omb-pi-no-settings") });
     expect(catalog.options).toEqual([
-      { id: "ollama-cloud/glm-5.2", label: "glm-5.2", custom: true, provider: "ollama-cloud" },
-      { id: "openai/gpt-4o", label: "gpt-4o", custom: true, provider: "openai" },
+      { id: "ollama-cloud/glm-5.2", label: "glm-5.2", custom: true, provider: "ollama-cloud", vendor: "ollama-cloud" },
+      { id: "openai/gpt-4o", label: "gpt-4o", custom: true, provider: "openai", vendor: "openai" },
     ]);
     // no ~/.pi/agent/settings.json in the throwaway home → first option wins
     expect(catalog.default).toBe("ollama-cloud/glm-5.2");
@@ -296,8 +301,8 @@ describe("PiDriver catalog (fake CLI)", () => {
     // protocol-2 negotiation preceded the request, so a non-empty catalog
     // also pins that the negotiation was sent first.
     expect(catalog.options).toEqual([
-      { id: "ollama-cloud/glm-5.2", label: "glm-5.2", custom: true, provider: "ollama-cloud" },
-      { id: "openai/gpt-4o", label: "gpt-4o", custom: true, provider: "openai" },
+      { id: "ollama-cloud/glm-5.2", label: "glm-5.2", custom: true, provider: "ollama-cloud", vendor: "ollama-cloud" },
+      { id: "openai/gpt-4o", label: "gpt-4o", custom: true, provider: "openai", vendor: "openai" },
     ]);
     expect(catalog.default).toBe("ollama-cloud/glm-5.2");
   });
@@ -411,6 +416,8 @@ describe("PiDriver turns (fake CLI)", () => {
 
     const session = recorder.events.find((e) => e.type === "session.started")!;
     expect((session as { sessionId: string }).sessionId).toMatch(/\/fake\/pi-session-\d+\.json/);
+    // Emitted before set_model and never read back: a copy of the request (P1-06).
+    expect(session).toMatchObject({ model: "ollama-cloud/glm-5.2", modelSource: "requested" });
 
     const text = recorder.events.find(
       (e) => e.type === "item.completed" && (e as { itemType: string }).itemType === "assistant_text",
@@ -1104,6 +1111,53 @@ describe("PiDriver turns (fake CLI)", () => {
     await instance.adapter.interruptTurn("t-interrupt");
     const done = await recorder.until((e) => e.type === "turn.completed");
     expect(done).toMatchObject({ ok: true, stopReason: "cancelled" });
+  });
+
+  // P1-07: two bots on one engine instance in one group thread each get a
+  // session key, so each runs in its own pi process and stops on its own.
+  it("runs two session keys on one thread in two processes, and stops only the key it is asked to", async () => {
+    const dump = join(mkdtempSync(join(tmpdir(), "omb-pi-two-keys-")), "dump.jsonl");
+    await create("permission", { FAKE_PI_DUMP: dump });
+    // every pi process this instance has started, in launch order (the model
+    // catalog probe included)
+    const pids = () => [...new Set(readFileSync(dump, "utf8").split("\n").filter(Boolean)
+      .map((line) => (JSON.parse(line) as { pid?: number }).pid).filter((pid) => pid !== undefined))];
+    const threadId = "t-pi-two-keys";
+    const a = await instance.adapter.sendTurn({ threadId, sessionKey: "run-a", text: "a" });
+    await recorder.until((e) => e.type === "request.opened" && e.turnId === a.turnId);
+    const afterA = pids();
+    const b = await instance.adapter.sendTurn({ threadId, sessionKey: "run-b", text: "b" });
+    const openedB = await recorder.until((e) => e.type === "request.opened" && e.turnId === b.turnId);
+    // b launched a process of its own instead of being refused or joining a's
+    expect(pids()).toHaveLength(afterA.length + 1);
+    expect(instance.adapter.hasSession(threadId)).toBe(false);
+
+    await instance.adapter.interruptTurn("run-a");
+    expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === a.turnId)).toMatchObject({ stopReason: "cancelled", threadId });
+    expect(instance.adapter.hasSession("run-a")).toBe(false);
+    expect(instance.adapter.hasSession("run-b")).toBe(true);
+    expect(recorder.events.some((e) => e.type === "turn.completed" && e.turnId === b.turnId)).toBe(false);
+
+    // b's ask is still answerable by its key, and names the thread
+    await expect(instance.adapter.respondToRequest("run-b", openedB.requestId!, { behavior: "allow" })).resolves.toBe("allowed-once");
+    expect(recorder.events.find((e) => e.type === "request.resolved" && e.turnId === b.turnId)).toMatchObject({ threadId });
+    expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === b.turnId)).toMatchObject({ ok: true, threadId });
+  });
+
+  // 1b-08: a room run's session needs no close. pi runs one process per
+  // turn: a keyed turn's process is gone once its turn settles, so the driver
+  // offers no closeSession and the room's call is a no-op.
+  it("ends a keyed turn's process with the turn, so it has no session to close", async () => {
+    const dump = join(mkdtempSync(join(tmpdir(), "omb-pi-keyed-exit-")), "dump.jsonl");
+    await create(undefined, { FAKE_PI_DUMP: dump });
+    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const keyed = await instance.adapter.sendTurn({ threadId: "t-pi-keyed-exit", sessionKey: "run-done", text: "a" });
+    expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === keyed.turnId)).toMatchObject({ ok: true });
+    const pids = readFileSync(dump, "utf8").split("\n").filter(Boolean).map((line) => (JSON.parse(line) as { pid?: number }).pid).filter((pid): pid is number => pid !== undefined);
+    const turnPid = pids.at(-1)!;
+    await expect.poll(() => alive(turnPid), { timeout: 2_000 }).toBe(false);
+    expect(instance.adapter.hasSession("run-done")).toBe(false);
+    expect(instance.adapter.closeSession).toBeUndefined();
   });
 
   it("writes models.json and set_model for a host::model inject pick", async () => {

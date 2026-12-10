@@ -1,0 +1,173 @@
+// Every session gets its own model (A6, owner-questions A5, 2026-12-08).
+//
+// With the routing spine on, no bot has a fixed model. A run (a delegation,
+// a lead's ask) carries its own frozen selection already. The sessions no
+// run holds get theirs here, one per bot and thread:
+// - a person's direct chat with a bot: the router picks at the thread's
+//   first turn, by the bot's role and tier, cheapest capable first;
+// - a bot's group turn with no owner override and no lead ask: the same
+//   pick, for that bot in that thread.
+//
+// Rules:
+// - The pick is frozen: written once (source `router`, with its route
+//   decision), then read by every later turn, a resume included, however the
+//   pool's ranking moves. Only the owner's switch replaces it (`person`).
+// - Each write is one ModelChange of scope `thread` (scope id
+//   `botId/threadId`), in the same transaction.
+// - A bot with no role routes as the general role (GENERAL_ROLE, data in
+//   hattera.db). A bot with several roles routes as the one whose default
+//   tier is cheapest, so a direct chat starts cheapest capable first.
+// - The bot's own model (bots.json) is never read or written here. When the
+//   router cannot pick, the caller's turn fails and says why.
+// - The lead is not routed here: it keeps its constant selection (lead.ts).
+import type { DatabaseSync } from "node:sqlite";
+
+import type { LeadSelection, RolePolicy } from "../../shared/routing.ts";
+import { threadScopeId, type ModelChangeLedger } from "./model-changes.ts";
+import { GENERAL_ROLE } from "./roles.ts";
+import type { RouteDecisionStore } from "./route-decisions.ts";
+import { decide, type Decided, type RouterWorld } from "./router.ts";
+import { inTransaction } from "./transaction.ts";
+
+export type ThreadSelectionSource = "router" | "person";
+
+/** One bot's frozen selection in one thread. */
+export interface ThreadSelection {
+  selection: LeadSelection;
+  source: ThreadSelectionSource;
+  /** The router's decision, for a `router` pick. */
+  routeDecisionId: string | null;
+  setBy: string;
+  setAt: number;
+}
+
+/** The ModelChange actor of a router pick. */
+export const SESSION_MODEL_ACTOR = "session-model";
+
+type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
+
+/** The role a bot's own sessions route by: the one it serves; of several,
+ * the one with the cheapest default tier (then by id); none, the general
+ * role. Pure. */
+export function sessionRoleFor(botId: string, roles: readonly RolePolicy[], tiers: readonly string[]): Parsed<RolePolicy> {
+  const served = roles.filter((role) => role.bots.includes(botId));
+  if (served.length) {
+    const position = (role: RolePolicy) => {
+      const index = tiers.indexOf(role.defaultTier);
+      return index < 0 ? tiers.length : index;
+    };
+    return { ok: true, value: [...served].sort((a, b) => position(a) - position(b) || (a.roleId < b.roleId ? -1 : a.roleId > b.roleId ? 1 : 0))[0]! };
+  }
+  const general = roles.find((role) => role.roleId === GENERAL_ROLE);
+  return general ? { ok: true, value: general } : { ok: false, error: `the bot serves no role and there is no ${GENERAL_ROLE} role to route it as` };
+}
+
+/** The router's top candidate for a bot's own session. Pure. */
+export function routeSession(world: RouterWorld, roles: readonly RolePolicy[], botId: string): Decided | { ok: false; error: string } {
+  const role = sessionRoleFor(botId, roles, world.pool.tiers);
+  if (!role.ok) return role;
+  return decide(world, { role: role.value, requestedBy: { kind: "system", component: SESSION_MODEL_ACTOR }, requesterVendor: null });
+}
+
+/** The selection fields a pick keeps, in a fixed order. */
+function clean(selection: LeadSelection): LeadSelection {
+  return {
+    instanceId: selection.instanceId,
+    model: selection.model,
+    ...(selection.variant ? { variant: selection.variant } : {}),
+    ...(selection.effort ? { effort: selection.effort } : {}),
+  };
+}
+
+export interface SessionModels {
+  get(threadId: string, botId: string): ThreadSelection | null;
+  /** Every thread of `botId` with a frozen selection, by thread id. */
+  forBot(botId: string): Map<string, ThreadSelection>;
+  /** The frozen selection of `botId` in `threadId`. The first call asks
+   * `route` and freezes its top candidate (`picked`); a refusal throws with
+   * the router's words and freezes nothing. */
+  freeze(threadId: string, botId: string, route: () => Decided | { ok: false; error: string }): { thread: ThreadSelection; picked: boolean };
+  /** The owner's switch for this thread: replaces the frozen selection, with
+   * one `person` ModelChange when it changed. `selection` is already
+   * checked against the pool. */
+  setByPerson(threadId: string, botId: string, selection: LeadSelection, actor: string): ThreadSelection;
+}
+
+interface Row {
+  thread_id: string;
+  selection_json: string;
+  source: ThreadSelectionSource;
+  route_decision_id: string | null;
+  set_by: string;
+  set_at: number;
+}
+
+const toSelection = (row: Row): ThreadSelection => ({
+  selection: JSON.parse(row.selection_json) as LeadSelection,
+  source: row.source,
+  routeDecisionId: row.route_decision_id,
+  setBy: row.set_by,
+  setAt: Number(row.set_at),
+});
+
+export function createSessionModels(deps: { db: DatabaseSync; decisions: RouteDecisionStore; ledger: ModelChangeLedger; now?: () => number }): SessionModels {
+  const { db, decisions, ledger } = deps;
+  const now = deps.now ?? Date.now;
+
+  function get(threadId: string, botId: string): ThreadSelection | null {
+    const row = db.prepare("SELECT * FROM thread_selections WHERE thread_id = ? AND bot_id = ?").get(threadId, botId) as Row | undefined;
+    return row ? toSelection(row) : null;
+  }
+
+  function write(threadId: string, botId: string, thread: ThreadSelection): void {
+    db.prepare(`INSERT INTO thread_selections (thread_id, bot_id, selection_json, source, route_decision_id, set_by, set_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (thread_id, bot_id) DO UPDATE SET selection_json = excluded.selection_json, source = excluded.source,
+      route_decision_id = excluded.route_decision_id, set_by = excluded.set_by, set_at = excluded.set_at`)
+      .run(threadId, botId, JSON.stringify(thread.selection), thread.source, thread.routeDecisionId, thread.setBy, thread.setAt);
+  }
+
+  return {
+    get,
+    forBot(botId) {
+      const rows = db.prepare("SELECT * FROM thread_selections WHERE bot_id = ?").all(botId) as unknown as Row[];
+      return new Map(rows.map((row) => [row.thread_id, toSelection(row)]));
+    },
+    freeze(threadId, botId, route) {
+      const frozen = get(threadId, botId);
+      if (frozen) return { thread: frozen, picked: false };
+      // Routing syncs the pool, so it runs before the write transaction.
+      const decided = route();
+      if (!decided.ok) throw new Error(`could not pick a model for this conversation: ${decided.error}`);
+      return inTransaction(db, () => {
+        const raced = get(threadId, botId);
+        if (raced) return { thread: raced, picked: false };
+        const decision = decisions.record(decided.decision);
+        const { chosen } = decision;
+        const thread: ThreadSelection = {
+          selection: clean({ instanceId: chosen.instanceId, model: chosen.model, ...(chosen.variant ? { variant: chosen.variant } : {}) }),
+          source: "router",
+          routeDecisionId: decision.id,
+          setBy: SESSION_MODEL_ACTOR,
+          setAt: now(),
+        };
+        write(threadId, botId, thread);
+        ledger.append([{ scope: "thread", scopeId: threadScopeId(botId, threadId), from: null, to: thread.selection, source: "router",
+          actor: SESSION_MODEL_ACTOR, reason: `the router's top candidate for the ${decision.roleId} role (tier ${chosen.tier})`, runId: null }]);
+        return { thread, picked: true };
+      });
+    },
+    setByPerson(threadId, botId, selection, actor) {
+      const next = clean(selection);
+      return inTransaction(db, () => {
+        const before = get(threadId, botId);
+        if (before && before.source === "person" && JSON.stringify(before.selection) === JSON.stringify(next)) return before;
+        const thread: ThreadSelection = { selection: next, source: "person", routeDecisionId: null, setBy: actor, setAt: now() };
+        write(threadId, botId, thread);
+        if (JSON.stringify(before?.selection ?? null) !== JSON.stringify(next)) {
+          ledger.append([{ scope: "thread", scopeId: threadScopeId(botId, threadId), from: before?.selection ?? null, to: next, source: "person", actor, reason: null, runId: null }]);
+        }
+        return thread;
+      });
+    },
+  };
+}

@@ -24,7 +24,7 @@ import { ThreadChip } from "./ThreadChip";
 import { ToolActivity } from "./ToolActivity";
 import { ThreadRefText } from "./ThreadRefs";
 import { TurnPresence } from "./TurnPresence";
-import { showToolCallsEnabled } from "@/lib/feature-flags";
+import { routingSpineRunning, showToolCallsEnabled } from "@/lib/feature-flags";
 import { CompactionChip, DigestChip } from "./DigestChip";
 import { roomActivityVisible } from "@/lib/room-activity";
 import { StatusActivityRow } from "@/components/StatusActivityRow";
@@ -49,6 +49,8 @@ import { ChatFindBar } from "./ChatFindBar";
 import { ConversationTurnLimit } from "./ConversationTurnLimit";
 import { GroupTaskPicker } from "./TaskPicker";
 import { GroupUsageChip } from "./GroupUsageChip";
+import { RoomModelOverrides } from "./RoomModelOverrides";
+import { roomThreadFields, TaskCardPanel } from "./TaskCardPanel";
 import { GroupSharing } from "./GroupSharing";
 import { GroupExecution } from "./GroupExecution";
 import { isPureLeakedSystemHarnessMessage, stripLeakedSystemHarnessMessages } from "../../shared/system-message-guard.ts";
@@ -87,6 +89,7 @@ import { highlightCitationSource } from "@/lib/citations-dom";
 import { latestFailure, latestReply, type TranscriptSnapshot } from "@/lib/transcript-announcer";
 import { pendingApprovals } from "./PendingApproval";
 import { DataResultChip } from "./DataResultChip";
+import { RoomRunCard } from "./RoomRunCard";
 import { TranscriptAnnouncer } from "./TranscriptAnnouncer";
 import { dayLabel, localDay } from "@/lib/transcript-derivations";
 
@@ -103,6 +106,7 @@ export function RoomToolChip({ message, roomId }: { message: Message; roomId?: s
   const { state, dispatch } = useStore();
   const tool = message.tool;
   if (!tool) return null;
+  if (message.runCard) return <RoomRunCard message={message} />;
   if (message.threadRef) return <ThreadChip message={message} />;
   if (failedTurnCause(tool.name) !== null) {
     return <FailedTurnRow tool={tool} engine={botEngine(state.bots.find((b) => b.id === message.from?.botId), state.instances)} botId={message.from?.botId} />;
@@ -233,6 +237,7 @@ function RoomTextMessage({
   const replyGroup = useMemo(() => !user && !m.shared?.remote && botText.trim() ? replyAttachmentGroup(botText, m.attachments) : null, [user, botText, m.attachments, m.shared?.remote]);
   return (
     <div {...{ [MESSAGE_ROW]: "" }} className={cn("group flex w-full flex-col", user ? "items-end" : "items-start")}>
+      {!user && m.decision && <DecisionChip mark={m.decision} />}
       <div className={cn("flex w-full items-end gap-1.5", user ? "justify-end" : "justify-start")}>
         {user && (
           <MessageActions side="user" menu={userMessageMenu({ messageId: m.id, pin })}>
@@ -537,6 +542,18 @@ export const Transcript = memo(function Transcript({
     </>
   );
 });
+
+/** Above the lead's message that closed a discussion in a task thread
+ * (1b-05): its decision, or its question to the owner. */
+export function DecisionChip({ mark }: { mark: NonNullable<Message["decision"]> }) {
+  return (
+    <div data-decision={mark.outcome} className="mb-1 px-1">
+      <span className="rounded-full border border-hairline/50 px-1.5 text-[10.5px] font-medium text-ink-secondary">
+        {t(mark.outcome === "decided" ? "room.decision.decided" : "room.decision.askOwner")}
+      </span>
+    </div>
+  );
+}
 
 /** Under a reply in an Auto room: the decision model chose this speaker. */
 export function RoutedByLine({ routedBy }: { routedBy: NonNullable<Message["routedBy"]> }) {
@@ -1346,6 +1363,8 @@ export function GroupView({ group }: { group: Group }) {
           {!remoteClient && !group.dm && <GroupSharing group={group} />}
           {!remoteClient && !setupPending && !group.dm && <RoomWorkingFolderChip group={group} onToggle={() => setFolderOpen((open) => !open)} />}
           {!remoteClient && !setupPending && !group.dm && <DefaultResponderSelect group={group} members={members} />}
+          {/* P1-21: the owner's model per bot for this thread, while the routing spine runs. */}
+          {!remoteClient && !setupPending && routingSpineRunning(state.config) && <RoomModelOverrides key={group.threadId} threadId={group.threadId} members={members} />}
           {group.dm || remoteClient ? (
             memberMauses
           ) : (
@@ -1438,6 +1457,13 @@ export function GroupView({ group }: { group: Group }) {
           </div>
         </div>
       )}
+
+      {/* 1b-01: the shown thread's kind and card, while task threads are on. */}
+      {!remoteClient && !setupPending && !group.dm && (() => {
+        const fields = roomThreadFields(group.tasks?.find((task) => task.threadId === group.threadId));
+        if (!fields || (fields.kind === "overview" && fields.status === "open")) return null;
+        return <TaskCardPanel key={group.threadId} groupId={group.id} threadId={group.threadId} fields={fields} />;
+      })()}
 
       {/* Pinned message banner — resolves against the room's full transcript */}
       {(() => {

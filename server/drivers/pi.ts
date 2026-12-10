@@ -54,7 +54,7 @@ import type {
   TurnImageInput,
 } from "../contracts.ts";
 import { EFFORT_LEVELS } from "../../shared/wire.ts";
-import { newEventId, newId } from "../contracts.ts";
+import { newEventId, newId, sessionKeyOf } from "../contracts.ts";
 import { parseAskQuestions, parseChoices, questionAnswersByQuestion } from "../../shared/ask-question.ts";
 import {
   decodeInjectId,
@@ -196,11 +196,12 @@ interface PiModelsResponse {
 function piCatalogFromFrame(frame: unknown, fallbackDefault: string): ModelCatalog | null {
   const res = frame as PiModelsResponse;
   if (res?.type !== "response" || res.command !== "get_available_models" || !res.success) return null;
-  const options: Array<{ id: string; label: string; custom: true; provider: string }> = [];
+  const options: Array<{ id: string; label: string; custom: true; provider: string; vendor: string }> = [];
   for (const m of res.data?.models ?? []) {
     if (!m?.provider || !m?.id) continue;
     const id = `${m.provider}/${m.id}`;
-    options.push({ id, label: m.name ?? m.id, custom: true, provider: m.provider });
+    // pi's own `provider` field names the upstream API serving the model.
+    options.push({ id, label: m.name ?? m.id, custom: true, provider: m.provider, vendor: m.provider });
   }
   return { default: fallbackDefault || (options[0]?.id ?? ""), options };
 }
@@ -674,9 +675,12 @@ export const PiDriver: ProviderDriver<PiConfig> = {
     }))?.pending ?? null;
 
     const listeners = new Set<RuntimeEventListener>();
-    // one active turn per thread
+    // one active turn per session key (the thread unless the turn names
+    // another, SendTurnInput.sessionKey)
     const active = new Map<string, {
       stop: () => void;
+      /** the thread the turn's events name; the map key is the session key */
+      threadId: string;
       turnId: string;
       pending: Map<string, (decision: { behavior: "allow" | "deny" | "answer"; message?: string }) => void>;
       child?: { stdin: { write: (s: string) => void } };
@@ -698,10 +702,13 @@ export const PiDriver: ProviderDriver<PiConfig> = {
     const sendTurn = async (turn: SendTurnInput) => {
       if (startupModelRefresh) await startupModelRefresh;
       const { threadId } = turn;
+      // The pi process and its stop handle belong to the session, so two keys
+      // on one thread run side by side and stop separately.
+      const key = sessionKeyOf(turn);
       const selection = parseToolScope(turn.toolScope);
       if (!selection.ok) throw new Error(selection.error);
       const toolScope = selection.scope;
-      if (active.has(threadId)) throw new Error("a turn is already running on this thread");
+      if (active.has(key)) throw new Error("a turn is already running in this session");
       // Per-bot Ask/Auto is authoritative for harness turns. Preserve the
       // legacy instance flag only for direct adapter callers that omit it.
       const fullAuto = turn.approvalMode === undefined ? config.fullAuto : false;
@@ -872,7 +879,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
             /* best effort */
           }
         }
-        active.delete(threadId);
+        active.delete(key);
       };
 
       /** Settle from the last turn_end's recorded outcome. Errors surface
@@ -934,7 +941,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           return error instanceof PiRpcRefusalError ? "refused" : "indeterminate";
         }
       };
-      active.set(threadId, { stop, turnId, pending, child, steer: steerActiveTurn });
+      active.set(key, { stop, threadId, turnId, pending, child, steer: steerActiveTurn });
 
       const onEvent = (evt: PiEvent) => {
         appendNative(threadId, { dir: "in", source: "pi.rpc", msg: evt });
@@ -1188,7 +1195,9 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           ...base(threadId, turnId),
           type: "session.started",
           sessionId: sessionFile ?? hs?.sessionId ?? null,
+          // Sent before set_model, whose answer is not read: a copy.
           model: turn.model ?? null,
+          modelSource: "requested",
         });
       } catch {
         // without a session we can still try a bare prompt; pi --no-session
@@ -1386,15 +1395,15 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           queueing: true,
         },
         sendTurn,
-        interruptTurn: async (threadId) => active.get(threadId)?.stop(),
-        respondToRequest: async (threadId, requestId, decision) => {
-          const entry = active.get(threadId);
+        interruptTurn: async (key) => active.get(key)?.stop(),
+        respondToRequest: async (key, requestId, decision) => {
+          const entry = active.get(key);
           const answer = entry?.pending.get(requestId);
           if (!entry || !answer) return "unavailable";
           entry.pending.delete(requestId);
           answer({ behavior: decision.behavior, message: decision.message });
           emit({
-            ...base(threadId, entry.turnId),
+            ...base(entry.threadId, entry.turnId),
             requestId,
             type: "request.resolved",
             behavior: decision.behavior,
@@ -1402,11 +1411,11 @@ export const PiDriver: ProviderDriver<PiConfig> = {
           });
           return decision.behavior === "allow" ? "allowed-once" : decision.behavior === "answer" ? "answered" : "rejected";
         },
-        steer: async (threadId, text) => {
-          const entry = active.get(threadId);
+        steer: async (key, text) => {
+          const entry = active.get(key);
           return entry?.steer ? await entry.steer(text) : "refused";
         },
-        hasSession: (threadId) => active.has(threadId),
+        hasSession: (key) => active.has(key),
         stopAll: async () => {
           for (const { stop } of active.values()) stop();
         },

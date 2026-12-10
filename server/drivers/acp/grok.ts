@@ -16,12 +16,16 @@ import { grokAllowance } from "./grok-allowance.ts";
 import { createAcpDriver, type AcpConfig, type AcpSupport } from "./core.ts";
 import { allowsTool, canUseMcpServer, narrowsNativeTools, parseToolScope } from "../../../shared/tool-scope.ts";
 
+/** The cloud rows run on xAI's own service (the grok.com sign-in or an
+ *  xAI key); rows from config.toml are the person's own and name none. */
+const XAI_VENDOR = "xai";
+
 export const STATIC_GROK_MODELS: ModelCatalog = {
   default: "grok-4.7",
   options: [
-    { id: "grok-4.7", label: "Grok 4.7", contextWindow: 500_000 },
-    { id: "grok-4.6", label: "Grok 4.6" },
-    { id: "grok-4.5", label: "Grok 4.5" },
+    { id: "grok-4.7", label: "Grok 4.7", contextWindow: 500_000, vendor: XAI_VENDOR },
+    { id: "grok-4.6", label: "Grok 4.6", vendor: XAI_VENDOR },
+    { id: "grok-4.5", label: "Grok 4.5", vendor: XAI_VENDOR },
   ],
 };
 

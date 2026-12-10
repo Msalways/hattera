@@ -9,7 +9,7 @@
 //                  | turn-error | no-models | exit-early | compaction | compaction-recovery
 //                  | compaction-recovery-upstream | prompt-reject | omp-chunk
 //   FAKE_PI_MODELS comma-separated provider/model pairs (default "ollama-cloud/glm-5.2,openai/gpt-4o")
-//   FAKE_PI_DUMP   path to append {argv, env} JSON, so a test can assert argv shape
+//   FAKE_PI_DUMP   path to append {pid, argv, env} JSON, so a test can assert argv shape
 //                  and env hygiene (no leaked secrets into the pi child).
 //   FAKE_PI_STEER_REFUSE script an explicit success:false steer refusal
 //   FAKE_PI_STEER_OUT_OF_ORDER hold the first steer's refusal until a second
@@ -51,6 +51,7 @@ if (process.env.FAKE_PI_DUMP) {
     appendFileSync(
       process.env.FAKE_PI_DUMP,
       JSON.stringify({
+        pid: process.pid,
         argv,
         envConfigured: ["PATH", "HOME", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "XAI_API_KEY", "BOX_TOKEN"].filter(
           (k) => process.env[k] !== undefined,

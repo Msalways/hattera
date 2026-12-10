@@ -1,0 +1,4 @@
+{
+  "about": "Engine-by-name ranking that scripts/check-model-literals.mjs still lets through. Each entry names the slice that removes it; a listed literal that no longer appears fails the check, so this list can only shrink. Lines are 1-based and inclusive.",
+  "exceptions": []
+}

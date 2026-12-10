@@ -1,0 +1,171 @@
+// No silent spine paths (phase 1 follow-up "spine store errors fall back
+// quietly"). Every hook in spine.ts reads or writes hattera.db through
+// `guarded`, and each use is classified "must" (the operation fails) or
+// "may" (it goes on, recorded). A new use fails the first test here until it
+// is classified in CLASSIFIED below, with its reason in spine.ts. The rest
+// drive the real hooks over a hattera.db with a table hidden.
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { spineHealth } from "./spine-health.ts";
+import {
+  chooseLeadTurn, chooseSessionModel, endRoomRun, noteRunTokens, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, sessionModelsOf,
+  setSessionModel, settleDelegatedRun, spineChoosesTurn, spineOwnsThread, SpineStoreError, startRoomRun, startRoutingSpine, stopRoutingSpine, type SessionRoute,
+} from "./spine.ts";
+import { UNKNOWN_HEADROOM } from "./router.ts";
+
+const SPINE = join(dirname(fileURLToPath(import.meta.url)), "spine.ts");
+
+/** Each guarded use in spine.ts, by operation. */
+const CLASSIFIED: Record<string, "must" | "may"> = {
+  "session-started": "may",
+  "usage-fields": "may",
+  "owns-thread": "must",
+  "selects-turn": "must",
+  "delegated-run": "must",
+  "run-starting": "must",
+  "run-tokens": "may",
+  "run-settle": "must",
+  "handoff-ended": "may",
+  "turn-error": "may",
+  "room-plan": "must",
+  "room-run-start": "must",
+  "room-run-end": "may",
+  "running-sessions": "may",
+  "room-run-selection": "must",
+  "room-usage-selection": "may",
+  "lead-turn": "must",
+  "session-model": "must",
+  "session-models-read": "may",
+  "session-model-set": "must",
+};
+
+afterEach(() => {
+  stopRoutingSpine();
+  vi.restoreAllMocks();
+});
+
+const selection = { instanceId: "instance-a", model: "model-a" };
+const start = () => startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-guarded-")), appVersion: "9.9.9" });
+/** The router's world over the spine's own (empty) pool. */
+const route: SessionRoute = {
+  world: (spine) => ({ pool: spine.pool.list([]), engines: [], models: () => null, quota: UNKNOWN_HEADROOM, now: 1 }),
+  roles: (spine) => spine.roles.list({ chiefBotIds: [] }),
+  chiefBotIds: [],
+};
+
+describe("guarded uses in spine.ts", () => {
+  it("are each classified must or may, once per operation, and match the classified list", () => {
+    const source = readFileSync(SPINE, "utf8");
+    const calls = [...source.matchAll(/\bguarded\(/g)].length; // the definition is guarded<T>(
+    const uses = [...source.matchAll(/\bguarded\(\s*"(must|may)",\s*"([a-z-]+)"/g)].map((match) => [match[2]!, match[1]!] as const);
+    expect(uses).toHaveLength(calls);
+    expect(new Set(uses.map(([operation]) => operation)).size).toBe(uses.length);
+    expect(Object.fromEntries(uses)).toEqual(CLASSIFIED);
+  });
+});
+
+describe("spine hooks over a failing hattera.db", () => {
+  it("must: an owner's override that cannot be read throws instead of planning the bot's default, and is recorded", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const spine = start();
+    spine.hdb.db.exec("ALTER TABLE room_thread_overrides RENAME TO room_thread_overrides_hidden");
+    expect(() => planRoomTurn("thread-1", "bot-1", selection, route)).toThrow(SpineStoreError);
+    expect(spineHealth()).toMatchObject({ status: "failing", failures: 1, lastOperation: "room-plan", lastKind: "must", failingOperations: ["room-plan"] });
+    expect(spineHealth().lastMessage).toContain("could not choose the model of thread thread-1");
+    spine.hdb.db.exec("ALTER TABLE room_thread_overrides_hidden RENAME TO room_thread_overrides");
+    // A6: with nothing else deciding, the turn runs on its frozen thread pick, never the bot's default.
+    spine.sessionModels.setByPerson("thread-1", "bot-1", { instanceId: "instance-b", model: "model-b" }, "person");
+    expect(planRoomTurn("thread-1", "bot-1", selection, route)).toEqual({ selection: { instanceId: "instance-b", model: "model-b" }, source: "owner_override" });
+    expect(spineHealth()).toMatchObject({ status: "recovered", failures: 1, failingOperations: [] });
+  });
+
+  it("must: runs that cannot be read fail the delegated, room run and routing reads", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const spine = start();
+    spine.hdb.db.exec("ALTER TABLE runs RENAME TO runs_hidden");
+    expect(() => spineOwnsThread("thread-1")).toThrow(SpineStoreError);
+    expect(() => spineChoosesTurn("thread-1", "bot-1", [])).toThrow(SpineStoreError);
+    expect(() => roomRunSelection("thread-1", "bot-1")).toThrow(SpineStoreError);
+    expect(() => startRoomRun("thread-1", "bot-1", { selection, source: "bot_default" }, { ownSession: true })).toThrow(SpineStoreError);
+    // The turn has ended: the lead reads a failed result naming why, never the raw reply.
+    expect(settleDelegatedRun("thread-1", { ok: true, reply: "done", failure: "" })).toMatchObject({ ok: false, reply: "" });
+    expect(settleDelegatedRun("thread-1", { ok: true, reply: "done", failure: "" })!.failure).toContain("could not finish the run of thread thread-1");
+    expect(spineHealth().failingOperations).toEqual(["owns-thread", "room-run-selection", "room-run-start", "run-settle", "selects-turn"]);
+  });
+
+  it("must: a lead whose model choice cannot be read throws instead of running on its bot's model", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const spine = start();
+    spine.hdb.db.exec("ALTER TABLE lead_selection RENAME TO lead_selection_hidden");
+    const pool = () => ({ version: 0, tiers: [], entries: [] });
+    expect(() => chooseLeadTurn("thread-1", "bot-1", pool, ["bot-1"])).toThrow(SpineStoreError);
+    expect(spineHealth()).toMatchObject({ status: "failing", lastOperation: "lead-turn", lastKind: "must" });
+    spine.hdb.db.exec("ALTER TABLE lead_selection_hidden RENAME TO lead_selection");
+    expect(chooseLeadTurn("thread-1", "bot-1", pool, ["bot-1"])).toBeNull();
+    expect(spineHealth().status).toBe("recovered");
+  });
+
+  it("must: a thread's model that cannot be read or picked throws instead of running on the bot's default, and is recorded (A6)", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const spine = start();
+    // The pool is empty: the router cannot pick, so nothing runs and nothing is frozen.
+    expect(() => chooseSessionModel("thread-1", "bot-1", route)).toThrow(/could not choose the model of thread thread-1: could not pick a model for this conversation: No pool entry can serve the general role/);
+    expect(() => planRoomTurn("thread-2", "bot-1", selection, route)).toThrow(SpineStoreError);
+    expect(spineHealth()).toMatchObject({ status: "failing", lastKind: "must", failingOperations: ["room-plan", "session-model"] });
+    spine.hdb.db.exec("ALTER TABLE thread_selections RENAME TO thread_selections_hidden");
+    expect(() => setSessionModel("thread-1", "bot-1", selection, "person")).toThrow(SpineStoreError);
+    expect(sessionModelsOf("bot-1", [])).toBeNull();
+    expect(spineHealth().failingOperations).toEqual(["room-plan", "session-model", "session-model-set", "session-models-read"]);
+    spine.hdb.db.exec("ALTER TABLE thread_selections_hidden RENAME TO thread_selections");
+    expect(setSessionModel("thread-1", "bot-1", selection, "person")).toMatchObject({ selection, source: "person" });
+    expect(chooseSessionModel("thread-1", "bot-1", route)).toEqual({ selection, picked: false, source: "person" });
+  });
+
+  it("a bot that serves the lead role keeps its own model: no thread pick, and its group turns fall back to its default", () => {
+    const spine = start();
+    const lead: SessionRoute = { ...route, chiefBotIds: ["chief"] };
+    expect(chooseSessionModel("thread-1", "chief", lead)).toBeNull();
+    expect(planRoomTurn("thread-1", "chief", selection, lead)).toEqual({ selection, source: "bot_default" });
+    expect(spine.sessionModels.get("thread-1", "chief")).toBeNull();
+    expect(sessionModelsOf("chief", ["chief"])).toEqual({ routed: false, threads: new Map(), delegated: new Set() });
+    expect(spineChoosesTurn("thread-1", "chief", ["chief"])).toBe(false);
+    expect(spineChoosesTurn("thread-1", "bot-1", ["chief"])).toBe(true);
+  });
+
+  it("may: bookkeeping goes on with its fallback, and the failure is still recorded", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const spine = start();
+    spine.hdb.db.exec("ALTER TABLE runs RENAME TO runs_hidden");
+    expect(() => noteRunTokens("thread-1", "bot-1", 1, 1)).not.toThrow();
+    expect(() => endRoomRun("run-1", "succeeded")).not.toThrow();
+    expect(runningRunSessions("bot-1")).toEqual([]);
+    expect(roomRunUsageSelection("thread-1", "bot-1")).toBeNull();
+    expect(spineHealth()).toMatchObject({ status: "failing", failures: 4, lastKind: "may", failingOperations: ["room-run-end", "room-usage-selection", "run-tokens", "running-sessions"] });
+  });
+
+  it("while the spine is off every hook is a no-op", () => {
+    expect(spineOwnsThread("thread-1")).toBe(false);
+    expect(planRoomTurn("thread-1", "bot-1", selection, route)).toEqual({ selection, source: "bot_default" });
+    expect(chooseSessionModel("thread-1", "bot-1", route)).toBeNull();
+    expect(setSessionModel("thread-1", "bot-1", selection, "person")).toBeNull();
+    expect(sessionModelsOf("bot-1", [])).toBeNull();
+    expect(startRoomRun("thread-1", "bot-1", { selection, source: "bot_default" }, { ownSession: true })).toBeNull();
+    expect(settleDelegatedRun("thread-1", { ok: true, reply: "done", failure: "" })).toBeNull();
+    expect(() => planRoomTurn("thread-1", "bot-1", selection, route, { askNodeId: "ask-1" } as never)).toThrow("the routing spine is off");
+  });
+
+  it("a fresh start begins with clean health", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const spine = start();
+    spine.hdb.db.exec("ALTER TABLE runs RENAME TO runs_hidden");
+    noteRunTokens("thread-1", "bot-1", 1, 1);
+    expect(spineHealth().status).toBe("failing");
+    stopRoutingSpine();
+    start();
+    expect(spineHealth()).toMatchObject({ status: "ok", failures: 0, lastMessage: null });
+  });
+});

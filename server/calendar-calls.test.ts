@@ -122,9 +122,10 @@ describe("CalendarCallManager", () => {
   it("links a room until the event roster changes", () => {
     const calls = manager();
     const created = calls.create(input());
-    expect(calls.linkRoom(created.id, "room-1").roomId).toBe("room-1");
-    expect(calls.update(created.id, { name: "Renamed" }).roomId).toBe("room-1");
-    expect(calls.update(created.id, { botIds: ["chief"] }).roomId).toBeUndefined();
+    expect(calls.linkRoom(created.id, "room-1", "thread-1")).toMatchObject({ roomId: "room-1", roomThreadId: "thread-1" });
+    expect(calls.update(created.id, { name: "Renamed" })).toMatchObject({ roomId: "room-1", roomThreadId: "thread-1" });
+    const moved = calls.update(created.id, { botIds: ["chief"] });
+    expect([moved.roomId, moved.roomThreadId]).toEqual([undefined, undefined]);
   });
 
   it("persists the first schedule cursor when migrating old reminder files", () => {

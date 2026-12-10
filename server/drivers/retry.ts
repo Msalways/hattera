@@ -51,9 +51,11 @@ const TRANSIENT_PATTERNS: Array<{ pattern: RegExp; reason: TransientReason }> = 
  * phrases it as a rate limit. Claude Code names what ran out ("You've hit
  * your weekly limit · resets Oct 12 at 2:30pm (Asia/Calcutta)", "…your
  * session limit", "…your Opus limit", "…your team's shared budget", "You're
- * out of usage credits", "You're out of extra usage", 2.1.295); a
+ * out of usage credits", "You're out of extra usage", 2.1.295), and the
+ * Claude driver says it again in its own words ("This Claude account has
+ * reached its weekly limit, which resets …", claudeLimitMessage); a
  * per-minute "rate limit" stays transient. */
-export const USAGE_LIMIT = /\busage limit\b|\bhit your (?:(?!rate\b)[\w'’-]+ ){0,3}(?:limit|budget)\b|\b(?:weekly|daily|monthly|subscription|usage|session|5-hour) limit reached\b|\bout of (?:usage(?: credits)?|extra usage|credits)\b/i;
+export const USAGE_LIMIT = /\busage limit\b|\b(?:hit your|reached its) (?:(?!rate\b)[\w'’-]+ ){0,3}(?:limit|budget)\b|\b(?:weekly|daily|monthly|subscription|usage|session|5-hour) limit reached\b|\bout of (?:usage(?: credits)?|extra usage|credits)\b/i;
 
 const TERMINAL_PATTERNS: Array<{ pattern: RegExp; reason: TerminalReason }> = [
   {

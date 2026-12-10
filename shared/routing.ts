@@ -1,0 +1,674 @@
+// Types of the routing spine (Hattera v2 phase 1). The router filters engines
+// by these facts, never by an engine's name: driver kinds and vendors are
+// data here, carried along but never ranked.
+import type { ApprovalMode } from "./approval-mode.ts";
+import type { EffortLevel } from "./wire.ts";
+
+/** What a person must do before an engine can run a turn, as the driver
+ * declares it: nothing, sign in to an account, or save an API key. */
+export type LoginNeed = "none" | "account" | "key";
+
+/** Whether an engine can run a turn now, and if not, the first reason why.
+ * `signed-out` is an installed engine that needs a sign-in it does not have;
+ * `refused` is one the organisation's policy does not allow. */
+export type EngineState = "ready" | "signed-out" | "refused" | "disabled" | "unavailable";
+
+/** Where an engine runs. Phase 1 only knows engines on this host. */
+export type EnginePlace = "host";
+
+/** A capability fact that rests on a provider's protocol schema rather than
+ * on a run Hattera has seen. A fact without one is the driver's own,
+ * exercised declaration. */
+export interface FactProvenance {
+  source: "protocol-schema";
+  /** `pending` until someone has seen it work against the real engine. */
+  liveCheck: "pending";
+  /** Which schema, at which version, and where the finding is written up. */
+  ref: string;
+}
+
+/** One record per engine instance: what the router may rely on. A fact the
+ * driver does not declare is null, never a guessed default. */
+export interface EngineCapability {
+  instanceId: string;
+  /** Data, never ranked. */
+  driverKind: string;
+  /** Distinct vendors the instance's model catalog reports for its models
+   * (catalog option `vendor`), sorted. Null when the catalog reports none. */
+  vendors: string[] | null;
+  needsLogin: LoginNeed | null;
+  state: EngineState;
+  reason: string | null;
+  sessionModelSwitch: "in-session" | "unsupported" | null;
+  effortLevels: EffortLevel[] | null;
+  /** The driver applies model-specific variants. */
+  variants: boolean | null;
+  toolScopeSupport: "native-and-mcp" | "mcp" | null;
+  approvalModes: ApprovalMode[] | null;
+  images: boolean | null;
+  /** Context window of the catalog's default model, when the catalog knows it. */
+  contextWindow: number | null;
+  agentsMcp: boolean | null;
+  place: EnginePlace;
+  /** Facts that rest on a schema rather than a seen run; empty otherwise. */
+  provenance: Partial<Record<CapabilityFact, FactProvenance>>;
+  /** What the last catalog probe gave (P1-19); null when nobody read it. An
+   * available engine whose catalog has no models is excluded as `no-models`. */
+  catalog?: CatalogState | null;
+}
+
+/** The facts that can carry a provenance. */
+export type CapabilityFact = Exclude<keyof EngineCapability, "instanceId" | "driverKind" | "state" | "reason" | "place" | "provenance" | "catalog">;
+
+/** GET /api/routing/engines */
+export interface EngineCapabilitiesResponse {
+  engines: EngineCapability[];
+}
+
+/** What running a model costs, as an engine's catalog reports it: nothing,
+ * a subscription's quota, or metered per token (with the price when the
+ * catalog gives one, in US dollars per million tokens). */
+export interface ModelPrice {
+  basis: "free" | "subscription" | "metered";
+  usdPerMTok?: { input: number; output: number };
+}
+
+const PRICE_BASES: readonly ModelPrice["basis"][] = ["free", "subscription", "metered"];
+
+/** A stored or reported price, or null when it is not one. */
+export function modelPriceOf(value: unknown): ModelPrice | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as { basis?: unknown; usdPerMTok?: unknown };
+  if (!PRICE_BASES.includes(raw.basis as ModelPrice["basis"])) return null;
+  const basis = raw.basis as ModelPrice["basis"];
+  const vector = raw.usdPerMTok as { input?: unknown; output?: unknown } | undefined;
+  const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
+  return vector && finite(vector.input) && finite(vector.output)
+    ? { basis, usdPerMTok: { input: vector.input, output: vector.output } }
+    : { basis };
+}
+
+// ── Model pool (P1-05) ─────────────────────────────────────────────────
+
+/** Why a suggested tier is what it is: a free model, a reported price, or no
+ * price at all (a guess the owner should check). `owner` once they set it. */
+export type PoolTierBasis = "free" | "price" | "no_price" | "owner";
+export type PoolTierSource = "suggested" | "owner";
+export type PoolEntryStatus = "in_pool" | "removed_by_owner";
+export type PoolAddedReason = "seed" | "catalog_new" | "migration";
+/** Who set an entry's vendor: the engine's catalog (refreshed on every
+ * sync), or the owner (kept until the owner hands it back). */
+export type PoolVendorSource = "engine" | "owner";
+
+/** The selection a pool entry stands for. `variant` is "" for the model
+ * itself. */
+export interface PoolKey {
+  instanceId: string;
+  model: string;
+  variant: string;
+}
+
+export interface PoolEntry extends PoolKey {
+  /** The upstream provider serving the model: what the engine reports, or
+   * the owner's own value. Null when neither says; vendor neutrality and
+   * verifier diversity then do not apply to the entry. Data, never ranked. */
+  vendor: string | null;
+  vendorSource: PoolVendorSource;
+  tier: string;
+  tierSource: PoolTierSource;
+  tierBasis: PoolTierBasis;
+  /** A suggestion the owner has not confirmed yet. */
+  check: boolean;
+  status: PoolEntryStatus;
+  place: EnginePlace;
+  addedAt: number;
+  addedReason: PoolAddedReason;
+  updatedAt: number;
+  /** Whether the entry can run now: its engine is ready and still offers the
+   * model. Never stored; an entry is never deleted for being unavailable. */
+  available: boolean;
+  /** Why not, when it is not available. */
+  unavailableReason: string | null;
+}
+
+/** GET /api/routing/pool */
+export interface PoolResponse {
+  version: number;
+  tiers: string[];
+  entries: PoolEntry[];
+}
+
+/** PATCH /api/routing/pool: owner edits. Each entry change names its key.
+ * `vendor` sets the owner's vendor for the entry; null hands the vendor back
+ * to the engine's catalog. */
+export interface PoolPatch {
+  tiers?: string[];
+  entries?: Array<Partial<Pick<PoolKey, "variant">> & Pick<PoolKey, "instanceId" | "model"> & { tier?: string; status?: PoolEntryStatus; vendor?: string | null }>;
+}
+
+// ── Roles, tiers and the lead's selection (P1-11) ──────────────────────
+
+/** What a diversity rule compares with the other role's run. */
+export type DiversityLevel = "vendor" | "account" | "model";
+
+/** "Differ from the run of `differentFrom` on the same slice", at `level`.
+ * Preferred rules only rank a matching entry lower; a required one
+ * excludes it. */
+export interface DiversityRule {
+  differentFrom: string;
+  level: DiversityLevel;
+  required: boolean;
+}
+
+/** What every entry serving the role must offer. An entry whose engine does
+ * not declare the fact is excluded: unknown is not assumed to be enough. */
+export interface RoleRequirements {
+  images?: boolean;
+  minContext?: number;
+  toolScope?: "native-and-mcp" | "mcp";
+}
+
+/** The routing part of a role (phase 1): tiers, never a model. Tiers are the
+ * pool's own labels. */
+export interface RolePolicy {
+  roleId: string;
+  defaultTier: string;
+  /** Tiers the role may run on, cheapest first; includes the default. */
+  allowedTiers: string[];
+  /** Tiers allowed only for a run whose brief is marked high-risk. */
+  highRiskTiers: string[];
+  diversity: DiversityRule[];
+  required: RoleRequirements;
+  /** Bots that may serve the role. */
+  bots: string[];
+  /** `owner` once they set the bots; `default` for the lead role bound to
+   * the Chief of Staff until then; `none` while nobody is bound. */
+  botsSource: "owner" | "default" | "none";
+  source: "seed" | "owner";
+  updatedAt: number;
+}
+
+/** A constant selection: the lead's own, or one of its backups. */
+export interface LeadSelection {
+  instanceId: string;
+  model: string;
+  variant?: string;
+  effort?: EffortLevel;
+}
+
+/** A stored lead selection with where it stands in the pool now. */
+export interface LeadSelectionView extends LeadSelection {
+  poolStatus: PoolEntryStatus | "not_in_pool";
+  available: boolean;
+}
+
+/** GET /api/routing/roles */
+export interface RolesResponse {
+  tiers: string[];
+  roles: RolePolicy[];
+  lead: {
+    selection: LeadSelectionView | null;
+    /** Used in order when the lead's selection cannot run; set by the owner only. */
+    backups: LeadSelectionView[];
+    updatedAt: number | null;
+  };
+}
+
+/** One role's edit. A role that does not exist yet needs defaultTier and
+ * allowedTiers. */
+export interface RolePatch {
+  roleId: string;
+  defaultTier?: string;
+  allowedTiers?: string[];
+  highRiskTiers?: string[];
+  diversity?: DiversityRule[];
+  required?: RoleRequirements;
+  bots?: string[];
+}
+
+/** PATCH /api/routing/roles: owner edits only. */
+export interface RolesPatch {
+  roles?: RolePatch[];
+  lead?: { selection: LeadSelection | null; backups?: LeadSelection[] };
+}
+
+// ── Runs, read by the owner (phase 1 follow-up for P1-20) ──────────────
+
+export type RunKindView = "delegation" | "room_turn" | "lead_turn";
+export type RunStatusView = "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "interrupted";
+export const RUN_STATUSES: readonly RunStatusView[] = ["queued", "running", "waiting", "succeeded", "failed", "cancelled", "interrupted"];
+export type RunSelectionSource = "lead" | "router_top" | "owner_override" | "bot_default" | "recovery";
+/** Where the actual model came from; `unknown` when the engine did not say,
+ * never a copy of the requested one. */
+export type RunActualSource = "engine_reported" | "switch_acknowledged" | "unknown";
+
+/** One run, compact: what was asked for, what the engine said it ran, and
+ * why it ran there. */
+export interface RunView {
+  id: string;
+  rootRunId: string;
+  parentRunId: string | null;
+  previousRunId: string | null;
+  kind: RunKindView;
+  botId: string | null;
+  roleId: string | null;
+  /** Frozen at the run's creation. */
+  requested: { instanceId: string; model: string; variant?: string; effort?: string };
+  /** Null when the engine did not report one (source `unknown`). */
+  actualModel: string | null;
+  actualSource: RunActualSource;
+  selectionSource: RunSelectionSource;
+  /** Who chose the selection in its route decision; null without one. */
+  chosenBy: "router-top" | "lead-override" | null;
+  /** The reason given for the pick, or for the run; null when none was. */
+  routeReason: string | null;
+  status: RunStatusView;
+  failureClass: string | null;
+  /** Summed from the usage rows booked to the run; null when none were. */
+  tokens: { input: number; output: number } | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** GET /api/routing/runs?status=&bot=&role=&root=&limit= (newest first). */
+export interface RunsResponse {
+  runs: RunView[];
+}
+
+// ── Spine health (phase 1 follow-up: store errors made visible) ────────
+
+/** The spine hooks that read or write hattera.db (server/routing/spine.ts). */
+export type SpineOperation =
+  | "session-started" | "usage-fields" | "owns-thread" | "selects-turn" | "delegated-run" | "run-starting"
+  | "run-tokens" | "run-settle" | "handoff-ended" | "turn-error" | "room-plan" | "room-run-start"
+  | "room-run-end" | "running-sessions" | "room-run-selection" | "room-usage-selection" | "lead-turn"
+  | "session-model" | "session-models-read" | "session-model-set" | "model-change";
+
+/** Why hattera.db could not be opened (server/hdb/migrate.ts HdbOpenError),
+ * or null for any other start failure (an unwritable data folder, say). */
+export type SpineStartFailureCode = "schema_too_new" | "checksum_mismatch" | "unknown_migration" | "migration_failed" | "invalid_migrations";
+
+/** How this server's boot started the routing spine (A3). "off" never
+ * reaches the health route's 200: it answers 409 while the flag is off. */
+export type SpineStart =
+  | { state: "off" }
+  | { state: "started"; at: number }
+  | {
+    state: "failed";
+    at: number;
+    /** The error the start threw, as the server logged it. */
+    reason: string;
+    code: SpineStartFailureCode | null;
+    /** hattera.db's path, and the folder its pre-migration copies go to. */
+    file: string;
+    backupsDir: string;
+    /** The copy taken before a migration that then failed, if one was. */
+    backupFile: string | null;
+  };
+
+/** GET /api/routing/health: hattera.db failures behind the spine's hooks
+ * since this server started the spine. "failing" while an operation's last
+ * call failed; "recovered" once each has worked again; "not_started" when
+ * features.routingSpine is on but the spine failed to start at boot (the
+ * reason is in `start`; a restart tries again). */
+export interface SpineHealthResponse {
+  status: "ok" | "failing" | "recovered" | "not_started";
+  start: SpineStart;
+  failures: number;
+  firstFailureAt: number | null;
+  lastFailureAt: number | null;
+  lastOperation: SpineOperation | null;
+  /** "must": the operation failed visibly; "may": it went on, recorded. */
+  lastKind: "must" | "may" | null;
+  lastMessage: string | null;
+  failingOperations: SpineOperation[];
+  recoveredAt: number | null;
+}
+
+// ── The routing report (P1-25) ─────────────────────────────────────────
+
+/** Where a report's window starts: the date asked for, hattera.db's first
+ * boot (when the routing spine first ran), or nowhere (all records). */
+export type ReportSinceSource = "given" | "first_boot" | "none";
+
+export interface ReportWindow {
+  /** Inclusive, ms since the epoch; null means from the first record. */
+  since: number | null;
+  /** Inclusive, ms since the epoch. */
+  until: number;
+  sinceSource: ReportSinceSource;
+}
+
+/** Turns and tokens one group (an engine, or a vendor) had of a whole. */
+export interface ShareFigures {
+  turns: number;
+  input: number;
+  output: number;
+  cachedInput: number;
+  tokens: number;
+  turnShare: number;
+  tokenShare: number;
+}
+
+/** A selection as the report names it: the pool key, and the tier it ran
+ * on; null tier when neither its route decision nor the pool knows it. */
+export interface ReportSelection {
+  instanceId: string;
+  model: string;
+  variant: string;
+  tier: string | null;
+}
+
+/** How one run ended, for the report. `resultStatus` is the worker's own
+ * submit_result status (or `unstructured`), null when there is none. */
+export interface ReportOutcome {
+  status: RunStatusView;
+  failureClass: string | null;
+  resultStatus: string | null;
+}
+
+export interface ReportRoleTier {
+  /** Null: the run served no role. */
+  roleId: string | null;
+  /** Null: neither the run's decision nor the pool names its tier. */
+  tier: string | null;
+  runs: number;
+  succeeded: number;
+  failed: number;
+  /** Queued, running, waiting, cancelled or interrupted. */
+  other: number;
+}
+
+export interface ReportPremiumRun extends ReportOutcome {
+  runId: string;
+  roleId: string | null;
+  botId: string | null;
+  selection: ReportSelection;
+  selectionSource: RunSelectionSource;
+  /** The decision's reason, else the reason the run was asked for. */
+  reason: string | null;
+  createdAt: number;
+}
+
+export interface ReportOverride {
+  decisionId: string;
+  roleId: string;
+  decidedAt: number;
+  chosen: ReportSelection;
+  /** The router's rank-1 candidate the lead passed over. */
+  top: ReportSelection | null;
+  reason: string;
+  /** The run made on this decision, and how it ended; null without one. */
+  runId: string | null;
+  outcome: ReportOutcome | null;
+}
+
+export interface ReportVendorShare extends ShareFigures {
+  /** Null: the catalog names no vendor for the model (shown as unknown). */
+  vendor: string | null;
+}
+
+export interface ReportSuccess {
+  /** Briefs: delegated runs that are the first try of their work. */
+  briefs: number;
+  /** First tries that have ended. */
+  finished: number;
+  /** First tries that succeeded with the worker's status `done`. */
+  firstTryDone: number;
+  /** firstTryDone / finished; null when none has ended. */
+  rate: number | null;
+}
+
+/** Bytes per room turn, by nearest rank: the smallest measured value that
+ * at least half (median) or nine in ten (p90) of the measured turns do not
+ * exceed. */
+export interface ReportBytes {
+  median: number;
+  p90: number;
+}
+
+/** Stable-prefix reuse (1b-06): pairs of consecutive room turns of one bot
+ * in one thread, the later turn compared with the one before it. */
+export interface ReportPrefixReuse {
+  /** Pairs where both turns recorded the stable half's hash. */
+  pairs: number;
+  /** Of those, the pairs whose hashes are equal: the cacheable prefix came
+   * back byte for byte. */
+  sameStable: number;
+  /** sameStable / pairs; null when no pair was measured. */
+  share: number | null;
+  /** Pairs where either turn recorded no hash (written before 1b-06). */
+  notMeasured: number;
+}
+
+export interface ReportRoomTurnKind extends RoomTurnPromptCounts {
+  kind: RoomThreadKind;
+  /** stable + volatile + turn text, over the measured turns; null when none was. */
+  totalBytes: ReportBytes | null;
+  /** The turn text alone, over the measured turns; null when none was. */
+  turnBytes: ReportBytes | null;
+  reuse: ReportPrefixReuse;
+}
+
+export interface RoomTurnPromptCounts {
+  /** Room turns booked in the window. */
+  turns: number;
+  /** Turns that recorded the turn text's bytes (1b-06 and later). */
+  measured: number;
+  /** Turns written before 1b-06: no turn text bytes, never read as zero. */
+  notMeasured: number;
+}
+
+/** Room turn prompt size (milestone M1b-C): what a speaker in a room was
+ * handed per turn, by the kind of its thread. */
+export interface ReportRoomTurns extends RoomTurnPromptCounts {
+  /** Every thread kind, in ROOM_THREAD_KINDS order, with or without turns. */
+  byKind: ReportRoomTurnKind[];
+  reuse: ReportPrefixReuse;
+}
+
+/** GET /api/routing/report?since=&until= (the owner's), and the v2 part of
+ * scripts/measure-routing.ts: one computation, server/routing/report.ts. */
+export interface RoutingReportResponse {
+  window: ReportWindow;
+  /** The pool's tiers, cheapest first. */
+  tiers: string[];
+  /** The pool's highest tier; null when the pool names no tier. */
+  premiumTier: string | null;
+  /** The bots counted as the lead. */
+  leadBots: string[];
+  /** Metric 1 without the factory reading (the script adds it). */
+  leadPrefix: { leadTurns: number; turnsWithPromptBytes: number; meanStableBytes: number | null; meanStableTokens: number | null };
+  /** Delegated runs created in the window, and how many were first tries. */
+  delegations: { runs: number; briefs: number };
+  /** Metric 4, exact: limit errors the quota ledger recorded, and runs that
+   * failed with class quota, per week (Monday, UTC). */
+  limits: Array<{ week: string; quotaLimitErrors: number; quotaFailedRuns: number }>;
+  runsByRoleTier: ReportRoleTier[];
+  premiumRuns: ReportPremiumRun[];
+  overrides: { decisions: number; overridden: ReportOverride[] };
+  /** Metric 3 by vendor: usage turns and tokens per role. */
+  vendorShare: Array<{ roleId: string | null; total: { turns: number; tokens: number }; vendors: ReportVendorShare[] }>;
+  workerSuccess: ReportSuccess & { byRole: Array<ReportSuccess & { roleId: string | null }> };
+  roomTurns: ReportRoomTurns;
+}
+
+// ── Room thread overrides (P1-21) ──────────────────────────────────────
+
+/** The owner's model for one bot in one group thread, with where it stands
+ * in the pool now. A room turn reads it when it starts. */
+export interface RoomOverrideView {
+  botId: string;
+  selection: LeadSelection;
+  poolStatus: PoolEntryStatus | "not_in_pool";
+  available: boolean;
+  setAt: number;
+}
+
+/** GET /api/routing/rooms/:threadId/overrides */
+export interface RoomOverridesResponse {
+  threadId: string;
+  overrides: RoomOverrideView[];
+}
+
+// ── Room thread records (phase 1b, 1b-01) ─────────────────────────────
+
+/** What a room thread is for. A thread with no record is an `overview`. */
+export const ROOM_THREAD_KINDS = ["overview", "task", "decision", "question"] as const;
+export type RoomThreadKind = (typeof ROOM_THREAD_KINDS)[number];
+export type RoomThreadStatus = "open" | "closed";
+
+/** The card at the top of a thread. A `task` thread needs a brief and a
+ * done check; the other kinds but `overview` may have one. */
+export interface TaskCard {
+  brief: string;
+  doneCheck: string;
+  openQuestions: string[];
+}
+
+export const TASK_CARD_LIMITS = { brief: 4_000, doneCheck: 1_000, openQuestions: 10, openQuestion: 300, closeNote: 500, discussionOutcome: 4_000 } as const;
+
+/** One room thread as the owner's view shows it. `recorded` is false for a
+ * thread with no row (an open `overview`). */
+export interface RoomThreadView {
+  threadId: string;
+  title: string;
+  kind: RoomThreadKind;
+  status: RoomThreadStatus;
+  card: TaskCard | null;
+  cardVersion: number;
+  sliceId: string | null;
+  /** `owner` or the bot id that created the thread; null with no row. */
+  createdBy: string | null;
+  createdAt: number | null;
+  closedAt: number | null;
+  closedBy: string | null;
+  closeNote: string | null;
+  recorded: boolean;
+}
+
+/** GET /api/routing/rooms/:groupId/threads */
+export interface RoomThreadsResponse {
+  groupId: string;
+  threads: RoomThreadView[];
+}
+
+/** What each wire GroupTask carries while features.taskThreads is on. */
+export interface RoomThreadWireFields {
+  kind: RoomThreadKind;
+  status: RoomThreadStatus;
+  hasCard: boolean;
+  cardVersion: number;
+  /** The thread's discussion while one is open or waits for the owner
+   * (1b-05); absent otherwise. */
+  discussion?: RoomDiscussionState;
+}
+
+// ── Discussion budget (phase 1b, 1b-05) ─────────────────────────────
+
+/** Rounds a discussion starts with, and rounds the owner's grant adds. */
+export const DISCUSSION_ROUNDS = { budget: 3, grant: 3 } as const;
+
+/** How a lead ends a discussion with close_discussion. */
+export type DiscussionOutcome = "decided" | "ask_owner";
+
+/** A thread's live discussion: rounds that ran out of its budget. */
+export interface RoomDiscussionState {
+  discussionId: string;
+  status: "open" | "waiting_owner";
+  roundsUsed: number;
+  budget: number;
+}
+
+/** The mark on the lead's message that ends a discussion: its decision, or
+ * its question to the owner. */
+export interface DiscussionMark {
+  discussionId: string;
+  outcome: DiscussionOutcome;
+}
+
+// ── Delegated runs from a room thread (phase 1b, 1b-07) ──────────────
+
+/** The result card a delegated run the lead started from a room task thread
+ * posts there when it ends: the outcome, never the worker's transcript. */
+export interface RoomRunCard {
+  runId: string;
+  /** How the run ended. */
+  runStatus: "succeeded" | "failed" | "cancelled" | "interrupted";
+  /** What the worker reported with submit_result; `unstructured` when it
+   * ended without one; null when it never reported (an engine failure). */
+  outcome: "done" | "partial" | "blocked" | "too_big" | "failed" | "unstructured" | null;
+  /** The failure class of a failed run, else null. */
+  failureClass: string | null;
+  /** At most 1,500 characters (the submit_result limit). */
+  summary: string;
+  truncated: boolean;
+  requested: { instanceId: string; model: string; variant?: string; effort?: string };
+  /** The model the engine ran, when it said; null when unknown. */
+  actualModel: string | null;
+  /** The worker's open questions, or why the run failed when the worker
+   * never reported. */
+  blockers: string[];
+  /** What the lead reads in its next turn in the thread: the harness's
+   * report, with the re-split hint after too_big (P1-16). */
+  report: string;
+}
+
+// ── Engine detection (P1-18) ───────────────────────────────────────────
+
+/** What kind of place a detection pass searched for an engine's binary:
+ * the binary the owner set (Set CLI), a folder Hattera manages, a folder on
+ * the app's own PATH, a well-known install folder, or the owner's login
+ * shell (`command -v`). */
+export type DetectionPlaceKind = "set-by-you" | "app" | "path" | "known" | "login-shell";
+
+/** What one place gave: the binary is there, it is not, the folder itself
+ * does not exist, or (login shell only) the lookup timed out or did not run. */
+export type DetectionPlaceResult = "found" | "not-found" | "no-folder" | "timed-out" | "skipped";
+
+export interface DetectionPlace {
+  kind: DetectionPlaceKind;
+  /** The folder searched, or the file named for `set-by-you`; the shell for
+   * `login-shell`. */
+  place: string;
+  /** Which install method the place belongs to, for people. */
+  label: string;
+  result: DetectionPlaceResult;
+  /** The binary found there. */
+  path: string | null;
+  /** Why this place did not give a working binary, or, for the binary a turn
+   * runs, why its version check failed. Null for a working one. */
+  reason: string | null;
+}
+
+/** Where an engine's binary was looked for and what each place gave. */
+export interface DetectionReport {
+  /** What was looked for: the driver's binary name, or the owner's setting. */
+  cli: string;
+  /** The owner pointed Hattera at this binary (Set CLI). */
+  setByYou: boolean;
+  places: DetectionPlace[];
+  /** The binary a turn runs: the first one found, or the owner's. */
+  chosen: string | null;
+  checkedAt: number;
+}
+
+// ── Catalog state (P1-19) ──────────────────────────────────────────────
+
+/** What an engine's last model-list probe gave: models, none at all, or no
+ * answer. */
+export type CatalogStateKind = "ok" | "empty" | "probe_failed";
+
+/** An engine's model catalog as its last probe left it. An available engine
+ * whose catalog has no models is "available, no models": shown with the
+ * reason, and the router excludes it with `no-models`. */
+export interface CatalogState {
+  state: CatalogStateKind;
+  /** Why the catalog is empty or the probe failed; null when it is ok. */
+  reason: string | null;
+  /** When the last probe answered or failed; null for a catalog the driver
+   * ships rather than probes. */
+  observedAt: number | null;
+  /** Models the engine offers now. A failed probe keeps the last list. */
+  models: number;
+}

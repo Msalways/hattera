@@ -120,7 +120,7 @@ describe("official ChatGPT plan OAuth", () => {
     expect(new URL(exchange.params.get("redirect_uri")!).hostname).toBe("127.0.0.1");
     expect(createHash("sha256").update(exchange.params.get("code_verifier")!).digest("base64url")).toBe(authorization.searchParams.get("code_challenge"));
     expect(await controller.accessToken()).toBe("fixture-access-private");
-    expect(await controller.models()).toEqual({ default: "gpt-6.1-sol", options: [{ id: "gpt-6.1-sol", label: "GPT-6.1 Sol" }, { id: "gpt-fixture", label: "Fixture" }] });
+    expect(await controller.models()).toEqual({ default: "gpt-6.1-sol", options: [{ id: "gpt-6.1-sol", label: "GPT-6.1 Sol", vendor: "openai" }, { id: "gpt-fixture", label: "Fixture", vendor: "openai" }] });
     expect(calls.at(-1)?.authorization).toBe("Bearer fixture-access-private");
     expect(await controller.snapshot()).toMatchObject({ authenticated: true, account: { email: "fixture@example.invalid", method: "login" } });
     expect(JSON.stringify(await controller.snapshot())).not.toContain("fixture-access");

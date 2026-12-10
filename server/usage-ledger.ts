@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { appendStructuredFile } from "./atomic.ts";
 import type { CostSource } from "./model-prices.ts";
 import { billableFor, type PriceList } from "./prices.ts";
+import type { ActualSource } from "./routing/runs.ts";
 
 /** Who asked for the turn. A person is named by the email they signed in
  * with when the server knows it (email sign-in), else by their device
@@ -22,6 +23,18 @@ export type UsageTrigger =
   | { kind: "owner" }
   | { kind: "routine"; routineId?: string; label?: string }
   | { kind: "bot"; botId?: string };
+
+/** What a turn's prompt weighed. `stable` and `volatile` are the system
+ * prompt's halves. Room turns (1b-06) also carry `turn`, the bytes of the
+ * turn text the server built (the room context and its notes, before the
+ * clock line and recalled notes), and `stableHash`, a short sha256 of the
+ * stable half, so two turns can be shown to share their cacheable prefix. */
+export interface PromptBytes {
+  stable: number;
+  volatile: number;
+  turn?: number;
+  stableHash?: string;
+}
 
 export interface UsageRow {
   /** False means token telemetry was incomplete; zeroes are not proof of zero usage. */
@@ -40,7 +53,7 @@ export interface UsageRow {
    * volatile boundary: stable bytes ride the cacheable prefix, volatile
    * bytes are re-delivered in the turn that changed them. Present only
    * when the server assembled a split prompt for the turn. */
-  promptBytes?: { stable: number; volatile: number };
+  promptBytes?: PromptBytes;
   /** What the turn cost. As the engine reported it (real on a metered key,
    * an equivalent on a subscription), or, for an engine that reports tokens
    * but no price, estimated from list prices (server/model-prices.ts) or the
@@ -50,6 +63,12 @@ export interface UsageRow {
    * existed, which read as reported when they carry a cost. */
   costSource?: CostSource;
   trigger: UsageTrigger;
+  /** Routing spine rows only (P1-06); absent on rows written before it or
+   * with it off. `model` stays the requested selection. */
+  runId?: string;
+  /** What the engine said it ran; null when it did not say. */
+  actualModel?: string | null;
+  actualSource?: ActualSource;
 }
 
 export type UsageGroupBy = "bot" | "model" | "user" | "day" | "engine" | "routine" | "account";
@@ -89,12 +108,18 @@ const clean = (value: unknown): number =>
 const finiteOrNull = (value: unknown): number | null =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 
-const promptBytesOf = (value: unknown): { stable: number; volatile: number } | null => {
+const STABLE_HASH = /^[0-9a-f]{16,64}$/;
+
+const promptBytesOf = (value: unknown): PromptBytes | null => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const record = value as { stable?: unknown; volatile?: unknown };
-  return typeof record.stable === "number" && typeof record.volatile === "number"
-    ? { stable: clean(record.stable), volatile: clean(record.volatile) }
-    : null;
+  const record = value as { stable?: unknown; volatile?: unknown; turn?: unknown; stableHash?: unknown };
+  if (typeof record.stable !== "number" || typeof record.volatile !== "number") return null;
+  return {
+    stable: clean(record.stable),
+    volatile: clean(record.volatile),
+    ...(typeof record.turn === "number" ? { turn: clean(record.turn) } : {}),
+    ...(typeof record.stableHash === "string" && STABLE_HASH.test(record.stableHash) ? { stableHash: record.stableHash } : {}),
+  };
 };
 
 /** The UTC month a row belongs to, `YYYY-MM`: the name of its month file.

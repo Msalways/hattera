@@ -1,0 +1,433 @@
+// @vitest-environment happy-dom
+// P1-20: the Model routing page. Pool entries grouped by tier with the
+// suggestions to check first, remove and restore, tier edits, the roles
+// editor, the lead's selection and backup list, the runs list and the
+// routing report (P1-25). Every
+// request goes to an in-process fake of the routing API; names of engines,
+// models and bots are neutral placeholders from that fake, never the UI's.
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { PoolEntry, PoolResponse, RolePolicy, RolesResponse, RoutingReportResponse, RunView, RunsResponse, SpineHealthResponse } from "../../shared/routing";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const server = vi.hoisted(() => ({
+  calls: [] as Array<{ path: string; method: string; body: unknown }>,
+  handle: (_path: string, _method: string, _body: unknown): unknown => ({}),
+}));
+
+vi.mock("@/state/store", () => ({
+  api: vi.fn(async (path: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    server.calls.push({ path, method, body });
+    return server.handle(path, method, body);
+  }),
+  useStore: () => ({
+    state: {
+      bots: [{ id: "bot-a", name: "Bot A" }, { id: "bot-b", name: "Bot B" }],
+      instances: [{ instanceId: "engine-1", displayName: "Engine One" }, { instanceId: "engine-2", displayName: "Engine Two" }],
+    },
+    dispatch: vi.fn(),
+  }),
+}));
+
+const { ModelRoutingSettings } = await import("./ModelRoutingSettings");
+
+const entry = (overrides: Partial<PoolEntry> & Pick<PoolEntry, "instanceId" | "model">): PoolEntry => ({
+  variant: "", vendor: "vendor-x", vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "price", check: false, status: "in_pool", place: "host",
+  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, ...overrides,
+});
+const role = (overrides: Partial<RolePolicy> & Pick<RolePolicy, "roleId" | "defaultTier">): RolePolicy => ({
+  allowedTiers: [overrides.defaultTier], highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...overrides,
+});
+const runView = (overrides: Partial<RunView> & Pick<RunView, "id">): RunView => ({
+  rootRunId: overrides.id, parentRunId: null, previousRunId: null, kind: "delegation", botId: "bot-a", roleId: "builder",
+  requested: { instanceId: "engine-1", model: "model-ask" }, actualModel: null, actualSource: "unknown", selectionSource: "router_top",
+  chosenBy: "router-top", routeReason: null, status: "succeeded", failureClass: null, tokens: null, createdAt: 1_700_000_000_000, updatedAt: 1_700_000_000_000, ...overrides,
+});
+
+let pool: PoolResponse;
+let roles: RolesResponse;
+let runs: RunsResponse;
+let report: RoutingReportResponse;
+let health: SpineHealthResponse;
+const HEALTH_OK: SpineHealthResponse = {
+  status: "ok", start: { state: "started", at: 1 }, failures: 0, firstFailureAt: null, lastFailureAt: null, lastOperation: null, lastKind: null, lastMessage: null, failingOperations: [], recoveredAt: null,
+};
+
+function fakeServer(path: string, method: string, body: any): unknown {
+  if (path === "/api/routing/pool" && method === "GET") return pool;
+  if (path === "/api/routing/pool" && method === "PATCH") {
+    for (const edit of body.entries ?? []) {
+      pool.entries = pool.entries.map((item) => item.instanceId === edit.instanceId && item.model === edit.model && item.variant === (edit.variant ?? "")
+        ? { ...item, ...(edit.tier ? { tier: edit.tier, tierSource: "owner" as const, tierBasis: "owner" as const, check: false } : {}), ...(edit.status ? { status: edit.status } : {}),
+          ...(edit.vendor !== undefined ? { vendor: edit.vendor, vendorSource: edit.vendor === null ? "engine" as const : "owner" as const } : {}) }
+        : item);
+    }
+    pool = { ...pool, version: pool.version + 1 };
+    return pool;
+  }
+  if (path === "/api/routing/roles" && method === "GET") return roles;
+  if (path === "/api/routing/roles" && method === "PATCH") {
+    for (const edit of body.roles ?? []) {
+      roles.roles = roles.roles.map((item) => item.roleId === edit.roleId ? { ...item, ...edit, ...(edit.bots ? { botsSource: "owner" as const } : {}) } : item);
+    }
+    if (body.lead) {
+      const view = (selection: { instanceId: string; model: string }) => ({ ...selection, poolStatus: "in_pool" as const, available: true });
+      roles.lead = { selection: body.lead.selection ? view(body.lead.selection) : null, backups: (body.lead.backups ?? []).map(view), updatedAt: 2 };
+    }
+    return roles;
+  }
+  if (path.startsWith("/api/routing/runs")) return runs;
+  if (path.startsWith("/api/routing/report")) return report;
+  if (path === "/api/routing/health" && method === "GET") return health;
+  throw new Error(`unexpected ${method} ${path}`);
+}
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(async () => {
+  pool = {
+    version: 1,
+    tiers: ["economy", "standard", "premium"],
+    entries: [
+      entry({ instanceId: "engine-1", model: "model-priced", tierBasis: "price" }),
+      entry({ instanceId: "engine-1", model: "model-unpriced", tierBasis: "no_price", check: true, vendor: null }),
+      entry({ instanceId: "engine-2", model: "model-free", tier: "economy", tierBasis: "free" }),
+      entry({ instanceId: "engine-2", model: "model-mine", tier: "premium", tierSource: "owner", tierBasis: "owner" }),
+      entry({ instanceId: "engine-2", model: "model-gone", tier: "economy", available: false, unavailableReason: "engine engine-2 is not ready" }),
+      entry({ instanceId: "engine-1", model: "model-dropped", status: "removed_by_owner" }),
+    ],
+  };
+  roles = {
+    tiers: pool.tiers,
+    roles: [
+      role({ roleId: "lead", defaultTier: "premium", bots: ["bot-a"], botsSource: "default" }),
+      role({ roleId: "builder", defaultTier: "standard", allowedTiers: ["economy", "standard"] }),
+    ],
+    lead: { selection: { instanceId: "engine-2", model: "model-mine", poolStatus: "in_pool", available: true }, backups: [], updatedAt: 1 },
+  };
+  runs = {
+    runs: [
+      runView({ id: "run-unknown", requested: { instanceId: "engine-1", model: "model-ask" } }),
+      runView({ id: "run-known", requested: { instanceId: "engine-2", model: "model-free" }, actualModel: "model-free-reported", actualSource: "engine_reported",
+        selectionSource: "lead", chosenBy: "lead-override", routeReason: "bigger context", status: "failed", failureClass: "quota", tokens: { input: 1200, output: 34 } }),
+    ],
+  };
+  const select = (instanceId: string, model: string, tier: string | null) => ({ instanceId, model, variant: "", tier });
+  report = {
+    window: { since: Date.UTC(2026, 10, 2), until: Date.UTC(2026, 10, 16), sinceSource: "first_boot" },
+    tiers: pool.tiers,
+    premiumTier: "premium",
+    leadBots: ["bot-a"],
+    leadPrefix: { leadTurns: 5, turnsWithPromptBytes: 4, meanStableBytes: 8_000, meanStableTokens: 2_000 },
+    delegations: { runs: 30, briefs: 26 },
+    limits: [{ week: "2026-11-02", quotaLimitErrors: 3, quotaFailedRuns: 2 }],
+    runsByRoleTier: [{ roleId: "builder", tier: "standard", runs: 11, succeeded: 7, failed: 3, other: 1 }, { roleId: null, tier: null, runs: 1, succeeded: 1, failed: 0, other: 0 }],
+    premiumRuns: [{ runId: "run-p", roleId: "builder", botId: "bot-a", selection: select("engine-2", "model-mine", "premium"), selectionSource: "lead",
+      reason: "large refactor", createdAt: 1, status: "failed", failureClass: "worker_reported", resultStatus: "failed" }],
+    overrides: { decisions: 27, overridden: [{ decisionId: "d-1", roleId: "verifier", decidedAt: 1, chosen: select("engine-2", "model-mine", "premium"),
+      top: select("engine-1", "model-priced", "standard"), reason: "high-risk auth change", runId: "run-o", outcome: { status: "succeeded", failureClass: null, resultStatus: "done" } }] },
+    vendorShare: [{ roleId: "lead", total: { turns: 5, tokens: 7_500 }, vendors: [
+      { vendor: "vendor-x", turns: 4, input: 5_000, output: 1_500, cachedInput: 0, tokens: 6_500, turnShare: 0.8, tokenShare: 6_500 / 7_500 },
+      { vendor: null, turns: 1, input: 1_000, output: 0, cachedInput: 0, tokens: 1_000, turnShare: 0.2, tokenShare: 1_000 / 7_500 },
+    ] }],
+    workerSuccess: { briefs: 26, finished: 24, firstTryDone: 15, rate: 15 / 24, byRole: [{ roleId: "builder", briefs: 11, finished: 9, firstTryDone: 5, rate: 5 / 9 }] },
+    roomTurns: { turns: 7, measured: 5, notMeasured: 2, reuse: { pairs: 3, sameStable: 2, share: 2 / 3, notMeasured: 1 }, byKind: [
+      { kind: "overview", turns: 3, measured: 2, notMeasured: 1, totalBytes: { median: 20_300, p90: 22_400 }, turnBytes: { median: 14_000, p90: 16_000 },
+        reuse: { pairs: 1, sameStable: 1, share: 1, notMeasured: 1 } },
+      { kind: "task", turns: 3, measured: 3, notMeasured: 0, totalBytes: { median: 10_200, p90: 11_800 }, turnBytes: { median: 4_500, p90: 6_000 },
+        reuse: { pairs: 2, sameStable: 1, share: 0.5, notMeasured: 0 } },
+      { kind: "decision", turns: 0, measured: 0, notMeasured: 0, totalBytes: null, turnBytes: null, reuse: { pairs: 0, sameStable: 0, share: null, notMeasured: 0 } },
+      { kind: "question", turns: 1, measured: 0, notMeasured: 1, totalBytes: null, turnBytes: null, reuse: { pairs: 0, sameStable: 0, share: null, notMeasured: 0 } },
+    ] },
+  };
+  health = { ...HEALTH_OK };
+  server.calls.length = 0;
+  server.handle = fakeServer;
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root.render(createElement(ModelRoutingSettings)));
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+const q = <T extends Element = HTMLElement>(selector: string) => host.querySelector<T>(selector);
+const qa = (selector: string) => [...host.querySelectorAll<HTMLElement>(selector)];
+const poolRow = (model: string) => q(`[data-pool-entry="engine-${model === "model-free" || model === "model-mine" || model === "model-gone" ? 2 : 1}/${model}"]`)!;
+const button = (scope: Element, label: string) => [...scope.querySelectorAll("button")].find((node) => node.textContent === label || node.getAttribute("aria-label") === label)!;
+const click = (node: HTMLElement) => act(async () => node.click());
+const choose = (select: HTMLSelectElement, value: string) => act(async () => {
+  select.value = value;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+});
+const patches = (path: string) => server.calls.filter((call) => call.path === path && call.method === "PATCH").map((call) => call.body);
+
+describe("Model routing settings", () => {
+  it("groups the pool by tier in the pool's order, with the suggestions to check first and marked", () => {
+    expect(qa("[data-pool-tier]").map((group) => group.dataset.poolTier)).toEqual(["economy", "standard", "premium", "removed"]);
+    const models = (tier: string) => [...q(`[data-pool-tier="${tier}"]`)!.querySelectorAll<HTMLElement>("[data-pool-entry]")].map((row) => row.dataset.poolEntry);
+    expect(models("standard")).toEqual(["engine-1/model-unpriced", "engine-1/model-priced"]);
+    expect(models("economy")).toEqual(["engine-2/model-free", "engine-2/model-gone"]);
+    expect(models("removed")).toEqual(["engine-1/model-dropped"]);
+    expect(poolRow("model-unpriced").textContent).toContain("Suggested, check");
+    expect(poolRow("model-priced").textContent).toContain("Suggested");
+    expect(poolRow("model-priced").textContent).not.toContain("Suggested, check");
+    expect(poolRow("model-mine").textContent).not.toContain("Suggested");
+    // Engine names come from the engines' own records, availability from the pool.
+    expect(poolRow("model-free").textContent).toContain("Engine Two");
+    expect(poolRow("model-gone").textContent).toContain("engine engine-2 is not ready");
+    expect(poolRow("model-free").textContent).toContain("This computer");
+  });
+
+  // A2: unknown vendors stay visible, and the owner sets or corrects one.
+  it("marks an entry with no vendor as unknown and says vendor neutrality and verifier diversity do not apply to it", () => {
+    expect(poolRow("model-unpriced").querySelector("[data-pool-vendor]")!.textContent).toContain("Vendor unknown");
+    expect(poolRow("model-priced").querySelector("[data-pool-vendor]")!.textContent).toContain("vendor-x");
+    expect(poolRow("model-priced").textContent).not.toContain("set by you");
+    const note = q("[data-pool-unknown-note]")!.textContent!;
+    expect(note).toContain("Vendor neutrality and verifier diversity do not apply");
+  });
+
+  it("sets a vendor with the pool's vendors as suggestions, then hands it back to the engine", async () => {
+    expect(qa("datalist option").map((option) => option.getAttribute("value"))).toEqual(["vendor-x"]);
+    await click(button(poolRow("model-unpriced"), "Set vendor"));
+    const input = poolRow("model-unpriced").querySelector<HTMLInputElement>("input")!;
+    expect(input.getAttribute("aria-label")).toBe("Vendor of model-unpriced");
+    expect(input.getAttribute("list")).toBe(q("datalist")!.id);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "  vendor-y ");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(button(poolRow("model-unpriced"), "Save"));
+    expect(patches("/api/routing/pool")).toEqual([{ entries: [{ instanceId: "engine-1", model: "model-unpriced", variant: "", vendor: "vendor-y" }] }]);
+    expect(poolRow("model-unpriced").querySelector("[data-pool-vendor]")!.textContent).toContain("vendor-y (set by you)");
+    // Every in-pool entry now has a vendor: the note is gone, the suggestions grow.
+    expect(q("[data-pool-unknown-note]")).toBeNull();
+    expect(qa("datalist option").map((option) => option.getAttribute("value"))).toEqual(["vendor-x", "vendor-y"]);
+    await click(button(poolRow("model-unpriced"), "Use the engine's"));
+    expect(patches("/api/routing/pool")[1]).toEqual({ entries: [{ instanceId: "engine-1", model: "model-unpriced", variant: "", vendor: null }] });
+    expect(poolRow("model-unpriced").querySelector("[data-pool-vendor]")!.textContent).toContain("Vendor unknown");
+  });
+
+  it("removes an entry through the pool API and shows it under Removed; restores it the same way", async () => {
+    await click(button(poolRow("model-priced"), "Remove"));
+    expect(patches("/api/routing/pool")).toEqual([{ entries: [{ instanceId: "engine-1", model: "model-priced", variant: "", status: "removed_by_owner" }] }]);
+    expect(poolRow("model-priced").closest("[data-pool-tier]")!.getAttribute("data-pool-tier")).toBe("removed");
+    await click(button(poolRow("model-priced"), "Restore"));
+    expect(patches("/api/routing/pool")[1]).toEqual({ entries: [{ instanceId: "engine-1", model: "model-priced", variant: "", status: "in_pool" }] });
+    expect(poolRow("model-priced").closest("[data-pool-tier]")!.getAttribute("data-pool-tier")).toBe("standard");
+  });
+
+  it("edits a tier through the pool API, and the entry is then the owner's", async () => {
+    await choose(poolRow("model-unpriced").querySelector("select")!, "premium");
+    expect(patches("/api/routing/pool")).toEqual([{ entries: [{ instanceId: "engine-1", model: "model-unpriced", variant: "", tier: "premium" }] }]);
+    expect(poolRow("model-unpriced").closest("[data-pool-tier]")!.getAttribute("data-pool-tier")).toBe("premium");
+    expect(poolRow("model-unpriced").textContent).not.toContain("Suggested");
+  });
+
+  it("confirms a suggestion to check by keeping its tier", async () => {
+    await click(button(poolRow("model-unpriced"), "Keep tier"));
+    expect(patches("/api/routing/pool")).toEqual([{ entries: [{ instanceId: "engine-1", model: "model-unpriced", variant: "", tier: "standard" }] }]);
+    expect(poolRow("model-unpriced").textContent).not.toContain("Suggested");
+  });
+
+  it("edits a role's default tier, allowed tiers and bots through the roles API", async () => {
+    const builder = q('[data-role="builder"]')!;
+    await choose(builder.querySelector<HTMLSelectElement>('select[aria-label="Default tier"]')!, "economy");
+    expect(patches("/api/routing/roles")).toEqual([{ roles: [{ roleId: "builder", defaultTier: "economy" }] }]);
+    await click(builder.querySelector<HTMLInputElement>('input[aria-label="Allowed tiers: premium"]')!);
+    expect(patches("/api/routing/roles")[1]).toEqual({ roles: [{ roleId: "builder", allowedTiers: ["economy", "standard", "premium"] }] });
+    await click(builder.querySelector<HTMLInputElement>('input[aria-label="Bots: Bot B"]')!);
+    expect(patches("/api/routing/roles")[2]).toEqual({ roles: [{ roleId: "builder", bots: ["bot-b"] }] });
+    expect(q('[data-role="builder"]')!.querySelector<HTMLInputElement>('input[aria-label="Bots: Bot B"]')!.checked).toBe(true);
+    // The lead role says who serves it until the owner binds it.
+    expect(q('[data-role="lead"]')!.textContent).toContain("Chief of Staff");
+  });
+
+  it("edits the lead's backup list by hand: add, reorder, remove, keeping the lead's selection", async () => {
+    const lead = q("[data-lead]")!;
+    const lead1 = { instanceId: "engine-2", model: "model-mine" };
+    const add = lead.querySelector<HTMLSelectElement>('select[aria-label="Add a backup"]')!;
+    // Only in-pool entries are offered.
+    expect([...add.options].map((option) => option.value)).not.toContain("engine-1/model-dropped/");
+    await choose(add, "engine-1/model-priced/");
+    await choose(q<HTMLSelectElement>('[data-lead] select[aria-label="Add a backup"]')!, "engine-2/model-free/");
+    expect(patches("/api/routing/roles")).toEqual([
+      { lead: { selection: lead1, backups: [{ instanceId: "engine-1", model: "model-priced" }] } },
+      { lead: { selection: lead1, backups: [{ instanceId: "engine-1", model: "model-priced" }, { instanceId: "engine-2", model: "model-free" }] } },
+    ]);
+    const backups = () => qa("[data-lead-backup]").map((row) => row.dataset.leadBackup);
+    expect(backups()).toEqual(["engine-1/model-priced/", "engine-2/model-free/"]);
+    await click(button(q('[data-lead-backup="engine-2/model-free/"]')!, "Move up"));
+    expect(backups()).toEqual(["engine-2/model-free/", "engine-1/model-priced/"]);
+    await click(button(q('[data-lead-backup="engine-2/model-free/"]')!, "Remove backup"));
+    expect(patches("/api/routing/roles").at(-1)).toEqual({ lead: { selection: lead1, backups: [{ instanceId: "engine-1", model: "model-priced" }] } });
+    expect(backups()).toEqual(["engine-1/model-priced/"]);
+  });
+
+  it("sets the lead's selection from the pool", async () => {
+    await choose(q<HTMLSelectElement>('[data-lead] select[aria-label="Lead selection"]')!, "engine-1/model-priced/");
+    expect(patches("/api/routing/roles")).toEqual([{ lead: { selection: { instanceId: "engine-1", model: "model-priced" }, backups: [] } }]);
+  });
+
+  it("lists runs with requested and actual, and unknown when the engine did not say, never the requested model", () => {
+    const unknown = q('[data-run="run-unknown"]')!;
+    expect(unknown.querySelector("[data-run-requested]")!.textContent).toBe("Engine One · model-ask");
+    expect(unknown.querySelector("[data-run-actual]")!.textContent).toBe("unknown");
+    const known = q('[data-run="run-known"]')!;
+    expect(known.querySelector("[data-run-actual]")!.textContent).toBe("model-free-reported");
+    expect(known.textContent).toContain("bigger context");
+    expect(known.textContent).toContain("quota");
+    expect(known.textContent).toContain("Bot A");
+    expect(known.textContent).toContain("1200 in, 34 out");
+  });
+
+  it("filters runs by status through the runs API", async () => {
+    await choose(q<HTMLSelectElement>('select[aria-label="Run status"]')!, "failed");
+    expect(server.calls.filter((call) => call.path.startsWith("/api/routing/runs")).at(-1)!.path).toBe("/api/routing/runs?status=failed");
+  });
+
+  it("shows the routing report from the report API, with its window and an unnamed vendor as unknown", () => {
+    const section = q("[data-report]")!;
+    expect(section.querySelector("[data-report-window]")!.textContent).toContain("when model routing first ran");
+    expect(section.querySelector("[data-report-success]")!.textContent).toBe("Done on the first try: 15 of 24 ended briefs (62.5%).");
+    const cells = (name: string) => [...section.querySelectorAll(`[data-report-table="${name}"] tbody tr`)].map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent));
+    expect(cells("vendors")).toEqual([["lead", "vendor-x", "4", "80.0%", "86.7%"], ["lead", "unknown", "1", "20.0%", "13.3%"]]);
+    expect(cells("role-tier")).toEqual([["builder", "standard", "11", "7", "3", "1"], ["no role", "unknown", "1", "1", "0", "0"]]);
+    expect(cells("premium")).toEqual([["builder", "Engine Two · model-mine (premium)", "large refactor", "failed, worker_reported, worker said failed"]]);
+    expect(cells("overrides")).toEqual([["verifier", "Engine One · model-priced (standard)", "Engine Two · model-mine (premium)", "high-risk auth change", "succeeded, worker said done"]]);
+    expect(cells("limits")).toEqual([["2026-11-02", "3", "2"]]);
+  });
+
+  it("shows room turn prompt size per thread kind, turns from before 1b-06 as not measured", () => {
+    const section = q("[data-report]")!;
+    expect(section.querySelector("[data-report-room-turns]")!.textContent)
+      .toBe("7 room turns, 2 written before prompt size was recorded (not measured). Same stable prefix as the bot's previous turn in the thread: 2 of 3 (66.7%).");
+    const rows = [...section.querySelectorAll('[data-report-table="room-turns"] tbody tr')].map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent));
+    const n = (value: number) => value.toLocaleString();
+    expect(rows).toEqual([
+      ["Overview", "3", "1", `${n(20_300)} / ${n(22_400)}`, `${n(14_000)} / ${n(16_000)}`, "1 of 1 (100.0%)"],
+      ["Task", "3", "0", `${n(10_200)} / ${n(11_800)}`, `${n(4_500)} / ${n(6_000)}`, "1 of 2 (50.0%)"],
+      ["Decision", "0", "0", "not measured", "not measured", "0 of 0 (n/a)"],
+      ["Question", "1", "1", "not measured", "not measured", "0 of 0 (n/a)"],
+    ]);
+  });
+
+  it("asks for the report from the date the owner picks", async () => {
+    const input = q<HTMLInputElement>('input[type="date"]')!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, "2026-11-09");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(server.calls.filter((call) => call.path.startsWith("/api/routing/report")).at(-1)!.path).toBe("/api/routing/report?since=2026-11-09");
+  });
+
+  it("shows a server refusal instead of changing the view", async () => {
+    server.handle = (path, method, body) => {
+      if (method === "PATCH") throw new Error("entries still use premium");
+      return fakeServer(path, method, body);
+    };
+    await click(button(poolRow("model-priced"), "Remove"));
+    expect(host.querySelector('[role="alert"]')!.textContent).toContain("entries still use premium");
+    expect(poolRow("model-priced").closest("[data-pool-tier]")!.getAttribute("data-pool-tier")).toBe("standard");
+  });
+  it("shows nothing about the spine's health while nothing has failed", () => {
+    expect(q("[data-routing-health]")).toBeNull();
+  });
+
+  it("warns at the top with the last failure and its time while the spine is failing, and shows when it recovered after Check again", async () => {
+    const first = Date.UTC(2026, 11, 8, 9, 0);
+    const last = Date.UTC(2026, 11, 8, 9, 5);
+    health = { ...HEALTH_OK, status: "failing", failures: 3, firstFailureAt: first, lastFailureAt: last, lastOperation: "room-plan", lastKind: "must",
+      lastMessage: "could not read the model override of thread thread-1: no such table: room_thread_overrides", failingOperations: ["room-plan"], recoveredAt: null };
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(createElement(ModelRoutingSettings)));
+    const warning = q("[data-routing-health]")!;
+    expect(warning.dataset.routingHealth).toBe("failing");
+    expect(warning.getAttribute("role")).toBe("alert");
+    // At the top of the page, before the pool.
+    expect(host.firstElementChild!.firstElementChild).toBe(warning);
+    expect(warning.textContent).toContain("Model routing cannot read or write its records");
+    expect(warning.textContent).toContain(`3 reads or writes of hattera.db have failed since ${new Date(first).toLocaleString()}`);
+    expect(warning.querySelector("[data-routing-health-last]")!.textContent)
+      .toBe(`Last failure, at ${new Date(last).toLocaleString()}: could not read the model override of thread thread-1: no such table: room_thread_overrides`);
+
+    const recoveredAt = Date.UTC(2026, 11, 8, 9, 7);
+    health = { ...health, status: "recovered", failingOperations: [], recoveredAt };
+    await click(button(warning, "Check again"));
+    const recovered = q("[data-routing-health]")!;
+    expect(recovered.dataset.routingHealth).toBe("recovered");
+    expect(recovered.getAttribute("role")).toBe("status");
+    expect(recovered.textContent).toContain(`Model routing records are working again (since ${new Date(recoveredAt).toLocaleString()})`);
+    expect(recovered.textContent).toContain(`The last, at ${new Date(last).toLocaleString()}: could not read the model override`);
+  });
+
+  it("shows the health warning even when the rest of the page could not load", async () => {
+    health = { ...HEALTH_OK, status: "failing", failures: 1, firstFailureAt: 1, lastFailureAt: 1, lastOperation: "room-plan", lastKind: "must", lastMessage: "disk I/O error", failingOperations: ["room-plan"] };
+    server.handle = (path, method, body) => {
+      if (path === "/api/routing/pool") throw new Error("disk I/O error");
+      return fakeServer(path, method, body);
+    };
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(createElement(ModelRoutingSettings)));
+    expect(q("[data-routing-health]")!.dataset.routingHealth).toBe("failing");
+    expect(host.textContent).toContain("Could not load model routing: disk I/O error");
+  });
+
+  // A3: on in config but failed to start. Settings opens the page with only
+  // the error: the reason, the way out, and that the rest keeps working.
+  describe("a spine that failed to start", () => {
+    const at = Date.UTC(2026, 11, 8, 8, 0);
+    const failed = (start: Partial<Extract<SpineHealthResponse["start"], { state: "failed" }>>): SpineHealthResponse => ({ ...HEALTH_OK, status: "not_started",
+      start: { state: "failed", at, reason: "boom", code: null, file: "/data/hattera.db", backupsDir: "/data/backups", backupFile: null, ...start } });
+    const open = async (startFailed: boolean) => {
+      server.calls.length = 0;
+      await act(async () => root.unmount());
+      root = createRoot(host);
+      await act(async () => root.render(createElement(ModelRoutingSettings, { startFailed })));
+      return q("[data-routing-health]")!;
+    };
+
+    it("shows only the error with the reason, the copy taken before a failed migration, and that the rest keeps working", async () => {
+      health = failed({ code: "migration_failed", reason: "hattera.db migration 0015_pool_vendor_source.ts failed: duplicate column name: vendor_source",
+        backupFile: "/data/backups/hattera-1-s13.db" });
+      const notice = await open(true);
+      expect(notice.dataset.routingHealth).toBe("not_started");
+      expect(notice.getAttribute("role")).toBe("alert");
+      expect(notice.textContent).toContain(`Model routing is on in config.json but did not start (at ${new Date(at).toLocaleString()})`);
+      expect(notice.querySelector("[data-routing-health-reason]")!.textContent).toBe(health.start.state === "failed" ? health.start.reason : "");
+      expect(notice.querySelector("[data-routing-health-way-out]")!.textContent).toContain("a copy was taken first: /data/backups/hattera-1-s13.db");
+      expect(notice.textContent).toContain("restart Hattera to try again");
+      expect(notice.textContent).toContain("the rest of Hattera keeps working without model routing");
+      // Only the health is read: the pool, roles and runs do not answer.
+      expect(server.calls.map((call) => call.path)).toEqual(["/api/routing/health"]);
+      expect(q("[data-pool-tier]")).toBeNull();
+    });
+
+    it("names the backups folder for a database another build wrote, and the cause for anything else", async () => {
+      health = failed({ code: "schema_too_new" });
+      expect((await open(true)).querySelector("[data-routing-health-way-out]")!.textContent)
+        .toContain("Install the build that wrote it, or restore a copy from /data/backups in place of /data/hattera.db");
+      health = failed({ code: null, reason: "EACCES: permission denied, mkdir '/data'" });
+      const notice = await open(true);
+      expect(notice.querySelector("[data-routing-health-reason]")!.textContent).toBe("EACCES: permission denied, mkdir '/data'");
+      expect(notice.querySelector("[data-routing-health-way-out]")!.textContent).toContain("data folder's permissions");
+    });
+
+    it("shows nothing about the start after a healthy one", async () => {
+      expect(await open(false)).toBeNull();
+    });
+  });
+});

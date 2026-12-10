@@ -378,6 +378,8 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     delete process.env.FAKE_CODEX_ASTRA;
     delete process.env.FAKE_CODEX_INSTRUCTIONS;
     delete process.env.FAKE_CODEX_RESUME_ERROR;
+    delete process.env.FAKE_CODEX_START_MODEL;
+    delete process.env.FAKE_CODEX_RESUME_MODEL;
     delete process.env.FAKE_CODEX_START_ERROR;
     delete process.env.FAKE_CODEX_RESOLVED_SANDBOX;
     delete process.env.FAKE_CODEX_MCP_START;
@@ -2582,6 +2584,49 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     await recorder.until((e) => e.type === "turn.completed");
   });
 
+  // P1-07: two bots on one engine instance in one group thread each get a
+  // session key, so each runs in its own app-server and stops on its own.
+  it("runs two session keys on one thread in two processes, and stops only the key it is asked to", async () => {
+    const dump = join(scratch, "codex-two-keys.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    await create({ mode: "approval" }); // approval mode parks each turn open
+    const threadId = "t-codex-two-keys";
+    const a = await instance.adapter.sendTurn({ threadId, sessionKey: "run-a", text: "a" });
+    await recorder.until((e) => e.type === "request.opened" && e.turnId === a.turnId);
+    const pidA = JSON.parse(readFileSync(dump, "utf8")).pid as number;
+    const b = await instance.adapter.sendTurn({ threadId, sessionKey: "run-b", text: "b" });
+    const openedB = await recorder.until((e) => e.type === "request.opened" && e.turnId === b.turnId);
+    const pidB = JSON.parse(readFileSync(dump, "utf8")).pid as number;
+    expect(pidB).not.toBe(pidA);
+    expect(instance.adapter.hasSession(threadId)).toBe(false);
+
+    await instance.adapter.interruptTurn("run-a");
+    expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === a.turnId)).toMatchObject({ ok: false, stopReason: "interrupted", threadId });
+    await expect.poll(() => processIsAlive(pidA), { timeout: 5_000 }).toBe(false);
+    expect(processIsAlive(pidB)).toBe(true);
+    expect(instance.adapter.hasSession("run-a")).toBe(false);
+    expect(instance.adapter.hasSession("run-b")).toBe(true);
+    expect(recorder.events.some((e) => e.type === "turn.completed" && e.turnId === b.turnId)).toBe(false);
+
+    // b's ask is still answerable by its key, and its turn settles normally
+    await expect(instance.adapter.respondToRequest("run-b", openedB.requestId!, { behavior: "deny" })).resolves.toBe("rejected");
+    expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === b.turnId)).toMatchObject({ ok: true, threadId });
+  }, 20_000);
+
+  // 1b-08: a room run's session needs no close. The app-server is per turn:
+  // a keyed turn's process is gone once its turn settles, so the driver
+  // offers no closeSession and the room's call is a no-op.
+  it("ends a keyed turn's app-server with the turn, so it has no session to close", async () => {
+    const dump = join(scratch, "codex-keyed-exit.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    await create();
+    const keyed = await instance.adapter.sendTurn({ threadId: "t-codex-keyed-exit", sessionKey: "run-done", text: "a" });
+    expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === keyed.turnId)).toMatchObject({ ok: true });
+    expect(processIsAlive(JSON.parse(readFileSync(dump, "utf8")).pid)).toBe(false);
+    expect(instance.adapter.hasSession("run-done")).toBe(false);
+    expect(instance.adapter.closeSession).toBeUndefined();
+  });
+
   it("steers the running turn through turn/steer without killing the child", async () => {
     const dump = join(scratch, "codex-steer.json");
     process.env.FAKE_CODEX_DUMP = dump;
@@ -2761,6 +2806,32 @@ process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n');});`)
     const done = await recorder.until((e) => e.type === "turn.completed");
     expect(done).toMatchObject({ ok: false });
     expect(await instance.snapshot()).toMatchObject({ state: "unavailable" });
+  });
+
+  // P1-06 / SP-3: only a model the app server returned counts as reported;
+  // the request copied into session.started is marked as such.
+  it("marks the thread/start model as engine-reported", async () => {
+    await create();
+    await instance.adapter.sendTurn({ threadId: "t-start-model", text: "go", model: "model-y" });
+    expect(await recorder.until((e) => e.type === "session.started")).toMatchObject({ model: "fake-codex-model", modelSource: "engine" });
+  });
+
+  it("marks a copied request when thread/start returns no model", async () => {
+    process.env.FAKE_CODEX_START_MODEL = "";
+    await create();
+    await instance.adapter.sendTurn({ threadId: "t-start-no-model", text: "go", model: "model-y" });
+    expect(await recorder.until((e) => e.type === "session.started")).toMatchObject({ model: "model-y", modelSource: "requested" });
+  });
+
+  it("reads the model a resumed thread reports, and marks a resume without one as requested", async () => {
+    process.env.FAKE_CODEX_RESUME_MODEL = "model-x";
+    await create({ mode: "resume" });
+    await instance.adapter.sendTurn({ threadId: "t-resume-model", text: "go", model: "model-y", resumeCursor: "codex-thread-1" });
+    expect(await recorder.until((e) => e.type === "session.started")).toMatchObject({ model: "model-x", modelSource: "engine" });
+    await recorder.until((e) => e.type === "turn.completed");
+    delete process.env.FAKE_CODEX_RESUME_MODEL;
+    await instance.adapter.sendTurn({ threadId: "t-resume-no-model", text: "go", model: "model-y", resumeCursor: "codex-thread-1" });
+    expect(await recorder.until((e) => e.type === "session.started" && e.threadId === "t-resume-no-model")).toMatchObject({ model: "model-y", modelSource: "requested" });
   });
 
   it("reports whether the installed Codex CLI is signed in", async () => {

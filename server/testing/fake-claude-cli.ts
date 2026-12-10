@@ -27,6 +27,12 @@
 //   FAKE_CLAUDE_RATE_LIMIT JSON rate_limit_info: each turn reports it in a
 //                      `rate_limit_event` after init, as the CLI does from the
 //                      API's headers ({status, rateLimitType, resetsAt, …}).
+//   FAKE_CLAUDE_MODE_FILE / FAKE_CLAUDE_RATE_LIMIT_FILE / FAKE_CLAUDE_API_ERROR_FILE
+//                      read at each turn when the file exists: its contents
+//                      replace FAKE_CLAUDE_MODE (usage-limit, api-error or
+//                      happy only), FAKE_CLAUDE_RATE_LIMIT or
+//                      FAKE_CLAUDE_API_ERROR for that turn, so a test can
+//                      make one account fail and later recover.
 //   FAKE_CLAUDE_RELEASE with hang: the turn ends normally once this file exists.
 //   FAKE_CLAUDE_DUMP   path to write {argv, env, cwd, prompt, systemPrompt,
 //                      mcpConfig} as JSON at each turn this process is given
@@ -98,6 +104,11 @@
 //                      room-plan reply, for automatic compaction fixtures.
 //   FAKE_CLAUDE_AUTH   in (default) | out | unsupported | malformed |
 //                      inherited-api-key — what `auth status` reports
+//   FAKE_CLAUDE_AUTH_FILE path whose contents (in | out), when it exists,
+//                      replace FAKE_CLAUDE_AUTH, read by each process as it
+//                      starts: an account that signs out while Hattera runs.
+//                      A turn started while it says out answers as
+//                      not-logged-in does.
 //   FAKE_CLAUDE_AUTO_UNAVAILABLE_MODELS comma-separated --model values for
 //                      which `--permission-mode auto` starts in "default",
 //                      the way the real CLI (2.1.266) does for Haiku 4.5 and
@@ -162,7 +173,17 @@ import { appendFileSync, closeSync, existsSync, readFileSync, renameSync, statSy
 import { join } from "node:path";
 import { runRoomHandoffAgent } from "./room-handoff-agent.ts";
 
-const mode = process.env.FAKE_CLAUDE_MODE ?? "happy";
+const authFromFile = process.env.FAKE_CLAUDE_AUTH_FILE && existsSync(process.env.FAKE_CLAUDE_AUTH_FILE)
+  ? readFileSync(process.env.FAKE_CLAUDE_AUTH_FILE, "utf8").trim()
+  : undefined;
+const mode = authFromFile === "out" ? "not-logged-in" : process.env.FAKE_CLAUDE_MODE ?? "happy";
+/** A file's trimmed contents, or undefined when it is unset or missing. */
+const fileSwitch = (path: string | undefined): string | undefined => (path && existsSync(path) ? readFileSync(path, "utf8").trim() : undefined);
+/** The mode of the turn starting now: the mode file's, when it names one. */
+const turnMode = (): string => {
+  const switched = fileSwitch(process.env.FAKE_CLAUDE_MODE_FILE);
+  return switched === "usage-limit" || switched === "api-error" || switched === "happy" ? switched : mode;
+};
 
 // Concurrent bot/room turns share a capture path. Publish whole JSON in one
 // rename so neither another writer nor a test reader can see a partial dump.
@@ -343,7 +364,7 @@ if (argv[0] === "update") {
 }
 
 if (argv[0] === "auth" && argv[1] === "status") {
-  const auth = process.env.FAKE_CLAUDE_AUTH ?? "in";
+  const auth = authFromFile ?? process.env.FAKE_CLAUDE_AUTH ?? "in";
   if (auth === "unsupported") {
     process.stderr.write("error: unknown command 'auth'\n");
     process.exit(1);
@@ -431,6 +452,11 @@ if (["text", "json"].includes(argAfter("--output-format") ?? "")) {
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 const sessionId = argAfter("--resume") ?? argAfter("--session-id") ?? "fake-session";
 const model = argAfter("--model") ?? "claude-fake";
+// FAKE_CLAUDE_INIT_MODEL: the model init reports, when it differs from the
+// one asked for; empty omits it (P1-06 actual-model tests). Unset reports
+// the requested model, as the real CLI does.
+const initModel = process.env.FAKE_CLAUDE_INIT_MODEL === undefined ? model : process.env.FAKE_CLAUDE_INIT_MODEL;
+const initModelField = initModel ? { model: initModel } : {};
 // The mode init reports: what was asked for, unless auto is unavailable for
 // this model, in which case the real CLI silently runs Manual ("default").
 const requestedPermissionMode = argAfter("--permission-mode") ?? "default";
@@ -664,7 +690,7 @@ const playTurn = (prompt: JsonValue, late = false) => {
     } catch {}
     const quota = Number(process.env.FAKE_CLAUDE_TRANSIENTS) || 0;
     writeFileSync(process.env.FAKE_CLAUDE_STATE, String(launched + 1));
-    out({ type: "system", subtype: "init", session_id: sessionId, model, permissionMode, tools });
+    out({ type: "system", subtype: "init", session_id: sessionId, ...initModelField, permissionMode, tools });
     if (launched < quota) {
       if (process.env.FAKE_CLAUDE_PARTIAL_FAILS) {
         out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "half an answer" } } });
@@ -675,8 +701,10 @@ const playTurn = (prompt: JsonValue, late = false) => {
   }
 
   // the real CLI re-announces init on every turn of a live process
-  out({ type: "system", subtype: "init", session_id: sessionId, model, permissionMode, tools });
-  const rateLimit = process.env.FAKE_CLAUDE_RATE_LIMIT ? JSON.parse(process.env.FAKE_CLAUDE_RATE_LIMIT) : null;
+  out({ type: "system", subtype: "init", session_id: sessionId, ...initModelField, permissionMode, tools });
+  const rateLimitText = fileSwitch(process.env.FAKE_CLAUDE_RATE_LIMIT_FILE) ?? process.env.FAKE_CLAUDE_RATE_LIMIT;
+  const rateLimit = rateLimitText ? JSON.parse(rateLimitText) : null;
+  const currentMode = turnMode();
   if (rateLimit) out({ type: "rate_limit_event", rate_limit_info: rateLimit, session_id: sessionId });
 
   // a continuation that announces itself and then never speaks again
@@ -696,9 +724,9 @@ const playTurn = (prompt: JsonValue, late = false) => {
 
   const resumedError = process.env.FAKE_CLAUDE_RESUMED_API_ERROR === "1" && argv.includes("--resume") && !resumedErrorPlayed;
   if (resumedError) resumedErrorPlayed = true;
-  if (mode === "usage-limit") {
+  if (currentMode === "usage-limit") {
     // captured from 2.1.295 for an account past its weekly limit
-    const text = process.env.FAKE_CLAUDE_API_ERROR ?? "You've hit your weekly limit \u00b7 resets Oct 12 at 2:30pm (Asia/Calcutta)";
+    const text = fileSwitch(process.env.FAKE_CLAUDE_API_ERROR_FILE) ?? process.env.FAKE_CLAUDE_API_ERROR ?? "You've hit your weekly limit \u00b7 resets Oct 12 at 2:30pm (Asia/Calcutta)";
     out({
       type: "assistant", message: { model: "<synthetic>", stop_reason: "stop_sequence", content: [{ type: "text", text }] },
       error: "rate_limit", is_api_error_message: true, api_error: "usage_limit_reached",
@@ -709,8 +737,8 @@ const playTurn = (prompt: JsonValue, late = false) => {
     finishIfDone();
     return;
   }
-  if (mode === "api-error" || resumedError) {
-    const text = process.env.FAKE_CLAUDE_API_ERROR ?? "API Error: 529 Overloaded. This is a server-side issue, usually temporary.";
+  if (currentMode === "api-error" || resumedError) {
+    const text = fileSwitch(process.env.FAKE_CLAUDE_API_ERROR_FILE) ?? process.env.FAKE_CLAUDE_API_ERROR ?? "API Error: 529 Overloaded. This is a server-side issue, usually temporary.";
     out({ type: "assistant", message: { model: "<synthetic>", content: [{ type: "text", text }] }, error: "unknown", is_api_error_message: true });
     out({ type: "result", is_error: true, stop_reason: "stop_sequence", terminal_reason: "api_error", result: text });
     turnRunning = false;

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
 
-import { verificationServerEnvironment } from "./control-hattera.ts";
+import { ControlOmbError, parseLaunchOptions, verificationServerEnvironment } from "./control-hattera.ts";
 import { stripOmbEnv } from "../server/testing/hattera-env.ts";
 
 const childEnv = (parentEnv: NodeJS.ProcessEnv) => verificationServerEnvironment(parentEnv, join(tmpdir(), "omb-fixture-env"), 9100);
@@ -30,5 +30,23 @@ describe("the fixture's Live call environment", () => {
       expect(env, url).not.toHaveProperty("OMB_OPENAI_LIVE_KEY");
     }
     expect(childEnv({ OMB_OPENAI_LIVE_KEY: "sk-real" })).not.toHaveProperty("OMB_OPENAI_LIVE_KEY");
+  });
+});
+
+describe("launch options (phase 1 follow-up)", () => {
+  it("is the plain fixture with no flags", () => {
+    expect(parseLaunchOptions([])).toEqual({ routingSpine: false, engines: [] });
+  });
+
+  it("turns the routing spine on, and adds fake engines by name", () => {
+    expect(parseLaunchOptions(["--routing-spine"])).toEqual({ routingSpine: true, engines: [] });
+    expect(parseLaunchOptions(["--routing-spine", "--engines", "codex, opencode"])).toEqual({ routingSpine: true, engines: ["codex", "opencode"] });
+  });
+
+  it("refuses an unknown flag or engine, and a repeated engine", () => {
+    expect(() => parseLaunchOptions(["--spine"])).toThrow(ControlOmbError);
+    expect(() => parseLaunchOptions(["--engines", "codex,nope"])).toThrow(/unknown fake engine "nope"/);
+    expect(() => parseLaunchOptions(["--engines", "codex,codex"])).toThrow(/more than once/);
+    expect(() => parseLaunchOptions(["--engines", ""])).toThrow(/--engines/);
   });
 });

@@ -202,6 +202,8 @@ interface CodexProvider {
 interface CodexToml {
   model?: string;
   modelProvider?: string;
+  /** Root `openai_base_url`: the built-in OpenAI provider sent elsewhere. */
+  openaiBaseUrl?: string;
   providers: CodexProvider[];
 }
 
@@ -243,6 +245,7 @@ function parseCodexToml(text: string): CodexToml {
     if (section === "root") {
       if (key === "model") result.model = value;
       if (key === "model_provider") result.modelProvider = value;
+      if (key === "openai_base_url") result.openaiBaseUrl = value;
       continue;
     }
     if (section === "other") continue;
@@ -357,21 +360,36 @@ async function probeProviderModels(
   }
 }
 
+/** The vendor of rows that run on Codex's built-in OpenAI provider: that
+ *  provider's own id, unless Codex is told to send it to another address
+ *  (OPENAI_BASE_URL or `openai_base_url`), which can serve anything. */
+function officialVendor(env: Record<string, string | undefined>, main: CodexToml | null): string | undefined {
+  if (env.OPENAI_BASE_URL?.trim() || main?.openaiBaseUrl) return undefined;
+  return OFFICIAL_CODEX_PROVIDER;
+}
+
+/** Rows of the official catalog, tagged with the vendor serving them. */
+function withVendor(catalog: ModelCatalog, vendor: string | undefined): ModelCatalog {
+  return vendor ? { ...catalog, options: catalog.options.map((option) => ({ ...option, vendor })) } : catalog;
+}
+
 /** Local slugs Codex already knows, plus the three official cloud rows. */
 export async function readCodexModelCatalog(
   env: Record<string, string | undefined> = process.env,
   fetchImpl: typeof fetch = fetch,
   cli?: string,
 ): Promise<ModelCatalog> {
-  const official = (cli ? await readCodexAppServerModelCatalog(cli, env) : null) ?? STATIC_CODEX_MODELS;
+  const listed = (cli ? await readCodexAppServerModelCatalog(cli, env) : null) ?? STATIC_CODEX_MODELS;
   // Match the identity boundary: an explicitly relative CODEX_HOME or user
   // home must not load a catalog from a different directory.
   const home = codexHome(env);
-  if (!home) return mergeLocalInject(official, env, fetchImpl);
+  if (!home) return mergeLocalInject(withVendor(listed, officialVendor(env, null)), env, fetchImpl);
   const mainText = readText(join(home, "config.toml"));
-  if (!mainText) return mergeLocalInject(official, env, fetchImpl);
+  if (!mainText) return mergeLocalInject(withVendor(listed, officialVendor(env, null)), env, fetchImpl);
 
   const main = parseCodexToml(mainText);
+  const vendor = officialVendor(env, main);
+  const official = withVendor(listed, vendor);
   const known = new Map(main.providers.map((provider) => [provider.id, provider]));
   const named = collectCatalogNames(home);
   const extras: Array<{ provider: string; model: string }> = [];
@@ -419,10 +437,13 @@ export async function readCodexModelCatalog(
     const id = encodeCodexSelection(extra.provider, extra.model);
     if (seen.has(id)) continue;
     seen.add(id);
+    // A person's own provider id is a label of theirs, not a vendor; only
+    // the built-in OpenAI provider's rows carry one.
     options.push({
       id,
       label: niceLabel(extra.model, extra.provider, known, named),
       custom: true,
+      ...(extra.provider === OFFICIAL_CODEX_PROVIDER && vendor ? { vendor } : {}),
     });
   }
 

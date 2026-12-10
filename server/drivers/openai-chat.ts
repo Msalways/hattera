@@ -11,7 +11,7 @@ import type {
   SendTurnInput,
   TextGenerationOptions,
 } from "../contracts.ts";
-import { newEventId, newId } from "../contracts.ts";
+import { newEventId, newId, sessionKeyOf } from "../contracts.ts";
 import { ASK_USER_TOOL, ASK_USER_TOOL_DEFINITION, askQuestionSummary, parseAskQuestions, questionChoices } from "../../shared/ask-question.ts";
 import { allowsTool, parseToolScope } from "../../shared/tool-scope.ts";
 import { redactSecretsInText } from "../redact.ts";
@@ -594,7 +594,10 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
 
   const sendTurn = async (turn: SendTurnInput) => {
     if (!options.apiKey) throw new Error(options.missingKeyError);
-    if (active.has(turn.threadId)) throw new Error("a turn is already running on this thread");
+    // The turn's loop, abort and asks belong to its session key, so two keys
+    // on one thread run side by side and stop separately.
+    const key = sessionKeyOf(turn);
+    if (active.has(key)) throw new Error("a turn is already running in this session");
     if (options.computerUse && (turn.images?.length || turn.integrations?.localComputer || turn.integrations?.browser)) assertImageTransport(options.apiUrl);
 
     const turnId = newId();
@@ -658,9 +661,9 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     let resolveDone!: () => void;
     const done = new Promise<void>((resolve) => { resolveDone = resolve; });
     const turnEntry = { abort, turnId, done, approval, asides: [] as string[] };
-    active.set(turn.threadId, turnEntry);
+    active.set(key, turnEntry);
     emit({ ...base(turn.threadId, turnId), type: "turn.started" });
-    emit({ ...base(turn.threadId, turnId), type: "session.started", sessionId: null, model });
+    emit({ ...base(turn.threadId, turnId), type: "session.started", sessionId: null, model, modelSource: "requested" });
 
     void (async () => {
       let tools: ChatToolSession | undefined;
@@ -962,7 +965,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
             if (handoffPath) emit({ ...base(turn.threadId, turnId), type: "cap.exhausted", handoffPath, reason: continuable });
           }
         }
-        active.delete(turn.threadId);
+        active.delete(key);
         emit({ ...base(turn.threadId, turnId), type: "turn.completed", ok, stopReason, cost: hasReportedCost && completeCost ? reportedCost : null,
           ...(hasUsage && (options.includeUsageInCompleted || seenCalls.size) ? { usage } : {}),
           ...(denials.length ? { denials } : {}),
@@ -1006,27 +1009,27 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         // as it gets.
         guestTurns: "confined" },
       sendTurn,
-      interruptTurn: async (threadId, turnId) => {
-        const turn = active.get(threadId);
+      interruptTurn: async (key, turnId) => {
+        const turn = active.get(key);
         if (!turn || (turnId && turn.turnId !== turnId)) return;
         turn.abort.abort();
         await turn.done;
       },
-      respondToRequest: async (threadId, requestId, decision) =>
-        active.get(threadId)?.approval.answer(requestId, decision.behavior, decision.message, decision.always) ?? "unavailable",
-      steer: async (threadId, text) => {
+      respondToRequest: async (key, requestId, decision) =>
+        active.get(key)?.approval.answer(requestId, decision.behavior, decision.message, decision.always) ?? "unavailable",
+      steer: async (key, text) => {
         // This engine has no external session to respect — parking the
         // words in the live turn's entry IS delivery into the loop, so a
         // successful park is "steered" and a missing turn is the only
         // refusal. The words ride the array at the next round boundary;
         // if the turn settles first, the harness's transcript record
         // keeps them for the next turn (they are never re-sent here).
-        const running = active.get(threadId);
+        const running = active.get(key);
         if (!running) return "refused";
         running.asides.push(text);
         return "steered";
       },
-      hasSession: (threadId) => active.has(threadId),
+      hasSession: (key) => active.has(key),
       stopAll: async () => {
         const turns = [...active.values()];
         for (const turn of turns) turn.abort.abort();
