@@ -731,7 +731,7 @@ export function createTeamPackageExport(input: TeamExportInput): TeamExportResul
     name: displayName,
     tagline: input.tagline?.trim() || `A portable Hattera team with ${bots.length} ${bots.length === 1 ? "bot" : "bots"}.`,
     summary: input.summary?.trim() ||
-      "Shared from Hattera. Bots, skills, group chats and routines arrive as new copies; routines start paused and chat history never travels.",
+      "Shared from Hattera. Bots, skills, rooms and routines arrive as new copies; routines start paused and chat history never travels.",
     ...(notes ? { notes } : {}),
     category: "Community",
     author: { name: input.authorName?.trim() || "Hattera user" },

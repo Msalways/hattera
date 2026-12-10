@@ -3,6 +3,7 @@ import { api, type Bot, type ModelSelection } from "@/state/store";
 import type { BotUpdatePatch } from "@/state/bot-patch-queue";
 import type { Routine, RoutineInput } from "./routines";
 import type { ChosenPreset } from "./bot-presets";
+import type { MascotBodyId } from "../../shared/mascot-bodies";
 
 export const EMPTY_BOT_DEFAULTS: NewBotDefaults = { profile: {}, memory: {}, skills: [], routines: [] };
 
@@ -45,14 +46,21 @@ export class BotCreationDraft {
     };
   }
 
-  patch(value: BotUpdatePatch & Partial<BotDefaultsProfile> & { acknowledgePeerScope?: boolean }) {
+  /** Edits arrive as bot patches, where a cleared mascot body is null. */
+  patch(value: BotUpdatePatch & Omit<Partial<BotDefaultsProfile>, "mascotBody"> & { mascotBody?: MascotBodyId | null; acknowledgePeerScope?: boolean }) {
     const { confirmFullAccess, acknowledgeLocalAuto, acknowledgePeerScope, applyToAllThreads: _all,
       autoApprove, ...profile } = value;
     if (confirmFullAccess !== undefined) this.consent.confirmFullAccess = confirmFullAccess;
     if (acknowledgeLocalAuto !== undefined) this.consent.acknowledgeLocalAuto = acknowledgeLocalAuto;
     if (acknowledgePeerScope !== undefined) this.consent.acknowledgePeerScope = acknowledgePeerScope;
     if (autoApprove !== undefined && profile.approvalMode === undefined) profile.approvalMode = autoApprove ? "auto" : "ask";
-    this.template.profile = { ...this.template.profile, ...profile };
+    const { mascotBody, ...rest } = profile;
+    const next: BotDefaultsProfile = { ...this.template.profile, ...rest };
+    // A cleared body is the default body: absent, the one shape the server's
+    // template parser takes besides a body id.
+    if (mascotBody === null) delete next.mascotBody;
+    else if (mascotBody !== undefined) next.mascotBody = mascotBody;
+    this.template.profile = next;
     this.changed();
   }
 

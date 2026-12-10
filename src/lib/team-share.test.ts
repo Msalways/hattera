@@ -162,7 +162,7 @@ describe("pictures", () => {
 
 describe("part names", () => {
   it("turns part paths into words and never shows a value", () => {
-    expect(describePart("agents[scout].soul", document)).toBe("Scout · standing instructions");
+    expect(describePart("agents[scout].soul", document)).toBe("Scout · instructions");
     expect(describePart('agents[scout].seed.memory["memory/pricing.md"]', document)).toBe("Scout · starter notes · memory/pricing.md");
     expect(describePart("connections[crm].mcp.url", document)).toBe("CRM · address");
     expect(describePart("team.brief", document)).toBe("shared instructions");

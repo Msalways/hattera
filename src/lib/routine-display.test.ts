@@ -14,7 +14,7 @@ describe("where a routine runs", () => {
       label: "The bot's cloud computer", hint: "Runs on schedule, even when your computer is off.",
     });
     expect(routineRunsOn({ roomGoal: true, cloudHome: true })).toEqual({
-      label: "My Cloud, with the whole group", hint: "Runs on schedule, even when your computer is off.",
+      label: "My Cloud, with the whole room", hint: "Runs on schedule, even when your computer is off.",
     });
     // A Cloud home has no Local VM or this computer: a copied bot's setting reads as My Cloud.
     expect(routineRunsOn({ roomGoal: false, computer: "vm", cloudHome: true }).label).toBe("My Cloud");
@@ -28,7 +28,7 @@ describe("where a routine runs", () => {
       label: "Cloud computer", hint: "Runs the whole job on the bot's cloud computer while Hattera is open.",
     });
     expect(routineRunsOn({ roomGoal: false, computer: "vm", cloudHome: false }).label).toBe("The bot's virtual machine");
-    expect(routineRunsOn({ roomGoal: true, cloudHome: false }).label).toBe("This computer, with the whole group");
+    expect(routineRunsOn({ roomGoal: true, cloudHome: false }).label).toBe("This computer, with the whole room");
   });
 
   it("never names Boat or a cloud runner", () => {

@@ -156,6 +156,19 @@ describe("the bot settings panel in Simple mode", () => {
     expect(html).not.toContain("SOUL.md");
   });
 
+  it("the full Instructions field names no file, host path or byte count, and says only when a draft is too long", () => {
+    const field = (bot: Bot) => capture(() => SoulField({ bot, onPatch: patch }));
+    field(makeBot());
+    // The server's read: the host path of the mirror, and a drift to resolve.
+    fixture.values[1] = { soul: "Be brief.", revision: "r", bytes: 9, limit: 24_000, file: "/Users/someone/.hattera/bots/scout/SOUL.md", drift: true, fileText: "From disk" };
+    const { html } = field(makeBot());
+    expect(html).toContain(">Instructions</label>");
+    expect(html).toContain("The instructions file was edited outside the app.");
+    for (const hidden of ["SOUL.md", ".hattera", "bytes", "24,000"]) expect(html).not.toContain(hidden);
+    fixture.values[0] = "x".repeat(24_010);
+    expect(field(makeBot()).html).toContain("Too long to save. Remove about 10 characters.");
+  });
+
   it("sets the bot's default model between Instructions and Before acts, in the inline picker", () => {
     const bot = makeBot();
     const rendered = panel(bot);
@@ -316,7 +329,7 @@ describe("the bot settings dialog", () => {
     const full = dialog(bot);
     expect(isSimple(full)).toBe(false);
     expect(full.html).toContain("Search settings");
-    for (const label of ["Overview", "Identity", "Soul", "Skills", "Memory", "Routines", "Access", "Model", "Permissions", "Voice &amp; alerts", "History", "Usage"]) {
+    for (const label of ["Overview", "Identity", "Instructions", "Skills", "Memory", "Routines", "Access", "Model", "Permissions", "Voice &amp; alerts", "History", "Usage"]) {
       expect(full.html).toContain(`>${label}</span>`);
     }
 

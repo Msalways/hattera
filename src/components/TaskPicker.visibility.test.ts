@@ -68,6 +68,6 @@ describe("optional bot thread picker", () => {
     fixture.showThreads = false;
     const group: Group = { working: false, id: "team", name: "Team", threadId: "team-current", memberIds: [], defaultResponder: { kind: "everyone" }, bulletin: "", createdAt: 1, unread: false, messages: [],
       tasks: [{ threadId: "team-current", title: "Channel discussion", createdAt: 1 }] };
-    expect(renderToStaticMarkup(createElement(GroupTaskPicker, { group }))).toContain('aria-label="All threads"');
+    expect(renderToStaticMarkup(createElement(GroupTaskPicker, { group }))).toContain('aria-label="Thread: Channel discussion. Switch thread"');
   });
 });

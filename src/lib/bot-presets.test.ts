@@ -109,7 +109,7 @@ describe("sharing with a preset", () => {
         presets: [{ key: "new-bot-defaults", name: "Support agent", bot: { soul: "x" } }],
       },
     });
-    expect(describePart("presets[new-bot-defaults].bot.soul", document)).toBe("Support agent · standing instructions");
+    expect(describePart("presets[new-bot-defaults].bot.soul", document)).toBe("Support agent · instructions");
     expect(describePart("presets[new-bot-defaults].skills[follow-up]", document)).toBe("Support agent · skill · follow-up");
     expect(describePart("presets[new-bot-defaults].seed.memory[\"MEMORY.md\"]", document)).toBe("Support agent · starter notes · MEMORY.md");
     expect(describeSkip({ part: "presets[new-bot-defaults]", reason: "preset_empty" })).toBe("New bot defaults preset — empty: give your New bot defaults a name, instructions, skills or notes first");

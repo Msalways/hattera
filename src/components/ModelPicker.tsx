@@ -885,11 +885,11 @@ export function ModelPicker({
         // Multiple Claude accounts keep their name even in the compact chip.
         !contained && active && !showActiveAccount && COMPACT_SQUARE,
       )}
-      title={routing === "pending" ? `${t("model.routing.pending")}${followLine}`
+      title={routing === "pending" ? `${t("model.routing.auto")}${followLine}`
         : bot.busy ? `${summary}${followLine}\n${t(threadId ? "model.threadBusy" : "model.busy")}` : `${summary}${followLine}`}
     >
       {routing === "pending" ? (
-        <span data-model-routing-pending className="max-w-[160px] truncate text-ink-secondary">{t("model.routing.pending")}</span>
+        <span data-model-routing-pending className="max-w-[160px] truncate text-ink-secondary">{t("model.routing.auto")}</span>
       ) : <>
       {active && <InstanceProviderMark instance={active} size={14} />}
       {!contained && active && showActiveAccount && (
@@ -900,6 +900,8 @@ export function ModelPicker({
           {active && showActiveAccount && (
             <span data-model-account className="text-ink-secondary">{active.displayName} · </span>
           )}
+          {/* Routing picked this model: the chip says so first (Auto). */}
+          {routing === "router" && <span data-model-routing-auto className="text-ink-secondary">{t("model.routing.auto")} · </span>}
           {modelLabel(active, selection.model)}
           {active && modelProvider(active, selection.model) && (
             <span className="text-ink-secondary"> · {modelProvider(active, selection.model)}</span>

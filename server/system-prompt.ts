@@ -50,7 +50,7 @@ export function buildSystemPrompt(
 ): { text: string; sections: PromptSection[]; stable: string; volatile: string } {
   const ordered: PromptPart[] = [
     { id: "persona", label: "Identity", text: persona },
-    { id: "soul", label: "Standing instructions (SOUL.md)", text: soulSystemPrompt(soul) },
+    { id: "soul", label: "Instructions", text: soulSystemPrompt(soul) },
     ...parts,
   ];
   const sections = ordered

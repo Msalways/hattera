@@ -52,10 +52,10 @@ export function soulDiffLines(before: string, after: string): string[] {
   const diff = lineDiff(before, after);
   if (diff.length > MAX_DIFF_LINES) {
     return [
-      `SOUL.md (${bytesBefore} → ${bytesAfter} bytes):`,
-      "Large change — complete proposed instructions (replaces the current SOUL.md):",
+      `Instructions (${bytesBefore} → ${bytesAfter} bytes):`,
+      "Large change. The complete proposed instructions (they replace the current ones):",
       after || "(empty)",
     ];
   }
-  return [`SOUL.md (${bytesBefore} → ${bytesAfter} bytes):`, ...diff];
+  return [`Instructions (${bytesBefore} → ${bytesAfter} bytes):`, ...diff];
 }

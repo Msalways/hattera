@@ -442,6 +442,8 @@ describe("the model picker in Simple mode", () => {
     const routed = (routing: "pending" | "router"): Bot => ({ ...bot(), tasks: [{ threadId: "thread-scout", title: "", createdAt: 1, modelSelection: bot().modelSelection, followsBotModel: routing === "pending", modelRouting: routing }] });
     fixture.bots = [routed("router")];
     const opened = open(routed("router"));
+    // The chip says Auto before the model routing picked (one word per thing).
+    expect(opened.html).toMatch(/data-model-routing-auto[^>]*>Auto · </);
     expect(opened.nodes.some((node) => node.type === FollowBotModelRow)).toBe(false);
     pane(opened)!.props.onPick("claude-sonnet-5-5");
     expect(fixture.dispatch).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -465,7 +467,8 @@ describe("the model picker in Simple mode", () => {
     fixture.values = [];
     const pending = render(routed("pending"));
     expect(pending.html).toContain("data-model-routing-pending");
-    expect(pending.html).toContain("Picked at first message");
+    expect(pending.html).toMatch(/data-model-routing-pending[^>]*>Auto</);
+    expect(pending.html).not.toContain("Picked at first message");
     expect(pending.html).not.toContain("Opus 5.5");
   });
 

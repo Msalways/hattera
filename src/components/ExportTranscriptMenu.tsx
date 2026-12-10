@@ -22,6 +22,8 @@ export interface ExportTranscriptMenuProps {
   isGroup?: boolean;
   /** Optional custom CSS classes for the trigger button. */
   className?: string;
+  /** Shown beside the icon, for a list of labelled actions (room setup). */
+  label?: string;
 }
 
 /**
@@ -34,6 +36,7 @@ export function ExportTranscriptMenu({
   botName,
   isGroup = false,
   className,
+  label,
 }: ExportTranscriptMenuProps) {
   const [open, setOpen] = useState(false);
   const motion = useMenuMotion(open);
@@ -113,19 +116,21 @@ export function ExportTranscriptMenu({
         aria-expanded={open}
         className={cn(
           "rounded-md p-1.5 transition-colors hover:bg-raised",
+          label && "flex items-center gap-2",
           open ? "text-accent" : "text-ink-secondary hover:text-ink",
           className,
         )}
         title="Export conversation as Markdown"
       >
         <Share size={18} />
+        {label && <span className="text-[13px]">{label}</span>}
       </button>
 
       {motion.shown && (
         <div
           role="menu"
           aria-label="Export options"
-          className={cn("absolute right-0 top-full z-40 mt-1 w-[220px] overflow-hidden rounded-xl border border-hairline/50 bg-card py-1.5 shadow-2xl shadow-black/50", motion.className)} {...motion.exitProps}
+          className={cn("absolute top-full z-40 mt-1 w-[220px]", label ? "left-0" : "right-0", "overflow-hidden rounded-xl border border-hairline/50 bg-card py-1.5 shadow-2xl shadow-black/50", motion.className)} {...motion.exitProps}
         >
           <div className="px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-ink-tertiary">
             Export Conversation

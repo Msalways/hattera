@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { t } from "@/lib/i18n";
-import { Folder, FolderOpen } from "lucide-react";
+import { FolderOpen } from "lucide-react";
 import { api, type Group } from "@/state/store";
 import { useDesktopCapabilities } from "../DesktopCapabilities";
 import { shortPath } from "@/lib/short-path";
@@ -89,34 +89,5 @@ export function RoomWorkingFolder({ group }: { group: Group }) {
       )}
       {error && <div className="mt-2 text-[12px] text-danger">{error}</div>}
     </div>
-  );
-}
-
-/** The folder this room's turns run in — the pinned folder once a turn ran,
- * else the room folder a first turn would pin. Always present so the desk
- * is settable before any folder exists; quiet (icon only) until then. */
-export function RoomWorkingFolderChip({ group, onToggle }: { group: Group; onToggle: () => void }) {
-  const folder = group.pinnedCwd === undefined ? group.cwd : (group.pinnedCwd ?? undefined);
-  if (!folder) {
-    return (
-      <button
-        onClick={onToggle}
-        className="rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink"
-        title={t("room.folder.chipTitle")}
-      >
-        <Folder size={14} />
-      </button>
-    );
-  }
-  const name = folder.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || folder;
-  return (
-    <button
-      onClick={onToggle}
-      className="flex max-w-[180px] items-center gap-1.5 rounded-full border border-hairline/40 bg-raised/60 px-2.5 py-1 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink"
-      title={t("chat.workingFolder", { folder })}
-    >
-      <Folder size={12} />
-      <span className="truncate font-mono">{name}</span>
-    </button>
   );
 }

@@ -11,12 +11,17 @@ describe("PUT and PATCH /api/config", () => {
   it("accept every section the client may send, by type", () => {
     // Compiles only while every request the client can build is a ConfigPatch.
     // expectedBrowserProfiles is read from the raw body, not the patch.
-    // newBotDefaults is left out on purpose and named as drift: the server's
-    // template parser (server/new-bot-defaults.ts) refuses approvalMode
-    // "edits" and a null mascotBody, both of which shared/new-bot-defaults.ts
-    // allows. Deciding which side is right is a product call (UI-03 notes).
-    const accepted = (sent: Omit<ConfigPatchRequest, "expectedBrowserProfiles" | "newBotDefaults">): ConfigPatch => sent;
+    const accepted = (sent: Omit<ConfigPatchRequest, "expectedBrowserProfiles">): ConfigPatch => sent;
     expect(accepted({ language: "" })).toEqual({ language: "" });
+  });
+
+  it("accept every new-bot default the New bot dialog can save (QW-10)", () => {
+    // Auto-accept edits is a real level (shared/approval-mode.ts); a bot's own
+    // PATCH takes it, so its saved default does too. Every mascot body id.
+    for (const approvalMode of ["ask", "edits", "auto", "full", "custom"] as const) {
+      const sent: ConfigPatchRequest = { newBotDefaults: { profile: { approvalMode, mascotBody: "blob" }, memory: {}, skills: [], routines: [] } };
+      expect(parseConfigPatch(JSON.parse(JSON.stringify(sent))).newBotDefaults?.profile.approvalMode).toBe(approvalMode);
+    }
   });
 
   it("parse a request that uses many sections at once", () => {
