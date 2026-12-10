@@ -32,6 +32,20 @@ function mount(cache: ServerCache, views: Array<{ name: string; load: () => Prom
 }
 
 describe("server cache", () => {
+  it("shows what it holds while a view that mounts asks again", async () => {
+    const cache = createServerCache();
+    let version = 1;
+    const load = vi.fn(async () => `pool v${version}`);
+    await cache.fetch("routing.pool", load);
+    version = 2;
+    const slow = deferred<string>();
+    const text = mount(cache, [{ name: "settings", load: () => slow.promise }]);
+    expect(text("settings")).toBe("pool v1");
+    slow.resolve("pool v2");
+    await settle();
+    expect(text("settings")).toBe("pool v2");
+  });
+
   it("asks once for a key two views read", async () => {
     const load = vi.fn(async () => "pool v1");
     const text = mount(createServerCache(), [{ name: "settings", load }, { name: "room", load }]);

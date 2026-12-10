@@ -4,11 +4,9 @@
 // runs. Also offered when the flag is on but the spine failed to start
 // (A3, `startFailed`): then the page is only the notice saying why and the
 // way out, since the pool, roles and runs routes do not answer.
-import { useCallback, useEffect, useState } from "react";
-import { request } from "@/lib/api";
-import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
-import type { PoolResponse, RolesResponse } from "../../shared/routing";
+import type { PoolResponse } from "../../shared/routing";
+import { useRoutingPool, useRoutingRoles } from "@/state/routing-reads";
 import { ModelPoolSettings, errorText } from "./ModelPoolSettings";
 import { LeadSelectionSettings, RoutingRolesSettings } from "./RoutingRolesSettings";
 import { RoutingHealthNotice } from "./RoutingHealthNotice";
@@ -20,27 +18,17 @@ export function ModelRoutingSettings({ startFailed = false }: { startFailed?: bo
 }
 
 function RunningModelRoutingSettings() {
-  const [pool, setPool] = useState<PoolResponse | null>(null);
-  const [roles, setRoles] = useState<RolesResponse | null>(null);
-  const [error, setError] = useState("");
-  const loadRoles = useCallback(async () => setRoles(await request(routingRoutes.roles)), []);
-  useEffect(() => {
-    let live = true;
-    Promise.all([request(routingRoutes.pool), request(routingRoutes.roles)])
-      .then(([nextPool, nextRoles]) => {
-        if (!live) return;
-        setPool(nextPool);
-        setRoles(nextRoles);
-      })
-      .catch((cause: unknown) => live && setError(errorText(cause)));
-    return () => {
-      live = false;
-    };
-  }, []);
+  // Kept in the server cache: a room's model overrides read the same pool.
+  const poolRead = useRoutingPool();
+  const rolesRead = useRoutingRoles();
+  const pool = poolRead.data ?? null;
+  const roles = rolesRead.data ?? null;
+  const failed = poolRead.status === "error" ? poolRead.error : rolesRead.status === "error" ? rolesRead.error : null;
+  const error = failed ? errorText(failed) : "";
   // A pool edit can change where the lead's selection and backups stand.
   const poolChanged = (next: PoolResponse) => {
-    setPool(next);
-    loadRoles().catch((cause: unknown) => setError(errorText(cause)));
+    poolRead.set(next);
+    void rolesRead.refetch();
   };
   // The spine's health leads the page whether or not the rest loaded: a
   // hattera.db that cannot be read is the likely reason it did not.
@@ -61,8 +49,8 @@ function RunningModelRoutingSettings() {
       <RoutingHealthNotice />
       {error && <p role="alert" className="text-[12px] text-danger">{t("settings.routing.loadError", { error })}</p>}
       <ModelPoolSettings pool={pool} onChange={poolChanged} />
-      <RoutingRolesSettings roles={roles} onChange={setRoles} />
-      <LeadSelectionSettings roles={roles} pool={pool} onChange={setRoles} />
+      <RoutingRolesSettings roles={roles} onChange={rolesRead.set} />
+      <LeadSelectionSettings roles={roles} pool={pool} onChange={rolesRead.set} />
       <RoutingRunsSettings />
     </div>
   );

@@ -24,7 +24,9 @@ interface Entry {
 export interface ServerCache {
   read<T>(key: string): ResourceState<T>;
   subscribe(key: string, listener: () => void): () => void;
-  /** Ask the server unless a request for this key is already out. */
+  /** Ask the server, sharing a request for this key that is already out
+   * unless `force`. A view that mounts asks again, as it did when it kept
+   * its own copy; what is already held shows meanwhile. */
   fetch<T>(key: string, load: () => Promise<T>, options?: { force?: boolean }): Promise<void>;
   /** A write's answer: what the server now holds. */
   set<T>(key: string, data: T): void;
@@ -82,7 +84,6 @@ export function createServerCache(): ServerCache {
       const target = entry(key);
       target.load = load;
       if (target.inFlight && !options?.force) return target.inFlight;
-      if (!options?.force && target.state.status === "ready") return Promise.resolve();
       return run(key, target);
     },
     set: (key, data) => {

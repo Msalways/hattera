@@ -12,6 +12,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { serveFakeApi } from "@/testing/fake-api";
 import type { PoolEntry, PoolResponse, RoomOverridesResponse } from "../../shared/routing";
 import * as stubbedStore from "@/state/store";
+import { createServerCache, ServerCacheContext } from "@/state/server-cache";
+/** Each render gets its own server cache, as each app window does. */
+const withCache = (node: ReturnType<typeof createElement>) =>
+  createElement(ServerCacheContext.Provider, { value: createServerCache() }, node);
+
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -75,7 +80,7 @@ beforeEach(async () => {
   root = createRoot(host);
 });
 
-const show = () => act(async () => root.render(createElement(RoomModelOverrides, { threadId: "thread-t", members: members as never })));
+const show = () => act(async () => root.render(withCache(createElement(RoomModelOverrides, { threadId: "thread-t", members: members as never }))));
 
 afterEach(async () => {
   await act(async () => root.unmount());

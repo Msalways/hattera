@@ -6,13 +6,14 @@
 // QW-3: the list sits in room setup and names each model as the engine's
 // catalog does, never by its id; the engine is added only where two engines
 // offer a model of the same name.
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { type Bot } from "@/state/store";
 import { request } from "@/lib/api";
 import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
-import type { LeadSelection, PoolResponse, RoomOverridesResponse } from "../../shared/routing";
+import type { LeadSelection } from "../../shared/routing";
+import { useRoomOverrides, useRoutingPool } from "@/state/routing-reads";
 import { errorText, selectionKey } from "./ModelPoolSettings";
 import { useAppSelector, shallowEqual } from "@/state/app-store";
 
@@ -40,26 +41,18 @@ function friendlyModelLabel(engines: readonly Engine[], offered: readonly Select
 
 export function RoomModelOverrides({ threadId, members }: { threadId: string; members: Bot[] }) {
   const state = useAppSelector((store) => ({ instances: store.instances }), shallowEqual);
-  const [pool, setPool] = useState<PoolResponse | null>(null);
-  const [overrides, setOverrides] = useState<RoomOverridesResponse | null>(null);
+  // Read when shown, and again for another thread: an override is per
+  // thread. The pool is the one Settings shows, from the server cache.
+  const poolRead = useRoutingPool();
+  const overridesRead = useRoomOverrides(threadId);
+  const pool = poolRead.data ?? null;
+  const overrides = overridesRead.data ?? null;
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  // Read when shown, and again for another thread: an override is per thread.
-  useEffect(() => {
-    let live = true;
-    setError("");
-    Promise.all([request(routingRoutes.pool), request(routingRoutes.roomOverrides, { params: { threadId } })])
-      .then(([nextPool, nextOverrides]) => {
-        if (!live) return;
-        setPool(nextPool);
-        setOverrides(nextOverrides);
-      })
-      .catch((cause: unknown) => live && setError(errorText(cause)));
-    return () => {
-      live = false;
-    };
-  }, [threadId]);
+  const [saveError, setSaveError] = useState({ threadId, text: "" });
+  const loadFailure = poolRead.status === "error" ? poolRead.error : overridesRead.status === "error" ? overridesRead.error : null;
+  // A save's failure belongs to the thread it was made on.
+  const error = (saveError.threadId === threadId ? saveError.text : "") || (loadFailure ? errorText(loadFailure) : "");
+  const setError = (text: string) => setSaveError({ threadId, text });
 
   const offered = pool?.entries.filter((entry) => entry.status === "in_pool") ?? [];
   const byKey = new Map(offered.map((entry) => [selectionKey(entry), entry]));
@@ -71,7 +64,7 @@ export function RoomModelOverrides({ threadId, members }: { threadId: string; me
     setBusy(true);
     setError("");
     try {
-      setOverrides(await (selection
+      overridesRead.set(await (selection
         ? request(routingRoutes.setRoomOverride, { params: { threadId, botId }, body: { selection } })
         : request(routingRoutes.clearRoomOverride, { params: { threadId, botId } })));
     } catch (cause) {

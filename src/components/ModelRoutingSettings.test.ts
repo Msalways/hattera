@@ -12,6 +12,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { serveFakeApi } from "@/testing/fake-api";
 import type { PoolEntry, PoolResponse, RolePolicy, RolesResponse, RoutingReportResponse, RunView, RunsResponse, SpineHealthResponse } from "../../shared/routing";
 import * as stubbedStore from "@/state/store";
+import { createServerCache, ServerCacheContext } from "@/state/server-cache";
+/** Each render gets its own server cache, as each app window does. */
+const withCache = (node: ReturnType<typeof createElement>) =>
+  createElement(ServerCacheContext.Provider, { value: createServerCache() }, node);
+
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -157,7 +162,7 @@ beforeEach(async () => {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  await act(async () => root.render(createElement(ModelRoutingSettings)));
+  await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
 });
 
 afterEach(async () => {
@@ -357,7 +362,7 @@ describe("Model routing settings", () => {
       lastMessage: "could not read the model override of thread thread-1: no such table: room_thread_overrides", failingOperations: ["room-plan"], recoveredAt: null };
     await act(async () => root.unmount());
     root = createRoot(host);
-    await act(async () => root.render(createElement(ModelRoutingSettings)));
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
     const warning = q("[data-routing-health]")!;
     expect(warning.dataset.routingHealth).toBe("failing");
     expect(warning.getAttribute("role")).toBe("alert");
@@ -386,7 +391,7 @@ describe("Model routing settings", () => {
     };
     await act(async () => root.unmount());
     root = createRoot(host);
-    await act(async () => root.render(createElement(ModelRoutingSettings)));
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
     expect(q("[data-routing-health]")!.dataset.routingHealth).toBe("failing");
     expect(host.textContent).toContain("Could not load model routing: disk I/O error");
   });
@@ -401,7 +406,7 @@ describe("Model routing settings", () => {
       server.calls.length = 0;
       await act(async () => root.unmount());
       root = createRoot(host);
-      await act(async () => root.render(createElement(ModelRoutingSettings, { startFailed })));
+      await act(async () => root.render(withCache(createElement(ModelRoutingSettings, { startFailed }))));
       return q("[data-routing-health]")!;
     };
 
