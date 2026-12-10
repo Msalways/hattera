@@ -55,6 +55,8 @@ import { instanceRoutes } from "../../shared/api/instances";
 import { roomRoutes } from "../../shared/api/rooms";
 import { routineRoutes } from "../../shared/api/routines";
 import { presenceRoutes, type Presence } from "../../shared/api/presence";
+import type { NeedsYouItem } from "../../shared/api/needs-you";
+import { createCoalescedRefetch, loadNeedsYou, needsYouFromList, withoutNeedsYouItem, type NeedsYouList } from "./needs-you";
 import type { ToolEvent } from "../../shared/tool-events";
 import type { BrowserEngineSummary, BrowserProfile, ConfigStatus, ManagedPolicySummary } from "../../shared/api/config";
 import type { EngineInstall, InstanceInfo } from "../../shared/api/instances";
@@ -360,6 +362,9 @@ export interface AppState {
   /** Structured tool events per thread (SV-02), newest last, bounded
    * (live-v2.ts). Display-only; the transcript keeps the rows. */
   toolEvents: Record<string, ToolEvent[]>;
+  /** What only the owner can do now (UI-07), newest first, from
+   * GET /api/needs-you; null until it has answered (needs-you.ts). */
+  needsYou: NeedsYouList;
   config: ConfigStatus | null;
   /** The Live call the harness is running, including a call that has just
    * ended; null when no call is known. Follows `live.call` SSE frames and
@@ -561,6 +566,8 @@ function replaceBotQueues(state: AppState, queues: AppState["pendingQueued"]): A
 export type Action =
   | { type: "presenceHydrated"; presence: Presence[] }
   | { type: "presenceChanged"; presence: Presence }
+  | { type: "needsYouHydrated"; items: NeedsYouItem[] }
+  | { type: "needsYouClosed"; itemId: string }
   | { type: "toolEvent"; threadId: string; event: ToolEvent }
   | {
       type: "hydrate";
@@ -1220,6 +1227,14 @@ export function reducer(state: AppState, action: Action): AppState {
     }
     case "toolEvent":
       return { ...state, toolEvents: withToolEvent(state.toolEvents, action.threadId, action.event) };
+    case "needsYouHydrated": {
+      const needsYou = needsYouFromList(state.needsYou, action.items);
+      return needsYou === state.needsYou ? state : { ...state, needsYou };
+    }
+    case "needsYouClosed": {
+      const needsYou = withoutNeedsYouItem(state.needsYou, action.itemId);
+      return needsYou === state.needsYou ? state : { ...state, needsYou };
+    }
     case "instances":
       return { ...state, instances: action.instances };
     case "configStatus":
@@ -2116,6 +2131,7 @@ export const initialState: AppState = {
   thoughts: {},
   presence: {},
   toolEvents: {},
+  needsYou: null,
   backgroundThreadEvents: {},
   loadingOlder: {},
   transcriptGeneration: {},
@@ -3507,6 +3523,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       request(presenceRoutes.list)
         .then(({ presence }) => { if (alive) rawDispatch({ type: "presenceHydrated", presence }); })
         .catch((error) => { if (!(error instanceof ApiError && error.status === 404)) console.warn("snapshot: presence refresh failed", error); });
+    // Its own lane, like presence. Frames each ask again for the list; asks
+    // while one is out fold into one more (needs-you.ts).
+    const needsYouList = createCoalescedRefetch(() =>
+      loadNeedsYou()
+        .then((items) => { if (alive) rawDispatch({ type: "needsYouHydrated", items }); })
+        .catch((error) => { if (!(error instanceof ApiError && error.status === 404)) console.warn("snapshot: needs-you refresh failed", error); }));
     const peripheralOwner = (frame: ServerFrame): PeripheralKey | null =>
       frame.kind === "config" ? "config"
         : frame.kind === "routine" || frame.kind === "routine.deleted" || frame.kind === "routine.run" ? "routines"
@@ -3527,12 +3549,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // Presence is replaced whole: a frame held while this is out is
         // folded in after the list, so the newer word wins.
         { key: "presence", refetch: presenceList },
+        { key: "needsYou", refetch: needsYouList },
         { key: "serverReads", refetch: () => serverCache.refetchAll() },
       ],
       // A webhook frame on a remote client, which has no webhooks lane, is
       // chat-owned as every other frame.
       ownerOf: ({ frame }) => {
         if (frame.kind === "presence.changed") return "presence";
+        if (frame.kind === "needs_you.changed") return "needsYou";
         const owner = peripheralOwner(frame);
         return owner && partByKey.has(owner) ? owner : "conversations";
       },
@@ -3564,10 +3588,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "tool.event":
           rawDispatch({ type: "toolEvent", threadId: frame.threadId, event: frame.event });
           break;
-        // No view reads these yet: each lands with the resource it names
-        // (SV-04 turn changes, UI-07 needs-you, runs after P2-07 and P2-11).
-        case "turn.changes":
         case "needs_you.changed":
+          if (!frame.open) rawDispatch({ type: "needsYouClosed", itemId: frame.itemId });
+          void needsYouList();
+          break;
+        // No view reads these yet: each lands with the resource it names
+        // (SV-04 turn changes, runs after P2-07 and P2-11).
+        case "turn.changes":
         case "run.changed":
         case "thread.changed":
         case "card.changed":
