@@ -22,8 +22,9 @@ const {
 
 describe("bot folder", () => {
   it("lives under DATA_DIR/bots/<id>", () => {
-    // DATA_DIR is computed from homedir() during config.ts import
-    const DATA_DIR = join(homedir(), ".openmausbot");
+    // DATA_DIR is computed from homedir() during config.ts import; a fresh
+    // home has no ~/.openmausbot to keep, so it is ~/.hattera (product-compat.mjs)
+    const DATA_DIR = join(homedir(), ".hattera");
     expect(BOTS_DIR).toBe(join(DATA_DIR, "bots"));
     expect(botFolder("b1")).toBe(join(BOTS_DIR, "b1"));
     expect(soulFile("b1")).toBe(join(BOTS_DIR, "b1", "SOUL.md"));

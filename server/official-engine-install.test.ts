@@ -39,7 +39,14 @@ it.each(["cursor", "hermes"] as const)("runs the official %s installer in the se
       : '$dir = Join-Path $env:HERMES_HOME "bin"; New-Item -ItemType Directory -Force $dir | Out-Null; ' + windowsExecutable("hermes")
     : vendor === "cursor"
       ? 'mkdir -p "$HOME/.local/bin"; printf "#!/bin/sh\\necho fixture\\n" > "$HOME/.local/bin/cursor-agent"; chmod +x "$HOME/.local/bin/cursor-agent"'
-      : 'mkdir -p "$HERMES_HOME/bin"; printf "#!/bin/sh\\necho fixture\\n" > "$HERMES_HOME/bin/hermes"; chmod +x "$HERMES_HOME/bin/hermes"';
+      // Hermes' install.sh: the checkout goes to --dir (default
+      // <--hermes-home>/hermes-agent) and its command to .hermes/bin there.
+      : [
+        'home="$HERMES_HOME"; dir=""',
+        'while [ $# -gt 0 ]; do case "$1" in --hermes-home) home="$2"; shift 2 ;; --dir) dir="$2"; shift 2 ;; *) shift ;; esac; done',
+        'bin="${dir:-$home/hermes-agent}/.hermes/bin"',
+        'mkdir -p "$bin"; printf "#!/bin/sh\\necho fixture\\n" > "$bin/hermes"; chmod +x "$bin/hermes"',
+      ].join("\n");
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     const response = new Response(script, { status: 200 });
     Object.defineProperty(response, "url", { value: url });

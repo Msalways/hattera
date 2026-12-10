@@ -19,7 +19,7 @@ import { locales } from "./index";
 // own key (Settings → API keys). The app itself is still Hattera.
 const RETIRED: ReadonlyArray<readonly [string, RegExp, string]> = [
   ["OMB Cloud", /OMB Cloud/i, "Hattera Cloud"],
-  ["Hattera Cloud", /Hattera Cloud/i, "Hattera Cloud"],
+  ["OpenMausBot Cloud", /OpenMausBot Cloud/i, "Hattera Cloud"],
   // Pro is one of its plans, never the product ("Hattera Pro" too).
   ["Hattera Pro", /Hattera Pro\b/, "Hattera Cloud"],
   // \b before "_" fails, so environment names such as OMB_PUBLIC_IPV4 pass.
@@ -192,7 +192,7 @@ describe("one name per thing", () => {
 
   it("the check catches each retired word, and lets own-key Boat and env names through", () => {
     for (const bad of [
-      "Sign in to OMB Cloud", "Sign in to Hattera Cloud", "Get Hattera Pro", "Hattera Pro plans",
+      "Sign in to OMB Cloud", "Sign in to OpenMausBot Cloud", "Get Hattera Pro", "Hattera Pro plans",
       "restart OMB", "Cloud box", "Hosted desktop", "Run it in its cloud VM", "Boat cloud runner",
       "Open your Cloud dashboard", "Connect to my Cloud", "Your Cloud is ready", "Let my Cloud use this Mac",
       "Local (this computer)", "Choose Cloud to wake", "Auto, Cloud or Browser", "including one from T3",

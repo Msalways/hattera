@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import authModule from "./desktop-server-auth.cjs";
+import { DESKTOP_OWNER_HEADER } from "../server/request-auth.ts";
 
 const { DESKTOP_MUTATION_HEADER, desktopServerHeaders } = authModule;
 const TOKEN = "a".repeat(43);
@@ -22,4 +23,9 @@ test("leaves development requests unchanged and rejects bad packaged tokens", ()
     token: "",
   }), { accept: "application/json" });
   assert.throws(() => desktopServerHeaders({}, { packaged: true, token: "short" }), /invalid/);
+});
+
+test("sends the owner capability under the header the server reads", () => {
+  // HTTP header names are case-insensitive; the server compares lowercase.
+  assert.equal(DESKTOP_MUTATION_HEADER.toLowerCase(), DESKTOP_OWNER_HEADER);
 });

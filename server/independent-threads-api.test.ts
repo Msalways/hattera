@@ -17,9 +17,9 @@ describe("independent bot tasks through the isolated control surface", () => {
   const sockets: Socket[] = [];
   let evidence: Array<Record<string, unknown>>;
 
-  const api = async (method: string, path: string, body?: unknown, fromApp = false) => {
+  const api = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
     const response = await fetch(`${session.info.url}${path}`, {
-      method, headers: { "content-type": "application/json", ...(fromApp ? { origin: session.info.url } : {}) },
+      method, headers: { "content-type": "application/json", ...headers },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
     if (method !== "GET") evidence.push({ method, path, ...(path.startsWith("/api/auth/") ? {} : { body }), status: response.status });
@@ -502,10 +502,15 @@ describe("independent bot tasks through the isolated control surface", () => {
     const second = await tool("create_task", { target_type: "bot", target_id: botId, title: "Independent B" });
     const taskB = second.task.taskId;
     await control(["set-model", "--bot", botId, "--task", taskB, "--instance", "claude", "--model", models[1]]);
-    // Loosening approval from an originless agent request stays forbidden;
-    // this settings action models the trusted app's same-origin request.
+    // Loosening approval while a bot works needs proof of the person. A bare
+    // local request proves nothing, and neither does an Origin header, which
+    // an agent's shell can send too; a signed-in (paired) session does
+    // (fbe5fbb9). This settings action models the person's own device.
     expect((await api("PATCH", `/api/bots/${botId}/tasks/${taskB}`, { approvalMode: "auto" })).status).toBe(409);
-    expect((await api("PATCH", `/api/bots/${botId}/tasks/${taskB}`, { approvalMode: "auto" }, true)).status).toBe(200);
+    expect((await api("PATCH", `/api/bots/${botId}/tasks/${taskB}`, { approvalMode: "auto" }, { origin: session.info.url })).status).toBe(409);
+    const invitation = await api("POST", "/api/auth/pairing", { label: "Isolated settings fixture", scopes: ["client", "admin"] });
+    const person = (await api("POST", "/api/auth/pair", { code: invitation.body.code, label: "Isolated settings client" })).body;
+    expect((await api("PATCH", `/api/bots/${botId}/tasks/${taskB}`, { approvalMode: "auto" }, { authorization: `Bearer ${person.token}` })).status).toBe(200);
     await control(["send", "--bot", botId, "--task", taskB, "--text", "ONLY_B"]);
     const launchedB = await dump(models[1]);
     expect(launchedA.pid).not.toBe(launchedB.pid);

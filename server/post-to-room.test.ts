@@ -243,6 +243,9 @@ beforeAll(async () => {
       ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
       HOME: home,
       USERPROFILE: home,
+      // a bare local request is the owner here, as on a personal install;
+      // self-hosting defaults to service trust since 3e7fe970
+      OMB_LOOPBACK_TRUST: "owner",
       OMB_PORT: String(PORT),
       OMB_WEBHOOK_PORT: String(WEBHOOK_PORT),
       FAKE_CLAUDE_DUMP: fakeClaudeDump,
@@ -270,7 +273,7 @@ afterAll(async () => {
 });
 
 describe("room messages through the local API", () => {
-  // On a headless server loopback is the owner by design, and a bot's shell
+  // On an owner-trusted install (OMB_LOOPBACK_TRUST=owner) loopback is the owner, and a bot's shell
   // is a loopback caller too. A message that arrives with no session and no
   // browser origin cannot be told from a script, so it is stamped — and a
   // room's readers, its posting budget and its transcript read the stamp.

@@ -27,9 +27,16 @@ export function officialEngineHome(vendor: OfficialEngine, baseDir = DATA_DIR): 
   return join(baseDir, "tools", "official", vendor);
 }
 
+/** Where Hermes' POSIX installer puts its checkout (its --dir). The command
+ * it publishes for its own setup and gateway stages is `.hermes/bin/hermes`
+ * inside it; the other copy it writes goes to ~/.local/bin, outside this folder. */
+function hermesInstallDir(home: string): string {
+  return join(home, "hermes-agent");
+}
+
 export function officialEngineBinDir(vendor: OfficialEngine, baseDir = DATA_DIR, platform: NodeJS.Platform = process.platform): string {
   const home = officialEngineHome(vendor, baseDir);
-  if (vendor === "hermes") return join(home, "bin");
+  if (vendor === "hermes") return platform === "win32" ? join(home, "bin") : join(hermesInstallDir(home), ".hermes", "bin");
   return platform === "win32" ? join(home, "cursor-agent") : join(home, ".local", "bin");
 }
 
@@ -99,7 +106,7 @@ async function installOnce(vendor: OfficialEngine, baseDir: string): Promise<voi
     command = platform === "win32" ? "powershell.exe" : "bash";
     args = platform === "win32"
       ? ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-NonInteractive", "-HermesHome", home]
-      : [script, "--non-interactive", "--hermes-home", home];
+      : [script, "--non-interactive", "--hermes-home", home, "--dir", hermesInstallDir(home)];
   }
   try {
     await runScript(command, args, env, home, vendor);

@@ -83,6 +83,9 @@ it("applies requested Full Access workflows through MCP without duplicate approv
       TEMP: join(dataDir, "tmp"), TMP: join(dataDir, "tmp"), TMPDIR: join(dataDir, "tmp"),
       OMB_PORT: new URL(url).port, OMB_WEBHOOK_PORT: String(Number(new URL(url).port) + 1), PATH: dirname(process.execPath),
       FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_DUMP: fixture.fixtureDumpPath,
+      // The same owner trust launchVerificationServer gave the first boot:
+      // self-hosted defaults to service (server/request-auth.ts).
+      OMB_LOOPBACK_TRUST: "owner",
     });
     const log = openSync(logPath, "a", 0o600);
     restarted = spawn(process.execPath, ["--experimental-strip-types", fileURLToPath(new URL("./index.ts", import.meta.url))], {

@@ -67,7 +67,8 @@ describe("container images", () => {
       // agent-browser + Chrome, then the engines, then the app files (and the Cloud home's Caddyfile)
       expect(heavy, target).toHaveLength(2);
       const fromBuild = steps.flatMap((step, i) => (step.op === "COPY" && step.args.includes("--from=build") ? [i] : []));
-      expect(fromBuild, target).toHaveLength(4);
+      // the native tree, the licence files (two copies), dist-server, dist, package.json
+      expect(fromBuild, target).toHaveLength(6);
       expect(Math.max(...heavy), target).toBeLessThan(Math.min(...app));
       // The Data engine's native tree (DuckDB, resvg) changes on a version bump,
       // not per commit, so it is copied before the per-commit app files.
@@ -110,7 +111,9 @@ describe("container images", () => {
     expect(home.findIndex(step => step.args.startsWith("--from=edge "))).toBeLessThan(home.findLastIndex(npmInstall));
     expect(home.filter(step => step.op === "RUN" && /\b(cp|mv)\b[^&]*caddy/.test(step.args))).toEqual([]);
     expect(home.filter(step => step.args.includes("--from=build")).map(step => step.args)).toEqual([
-      "/src/dist-native/duckdb ./duckdb-platforms", "/src/dist-server ./dist-server", "/src/dist ./dist", "/src/package.json ./package.json",
+      "/src/dist-native/duckdb ./duckdb-platforms",
+      "/src/LICENSE /src/LICENSING.md /src/NOTICE ./", "/src/third_party/openmausbot/LICENSE ./third_party/openmausbot/LICENSE",
+      "/src/dist-server ./dist-server", "/src/dist ./dist", "/src/package.json ./package.json",
     ].map(path => `--from=build ${path}`));
     expect(chain("server").filter(step => step.args.includes("--from=build")).every(step => step.args.startsWith("--from=build --chown=maus:maus "))).toBe(true);
   });

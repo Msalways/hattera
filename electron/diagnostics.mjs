@@ -14,6 +14,7 @@ import fs from "node:fs";
 export const CREDENTIAL_ENV_NAMES = [
   "XAI_API_KEY",
   "MISTRAL_API_KEY",
+  "MINIMAX_API_KEY",
   "CEREBRAS_API_KEY",
   "OMB_GROQ_API_KEY",
   "OMB_ANTHROPIC_API_KEY",

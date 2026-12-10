@@ -156,7 +156,12 @@ it("refuses selection changes during direct and room turns and requires a truste
     expect((await api("PATCH", `/api/bots/${bot.id}`, { toolScope: { allow: [] } }, { origin: url })).status).toBe(409);
     expect((await api("PATCH", `/api/bots/${bot.id}`, { toolScope: current })).status).toBe(200);
     expect((await api("PATCH", `/api/bots/${idle.id}`, { toolScope: null })).status).toBe(409);
-    expect((await api("PATCH", `/api/bots/${idle.id}`, { toolScope: { allow: ["native:read"] } }, { origin: url })).status).toBe(200);
+    // An Origin header is no trusted path: a bot's shell can send one. A
+    // signed-in (paired) session proves the person and may widen (fbe5fbb9).
+    expect((await api("PATCH", `/api/bots/${idle.id}`, { toolScope: { allow: ["native:read"] } }, { origin: url })).status).toBe(409);
+    const opened = await api("POST", "/api/auth/pairing", { scopes: ["client", "admin"] });
+    const person = (await api("POST", "/api/auth/pair", { code: opened.body.code, label: "Fixture owner" })).body;
+    expect((await api("PATCH", `/api/bots/${idle.id}`, { toolScope: { allow: ["native:read"] } }, { authorization: `Bearer ${person.token}` })).status).toBe(200);
     expect((await api("PATCH", `/api/bots/${idle.id}`, { toolScope: { allow: [] } })).status).toBe(200);
     await control(["interrupt", "--bot", bot.id]); await control(["wait", "--bot", bot.id, "--timeout", "30"]);
     const { channel } = await control(["new-channel", "--name", "Selected tools room", "--members", bot.id]);

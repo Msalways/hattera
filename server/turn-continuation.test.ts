@@ -200,12 +200,12 @@ describe("makeCapContinuationSubscriber", () => {
   });
 });
 
-// Which turns are their requester's to recover (index.ts reportsToRequester),
+// Which turns are their requester's to recover (runtime.ts reportsToRequester),
 // run without starting a server. Only a requester that is handed the outcome
 // can decide what to send next; where none is, the step cap continues the
 // work on its own as before, rather than leaving it stopped with no one told.
 describe("the harness's reportsToRequester", () => {
-  const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+  const source = readFileSync(new URL("./runtime.ts", import.meta.url), "utf8");
   const from = source.indexOf("\nfunction reportsToRequester("), to = source.indexOf("\n/** Consume one delegated-turn watch");
   if (from < 0 || to <= from) throw new Error("reportsToRequester section moved");
   const code = ts.transpileModule(source.slice(from, to), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
@@ -218,7 +218,7 @@ describe("the harness's reportsToRequester", () => {
         taskByThread: (botId: string, threadId: string) => botId === "chief" && threadId === "chief-dm" ? { threadId } : undefined,
       },
     });
-    vm.runInContext(code, context, { filename: "index.ts (reportsToRequester fixture)" });
+    vm.runInContext(code, context, { filename: "runtime.ts (reportsToRequester fixture)" });
     return context.reportsToRequester("work") as boolean;
   }
 

@@ -81,7 +81,9 @@ describe("typed capability fields for the cloud computer", () => {
     for (const driver of BUILT_IN_DRIVERS) {
       const instance = await keep(driver.create({
         instanceId: `caps-fleet-${driver.driverKind}`, displayName: "Caps Fleet", environment: {}, enabled: true,
-        config: driver.driverKind === "customAcp" ? { cli: "echo" } : {},
+        // As the registry does (server/harness/registry.ts): create() takes a
+        // decoded config, never the raw envelope.
+        config: driver.decodeConfig(driver.driverKind === "customAcp" ? { cli: "echo" } : {}),
       }));
       // The cloud computer is a tool: no driver declares that its turn runs
       // somewhere else (the removed engine's remoteAgent flag).

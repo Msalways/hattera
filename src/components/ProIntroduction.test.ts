@@ -52,11 +52,11 @@ it("for someone who may buy: what Cloud does, the Admin's lowest price and money
   const html = await card(signedOut);
   for (const text of ["Hattera Cloud", "Keeps your bots and routines running 24/7, even when this computer is off.", "Hattera Cloud plans from $29/month + tax.",
     "14-day money-back on every plan.", "Hattera on this computer stays free and open source.", "Compare plans", "Start free trial", "Sign in to your Cloud plan"]) expect(html).toContain(text);
-  for (const gone of ["OMB", "$89", "launch price", "New features first", "Get Pro", "Hattera Pro", "Hattera Cloud"]) expect(html).not.toContain(gone);
+  for (const gone of ["OMB", "$89", "launch price", "New features first", "Get Pro", "Hattera Pro", "OpenMausBot Cloud"]) expect(html).not.toContain(gone);
   press("Start free trial");
   expect(f.dispatch).toHaveBeenCalledWith({ type: "openCloudAdd", source: "app_settings" });
   press("Compare plans"); await flush();
-  expect(openExternal).toHaveBeenCalledWith("https://www.openmausbot.com/pricing?src=app_settings");
+  expect(openExternal).toHaveBeenCalledWith("https://github.com/Msalways/hattera?src=app_settings#project-status");
   press("Sign in to your Cloud plan");
   expect(f.dispatch).toHaveBeenCalledWith({ type: "toggleAppSettings", open: true, section: "cloudAccount", cloudLink: true });
 });

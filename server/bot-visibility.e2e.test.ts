@@ -156,6 +156,10 @@ posixOnly("per-bot visibility on a shared workspace", () => {
     home = mkdtempSync(join(tmpdir(), "omb-bot-visibility-"));
     const data = join(home, ".openmausbot");
     mkdirSync(data, { recursive: true });
+    // The fake Grok engine is signed in, as fake-grok-login-cli.ts leaves it:
+    // since 4a538ab6 a Chief may only create bots on an engine that is.
+    mkdirSync(join(home, ".grok"), { recursive: true });
+    writeFileSync(join(home, ".grok", "auth.json"), "{\"fixture\":\"offline, not a credential\"}\n", { mode: 0o600 });
     writeFileSync(join(data, "config.json"), JSON.stringify({
       signIn: { admins: [BOSS], members: [ADA, BOB] },
       instances: {
@@ -578,6 +582,7 @@ posixOnly("per-bot visibility on a shared workspace", () => {
   }, 90_000);
 
   it("gives a bot a restricted Chief creates the Chief's own audience", async () => {
+    let configured = "";
     expect((await api("PATCH", `/api/bots/${ids.board}`, { chiefOfStaff: true }, BOSS)).status).toBe(200);
     const bob = openStream(BOB);
     try {
@@ -589,6 +594,11 @@ posixOnly("per-bot visibility on a shared workspace", () => {
       });
       const { token } = await minted.json() as { token: string };
       const engine = (await api("GET", "/api/instances", undefined, BOSS)).body.instances.find((instance: any) => instance.instanceId === "grok");
+      // Since 0a228c04 a Chief may only create bots on a model the owner chose
+      // in app settings or on a bot, so the admin chooses it on one first.
+      const chooser = await api("POST", "/api/bots", { name: "Configured Grok", modelSelection: { instanceId: "grok", model: engine.models.default } }, BOSS);
+      expect(chooser.status, JSON.stringify(chooser.body)).toBe(201);
+      configured = chooser.body.bot.id;
       const created = await fetch(`${BASE}/api/internal/create-bot`, {
         method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
         body: JSON.stringify({ name: "Layoff Modeler", role: "Models RIF scenarios", instructions: "SECRET-INSTR model the reduction",
@@ -610,6 +620,7 @@ posixOnly("per-bot visibility on a shared workspace", () => {
       await api("DELETE", `/api/bots/${made.id}`, undefined, BOSS);
     } finally {
       bob.close();
+      if (configured) await api("DELETE", `/api/bots/${configured}`, undefined, BOSS);
       await api("PATCH", `/api/bots/${ids.board}`, { chiefOfStaff: false }, BOSS);
     }
   }, 60_000);

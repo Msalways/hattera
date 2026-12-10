@@ -64,9 +64,11 @@ RUN pnpm build:server && pnpm exec vite build && chmod -R go-w dist dist-server
 FROM node:24-bookworm-slim AS runtime
 # Install Chrome's Bookworm libraries directly: agent-browser --with-deps
 # invokes sudo even as root, and this image deliberately does not ship sudo.
-# git + curl: agent CLIs shell out to git; curl backs the healthcheck
+# git + curl: agent CLIs shell out to git; curl backs the healthcheck.
+# libatomic1: Hermes' official installer stages its own glibc Node.js, which
+# links libatomic.so.1; without it Settings cannot install Hermes here.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl git xz-utils \
+  && apt-get install -y --no-install-recommends ca-certificates curl git xz-utils libatomic1 \
     libxcb-shm0 libx11-xcb1 libx11-6 libxcb1 libxext6 libxrandr2 \
     libxcomposite1 libxcursor1 libxdamage1 libxfixes3 libxi6 libgtk-3-0 \
     libpangocairo-1.0-0 libpango-1.0-0 libatk1.0-0 libcairo-gobject2 \
@@ -115,8 +117,6 @@ ENV AGENT_BROWSER_EXECUTABLE_PATH=/opt/openmausbot-browser/chrome \
     OMB_WEBHOOK_PORT=8800 \
     NODE_ENV=production
 WORKDIR /app
-COPY --from=build /src/LICENSE /src/LICENSING.md /src/NOTICE ./
-COPY --from=build /src/third_party/openmausbot/LICENSE ./third_party/openmausbot/LICENSE
 
 FROM runtime AS cloud-home
 # Caddy and Grok are pinned, so they sit beneath the engines, which change
@@ -161,6 +161,10 @@ COPY deploy/fly/Caddyfile /app/cloud/Caddyfile
 # DuckDB and resvg change on a version bump, not per commit: beneath the app files.
 COPY --from=build /src/dist-native/duckdb ./duckdb-platforms
 RUN ln -s "duckdb-platforms/linux-$(node -p process.arch)" duckdb
+# The licence files, with the app and beneath it: in the shared runtime stage
+# they sat beneath Caddy, Grok and the engines, so a licence edit re-pulled them.
+COPY --from=build /src/LICENSE /src/LICENSING.md /src/NOTICE ./
+COPY --from=build /src/third_party/openmausbot/LICENSE ./third_party/openmausbot/LICENSE
 COPY --from=build /src/dist-server ./dist-server
 COPY --from=network-build /out/hattera-network ./network/hattera-network
 COPY --from=network-build /out/THIRD_PARTY_NOTICES.txt ./network/THIRD_PARTY_NOTICES.txt
@@ -200,6 +204,8 @@ RUN --mount=type=cache,target=/tmp/npm-cache \
   rm -rf /tmp/omb-build-home /tmp/node-compile-cache
 COPY --from=build --chown=maus:maus /src/dist-native/duckdb ./duckdb-platforms
 RUN ln -s "duckdb-platforms/linux-$(node -p process.arch)" duckdb
+COPY --from=build --chown=maus:maus /src/LICENSE /src/LICENSING.md /src/NOTICE ./
+COPY --from=build --chown=maus:maus /src/third_party/openmausbot/LICENSE ./third_party/openmausbot/LICENSE
 COPY --from=build --chown=maus:maus /src/dist-server ./dist-server
 COPY --from=network-build /out/hattera-network ./network/hattera-network
 COPY --from=network-build /out/THIRD_PARTY_NOTICES.txt ./network/THIRD_PARTY_NOTICES.txt

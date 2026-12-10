@@ -85,7 +85,7 @@ describe("filterTasks", () => {
   });
 
   it("matches titles case-insensitively", () => {
-    expect(filterTasks(tasks, "openmaus").map((task) => task.title)).toEqual(["Hattera Update"]);
+    expect(filterTasks(tasks, "hattera").map((task) => task.title)).toEqual(["Hattera Update"]);
   });
 
   it("ranks prefix hits ahead of substring hits, keeping input order in each tier", () => {

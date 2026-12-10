@@ -16,6 +16,10 @@ it("offers configured Cline to Chief team setup and runs a Cline specialist in t
   };
   const cli = (...args: string[]) => runControlOmb([...args, "--url", url]) as Promise<any>;
   try {
+    // Choosing Cline on a bot is what offers it to the Chief: since 0a228c04
+    // team setup lists only models the owner chose in the app or on a bot.
+    const specialist = (await cli("new-bot", "--name", "Cline specialist")).bot;
+    await api("PATCH", `/api/bots/${specialist.id}`, { modelSelection: { instanceId: "cline", model: "cline-default" } });
     const chief = (await cli("new-bot", "--name", "Fixture Chief")).bot;
     await api("PATCH", `/api/bots/${chief.id}`, { chiefOfStaff: true });
     writeFileSync(plan, JSON.stringify({ [chief.id]: { turns: [{ steps: [{ tool: "list_team_setup", arguments: {} }], reply: "Catalog checked" }] } }));
@@ -26,8 +30,6 @@ it("offers configured Cline to Chief team setup and runs a Cline specialist in t
     const catalog = JSON.parse(call.response.result.content[0].text);
     expect(catalog.instances).toContainEqual(expect.objectContaining({ instanceId: "cline", driverKind: "clineAgent", state: "available",
       models: expect.objectContaining({ default: "cline-default" }) }));
-    const specialist = (await cli("new-bot", "--name", "Cline specialist")).bot;
-    await api("PATCH", `/api/bots/${specialist.id}`, { modelSelection: { instanceId: "cline", model: "cline-default" } });
     await cli("send", "--bot", specialist.id, "--task", specialist.activeTaskId, "--text", "Hello from the Cline specialist");
     expect((await cli("wait", "--bot", specialist.id, "--task", specialist.activeTaskId, "--timeout", "25")).status).toBe("settled");
     const messages = (await api("GET", `/api/threads/${specialist.activeTaskId}/messages?limit=50`)).messages;

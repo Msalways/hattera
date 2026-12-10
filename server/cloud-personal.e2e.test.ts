@@ -92,7 +92,13 @@ async function boot(asCloud: boolean) {
       ...(asCloud ? {
         OMB_CLOUD_ROLE: "home", OMB_CLOUD_MACHINE_ID: "3f9c2a4e-8b1d-4c6e-9a7f-2d5e8c1b0a93", OMB_CLOUD_ADMIN_URL: "https://cloud.example.test",
         OMB_CLOUD_BOOTSTRAP_SECRET: secret, OMB_PUBLIC_URL: `https://${HOST}`,
-      } : {}),
+      } : {
+        // The first run is an ordinary self-hosted server driven by its
+        // owner over bare loopback. Self-hosted defaults to service trust
+        // (server/request-auth.ts resolveLoopbackTrust), so opt in. A Cloud
+        // home ignores the setting, so the second run does not carry it.
+        OMB_LOOPBACK_TRUST: "owner",
+      }),
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
