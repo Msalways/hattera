@@ -3,6 +3,7 @@
  * store, and the inspector panel cannot drift; server/contracts.ts and
  * server/thread-events.ts re-export these under their historical names. */
 import type { AskQuestion } from "./ask-question.ts";
+import type { ToolFacts, ToolResultFacts } from "./tool-events.ts";
 
 export type DriverKind = string;
 export type InstanceId = string;
@@ -122,9 +123,16 @@ export type RuntimeEvent = RuntimeEventBase &
         summary?: string;
         /** Bounded, redacted display preview; never raw tool arguments. */
         input?: string;
+        /** What the call does, typed, when the driver maps this tool (SV-02).
+         * Bounded and redacted. Absent: only the row above describes it. */
+        tool?: ToolFacts;
       }
     | { type: "item.updated"; itemType: "tool" | "reasoning"; tokens?: number | null }
-    | { type: "item.completed"; itemType: "tool"; ok: boolean; output?: string }
+    | {
+        type: "item.completed"; itemType: "tool"; ok: boolean; output?: string;
+        /** The typed result of a mapped call (SV-02): exit code, tail, failures. */
+        result?: ToolResultFacts;
+      }
     | { type: "item.completed"; itemType: "assistant_text"; text: string }
     /** Provider-generated raster bytes. This event is folded into the
      * private attachment store and is never forwarded to renderer SSE: a

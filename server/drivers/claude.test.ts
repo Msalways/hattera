@@ -38,6 +38,8 @@ import {
   type ClaudeConfig,
 } from "./claude.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
+import type { ToolEvent } from "../../shared/tool-events.ts";
+import { createToolEvents } from "../live/tool-events.ts";
 import { rebuiltSessionNotice } from "../resume-recovery.ts";
 import { ephemeralWorkspaceTokenPath } from "../workspace-backup-policy.ts";
 import * as procs from "../procs.ts";
@@ -573,6 +575,53 @@ describe("ClaudeDriver turns (fake CLI)", () => {
       delete process.env.FAKE_CLAUDE_ROUTER_PING;
       await new Promise((resolve) => router.close(resolve));
     }
+  });
+
+  // SV-02 acceptance: a fake-engine turn that reads, runs a command, edits
+  // and fails a search makes four typed events in order.
+  it("maps a turn's reads, commands, edits and searches into typed tool events", async () => {
+    const secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123";
+    process.env.FAKE_CLAUDE_TOOL_CALLS = JSON.stringify([
+      { name: "Read", input: { file_path: "src/total.ts" }, output: "export const total = 1;" },
+      { name: "Bash", input: { command: "pnpm test cart" }, output: `1 of 12 failed\nFAIL src/cart.test.ts\nANTHROPIC_API_KEY=${secret}`, ok: false },
+      { name: "Edit", input: { file_path: "src/total.ts", old_string: "return a + b;", new_string: "return a + c;" }, output: "ok" },
+      { name: "Grep", input: { pattern: "cartTotal", path: "src" }, output: "No matches", ok: false },
+    ]);
+    try {
+      await create();
+      await instance.adapter.sendTurn({ threadId: "t-steps", text: "fix the cart", model: "claude-sonnet-5" });
+      await recorder.until((e) => e.type === "turn.completed");
+    } finally {
+      delete process.env.FAKE_CLAUDE_TOOL_CALLS;
+    }
+    const sent: ToolEvent[] = [];
+    const fold = createToolEvents({ emit: (_bot, _thread, event) => sent.push(event), botFor: () => "bot", modeFor: () => "edits" });
+    for (const event of recorder.events) fold.handle(event);
+    const finished = sent.filter((event) => event.status !== "running");
+    expect(finished.map((event) => [event.type, event.status])).toEqual([["read", "done"], ["command", "failed"], ["edit", "done"], ["search", "failed"]]);
+    expect(finished[0]).toMatchObject({ paths: ["src/total.ts"] });
+    expect(finished[1]).toMatchObject({ command: "pnpm test cart", exitCode: null, failureLines: ["1 of 12 failed", "FAIL src/cart.test.ts"] });
+    expect(finished[2]).toMatchObject({ path: "src/total.ts", added: 1, removed: 1, hunks: [{ lines: ["-return a + b;", "+return a + c;"] }] });
+    expect(finished[3]).toMatchObject({ query: "cartTotal", path: "src" });
+    expect(finished.every((event) => event.allowedBy?.by === "mode")).toBe(true);
+    // the secret in the command's output never leaves, in the event or the runtime frame's facts
+    expect(JSON.stringify(sent)).not.toContain(secret);
+    expect(JSON.stringify(recorder.events.map((event) => event.type === "item.completed" && event.itemType === "tool" ? event.result : undefined))).not.toContain(secret);
+  });
+
+  // An engine with no mapping (the fake's MCP tool here) still shows its row.
+  it("keeps the row for a tool it does not map, with no typed facts", async () => {
+    process.env.FAKE_CLAUDE_TOOL_CALLS = JSON.stringify([{ name: "mcp__notes__save", input: { text: "hi" }, output: "saved" }]);
+    try {
+      await create();
+      await instance.adapter.sendTurn({ threadId: "t-unmapped", text: "save", model: "claude-sonnet-5" });
+      await recorder.until((e) => e.type === "turn.completed");
+    } finally {
+      delete process.env.FAKE_CLAUDE_TOOL_CALLS;
+    }
+    const started = recorder.events.find((e) => e.type === "item.started");
+    expect(started).toMatchObject({ title: "mcp__notes__save", input: expect.stringContaining("hi") });
+    expect(started && "tool" in started ? started.tool : undefined).toBeUndefined();
   });
 
   it("normalizes a full turn into the canonical event sequence", async () => {

@@ -39,6 +39,7 @@ import {
 import type { PromptSplitReceipt } from "./prompt-split.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { commandSummary, toolDetailPreview } from "../tool-summary.ts";
+import { createCommandCalls, piToolFacts } from "./tool-facts.ts";
 
 import type {
   DriverCreateInput,
@@ -943,6 +944,12 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       };
       active.set(key, { stop, threadId, turnId, pending, child, steer: steerActiveTurn });
 
+      const commandCalls = createCommandCalls();
+      const piTool = (id: unknown, name: unknown, args: unknown) => {
+        const facts = piToolFacts(String(name ?? ""), args);
+        commandCalls.started(id, facts);
+        return facts;
+      };
       const onEvent = (evt: PiEvent) => {
         appendNative(threadId, { dir: "in", source: "pi.rpc", msg: evt });
         switch (evt.type) {
@@ -981,6 +988,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
               title: String(evt.toolName ?? "tool").slice(0, 80),
               summary: commandSummary(evt.args),
               input: toolDetailPreview(evt.args),
+              tool: piTool(evt.toolCallId, evt.toolName, evt.args),
             });
             return;
           }
@@ -992,6 +1000,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
               itemId: evt.toolCallId,
               ok: !evt.isError,
               output: toolDetailPreview(evt.result),
+              result: commandCalls.result(evt.toolCallId, (evt.result as { content?: unknown } | undefined)?.content ?? evt.result, !evt.isError),
             });
             return;
           }

@@ -710,6 +710,8 @@ import { PROFILE_DRIVERS, profileConfig, publicAccountSetup } from "./provider-p
 import { findAntigravityLeftovers, removeAntigravityLeftovers } from "./drivers/antigravity-temp.ts";
 import { createLiveRoutes } from "./routes/live.ts";
 import { clientPayload } from "./live/audience.ts";
+import { createLiveFrames } from "./live/index.ts";
+import { publicRuntimeEvent } from "./live/tool-events.ts";
 import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
@@ -8736,6 +8738,10 @@ async function localVmInventoryPayload() {
   return { instances, maxInstances: localVmMaxInstances(cfg), available: true, problem: null };
 }
 
+const liveFrames = createLiveFrames({
+  broadcast, botFor: (threadId) => store.botByThread(threadId)?.id ?? groupSpeakers.get(threadId)?.botId,
+  modeFor: (botId, threadId) => { const bot = botForThread(botId, threadId); return bot ? approvalModeFor(bot) : undefined; },
+});
 bus.subscribe((event: RuntimeEvent) => {
   if (shouldIgnoreProviderEvent(event)) return;
   const localVmTarget = localVmThreadTargets.get(event.threadId);
@@ -8799,10 +8805,8 @@ bus.subscribe((event: RuntimeEvent) => {
   // The durable message patch below is the public frame. Sending raw base64
   // through runtime SSE would multiply large bytes across every app window.
   if (!privateImageEvent) {
-    // Exact executable input is internal matching metadata, not inspector UI.
-    // The event bus's persistence redactor does not scrub its live event.
-    const publicEvent = event.type === "request.opened" ? { ...event, command: undefined } : event;
-    broadcast({ kind: "runtime", event: publicEvent });
+    broadcast({ kind: "runtime", event: publicRuntimeEvent(event) });
+    liveFrames.runtimeEvent(event);
   }
   const routineRun = privateImageEvent ? null : (routines?.handleRuntimeEvent(event) ?? null);
   const ownerBot = store.botByThread(event.threadId);

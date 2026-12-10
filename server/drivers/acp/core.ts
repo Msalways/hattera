@@ -87,6 +87,7 @@ import { MAX_QUESTION_TEXT, parseAskQuestions, parseChoices, questionAnswersByQu
 import { appendNative } from "../native.ts";
 import { acpPermissionCommand, permissionLaunchCwd } from "../permission-command.ts";
 import { commandSummary, toolDetailPreview } from "../../tool-summary.ts";
+import { acpToolFacts, acpToolResult, createCommandCalls } from "../tool-facts.ts";
 import { extractMcpImages } from "../../mcp-tool-images.ts";
 import { redactSecretsInText } from "../../redact.ts";
 import { recoveryPromptFor } from "../../resume-recovery.ts";
@@ -170,6 +171,8 @@ interface AcpTurn {
    * such as `sleep` or a quiet build sends nothing while it runs, so the
    * prompt's silence watchdog waits for these as it does for asks. */
   runningTools: Set<string>;
+  /** The turn's running shell calls, for their typed results (SV-02). */
+  commandCalls: ReturnType<typeof createCommandCalls>;
   /** Synthetic item ids handed to `tool_call` notifications the agent sent
    * without a `toolCallId`: lifecycle consumers pair a tool's start with
    * its completion by `itemId` (the tool chip's result among them), so an
@@ -1478,14 +1481,18 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             case "tool_call": {
               current.flushAssistantText();
               trackRunningTool(current, u, "pending");
+              const itemId = (typeof u.toolCallId === "string" && u.toolCallId) ? u.toolCallId : nextUnkeyedToolId(current);
+              const tool = acpToolFacts(u);
+              current.commandCalls.started(itemId, tool);
               emit({
                 ...base(threadId, current.turnId),
                 type: "item.started",
                 itemType: "tool",
-                itemId: (typeof u.toolCallId === "string" && u.toolCallId) ? u.toolCallId : nextUnkeyedToolId(current),
+                itemId,
                 title: String(u.rawInput?.command ?? u.title ?? "tool").slice(0, 80),
                 summary: commandSummary(u.rawInput),
                 input: toolDetailPreview(u.rawInput),
+                tool,
               });
               break;
             }
@@ -1493,13 +1500,15 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               trackRunningTool(current, u);
               if (u.status === "completed" || u.status === "failed") {
                 current.state.producedItem = true;
+                const itemId = (typeof u.toolCallId === "string" && u.toolCallId) ? u.toolCallId : current.unkeyedToolIds.shift();
                 emit({
                   ...base(threadId, current.turnId),
                   type: "item.completed",
                   itemType: "tool",
-                  itemId: (typeof u.toolCallId === "string" && u.toolCallId) ? u.toolCallId : current.unkeyedToolIds.shift(),
+                  itemId,
                   ok: u.status !== "failed",
                   output: toolDetailPreview(u.rawOutput ?? u.content),
+                  result: acpToolResult(current.commandCalls, itemId, u),
                 });
                 for (const img of extractMcpImages(u.content ?? u.rawOutput)) {
                   emit({ ...base(threadId, current.turnId), type: "item.completed", itemType: "assistant_image", data: img.data });
@@ -1846,6 +1855,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           acknowledge,
           asks,
           runningTools: new Set(),
+          commandCalls: createCommandCalls(),
           unkeyedToolIds: [],
           interruptTimer: null,
           stopQuietWatch: null,
