@@ -42,7 +42,7 @@
   "execution.partialUsage": "Token usage was not fully reported by this provider.",
   "execution.usage": "Reported input: {input} · output: {output} tokens",
   "execution.people": "People · {count}",
-  "execution.shareGroup": "Share group",
+  "execution.shareGroup": "Share room",
   "execution.lastContact": "Last contact: {time}",
   "execution.removePerson": "Remove {name} from this group",
   "execution.peer.checking": "Checking connection",

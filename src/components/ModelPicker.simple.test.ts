@@ -469,6 +469,8 @@ describe("the model picker in Simple mode", () => {
     expect(pending.html).toContain("data-model-routing-pending");
     expect(pending.html).toMatch(/data-model-routing-pending[^>]*>Auto</);
     expect(pending.html).not.toContain("Picked at first message");
+    // The narrow header folds the chip to an icon square; Auto has no icon, so it must not fold ("Au..." in a 30px square).
+    expect(pending.html).not.toContain("@max-4xl/chathead:size-[30px]");
     expect(pending.html).not.toContain("Opus 5.5");
   });
 

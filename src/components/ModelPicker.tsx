@@ -883,7 +883,9 @@ export function ModelPicker({
         // provider mark; the model name rides the tooltip (a bot with no
         // resolved engine keeps its label — the mark is what would hide it).
         // Multiple Claude accounts keep their name even in the compact chip.
-        !contained && active && !showActiveAccount && COMPACT_SQUARE,
+        // Before routing picks, the chip shows the word Auto, not a provider
+        // mark, so it keeps its label instead of folding to the icon square.
+        !contained && active && !showActiveAccount && routing !== "pending" && COMPACT_SQUARE,
       )}
       title={routing === "pending" ? `${t("model.routing.auto")}${followLine}`
         : bot.busy ? `${summary}${followLine}\n${t(threadId ? "model.threadBusy" : "model.busy")}` : `${summary}${followLine}`}
