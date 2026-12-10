@@ -2899,6 +2899,27 @@ export class Store {
     return bot;
   }
 
+  /** "Approve for me everywhere" (server/approve-for-me.ts): one durable
+   * write moving the bot's default, and each of its threads with a level of
+   * its own, from Ask or Auto-accept edits to Approve for me. Full access and
+   * Custom are left as they are, and a bot whose Full or Custom grant is
+   * still being confirmed is not touched. Standing approvals are kept. */
+  raiseToApproveForMe(botId: string): BotRecord | null {
+    const bot = this.bot(botId);
+    if (!bot || bot.approvalGrant) return null;
+    const movable = (record: Parameters<typeof approvalModeFor>[0]) => ["ask", "edits"].includes(approvalModeFor(record));
+    const auto = { approvalMode: "auto" as const, autoApprove: true };
+    const ownLevel = (task: TaskRecord) => task.approvalMode !== undefined || task.autoApprove !== undefined;
+    const tasks = (bot.tasks ?? []).map((task) => ownLevel(task) && movable(task) ? { ...task, ...auto } : task);
+    const patch = movable(bot) ? auto : {};
+    const next = { ...bot, ...patch, tasks };
+    this.saveBots(this.bots.map((candidate) => candidate === bot ? next : candidate));
+    bot.tasks?.forEach((task, index) => Object.assign(task, tasks[index]));
+    Object.assign(bot, patch);
+    this.emit({ type: "bot", botId });
+    return bot;
+  }
+
   /** Copy this bot's saved approval level and standing approvals onto one
    * thread. A new thread already gets them; this is how an existing
    * conversation catches up. Other threads, the transcript, and the bot

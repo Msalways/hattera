@@ -36,6 +36,29 @@ describe("Store", () => {
     rmSync(DATA_DIR, { recursive: true, force: true });
   });
 
+  it("moves a bot and its threads on Ask or Auto-accept edits to Approve for me, leaving Full access and Custom (SV-11)", () => {
+    const store = new Store(selection);
+    const bot = store.createBot({ name: "Mover" });
+    store.patchBot(bot.id, { approvalMode: "edits", autoApprove: false });
+    const ask = store.createTask(bot.id, "Asks", false)!;
+    const full = store.createTask(bot.id, "Full", false)!;
+    const custom = store.createTask(bot.id, "Custom", false)!;
+    store.patchTask(bot.id, ask.threadId, { approvalMode: "ask", autoApprove: false });
+    store.patchTask(bot.id, full.threadId, { approvalMode: "full", autoApprove: false });
+    store.patchTask(bot.id, custom.threadId, { approvalMode: "custom", autoApprove: false });
+    store.raiseToApproveForMe(bot.id);
+    const saved = new Store(selection);
+    expect(saved.bot(bot.id)).toMatchObject({ approvalMode: "auto", autoApprove: true });
+    expect(saved.taskByThread(bot.id, ask.threadId)).toMatchObject({ approvalMode: "auto", autoApprove: true });
+    expect(saved.taskByThread(bot.id, full.threadId)?.approvalMode).toBe("full");
+    expect(saved.taskByThread(bot.id, custom.threadId)?.approvalMode).toBe("custom");
+
+    const high = store.createBot({ name: "High" });
+    store.patchBot(high.id, { approvalMode: "full", autoApprove: false });
+    store.raiseToApproveForMe(high.id);
+    expect(new Store(selection).bot(high.id)?.approvalMode).toBe("full");
+  });
+
   it("retains tool selection across restarts and distinguishes clearing from no tools", () => {
     const store = new Store(selection);
     const bot = store.createBot({ name: "Scoped drafter" });

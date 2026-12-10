@@ -62,6 +62,8 @@ import {
 
 import { createRoomTurnLevels } from "./room-turn-level.ts";
 import { createRoomApprovalRoutes } from "./routes/room-approval.ts";
+import { createApproveForMe } from "./approve-for-me.ts";
+import { createApproveForMeRoutes } from "./routes/approve-for-me.ts";
 import { createRoomTrustedApproval, memberApprovals, roomApprovalMode, roomMemberLevel, roomTurnLevel } from "./room-approval.ts";
 import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, levelChangeVerdict } from "./auto-approve.ts";
 import { CommandAllowlistStore, commandAllowlistCandidate } from "./command-allowlist.ts";
@@ -8808,6 +8810,39 @@ ROUTES.push(createRoomApprovalRoutes({
   widenRefused,
   provesPerson: (auth) => provesPerson(auth, DESKTOP_MANAGED),
   cloudRefusal: (auth) => CLOUD_HOME && !cloudOwnerSession(auth) ? "On this Cloud only its owner can change how a room's bots ask for approval." : null,
+}));
+/** "Approve for me everywhere" (SV-11): the rules are server/approve-for-me.ts. */
+const approveForMe = createApproveForMe({
+  bots: () => store.bots.filter((bot) => !bot.hidden).map((bot) => ({
+    id: bot.id, name: bot.name, mode: approvalModeFor({ ...bot, approvalGrant: undefined }),
+    threadModes: (bot.tasks ?? []).filter((task) => task.approvalMode !== undefined || task.autoApprove !== undefined).map((task) => approvalModeFor(task)),
+    driverKind: registry.cliTarget(bot.modelSelection.instanceId)?.driverKind, local: bot.computer === "local", confirming: Boolean(bot.approvalGrant),
+  })),
+  rooms: () => store.groups.filter((group) => !group.dm).map((group) => ({
+    id: group.id, name: group.name, mode: isApprovalMode(group.approvalMode) ? group.approvalMode : undefined,
+    memberLocal: roomMemberOnThisComputer(group), confirming: Boolean(group.approvalGrant),
+  })),
+  settings: () => ({ on: cfg.approvals?.approveForMeEverywhere === true, localAcknowledged: cfg.approvals?.localAutoAcknowledged === true, templateRaised: cfg.approvals?.templateRaised === true }),
+  saveSettings: (next) => {
+    const approvals = { approveForMeEverywhere: next.on, localAutoAcknowledged: next.localAcknowledged, templateRaised: next.templateRaised };
+    saveConfig({ approvals });
+    cfg.approvals = approvals;
+  },
+  raiseBot: (botId) => { store.raiseToApproveForMe(botId); },
+  raiseRoom: (groupId) => { store.patchGroup(groupId, { approvalMode: "auto" }); },
+  templateLevel: () => cfg.newBotDefaults?.profile.approvalMode,
+  setTemplateLevel: (mode) => {
+    const current = cfg.newBotDefaults ?? newBotDefaultsSchema.parse({});
+    const { approvalMode: _old, ...profile } = current.profile;
+    const next = newBotDefaultsSchema.parse({ ...current, profile: mode ? { ...profile, approvalMode: mode } : profile });
+    saveConfig({ newBotDefaults: next });
+    cfg.newBotDefaults = next;
+  },
+});
+ROUTES.push(createApproveForMeRoutes({
+  approveForMe,
+  widenRefused,
+  cloudRefusal: (auth) => CLOUD_HOME && !cloudOwnerSession(auth) ? "On this Cloud only its owner can change how bots ask for approval." : null,
 }));
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.json"), openCardsAtStart: openRequestCardMessages, broadcast, routineRuns: () => routines?.listRuns() ?? null,
@@ -22966,13 +23001,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const hiddenMember = Array.isArray(body?.memberIds) ? body.memberIds.find((id: unknown) => typeof id === "string" && store.bot(id) && !visible.bot(id)) : undefined;
       if (hiddenMember) return json(res, 400, { error: `unknown channel member: ${String(hiddenMember)}` });
       const group = createChannel(body);
+      // SV-11: with "Approve for me everywhere" on, a room an admin makes starts there.
+      const startLevel = approveForMe.newRoomLevel({ dm: group.dm, memberLocal: roomMemberOnThisComputer(group), byAdmin: auth.scopes.includes("admin") });
+      if (startLevel) store.patchGroup(group.id, { approvalMode: startLevel });
       // On a Cloud home whoever opens a room names it (cloudRoomRefusal),
       // kept by the room's id; its one thread is theirs too.
       if (CLOUD_HOME && auth.kind === "session") {
         threadStarters.setRoomOpener(group.id, actorKey(auth));
         for (const threadId of roomThreadIds(group)) threadStarters.set(threadId, actorKey(auth));
       }
-      return json(res, 201, { group: { ...publicGroupState(group), messages: [] } });
+      return json(res, 201, { group: { ...publicGroupState(store.group(group.id) ?? group), messages: [] } });
     }
     if (method === "POST" && path === "/api/teams/export") {
       // Pictures the Share dialog prepared ride this body, so it is larger

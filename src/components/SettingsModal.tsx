@@ -46,6 +46,7 @@ import { WorkspacesSection, workspacesAvailable } from "./WorkspacesSection";
 import { SkinPicker } from "./SkinPicker";
 import { FONT_IDS, applyFont, readFont, type FontId } from "@/lib/fonts";
 import { RoomTurnTimeoutSettings } from "./RoomTurnTimeoutSettings";
+import { ApproveForMeEverywhere } from "./ApproveForMeEverywhere";
 import { McpCallTimeoutSettings } from "./McpCallTimeoutSettings";
 import { AboutMeSettings } from "./AboutMeSettings";
 import { ThreadConcurrencySettings } from "./ThreadConcurrencySettings";
@@ -955,6 +956,7 @@ export function SettingsModal() {
             <NewBotEffortRow />
             <AnalyticsRow />
             <DefaultBotSettings />
+            {!remoteActive && <ApproveForMeEverywhere />}
 
             <Card title={t("settings.roomTurns.title")} subtitle={t("settings.roomTurns.subtitle")}>
               <RoomTurnTimeoutSettings />
