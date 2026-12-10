@@ -10,7 +10,7 @@ import { ManageMembersPanel } from "./ManageMembersPanel";
 import { GlassBar, GlassScrollFrame } from "./GlassScrollFrame";
 import { TranscriptAnnouncer } from "./TranscriptAnnouncer";
 import { useGroupViewController } from "./group-view/useGroupViewController";
-import { renderGroupViewHeader, renderGroupViewBanners } from "./group-view/GroupViewHeader";
+import { GroupViewHeader, renderGroupViewBanners } from "./group-view/GroupViewHeader";
 import { renderGroupViewTranscript, renderGroupViewDock } from "./group-view/GroupViewTranscript";
 
 export { DecisionChip, RoutedByLine, DefaultResponderSelect } from "./group-view/RoomLines";
@@ -37,7 +37,7 @@ export function GroupView({ group }: { group: Group }) {
           is z-20 so its menus clear the composer), below the GroupCallOverlay (z-30). */}
       <GlassBar edge="top" className="z-[25]">
       {/* Header: static member avatars; a ring + dot marks the working bot. */}
-      {renderGroupViewHeader(s)}
+      <GroupViewHeader s={s} />
 
       {renderGroupViewBanners(s)}
       </GlassBar>

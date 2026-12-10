@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
-// P1-21: the owner's per-bot model for one group thread. Opening the picker
-// reads the pool and the thread's overrides; choosing an in-pool model sets
-// the override, choosing the bot's default clears it. Every request goes to
-// an in-process fake of the routing API with neutral placeholder names.
+// P1-21: the owner's per-bot model for one group thread. The list lives in
+// room setup (QW-3): it reads the pool and the thread's overrides when the
+// sheet shows it; choosing an in-pool model sets the override, choosing the
+// bot's default clears it. Models are named by the engine's catalog, never by
+// their ids. Every request goes to an in-process fake of the routing API with
+// neutral placeholder names.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,7 +20,10 @@ const server = vi.hoisted(() => ({
 }));
 
 vi.mock("@/state/store", () => ({
-  useStore: () => ({ state: { instances: [{ instanceId: "engine-1", displayName: "Engine One" }] }, dispatch: vi.fn() }),
+  useStore: () => ({ state: { instances: [
+    { instanceId: "engine-1", displayName: "Engine One", models: { default: "model-default", options: [{ id: "model-default", label: "Placeholder Large" }, { id: "model-m", label: "Placeholder Medium" }, { id: "model-x", label: "Placeholder Same" }] } },
+    { instanceId: "engine-2", displayName: "Engine Two", models: { default: "model-y", options: [{ id: "model-y", label: "Placeholder Same" }] } },
+  ] }, dispatch: vi.fn() }),
 }));
 
 serveFakeApi((path, method, body) => {
@@ -33,21 +38,24 @@ const entry = (model: string): PoolEntry => ({
   place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null,
 });
 const pool: PoolResponse = { version: 1, tiers: ["standard"], entries: [entry("model-default"), entry("model-m")] };
+const twoEngines: PoolResponse = { ...pool, entries: [...pool.entries, entry("model-x"), { ...entry("model-y"), instanceId: "engine-2" }] };
 const members = [
   { id: "bot-a", name: "Bot A", modelSelection: { instanceId: "engine-1", model: "model-default" } },
   { id: "bot-b", name: "Bot B", modelSelection: { instanceId: "engine-1", model: "model-default" } },
 ];
 const PATH = "/api/routing/rooms/thread-t/overrides";
 let overrides: RoomOverridesResponse;
+let served: PoolResponse;
 
 let host: HTMLDivElement;
 let root: Root;
 
 beforeEach(async () => {
   overrides = { threadId: "thread-t", overrides: [] };
+  served = pool;
   server.calls.length = 0;
   server.handle = (path, method, body) => {
-    if (path === "/api/routing/pool") return pool;
+    if (path === "/api/routing/pool") return served;
     if (path === PATH && method === "GET") return overrides;
     const botId = path.slice(PATH.length + 1);
     const rest = overrides.overrides.filter((override) => override.botId !== botId);
@@ -60,8 +68,9 @@ beforeEach(async () => {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  await act(async () => root.render(createElement(RoomModelOverrides, { threadId: "thread-t", members: members as never })));
 });
+
+const show = () => act(async () => root.render(createElement(RoomModelOverrides, { threadId: "thread-t", members: members as never })));
 
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -75,24 +84,31 @@ const choose = (node: HTMLSelectElement, value: string) => act(async () => {
 });
 
 describe("RoomModelOverrides", () => {
-  it("reads nothing until opened, then lists each member on its default", async () => {
-    expect(server.calls).toEqual([]);
-    await act(async () => host.querySelector("button")!.click());
+  it("reads the pool when shown and lists each member on its default, by friendly name", async () => {
+    await show();
     expect(server.calls.map((call) => call.path).sort()).toEqual(["/api/routing/pool", PATH]);
     expect(select("bot-a").value).toBe("");
     expect(select("bot-b").value).toBe("");
     expect([...select("bot-b").options].map((option) => option.textContent)).toEqual([
-      "Bot's default (Engine One · model-default)", "Engine One · model-default", "Engine One · model-m",
+      "Bot's default (Placeholder Large)", "Placeholder Large", "Placeholder Medium",
+    ]);
+    expect(host.textContent).not.toMatch(/model-/);
+  });
+
+  it("names the engine only where two engines share a model name", async () => {
+    served = twoEngines;
+    await show();
+    expect([...select("bot-a").options].map((option) => option.textContent)).toEqual([
+      "Bot's default (Placeholder Large)", "Placeholder Large", "Placeholder Medium", "Placeholder Same · Engine One", "Placeholder Same · Engine Two",
     ]);
   });
 
   it("sets one bot's model for the thread, and clears it back to the default", async () => {
-    await act(async () => host.querySelector("button")!.click());
+    await show();
     await choose(select("bot-b"), "engine-1/model-m/");
     expect(server.calls.at(-1)).toEqual({ path: `${PATH}/bot-b`, method: "PUT", body: { selection: { instanceId: "engine-1", model: "model-m" } } });
     expect(select("bot-b").value).toBe("engine-1/model-m/");
     expect(select("bot-a").value).toBe("");
-    expect(host.querySelector("button")!.textContent).toContain("1");
     await choose(select("bot-b"), "");
     expect(server.calls.at(-1)).toMatchObject({ path: `${PATH}/bot-b`, method: "DELETE" });
     expect(select("bot-b").value).toBe("");

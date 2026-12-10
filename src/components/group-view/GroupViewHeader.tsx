@@ -1,116 +1,181 @@
+import { useEffect, useRef, useState } from "react";
 import { t } from "@/lib/i18n";
-import { Pin, Plus, Search, X } from "lucide-react";
-import { routingSpineRunning } from "@/lib/feature-flags";
-import { defaultResponderName, jevRoomRoutingOn } from "@/lib/group-routing";
+import { ChevronDown, MoreHorizontal, Pin, Plus, Search, Settings2, X } from "lucide-react";
+import { defaultResponderName, effectiveDefaultResponder, jevRoomRoutingOn } from "@/lib/group-routing";
+import type { Bot, Group } from "@/state/store";
 import { ChatErrorBanner, ChatNotice } from "../ChatErrorBanner";
 import { ChatFindBar } from "../ChatFindBar";
-import { ConversationTurnLimit } from "../ConversationTurnLimit";
 import { GroupTaskPicker } from "../TaskPicker";
 import { GroupUsageChip } from "../GroupUsageChip";
-import { RoomModelOverrides } from "../RoomModelOverrides";
 import { roomThreadFields, TaskCardPanel } from "../TaskCardPanel";
-import { GroupSharing } from "../GroupSharing";
-import { ExportTranscriptMenu } from "../ExportTranscriptMenu";
-import { GroupCallButton } from "../GroupCallView";
 import { cn } from "@/lib/cn";
 import { citationPreviewText } from "@/lib/citations";
-import { DefaultResponderSelect } from "./RoomLines";
-import { RoomWorkingFolder, RoomWorkingFolderChip } from "./RoomWorkingFolder";
+import { RoomSetupSheet } from "./RoomSetup";
 import type { GroupViewController } from "./useGroupViewController";
 
-export function renderGroupViewHeader(s: GroupViewController) {
+const CHIP = "flex h-8 shrink-0 items-center gap-1 rounded-full border border-hairline/40 bg-raised/60 px-2.5 text-[12.5px] font-medium text-ink hover:bg-raised";
+
+/** Who answers a plain message, as the header's lead chip says it. */
+function responderLabel(group: Group, members: Bot[], jevOn: boolean): string {
+  const responder = effectiveDefaultResponder(group, members);
+  if (responder.kind === "everyone") return t("room.responder.everyoneOption");
+  if (responder.kind === "mentions") return t("room.responder.mentionsOption");
+  if (responder.kind === "auto") return jevOn ? t("room.responder.autoOption") : t("room.responder.autoOptionOff");
+  const lead = members.find((member) => member.id === responder.botId);
+  return t("room.responder.leadOption", { name: lead?.name ?? t("room.responder.leadFallback") });
+}
+
+/** More: search and room setup, in a small menu beside the members. */
+function RoomMoreMenu({ onSearch, onSetup }: { onSearch: () => void; onSetup: () => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: MouseEvent) => {
+      if (!ref.current?.contains(event.target instanceof Node ? event.target : null)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => event.key === "Escape" && setOpen(false);
+    window.addEventListener("mousedown", close);
+    window.addEventListener("keydown", escape);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+  const item = "flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-ink hover:bg-raised/50";
+  const pick = (action: () => void) => () => {
+    setOpen(false);
+    action();
+  };
+  return (
+    <div ref={ref} className="relative shrink-0">
+      <button
+        type="button"
+        data-roomhead-control="more"
+        onClick={() => setOpen((value) => !value)}
+        aria-label={t("room.header.more")}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={t("room.header.more")}
+        className={cn("rounded-md p-1.5 hover:bg-raised", open ? "text-accent" : "text-ink-secondary hover:text-ink")}
+      >
+        <MoreHorizontal size={18} />
+      </button>
+      {open && (
+        <div role="menu" className="absolute right-0 top-full z-40 mt-1 w-[200px] overflow-hidden rounded-xl border border-hairline/50 bg-card py-1 shadow-2xl shadow-black/50">
+          <button type="button" role="menuitem" className={item} onClick={pick(onSearch)} title={t("chat.findShortcut")}>
+            <Search size={14} className="text-ink-secondary" aria-hidden="true" /> {t("room.header.search")}
+          </button>
+          <button type="button" role="menuitem" className={item} onClick={pick(onSetup)}>
+            <Settings2 size={14} className="text-ink-secondary" aria-hidden="true" /> {t("room.header.setup")}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** QW-3: one row of five controls (room name, threads, lead, members,
+ * more). The rest of what a room offers is in room setup. The cost chip's
+ * place is held from the start, so its first appearance moves nothing. */
+export function GroupViewHeader({ s }: { s: GroupViewController }) {
   const {
-    state, remoteClient, headerDragProps, headerNoDragStyle, controlsShiftStyle, setFolderOpen,
-    setMembersOpen, findOpen, setFindOpen, membersTriggerRef, members, setupPending, memberMauses, group,
+    state, remoteClient, headerDragProps, headerNoDragStyle, controlsShiftStyle,
+    setMembersOpen, setFindOpen, membersTriggerRef, members, setupPending, memberMauses, group,
   } = s;
+  const [setupOpen, setSetupOpen] = useState(false);
+  useEffect(() => setSetupOpen(false), [group.id]);
+  const openSetup = () => setSetupOpen(true);
   return (
     <div
       {...headerDragProps}
       className={cn(
-        // @container so the header can wrap in a narrow column. A container
-        // query never matches the container itself, so the row that has to
-        // wrap is the child below, not this element.
+        // @container so the row can drop its quieter parts in a narrow column.
         "@container/roomhead px-5 py-3",
         // Room for the drawer button, which overlays this corner below md.
-        "pl-11 md:pl-5",
+        "pl-12 md:pl-5",
       )}
     >
-      {/* The control row cannot shrink below its content, so in a narrow
-          column (a phone, or the sidebar open in a small window) the room
-          name truncated to nothing and the thread picker slid under the
-          controls. Narrow, the header wraps like the 1:1 chat header: name
-          line on top, controls underneath on the right. The room's controls
-          do not fold to icons, so it wraps below 48rem rather than 30rem. */}
-      <div data-roomhead-row className="flex items-center justify-between @max-3xl/roomhead:flex-wrap @max-3xl/roomhead:gap-y-1">
-      <div data-roomhead-identity className="flex min-w-0 items-center gap-2 @max-3xl/roomhead:basis-full" style={headerNoDragStyle}>
-        <span className="truncate text-[15px] font-semibold text-ink">{group.name}</span>
-        {!setupPending && !group.dm && <GroupTaskPicker group={group} />}
-      </div>
-      <div
-        data-roomhead-controls
-        className="flex items-center gap-1.5 @max-3xl/roomhead:ml-auto @max-3xl/roomhead:flex-wrap @max-3xl/roomhead:justify-end"
-        // The caption buttons sit over the header's right end; drop this
-        // control row 16px (visual only) below the 26px overlay.
-        style={controlsShiftStyle}
-      >
-        <button
-          type="button"
-          onClick={() => setFindOpen((open) => !open)}
-          aria-label={t("chat.find")}
-          aria-pressed={findOpen}
-          className={cn(
-            "rounded-md p-1.5 hover:bg-raised",
-            findOpen ? "text-accent" : "text-ink-secondary hover:text-ink",
-          )}
-          title={t("chat.findShortcut")}
-        >
-          <Search size={18} />
-        </button>
-        <ExportTranscriptMenu
-          title={group.name}
-          messages={group.messages}
-          isGroup
-        />
-        {!setupPending && <ConversationTurnLimit group={group} />}
-        <GroupCallButton group={group} members={members} />
-        <GroupUsageChip usage={group.usage} />
-        {!remoteClient && !group.dm && <GroupSharing group={group} />}
-        {!remoteClient && !setupPending && !group.dm && <RoomWorkingFolderChip group={group} onToggle={() => setFolderOpen((open) => !open)} />}
-        {!remoteClient && !setupPending && !group.dm && <DefaultResponderSelect group={group} members={members} />}
-        {/* P1-21: the owner's model per bot for this thread, while the routing spine runs. */}
-        {!remoteClient && !setupPending && routingSpineRunning(state.config) && <RoomModelOverrides key={group.threadId} threadId={group.threadId} members={members} />}
-        {group.dm || remoteClient ? (
-          memberMauses
-        ) : (
-          // The roster lives where you already look to see who is in the
-          // room; a dashed + says the row is editable without shouting.
+      <div data-roomhead-row className="flex items-center gap-2">
+        <div data-roomhead-identity className="flex min-w-0 flex-1 items-center gap-1.5" style={headerNoDragStyle}>
           <button
-            ref={membersTriggerRef}
             type="button"
-            onClick={() => setMembersOpen(true)}
-            title={t("room.members.manage")}
-            aria-label={
-              members.length === 1
-                ? t("room.members.ariaOne")
-                : t("room.members.ariaMany", { count: members.length })
-            }
-            className="flex items-center gap-1.5 rounded-full py-0.5 pl-1 pr-1.5 hover:bg-raised/60"
+            data-roomhead-control="name"
+            onClick={openSetup}
+            aria-label={t("room.header.setupAria", { name: group.name })}
+            title={t("room.header.setupAria", { name: group.name })}
+            className="flex min-w-[4.5rem] shrink items-center gap-1 rounded-md px-1 py-0.5 hover:bg-raised"
           >
-            {memberMauses}
-            <span className="flex size-[18px] items-center justify-center rounded-full border border-dashed border-hairline/70 text-ink-secondary">
-              <Plus size={11} />
-            </span>
+            <span className="truncate text-[15px] font-semibold text-ink">{group.name}</span>
+            <ChevronDown size={13} className="shrink-0 text-ink-secondary" aria-hidden="true" />
           </button>
-        )}
+          {!setupPending && !group.dm && <GroupTaskPicker group={group} />}
+        </div>
+        <div
+          data-roomhead-controls
+          className="flex shrink-0 items-center gap-1.5"
+          // The caption buttons sit over the header's right end; drop this
+          // control row 16px (visual only) below the 26px overlay.
+          style={controlsShiftStyle}
+        >
+          <span data-testid="group-usage-slot" className="inline-flex min-w-[3.5rem] justify-end @max-xl/roomhead:hidden">
+            <GroupUsageChip usage={group.usage} />
+          </span>
+          {!remoteClient && !setupPending && !group.dm && (
+            <button
+              type="button"
+              data-roomhead-control="lead"
+              onClick={openSetup}
+              title={t("room.setup.whoAnswers")}
+              className={cn(CHIP, "max-w-[160px] @max-xl/roomhead:hidden")}
+            >
+              <span className="truncate">{responderLabel(group, members, jevRoomRoutingOn(state.config))}</span>
+            </button>
+          )}
+          {group.dm || remoteClient ? (
+            <span data-roomhead-control="members" className="flex items-center -space-x-1.5">{memberMauses}</span>
+          ) : (
+            // The roster lives where you already look to see who is in the
+            // room; a dashed + says the row is editable without shouting.
+            <button
+              ref={membersTriggerRef}
+              type="button"
+              data-roomhead-control="members"
+              onClick={() => setMembersOpen(true)}
+              title={t("room.members.manage")}
+              aria-label={
+                members.length === 1
+                  ? t("room.members.ariaOne")
+                  : t("room.members.ariaMany", { count: members.length })
+              }
+              className="flex items-center gap-1.5 rounded-full py-0.5 pl-1 pr-1.5 hover:bg-raised/60"
+            >
+              <span className="flex items-center -space-x-1.5">{memberMauses}</span>
+              <span className="flex size-[18px] items-center justify-center rounded-full border border-dashed border-hairline/70 text-ink-secondary @max-xl/roomhead:hidden">
+                <Plus size={11} />
+              </span>
+            </button>
+          )}
+          <RoomMoreMenu onSearch={() => setFindOpen(true)} onSetup={openSetup} />
+        </div>
       </div>
-      </div>
+      {setupOpen && (
+        <RoomSetupSheet
+          group={group}
+          members={members}
+          remoteClient={remoteClient}
+          onClose={() => setSetupOpen(false)}
+          onOpenMembers={() => setMembersOpen(true)}
+          onOpenFind={() => setFindOpen(true)}
+        />
+      )}
     </div>
   );
 }
 
 export function renderGroupViewBanners(s: GroupViewController) {
   const {
-    state, dispatch, remoteClient, bulletinOpen, setBulletinOpen, bulletinDraft, setBulletinDraft, folderOpen,
+    state, dispatch, remoteClient, bulletinOpen, setBulletinOpen, bulletinDraft, setBulletinDraft,
     findOpen, setFindOpen, members, setupPending, saveBulletin, group,
   } = s;
   return (
@@ -171,15 +236,6 @@ export function renderGroupViewBanners(s: GroupViewController) {
           </button>
         )}
       </div>}
-
-      {/* Working folder card — the chip in the header toggles it */}
-      {!setupPending && folderOpen && !group.dm && (
-        <div className="w-full px-5">
-          <div className="mb-1">
-            <RoomWorkingFolder group={group} />
-          </div>
-        </div>
-      )}
 
       {/* 1b-01: the shown thread's kind and card, while task threads are on. */}
       {!remoteClient && !setupPending && !group.dm && (() => {

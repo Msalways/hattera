@@ -107,6 +107,7 @@ function ConversationTaskPicker({
   closed,
   roomThreadsGroupId,
   roomThreadsError,
+  namesOpenThread = false,
 }: {
   threadId: string;
   tasks: PickerTask[];
@@ -126,6 +127,8 @@ function ConversationTaskPicker({
   roomThreadsGroupId?: string;
   /** Task threads: why the room's thread kinds could not be read. */
   roomThreadsError?: string;
+  /** A room's picker names the open thread on its button (QW-3). */
+  namesOpenThread?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [creatingRoomThread, setCreatingRoomThread] = useState(false);
@@ -251,28 +254,45 @@ function ConversationTaskPicker({
   const results = [...attentionRows.map((entry) => ({ kind: "attention" as const, entry })), ...visible.map((task) => ({ kind: "task" as const, task }))];
 
   return (
-    <div className="relative" ref={ref}>
-      <button
-        type="button"
-        onClick={() => {
-          if (open) closeMenu();
-          else setOpen(true);
-        }}
-        title={switchTitle}
-        aria-label={t("task.switch")}
-        className={cn(
-          "flex max-w-[220px] items-center gap-1.5 rounded-full border border-hairline/40 px-2.5 py-1 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink",
-          COMPACT_BUBBLE,
-        )}
-      >
-        <span className="truncate @max-4xl/chathead:hidden">{t("task.switch")}</span>
-        {/* folded: just the count in the bubble — the title rides the tooltip */}
-        <span className="shrink-0 tabular-nums opacity-60 @max-4xl/chathead:opacity-100">{tasks.length}</span>
-        <ChevronDown size={12} className="shrink-0 @max-4xl/chathead:hidden" />
-      </button>
+    <div className={cn("relative", namesOpenThread && "min-w-0")} ref={ref}>
+      {namesOpenThread ? (
+        <button
+          type="button"
+          data-roomhead-control="threads"
+          onClick={() => {
+            if (open) closeMenu();
+            else setOpen(true);
+          }}
+          title={switchTitle}
+          aria-label={t("room.threads.switchAria", { title: current?.title ?? t("task.switch") })}
+          className="flex min-w-0 max-w-[260px] items-center gap-1.5 rounded-full border border-hairline/40 px-2.5 py-1 text-[12.5px] text-ink hover:bg-raised"
+        >
+          <span dir="auto" className="truncate">{current?.title ?? t("task.switch")}</span>
+          <ChevronDown size={12} className="shrink-0 text-ink-secondary" />
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => {
+            if (open) closeMenu();
+            else setOpen(true);
+          }}
+          title={switchTitle}
+          aria-label={t("task.switch")}
+          className={cn(
+            "flex max-w-[220px] items-center gap-1.5 rounded-full border border-hairline/40 px-2.5 py-1 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink",
+            COMPACT_BUBBLE,
+          )}
+        >
+          <span className="truncate @max-4xl/chathead:hidden">{t("task.switch")}</span>
+          {/* folded: just the count in the bubble — the title rides the tooltip */}
+          <span className="shrink-0 tabular-nums opacity-60 @max-4xl/chathead:opacity-100">{tasks.length}</span>
+          <ChevronDown size={12} className="shrink-0 @max-4xl/chathead:hidden" />
+        </button>
+      )}
 
       {motion.shown && (
-        <div className={cn("absolute right-0 top-full z-40 mt-1 w-[300px] overflow-hidden rounded-xl border border-hairline/50 bg-card py-1 shadow-2xl shadow-black/50", motion.className)} {...motion.exitProps}>
+        <div className={cn("absolute top-full z-40 mt-1 w-[300px] max-w-[calc(100vw-1.5rem)] overflow-hidden", namesOpenThread ? "left-0" : "right-0", "rounded-xl border border-hairline/50 bg-card py-1 shadow-2xl shadow-black/50", motion.className)} {...motion.exitProps}>
           <div className="px-2 pb-1 pt-1.5">
             <div className="flex items-center gap-2 rounded-lg border border-hairline/40 bg-inset px-2.5 py-1.5 focus-within:border-focus">
               <Search size={13} className="shrink-0 text-ink-secondary" />
@@ -523,6 +543,7 @@ export function GroupTaskPicker({ group }: { group: Group }) {
       {...(recorded ? { closed: orderedThreadList(closed), ...(window.ogb?.remoteClient?.active === true ? {} : { roomThreadsGroupId: group.id }) } : {})}
       {...(roomThreadsError ? { roomThreadsError } : {})}
       busy={false}
+      namesOpenThread
       onNew={() => dispatch({ type: "newGroupTask", groupId: group.id })}
       onSwitch={(threadId) => dispatch({ type: "switchGroupTask", groupId: group.id, threadId })}
       onRename={(threadId, title) => dispatch({ type: "renameGroupTask", groupId: group.id, threadId, title })}

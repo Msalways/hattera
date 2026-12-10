@@ -30,7 +30,6 @@ export function useGroupViewController(group: Group) {
   const composerDock = useComposerDockPad(composerDockRef);
   const [bulletinOpen, setBulletinOpen] = useState(false);
   const [bulletinDraft, setBulletinDraft] = useState(group.bulletin);
-  const [folderOpen, setFolderOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
   const [remoteExecutionComposer, setRemoteExecutionComposer] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
@@ -145,8 +144,7 @@ export function useGroupViewController(group: Group) {
   const unreadDivider = useUnreadDivider({ threadId: group.threadId, messages: group.messages, following });
 
   useEffect(() => setBulletinDraft(group.bulletin), [group.id, group.bulletin]);
-  // an open folder editor belongs to the room it was opened in
-  useEffect(() => setFolderOpen(false), [group.id]);
+  // an open members editor belongs to the room it was opened in
   useEffect(() => setMembersOpen(false), [group.id]);
   const saveBulletin = () => {
     setBulletinOpen(false);
@@ -192,7 +190,7 @@ export function useGroupViewController(group: Group) {
   });
   return {
     state, dispatch, remoteClient, headerDragProps, headerNoDragStyle, controlsShiftStyle, composerDockRef,
-    composerDock, bulletinOpen, setBulletinOpen, bulletinDraft, setBulletinDraft, folderOpen, setFolderOpen,
+    composerDock, bulletinOpen, setBulletinOpen, bulletinDraft, setBulletinDraft,
     membersOpen, setMembersOpen, remoteExecutionComposer, setRemoteExecutionComposer, findOpen, setFindOpen,
     replyTo, selectReply, clearReply, consumeReply, restoreReply, membersTriggerRef, closeMembers, members,
     speaker, setupPending, toolInFlight, activity, awaited, popping, presenceVisible, announcement,

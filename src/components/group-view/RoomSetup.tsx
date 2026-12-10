@@ -1,12 +1,22 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "@/lib/i18n";
-import { Check, ChevronDown, FolderOpen, Loader2 } from "lucide-react";
+import { Check, ChevronDown, FolderOpen, Loader2, Search, Users } from "lucide-react";
 import { api, useStore, type Bot, type Group, type GroupDefaultResponder } from "@/state/store";
 import { BotAvatar } from "../Avatar";
 import { normalizeState } from "@/lib/mascot";
 import { jevRoomRoutingOn } from "@/lib/group-routing";
+import { routingSpineRunning } from "@/lib/feature-flags";
 import { cn } from "@/lib/cn";
 import { useMenuMotion } from "../MenuMotion";
+import { SideSheet } from "../SideSheet";
+import { ConversationTurnLimit } from "../ConversationTurnLimit";
+import { GroupUsageChip } from "../GroupUsageChip";
+import { RoomModelOverrides } from "../RoomModelOverrides";
+import { GroupSharing } from "../GroupSharing";
+import { ExportTranscriptMenu } from "../ExportTranscriptMenu";
+import { GroupCallButton } from "../GroupCallView";
+import { DefaultResponderSelect } from "./RoomLines";
+import { RoomWorkingFolder } from "./RoomWorkingFolder";
 
 type RoomSetupFields = {
   setupPending?: boolean;
@@ -392,5 +402,76 @@ export function RoomSetup({ group, members }: { group: Group; members: Bot[] }) 
         </div>
       </form>
     </section>
+  );
+}
+
+function SheetSection({ title, detail, children }: { title: string; detail?: string; children: ReactNode }) {
+  return (
+    <section className="border-b border-hairline/30 py-4 first:pt-0 last:border-b-0">
+      <h3 className="text-[13px] font-semibold text-ink">{title}</h3>
+      {detail && <p className="mt-0.5 text-[12px] text-ink-secondary">{detail}</p>}
+      <div className="mt-2">{children}</div>
+    </section>
+  );
+}
+
+const MORE_ROW = "flex items-center gap-2 rounded-md p-1.5 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink";
+
+/** QW-3: everything the room header used to carry beside the room's name,
+ * lead, threads and members. Opened from the room name, the lead chip and
+ * More. Members and search close the sheet first: each opens its own
+ * surface over the room. */
+export function RoomSetupSheet({ group, members, remoteClient, onClose, onOpenMembers, onOpenFind }: {
+  group: Group;
+  members: Bot[];
+  remoteClient: boolean;
+  onClose: () => void;
+  onOpenMembers: () => void;
+  onOpenFind: () => void;
+}) {
+  const { state } = useStore();
+  const room = !group.dm;
+  const owner = !remoteClient && room;
+  return (
+    <SideSheet title={t("room.setup.sheetTitle")} onClose={onClose} testId="room-setup-sheet">
+      {owner && (
+        <SheetSection title={t("room.setup.whoAnswers")} detail={t("room.setup.responderDetail")}>
+          <DefaultResponderSelect group={group} members={members} />
+        </SheetSection>
+      )}
+      <SheetSection title={t("room.setup.timePerTurn")} detail={t("room.setup.timePerTurnDetail")}>
+        <ConversationTurnLimit group={group} />
+      </SheetSection>
+      {!remoteClient && routingSpineRunning(state.config) && (
+        <SheetSection title={t("room.setup.models")}>
+          <RoomModelOverrides key={group.threadId} threadId={group.threadId} members={members} />
+        </SheetSection>
+      )}
+      {owner && (
+        <section className="border-b border-hairline/30 py-4 [&>div]:p-0">
+          <RoomWorkingFolder group={group} />
+        </section>
+      )}
+      {group.usage?.turns ? (
+        <SheetSection title={t("room.setup.usage")}>
+          <GroupUsageChip usage={group.usage} />
+        </SheetSection>
+      ) : null}
+      <SheetSection title={t("room.setup.more")}>
+        <div className="flex flex-col items-start gap-0.5">
+          {owner && (
+            <button type="button" className={MORE_ROW} onClick={() => { onClose(); onOpenMembers(); }}>
+              <Users size={18} aria-hidden="true" /> {t("room.members.manage")}
+            </button>
+          )}
+          <button type="button" className={MORE_ROW} onClick={() => { onClose(); onOpenFind(); }}>
+            <Search size={18} aria-hidden="true" /> {t("room.header.search")}
+          </button>
+          {owner && <GroupSharing group={group} />}
+          <ExportTranscriptMenu title={group.name} messages={group.messages} isGroup label={t("room.setup.export")} />
+          <GroupCallButton group={group} members={members} />
+        </div>
+      </SheetSection>
+    </SideSheet>
   );
 }
