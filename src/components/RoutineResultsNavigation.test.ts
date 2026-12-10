@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppState, Bot, Group } from "@/state/store";
 import type { Routine, RoutineRun } from "@/lib/routines";
+import * as stubbedStore from "@/state/store";
 
 const fixture = vi.hoisted(() => {
   vi.stubGlobal("window", {});
@@ -10,6 +11,10 @@ const fixture = vi.hoisted(() => {
   return { state: undefined as AppState | undefined, dispatch: vi.fn(), showThreads: true };
 });
 vi.mock("@/lib/thread-preferences", () => ({ useShowThreads: () => fixture.showThreads }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/state/store")>();
   return { ...original, useStore: () => ({ state: fixture.state ?? original.initialState, dispatch: fixture.dispatch }) };

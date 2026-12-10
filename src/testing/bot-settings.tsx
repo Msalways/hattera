@@ -3,10 +3,11 @@ import { createRoot } from "react-dom/client";
 import { SettingsModal } from "../components/SettingsModal";
 import { BotSettingsDialog } from "../components/BotSettingsDialog";
 import { DefaultBotSettings, NewBotDialog } from "../components/NewBotDialog";
-import { StoreProvider, api, useStore, type Bot } from "../state/store";
+import { StoreProvider, api, type Bot } from "../state/store";
 import { applySkin } from "../lib/skins";
 import { setLocale } from "../lib/i18n";
 import "../styles.css";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 setLocale("en");
 
@@ -14,7 +15,8 @@ let slowReads = false;
 let readDelayMs = 1500;
 
 function Fixture() {
-  const { state, dispatch, flushBotPatches } = useStore();
+  const state = useAppSelector((store) => ({ appSettingsOpen: store.appSettingsOpen, bots: store.bots, error: store.error, newBotOpen: store.newBotOpen, selectedId: store.selectedId, settingsOpen: store.settingsOpen }), shallowEqual);
+  const { dispatch, flushBotPatches } = useStoreActions();
   const bot = state.bots.find((candidate) => candidate.id === state.selectedId) ?? state.bots[0];
   const [saved, setSaved] = useState<Bot[]>([]);
   const [delayReads, setDelayReads] = useState(false);

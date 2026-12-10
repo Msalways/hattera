@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ClipboardCopy, FolderPlus, Pencil, Trash2, X } from "lucide-react";
-import { useStore, type Group } from "@/state/store";
+import { type Group } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { useHeldMenuMotion } from "../MenuMotion";
 import { t } from "@/lib/i18n";
 import { copyText } from "@/lib/copy-text";
 import { nextRename } from "@/lib/rename";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 /** Copy for the room delete confirmation. Deleting a room drops its messages
  * and every thread in it and turns off the routines that run there; the bots
@@ -36,7 +37,8 @@ export function RoomContextMenu({
 }) {
   const motion = useHeldMenuMotion(menu);
   const shown = motion.value;
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ groups: store.groups }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const remoteClient = window.ogb?.remoteClient?.active === true;
   const group = shown ? state.groups.find((g) => g.id === shown.groupId) : undefined;
   const [renaming, setRenaming] = useState(false);

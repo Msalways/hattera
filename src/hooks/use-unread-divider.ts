@@ -5,7 +5,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { peerLine } from "@/lib/peer-message";
 import { UNREAD_DIVIDER_FADE_MS, UNREAD_DIVIDER_LINGER_MS } from "@/lib/unread-divider";
-import { useStore, type Message } from "@/state/store";
+import { type Message } from "@/state/store";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 export function useUnreadDivider({ threadId, messages, following }: {
   threadId: string;
@@ -14,7 +15,8 @@ export function useUnreadDivider({ threadId, messages, following }: {
   /** The viewport follows the end (useTranscriptViewport). */
   following: boolean;
 }): { messageId: string | null; fading: boolean } {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ unreadDivider: store.unreadDivider }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const messageId = state.unreadDivider?.threadId === threadId ? state.unreadDivider.messageId : null;
   const newestOwnId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {

@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConfigStatus } from "@/state/store";
 import { DecisionModelSettings, deciderFailureText } from "./DecisionModelSettings";
 import { Switch } from "./SettingsPrimitives";
+import * as stubbedStore from "@/state/store";
 
 const fixture = vi.hoisted(() => ({
   values: [] as unknown[], index: 0,
@@ -17,6 +18,10 @@ vi.mock("react", async (original) => ({
     if (!(index in fixture.values)) fixture.values[index] = initial;
     return [fixture.values[index], (next: unknown) => { fixture.values[index] = next; }];
   },
+}));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
 }));
 vi.mock("@/state/store", () => ({
   api: fixture.api,

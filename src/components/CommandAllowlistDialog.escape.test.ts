@@ -6,12 +6,17 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", () => ({
   useStore: () => ({ state: { instances: [] } }),
   api: () => new Promise(() => {}),
 }));
 
 import { CommandAllowlistDialog } from "./CommandAllowlistDialog";
+import * as stubbedStore from "@/state/store";
 
 function press(key: string, init: KeyboardEventInit = {}) {
   const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });

@@ -2,8 +2,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { ThreadConcurrencySettings } from "./ThreadConcurrencySettings";
+import * as stubbedStore from "@/state/store";
 
 const fixture = vi.hoisted(() => ({ limit: undefined as number | undefined }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", () => ({
   api: vi.fn(),
   useStore: () => ({ state: { config: { threads: fixture.limit === undefined ? undefined : { maxConcurrentPerBot: fixture.limit } } }, dispatch: vi.fn() }),

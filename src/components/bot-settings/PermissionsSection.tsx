@@ -18,7 +18,7 @@ import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { botLevelNeedsStop } from "@/lib/level-change";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
-import { useStore, type Bot } from "@/state/store";
+import { type Bot } from "@/state/store";
 import type { ApprovalMode } from "../../../shared/approval-mode";
 import { DEFAULT_OUTBOUND_POLICY, type OutboundPolicy } from "../../../shared/outbound";
 import { ApprovalModeSelector } from "../ApprovalModeSelector";
@@ -30,6 +30,7 @@ import { ManagedTeamsSettings } from "./ManagedTeamsSettings";
 import { ProposalStatus } from "./ProposalStatus";
 import type { useBotSettingsDerived } from "./useBotSettingsDerived";
 import { useBotEditor } from "./BotEditorContext";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 export function PermissionsSection({
   bot,
@@ -39,7 +40,8 @@ export function PermissionsSection({
   derived: ReturnType<typeof useBotSettingsDerived>;
 }) {
   const { patch, engine, canCoordinate, approvalMode, trustedModesAvailable, sectionName, currentChief } = derived;
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots, groups: store.groups, sections: store.sections }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const ownerOrAdmin = useOwnerOrAdmin();
   const { draft } = useBotEditor();
   const [localAutoWarning, setLocalAutoWarning] = useState<string | null>(null);

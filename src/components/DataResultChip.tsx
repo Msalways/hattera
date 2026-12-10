@@ -1,11 +1,13 @@
 import { useId, useState } from "react";
 import { ArrowUpRight, ChartNoAxesCombined, ChevronRight, Table2 } from "lucide-react";
-import { useStore, type Message } from "@/state/store";
+import { type Message } from "@/state/store";
 import { t } from "@/lib/i18n";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 /** The query is a receipt of what ran, not the viewer's mutable SQL draft. */
 export function DataResultChip({ message }: { message: Message }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const [expanded, setExpanded] = useState(false);
   const queryId = useId();
   const result = message.dataResult;

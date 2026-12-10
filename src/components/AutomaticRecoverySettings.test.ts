@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConfigStatus, InstanceInfo } from "@/state/store";
 import { AutomaticRecoverySettings } from "./AutomaticRecoverySettings";
 import { Switch } from "./SettingsPrimitives";
+import * as stubbedStore from "@/state/store";
 
 const fixture = vi.hoisted(() => ({
   values: [] as unknown[], index: 0,
@@ -22,6 +23,10 @@ vi.mock("react", async (original) => ({
     const index = fixture.index++;
     return fixture.values[index] ??= { current: initial };
   },
+}));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
 }));
 vi.mock("@/state/store", () => ({
   api: fixture.api,

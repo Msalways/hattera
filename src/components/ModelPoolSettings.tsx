@@ -5,7 +5,6 @@
 // routing and engine APIs; vendor suggestions are the vendors already in the
 // pool.
 import { useState } from "react";
-import { useStore } from "@/state/store";
 import { request } from "@/lib/api";
 import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
@@ -13,6 +12,7 @@ import type { LocaleKey } from "@/locales";
 import { cn } from "@/lib/cn";
 import type { PoolEntry, PoolEntryStatus, PoolResponse, PoolTierBasis } from "../../shared/routing";
 import { Card } from "./SettingsPrimitives";
+import { useAppSelector, shallowEqual } from "@/state/app-store";
 
 /** One selection as a stable string, for keys and select values. */
 export function selectionKey(selection: { instanceId: string; model: string; variant?: string }): string {
@@ -21,7 +21,7 @@ export function selectionKey(selection: { instanceId: string; model: string; var
 
 /** "Engine name · model (variant)", with the engine's own display name. */
 export function useSelectionLabel(): (selection: { instanceId: string; model: string; variant?: string }) => string {
-  const { state } = useStore();
+  const state = useAppSelector((store) => ({ instances: store.instances }), shallowEqual);
   return (selection) => {
     const engine = state.instances.find((instance) => instance.instanceId === selection.instanceId)?.displayName ?? selection.instanceId;
     return `${engine} · ${selection.model}${selection.variant ? ` (${selection.variant})` : ""}`;

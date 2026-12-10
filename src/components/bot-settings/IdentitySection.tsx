@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { BookOpen } from "lucide-react";
 
-import { useStore, type Bot } from "@/state/store";
+import { type Bot } from "@/state/store";
 import type { MausMotion, MausState } from "@/lib/mascot";
 import { cn } from "@/lib/cn";
 import { BOT_PROFILE_LIMITS } from "../../../shared/bot-profile";
@@ -19,6 +19,7 @@ import { PackageProvenance } from "./PackageProvenance";
 import { ProposalStatus } from "./ProposalStatus";
 import { randomBotName } from "@/lib/random-bot-name";
 import { t } from "@/lib/i18n";
+import { useAppSelector, shallowEqual } from "@/state/app-store";
 
 export function IdentitySection({
   bot,
@@ -38,7 +39,7 @@ export function IdentitySection({
 }) {
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const { draft } = useBotEditor();
-  const { state } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots }), shallowEqual);
 
   const nameField = (
       <div data-bot-name-field>

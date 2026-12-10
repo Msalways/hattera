@@ -9,8 +9,9 @@ import type { CalendarCall, CalendarCallAttachment, CalendarCallInput } from "@/
 import { imageAttachmentFromFile, intakeFiles } from "@/lib/composer-attachments";
 import { addDays, atLocalTime, fromLocalDateAndTime, intervalAnchorForSave, nextIntervalForSave, startOfDay, toLocalDateInput, toLocalTimeInput } from "@/lib/routine-calendar";
 import type { RoutineContextAttachment, RoutineInput, RoutineRunOn, RoutineTarget } from "@/lib/routines";
-import { api, useStore, type Bot } from "@/state/store";
+import { api, type Bot } from "@/state/store";
 import { ALL_DAYS, WEEKDAYS, type EventKind, type RecurrenceChoice, type IntervalDayChoice, type IntervalWindowChoice, type IntervalEndChoice, type EventSeed, activeRoomMembers, roomCanRunGoal, preferredRoomLead, intervalDayChoice, endOfLocalDate, recurrenceFor, makeCalendarSchedule, makeRoutineSchedule, toContextAttachments } from "./calendar-model";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 export type EventEditorProps = {
   seed: EventSeed;
@@ -23,7 +24,8 @@ export type EventEditorProps = {
 };
 
 export function useEventEditor({ seed, bots, lockedBotId, defaultRunOn, routinesOnly, onClose, onSavedCall }: EventEditorProps) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots, config: store.config, groups: store.groups, instances: store.instances }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const existingRoutine = seed.routine;
   const { request: editorRequest } = useBotEditor();
   const existingCall = seed.call;

@@ -1,12 +1,14 @@
 import { formatModelName } from "@/lib/display-format";
-import { useStore, type Bot } from "@/state/store";
+import { type Bot } from "@/state/store";
 import { t } from "@/lib/i18n";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 /** "Next request: {server} · Account profile: {profile} · {model} · {group status}".
  * Real values only; the model reads as the provider's display name, with the
  * real ID kept in the tooltip. */
 export function NextRequestStrip({ bot }: { bot: Bot }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ groups: store.groups, instances: store.instances }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const instance = state.instances.find((candidate) => candidate.instanceId === bot.modelSelection.instanceId);
   const model = formatModelName(bot.modelSelection.model, instance?.models.options.find((option) => option.id === bot.modelSelection.model)?.label);
   const sharedGroups = state.groups.filter((group) => group.sharedGroupId);

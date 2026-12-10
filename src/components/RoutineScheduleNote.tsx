@@ -10,9 +10,9 @@
 import { brandStatus } from "@/lib/brand";
 import { buyOfferAllowed, type CloudPlanView } from "@/lib/cloud-plan";
 import { t } from "@/lib/i18n";
-import { useStore } from "@/state/store";
 import { localDesktopPage } from "./onboarding/WelcomeGate";
 import { useCloudPlan } from "./ProIntroduction";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 export type SchedulePlace = { kind: "cloud" } | { kind: "server" } | { kind: "local"; next: "add-cloud" | "open-cloud" | null };
 
@@ -29,7 +29,8 @@ export function schedulePlace({ cloudHome, local, plan, ready, offersAllowed }: 
 }
 
 export function RoutineScheduleNote() {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ config: store.config }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const plan = useCloudPlan();
   const local = localDesktopPage() && window.ogb?.remoteClient?.active !== true;
   const place = schedulePlace({ cloudHome: state.config?.cloudHome === true, local, plan: plan?.view ?? null,

@@ -17,9 +17,10 @@ import { InstanceProviderMark } from "@/components/ProviderIcons";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { engineSummary, organisationSignIn } from "@/lib/onboarding";
-import { api, useStore, type InstanceInfo } from "@/state/store";
+import { api, type InstanceInfo } from "@/state/store";
 import { OrganisationRow } from "./OrganisationRow";
 import { PrimaryButton, staggerIndex, type BeatProps } from "./shared";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 function version(instance: InstanceInfo): string | null {
   return instance.snapshot.version ? instance.snapshot.version.split(" ")[0]! : null;
@@ -60,7 +61,8 @@ export function EnginesBeat({
   /** Settings → Organisation; the flow resumes here when it closes. */
   onOpenOrganisation?: () => void;
 }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ instances: store.instances }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const organisation = organisationSignIn(window.ogb, { hosted });
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);

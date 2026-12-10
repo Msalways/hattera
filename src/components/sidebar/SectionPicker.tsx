@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, FolderMinus } from "lucide-react";
-import { useStore } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { useHeldMenuMotion } from "../MenuMotion";
 import { t } from "@/lib/i18n";
+import { useAppSelector, shallowEqual } from "@/state/app-store";
 
 /** Move-to-section popover: existing sections as chips (checkmark on the
  * target's current one), a create field, and a remove action. Serves bots
@@ -22,7 +22,7 @@ export function SectionPicker({
   /** "" clears — the server drops an empty section */
   onAssign: (section: string) => void;
 }) {
-  const { state } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots, groups: store.groups, sections: store.sections }), shallowEqual);
   const [name, setName] = useState("");
   const motion = useHeldMenuMotion(anchor);
   const shown = motion.value;

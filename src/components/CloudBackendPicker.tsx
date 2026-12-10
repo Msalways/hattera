@@ -7,7 +7,7 @@
 // all.
 import type { CloudBackend } from "../../shared/wire";
 import { cn } from "@/lib/cn";
-import { useStore } from "@/state/store";
+import { useAppSelector, shallowEqual } from "@/state/app-store";
 
 export function CloudBackendPicker({
   value,
@@ -18,7 +18,7 @@ export function CloudBackendPicker({
   compact?: boolean;
   onChange: (backend: CloudBackend) => void;
 }) {
-  const { state } = useStore();
+  const state = useAppSelector((store) => ({ config: store.config }), shallowEqual);
   if (state.config?.cloudHome) return null;
   return (
     <div className="mt-3 rounded-lg bg-inset p-3">

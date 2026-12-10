@@ -3,7 +3,6 @@
 // requested model. Read from GET /api/routing/runs. Below the list, the
 // routing report over a window (P1-25, RoutingReportSettings).
 import { useCallback, useEffect, useState } from "react";
-import { useStore } from "@/state/store";
 import { request } from "@/lib/api";
 import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
@@ -12,6 +11,7 @@ import { RUN_STATUSES, type RunActualSource, type RunSelectionSource, type RunSt
 import { errorText, useSelectionLabel } from "./ModelPoolSettings";
 import { RoutingReportSettings } from "./RoutingReportSettings";
 import { Card } from "./SettingsPrimitives";
+import { useAppSelector, shallowEqual } from "@/state/app-store";
 
 const STATUS_KEYS: Record<RunStatusView, LocaleKey> = {
   queued: "settings.routing.runs.status.queued",
@@ -44,7 +44,7 @@ function Field({ name, children }: { name: string; children: React.ReactNode }) 
 }
 
 function RunRow({ run }: { run: RunView }) {
-  const { state } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots }), shallowEqual);
   const label = useSelectionLabel();
   const bot = run.botId ? state.bots.find((candidate) => candidate.id === run.botId)?.name ?? run.botId : null;
   return (

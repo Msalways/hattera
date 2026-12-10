@@ -3,10 +3,15 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import type { Bot } from "@/state/store";
+import * as stubbedStore from "@/state/store";
 
 vi.mock("../BotProfileAvatarCard", () => ({ BotProfileAvatarCard: () => createElement("div", { "data-avatar-card": true }) }));
 vi.mock("./PackageProvenance", () => ({ PackageProvenance: () => null }));
 vi.mock("./ProposalStatus", () => ({ ProposalStatus: () => null }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (importOriginal) => {
   const store = await importOriginal<typeof import("@/state/store")>();
   return { ...store, useStore: () => ({ state: store.initialState, dispatch: () => {} }) };

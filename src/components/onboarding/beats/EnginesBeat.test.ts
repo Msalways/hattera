@@ -25,11 +25,16 @@ vi.mock("react", async (original) => ({
   },
 }));
 const store = vi.hoisted(() => ({ instances: [] as unknown[], dispatch: vi.fn(), api: vi.fn() }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", () => ({ api: store.api, useStore: () => ({ state: { instances: store.instances }, dispatch: store.dispatch }) }));
 // The row has its own tests; here only whether the beat offers it.
 vi.mock("./OrganisationRow", () => ({ OrganisationRow: () => null }));
 import { EnginesBeat } from "./EnginesBeat";
 import { OrganisationRow } from "./OrganisationRow";
+import * as stubbedStore from "@/state/store";
 
 type Node = ReactElement<{ children?: ReactNode; bridge?: unknown; onOpenSettings?: () => void; onConnected?: () => void }>;
 function nodes(value: ReactNode): Node[] {

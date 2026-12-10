@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useAdvancedMode } from "@/lib/interface-mode";
 import { Bug, Copy, Crown, Download, Gauge, ListChecks, MoreHorizontal, Pin, Search, SlidersHorizontal, X } from "lucide-react";
 import { contextChip, contextDetail, contextShare, costCaption, formatUsd, hasFiniteCost, lastTurnDetail, usageChip, usageDetail } from "@/lib/usage";
-import { useStore, type Bot, type Message, type AppState } from "@/state/store";
+import { type Bot, type Message, type AppState } from "@/state/store";
 import { peerLine } from "@/lib/peer-message";
 import { SidebarPopoverMenu, type SidebarMenuItem } from "../SidebarPopoverMenu";
 import { ShortcutHint } from "../ShortcutHint";
@@ -10,6 +10,7 @@ import { copyTranscriptToClipboard, downloadMarkdownTranscript, formatTranscript
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { citationPreviewText } from "@/lib/citations";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 /** The one pinned message, above the transcript: sender, one line, click to
  * jump, X to unpin. Resolves the pin id against the full message list; a
@@ -113,7 +114,8 @@ export function ChatHeaderMenu({ bot, messages, findOpen, onFind }: {
   findOpen: boolean;
   onFind: () => void;
 }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ activityOpen: store.activityOpen, inspectorOpen: store.inspectorOpen, instances: store.instances }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const remoteClient = window.ogb?.remoteClient?.active === true;
   // Simple mode keeps the inspector in sight but locked, so people know where it
   // lives without being handed builder tools by default. Plain Usage stays open.

@@ -1,12 +1,14 @@
 import { useRef, useState } from "react";
-import { api, useStore, type ConfigStatus } from "@/state/store";
+import { api, type ConfigStatus } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { Card, Switch } from "./SettingsPrimitives";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 type Recovery = NonNullable<ConfigStatus["automaticRecovery"]>;
 
 export function AutomaticRecoverySettings() {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ config: store.config, instances: store.instances }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const [draft, setDraft] = useState<Recovery | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");

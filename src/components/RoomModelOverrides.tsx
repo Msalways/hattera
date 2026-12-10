@@ -7,13 +7,14 @@
 // catalog does, never by its id; the engine is added only where two engines
 // offer a model of the same name.
 import { useEffect, useState } from "react";
-import { useStore, type Bot } from "@/state/store";
+import { type Bot } from "@/state/store";
 import { request } from "@/lib/api";
 import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import type { LeadSelection, PoolResponse, RoomOverridesResponse } from "../../shared/routing";
 import { errorText, selectionKey } from "./ModelPoolSettings";
+import { useAppSelector, shallowEqual } from "@/state/app-store";
 
 const SELECT = "w-full min-w-0 rounded-md border border-hairline/40 bg-raised/60 px-2 py-1 text-[12.5px] text-ink outline-none focus:border-accent";
 const DEFAULT = "";
@@ -38,7 +39,7 @@ function friendlyModelLabel(engines: readonly Engine[], offered: readonly Select
 }
 
 export function RoomModelOverrides({ threadId, members }: { threadId: string; members: Bot[] }) {
-  const { state } = useStore();
+  const state = useAppSelector((store) => ({ instances: store.instances }), shallowEqual);
   const [pool, setPool] = useState<PoolResponse | null>(null);
   const [overrides, setOverrides] = useState<RoomOverridesResponse | null>(null);
   const [busy, setBusy] = useState(false);

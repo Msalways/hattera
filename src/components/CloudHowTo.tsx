@@ -8,9 +8,9 @@
 import { useEffect, useState } from "react";
 import { track } from "@/lib/analytics";
 import { t } from "@/lib/i18n";
-import { useStore } from "@/state/store";
 import { NoticeToast } from "./NoticeCard";
 import { Spotlight } from "./onboarding/Spotlight";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 export const SWITCHER_ANCHOR = "server-switcher";
 
@@ -24,7 +24,8 @@ export function switcherPlacement(doc: Pick<Document, "querySelectorAll"> = docu
 }
 
 export function CloudHowTo() {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ cloudHowTo: store.cloudHowTo }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const [placement, setPlacement] = useState<"below" | "right" | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const open = state.cloudHowTo;

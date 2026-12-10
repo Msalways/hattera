@@ -4,6 +4,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/lib/i18n";
+import * as stubbedStore from "@/state/store";
 
 type Status = "idle" | "loading" | "loaded" | "error";
 const refreshSections = vi.hoisted(() => vi.fn(async () => {}));
@@ -13,6 +14,10 @@ const storeState = vi.hoisted(() => ({
   sections: ["Delivery", "Personal"] as string[],
   bots: [{ id: "b1", name: "Atlas" }, { id: "b2", name: "Sage" }] as unknown[],
   groups: [] as unknown[],
+}));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
 }));
 vi.mock("@/state/store", () => ({
   useStore: () => ({ state: storeState, dispatch: vi.fn() }),

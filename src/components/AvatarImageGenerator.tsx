@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { Check, Loader2, Sparkles } from "lucide-react";
 
-import { useStore, type ConfigStatus } from "@/state/store";
+import { type ConfigStatus } from "@/state/store";
 import { request } from "@/lib/api";
 import { configRoutes, type ConfigPatchRequest } from "../../shared/api/config";
 import { normalizeImageGenerationUrl, type AvatarImageProvider } from "../../shared/image-generation";
 import { appDisplayName } from "@/lib/brand";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 const PROVIDERS = {
   openai: { label: "OpenAI", keyLabel: "OpenAI image API key", credential: "openaiImageApiKey" },
@@ -29,7 +30,8 @@ export function AvatarImageGenerator({
   onGenerate: (direction: string) => Promise<void>;
   onSavingChange: (saving: boolean) => void;
 }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ config: store.config }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const imageGen = state.config?.imageGen;
   const savedProvider = imageGen?.provider ?? "openai";
   // Null means follow the shared configuration. Drafts stay local until saved.

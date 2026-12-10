@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { serveFakeApi } from "@/testing/fake-api";
 import type { PoolEntry, PoolResponse, RoomOverridesResponse } from "../../shared/routing";
+import * as stubbedStore from "@/state/store";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -19,6 +20,10 @@ const server = vi.hoisted(() => ({
   handle: (_path: string, _method: string, _body: any): unknown => ({}),
 }));
 
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", () => ({
   useStore: () => ({ state: { instances: [
     { instanceId: "engine-1", displayName: "Engine One", models: { default: "model-default", options: [{ id: "model-default", label: "Placeholder Large" }, { id: "model-m", label: "Placeholder Medium" }, { id: "model-x", label: "Placeholder Same" }] } },

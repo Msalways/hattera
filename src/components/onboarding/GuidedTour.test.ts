@@ -6,8 +6,13 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_ONBOARDING, toursEnded, WELCOME_VERSION } from "@/lib/onboarding";
+import * as stubbedStore from "@/state/store";
 
 const store = vi.hoisted(() => ({ state: {} as Record<string, unknown> }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", () => ({
   api: vi.fn(async () => ({})),
   useStore: () => ({ state: store.state, dispatch: vi.fn() }),

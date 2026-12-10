@@ -7,6 +7,7 @@ import { askText, runSteps, skillPrompt } from "@/lib/verify-steps";
 import { SAVE_RUN_AS_SKILL_LINE } from "../../shared/learn-request";
 import type { VerifyCard } from "./VerifyCard";
 import { citationAttachment, createCitationTextSelector, serializeCitation } from "@/lib/citations";
+import * as stubbedStore from "@/state/store";
 
 const fixture = vi.hoisted(() => {
   vi.stubGlobal("window", {});
@@ -19,6 +20,10 @@ const fixture = vi.hoisted(() => {
     verify: null as ComponentProps<typeof VerifyCard> | null,
   };
 });
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/state/store")>();
   return { ...original, useStore: () => ({ state: { ...original.initialState, ...fixture.state }, dispatch: fixture.dispatch }) };

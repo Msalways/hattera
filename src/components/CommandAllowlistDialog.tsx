@@ -2,8 +2,9 @@ import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, Trash2, X } from "lucide-react";
 import type { CommandAllowRule, CommandAllowlistResponse } from "../../shared/command-allowlist";
-import { api, useStore } from "@/state/store";
+import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
+import { useAppSelector, shallowEqual } from "@/state/app-store";
 
 // Electron collects -webkit-app-region from layout boxes and ignores z-index,
 // so the chat header's drag strip swallows clicks that land on top of it.
@@ -18,7 +19,7 @@ export function CommandAllowlistDialog({ botId, botName, threadId, onClose }: {
   threadId?: string;
   onClose: () => void;
 }) {
-  const { state } = useStore();
+  const state = useAppSelector((store) => ({ instances: store.instances }), shallowEqual);
   const [data, setData] = useState<CommandAllowlistResponse | null>(null);
   const [command, setCommand] = useState("");
   const [cwd, setCwd] = useState("");

@@ -20,6 +20,7 @@ import { splitTranscriptAttachments } from "@/lib/composer-attachments";
 import { splitTranscriptCitations, type CitationAttachment } from "@/lib/citations";
 import { highlightCitationSource } from "@/lib/citations-dom";
 import { DecisionChip, RoutedByLine } from "./RoomLines";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 /** Pin for one room message, one pin per room, patchGroup path. */
 function roomPin(group: Group, message: Message, dispatch: ReturnType<typeof useStore>["dispatch"]): PinAction | undefined {
@@ -55,7 +56,8 @@ export function RoomTextMessage({
   eager: boolean;
   onReply: (message: Message) => void;
 }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ config: store.config, focusMessage: store.focusMessage }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const user = m.role === "user";
   const rawText = user ? (m.text ?? "") : stripLeakedSystemHarnessMessages(m.text ?? "");
   const cited = user && m.text && !m.shared?.remote ? splitTranscriptCitations(m.text) : null;

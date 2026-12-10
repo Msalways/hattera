@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 
-import { useStore, type ConfigStatus } from "@/state/store";
+import { type ConfigStatus } from "@/state/store";
 import { request } from "@/lib/api";
 import { configRoutes } from "../../shared/api/config";
 import { liveDisclosure } from "@/lib/call-mode";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 /** The OpenAI key for GPT-Live. `compact` fits it inside a popover (the
  * call bar's gear, the call button's first-call prompt). */
 export function LiveKeySetup({ onSaved, compact = false }: { onSaved: () => void; compact?: boolean }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ config: store.config }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const [key, setKey] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);

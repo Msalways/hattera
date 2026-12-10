@@ -4,15 +4,17 @@
 // bot that works on a personal engine.
 import { useState } from "react";
 import { Check } from "lucide-react";
-import { useStore, type InstanceInfo } from "@/state/store";
+import { type InstanceInfo } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { companyInstanceFor, instanceCanRun, planCompanySwitch } from "@/lib/company-models";
 import { EngineSetup, needsCli } from "./EngineSetup";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 const providerNames: Record<string, string> = { anthropic: "Anthropic", openai: "OpenAI", openrouter: "OpenRouter" };
 
 export function CompanyModels({ providers }: { providers: ReadonlyArray<{ id: string; configured: boolean; models: readonly string[] }> }) {
-  const { state, dispatch, flushBotPatches } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots, instances: store.instances }), shallowEqual);
+  const { dispatch, flushBotPatches } = useStoreActions();
   const [switching, setSwitching] = useState(false);
   const [done, setDone] = useState<{ name: string; bots: string[] } | null>(null);
   const plan = planCompanySwitch(state.bots, state.instances);

@@ -4,9 +4,14 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/lib/i18n";
+import * as stubbedStore from "@/state/store";
 
 const dispatch = vi.hoisted(() => vi.fn());
 const api = vi.hoisted(() => vi.fn());
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", () => ({
   useStore: () => ({ dispatch, state: { bots: [], groups: [], sections: [], botCreationPending: false } }),
   api,

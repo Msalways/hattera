@@ -8,12 +8,17 @@ vi.mock("react", async original => ({ ...await original<typeof import("react")>(
     return [f.values[index], (next: unknown) => { f.values[index] = next; }]; },
   useEffect: (effect: EffectCallback) => { f.effects.push(effect); },
 }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", () => ({ useStore: () => ({ state: f.state, dispatch: f.dispatch }) }));
 vi.mock("@/lib/analytics", () => ({ track: vi.fn() }));
 vi.mock("./onboarding/Spotlight", () => ({ Spotlight: (props: { anchor: string; placement: string; secondary: { label: string; onClick: () => void }; children: unknown }) =>
   createElement("div", { "data-spotlight": props.anchor, "data-placement": props.placement }, props.children as never, createElement("button", { onClick: props.secondary.onClick }, props.secondary.label)) }));
 import { CloudHowTo, switcherPlacement } from "./CloudHowTo";
 import { track } from "@/lib/analytics";
+import * as stubbedStore from "@/state/store";
 
 const rect = (left: number, width: number) => ({ left, right: left + width, top: 8, bottom: 36, width, height: 28 });
 const doc = (...rects: ReturnType<typeof rect>[]) => ({ querySelectorAll: () => rects.map(value => ({ getBoundingClientRect: () => value })) }) as unknown as Document;

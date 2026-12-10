@@ -8,8 +8,8 @@ import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { isMacPlatform } from "@/lib/keyboard-shortcuts";
 import { hangUpLiveCall, isLiveCallRunning, liveCallChord, setLiveMuted, useLiveMedia, type LiveMediaState } from "@/lib/live-call-media";
-import { useStore } from "@/state/store";
 import type { LiveCallState } from "../../shared/wire";
+import { useAppSelector, shallowEqual } from "@/state/app-store";
 
 /** Pure: whether a bot's row shows the green phone badge — this window is
  * calling it, or the harness reports a call on it (a phone, another window). */
@@ -22,7 +22,7 @@ export function liveBadgeFor(botId: string, media: LiveMediaState, server: LiveC
  * bot's `threadId` is the thread its chat shows, so another thread of the
  * same bot counts as elsewhere too. */
 function useCallElsewhere(currentBotId: string | null) {
-  const { state } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots }), shallowEqual);
   const media = useLiveMedia();
   const active = isLiveCallRunning(media.phase);
   const bot = active ? state.bots.find((candidate) => candidate.id === media.botId) : undefined;

@@ -1,7 +1,8 @@
 import { t } from "@/lib/i18n";
 import { ChevronDown } from "lucide-react";
-import { useStore, type Bot, type Group, type GroupDefaultResponder, type Message } from "@/state/store";
+import { type Bot, type Group, type GroupDefaultResponder, type Message } from "@/state/store";
 import { defaultResponderName, effectiveDefaultResponder, jevRoomRoutingOn } from "@/lib/group-routing";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 /** Above the lead's message that closed a discussion in a task thread
  * (1b-05): its decision, or its question to the owner. */
@@ -26,7 +27,8 @@ export function RoutedByLine({ routedBy }: { routedBy: NonNullable<Message["rout
 }
 
 export function DefaultResponderSelect({ group, members }: { group: Group; members: Bot[] }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ config: store.config }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const jevOn = jevRoomRoutingOn(state.config);
   const responder = effectiveDefaultResponder(group, members);
   const value = responder.kind === "member" ? `member:${responder.botId}` : responder.kind;

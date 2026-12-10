@@ -20,8 +20,9 @@ import {
   type ShareResponse,
   type ShareView,
 } from "@/lib/team-share";
-import { api, useStore } from "@/state/store";
+import { api } from "@/state/store";
 import type { NewBotDefaults } from "../../shared/new-bot-defaults";
+import { useAppSelector, shallowEqual } from "@/state/app-store";
 
 /** What the file will hold, counted from the server's own dry run, so the
  * numbers are exactly what Save file writes. Pure, for tests. */
@@ -126,7 +127,7 @@ export function ShareSkillChoices({ available, ticked, counted, onToggle }: {
 /** Share team…: choose what goes in, see exactly what that is, save the
  * file. No confirm step; the person's click on Save file is the decision. */
 export function ShareTeamDialog({ team, onClose }: { team: string; onClose: () => void }) {
-  const { state } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots }), shallowEqual);
   const dialogRef = useRef<HTMLDivElement>(null);
   const teamBots = useMemo(
     () => state.bots.filter((bot) => !bot.hidden && (bot.section?.trim() ?? "") === team),

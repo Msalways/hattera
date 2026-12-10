@@ -5,6 +5,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, ConfigStatus, Group, Message } from "@/state/store";
 
 const fixture = vi.hoisted(() => ({ config: null as ConfigStatus | null, dispatch: vi.fn() }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
   useStore: () => ({ state: { config: fixture.config }, dispatch: fixture.dispatch }),
@@ -12,6 +16,7 @@ vi.mock("@/state/store", async (original) => ({
 vi.mock("./DesktopCapabilities", () => ({ useDesktopCapabilities: () => ({}) }));
 
 import { DefaultResponderSelect, RoutedByLine, Transcript } from "./GroupView";
+import * as stubbedStore from "@/state/store";
 
 const members = [
   { id: "maya", name: "Maya" },
