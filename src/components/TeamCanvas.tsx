@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ArrowRight, BookOpen, Brain, Crown, Minus, Monitor, MoreHorizontal, Pencil, Plus, Settings, Trash2, Users } from "lucide-react";
-import { api, openBot, openBotThread, useStore, type Bot } from "@/state/store";
+import { api, openBot, openBotThread, type Bot } from "@/state/store";
+import { useAppSelector, useStoreDispatch } from "@/state/app-store";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
@@ -22,8 +23,9 @@ const menuButton = "flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-l
 
 /** One bot on the map. The card opens the bot's live work (the thread
  * waiting on the person, else the one working, else the bot as its row
- * opens it); the gear opens its settings. */
-export function BotCard({ bot, selected, moving, connected, onComputer, onArrange }: {
+ * opens it); the gear opens its settings. Memoized: a frame for another bot
+ * leaves this card as it is (UI-05). */
+export const BotCard = memo(function BotCard({ bot, selected, moving, connected, onComputer, onArrange }: {
   bot: Bot;
   selected: boolean;
   moving: boolean;
@@ -31,10 +33,10 @@ export function BotCard({ bot, selected, moving, connected, onComputer, onArrang
   onComputer?: (bot: Bot) => void;
   onArrange?: (bot: Bot, delta: number) => void;
 }) {
-  const { state, dispatch } = useStore();
+  const dispatch = useStoreDispatch();
   const showThreads = useShowThreads();
   const status = teamMapStatus(bot);
-  const instance = state.instances.find((item) => item.instanceId === bot.modelSelection.instanceId);
+  const instance = useAppSelector((state) => state.instances.find((item) => item.instanceId === bot.modelSelection.instanceId));
   const model = instance?.models.options.find((item) => item.id === bot.modelSelection.model)?.label ?? bot.modelSelection.model;
   return <article className={cn("relative h-[126px] w-[236px] shrink-0 rounded-xl border bg-card shadow-sm transition-colors",
     selected ? "border-accent/60 ring-1 ring-accent/15" : connected ? "border-accent/40" : "border-hairline/50 hover:border-ink-secondary/40", moving && "opacity-35")}>
@@ -77,7 +79,7 @@ export function BotCard({ bot, selected, moving, connected, onComputer, onArrang
         onClick={() => dispatch({ type: "toggleSettings", botId: bot.id, section: "identity", open: true })}><Settings size={13} /></button>
     </div>
   </article>;
-}
+});
 
 export function TeamCanvas({ sections, canManage, onMove, onInstructions, onMemory, onEditTeam, onDeleteTeam, onComputer, onComputerDrop, onTeamComputer, teamComputers = {}, connectedBotIds = [] }: {
   sections: TeamMapSection<Bot>[];
@@ -94,7 +96,8 @@ export function TeamCanvas({ sections, canManage, onMove, onInstructions, onMemo
   teamComputers?: Record<string, { name: string; state?: string }>;
   connectedBotIds?: string[];
 }) {
-  const { state } = useStore();
+  const selectedId = useAppSelector((state) => state.selectedId);
+  const settingsOpen = useAppSelector((state) => state.settingsOpen);
   const viewport = useRef<HTMLDivElement>(null);
   const gesture = useRef<Gesture | null>(null);
   const suppressClick = useRef(false);
@@ -112,8 +115,8 @@ export function TeamCanvas({ sections, canManage, onMove, onInstructions, onMemo
   const [layoutLoaded, setLayoutLoaded] = useState(false);
   const [menuAbove, setMenuAbove] = useState<string | null>(null);
   const tiles = useMemo(() => layoutTeams(sections, positions), [sections, positions]);
-  const current = useRef({ view, positions, tiles, selectedId: state.selectedId, settingsOpen: state.settingsOpen });
-  current.current = { view, positions, tiles, selectedId: state.selectedId, settingsOpen: state.settingsOpen };
+  const current = useRef({ view, positions, tiles, selectedId, settingsOpen });
+  current.current = { view, positions, tiles, selectedId, settingsOpen };
 
   // Layout is personal presentation, not team configuration. Key it to the
   // workspace's identity so switching hosted workspaces never shares a layout.
@@ -152,12 +155,15 @@ export function TeamCanvas({ sections, canManage, onMove, onInstructions, onMemo
     }
     setAnnouncement(t("canvas.arrangedBot", { name: bot.name, team: section.name }));
   };
-  const arrangeBot = (bot: Bot, delta: number) => {
+  const arrangeLatest = useRef<(bot: Bot, delta: number) => void>(() => {});
+  arrangeLatest.current = (bot: Bot, delta: number) => {
     const section = sections.find((item) => item.key === (bot.section?.trim() ?? ""));
     if (!section) return;
     const lane = orderBots(bot.chiefOfStaff ? section.chiefs : section.members, personalOrder(section.key));
     saveBotOrder(section, lane, bot, lane.findIndex((item) => item.id === bot.id) + delta);
   };
+  // One function for the canvas's life, so a memoized card is not re-rendered for a new one.
+  const arrangeBot = useCallback((bot: Bot, delta: number) => arrangeLatest.current(bot, delta), []);
   const fit = useCallback(() => {
     const bounds = viewport.current?.getBoundingClientRect();
     if (bounds) setView(fitTeams(current.current.tiles, bounds.width, bounds.height));
@@ -371,7 +377,7 @@ export function TeamCanvas({ sections, canManage, onMove, onInstructions, onMemo
         const computer = Object.hasOwn(teamComputers, section.key) ? teamComputers[section.key] : undefined;
         const renderBot = (bot: Bot) => <div key={bot.id} className="relative">
           {insertion?.botId === bot.id && <div className={cn("pointer-events-none absolute inset-x-1 h-0.5 rounded bg-accent", insertion.after ? "-bottom-[9px]" : "-top-[9px]")} />}
-          <BotCard bot={bot} selected={state.selectedId === bot.id && state.settingsOpen} moving={dragged?.bot.id === bot.id || moving === bot.id}
+          <BotCard bot={bot} selected={selectedId === bot.id && settingsOpen} moving={dragged?.bot.id === bot.id || moving === bot.id}
             connected={connectedBotIds.includes(bot.id)} onComputer={onComputer} onArrange={layoutLoaded ? arrangeBot : undefined} />
         </div>;
         return <section key={section.key} data-team-key={section.key} aria-label={t("canvas.teamRegion", { name: section.name })}

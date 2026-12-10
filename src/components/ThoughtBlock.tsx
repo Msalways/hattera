@@ -5,7 +5,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
-import { useStore } from "@/state/store";
+import { useThreadThinking } from "@/state/resources";
 import { thoughtsOf, visibleLiveTurn } from "@/lib/live-turn";
 import { useFrameValue } from "./LiveTurn";
 
@@ -54,15 +54,16 @@ export function ThoughtBlock({ id, text, streaming, seconds }: { id: string; tex
  * finished ones, then the one still streaming. `afterId` null is the end of the
  * transcript, for a thought whose anchor message is not in the list. */
 export function ThoughtSlot({ threadId, afterId, resolveAnchor }: { threadId: string | undefined; afterId: string | null; resolveAnchor: (anchorId: string | undefined, startedAt: number | undefined) => string | null }) {
-  const { state } = useStore();
   const key = threadId ?? "";
-  const liveNow = visibleLiveTurn(state.liveTurns[key]);
+  // This thread's turn only: a delta on another thread leaves this slot be.
+  const { liveTurn, thoughts } = useThreadThinking(key);
+  const liveNow = visibleLiveTurn(liveTurn);
   const framed = useFrameValue(liveNow?.reasoning ? liveNow : null);
   // the throttled copy can trail by a frame, and across a switch of thread it
   // would be another thread's turn: it only stands in for its own turn
   const live = liveNow?.reasoning ? (framed && framed.turnId === liveNow.turnId ? framed : liveNow) : null;
   const here = (anchor: string | undefined, startedAt: number | undefined) => resolveAnchor(anchor, startedAt) === afterId;
-  const done = (state.thoughts[key] ?? []).filter((thought) => here(thought.anchorId, thought.startedAt));
+  const done = (thoughts ?? []).filter((thought) => here(thought.anchorId, thought.startedAt));
   const streaming = live && here(live.anchorId, live.thoughtStartedAt) ? live : null;
   // thoughts of this turn that already ended and were followed by a tool or
   // reply: each stays its own block at its own place, never merged into the

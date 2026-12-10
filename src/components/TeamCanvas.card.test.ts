@@ -1,12 +1,17 @@
 // A team map card opens the bot's live work; its gear opens the bot's
 // settings (ui-plan QW-6, gap audit G15).
-import { Children, createElement, isValidElement, type ReactElement, type ReactNode } from "react";
+import { Children, createElement, isValidElement, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot } from "@/state/store";
+import * as stubbedStore from "@/state/store";
 
 const fixture = vi.hoisted(() => ({ dispatch: vi.fn(), showThreads: true }));
 vi.mock("@/lib/thread-preferences", () => ({ useShowThreads: () => fixture.showThreads }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/state/store")>();
   return { ...original, useStore: () => ({ state: original.initialState, dispatch: fixture.dispatch }) };
@@ -29,7 +34,8 @@ const bot = (extra: Partial<Bot> = {}): Bot => ({ avatarUrl: null, createdAt: 0,
 
 function render(card: Bot) {
   let tree: ReactNode;
-  function Capture() { tree = BotCard({ bot: card, selected: false, moving: false, connected: false }); return tree; }
+  // The card is memoized (UI-05); its render function is what the tree is read from.
+  function Capture() { tree = (BotCard as unknown as { type: (props: ComponentProps<typeof BotCard>) => ReactNode }).type({ bot: card, selected: false, moving: false, connected: false }); return tree; }
   const html = renderToStaticMarkup(createElement(Capture));
   return { html, all: nodes(tree) };
 }
