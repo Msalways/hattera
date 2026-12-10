@@ -138,12 +138,21 @@ export function thoughtsOf(live: LiveTurn, endedAt?: number): ThoughtRecord[] {
  * (the anchor can be missing when the thread's messages were not loaded yet).
  * Null means the end of the transcript. */
 export function resolveThoughtAnchor(
-  messages: ReadonlyArray<{ id: string; at: number }>,
+  messages: ReadonlyArray<{ id: string; at: number; role?: string }>,
   ids: ReadonlySet<string>,
   anchorId: string | undefined,
   startedAt: number | undefined,
 ): string | null {
-  if (anchorId !== undefined && ids.has(anchorId)) return anchorId;
+  if (anchorId !== undefined && ids.has(anchorId)) {
+    // The anchor is this window's last message when the thinking began. A
+    // message the server ordered before the person's request (a first turn's
+    // routed-model notice) can arrive after it, so a request already sent
+    // when the thinking began may follow the anchor: the thought belongs to
+    // the turn that request started, so it goes after it.
+    let index = messages.findIndex((message) => message.id === anchorId);
+    while (startedAt !== undefined && messages[index + 1]?.role === "user" && messages[index + 1]!.at < startedAt) index++;
+    return messages[index]!.id;
+  }
   if (startedAt === undefined) return null;
   let found: string | null = null;
   for (const message of messages) if (message.at <= startedAt) found = message.id;

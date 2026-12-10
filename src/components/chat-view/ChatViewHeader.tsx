@@ -1,5 +1,5 @@
 import { brand } from "@/lib/brand";
-import { Monitor, Square } from "lucide-react";
+import { Monitor } from "lucide-react";
 import { api, openNotificationTarget, openThread } from "@/state/store";
 import { BotAvatar } from "../Avatar";
 import { stateForBot } from "@/lib/mascot";
@@ -12,7 +12,6 @@ import { ChatUsageEntry } from "../ChatUsageDetails";
 import { LiveCallChip } from "../LiveCallPill";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
-import { COMPACT_BUBBLE } from "@/lib/compact-chip";
 import { CHATHEAD_PILL, ChatHeaderMenu, PinnedBanner, chiefOfStaffBadge } from "./ChatHeaderParts";
 import { NextRequestStrip } from "./ChatStrips";
 import type { ChatViewController } from "./useChatViewController";
@@ -112,8 +111,8 @@ export function renderChatViewHeader(s: ChatViewController) {
           </button>
         )}
         {/* The pill draws no activity of its own: the sidebar avatar's
-            presence dot, the Stop button beside the model chip and the
-            composer already say a turn is running, at every width. The
+            presence dot and the composer (its placeholder and its Stop)
+            already say a turn is running, at every width. The
             pill keeps one width either way, and a screen reader still
             hears when the bot starts working. */}
         <span role="status" className="sr-only" data-chathead-status>{bot.busy ? t("sidebar.preview.working") : ""}</span>
@@ -127,19 +126,7 @@ export function renderChatViewHeader(s: ChatViewController) {
         // buttons clear the 26px overlay while the rest of the layout stays.
         style={controlsShiftStyle}
       >
-        {(bot.busy || bot.waitingForTeammates) && (
-          <button
-            onClick={() => dispatch({ type: "interrupt", botId: bot.id, threadId: bot.threadId })}
-            className={cn(
-              "flex items-center gap-1.5 rounded-full border border-hairline/40 bg-raised/60 px-2.5 py-1 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink",
-              COMPACT_BUBBLE,
-            )}
-            title={t("chat.stopTurn")}
-          >
-            <Square size={12} className="fill-current" />
-            <span className="@max-4xl/chathead:hidden">{t("chat.stop")}</span>
-          </button>
-        )}
+        {/* Stop lives once, in the composer beside the message box (QW-7). */}
         {!remoteClient && <ModelPicker key={bot.threadId} bot={bot} threadId={bot.threadId} />}
         <ChatUsageEntry bot={bot} instances={state.instances} />
         {/* below md the sidebar (and its Live call pill) is hidden */}

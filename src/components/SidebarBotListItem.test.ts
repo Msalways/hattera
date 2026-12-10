@@ -87,6 +87,22 @@ describe("BotListItem", () => {
     expect(markup).not.toContain("[digest]");
   });
 
+  // A tool step or the routed-model notice can be the last stored row of a
+  // finished turn; the row previews what the bot said, never "Bash" (QW-7).
+  it("previews the reply, not a tool step or notice stored after it", () => {
+    const markup = renderRow(bot({
+      messages: [
+        { id: "u1", role: "user", kind: "text", text: "check the weather", at: 1 },
+        { id: "b1", role: "bot", kind: "text", text: "It is sunny in Berlin.", at: 2 },
+        { id: "a1", role: "bot", kind: "activity", at: 3, tool: { name: "Bash", summary: "pnpm test", ok: true } },
+        { id: "n1", role: "bot", kind: "activity", at: 4, tool: { name: "notice: This conversation runs on a model picked by model routing.", ok: true } },
+      ] as Bot["messages"],
+    }));
+    expect(markup).toContain("It is sunny in Berlin.");
+    expect(markup).not.toContain(">Bash<");
+    expect(markup).not.toContain("notice:");
+  });
+
   // A failed turn's row is stored as "error: …"; the preview reads like the
   // chat row (src/lib/failed-turn.ts), not like a log line.
   it("previews a failed turn without its error marker", () => {

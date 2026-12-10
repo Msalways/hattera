@@ -3,6 +3,8 @@ import { type Bot, type InstanceInfo, type Message } from "@/state/store";
 import { peerLine } from "@/lib/peer-message";
 import { lastNonReceipt } from "@/lib/receipts";
 import { activityPreview, botEngine } from "@/lib/failed-turn";
+import { failedTurnCause } from "../../../shared/failed-turn";
+import { isStoppedTurnName } from "../../../shared/client-cancel";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { BOT_CHATS_SECTION_ID, BOTS_SECTION_ID, CHANNELS_SECTION_ID, PINNED_SECTION_ID, sidebarConnectorPreview, sidebarSectionLabel } from "@/lib/sidebar-layout";
@@ -38,8 +40,9 @@ export function preview(bot: Bot, visible: Message[], instances: InstanceInfo[])
   if (bot.busy) return t("sidebar.preview.working");
   // the visible branch's tail — bot.messages holds every fork, so its last
   // entry can belong to a version the user switched away from — read past
-  // the harness's receipts (digest, compaction) to the reply a person reads
-  const last = lastNonReceipt(visible);
+  // the harness's receipts (digest, compaction) and the turn's plain tool
+  // steps and notices to the reply a person reads (QW-7)
+  const last = lastNonReceipt(visible.filter((message) => !plainStep(message)));
   if (!last) return "";
   // a settled approval card says what happened, as the card itself does;
   // its title is the question it asked, which nobody is waiting on now
@@ -56,6 +59,14 @@ export function preview(bot: Bot, visible: Message[], instances: InstanceInfo[])
   if (peer) return `${peer.name}: ${plainPreviewText(peer.body)}`;
   if (last.role !== "user" && isClientCancellation(last.text ?? "")) return t("chat.turnStopped");
   return plainPreviewText(citationPreviewText(last.text ?? ""));
+}
+
+/** A tool step that went through, or a notice: the chat's working detail,
+ * not a line the conversation ends on. A failed or stopped turn and a data
+ * result still say what happened. */
+function plainStep(message: Message): boolean {
+  if (message.kind !== "activity" || !message.tool || message.dataResult) return false;
+  return failedTurnCause(message.tool.name) === null && !isStoppedTurnName(message.tool.name);
 }
 
 export interface MenuState {

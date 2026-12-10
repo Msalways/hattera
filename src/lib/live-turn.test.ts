@@ -426,4 +426,17 @@ describe("resolveThoughtAnchor", () => {
     expect(resolveThoughtAnchor(messages, ids, "gone", undefined)).toBeNull();
     expect(resolveThoughtAnchor(messages, ids, undefined, 50)).toBeNull();
   });
+  // The routed-model notice of a first turn reaches this window after the
+  // person's optimistic message, so it was the last message when thinking
+  // began; the server orders it before the request. The thought belongs to
+  // the turn that request started: it never sits above it (QW-7).
+  it("moves past the person's request that a thought's own turn answers", () => {
+    const first = [{ id: "hi", role: "bot", at: 10 }, { id: "notice", role: "bot", at: 20 }, { id: "ask", role: "user", at: 21 }];
+    const firstIds = new Set(first.map((m) => m.id));
+    expect(resolveThoughtAnchor(first, firstIds, "notice", 25)).toBe("ask");
+  });
+  it("stays above a request sent after the thinking began", () => {
+    const later = [{ id: "ask", role: "user", at: 10 }, { id: "tool", role: "bot", at: 20 }, { id: "steer", role: "user", at: 40 }];
+    expect(resolveThoughtAnchor(later, new Set(later.map((m) => m.id)), "tool", 30)).toBe("tool");
+  });
 });

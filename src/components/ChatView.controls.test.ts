@@ -127,8 +127,15 @@ describe("header name", () => {
       expect(pillOf(busyMarkup)).toBe(pillOf(idleMarkup));
       expect(busyMarkup).toMatch(/<span role="status" class="sr-only" data-chathead-status="true">Working…<\/span>/);
       expect(idleMarkup).toMatch(/<span role="status" class="sr-only" data-chathead-status="true"><\/span>/);
-      // the turn stays visible without the dots: the header's Stop button
-      expect(busyMarkup).toContain('title="Stop this turn"');
+      // the turn stays visible without the dots: one Stop, in the composer
+      // beside the message box, never a second one in the header (QW-7)
+      expect(busyMarkup.match(/Stop this turn/g)).toHaveLength(1);
+      expect(busyMarkup.indexOf("Stop this turn")).toBeGreaterThan(busyMarkup.indexOf("data-composer-actions"));
+      expect(idleMarkup).not.toContain("Stop this turn");
+      // handoffs still running count as work to stop
+      const waitingMarkup = renderToStaticMarkup(createElement(ChatView, { bot: { ...bot, busy: false, waitingForTeammates: true,
+        tasks: bot.tasks!.map((task) => ({ ...task, waitingForTeammates: true })) } }));
+      expect(waitingMarkup.match(/Stop this turn/g)).toHaveLength(1);
     }
     fixture.advanced = true;
   });
