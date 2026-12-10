@@ -93,6 +93,7 @@ import { redactSecretsInText } from "../../redact.ts";
 import { recoveryPromptFor } from "../../resume-recovery.ts";
 import { sessionIdlePolicy } from "../session-idle.ts";
 import { classifyError } from "../retry.ts";
+import { inReviewFolder, REVIEW_MAX_CHARS, REVIEW_TIMEOUT_MS, reviewAnswer, reviewModel } from "../review-call.ts";
 import { canUseMcpServer, narrowsNativeTools, parseToolScope } from "../../../shared/tool-scope.ts";
 import { gateServer, mcpStdioServer } from "../../mcp-gate-config.ts";
 
@@ -2429,16 +2430,16 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
        * an empty folder, in the interactive approval mode, refusing any
        * tool, file or permission request. Off the turn path: upkeep calls
        * it after a chat goes quiet and at the nightly tidy-up. */
-      const generateMemoryText = async (prompt: string, options: TextGenerationOptions = {}): Promise<string> => {
+      const oneShot = async (prompt: string, options: TextGenerationOptions, review: boolean): Promise<string> => {
         if (startupModelRefresh) await startupModelRefresh;
         const turnConfig: AcpConfig = { ...config, fullAuto: false };
         const env = childEnv(turnConfig);
         if (support.requireAuthenticationBeforeSpawn && !(await support.isAuthenticated(env, turnConfig, instanceId))) {
           throw new Error(support.loginNote);
         }
-        const cwd = mkdtempSync(join(tmpdir(), "omb-acp-memory-"));
-        try {
-          const turn = { threadId: `memory-text-${newId()}`, text: prompt, approvalMode: "ask", cwd } as SendTurnInput;
+        const run = async (cwd: string): Promise<string> => {
+          const model = review ? reviewModel(models) : "";
+          const turn = { threadId: `${review ? "review" : "memory-text"}-${newId()}`, text: prompt, approvalMode: "ask", cwd, ...(model ? { model } : {}) } as SendTurnInput;
           support.applyTurnEnv?.(env, { fullAuto: false, cwd, sessionKey: turn.threadId, mcpServers: [] });
           const launch = support.resolveCommand ? await support.resolveCommand(env, turnConfig, instanceId) : { command: turnConfig.cli };
           const spawnEnv = launch.env ?? env;
@@ -2468,7 +2469,13 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               }),
             } : {}),
             options,
+            ...(review ? { purpose: "review", timeoutMs: REVIEW_TIMEOUT_MS, maxChars: REVIEW_MAX_CHARS } : {}),
           });
+        };
+        if (review) return reviewAnswer(await inReviewFolder(support.displayName, run), support.displayName);
+        const cwd = mkdtempSync(join(tmpdir(), "omb-acp-memory-"));
+        try {
+          return await run(cwd);
         } finally {
           // On Windows the engine process can still hold the folder for a
           // moment after it exits; a cleanup failure must never replace the
@@ -2476,12 +2483,19 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           try { rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* left for the OS */ }
         }
       };
+      const generateMemoryText = (prompt: string, options: TextGenerationOptions = {}) => oneShot(prompt, options, false);
+      /** A lead's permission review (../review-call.ts) on the same one-shot:
+       * a fresh process and session in an empty temp folder removed after,
+       * no MCP servers, the prompt over stdin, every permission request
+       * answered cancelled (denied) and the call ended, any tool call ending
+       * it too, on the catalog's review model. */
+      const reviewPermission = (prompt: string, signal?: AbortSignal) => oneShot(prompt, signal ? { signal } : {}, true);
 
       return {
         instanceId,
         driverKind: DRIVER_KIND,
         displayName: input.displayName,
-        ...(support.backgroundText === false ? {} : { generateMemoryText }),
+        ...(support.backgroundText === false ? {} : { generateMemoryText, reviewPermission }),
         enabled: input.enabled,
         get models() {
           return models;

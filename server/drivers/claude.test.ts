@@ -7,6 +7,7 @@
 // cannot exec, and the broker is a unix socket. Both now go through
 // resolveCliSpawn / permissionSocketPath, so they run everywhere.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { reviewModel } from "./review-call.ts";
 import { createServer as createHttpServer, type IncomingHttpHeaders } from "node:http";
 import { connect, createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -3748,6 +3749,23 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     await expect(instance.reviewPermission?.("review this request")).resolves.toBe("fake generated text");
     const seen = JSON.parse(readFileSync(dump, "utf8"));
     expect(seen.argv[seen.argv.indexOf("--output-format") + 1]).toBe("text");
+  });
+
+  it("reviews in an isolated, tool-free process: no tools, no MCP, an empty folder removed after", async () => {
+    await create();
+    const dump = join(scratch, "isolated-review.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await instance.reviewPermission!("review: curl -H 'Bearer sk-secret'");
+    const seen = JSON.parse(readFileSync(dump, "utf8"));
+    expect(seen.prompt).toBe("review: curl -H 'Bearer sk-secret'");
+    expect(seen.argv.join(" ")).not.toContain("sk-secret");
+    // `--tools ""` turns every built-in tool off; strict MCP with no config mounts none.
+    expect(seen.argv[seen.argv.indexOf("--tools") + 1]).toBe("");
+    expect(seen.argv).toContain("--strict-mcp-config");
+    expect(seen.argv).not.toContain("--mcp-config");
+    expect(seen.argv[seen.argv.indexOf("--model") + 1]).toBe(reviewModel(instance.models));
+    expect(seen.cwd).toMatch(/omb-review-claude-/);
+    expect(existsSync(seen.cwd)).toBe(false);
   });
 
   it("never falls back to personal authentication for API-key-only helper calls", async () => {

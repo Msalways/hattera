@@ -64,7 +64,8 @@ import { createRoomTurnLevels } from "./room-turn-level.ts";
 import { createRoomApprovalRoutes } from "./routes/room-approval.ts";
 import { createApproveForMe } from "./approve-for-me.ts";
 import { createApproveForMeRoutes } from "./routes/approve-for-me.ts";
-import { createLeadReview, reviewerOfNote } from "./lead-review/index.ts";
+import { createLeadReview, reviewerOfNote, type ReviewEngine } from "./lead-review/index.ts";
+import { chooseReviewers } from "./lead-review/reviewers.ts";
 import { createLeadReviewRoutes } from "./routes/lead-review.ts";
 import type { LeadReviewNote } from "../shared/lead-review.ts";
 import { createRoomTrustedApproval, memberApprovals, roomApprovalMode, roomMemberLevel, roomTurnLevel } from "./room-approval.ts";
@@ -8871,9 +8872,15 @@ const leadReview = createLeadReview({
     const requester = store.bot(request.requester.id);
     const lead = room ? roomReviewLead(room) : requester ? chiefReviewer(requester) : undefined;
     if (!lead) return undefined;
-    const instance = registry.get(lead.modelSelection.instanceId);
-    const review = instance?.reviewPermission;
-    return { id: lead.id, name: lead.name, ...(review ? { review: (prompt: string, signal: AbortSignal) => review.call(instance, prompt, signal) } : {}) };
+    // Every engine as last seen, with its review call (reviewers.ts orders them).
+    const engines = selectableInstances(registry.instances().flatMap((instance) => {
+      const engine = threadEngine(instance.instanceId);
+      const review = instance.reviewPermission;
+      return engine ? [{ ...engine, name: instance.displayName ?? instance.driverKind,
+        ...(review ? { review: (prompt: string, signal: AbortSignal) => review.call(instance, prompt, signal) } : {}) }] : [];
+    }));
+    return { id: lead.id, name: lead.name, title: lead.title, instructions: lead.soul,
+      reviewers: chooseReviewers(lead.modelSelection.instanceId, engines, { ...selectionContext, pool: currentRoutingSpine()?.pool ?? null }) };
   },
   excerpt: (threadId) => store.messagesFor(threadId).filter((message) => message.kind === "text" && message.text).slice(-12).map((message) => ({
     who: message.role === "user" ? "Person" : (message.from?.botId && store.bot(message.from.botId)?.name) || "Bot",
@@ -9212,7 +9219,7 @@ bus.subscribe((event: RuntimeEvent) => {
       }
       // The owner's card. SV-12: a lead may look first (server/lead-review),
       // and the card then carries what it said, or why it was not asked.
-      const showCard = (leadNote?: LeadReviewNote) => {
+      const showCard = (leadNote?: LeadReviewNote, reviewedOn?: ReviewEngine) => {
         const heldContext = { source: verdict?.source, permission };
         // A structured ask (Claude's AskUserQuestion) is a question whatever
         // the provider routed it as: it has no allow/deny answer, only the
@@ -9265,7 +9272,7 @@ bus.subscribe((event: RuntimeEvent) => {
           summary: event.summary,
           decision: "card-shown",
           source: !permission ? "question" : leadNote?.outcome === "unsure" ? "lead-review" : verdict ? verdict.source : "no-grant",
-          ...(leadNote ? { reviewer: reviewerOfNote(leadNote) } : {}),
+          ...(leadNote ? { reviewer: reviewerOfNote(leadNote, reviewedOn) } : {}),
           origin: !permission && event.origin === "output" ? "output" : undefined,
           unattended: unattended || undefined,
         });

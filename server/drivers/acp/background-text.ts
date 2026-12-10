@@ -35,6 +35,11 @@ export interface AcpOneShotInput {
   configure?: (ctx: { request: (method: string, params: unknown, timeoutMs?: number) => Promise<any>; sessionId: string; session: any }) => Promise<void>;
   options?: TextGenerationOptions;
   timeoutMs?: number;
+  /** The answer cap; BACKGROUND_TEXT_MAX_CHARS when absent. */
+  maxChars?: number;
+  /** What the call is for, in its errors: "background" (memory upkeep) or
+   * "review" (a lead's permission review, ../review-call.ts). */
+  purpose?: string;
 }
 
 const REFUSAL = "Hattera background text allows no tools, files, terminals or approvals.";
@@ -42,7 +47,8 @@ const REFUSAL = "Hattera background text allows no tools, files, terminals or ap
 export function runAcpOneShot(input: AcpOneShotInput): Promise<string> {
   const { signal, onUsage } = input.options ?? {};
   const name = input.displayName;
-  if (signal?.aborted) return Promise.reject(new Error(`${name} background call aborted`));
+  const what = input.purpose ?? "background";
+  if (signal?.aborted) return Promise.reject(new Error(`${name} ${what} call aborted`));
   return new Promise<string>((resolve, reject) => {
     const child = input.spawn(input.command, input.argv, { cwd: input.cwd, env: input.env, stdio: ["pipe", "pipe", "pipe"] });
     let settled = false;
@@ -60,7 +66,7 @@ export function runAcpOneShot(input: AcpOneShotInput): Promise<string> {
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
-      for (const waiter of pending.values()) waiter.reject(error ?? new Error(`${name} background call closed`));
+      for (const waiter of pending.values()) waiter.reject(error ?? new Error(`${name} ${what} call closed`));
       pending.clear();
       // The caller removes the session folder: Windows keeps it locked until
       // the process exits, including on refusal and abort.
@@ -73,11 +79,11 @@ export function runAcpOneShot(input: AcpOneShotInput): Promise<string> {
         }
       }
       if (error) reject(error);
-      else if (!output.trim()) reject(new Error(`${name} background call returned no text`));
+      else if (!output.trim()) reject(new Error(`${name} ${what} call returned no text`));
       else resolve(output.trim());
     };
-    const abort = () => finish(new Error(`${name} background call aborted`));
-    const timer = setTimeout(() => finish(new Error(`${name} background call timed out`)), input.timeoutMs ?? BACKGROUND_TEXT_TIMEOUT_MS);
+    const abort = () => finish(new Error(`${name} ${what} call aborted`));
+    const timer = setTimeout(() => finish(new Error(`${name} ${what} call timed out`)), input.timeoutMs ?? BACKGROUND_TEXT_TIMEOUT_MS);
     timer.unref?.();
 
     const send = (message: unknown) => {
@@ -89,7 +95,7 @@ export function runAcpOneShot(input: AcpOneShotInput): Promise<string> {
       }
     };
     const request = (method: string, params: unknown): Promise<any> => new Promise((ok, fail) => {
-      if (settled) return fail(new Error(`${name} background call closed`));
+      if (settled) return fail(new Error(`${name} ${what} call closed`));
       const id = nextId++;
       pending.set(id, { resolve: ok, reject: fail });
       send({ jsonrpc: "2.0", id, method, params });
@@ -100,7 +106,7 @@ export function runAcpOneShot(input: AcpOneShotInput): Promise<string> {
         const waiter = pending.get(msg.id);
         pending.delete(msg.id);
         if (!waiter) return;
-        if (msg.error) waiter.reject(new Error(`${name} background ${typeof msg.error?.message === "string" ? msg.error.message.slice(0, 200) : "request failed"}`));
+        if (msg.error) waiter.reject(new Error(`${name} ${what} ${typeof msg.error?.message === "string" ? msg.error.message.slice(0, 200) : "request failed"}`));
         else waiter.resolve(msg.result);
         return;
       }
@@ -109,7 +115,7 @@ export function runAcpOneShot(input: AcpOneShotInput): Promise<string> {
         send(msg.method === "session/request_permission"
           ? { jsonrpc: "2.0", id: msg.id, result: { outcome: { outcome: "cancelled" } } }
           : { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: REFUSAL } });
-        finish(new Error(`${name} background call asked for ${msg.method}, which it may not use`));
+        finish(new Error(`${name} ${what} call asked for ${msg.method}, which it may not use`));
         return;
       }
       if (msg?.method !== "session/update") return;
@@ -117,25 +123,25 @@ export function runAcpOneShot(input: AcpOneShotInput): Promise<string> {
       const update = msg.params?.update;
       const kind = update?.sessionUpdate;
       if (kind === "tool_call" || kind === "tool_call_update") {
-        finish(new Error(`${name} background call tried to use a tool`));
+        finish(new Error(`${name} ${what} call tried to use a tool`));
         return;
       }
       if (kind === "agent_message_chunk") {
         const text = update?.content?.text;
         if (typeof text !== "string") return;
         output += text;
-        if (output.length > BACKGROUND_TEXT_MAX_CHARS) finish(new Error(`${name} background answer exceeded its limit`));
+        if (output.length > (input.maxChars ?? BACKGROUND_TEXT_MAX_CHARS)) finish(new Error(`${name} ${what} answer exceeded its limit`));
       }
     };
 
     child.stdout.setEncoding("utf8");
     child.stderr.resume();
     child.on("error", (error) => finish(error instanceof Error ? error : new Error(String(error))));
-    child.on("close", (code) => finish(new Error(`${name} background process exited ${code ?? "on a signal"}`)));
+    child.on("close", (code) => finish(new Error(`${name} ${what} process exited ${code ?? "on a signal"}`)));
     child.stdout.on("data", (chunk: string) => {
       if (settled) return;
       received += chunk.length;
-      if (received > MAX_STDOUT_BYTES) return finish(new Error(`${name} background output exceeded its limit`));
+      if (received > MAX_STDOUT_BYTES) return finish(new Error(`${name} ${what} output exceeded its limit`));
       buffer += chunk;
       let newline: number;
       while (!settled && (newline = buffer.indexOf("\n")) !== -1) {
@@ -172,7 +178,7 @@ export function runAcpOneShot(input: AcpOneShotInput): Promise<string> {
         throw new Error(input.loginNote);
       }
       const session = await request("session/new", { cwd: input.cwd, mcpServers: [] });
-      if (typeof session?.sessionId !== "string") throw new Error(`${name} background session/new returned no sessionId`);
+      if (typeof session?.sessionId !== "string") throw new Error(`${name} ${what} session/new returned no sessionId`);
       sessionId = session.sessionId;
       model = typeof session?.models?.currentModelId === "string" ? session.models.currentModelId
         : typeof init?._meta?.modelState?.currentModelId === "string" ? init._meta.modelState.currentModelId : undefined;
@@ -183,7 +189,7 @@ export function runAcpOneShot(input: AcpOneShotInput): Promise<string> {
       if (count(reported.inputTokens) !== undefined || count(reported.outputTokens) !== undefined) {
         usage = { model: model ?? input.defaultModel, input: count(reported.inputTokens), output: count(reported.outputTokens) };
       }
-      if (result?.stopReason !== "end_turn") throw new Error(`${name} background call stopped: ${String(result?.stopReason ?? "unknown")}`);
+      if (result?.stopReason !== "end_turn") throw new Error(`${name} ${what} call stopped: ${String(result?.stopReason ?? "unknown")}`);
       finish();
     })().catch((error: unknown) => finish(error instanceof Error ? error : new Error(String(error))));
   });

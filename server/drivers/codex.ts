@@ -42,6 +42,7 @@ import type {
 import { newEventId, newId, sessionKeyOf } from "../contracts.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, readCodexModelCatalog, STATIC_CODEX_MODELS } from "./codex-catalog.ts";
 import { codexLocalProviderArgs } from "./local-inject.ts";
+import { inReviewFolder, REVIEW_MAX_CHARS, REVIEW_TIMEOUT_MS, reviewAborted, reviewAnswer, reviewModel } from "./review-call.ts";
 import { augmentedPath, splitCliString } from "../env-path.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS } from "./retry.ts";
 import { appendNative } from "./native.ts";
@@ -398,6 +399,222 @@ function extendShellExclusions(policy: Record<string, unknown>, patterns: readon
     ...Object.entries(table).filter(([pattern]) => !ours.has(pattern.toLowerCase())),
     ...patterns.map(pattern => [pattern, "exclude"]),
   ]) };
+}
+
+// ── Permission review (ProviderInstance.reviewPermission) ──
+// How a Codex review is kept isolated and unable to act:
+// - its own `codex app-server` process (never a chat's), started in the empty
+//   temp folder inReviewFolder makes, on an ephemeral thread, so it lands in
+//   no conversation's history and reads no project config;
+// - no tools: the guest-confined overrides (shell, unified exec and image
+//   reads off, web search disabled), the desktop tool surface off, apps and
+//   tool search off, every MCP server in the person's config.toml disabled
+//   and none of Hattera's mounted; config/read must prove the shell is off
+//   and every MCP server disabled before the prompt goes out;
+// - thread and turn run with no environment (`environments: []`), a
+//   read-only sandbox and an approval policy that asks before anything runs;
+//   any request Codex still makes is refused and ends the review, and so does
+//   any item that is not plain text or reasoning (a tool starting);
+// - the prompt travels only on stdin, as the turn's input text;
+// - bounded by the caller's signal, REVIEW_TIMEOUT_MS, a stdout byte cap and
+//   reviewAnswer; the process is dead before the call returns.
+const CODEX_REVIEW_ENGINE = "Codex";
+/** Far more stdout than one short review turn produces. */
+const CODEX_REVIEW_MAX_STDOUT_BYTES = 4 * 1024 * 1024;
+/** Tool surfaces a review turns off on top of GUEST_CONFINED_CODEX_ARGS. */
+const CODEX_REVIEW_ARGS = ["-c", "features.apps=false", "-c", "features.tool_search=false"] as const;
+/** Items a review may produce. Anything else is a tool and ends it. */
+const CODEX_REVIEW_ITEMS = new Set(["userMessage", "agentMessage", "reasoning"]);
+/** Item notifications that carry only text. */
+const CODEX_REVIEW_TEXT_EVENTS = new Set([
+  "item/agentMessage/delta", "item/reasoning/textDelta", "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded",
+]);
+/** Both the thread and the turn: nothing runs unasked, the reviewer is the
+ * caller (who refuses), and the sandbox cannot write. */
+const CODEX_REVIEW_APPROVAL = { approvalPolicy: "untrusted", approvalsReviewer: "user" } as const;
+
+/** The refusal for a request a review turn raised; an unknown one gets a
+ * JSON-RPC error. */
+function codexReviewRefusal(method: string): { result: unknown } | { error: unknown } {
+  if (method === "execCommandApproval" || method === "applyPatchApproval") return { result: { decision: "denied" } };
+  if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval") return { result: { decision: "decline" } };
+  if (method === "item/permissions/requestApproval") return { result: { permissions: {}, scope: "turn" } };
+  if (method === "mcpServer/elicitation/request") return { result: { action: "decline" } };
+  return { error: { code: -32601, message: `Unsupported server request: ${method}` } };
+}
+
+export interface CodexReviewLaunch {
+  cli: string;
+  /** Everything after the binary, `app-server` first. */
+  args: string[];
+  env: Record<string, string | undefined>;
+  model: string | null;
+  modelProvider: string | null;
+  /** Variables the (already disabled) shell must never see. */
+  shellExclusions: readonly string[];
+}
+
+/** One isolated, tool-free review turn on a fresh app-server. */
+function runCodexReview(launch: CodexReviewLaunch, prompt: string, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) return Promise.reject(reviewAborted(CODEX_REVIEW_ENGINE));
+  return inReviewFolder(CODEX_REVIEW_ENGINE, (cwd) => new Promise<string>((resolve, reject) => {
+    const child = spawnCli(launch.cli, launch.args, { cwd, env: launch.env, stdio: ["pipe", "pipe", "pipe"] });
+    const pending = new Map<number, { method: string; resolve: (value: any) => void; reject: (error: Error) => void }>();
+    let nextId = 1;
+    let threadId: string | null = null;
+    let turnId: string | null = null;
+    let finalText = "";
+    let streamed = "";
+    let lastError = "";
+    let stderr = "";
+    let stdoutBytes = 0;
+    let settled = false;
+    const write = (frame: object) => {
+      try { child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`); } catch { /* exit reports it */ }
+    };
+    const call = (method: string, params: unknown) => new Promise<any>((resolveCall, rejectCall) => {
+      const id = nextId++;
+      pending.set(id, { method, resolve: resolveCall, reject: rejectCall });
+      write({ id, method, params });
+    });
+    /** Ends the review: the process is stopped first, whatever the outcome.
+     * After a refused request, Codex is first asked to end the turn so the
+     * refusal is read before the kill. */
+    const finish = (error: Error | null, interruptFirst = false) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      const grace = interruptFirst && threadId && turnId
+        ? Promise.race([call("turn/interrupt", { threadId, turnId }).catch(() => undefined), new Promise((wake) => setTimeout(wake, 1_000))])
+        : Promise.resolve();
+      void grace.then(() => killCliTree(child)).then((stopped) => {
+        for (const entry of pending.values()) entry.reject(new Error(`${CODEX_REVIEW_ENGINE} review ended`));
+        pending.clear();
+        if (!stopped) return reject(new Error(`${CODEX_REVIEW_ENGINE} review process did not stop`));
+        if (error) return reject(error);
+        try { resolve(reviewAnswer(finalText || streamed, CODEX_REVIEW_ENGINE)); } catch (refused) { reject(refused as Error); }
+      });
+    };
+    const fail = (message: string, interruptFirst = false) => finish(new Error(`${CODEX_REVIEW_ENGINE} review ${message}`), interruptFirst);
+    const onAbort = () => finish(reviewAborted(CODEX_REVIEW_ENGINE));
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => fail("timed out"), REVIEW_TIMEOUT_MS);
+    if (typeof timer.unref === "function") timer.unref();
+
+    const handle = (msg: any) => {
+      if (msg.id !== undefined && msg.method === undefined) {
+        const entry = pending.get(msg.id);
+        if (!entry) return;
+        pending.delete(msg.id);
+        if (msg.error) return entry.reject(new CodexRpcError(msg.error));
+        // Bound now: a request can follow the ack in the same chunk.
+        if (entry.method === "turn/start" && typeof msg.result?.turn?.id === "string" && msg.result.turn.id) turnId = msg.result.turn.id;
+        entry.resolve(msg.result);
+        return;
+      }
+      if (settled || typeof msg.method !== "string") return;
+      if (msg.id !== undefined) {
+        // Codex asked for something (a command, an edit, a permission, a
+        // form): refuse it, and the review is over.
+        write({ id: msg.id, ...codexReviewRefusal(msg.method) });
+        return fail(`was refused: Codex asked to act (${msg.method.slice(0, 80)})`, true);
+      }
+      const p = msg.params ?? {};
+      if (msg.method === "item/started" || msg.method === "item/completed") {
+        const type = typeof p.item?.type === "string" ? p.item.type : "unknown";
+        if (!CODEX_REVIEW_ITEMS.has(type)) return fail(`was refused: Codex started a tool (${type.slice(0, 80)})`);
+        if (msg.method === "item/completed" && type === "agentMessage" && p.threadId === threadId && typeof p.item.text === "string" && p.item.text.trim()) {
+          finalText = p.item.text;
+        }
+        return;
+      }
+      if (msg.method.startsWith("item/") && !CODEX_REVIEW_TEXT_EVENTS.has(msg.method)) {
+        return fail(`was refused: Codex started a tool (${msg.method.slice(0, 80)})`);
+      }
+      if (!threadId || p.threadId !== threadId) return;
+      if (msg.method === "item/agentMessage/delta" && typeof p.delta === "string") {
+        streamed += p.delta;
+        if (streamed.length > REVIEW_MAX_CHARS) fail("answer exceeded its limit");
+      } else if (msg.method === "error" && p.willRetry !== true) {
+        const error = p.error && typeof p.error === "object" ? p.error : { message: p.message };
+        if (typeof error.message === "string" && error.message) lastError = error.message;
+      } else if (msg.method === "turn/completed") {
+        const turn = p.turn ?? {};
+        if (turn.status === "completed") return finish(null);
+        const reason = typeof turn.error?.message === "string" && turn.error.message ? turn.error.message : lastError || turn.status || "failed";
+        fail(`failed: ${String(reason).slice(0, 300)}`);
+      }
+    };
+
+    let buffer = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > CODEX_REVIEW_MAX_STDOUT_BYTES) return fail("output exceeded its limit");
+      buffer += chunk.toString("utf8");
+      for (let nl = buffer.indexOf("\n"); nl !== -1; nl = buffer.indexOf("\n")) {
+        const line = buffer.slice(0, nl);
+        buffer = buffer.slice(nl + 1);
+        let msg: unknown;
+        try { msg = JSON.parse(line); } catch { continue; }
+        if (msg && typeof msg === "object") handle(msg);
+      }
+    });
+    child.stderr.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-2_048); });
+    child.on("error", (error) => fail(`could not start: ${describeSpawnFailure(error, launch.cli).message}`));
+    child.on("close", (code, exitSignal) => {
+      if (!settled) fail(`ended early: codex exited ${code}${exitSignal ? ` (signal ${exitSignal})` : ""}${stderr.trim() ? `: ${stderr.trim().slice(-300)}` : ""}`);
+    });
+
+    const run = async () => {
+      await call("initialize", {
+        clientInfo: { name: "openmausbot", title: "Hattera", version: serverVersion() },
+        // `environments` on thread/start and turn/start needs it.
+        capabilities: { experimentalApi: true },
+      });
+      write({ method: "initialized", params: {} });
+      let effective: Record<string, unknown> | null;
+      try {
+        effective = plainRecord((await call("config/read", { cwd, includeLayers: false }))?.config);
+      } catch (error) {
+        if (settled) return;
+        // The config can hold secrets: never pass its error along.
+        throw new Error(`${CODEX_REVIEW_ENGINE} review could not read Codex configuration. No prompt was sent.`, { cause: error });
+      }
+      if (!codexShellDisabled(effective)) throw new Error(`${CODEX_REVIEW_ENGINE} review could not turn the shell off. Update Codex. No prompt was sent.`);
+      const servers = effective?.mcp_servers ?? {};
+      const mounted = plainRecord(servers);
+      if (!mounted || Object.values(mounted).some((entry) => plainRecord(entry)?.enabled !== false)) {
+        throw new Error(`${CODEX_REVIEW_ENGINE} review could not disable every MCP server in Codex's configuration. No prompt was sent.`);
+      }
+      let threadConfig: Record<string, unknown> | undefined;
+      if (launch.shellExclusions.length) {
+        const policy = effective?.shell_environment_policy;
+        if (policy !== undefined && policy !== null && !plainRecord(policy)) throw new Error(`${CODEX_REVIEW_ENGINE} review could not confirm its shell environment policy. No prompt was sent.`);
+        threadConfig = extendShellExclusions(plainRecord(policy) ?? {}, launch.shellExclusions);
+      }
+      const started = await call("thread/start", {
+        ...(threadConfig ? { config: threadConfig } : {}),
+        cwd,
+        ...(launch.model ? { model: launch.model } : {}),
+        ...(launch.modelProvider ? { modelProvider: launch.modelProvider } : {}),
+        ...CODEX_REVIEW_APPROVAL,
+        sandbox: "read-only",
+        environments: [],
+        ephemeral: true,
+      });
+      if (typeof started?.thread?.id !== "string" || !started.thread.id) throw new Error(`${CODEX_REVIEW_ENGINE} review did not get a thread.`);
+      threadId = started.thread.id;
+      await call("turn/start", {
+        threadId,
+        input: [{ type: "text", text: prompt }],
+        ...CODEX_REVIEW_APPROVAL,
+        sandboxPolicy: { type: "readOnly" },
+        environments: [],
+      });
+    };
+    run().catch((error: unknown) => finish(error instanceof Error ? error : new Error(String(error))));
+  }));
 }
 
 /** Codex persists these values on its native thread. Keep them explicit on
@@ -802,6 +1019,26 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       createdAt: new Date().toISOString(),
     });
 
+    const PLAN_MODEL_UNAVAILABLE = "This model is not available to the selected ChatGPT plan. Refresh models and choose a listed model; API billing will not be used.";
+    /** A Company turn or review needs an approved model and its credentials. */
+    const assertCompanyReady = (model: string | undefined) => {
+      if (!config.managed) return;
+      // One blanket refusal hides which prerequisite broke; name it so the
+      // person can fix the actual gap instead of reconnecting blind.
+      if (!model) {
+        throw new Error("Company model access is unavailable: no model is selected. Reconnect your organization; personal billing will not be used.");
+      }
+      if (!config.managed.models.includes(model)) {
+        throw new Error("Company model access is unavailable: " + model + " is not approved for your organization. Reconnect your organization; personal billing will not be used.");
+      }
+      if (!input.environment.OPENMAUSBOT_COMPANY_API_KEY) {
+        throw new Error("Company model access is unavailable: OPENMAUSBOT_COMPANY_API_KEY is missing. Reconnect your organization; personal billing will not be used.");
+      }
+      if (!input.environment.CODEX_HOME) {
+        throw new Error("Company model access is unavailable: CODEX_HOME is missing. Reconnect your organization; personal billing will not be used.");
+      }
+    };
+
     const sendTurn = async (turn: SendTurnInput) => {
       if (startupModelRefresh) await startupModelRefresh;
       turn = { ...turn, toolScope: assertToolScopeSupported(DRIVER_KIND, turn.toolScope) };
@@ -818,26 +1055,11 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         if (!turn.model || !models.options.some(model => model.id === turn.model)) {
           await refreshModels();
           assertPlanCurrent();
-          if (!turn.model || !models.options.some(model => model.id === turn.model)) throw new Error("This model is not available to the selected ChatGPT plan. Refresh models and choose a listed model; API billing will not be used.");
+          if (!turn.model || !models.options.some(model => model.id === turn.model)) throw new Error(PLAN_MODEL_UNAVAILABLE);
         }
         mkdirSync(join(planDirectory, "codex"), { recursive: true, mode: 0o700 });
       }
-      if (config.managed) {
-        // One blanket refusal hides which prerequisite broke; name it so the
-        // person can fix the actual gap instead of reconnecting blind.
-        if (!turn.model) {
-          throw new Error("Company model access is unavailable: no model is selected. Reconnect your organization; personal billing will not be used.");
-        }
-        if (!config.managed.models.includes(turn.model)) {
-          throw new Error("Company model access is unavailable: " + turn.model + " is not approved for your organization. Reconnect your organization; personal billing will not be used.");
-        }
-        if (!input.environment.OPENMAUSBOT_COMPANY_API_KEY) {
-          throw new Error("Company model access is unavailable: OPENMAUSBOT_COMPANY_API_KEY is missing. Reconnect your organization; personal billing will not be used.");
-        }
-        if (!input.environment.CODEX_HOME) {
-          throw new Error("Company model access is unavailable: CODEX_HOME is missing. Reconnect your organization; personal billing will not be used.");
-        }
-      }
+      assertCompanyReady(turn.model);
       // One driver instance serves many threads. Interrupt state belongs to
       // this turn so activity elsewhere cannot cancel or revive its retry.
       let stopRequested = false;
@@ -2092,6 +2314,63 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     return { turnId };
   };
 
+  /** Reviews in flight; sign-out and dispose wait for their processes. */
+  const reviews = new Set<{ stop: AbortController; done: Promise<unknown> }>();
+  const stopReviews = () => Promise.all([...reviews].map((review) => { review.stop.abort(); return review.done; }));
+  const reviewPermission = async (prompt: string, signal?: AbortSignal): Promise<string> => {
+    if (signal?.aborted) throw reviewAborted(CODEX_REVIEW_ENGINE);
+    if (startupModelRefresh) await startupModelRefresh;
+    const generation = planGeneration;
+    const assertCurrent = () => {
+      if (disposed) throw new Error("This provider was removed. Select a connected account and try again.");
+      if (planAuth && (planSigningOut || generation !== planGeneration)) throw new Error("The ChatGPT account changed while this review was preparing. Select a connected account and try again.");
+    };
+    assertCurrent();
+    if (planUnavailable) throw new Error(planUnavailable);
+    const planToken = planAuth ? await planAuth.accessToken() : undefined;
+    assertCurrent();
+    if (planAuth && !models.options.length) {
+      await refreshModels();
+      assertCurrent();
+    }
+    const model = reviewModel(models);
+    if (planAuth) {
+      if (!model || !models.options.some((option) => option.id === model)) throw new Error(PLAN_MODEL_UNAVAILABLE);
+      mkdirSync(join(planDirectory, "codex"), { recursive: true, mode: 0o700 });
+    }
+    assertCompanyReady(model);
+    const env = childEnv();
+    if (planToken) env.OPENMAUSBOT_CHATGPT_TOKEN = planToken;
+    const providerArgs = plan ? chatgptPlanCodexArgs() : config.managed ? managedCodexArgs(config.managed) : codexLocalProviderArgs(env, model);
+    const selection = config.managed
+      ? { model, modelProvider: "openmaus_company" }
+      : plan ? { model, modelProvider: "openai_chatgpt_plan" } : decodeCodexSelection(model);
+    const stop = new AbortController();
+    const onAbort = () => stop.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const done = runCodexReview({
+      cli: config.cli,
+      args: ["app-server", ...providerArgs, ...codexToolSurfaceArgs(), ...GUEST_CONFINED_CODEX_ARGS, ...CODEX_REVIEW_ARGS,
+        ...[...codexConfigMcpServerNames(env)].flatMap((name) => ["-c", `mcp_servers.${name}.enabled=false`])],
+      env,
+      model: selection.model || null,
+      modelProvider: selection.modelProvider,
+      shellExclusions: plan ? ["OPENMAUSBOT_CHATGPT_TOKEN"] : [],
+    }, prompt, stop.signal);
+    const review = { stop, done: done.catch(() => undefined) };
+    reviews.add(review);
+    try {
+      return await done;
+    } catch (error) {
+      // The caller's abort reads as its own, not as a sign-out's.
+      if (signal?.aborted) throw reviewAborted(CODEX_REVIEW_ENGINE);
+      throw error;
+    } finally {
+      reviews.delete(review);
+      signal?.removeEventListener("abort", onAbort);
+    }
+  };
+
   const snapshot = async (): Promise<ProviderSnapshot> => {
     if (planUnavailable) return { state: "unavailable", authenticated: false, chatgptPlan: true, reason: planUnavailable, authenticationUnavailableReason: planUnavailable };
     const env = childEnv();
@@ -2178,6 +2457,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       planGeneration++;
       try {
         const stopped = await Promise.all([...active.values()].map(({ stop }) => stop()));
+        await stopReviews();
         if (stopped.some(value => !value)) throw new Error("A ChatGPT task could not stop safely. Stop the task before signing out.");
         models = { default: "", options: [] };
         await planAuth.signOut();
@@ -2188,6 +2468,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       } finally { planSigningOut = false; }
     },
     snapshot,
+    reviewPermission,
     adapter: {
       provider: DRIVER_KIND,
       capabilities: {
@@ -2253,6 +2534,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       await browserAuthentication.dispose();
       await planAuth?.dispose();
       await Promise.all([...active.values()].map(({ stop }) => stop()));
+      await stopReviews();
       listeners.clear();
     },
   };

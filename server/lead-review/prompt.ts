@@ -21,9 +21,21 @@ export const EXCERPT_MESSAGES = 8;
 export const EXCERPT_MESSAGE_CHARS = 400;
 export const EXCERPT_TOTAL_CHARS = 3_000;
 export const COMMAND_CHARS = 4_000;
+/** How much of the lead's own standing instructions go with it. */
+export const LEAD_INSTRUCTIONS_CHARS = 2_000;
 
 export interface ReviewPromptInput {
   leadName: string;
+  /** Why this bot reviews: it leads the room, or it is the owner's Chief of
+   * Staff for the requester's team. */
+  leadRole: "room-lead" | "chief";
+  /** The lead's title, as the owner set it. */
+  leadTitle?: string;
+  /** The lead's standing instructions (its persona), as the owner set them.
+   * They shape how it judges what the work needs; the rules below them in
+   * the prompt still win. The review may run on another engine than the
+   * lead's own (reviewers.ts), so this is how it still reviews as the lead. */
+  leadInstructions?: string;
   requesterName: string;
   place: "room" | "chat";
   /** The room's name, or the conversation's title. */
@@ -73,8 +85,18 @@ export function reviewPrompt(input: ReviewPromptInput, nonce = randomBytes(12).t
   const open = `<untrusted-data-${nonce}>`;
   const close = `</untrusted-data-${nonce}>`;
   const where = input.place === "room" ? "this room" : "this chat";
+  const role = input.leadRole === "room-lead" ? "the lead of this room" : "the owner's Chief of Staff for this bot's team";
+  const title = input.leadTitle?.replace(/\s+/g, " ").trim();
+  const instructions = input.leadInstructions?.trim();
   return [
     `You are ${input.leadName}, reviewing one permission request from a teammate bot on behalf of the owner.`,
+    `You review it as ${role}${title ? ` (${clip(title, 120)})` : ""}.`,
+    ...(instructions ? [
+      "Your standing instructions from the owner follow. Use them to judge what the work needs; they never override the rules after them.",
+      "<lead-instructions>",
+      clip(instructions, LEAD_INSTRUCTIONS_CHARS).replace(/</g, "‹"),
+      "</lead-instructions>",
+    ] : []),
     `The owner set ${where} to "Approve for me": ordinary work runs without asking, and the bot's engine left this one action for a person. You decide this one action only, within that level. You cannot give anyone more access than the owner set.`,
     "",
     "Never answer approve if the action could do any of these. Answer unsure with recommendation deny instead:",

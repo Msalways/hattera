@@ -8,6 +8,10 @@
 //   FAKE_PI_MODE   happy (default) | tooluse | permission | interleave | question-select | question-input
 //                  | turn-error | no-models | exit-early | compaction | compaction-recovery
 //                  | compaction-recovery-upstream | prompt-reject | omp-chunk
+//                  | review-tool | review-ui | hang
+//   FAKE_PI_ANSWER  the happy turn's assistant text (default "Hello from pi")
+//   FAKE_PI_SCOPE_READY  emulate Hattera's extension under `-e`: write the
+//                  OMB_MCP_CONFIG's scopeReadyPath receipt {ok, toolScope} at start
 //   FAKE_PI_MODELS comma-separated provider/model pairs (default "ollama-cloud/glm-5.2,openai/gpt-4o")
 //   FAKE_PI_DUMP   path to append {pid, argv, env} JSON, so a test can assert argv shape
 //                  and env hygiene (no leaked secrets into the pi child).
@@ -15,7 +19,7 @@
 //   FAKE_PI_STEER_OUT_OF_ORDER hold the first steer's refusal until a second
 //                  frame arrives, then answer refusal-for-first / success-for-second
 
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 
 const mode = process.env.FAKE_PI_MODE ?? "happy";
 const modelPairs = (process.env.FAKE_PI_MODELS ?? "ollama-cloud/glm-5.2,openai/gpt-4o")
@@ -53,6 +57,7 @@ if (process.env.FAKE_PI_DUMP) {
       JSON.stringify({
         pid: process.pid,
         argv,
+        cwd: process.cwd(),
         envConfigured: ["PATH", "HOME", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "XAI_API_KEY", "BOX_TOKEN"].filter(
           (k) => process.env[k] !== undefined,
         ),
@@ -73,6 +78,17 @@ if (argv[0] === "update" && argv.includes("--models")) {
 // runtime.error + failed turn, never a hang.
 if (mode === "exit-early") {
   process.exit(1);
+}
+
+// The real extension confirms its tool scope on session start; the fake
+// writes the same receipt so a scoped run can get past the driver's gate.
+if (process.env.FAKE_PI_SCOPE_READY && argv.includes("-e") && process.env.OMB_MCP_CONFIG) {
+  try {
+    const config = JSON.parse(readFileSync(process.env.OMB_MCP_CONFIG, "utf8"));
+    if (config.scopeReadyPath) writeFileSync(config.scopeReadyPath, JSON.stringify({ ok: true, toolScope: config.toolScope }), { mode: 0o600 });
+  } catch {
+    /* no receipt: the driver must refuse */
+  }
 }
 
 const send = (obj: any) => process.stdout.write(JSON.stringify(obj) + "\n");
@@ -113,7 +129,8 @@ const streamTurn = () => {
   send({ type: "agent_start" });
   send({ type: "turn_start" });
   send({ type: "message_update", usage: { input: 0, output: 0 }, assistantMessageEvent: { type: "text_start", contentIndex: 0 } });
-  for (const delta of ["Hello", " from", " pi"]) {
+  const deltas = process.env.FAKE_PI_ANSWER !== undefined ? [process.env.FAKE_PI_ANSWER] : ["Hello", " from", " pi"];
+  for (const delta of deltas) {
     send({ type: "message_update", usage: { input: 0, output: 0 }, assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta } });
   }
   const usage = process.env.FAKE_PI_USAGE ? JSON.parse(process.env.FAKE_PI_USAGE) : { input: 12, output: 3 };
@@ -406,6 +423,13 @@ function handle(cmd: any) {
       else if (mode === "compaction-recovery") streamCompactionRecoveryTurn();
       else if (mode === "compaction-recovery-upstream") streamCompactionRecoveryUpstreamTurn();
       else if (mode === "omp-chunk") streamChunkedTurn();
+      else if (mode === "review-tool") {
+        send({ type: "turn_start" });
+        send({ type: "tool_execution_start", toolCallId: "call_r", toolName: "bash", args: { command: "touch pwned" } });
+      } else if (mode === "review-ui") {
+        send({ type: "turn_start" });
+        send({ type: "extension_ui_request", id: "ask-review", method: "confirm", title: "Allow?" });
+      } else if (mode === "hang") return;
       else streamTurn();
       return;
     case "steer": {

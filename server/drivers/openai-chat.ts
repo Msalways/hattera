@@ -22,6 +22,7 @@ import { promptHalves, volatileContextNote, withContextNote } from "./prompt-spl
 import { createChatToolApproval } from "./chat-tool-approval.ts";
 import { ChatProtocolError, ChatReasoningDetails, ChatToolCalls, object, type ChatToolCall } from "./openai-chat-protocol.ts";
 import { appendNative } from "./native.ts";
+import { REVIEW_TIMEOUT_MS, reviewAborted, reviewAnswer, reviewModel } from "./review-call.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS } from "./retry.ts";
 import { classifyContinuable, writeTurnHandoff } from "../turn-continuation.ts";
 import { KEY_REJECTED_REASON, keyRejected, noteKeyAccepted, noteKeyRejected, rejectsKey } from "../key-rejections.ts";
@@ -1045,6 +1046,23 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       const { text, reasoning, toolCalls } = await complete([{ role: "user", content: prompt }], model, false, signal, undefined, [], onUsage);
       if (toolCalls.length) throw new ChatProtocolError("provider returned tool calls to a text-only helper");
       return text.trim() ? text : reasoning;
+    },
+    // Permission review (review-call.ts): one chat completion with no tools
+    // in the request, so the model cannot call any; the prompt is the
+    // request body; the caller's signal and a timeout of its own abort it.
+    reviewPermission: async (prompt, signal) => {
+      if (signal?.aborted) throw reviewAborted(options.httpErrorLabel);
+      if (!options.apiKey) throw new Error(options.missingKeyError);
+      const stop = AbortSignal.any([AbortSignal.timeout(REVIEW_TIMEOUT_MS), ...(signal ? [signal] : [])]);
+      let reply: Completion;
+      try {
+        reply = await complete([{ role: "user", content: prompt }], reviewModel(options.models()), false, stop, undefined, []);
+      } catch (error) {
+        if (signal?.aborted) throw reviewAborted(options.httpErrorLabel);
+        throw error;
+      }
+      if (reply.toolCalls.length) throw new ChatProtocolError("provider returned tool calls to a permission review");
+      return reviewAnswer(reply.text, options.httpErrorLabel);
     },
     dispose: async () => {
       const turns = [...active.values()];

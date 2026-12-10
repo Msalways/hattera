@@ -93,6 +93,9 @@ export interface DecisionReviewer {
   alternative?: string;
   failure?: LeadReviewFailure;
   stop?: HardStopClass;
+  /** The engine the review ran on: the lead's own, or (fallback) another
+   * connected engine reviewing as the lead because the lead's could not. */
+  engine?: { instanceId: string; name: string; fallback: boolean };
 }
 
 /** Who answered a card, for `source: "user"` rows: a signed-in session (its
