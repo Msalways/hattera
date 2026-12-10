@@ -9,7 +9,7 @@ import { memberStepDownLine } from "./RoomApproval";
 
 const unset = { label: "Each bot's own level", chip: "Own levels", description: "Every bot asks here as it does in its own chats" };
 
-function openRoomChip(props: { approvalMode: "auto" | null; trustedModesAvailable: boolean; onSelect?: (mode: string) => void; onClear?: () => void }) {
+function openRoomChip(props: { approvalMode: "auto" | null; trustedModesAvailable: boolean; onSelect?: (mode: string) => void; onClear?: () => void; busy?: boolean }) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -17,6 +17,7 @@ function openRoomChip(props: { approvalMode: "auto" | null; trustedModesAvailabl
     approvalMode: props.approvalMode, providerName: "this room", driverKind: "", availableModes: ["ask", "edits", "auto", "full"],
     unset, onClear: props.onClear ?? (() => {}), question: "How much may this room's bots do without asking?",
     onSelect: props.onSelect ?? (() => {}), trustedModesAvailable: props.trustedModesAvailable,
+    busy: props.busy, busyText: { locked: "Stop the room's turn before leaving Full access", trusted: "Full access and Custom can only be changed while no bot in this room is working" },
   })));
   const trigger = container.querySelector<HTMLButtonElement>("button[aria-haspopup=menu]")!;
   flushSync(() => trigger.click());
@@ -44,6 +45,15 @@ describe("the room's permission chip", () => {
     const auto = chip.items.find((item) => item.textContent?.startsWith("Approve for me"))!;
     expect(auto.disabled).toBe(false);
     expect(chip.items[0].getAttribute("aria-checked")).toBe("true");
+    chip.close();
+  });
+
+  it("names the room, not one bot, when a turn locks Full access", () => {
+    const chip = openRoomChip({ approvalMode: "auto", trustedModesAvailable: true, busy: true });
+    const full = chip.items.find((item) => item.textContent?.startsWith("Full access"))!;
+    expect(full.disabled).toBe(true);
+    expect(full.title).toBe("Full access and Custom can only be changed while no bot in this room is working");
+    expect(chip.container.innerHTML).not.toContain("this bot");
     chip.close();
   });
 

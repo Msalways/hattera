@@ -86,6 +86,7 @@ export function RoomApprovalControl({ group, wide = false }: { group: Group; wid
         unset={{ label: t("room.approval.unset.label"), chip: t("room.approval.unset.chip"), description: t("room.approval.unset.desc") }}
         onClear={() => current !== null && send(null)}
         question={t("room.approval.question")}
+        busyText={{ locked: t("room.approval.busy"), trusted: t("room.approval.busyTrusted") }}
         onSelect={select}
         busy={busy}
         // A turn sent at Full keeps it until it ends: leaving Full waits.

@@ -3185,6 +3185,8 @@
   "room.setup.permissionsDetail": "One level for every bot in this room. A change applies from the next turn.",
   "room.approval.scope": "this room",
   "room.approval.question": "How much may this room's bots do without asking?",
+  "room.approval.busy": "Stop the room's turn before leaving Full access",
+  "room.approval.busyTrusted": "Full access and Custom can only be changed while no bot in this room is working",
   "room.approval.unset.label": "Each bot's own level",
   "room.approval.unset.chip": "Own levels",
   "room.approval.unset.desc": "Every bot asks here as it does in its own chats",

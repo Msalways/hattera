@@ -103,6 +103,7 @@ export function ApprovalModeSelector({
   unset,
   onClear,
   question,
+  busyText,
 }: {
   approvalMode?: ApprovalMode | null;
   autoApprove?: boolean;
@@ -131,6 +132,9 @@ export function ApprovalModeSelector({
   onClear?: () => void;
   /** The menu's question, when it is not about one bot. */
   question?: string;
+  /** Why the chip or a trusted level is locked while work runs, when it is
+   * not about one bot (a room's turn, SV-08). */
+  busyText?: { locked: string; trusted: string };
 }) {
   const [open, setOpen] = useState(false);
   const motion = useMenuMotion(open);
@@ -203,7 +207,7 @@ export function ApprovalModeSelector({
         aria-expanded={open}
         aria-label={t("approvalMode.triggerAria", { mode: current.label, provider: providerName })}
         disabled={triggerDisabled}
-        title={disabled ? t("approvalMode.busy") : wide ? undefined : current.label}
+        title={disabled ? (busyText?.locked ?? t("approvalMode.busy")) : wide ? undefined : current.label}
         onClick={() => setOpen((value) => !value)}
         className={cn(
           wide
@@ -293,10 +297,10 @@ export function ApprovalModeSelector({
                     aria-checked={selected}
                     disabled={unavailable}
                     title={
-                      disabled ? t("approvalMode.busy")
+                      disabled ? (busyText?.locked ?? t("approvalMode.busy"))
                         : requiresLocalDesktop ? t("approvalMode.customLocalOnly")
                           : needsLocal ? t("approvalMode.needsLocal")
-                            : busy && trusted ? t("approvalMode.busyTrusted") : undefined
+                            : busy && trusted ? (busyText?.trusted ?? t("approvalMode.busyTrusted")) : undefined
                     }
                     onClick={() => {
                       if (unavailable) return;
