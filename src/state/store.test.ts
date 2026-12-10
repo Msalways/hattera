@@ -14,7 +14,6 @@ import {
   liveCallFromFrame,
   liveTurnFrameAction,
   liveTurnFrameActionFor,
-  loadSnapshotBoundary,
   openBot,
   openNotificationTarget,
   openThread,
@@ -36,6 +35,7 @@ import {
   type Message,
   type Action,
 } from "./store";
+import { createGapRefetch } from "./gap-refetch";
 import { LAST_CONVERSATION_KEY } from "@/lib/last-conversation";
 import { LAST_BOT_SECTION_KEY } from "@/lib/last-bot-section";
 import { transcriptLookups } from "@/lib/transcript-derivations";
@@ -724,9 +724,17 @@ describe("replacement snapshot boundary", () => {
   it("flushes bot frames without reconnecting when a peripheral snapshot fails", async () => {
     const sources: SnapshotEventSource[] = [];
     const applied: unknown[] = [];
-    const pending: unknown[] = [];
     const scheduleRetry = vi.fn();
-    let hydrated = false;
+    // As the store wires it: the chat snapshot is required; a peripheral
+    // that fails schedules its own retry and does not hold the chat.
+    const gap = createGapRefetch<unknown>({
+      resources: [
+        { key: "conversations", required: true, refetch: async () => {} },
+        { key: "webhooks", refetch: () => Promise.reject(new Error("webhooks unavailable")).catch((error) => scheduleRetry("webhooks", error)) },
+      ],
+      ownerOf: () => "conversations",
+      apply: (frame) => applied.push(frame),
+    });
     const platform: LiveEventsPlatform = {
       createEventSource: (url) => {
         const source = new SnapshotEventSource(url);
@@ -739,22 +747,8 @@ describe("replacement snapshot boundary", () => {
     };
     const stop = openLiveEvents(
       {
-        onSnapshotRequired: async () => {
-          const chatReady = await loadSnapshotBoundary(
-            async () => {},
-            [{ key: "webhooks", load: async () => Promise.reject(new Error("webhooks unavailable")) }],
-            (part, error) => scheduleRetry(part.key, error),
-          );
-          if (chatReady) {
-            hydrated = true;
-            applied.push(...pending.splice(0));
-          }
-          return chatReady;
-        },
-        onFrame: (frame) => {
-          if (hydrated) applied.push(frame);
-          else pending.push(frame);
-        },
+        onSnapshotRequired: () => gap.refetchAfterGap(),
+        onFrame: (frame) => gap.receive(frame),
         retryMinMs: 1,
         retryMaxMs: 1,
       },

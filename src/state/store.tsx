@@ -45,6 +45,8 @@ import { t } from "@/lib/i18n";
 import { botStatePatch, createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
 import { useChatErrorClear } from "./chat-error";
 import { createAppStore, fixedSource, StateSourceContext, StoreActionsContext, type StoreActions } from "./app-store";
+import { createGapRefetch } from "./gap-refetch";
+import { createServerCache, ServerCacheContext } from "./server-cache";
 import { api, ApiError, ContractError, request } from "@/lib/api";
 import { botRoutes, type MessagePage } from "../../shared/api/bots";
 import { configRoutes } from "../../shared/api/config";
@@ -2367,33 +2369,8 @@ export async function requestConfirmedBotDeletion(
   }
 }
 
-export interface PeripheralSnapshotLoad<Key extends string = string> {
-  key: Key;
-  load: () => Promise<void>;
-}
-
 function normalizeSnapshotFailure(cause: unknown): Error {
   return cause instanceof Error ? cause : new Error(String(cause));
-}
-
-/** A refused SSE resume needs the chat transcript snapshot before its cursor
- * can be acknowledged. The other panels should refresh at the same boundary,
- * but a broken optional endpoint must not hold every chat frame hostage. */
-export async function loadSnapshotBoundary<Key extends string>(
-  loadChat: () => Promise<void>,
-  peripherals: readonly PeripheralSnapshotLoad<Key>[],
-  onPeripheralFailure: (part: PeripheralSnapshotLoad<Key>, error: Error) => void,
-): Promise<boolean> {
-  const [chat, ...settledPeripherals] = await Promise.allSettled([
-    loadChat(),
-    ...peripherals.map((part) => part.load()),
-  ]);
-  settledPeripherals.forEach((result, index) => {
-    if (result.status === "rejected") {
-      onPeripheralFailure(peripherals[index]!, normalizeSnapshotFailure(result.reason));
-    }
-  });
-  return chat.status === "fulfilled";
 }
 
 /** The model-variant fold's share of the runtime frames. */
@@ -2465,6 +2442,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // One store per provider: the reducer folds every change; useStore()
   // readers hear each one, useAppSelector() readers only theirs (app-store).
   const [store] = useState(() => createAppStore(reducer, restoreBotSettingsSection(initialState)));
+  // Server reads kept by key (routing pool, roles, health): asked again with
+  // every other resource after a stream gap.
+  const [serverCache] = useState(createServerCache);
   const rawDispatch = store.dispatch;
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
   const stateRef = useRef(state);
@@ -3462,85 +3442,72 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const bumpPeripheralVersion = (...keys: PeripheralKey[]) => {
       for (const key of keys) refreshState(key).version += 1;
     };
-    const loadAll = async (): Promise<boolean> => {
-      // The Live call snapshot is its own fire-and-forget request: a server
-      // without the route answers 404, and the catch keeps that silent — a
-      // running call still arrives moments later over the SSE `live.call`
-      // frame, so this is only for the case where one was already live
-      // before this window connected.
-      // Applied only if no live.call frame lands while it is out (a frame
-      // is newer news than this answer), and only if the answer to a later
-      // lookup did not come back first. Rendered at once, like a frame.
+    // After a stream gap each resource asks the server again on its own
+    // (gap-refetch.ts), and a frame waits only for the resource it belongs
+    // to: chat frames for the conversations snapshot, a routine frame for
+    // the routines list. The first load counts as the first gap.
+    const conversations = () =>
+      request(botRoutes.snapshot, { query: { messages: MESSAGE_PAGE_SIZE } }).then(({ bots, groups, sections, computerControl, botQueuedMessages }) => {
+        if (!alive) return;
+        rawDispatch({
+          type: "hydrate",
+          bots,
+          groups,
+          sections,
+          computerControl,
+          botQueuedMessages,
+          // A pasted or reloaded URL names the conversation; else the one this device had open.
+          resumeId: (globalThis.location && conversationInUrl(globalThis.location.pathname)) ?? readLastConversation() ?? undefined,
+        });
+      });
+    // The Live call snapshot is fire-and-forget: a server without the route
+    // answers 404, and the catch keeps that silent — a running call still
+    // arrives moments later over the SSE `live.call` frame, so this is only
+    // for the case where one was already live before this window connected.
+    // Applied only if no live.call frame lands while it is out (a frame is
+    // newer news than this answer), and only if the answer to a later lookup
+    // did not come back first. Rendered at once, like a frame.
+    const liveCallLookup = async () => {
       const since = stateRef.current.liveCallVersion;
       const seq = nextLiveCallLookup();
-      void api<unknown>("/api/live/call")
+      await api<unknown>("/api/live/call")
         .then((body) => {
           const answer = liveCallFromFrame(body);
           if (alive && answer) flushSync(() => rawDispatch({ type: "liveCallLookup", call: answer.call, since, seq }));
         })
         .catch(() => {});
-      const chat = () =>
-        request(botRoutes.snapshot, { query: { messages: MESSAGE_PAGE_SIZE } }).then(({ bots, groups, sections, computerControl, botQueuedMessages }) => {
-          if (!alive) return;
-          rawDispatch({
-            type: "hydrate",
-            bots,
-            groups,
-            sections,
-            computerControl,
-            botQueuedMessages,
-            // A pasted or reloaded URL names the conversation; else the one this device had open.
-            resumeId: (globalThis.location && conversationInUrl(globalThis.location.pathname)) ?? readLastConversation() ?? undefined,
-          });
-        });
-      const peripherals = peripheralParts.map((part) => ({
-        key: part.key,
-        load: () => loadPeripheral(part, false),
-      }));
-      const chatReady = await loadSnapshotBoundary(chat, peripherals, (failed, error) => {
-        const part = partByKey.get(failed.key);
-        if (part) schedulePeripheralRetry(part, error);
-      });
-      return alive && chatReady;
     };
-
-    // A snapshot and the live fold have to meet at a defined boundary. Start
-    // hydration only after the stream says hello, queue frames that arrive
-    // while the REST snapshot is in flight, then apply them on top. Otherwise
-    // a late hydrate can overwrite a newer event, or an event can land between
-    // an eager request and the stream opening and disappear entirely.
-    let hydrated = false;
-    let hydrationPromise: Promise<boolean> | null = null;
-    let rehydrateRequested = false;
-    const pendingFrames: Array<{ frame: ServerFrame; lastEventId?: string }> = [];
+    const peripheralOwner = (frame: ServerFrame): PeripheralKey | null =>
+      frame.kind === "config" ? "config"
+        : frame.kind === "routine" || frame.kind === "routine.deleted" || frame.kind === "routine.run" ? "routines"
+          : frame.kind === "webhook" || frame.kind === "webhook.attempt" || frame.kind === "webhook.deleted" ? "webhooks"
+            : null;
     let handleFrame: (frame: ServerFrame, lastEventId?: string) => void;
-    const hydrate = (): Promise<boolean> => {
-      if (hydrationPromise) {
-        // A second non-resumable hello means this snapshot may have started
-        // before another connection gap. Run one more after it settles.
-        rehydrateRequested = true;
-        return hydrationPromise;
-      }
-      hydrated = false;
-      hydrationPromise = (async () => {
-        let loaded = false;
-        do {
-          rehydrateRequested = false;
-          loaded = await loadAll();
-        } while (alive && rehydrateRequested);
-        if (!alive || !loaded) return false;
-        hydrated = true;
-        for (const pending of pendingFrames.splice(0)) handleFrame(pending.frame, pending.lastEventId);
-        return true;
-      })().finally(() => {
-        hydrationPromise = null;
-      });
-      return hydrationPromise;
-    };
+    const gap = createGapRefetch<{ frame: ServerFrame; lastEventId?: string }>({
+      resources: [
+        // The stream's cursor moves on only once the transcripts are in.
+        { key: "conversations", required: true, refetch: conversations },
+        // A broken optional endpoint must not hold the chat: each peripheral
+        // reports its failure and retries on its own lane.
+        ...peripheralParts.map((part) => ({
+          key: part.key,
+          refetch: () => loadPeripheral(part, false).catch((error) => schedulePeripheralRetry(part, normalizeSnapshotFailure(error))),
+        })),
+        { key: "liveCall", refetch: liveCallLookup },
+        { key: "serverReads", refetch: () => serverCache.refetchAll() },
+      ],
+      // A webhook frame on a remote client, which has no webhooks lane, is
+      // chat-owned as every other frame.
+      ownerOf: ({ frame }) => {
+        const owner = peripheralOwner(frame);
+        return owner && partByKey.has(owner) ? owner : "conversations";
+      },
+      apply: ({ frame, lastEventId }) => handleFrame(frame, lastEventId),
+    });
     // If SSE is unavailable, the app should still show its saved state. A
-    // later first hello hydrates again because it cannot prove there was no
+    // later first hello loads again because it cannot prove there was no
     // gap before that connection opened.
-    const hydrationFallback = setTimeout(hydrate, 1_000);
+    const refetchFallback = setTimeout(() => void gap.refetchAfterGap(), 1_000);
 
     // The hydrate decision belongs to the hello frame, not to onopen: the
     // server replays what we missed when it can, and re-downloading every
@@ -3725,12 +3692,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       onOpen: () => rawDispatch({ type: "connected", value: true }),
       onError: () => rawDispatch({ type: "connected", value: false }),
       onSnapshotRequired: () => {
-        clearTimeout(hydrationFallback);
+        clearTimeout(refetchFallback);
         publishMissedFrames();
-        // Frames buffered before this non-resumable stream belong to an
-        // abandoned generation. Keep the new generation behind hydrate().
-        pendingFrames.splice(0);
-        return hydrate();
+        // Frames held before this non-resumable stream belong to an
+        // abandoned generation. Keep the new generation behind the refetch.
+        gap.discardHeld();
+        return gap.refetchAfterGap();
       },
       onFrame: (received, lastEventId) => {
         // Checked against its contract here, once; a frame that breaks it is
@@ -3740,13 +3707,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // Open panels read what the store does not keep (live screens, raw
         // runtime events) from this same stream.
         publishLiveFrame(frame);
-        if (hydrated) handleFrame(frame, lastEventId);
-        else pendingFrames.push({ frame, lastEventId });
+        gap.receive({ frame, lastEventId });
       },
     });
     return () => {
       alive = false;
-      clearTimeout(hydrationFallback);
+      clearTimeout(refetchFallback);
       for (const refresh of peripheralRefresh.values()) {
         if (refresh.timer) clearTimeout(refresh.timer);
       }
@@ -3856,9 +3822,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [dispatch, flushBotPatches, refreshInstances, refreshModels],
   );
   const teamsApi = useMemo(() => ({ refreshSections, createGroup }), [refreshSections, createGroup]);
-  return <StateSourceContext.Provider value={store}><StoreActionsContext.Provider value={actions}>
+  return <StateSourceContext.Provider value={store}><StoreActionsContext.Provider value={actions}><ServerCacheContext.Provider value={serverCache}>
     <StoreContext.Provider value={value}><TeamsApiContext.Provider value={teamsApi}>{children}</TeamsApiContext.Provider></StoreContext.Provider>
-  </StoreActionsContext.Provider></StateSourceContext.Provider>;
+  </ServerCacheContext.Provider></StoreActionsContext.Provider></StateSourceContext.Provider>;
 }
 
 export function useStore() {
