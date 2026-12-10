@@ -19,8 +19,7 @@
     {
       "file": "src/components/ApprovalModeSelector.tsx",
       "literals": {
-        "antigravityAgent": 5,
-        "codex": 1
+        "antigravityAgent": 3
       },
       "why": "Engine capability rules: these engines do not offer every approval mode, so the selector hides what the engine cannot do. Moves to engine data when the instance reports its approval modes."
     },
