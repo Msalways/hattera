@@ -198,9 +198,6 @@ export interface ConfigPatchRequest {
   signIn?: { admins?: string[]; members?: string[] };
   defaultModelSelection?: ModelSelection;
   automaticRecovery?: { enabled: boolean; backup?: ModelSelection };
-  /** Known drift, see server/api-contracts.test.ts: the server's template
-   * parser (server/new-bot-defaults.ts) refuses approvalMode "edits" and a
-   * null mascotBody, which this shared type allows. */
   newBotDefaults?: NewBotDefaults;
   newBots?: { effort?: EffortLevel | null };
   language?: string;

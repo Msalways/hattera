@@ -1,5 +1,5 @@
 // Identity: avatar, name, title, and the short blurb every roster and the
-// phone show. Long standing instructions belong in Soul (SoulSection) —
+// phone show. Long standing instructions belong in Instructions (SoulSection);
 // this section only keeps the "View full" dialog for the blurb itself.
 // Moved out of SettingsPanel.tsx (its header, avatar card, Name, Title,
 // and Instructions block) with only the label and helper text changed.
@@ -26,23 +26,22 @@ export function IdentitySection({
   activeState,
   mascotMotion,
   namePlaceholder,
+  nameFirst = false,
 }: {
   bot: Bot;
   patch: (patch: BotPatch) => void;
   activeState: MausState;
   mascotMotion: { kind: Exclude<MausMotion, "none">; nonce: number } | null;
   namePlaceholder?: string;
+  /** New bot: the name comes first, in view on open; the mascot follows. */
+  nameFirst?: boolean;
 }) {
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const { draft } = useBotEditor();
   const { state } = useStore();
 
-  return (
-    <div className="flex flex-col gap-4">
-      <BotProfileAvatarCard bot={bot} activeState={activeState} mascotMotion={mascotMotion} onPatch={patch} />
-      <PackageProvenance bot={bot} />
-
-      <div>
+  const nameField = (
+      <div data-bot-name-field>
         <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <label htmlFor={`bot-name-${bot.id}`} className="text-[13px] text-ink-secondary">Name</label>
           {draft && <div className="flex flex-wrap gap-1">
@@ -64,6 +63,14 @@ export function IdentitySection({
           onChange={(e) => patch({ name: e.target.value })}
         />
       </div>
+  );
+
+  return (
+    <div className="flex flex-col gap-4">
+      {nameFirst && nameField}
+      <BotProfileAvatarCard bot={bot} activeState={activeState} mascotMotion={mascotMotion} onPatch={patch} />
+      <PackageProvenance bot={bot} />
+      {!nameFirst && nameField}
       <Field label="Title">
         <ProposalStatus bot={bot} kind="chief" />
         <input
