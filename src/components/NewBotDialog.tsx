@@ -29,7 +29,7 @@ import { LocalComputerAutoWarning } from "./LocalComputerAutoWarning";
 import { SharePresetDialog } from "./SharePresetDialog";
 import { SettingRow } from "./SettingsPrimitives";
 
-const SECTIONS = ["Identity", "Soul", "Skills", "Memory", "Routines", "Access", "Model", "Permissions", "Voice & alerts"] as const;
+const SECTIONS = ["Identity", "Instructions", "Skills", "Memory", "Routines", "Access", "Model", "Permissions", "Voice & alerts"] as const;
 type Section = typeof SECTIONS[number];
 
 /** Companion pairing permits creation, but not reading host defaults or
@@ -262,7 +262,7 @@ function DraftSection({ active, draft, defaultsMode }: { active: Section; draft:
       </select>
     </label>
   </div>;
-  if (active === "Soul") return <SoulSection bot={bot} patch={derived.patch} />;
+  if (active === "Instructions") return <SoulSection bot={bot} patch={derived.patch} />;
   if (active === "Skills") return <SkillsSection bot={bot} />;
   if (active === "Memory") return <DraftMemory draft={draft} />;
   if (active === "Routines") return <DraftRoutines draft={draft} />;

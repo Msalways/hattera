@@ -338,10 +338,10 @@ describe("reviewed Chief team setup", () => {
     expect(await h.resolve(card.requestId)).toMatchObject({ result: { state: "cancelled" }, duplicate: true });
     expect(h.apply).not.toHaveBeenCalled();
   });
-  it("renders a soul-only update as a SOUL.md line diff, not a JSON blob", () => {
+  it("renders an instructions-only update as a line diff, not a JSON blob", () => {
     const h = harness(); h.peer.soul = "Verify sources.\nCheck citations.";
     const card = h.propose([{ action: "update", botId: h.peer.id, fields: { soul: "Verify sources.\nCheck citations and dates." } }]);
-    expect(card.detail).toContain("SOUL.md (");
+    expect(card.detail).toContain("Instructions (");
     expect(card.detail).toContain(" Verify sources.");
     expect(card.detail).toContain("-Check citations.");
     expect(card.detail).toContain("+Check citations and dates.");

@@ -134,7 +134,7 @@ describe("Settings → Appearance", () => {
     expect(html).toContain('aria-label="Show tool calls in chat"');
     expect(html).toContain("on this device only");
     expect(html).toContain("all conversation history and running work");
-    expect(html).toContain("channels are unchanged");
+    expect(html).toContain("rooms are unchanged");
     expect(html).toContain("Turn this back on");
     expect(html).not.toContain("Maximum turn length");
   });

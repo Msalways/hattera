@@ -1164,7 +1164,7 @@ export class Store {
   changeEmptySection(name: string, nextName: string | null): string | undefined {
     if (!this.sections.includes(name)) return "No such team";
     if ([...this.bots, ...this.groups].some((record) => sectionKey(record.section) === name)) {
-      return "Move all bots (including archived bots) and group chats out of this team first";
+      return "Move all bots (including archived bots) and rooms out of this team first";
     }
     if (nextName !== null && nextName !== name && this.sections.includes(nextName)) {
       return "A team with that name already exists";

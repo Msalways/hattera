@@ -617,7 +617,7 @@ describe("ApprovalCard for a change that applied on its own", () => {
         expectedRevision: "r", undo: { appliedRevision: "r2" },
       },
     }));
-    expect(profile).toContain("Scout updated its profile: title, standing instructions");
+    expect(profile).toContain("Scout updated its profile: title, instructions");
     expect(profile).toContain(">Undo<");
     const model = render(applied({
       tool: "update_model",
