@@ -140,6 +140,22 @@ describe("the room header", () => {
     expect(sheet()).not.toBeNull();
   });
 
+  it("fits one row on a phone: quiet parts step aside, the drawer button keeps its corner", async () => {
+    // QW-4: at 390 px the header used to wrap into four rows and the drawer
+    // button (App.tsx, absolute at left-3 top-3 below md) had no room left.
+    await render(room());
+    const header = host.firstElementChild as HTMLElement;
+    expect(header.className.split(" ")).toEqual(expect.arrayContaining(["@container/roomhead", "pl-12", "md:pl-5"]));
+    expect(host.querySelector("[data-roomhead-row]")!.className).not.toMatch(/flex-wrap/);
+    const narrowHidden = (node: Element | null) => node?.className.split(" ").includes("@max-xl/roomhead:hidden");
+    expect(narrowHidden(host.querySelector("[data-testid='group-usage-slot']"))).toBe(true);
+    expect(narrowHidden(host.querySelector("[data-roomhead-control='lead']"))).toBe(true);
+    expect(narrowHidden(host.querySelector("[data-new-task] span"))).toBe(true);
+    // The room's name and the open thread stay, and can only truncate.
+    expect(host.querySelector("[data-roomhead-control='name']")!.className).toMatch(/min-w-\[4\.5rem\]/);
+    expect(host.querySelector("[data-roomhead-control='name'] .truncate")?.textContent).toBe("Launch site");
+  });
+
   it("keeps a remote client's header to what it may use", async () => {
     await render(room(), { remoteClient: true });
     expect(controls()).toEqual(["name", "threads", "members", "more"]);

@@ -284,7 +284,7 @@ function ConversationTaskPicker({
           )}
         >
           <span className="truncate @max-4xl/chathead:hidden">{t("task.switch")}</span>
-          {/* folded: just the count in the bubble — the title rides the tooltip */}
+          {/* folded: just the count in the bubble; the title rides the tooltip */}
           <span className="shrink-0 tabular-nums opacity-60 @max-4xl/chathead:opacity-100">{tasks.length}</span>
           <ChevronDown size={12} className="shrink-0 @max-4xl/chathead:hidden" />
         </button>
@@ -566,7 +566,8 @@ export function GroupTaskPicker({ group }: { group: Group }) {
       className="flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink"
     >
       <Plus size={14} aria-hidden="true" />
-      <span>{newLabel}</span>
+      {/* In a narrow room header (a phone) the + alone, named by aria-label. */}
+      <span className="@max-xl/roomhead:hidden">{newLabel}</span>
     </button>
     {sheetOpen && (
       <NewTaskSheet
