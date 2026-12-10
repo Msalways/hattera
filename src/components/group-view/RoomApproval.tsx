@@ -10,6 +10,7 @@ import { useDesktopCapabilities } from "../DesktopCapabilities";
 import { ApprovalModeSelector } from "../ApprovalModeSelector";
 import { FullAccessWarning } from "../FullAccessWarning";
 import { LocalComputerAutoWarning } from "../LocalComputerAutoWarning";
+import { LeadReviewSwitch } from "../LeadReviewSwitch";
 
 const LEVEL_LABEL: Record<ApprovalMode, LocaleKey> = {
   ask: "approvalMode.ask.label",
@@ -132,6 +133,7 @@ export function RoomApprovalSection({ group }: { group: Group }) {
           {lines.map(({ botId, line }) => <li key={botId} className="text-[12px] text-ink-secondary">{line}</li>)}
         </ul>
       )}
+      {!group.dm && <LeadReviewSwitch kind="room" id={group.id} on={group.leadReview !== false} />}
     </div>
   );
 }

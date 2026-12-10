@@ -10,6 +10,7 @@
  * as server-private. */
 import type { DataBroadcast } from "./data-surface.ts";
 import type { ApprovalMode, RoomApprovalStepDown } from "./approval-mode.ts";
+import type { LeadReviewNote } from "./lead-review.ts";
 import type { ToolScope } from "./tool-scope.ts";
 import type { CommandAllowlistCandidate } from "./command-allowlist.ts";
 import type { TurnDigest } from "./digest.ts";
@@ -359,6 +360,10 @@ export interface WireBot {
   managedSections?: string[];
   /** Pause for human approval before this bot talks to a peer. */
   approvePeerComms?: boolean;
+  /** SV-12: false stops the owner's Chief of Staff reviewing this bot's
+   * risky requests in its own chats under Approve for me. Absent (never
+   * changed) is on. */
+  leadReview?: boolean;
   /** Bot ids this bot is allowed to contact. */
   peers?: string[];
   /** Whether this bot may use the workspace's connected apps. */
@@ -623,6 +628,10 @@ export interface OptionCardData {
   commandAllowlist?: CommandAllowlistCandidate;
   /** Local actions never share remembered grants with cloud/tool approvals. */
   approvalScope?: "local-computer";
+  /** SV-12: the lead's part in a permission card that reached the owner:
+   * its recommendation when unsure, why it could not review it, or that
+   * the request is one a lead may never approve. */
+  leadReview?: LeadReviewNote;
   /** The bot's change applied without a person (a change to the bot itself,
    * or Full access): clients show a one-line receipt with Undo instead of
    * the approval box. */
@@ -811,6 +820,9 @@ export interface WireGroup {
    * is lower than the room's (its engine has no such level). Computed at
    * projection time; empty while the room has no level. */
   memberApproval?: RoomMemberApproval[];
+  /** SV-12: false stops the room's lead reviewing its members' risky
+   * requests under Approve for me. Absent (never changed) is on. */
+  leadReview?: boolean;
 }
 
 /** One member's level in a room with a level of its own (SV-08). */

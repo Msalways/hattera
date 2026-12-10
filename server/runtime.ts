@@ -64,6 +64,9 @@ import { createRoomTurnLevels } from "./room-turn-level.ts";
 import { createRoomApprovalRoutes } from "./routes/room-approval.ts";
 import { createApproveForMe } from "./approve-for-me.ts";
 import { createApproveForMeRoutes } from "./routes/approve-for-me.ts";
+import { createLeadReview, reviewerOfNote } from "./lead-review/index.ts";
+import { createLeadReviewRoutes } from "./routes/lead-review.ts";
+import type { LeadReviewNote } from "../shared/lead-review.ts";
 import { createRoomTrustedApproval, memberApprovals, roomApprovalMode, roomMemberLevel, roomTurnLevel } from "./room-approval.ts";
 import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, levelChangeVerdict } from "./auto-approve.ts";
 import { CommandAllowlistStore, commandAllowlistCandidate } from "./command-allowlist.ts";
@@ -8844,6 +8847,52 @@ ROUTES.push(createApproveForMeRoutes({
   widenRefused,
   cloudRefusal: (auth) => CLOUD_HOME && !cloudOwnerSession(auth) ? "On this Cloud only its owner can change how bots ask for approval." : null,
 }));
+/** SV-12: a room's lead, or the owner's Chief outside a room, reviews a
+ * risky request first (server/lead-review). A room's lead is its member bound
+ * to the lead role, else the member who answers its messages; roles that
+ * cannot be read mean no lead, so the owner decides. */
+function roomReviewLead(group: GroupRecord): BotRecord | undefined {
+  const members = group.memberIds.map((id) => store.bot(id)).filter((member): member is BotRecord => Boolean(member && !member.hidden));
+  let leads: readonly string[];
+  try { leads = roomLeadBots(); } catch { return undefined; }
+  const bound = members.find((member) => leads.includes(member.id));
+  if (bound) return bound;
+  const responder = group.defaultResponder;
+  return responder?.kind === "member" ? members.find((member) => member.id === responder.botId) : undefined;
+}
+function chiefReviewer(bot: BotRecord): BotRecord | undefined {
+  const team = sectionKey(bot.section);
+  const chiefs = store.bots.filter((chief) => chief.chiefOfStaff && !chief.hidden);
+  return chiefs.find((chief) => sectionKey(chief.section) === team) ?? chiefs.find((chief) => chief.managedSections?.some((name) => sectionKey(name) === team));
+}
+const leadReview = createLeadReview({
+  leadFor: (request) => {
+    const room = request.room ? store.group(request.room.id) : undefined;
+    const requester = store.bot(request.requester.id);
+    const lead = room ? roomReviewLead(room) : requester ? chiefReviewer(requester) : undefined;
+    if (!lead) return undefined;
+    const instance = registry.get(lead.modelSelection.instanceId);
+    const review = instance?.reviewPermission;
+    return { id: lead.id, name: lead.name, ...(review ? { review: (prompt: string, signal: AbortSignal) => review.call(instance, prompt, signal) } : {}) };
+  },
+  excerpt: (threadId) => store.messagesFor(threadId).filter((message) => message.kind === "text" && message.text).slice(-12).map((message) => ({
+    who: message.role === "user" ? "Person" : (message.from?.botId && store.bot(message.from.botId)?.name) || "Bot",
+    text: message.text ?? "",
+  })),
+  log: (row) => appendDecision(DATA_DIR, row),
+});
+ROUTES.push(createLeadReviewRoutes({
+  group: (groupId) => store.group(groupId),
+  bot: (botId) => store.bot(botId) ?? undefined,
+  // Stored either way, so a frame turning it back on carries `true` (clients
+  // merge frames into what they hold, and an absent field would keep false).
+  setGroup: (groupId, on) => store.patchGroup(groupId, { leadReview: on }),
+  setBot: (botId, on) => store.patchBot(botId, { leadReview: on }),
+  publicGroup: publicGroupState,
+  publicBot: wireBot,
+  widenRefused,
+  cloudRefusal: (auth) => CLOUD_HOME && !cloudOwnerSession(auth) ? "On this Cloud only its owner can change who reviews risky requests." : null,
+}));
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.json"), openCardsAtStart: openRequestCardMessages, broadcast, routineRuns: () => routines?.listRuns() ?? null,
   routineReportsTo: (run) => routineSourceOwner(run)?.threadId, waitingOwner: () => discussionHost.discussions()?.waitingOwner() ?? null });
@@ -9161,81 +9210,116 @@ bus.subscribe((event: RuntimeEvent) => {
         });
         break;
       }
-      const heldContext = { source: verdict?.source, permission };
-      // A structured ask (Claude's AskUserQuestion) is a question whatever
-      // the provider routed it as: it has no allow/deny answer, only the
-      // model's own options. The card carries them so the person can choose.
-      const questions = event.questions?.length ? event.questions : undefined;
-      const message = pushMessage({
-        role: "bot",
-        kind: "options",
-        card: {
-          title:
-            permission && event.approvalScope === "local-computer"
-              ? "Local computer approval"
-              : permission
-                ? "Approval needed"
-                : "Your bot has a question",
-          subtitle: event.summary,
-          options: event.choices?.length ? event.choices : permission ? ["Allow", "Deny"] : [],
+      // The owner's card. SV-12: a lead may look first (server/lead-review),
+      // and the card then carries what it said, or why it was not asked.
+      const showCard = (leadNote?: LeadReviewNote) => {
+        const heldContext = { source: verdict?.source, permission };
+        // A structured ask (Claude's AskUserQuestion) is a question whatever
+        // the provider routed it as: it has no allow/deny answer, only the
+        // model's own options. The card carries them so the person can choose.
+        const questions = event.questions?.length ? event.questions : undefined;
+        const message = pushMessage({
+          role: "bot",
+          kind: "options",
+          card: {
+            title:
+              permission && event.approvalScope === "local-computer"
+                ? "Local computer approval"
+                : permission
+                  ? "Approval needed"
+                  : "Your bot has a question",
+            subtitle: event.summary,
+            options: event.choices?.length ? event.choices : permission ? ["Allow", "Deny"] : [],
+            requestId: event.requestId,
+            requestType: permission ? "permission" : "question",
+            tool: permission ? event.tool : undefined,
+            questionRequest: questions
+              ? { version: 1, questions, ...(event.origin === "output" ? { origin: "output" as const } : {}) }
+              : undefined,
+            commandAllowlist: command ?? undefined,
+            // Provider-owned session grants remain separate from exact commands.
+            // Never on a guest's turn: an "always" for it would outlive it.
+            allowSession: permission && event.allowSession && !event.requiresExplicitApproval && !guestDriven ? true : undefined,
+            // The text stays for cards saved before heldCode existed, and for
+            // clients that do not know the key yet.
+            held: approvalHeldReason(heldContext),
+            heldCode: approvalHeldNote(heldContext),
+            approvalScope: event.approvalScope,
+            // SV-12: what the lead said, or why it was not asked.
+            ...(leadNote ? { leadReview: leadNote } : {}),
+          },
+        });
+        if (event.requestId) askMessageByRequest.set(`${event.threadId}:${event.requestId}`, message.id);
+        if (command && asker && event.requestId) pendingCommandRules.set(`${event.threadId}:${event.requestId}`, { botId: asker.id, candidate: command });
+        // Every card that reaches a human is a decision too: "the provider
+        // left this for you, in this mode". `question` marks the cards no
+        // rule may ever answer; a permission card without a verdict (no known
+        // asker, or no requestId to answer through) can only mean nothing was
+        // granted.
+        appendDecision(DATA_DIR, {
+          threadId: event.threadId,
           requestId: event.requestId,
-          requestType: permission ? "permission" : "question",
-          tool: permission ? event.tool : undefined,
-          questionRequest: questions
-            ? { version: 1, questions, ...(event.origin === "output" ? { origin: "output" as const } : {}) }
-            : undefined,
-          commandAllowlist: command ?? undefined,
-          // Provider-owned session grants remain separate from exact commands.
-          // Never on a guest's turn: an "always" for it would outlive it.
-          allowSession: permission && event.allowSession && !event.requiresExplicitApproval && !guestDriven ? true : undefined,
-          // The text stays for cards saved before heldCode existed, and for
-          // clients that do not know the key yet.
-          held: approvalHeldReason(heldContext),
-          heldCode: approvalHeldNote(heldContext),
-          approvalScope: event.approvalScope,
-        },
-      });
-      if (event.requestId) askMessageByRequest.set(`${event.threadId}:${event.requestId}`, message.id);
-      if (command && asker && event.requestId) pendingCommandRules.set(`${event.threadId}:${event.requestId}`, { botId: asker.id, candidate: command });
-      // Every card that reaches a human is a decision too: "the provider
-      // left this for you, in this mode". `question` marks the cards no
-      // rule may ever answer; a permission card without a verdict (no known
-      // asker, or no requestId to answer through) can only mean nothing was
-      // granted.
-      appendDecision(DATA_DIR, {
-        threadId: event.threadId,
-        requestId: event.requestId,
-        botId: asker?.id,
-        botName: asker?.name,
-        tool: event.tool,
-        summary: event.summary,
-        decision: "card-shown",
-        source: !permission ? "question" : verdict ? verdict.source : "no-grant",
-        origin: !permission && event.origin === "output" ? "output" : undefined,
-        unattended: unattended || undefined,
-      });
-      // Notify from HERE, not from a separate subscriber on request.opened:
-      // this is the branch where a card actually reached a human. Anything
-      // Full access answered took the early return above and never buzzes.
-      if (asker) {
-        const card = store.messagesFor(event.threadId).find((candidate) => candidate.id === message.id)?.card;
-        if (card && !card.answered) {
-          // the bot is not working now — it is waiting on a person
-          if (bot) store.setTaskActivity(bot.id, event.threadId, "waiting-on-you");
-          else if (asker.busy) store.setActivity(asker.id, "waiting-on-you");
-          if (event.requestId) showWaitingOnPersonChip(event.threadId, event.requestId, asker, permission ? "approval" : "answer");
-          const notificationBot = (routineRun && routineSourceOwner(routineRun)?.bot) || asker;
-          notify(buildNotification(
-            permission ? "approval" : "question",
-            notificationBot,
-            (routineRun && routineSourceThread(routineRun)) || event.threadId,
-            event.summary,
-          ));
+          botId: asker?.id,
+          botName: asker?.name,
+          tool: event.tool,
+          summary: event.summary,
+          decision: "card-shown",
+          source: !permission ? "question" : leadNote?.outcome === "unsure" ? "lead-review" : verdict ? verdict.source : "no-grant",
+          ...(leadNote ? { reviewer: reviewerOfNote(leadNote) } : {}),
+          origin: !permission && event.origin === "output" ? "output" : undefined,
+          unattended: unattended || undefined,
+        });
+        // Notify from HERE, not from a separate subscriber on request.opened:
+        // this is the branch where a card actually reached a human. Anything
+        // Full access answered took the early return above and never buzzes.
+        if (asker) {
+          const card = store.messagesFor(event.threadId).find((candidate) => candidate.id === message.id)?.card;
+          if (card && !card.answered) {
+            // the bot is not working now: it is waiting on a person
+            if (bot) store.setTaskActivity(bot.id, event.threadId, "waiting-on-you");
+            else if (asker.busy) store.setActivity(asker.id, "waiting-on-you");
+            if (event.requestId) showWaitingOnPersonChip(event.threadId, event.requestId, asker, permission ? "approval" : "answer");
+            const notificationBot = (routineRun && routineSourceOwner(routineRun)?.bot) || asker;
+            notify(buildNotification(
+              permission ? "approval" : "question",
+              notificationBot,
+              (routineRun && routineSourceThread(routineRun)) || event.threadId,
+              event.summary,
+            ));
+          }
         }
+      };
+      if (permission && asker && event.requestId && verdict) {
+        const requestId = event.requestId;
+        const sourceGeneration = directTurnGenerationByThread.get(event.threadId);
+        const sourceSpeaker = groupSpeakers.get(event.threadId);
+        const isCurrent = () => !shouldIgnoreProviderEvent(event) && (
+          (sourceGeneration !== undefined && directTurnGenerationByThread.get(event.threadId) === sourceGeneration) ||
+          (sourceSpeaker !== undefined && groupSpeakers.get(event.threadId) === sourceSpeaker)
+        );
+        leadReview.consider({
+          threadId: event.threadId, requestId, tool: event.tool, summary: event.summary, command: event.command,
+          requiresExplicitApproval: event.requiresExplicitApproval, approvalScope: event.approvalScope,
+          permission, guestDriven, level: effectiveApprovalMode, verdictSource: verdict.source,
+          requester: { id: asker.id, name: asker.name, leadReview: asker.leadReview },
+          room: group ? { id: group.id, name: group.name, brief: group.bulletin ?? "", leadReview: group.leadReview } : undefined,
+          chatTitle: bot ? store.taskByThread(bot.id, event.threadId)?.title : undefined,
+        }, {
+          showCard, isCurrent,
+          line: (text) => { pushMessage({ role: "bot", kind: "activity", tool: { name: text, ok: true } }); },
+          answer: async (decision) => {
+            const adapter = registry.get(event.providerInstanceId ?? asker.modelSelection.instanceId)?.adapter;
+            if (decision.behavior === "allow") return deliverFullAccessApproval(adapter, event.threadId, requestId, event.turnId, isCurrent);
+            return adapter ? adapter.respondToRequest(event.threadId, requestId, decision).catch(() => "failed" as const) : "failed";
+          },
+        });
+        break;
       }
+      showCard();
       break;
     }
     case "request.resolved": {
+      if (event.requestId) leadReview.resolved(event.threadId, event.requestId);
       if (event.requestId) pendingCommandRules.delete(`${event.threadId}:${event.requestId}`);
       if (event.requestId) settleWaitingOnPersonChips(event.threadId, event);
       // answered (by whoever): the turn is working again, unless it settled

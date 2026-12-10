@@ -80,7 +80,10 @@ interface OpenCard {
 export function cardKind(card: OptionCardData | undefined, fromBeforeStart: boolean): NeedsYouKind | null {
   if (!card?.requestId || card.answered || card.dismissed || card.expired) return null;
   if (isPersistentQuestionCard(card)) return "question";
-  if (card.requestType === "permission") return fromBeforeStart ? "closed_by_restart" : "approval";
+  if (card.requestType === "permission" && fromBeforeStart) return "closed_by_restart";
+  // A lead was unsure about it: the lead_review source lists it (SV-12).
+  if (card.requestType === "permission" && card.leadReview?.outcome === "unsure") return null;
+  if (card.requestType === "permission") return "approval";
   return null;
 }
 

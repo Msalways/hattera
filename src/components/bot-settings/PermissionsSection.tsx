@@ -26,6 +26,7 @@ import { CommandAllowlistDialog } from "../CommandAllowlistDialog";
 import { FullAccessWarning } from "../FullAccessWarning";
 import { LocalComputerAutoWarning } from "../LocalComputerAutoWarning";
 import { Switch } from "../SettingsPrimitives";
+import { LeadReviewSwitch } from "../LeadReviewSwitch";
 import { ManagedTeamsSettings } from "./ManagedTeamsSettings";
 import { ProposalStatus } from "./ProposalStatus";
 import type { useBotSettingsDerived } from "./useBotSettingsDerived";
@@ -133,6 +134,8 @@ export function PermissionsSection({
           className="disabled:cursor-not-allowed"
         />
       </div>
+
+      {!draft && <LeadReviewSwitch kind="bot" id={bot.id} on={bot.leadReview !== false} />}
 
       <div className="rounded-xl bg-card p-4">
         <div className="text-[15px] font-medium text-ink">Approval level</div>

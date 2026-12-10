@@ -163,7 +163,15 @@ const provision: z.ZodType<ComputerProvisionResult> = z.union([
   z.object({ configured: z.boolean(), ready: z.boolean(), container: z.enum(["running", "stopped", "missing"]), problem: z.string().nullable().optional() }),
 ]);
 
+/** Body of PATCH /api/bots/:botId/lead-review (SV-12), admin only: whether
+ * the owner's Chief of Staff reviews this bot's risky requests in its own
+ * chats under Approve for me. */
+export interface LeadReviewSwitchRequest {
+  on: boolean;
+}
+
 export const botRoutes = {
+  setLeadReview: route<LeadReviewSwitchRequest>()("PATCH", "/api/bots/:botId/lead-review", z.object({ bot: wireBot })),
   snapshot: route<undefined, { messages?: number }>()("GET", "/api/bots", snapshot),
   patch: route<BotPatchRequest>()("PATCH", "/api/bots/:botId", z.object({ bot: wireBot, levelChange: levelChange.optional() })),
   patchProfile: route<BotProfilePatchRequest>()("PATCH", "/api/bots/:botId/profile", z.object({ bot: wireBot })),

@@ -424,6 +424,8 @@ if (["text", "json"].includes(argAfter("--output-format") ?? "")) {
     try {
       const routes = JSON.parse(readFileSync(process.env.FAKE_CLAUDE_TEXT_ROUTES, "utf8")) as Record<string, string>;
       const hit = Object.entries(routes).find(([marker]) => prompt.includes(marker));
+      // "__HANG__" never answers, for a caller's own time limit.
+      if (hit?.[1] === "__HANG__") await new Promise(() => setInterval(() => {}, 1 << 30));
       if (hit) {
         replyText(hit[1]);
       }
@@ -768,27 +770,46 @@ const playTurn = (prompt: JsonValue, late = false) => {
   // as the real CLI's does: bypassPermissions runs every tool, auto (its
   // reviewer passes this fixture's harmless calls) runs Read, Edit, Write and
   // Bash, acceptEdits runs Read, Edit and Write; anything else asks.
-  if (process.env.FAKE_CLAUDE_ASK_TOOL) {
+  //
+  // FAKE_CLAUDE_ASK_SCRIPT=<file>: a JSON object {"<marker>": [{tool, input,
+  // ask?}]}, re-read each turn; the first marker the prompt contains plays
+  // those calls the same way, with their own input. `ask: true` is a call the
+  // native reviewer leaves for a person whatever the mode.
+  const scripted = (() => {
+    const file = process.env.FAKE_CLAUDE_ASK_SCRIPT;
+    if (!file || !existsSync(file)) return null;
+    try {
+      const routes = JSON.parse(readFileSync(file, "utf8")) as Record<string, Array<{ tool: string; input?: Record<string, unknown>; ask?: boolean }>>;
+      return Object.entries(routes).find(([marker]) => promptText(prompt).includes(marker))?.[1] ?? null;
+    } catch {
+      return null;
+    }
+  })();
+  if (process.env.FAKE_CLAUDE_ASK_TOOL || scripted) {
     launchFiles ??= readLaunchFiles();
     const ogb = (launchFiles.mcpConfig as { mcpServers?: Record<string, { args?: string[] }> } | null)?.mcpServers?.ogb;
     const socketPath = ogb?.args?.[1];
-    const tools = process.env.FAKE_CLAUDE_ASK_TOOL.split(",").map((tool) => tool.trim()).filter(Boolean);
-    const nativeAllows = (tool: string) => process.env.FAKE_CLAUDE_NATIVE_PERMISSIONS === "1" && (
+    const steps = scripted ?? (process.env.FAKE_CLAUDE_ASK_TOOL ?? "").split(",").map((tool) => tool.trim()).filter(Boolean)
+      .map((tool) => ({ tool, input: undefined as Record<string, unknown> | undefined, ask: false }));
+    const tools = steps.map((step) => step.tool);
+    const nativeAllows = (tool: string, ask?: boolean) => !ask && process.env.FAKE_CLAUDE_NATIVE_PERMISSIONS === "1" && (
       permissionMode === "bypassPermissions" ||
       (permissionMode === "auto" && ["Read", "Edit", "Write", "Bash"].includes(tool)) ||
       (permissionMode === "acceptEdits" && ["Read", "Edit", "Write"].includes(tool)));
     const outcomes: string[] = [];
     const next = () => {
-      const tool = tools.shift();
-      if (!tool) {
+      const step = steps.shift();
+      tools.shift();
+      if (!step) {
         out({ type: "assistant", message: { content: [{ type: "text", text: outcomes.join("; ") }] } });
         finishTurn();
         return;
       }
+      const tool = step.tool;
       const askId = `ask-${process.pid}-${++toolUseCount}`;
-      const input = tool === "Bash" ? { command: "echo fixture" } : { file_path: "fixture.txt", content: "fixture" };
+      const input = step.input ?? (tool === "Bash" ? { command: "echo fixture" } : { file_path: "fixture.txt", content: "fixture" });
       out({ type: "assistant", message: { content: [{ type: "tool_use", id: askId, name: tool, input }] } });
-      if (nativeAllows(tool)) {
+      if (nativeAllows(tool, step.ask)) {
         out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: askId, is_error: false, content: "tool ran" }] } });
         outcomes.push(`${tool} ran unasked in ${permissionMode} mode`);
         next();
@@ -807,15 +828,17 @@ const playTurn = (prompt: JsonValue, late = false) => {
         acc += c;
         const nl = acc.indexOf("\n");
         if (nl === -1) return;
-        let answer: { behavior?: string } = {};
+        let answer: { behavior?: string; message?: string } = {};
         try { answer = JSON.parse(acc.slice(0, nl)); } catch {}
         sock.destroy();
         const allowed = answer.behavior === "allow";
         out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: askId, is_error: !allowed,
           content: allowed ? "tool ran" : "denied" }] } });
-        // The single-tool wording earlier tests read.
-        outcomes.push(tools.length || outcomes.length ? `${tool} ask ${allowed ? "allowed" : "denied"} in ${permissionMode} mode`
-          : `ask ${allowed ? "allowed" : "denied"} in ${permissionMode} mode`);
+        // The single-tool wording earlier tests read; a scripted call also
+        // repeats what the denial told it.
+        const said = scripted && !allowed && answer.message ? ` (${answer.message})` : "";
+        outcomes.push(tools.length || outcomes.length ? `${tool} ask ${allowed ? "allowed" : "denied"} in ${permissionMode} mode${said}`
+          : `ask ${allowed ? "allowed" : "denied"} in ${permissionMode} mode${said}`);
         next();
       });
       sock.on("error", (e) => {

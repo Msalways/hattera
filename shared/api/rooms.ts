@@ -87,6 +87,9 @@ const roomWithApproval = recordWith<WireGroup>("a room", ["id", "name", "memberI
 })) as z.ZodType<WireGroup & { approvalMode: ApprovalMode | null; memberApproval: RoomMemberApproval[] }>;
 
 export const roomRoutes = {
+  /** SV-12, admin only: whether the room's lead reviews its members' risky
+   * requests under Approve for me. */
+  setLeadReview: route<{ on: boolean }>()("PATCH", "/api/groups/:groupId/lead-review", z.object({ group: recordWith<WireGroup>("a room", ["id", "name", "memberIds"]) })),
   setApprovalMode: route<RoomApprovalModeRequest>()("PATCH", "/api/groups/:groupId/approval-mode", z.object({ group: roomWithApproval })),
   patchGroup: route<GroupPatchRequest>()("PATCH", "/api/groups/:groupId", z.object({ group: recordWith<WireGroup>("a room", ["id", "name", "memberIds"]) })),
   respond: route<RespondRequest>()("POST", "/api/threads/:threadId/respond", respond),

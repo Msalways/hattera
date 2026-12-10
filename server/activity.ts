@@ -121,10 +121,14 @@ const OUTCOME_OF_DECISION: Record<DecisionKind, ActivityOutcome> = {
   "card-shown": "waiting",
 };
 
-/** The decision log keeps a human reason only on connector-grant blocks, in
- * `summary` (rule "connectorTools…"). Every other auto-denial records a rule
+/** The decision log keeps a human reason on connector-grant blocks, in
+ * `summary` (rule "connectorTools…"), and on a lead's refusal, in `reviewer`. Every other auto-denial records a rule
  * code or the call's arguments, which are not reasons, so those say only "Blocked". */
 function blockedReason(row: DecisionRow): string | undefined {
+  // A lead that turned a request down (SV-12) gave its reason.
+  if (row.decision === "auto-denied" && row.source === "lead-review" && row.reviewer?.reason) {
+    return `${row.reviewer.botName ?? "The lead"}: ${row.reviewer.reason}`;
+  }
   if (row.decision !== "auto-denied" || !row.rule?.startsWith("connectorTools")) return undefined;
   return row.summary?.trim() || undefined;
 }

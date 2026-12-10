@@ -12,6 +12,7 @@ import { t, tFromServer } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { SkillRequestPreview } from "@/components/SkillRequestPreview";
 import { composioActionPhrase, outboundSummary } from "@/lib/approval-summary";
+import { leadReviewLine } from "@/lib/lead-review-line";
 import { niceDate, niceTime, scheduleLabel } from "@/lib/schedule-label";
 import { cronScheduleLabel } from "../../shared/cron-label";
 import { PROFILE_REQUEST_FIELDS, type ProfileRequestField } from "../../shared/profile-request";
@@ -284,6 +285,7 @@ export function ApprovalCard({
   const routineAction = card.routineRequest?.operation.action;
   const skillAction = card.skillRequest?.action;
   const heldNote = tFromServer(card.heldCode, card.held);
+  const leadLine = leadReviewLine(card.leadReview);
   const outcome = approvalCardOutcome(card);
   // A held outbound action reads as what it sends and where, the way the
   // phones show it, not as the slug the bot happened to call.
@@ -354,6 +356,7 @@ export function ApprovalCard({
           {heldNote}
         </div>
       )}
+      {leadLine && <div className="mt-2 text-[12.5px] text-ink-secondary">{leadLine}</div>}
 
       {/* The decision lives in the composer (one place to answer, and it
           can't be scrolled past); here we only record what happened. */}

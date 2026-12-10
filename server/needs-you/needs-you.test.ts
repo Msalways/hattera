@@ -130,6 +130,36 @@ describe("needs-you sources", () => {
   });
 });
 
+describe("lead review (SV-12)", () => {
+  const unsure = (requestId: string): OptionCardData => ({ ...permission(requestId, "pnpm add lodash"),
+    leadReview: { outcome: "unsure", leadId: "pepper", leadName: "Pepper", recommendation: "deny", reason: "a large new dependency" } });
+
+  it("lists a card the lead was unsure about as its own kind, once, with the recommendation only the owner reads", () => {
+    const f = fixture();
+    f.message("t-cart-task", card("lodash", unsure("r1"), { from: { botId: "scout", name: "Scout", color: "#000" } }));
+    // A hard stop or a failed review is an ordinary approval.
+    f.message("t-cart-task", card("push", { ...permission("r2", "git push"), leadReview: { outcome: "hard_stop", stop: "outbound" } }, { from: { botId: "scout", name: "Scout", color: "#000" } }));
+    const items = f.needsYou.list();
+    expect(items.map((item) => [item.id, item.kind])).toEqual([
+      ["card:t-cart-task:push", "approval"],
+      ["lead_review:t-cart-task:lodash", "lead_review"],
+    ].sort((a, b) => a[0].localeCompare(b[0])));
+    const item = items.find((entry) => entry.kind === "lead_review")!;
+    expect(item).toMatchObject({ botId: "scout", blocking: true, link: "/room/room-cart/thread/t-cart-task",
+      text: "Pepper is unsure and recommends denying it: a large new dependency" });
+    expect(needsYouFor(PEER, items, new VisibleSet(bots, groups, { kind: "member", email: "ada@example.test" })).find((entry) => entry.id === item.id)).not.toHaveProperty("text");
+
+    // Answered in its thread, it leaves.
+    f.message("t-cart-task", card("lodash", { ...unsure("r1"), answered: "deny" }, { from: { botId: "scout", name: "Scout", color: "#000" } }), "message.patch");
+    expect(f.byKind("lead_review")).toEqual([]);
+  });
+
+  it("is a restart notice, not a review, when it was open at start", () => {
+    const f = fixture({ openAtStart: [{ threadId: "t-pepper", message: card("old", unsure("r9")) }] });
+    expect(f.needsYou.list().map((item) => item.kind)).toEqual(["closed_by_restart"]);
+  });
+});
+
 describe("needs-you frames", () => {
   it("an item answered elsewhere leaves the list, and a frame says so", () => {
     const f = fixture();

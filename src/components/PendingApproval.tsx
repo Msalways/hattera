@@ -20,6 +20,7 @@ import { outboundSummary } from "@/lib/approval-summary";
 import { reviewedSkillSha256 } from "../../shared/skill-request";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { useStoreActions } from "@/state/app-store";
+import { leadReviewLine } from "@/lib/lead-review-line";
 
 interface ApprovalLabels {
   [tool: string]: LocaleKey;
@@ -151,6 +152,7 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
   locale?: string;
 }) {
   const heldNote = tFromServer(pending.heldCode, pending.held);
+  const leadLine = leadReviewLine(pending.message.card?.leadReview);
   // A held outbound action names where it sends and what, not its slug.
   const outbound = pending.message.card ? outboundSummary(pending.message.card) : undefined;
   return (
@@ -226,6 +228,7 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
         <SkillRequestPreview request={pending.message.card.skillRequest} />
       )}
       {heldNote && <div className="mt-2 text-[12px] text-warning">{heldNote}</div>}
+      {leadLine && <div className="mt-1 text-[12px] text-ink-secondary">{leadLine}</div>}
     </div>
   );
 });

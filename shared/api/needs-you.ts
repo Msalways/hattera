@@ -9,15 +9,17 @@
 // on, the failed routine acknowledged) leaves the list on its own.
 //
 // Owner-only: `text` (an approval's command, a question, a routine's error, a
-// lead's question to the owner). A teammate's stream and answer get the kind,
+// lead's question to the owner, a lead's recommendation on a request). A teammate's stream and answer get the kind,
 // bot, place, link and time of items for bots they may see, never the text
 // (needsYouForPeer).
 import { z } from "zod";
 import { route } from "./contract.ts";
 
 /** Kinds a source yields today. `closed_by_restart`: a v1 approval whose
- * live request a server restart dropped; it is listed until seen. */
-export const NEEDS_YOU_KINDS = ["approval", "question", "discussion", "routine_failed", "closed_by_restart"] as const;
+ * live request a server restart dropped; it is listed until seen.
+ * `lead_review`: an approval the lead reviewed and was unsure about (SV-12);
+ * its owner-only text is the lead's recommendation. */
+export const NEEDS_YOU_KINDS = ["approval", "question", "discussion", "routine_failed", "closed_by_restart", "lead_review"] as const;
 export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number];
 
 /** Kinds whose sources wait for phase 2, each added to NEEDS_YOU_KINDS when

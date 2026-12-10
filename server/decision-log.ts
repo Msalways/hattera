@@ -34,6 +34,7 @@ import { basename, join } from "node:path";
 import { appendStructuredFile, removeStructuredFileLog } from "./atomic.ts";
 
 import type { AutoVerdictSource } from "./auto-approve.ts";
+import type { HardStopClass, LeadReviewFailure } from "../shared/lead-review.ts";
 import { redactSecrets } from "./redact.ts";
 import { csvCell, monthKey } from "./usage-ledger.ts";
 
@@ -57,7 +58,9 @@ export type DecisionKind =
  * a durable chat scheduling proposal, `skill` a staged learned-skill card,
  * `profile` a bot proposed a profile change, `model` a bot proposed a default-model
  * switch, `user` the human's answer, and
- * auto-review sources the isolated model reviewer. connector-scope rows
+ * auto-review sources the isolated model reviewer, `lead-review` a room's lead
+ * or the owner's Chief deciding one request under Approve for me
+ * (server/lead-review; the row's `reviewer` says who and why). connector-scope rows
  * come from the connected-app grants verdict: the person pre-decided them
  * by editing a bot's connectorTools, so the call itself needed no card. */
 export type DecisionSource =
@@ -75,7 +78,22 @@ export type DecisionSource =
   | "outbound"
   | "team-memory"
   | "auto-review"
-  | "auto-review-shadow";
+  | "auto-review-shadow"
+  | "lead-review";
+
+/** A lead's part in a decision (server/lead-review): its verdict and reason,
+ * or why it gave none (failed), or that the request was one a lead may never
+ * approve (hard_stop, with the class). */
+export interface DecisionReviewer {
+  botId?: string;
+  botName?: string;
+  verdict: "approve" | "not_needed" | "unsure" | "failed" | "hard_stop";
+  reason?: string;
+  recommendation?: "allow" | "deny";
+  alternative?: string;
+  failure?: LeadReviewFailure;
+  stop?: HardStopClass;
+}
 
 /** Who answered a card, for `source: "user"` rows: a signed-in session (its
  * id, device label, and account email or id when it has one; a portal
@@ -109,6 +127,8 @@ export interface DecisionRow {
    * out of model-authored output ("output", only in rows the removed
    * Computer engine wrote). Question cards only. */
   origin?: "output";
+  /** The lead's part, on rows lead review touched. */
+  reviewer?: DecisionReviewer;
 }
 
 const DIR = "decisions";
