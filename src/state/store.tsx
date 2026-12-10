@@ -8,8 +8,9 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useReducer,
   useRef,
+  useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
@@ -43,6 +44,7 @@ import { roleProfilePatch, type BotRole } from "@/lib/bot-roles";
 import { t } from "@/lib/i18n";
 import { botStatePatch, createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
 import { useChatErrorClear } from "./chat-error";
+import { createAppStore, fixedSource, StateSourceContext, StoreActionsContext, type StoreActions } from "./app-store";
 import { api, ApiError, ContractError, request } from "@/lib/api";
 import { botRoutes, type MessagePage } from "../../shared/api/bots";
 import { configRoutes } from "../../shared/api/config";
@@ -2446,7 +2448,7 @@ export function useTeamsApi(): TeamsApi {
   return value;
 }
 
-/** Lazy useReducer init: adopt the section this device last viewed once per
+/** Store init: adopt the section this device last viewed once per
  * launch, so a bare open starts there. The exported initialState stays
  * "overview"/false and the reducer never touches localStorage. */
 function restoreBotSettingsSection(state: AppState): AppState {
@@ -2460,7 +2462,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     ...bot,
     tasks: bot.tasks?.map((task) => ({ ...task, ...taskPatchFields(taskWrites.get(task.threadId)?.patch ?? {}) })),
   });
-  const [state, rawDispatch] = useReducer(reducer, initialState, restoreBotSettingsSection);
+  // One store per provider: the reducer folds every change; useStore()
+  // readers hear each one, useAppSelector() readers only theirs (app-store).
+  const [store] = useState(() => createAppStore(reducer, restoreBotSettingsSection(initialState)));
+  const rawDispatch = store.dispatch;
+  const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
   const stateRef = useRef(state);
   stateRef.current = state;
   const showThreads = useShowThreads();
@@ -3845,8 +3851,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     () => ({ state, dispatch, flushBotPatches, refreshInstances, refreshModels }),
     [state, dispatch, flushBotPatches, refreshInstances, refreshModels],
   );
+  const actions = useMemo<StoreActions>(
+    () => ({ dispatch, flushBotPatches, refreshInstances, refreshModels }),
+    [dispatch, flushBotPatches, refreshInstances, refreshModels],
+  );
   const teamsApi = useMemo(() => ({ refreshSections, createGroup }), [refreshSections, createGroup]);
-  return <StoreContext.Provider value={value}><TeamsApiContext.Provider value={teamsApi}>{children}</TeamsApiContext.Provider></StoreContext.Provider>;
+  return <StateSourceContext.Provider value={store}><StoreActionsContext.Provider value={actions}>
+    <StoreContext.Provider value={value}><TeamsApiContext.Provider value={teamsApi}>{children}</TeamsApiContext.Provider></StoreContext.Provider>
+  </StoreActionsContext.Provider></StateSourceContext.Provider>;
 }
 
 export function useStore() {
@@ -3857,7 +3869,15 @@ export function useStore() {
 
 /** Scoped state for an unsaved editor. The parent workspace remains intact. */
 export function BotEditorStore({ value, children }: { value: ReturnType<typeof useStore>; children: ReactNode }) {
-  return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
+  const { state, dispatch, flushBotPatches, refreshInstances, refreshModels } = value;
+  const source = useMemo(() => fixedSource(state), [state]);
+  const actions = useMemo<StoreActions>(
+    () => ({ dispatch, flushBotPatches, refreshInstances, refreshModels }),
+    [dispatch, flushBotPatches, refreshInstances, refreshModels],
+  );
+  return <StateSourceContext.Provider value={source}><StoreActionsContext.Provider value={actions}>
+    <StoreContext.Provider value={value}>{children}</StoreContext.Provider>
+  </StoreActionsContext.Provider></StateSourceContext.Provider>;
 }
 
 // Building a formatter costs far more than formatting with one, and every
