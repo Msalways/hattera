@@ -486,6 +486,12 @@ export function parseConnectorTools(value: unknown): { ok: true; grants: Record<
   return { ok: true, grants };
 }
 
+/** The line a new bot opens its first chat with. It names the bot, so it
+ * is derived from the current name: a rename rewrites it (syncGreeting),
+ * and a chat whose greeting predates the rename is corrected when read. */
+export const botGreeting = (name: string) => `Hi, I'm ${name}. What would you like me to do?`;
+const GREETING = /^Hi, I'm [\s\S]+\. What would you like me to do\?$/;
+
 const BOTS_FILE = join(DATA_DIR, "bots.json");
 const GROUPS_FILE = join(DATA_DIR, "groups.json");
 /** Written once the copies older builds made of a bot's model on its threads
@@ -1561,7 +1567,28 @@ export class Store {
     if (!activeLeafId) activeLeafId = messages.at(-1)?.id ?? null;
     const t = { messages, activeLeafId };
     this.threads.set(threadId, t);
+    // A chat read for the first time since its bot was renamed greets with
+    // the current name. Nobody holds these rows yet, so nothing to announce.
+    const owner = this.bots.find((bot) => bot.threadId === threadId);
+    if (owner) this.syncGreeting(owner, false);
     return t;
+  }
+
+  /** Point the seeded greeting (the first line of the bot's first chat) at
+   * its current name. Only a root bot line in the seed's exact shape is a
+   * greeting; anything the bot or the person said later is left alone. */
+  private syncGreeting(bot: BotRecord, announce = true): void {
+    const first = this.thread(bot.threadId).messages[0];
+    if (!first || first.parentId || first.role !== "bot" || first.kind !== "text" || !GREETING.test(first.text ?? "")) return;
+    const text = botGreeting(bot.name);
+    if (first.text === text) return;
+    if (announce) {
+      this.patchMessage(bot.threadId, first.id, { text });
+      return;
+    }
+    const next = { ...first, text };
+    mdb.updateMessage(bot.threadId, next);
+    this.thread(bot.threadId).messages[0] = next;
   }
 
   messagesFor(threadId: string): Message[] {
@@ -1879,7 +1906,7 @@ export class Store {
       this.appendMessage(bot.threadId, {
         role: "bot",
         kind: "text",
-        text: `Hi, I'm ${name}. What would you like me to do?`,
+        text: botGreeting(name),
       });
     }
     return bot;
@@ -1897,6 +1924,7 @@ export class Store {
         request.newTeams.some((name) => !name) || (request.newTeams.length && !chief.chiefOfStaff)) throw new Error("Invalid reviewed Chief team scope");
     const nextBots = [...this.bots];
     const changed: BotRecord[] = [];
+    const renamed = new Set<string>();
     for (const operation of request.operations) {
       const at = nextBots.findIndex((bot) => bot.id === operation.botId);
       let next: BotRecord;
@@ -1926,6 +1954,7 @@ export class Store {
         if (at < 0) throw new Error("A setup target no longer exists");
         const previous = nextBots[at];
         next = { ...previous, ...operation.fields };
+        if (next.name !== previous.name) renamed.add(next.id);
         if (operation.fields.modelSelection) next.tasks = this.withDefaultModel(previous, operation.fields.modelSelection);
         nextBots[at] = next;
       }
@@ -1953,6 +1982,7 @@ export class Store {
         console.warn(`[bot-folder] could not refresh reviewed setup mirror for ${bot.id}: ${(error as Error).message}`);
       }
       this.emit({ type: "bot", botId: bot.id });
+      if (renamed.has(bot.id)) this.syncGreeting(bot);
     }
     this.emit({ type: "bot", botId: chief.id });
     return result;
@@ -2087,6 +2117,7 @@ export class Store {
     // revocation, so it holds in memory like the others below.
     const toAsk = patch.modelSelection ? (bot.tasks ?? []).filter((task) => task.modelSelection === undefined &&
       this.switchNeedsAsk(id, task.threadId, bot.modelSelection, patch.modelSelection!)) : [];
+    const renamed = patch.name !== undefined && patch.name !== bot.name;
     // Runtime revocations must become effective in memory even when disk is
     // unavailable. Profile edits use the separate atomic path below.
     Object.assign(bot, patch);
@@ -2107,6 +2138,7 @@ export class Store {
       bot.toolScope = nextToolScope;
     } else this.saveBots();
     this.emit({ type: "bot", botId: id });
+    if (renamed) this.syncGreeting(bot);
     return bot;
   }
 
@@ -2132,6 +2164,7 @@ export class Store {
     const bot = this.bot(id);
     if (!bot) return null;
     const next = { ...bot, ...patch };
+    const renamed = next.name !== bot.name;
     if (patch.soul !== undefined) {
       next.soulHash = soulHash(patch.soul);
       next.soulDrift = false;
@@ -2146,6 +2179,7 @@ export class Store {
       }
     }
     this.emit({ type: "bot", botId: id });
+    if (renamed) this.syncGreeting(bot);
     return bot;
   }
 

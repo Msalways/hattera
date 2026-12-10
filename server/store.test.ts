@@ -534,6 +534,59 @@ describe("Store", () => {
     expect(bot.modelSelection).toEqual(selection());
   });
 
+  describe("the greeting follows the bot's current name", () => {
+    const greeting = (name: string) => `Hi, I'm ${name}. What would you like me to do?`;
+    const storedText = (threadId: string) => mdb.readThread(threadId, join(DATA_DIR, "none.json")).messages[0]?.text;
+
+    it("a profile rename rewrites the greeting, durably, and tells clients", () => {
+      const store = new Store(selection);
+      const bot = store.createBot({ name: "Hazel" });
+      const patches: string[] = [];
+      store.onChange((change) => { if (change.type === "message.patch") patches.push(change.message.text ?? ""); });
+      store.patchBotProfile(bot.id, { name: "Pepper" });
+      expect(store.messagesFor(bot.threadId)[0].text).toBe(greeting("Pepper"));
+      expect(storedText(bot.threadId)).toBe(greeting("Pepper"));
+      expect(patches).toEqual([greeting("Pepper")]);
+    });
+
+    it("a runtime patch or a reviewed team setup renames the greeting too", () => {
+      const store = new Store(selection);
+      const bot = store.createBot({ name: "Hazel" });
+      store.patchBot(bot.id, { name: "Pepper" });
+      expect(store.messagesFor(bot.threadId)[0].text).toBe(greeting("Pepper"));
+      const chief = store.createBot({ name: "Chief", section: "Ops" });
+      store.patchBot(chief.id, { chiefOfStaff: true });
+      store.applyTeamSetup({ version: 1, requestId: "setup-rename", botId: chief.id, threadId: chief.threadId,
+        reason: "Requested", createdAt: 1, requesterRevision: "fixture", newTeams: [], operations: [
+          { action: "update", botId: bot.id, fields: { name: "Turnip" } },
+        ] });
+      expect(store.messagesFor(bot.threadId)[0].text).toBe(greeting("Turnip"));
+      expect(storedText(bot.threadId)).toBe(greeting("Turnip"));
+    });
+
+    it("a bot renamed before this fix greets with its current name once its chat is read", () => {
+      const store = new Store(selection);
+      const bot = store.createBot({ name: "Hazel" });
+      const bots = JSON.parse(readFileSync(join(DATA_DIR, "bots.json"), "utf8")) as BotRecord[];
+      writeFileSync(join(DATA_DIR, "bots.json"), JSON.stringify(bots.map((b) => b.id === bot.id ? { ...b, name: "Pepper" } : b)));
+      const reloaded = new Store(selection);
+      expect(reloaded.messagesTail(bot.threadId, 50).messages[0].text).toBe(greeting("Pepper"));
+      expect(storedText(bot.threadId)).toBe(greeting("Pepper"));
+    });
+
+    it("only the seeded greeting changes, never what anyone said later", () => {
+      const store = new Store(selection);
+      const bot = store.createBot({ name: "Hazel" });
+      store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: greeting("Hazel") });
+      const quiet = store.createBot({ name: "Quiet" }, { seedMessages: false });
+      store.appendMessage(quiet.threadId, { role: "user", kind: "text", text: greeting("Quiet") });
+      store.patchBotProfile(bot.id, { name: "Pepper" });
+      store.patchBotProfile(quiet.id, { name: "Hush" });
+      expect(store.messagesFor(bot.threadId).map((m) => m.text)).toEqual([greeting("Pepper"), greeting("Hazel")]);
+      expect(store.messagesFor(quiet.threadId).map((m) => m.text)).toEqual([greeting("Quiet")]);
+    });
+  });
+
   it("clears provider-owned voice ids as one durable mutation", () => {
     const store = new Store(selection);
     const first = store.createBot();
@@ -1909,8 +1962,11 @@ describe("Store change stream", () => {
     store.setResumeCursor(bot.id, "claude", "s1", bot.threadId);
     store.pinTaskCwd(bot.id, bot.threadId, "/private/workspace");
     store.addTaskUsage(bot.id, bot.threadId, { input: 10, output: 5, costUsd: null });
-    expect(events.every((e) => e.type === "bot" && e.botId === bot.id)).toBe(true);
-    expect(events).toHaveLength(7);
+    // The rename also rewrites the greeting, which is a message change.
+    expect(events.filter((e) => e.type === "message.patch")).toHaveLength(1);
+    const botEvents = events.filter((e) => e.type !== "message.patch");
+    expect(botEvents.every((e) => e.type === "bot" && e.botId === bot.id)).toBe(true);
+    expect(botEvents).toHaveLength(7);
     store.deleteBot(bot.id);
     expect(events).toContainEqual({ type: "thread.deleted", threadId: bot.threadId });
     expect(events.at(-1)).toEqual({ type: "bot.deleted", botId: bot.id });
@@ -1945,7 +2001,7 @@ describe("Store change stream", () => {
     });
     removeSecond = store.onChange(() => seen.push("second"));
 
-    store.patchBot(bot.id, { name: "Snapshot" });
+    store.patchBot(bot.id, { title: "Snapshot" });
 
     expect(seen).toEqual(["first", "second"]);
   });
@@ -2493,7 +2549,8 @@ describe("soul", () => {
     const emit = vi.fn();
     store.onChange(emit);
     store.patchBotProfile(bot.id, { name: "Kiwi", soul: "new", lastProfileRequestId: "card" });
-    expect(emit).toHaveBeenCalledTimes(1);
+    // One bot event, then the greeting following the new name.
+    expect(emit.mock.calls.map(([change]) => change.type)).toEqual(["bot", "message.patch"]);
     expect(new Store(selection).bot(bot.id)).toMatchObject({ name: "Kiwi", soul: "new", lastProfileRequestId: "card" });
   });
 
