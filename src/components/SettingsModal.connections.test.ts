@@ -5,9 +5,14 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/lib/i18n";
+import * as stubbedStore from "@/state/store";
 
 const fixture = vi.hoisted(() => ({ config: undefined as import("@/state/store").ConfigStatus | undefined }));
 vi.mock("./DesktopCapabilities", () => ({ useDesktopCapabilities: () => ({ capabilities: {} }) }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/state/store")>(),
   api: vi.fn(),

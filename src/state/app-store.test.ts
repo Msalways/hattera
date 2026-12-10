@@ -97,7 +97,7 @@ describe("useAppSelector", () => {
       dispatch({ type: "error", message: null });
       return createElement("span", null, useAppSelector((state) => state.bots[0]?.name));
     }
-    const container = mount(createElement(BotEditorStore, { value: scoped }, createElement(Name)));
+    const container = mount(createElement(BotEditorStore, { value: scoped, children: createElement(Name) }));
     expect(container.textContent).toBe("Draft");
     expect(scoped.dispatch).toHaveBeenCalledWith({ type: "error", message: null });
   });

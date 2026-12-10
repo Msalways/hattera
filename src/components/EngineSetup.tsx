@@ -13,6 +13,7 @@ import { RefreshEngines } from "./EngineLibrary";
 import { providerAccountForm } from "../../shared/provider-account-setup";
 import { ProviderAccountSetup } from "./ProviderAccountSetup";
 import { ApiKeyRow, OpenCodeProviderKeys } from "./ApiKeys";
+import { useStoreActions } from "@/state/app-store";
 
 type Platform = "darwin" | "win32" | "linux";
 
@@ -192,7 +193,7 @@ async function waitForServerInstall(instanceId: string): Promise<InstanceInfo[]>
 }
 
 export function ServerEngineInstall({ instance, mode }: { instance: InstanceInfo; mode: "install" | "update" }) {
-  const { dispatch, refreshModels } = useStore();
+  const { dispatch, refreshModels } = useStoreActions();
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -308,7 +309,7 @@ export function EngineWarningNotice({
 }
 
 function ManagedEngineSetup({ instance, signInOnly }: { instance: InstanceInfo; signInOnly: boolean }) {
-  const { refreshInstances, refreshModels } = useStore();
+  const { refreshInstances, refreshModels } = useStoreActions();
   const [busy, setBusy] = useState<"install" | "signin" | "complete" | "check" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [flow, setFlow] = useState<{ flowId: string; authorizationUrl: string } | null>(null);
@@ -457,7 +458,7 @@ function apiKeySetup(instance: InstanceInfo): boolean {
 }
 
 function GrokKeyInstead({ className, unframed }: { className?: string; unframed: boolean }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const remote = window.ogb?.remoteClient?.active === true;
   return (
     <div data-engine-setup-key-instead className={cn(!unframed && "rounded-xl border border-hairline/40 bg-control/30 p-3", className)}>
@@ -485,7 +486,7 @@ function GrokKeyInstead({ className, unframed }: { className?: string; unframed:
 /** `configured`: the key is saved, so the card offers to change it instead.
  * A typo'd key still counts as saved, and this is the way back to fix it. */
 function ApiKeyEngineSetup({ instance, className, unframed, configured = false }: { instance: InstanceInfo; className?: string; unframed: boolean; configured?: boolean }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const remote = window.ogb?.remoteClient?.active === true;
   const copy = configured
     ? { title: "engineSetup.apiKey.configuredTitle", description: remote ? "engineSetup.apiKey.configuredRemote" : "engineSetup.apiKey.configuredDescription", action: "engineSetup.apiKey.change" } as const

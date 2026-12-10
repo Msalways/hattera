@@ -15,6 +15,7 @@ import { trialCreditKind, type TrialCreditRefusal } from "../../../shared/trial-
 import type { LocaleKey } from "@/locales";
 import { isProviderSafetyBlock, PROVIDER_SAFETY_GUIDANCE, PROVIDER_SAFETY_HELP_URL } from "../../../shared/provider-safety";
 import { t } from "@/lib/i18n";
+import { useStoreActions } from "@/state/app-store";
 
 /** A failed turn: a real error block with a retry, not a truncated pill.
  *
@@ -136,7 +137,7 @@ const TRIAL_CREDIT_LINE: Record<TrialCreditRefusal, LocaleKey> = {
 /** Used up, gone or too little for this chat: the next step is the person's
  * own AI, in Settings → Engines. Paused: trying again later is. */
 function TrialCreditFailedRow({ kind, onRetry }: { kind: TrialCreditRefusal; onRetry?: () => void }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   if (kind === "paused") return <ErrorRow message={t(TRIAL_CREDIT_LINE[kind])} onRetry={onRetry} />;
   return <ErrorRow message={t(TRIAL_CREDIT_LINE[kind])} action={{ label: t("chat.error.connectOwnAi"), onClick: () => dispatch({ type: "toggleAppSettings", open: true, section: "engines" }) }} />;
 }

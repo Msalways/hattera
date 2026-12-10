@@ -5,11 +5,12 @@ import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ChatGptPlanStatus } from "./ChatGptPlanStatus";
+import { useStoreActions } from "@/state/app-store";
 
 export function AddProviderAccount({ antigravityInstanceId }: { antigravityInstanceId?: string } = {}) {
   const antigravity = antigravityInstanceId !== undefined;
   const label = t(antigravity ? "engineSetup.antigravity.addAccount" : "engineSetup.chatgpt.addAccount");
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const [open, setOpen] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [saving, setSaving] = useState(false);

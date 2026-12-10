@@ -13,6 +13,10 @@ const fixture = vi.hoisted(() => {
 
 vi.mock("@/lib/analytics", () => ({ analyticsEnabled: () => false, setAnalyticsEnabled: vi.fn() }));
 
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/state/store")>();
   return {
@@ -39,6 +43,7 @@ import { SettingsModal } from "./SettingsModal";
 import { ComputerPanel } from "./ComputerPanel";
 import { AccessSection } from "./bot-settings/AccessSection";
 import { useBotSettingsDerived } from "./bot-settings/useBotSettingsDerived";
+import * as stubbedStore from "@/state/store";
 
 function BotAccess({ bot }: { bot: Bot }) {
   return createElement(AccessSection, { bot, derived: useBotSettingsDerived(bot) });

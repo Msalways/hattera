@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { Loader2 } from "lucide-react";
-import { api, useStore, type InstanceInfo } from "@/state/store";
+import { api, type InstanceInfo } from "@/state/store";
 import { providerAccountForm } from "../../shared/provider-account-setup";
 import { t } from "@/lib/i18n";
+import { useStoreActions } from "@/state/app-store";
 
 /** Server account setup uses write-only inputs; existing credentials are never fetched. */
 export function ProviderAccountSetup({ instance }: { instance: InstanceInfo }) {
-  const { dispatch, refreshModels } = useStore();
+  const { dispatch, refreshModels } = useStoreActions();
   const form = providerAccountForm(instance.driverKind, instance.instanceId, instance.accountSetup);
   const [key, setKey] = useState("");
   const [url, setUrl] = useState(instance.accountSetup?.url ?? "");

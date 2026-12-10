@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowDown, ArrowUp, CheckCheck, Folder, MoreHorizontal, Pencil, Plus, X } from "lucide-react";
-import { useStore, type Bot, type BotProject } from "@/state/store";
+import { type Bot, type BotProject } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { useHeldMenuMotion } from "./MenuMotion";
 import { t } from "@/lib/i18n";
+import { useStoreActions } from "@/state/app-store";
 
 const FOLDER_EMOJI = ["📁", "💼", "🏠", "📬", "💡", "🚀", "🎨", "🧪", "📚", "🌱", "⭐", "🛠️"];
 
@@ -81,7 +82,7 @@ export function BotProjectDialog({ bot, project, onClose, onCreated }: {
   onClose: () => void;
   onCreated?: (project: BotProject) => void;
 }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const [name, setName] = useState(project?.name ?? "");
   const [emoji, setEmoji] = useState(project?.emoji ?? "");
   const [choosingIcon, setChoosingIcon] = useState(false);
@@ -180,7 +181,7 @@ export function BotProjectDialog({ bot, project, onClose, onCreated }: {
 
 /** One-click new thread in the current folder. Folder creation lives in the sidebar. */
 export function NewThreadButton({ bot, className, compact = false, onCreated }: { bot: Bot; className?: string; compact?: boolean; onCreated?: () => void }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const projects = bot.projects ?? [];
   const currentProject = projects.find((project) => project.id === bot.tasks?.find((task) => task.threadId === bot.threadId)?.projectId);
   return <button type="button" aria-label={t("task.newShort")} title={currentProject ? t("task.newIn", { name: currentProject.name }) : t("task.newShort")}

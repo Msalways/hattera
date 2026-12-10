@@ -30,6 +30,10 @@ const avatarGroup: Group = { working: false,
 };
 
 
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (original) => {
   const actual = await original<typeof import("@/state/store")>();
   return { ...actual, useStore: () => ({ state: { ...actual.initialState, bots: avatarBots, groups: [avatarGroup] }, dispatch: vi.fn() }) };
@@ -46,6 +50,7 @@ import { GroupView, RoomToolChip } from "./GroupView";
 import { UsageSection } from "./UsageSection";
 import { TeamMapPage } from "./TeamMapPage";
 import { BotInstructionsDialog } from "./BotInstructionsDialog";
+import * as stubbedStore from "@/state/store";
 const render = (component: Parameters<typeof renderToStaticMarkup>[0]) => {
   vi.stubGlobal("window", { ogb: undefined });
   vi.stubGlobal("document", { body: {} });

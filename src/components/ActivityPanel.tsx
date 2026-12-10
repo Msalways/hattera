@@ -7,7 +7,7 @@
 // this only asks for them, and asks again when a turn settles.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ListChecks, RefreshCw, X } from "lucide-react";
-import { useStore, type Bot } from "@/state/store";
+import { type Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { useCaptionChrome } from "@/components/DesktopCapabilities";
 import {
@@ -18,6 +18,7 @@ import {
   type ChipTone,
 } from "@/lib/activity";
 import { listenLiveFrames } from "@/lib/live-events";
+import { useStoreActions } from "@/state/app-store";
 
 const LIMIT = 300;
 
@@ -29,7 +30,7 @@ const TONE_CLASS: Record<ChipTone, string> = {
 };
 
 export function ActivityPanel({ bot }: { bot: Bot }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const { padClass, dragProps } = useCaptionChrome();
   const [rows, setRows] = useState<ActivityRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);

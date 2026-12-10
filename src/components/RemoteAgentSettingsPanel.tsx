@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { Bell, ChevronLeft, ImagePlus, Loader2, Trash2, X } from "lucide-react";
 
-import { useStore, type Bot } from "@/state/store";
+import { type Bot } from "@/state/store";
 import { request } from "@/lib/api";
 import { botRoutes, type BotProfilePatchRequest } from "../../shared/api/bots";
 import { cn } from "@/lib/cn";
@@ -12,6 +12,7 @@ import { BotAvatar } from "./Avatar";
 import { imageAttachmentFromFile } from "@/lib/composer-attachments";
 import { botAvatarUrlFromStoredPath } from "../../shared/bot-avatar";
 import { BOT_PROFILE_LIMITS } from "../../shared/bot-profile";
+import { useStoreActions } from "@/state/app-store";
 
 type RemoteProfilePatch = Pick<BotProfilePatchRequest, "name" | "title" | "description" | "avatarUrl" | "avatarCrop" | "voice" | "speakReplies" | "notifications">;
 
@@ -21,7 +22,7 @@ export function RemoteAgentSettingsPanel({ bot, overlay = false }: {
    * window cannot seat both columns (see App). */
   overlay?: boolean;
 }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   // Docked flush under the Windows caption corner: drop the header 16px.
   const { padClass, dragProps } = useCaptionChrome();
   const [saving, setSaving] = useState(false);

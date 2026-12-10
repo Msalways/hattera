@@ -8,7 +8,7 @@
 // (it scrolls instead), and the buttons ordered least-destructive-last so
 // the primary action sits under your thumb.
 import { memo } from "react";
-import { useStore, type Bot, type Message } from "@/state/store";
+import { type Bot, type Message } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t, tFromServer } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
@@ -19,6 +19,7 @@ import { truncatePathMiddle } from "@/lib/display-format";
 import { outboundSummary } from "@/lib/approval-summary";
 import { reviewedSkillSha256 } from "../../shared/skill-request";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
+import { useStoreActions } from "@/state/app-store";
 
 interface ApprovalLabels {
   [tool: string]: LocaleKey;
@@ -241,7 +242,7 @@ export function PendingApprovalActions({
   bot?: Bot;
   onCancelTurn: () => void;
 }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const ownerOrAdmin = useOwnerOrAdmin();
   const isRoutineRequest = isRoutineApproval(pending);
   const isSkillRequest = isSkillApproval(pending);

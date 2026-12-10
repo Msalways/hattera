@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { Box, ExternalLink, Loader2, Monitor, Plus, RefreshCw, X } from "lucide-react";
-import { api, useStore } from "@/state/store";
+import { api } from "@/state/store";
 import type { TeamComputer } from "../../shared/team-computer";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { appDisplayName } from "@/lib/brand";
+import { useStoreActions } from "@/state/app-store";
 
 const control = "rounded-lg px-3 py-2 text-[12px] text-ink-secondary hover:bg-control hover:text-ink disabled:opacity-40";
 const field = "w-full rounded-lg border border-hairline/60 bg-inset px-3 py-2 text-[12px] text-ink outline-none focus:border-accent";
@@ -21,7 +22,7 @@ export function CanvasComputers({ open, createRequest, drop, sections, onClose, 
   onDropHandled: () => void;
   onChange: (computers: TeamComputer[]) => void;
 }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const [inventory, setInventory] = useState<Inventory | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");

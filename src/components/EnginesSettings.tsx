@@ -23,6 +23,7 @@ import { ProviderAccountSetup } from "./ProviderAccountSetup";
 import { EngineRuntimeRemoval } from "./EngineRuntimeRemoval";
 import { ApiKeyRow, OpenCodeProviderKeys } from "./ApiKeys";
 import type { DetectionPlace, DetectionReport } from "../../shared/routing";
+import { useStoreActions } from "@/state/app-store";
 
 interface ProbeResult {
   ok: boolean;
@@ -239,7 +240,7 @@ function DetectionReportView({ report }: { report: DetectionReport }) {
 }
 
 function EngineRow({ instance }: { instance: InstanceInfo }) {
-  const { refreshInstances } = useStore();
+  const { refreshInstances } = useStoreActions();
   const [open, setOpen] = useState(false);
   const cliMotion = useMenuMotion(open);
   const [switching, setSwitching] = useState(false);

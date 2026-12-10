@@ -36,7 +36,7 @@ export function createAppStore(reducer: (state: AppState, action: Action) => App
       const next = reducer(state, action);
       if (next === state) return;
       state = next;
-      for (const listener of [...listeners]) listener();
+      for (const listener of listeners) listener();
     },
   };
 }
@@ -106,4 +106,11 @@ export function shallowEqual<T>(a: T, b: T): boolean {
   const keysA = Object.keys(a);
   if (keysA.length !== Object.keys(b).length) return false;
   return keysA.every((key) => Object.hasOwn(b, key) && Object.is((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+}
+
+/** The state at the moment of a call, for an event handler that needs more
+ * than the view shows (opening a thread, routing a click). Reading it does
+ * not subscribe, so the view does not re-render for it. */
+export function useGetState(): () => AppState {
+  return useSource().getState;
 }

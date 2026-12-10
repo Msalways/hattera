@@ -5,7 +5,8 @@ import { t } from "@/lib/i18n";
 import { useModalDialog } from "@/hooks/use-modal-dialog";
 import { scheduleLabel } from "@/lib/schedule-label";
 import type { Routine } from "@/lib/routines";
-import { useStore, type Bot, type Group } from "@/state/store";
+import { type Bot, type Group } from "@/state/store";
+import { useStoreActions } from "@/state/app-store";
 
 export function PausedList({
   routines,
@@ -22,7 +23,7 @@ export function PausedList({
   onEdit: (routine: Routine) => void;
   onOpenRoom: (id: string) => void;
 }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const dialogRef = useRef<HTMLDivElement>(null);
   useModalDialog(dialogRef, onClose);
   return (

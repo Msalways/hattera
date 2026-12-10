@@ -1,9 +1,10 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ArrowUpRight, Check, ChevronDown, RefreshCw } from "lucide-react";
-import { useStore, type InstanceInfo } from "@/state/store";
+import { type InstanceInfo } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { InstanceProviderMark } from "./ProviderIcons";
+import { useStoreActions } from "@/state/app-store";
 
 export function engineReady(instance: InstanceInfo): boolean {
   if (instance.driverKind === "clineAgent" || needsConfiguredRoute(instance)) {
@@ -29,7 +30,7 @@ const providers: Record<string, string> = {
 /** One disclosure, not a second settings dialog. Keep its children mounted so
  * closing a card does not abandon an in-progress sign-in or a CLI path draft. */
 export function EngineCard({ instance, children }: { instance: InstanceInfo; children: ReactNode }) {
-  const { refreshInstances } = useStore();
+  const { refreshInstances } = useStoreActions();
   // Installing OpenCode starts its catalog discovery on the server. On small
   // hosts that can finish after the install response, so update the card when
   // the real model list arrives without asking the person to use a terminal.
@@ -104,7 +105,7 @@ export function EngineSections({ instances, renderEngine }: {
 }
 
 export function RefreshEngines() {
-  const { refreshInstances } = useStore();
+  const { refreshInstances } = useStoreActions();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [checked, setChecked] = useState(false);

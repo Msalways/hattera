@@ -34,6 +34,7 @@ import { api, openBotThread, useStore, type Bot } from "@/state/store";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { copyText } from "@/lib/copy-text";
 import { t } from "@/lib/i18n";
+import { useStoreActions } from "@/state/app-store";
 
 export function relativeTime(at?: number) {
   if (!at) return "Never";
@@ -213,7 +214,7 @@ export function webhookActivity(webhook: WebhookTrigger, webhookAttempts: Webhoo
  * page's Webhooks tab and the Triggers pop-up. `copy: "link"` puts the
  * private URL itself on the clipboard; the default is the terminal command. */
 export function useWebhookActions() {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const [credentials, setCredentials] = useState<Record<string, WebhookCredential>>(() =>
     loadWebhookCredentials(webhookCredentialStore()),
   );

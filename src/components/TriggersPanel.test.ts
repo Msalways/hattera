@@ -30,6 +30,10 @@ vi.mock("react", async (original) => {
   };
 });
 vi.mock("@/lib/thread-preferences", () => ({ useShowThreads: () => fixture.showThreads }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (importOriginal) => ({
   openBotThread: (await importOriginal<typeof import("@/state/store")>()).openBotThread,
   api: fixture.api,
@@ -48,6 +52,7 @@ vi.mock("@/state/store", async (importOriginal) => ({
 }));
 vi.mock("@/components/Avatar", () => ({ BotAvatar: ({ bot }: { bot: Bot }) => createElement("span", { "data-avatar": bot.id }) }));
 import { TRIGGER_SOURCES, TriggersPanel, triggerInput } from "./TriggersPanel";
+import * as stubbedStore from "@/state/store";
 
 const CREDENTIALS = 0;
 const SOURCE = 5;

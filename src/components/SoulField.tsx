@@ -10,9 +10,10 @@ import { BOT_PROFILE_LIMITS } from "../../shared/bot-profile";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { firstSentence, soulPatchFor, utf8Bytes } from "@/lib/soul";
-import { useStore, type Bot } from "@/state/store";
+import { type Bot } from "@/state/store";
 import { useBotEditor } from "./bot-settings/BotEditorContext";
 import { inputCls } from "./bot-settings/field";
+import { useStoreActions } from "@/state/app-store";
 
 type SoulRead = { soul: string; revision: string; bytes: number; limit: number; file: string; drift: boolean; fileText?: string };
 
@@ -27,7 +28,7 @@ export function SoulField({
    * and drift banner, without the mono font and the every-turn note. */
   simple?: { label: string; placeholder: string };
 }) {
-  const { dispatch, flushBotPatches } = useStore();
+  const { dispatch, flushBotPatches } = useStoreActions();
   const { request: api } = useBotEditor();
   const limit = BOT_PROFILE_LIMITS.soul;
   const [draft, setDraft] = useState(bot.soul ?? "");

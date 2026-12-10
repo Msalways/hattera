@@ -27,6 +27,7 @@ import { hintSeenPatch, type WelcomeViewer } from "@/lib/onboarding";
 import type { LocaleKey } from "@/locales";
 import type { Routine } from "@/lib/routines";
 import { api, useStore } from "@/state/store";
+import { useStoreActions } from "@/state/app-store";
 
 const TITLE: Record<CloudSetupStep, LocaleKey> = {
   cloud: "cloudSetup.cloud.title", job: "cloudSetup.job.title", engine: "cloudSetup.engine.title", plan: "cloudSetup.plan.title", move: "cloudSetup.move.title",
@@ -62,7 +63,7 @@ function nextRunLabel(at: number | null, now = Date.now()): string | null {
  * so the first result need not wait for the schedule. Seen once, in the
  * session that finished it; it leaves by itself after a while. */
 function CloudReady({ routine, onDone }: { routine?: Routine; onDone: () => void }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const [motion, setMotion] = useState<{ kind: MausMotion; key: number }>({ kind: "none", key: 0 });
   const [leaving, setLeaving] = useState(false);
   const [run, setRun] = useState<"idle" | "starting" | "started" | "failed">("idle");

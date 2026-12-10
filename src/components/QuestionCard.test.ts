@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import type { Bot, Message } from "@/state/store";
 import type { AskQuestion, QuestionRequestCardData } from "../../shared/ask-question";
 import { formatQuestionAnswers } from "../../shared/ask-question";
+import * as stubbedStore from "@/state/store";
 
 // The card dispatches its answer through the store, and the store module
 // touches window/localStorage at import time — same shape as
@@ -15,6 +16,10 @@ const fixture = vi.hoisted(() => {
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
   return { dispatch: vi.fn() };
 });
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/state/store")>()),
   useStore: () => ({ state: {}, dispatch: fixture.dispatch }),

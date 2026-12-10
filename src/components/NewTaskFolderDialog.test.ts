@@ -6,8 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/lib/i18n";
 import type { Bot } from "@/state/store";
 import { NewTaskFolderDialog } from "./NewTaskFolderDialog";
+import * as stubbedStore from "@/state/store";
 
 const dispatch = vi.hoisted(() => vi.fn());
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", () => ({ useStore: () => ({ dispatch }) }));
 const bot = { id: "bot", threadId: "old-thread", name: "Pepper", cwd: "/projects/default",
   projects: [{ id: "project", name: "Project" }],

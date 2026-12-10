@@ -10,10 +10,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Group } from "@/state/store";
 import { serveFakeApi } from "@/testing/fake-api";
 import type { RoomThreadView } from "../../shared/routing";
+import * as stubbedStore from "@/state/store";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const fixture = vi.hoisted(() => ({ dispatch: vi.fn(), calls: [] as Array<{ path: string; method: string; body: unknown }> }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/state/store")>(),
   useStore: () => ({ state: { bots: [], groups: [], pendingQueued: {} }, dispatch: fixture.dispatch }),

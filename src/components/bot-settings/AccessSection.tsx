@@ -33,6 +33,7 @@ import {
 import { inputCls } from "./field";
 import type { ConnectorScope, ConnectorScopes } from "../../../shared/connector-scopes";
 import type { useBotSettingsDerived } from "./useBotSettingsDerived";
+import { useStoreActions } from "@/state/app-store";
 
 /** Where a bot's shell tools run. Set per bot; each task pins its own copy
  * on its first turn (the server does the pinning — Claude keeps sessions
@@ -121,7 +122,7 @@ function WorkingFolder({ bot }: { bot: Bot }) {
  * (the pre-existing behavior); the first switch flip writes an explicit
  * list so later additions in Plugins do not silently reach this bot. */
 function McpServersCard({ bot, patch }: { bot: Bot; patch: (patch: { mcpServers: string[] | null }) => void }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const { servers, error, refresh } = useMcpServers();
   const mounted = new Set((servers ? mcpServersForBot(servers, bot.mcpServers) : []).map((server) => server.name));
   const usesAll = bot.mcpServers == null;

@@ -14,6 +14,7 @@ import { toolPlace, type EffectivePlace } from "@/lib/place";
 import { t } from "@/lib/i18n";
 import { type ToolTurnState } from "@/lib/tool-rows";
 import { useChatRows } from "./rows";
+import { useStoreActions } from "@/state/app-store";
 
 /** Who wrote a relayed line and how it arrived, above the bubble — the
  * same shape as a room's cluster label. Looked up by id, then by name for
@@ -95,7 +96,7 @@ export function RoutineRunRow({ message, botId }: { message: Message; botId: str
 
 /** A conversation with nothing in it yet: who it is with, and a prompt. */
 export function EmptyChat({ bot }: { bot: Bot }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const advanced = useAdvancedMode();
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-center">

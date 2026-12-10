@@ -8,11 +8,12 @@
 import { useRef, useState } from "react";
 import { identifyEmail, track } from "@/lib/analytics";
 import { t } from "@/lib/i18n";
-import { api, useStore } from "@/state/store";
+import { api } from "@/state/store";
 import { inputClass, PrimaryButton, QuietButton, staggerIndex, type BeatProps } from "./shared";
+import { useStoreActions } from "@/state/app-store";
 
 export function HelloBeat({ onNext, onSkip, hosted = false }: BeatProps & { hosted?: boolean }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const pending = useRef(false);

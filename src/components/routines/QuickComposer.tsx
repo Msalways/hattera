@@ -5,9 +5,10 @@ import type { CalendarCall, CalendarCallInput } from "@/lib/calendar-calls";
 import { cn } from "@/lib/cn";
 import { niceDate, niceTime } from "@/lib/schedule-label";
 import type { Routine, RoutineInput } from "@/lib/routines";
-import { api, useStore, type Bot } from "@/state/store";
+import { api, type Bot } from "@/state/store";
 import type { EventKind, EventSeed } from "./calendar-model";
 import { BotPicker } from "./editor-pickers";
+import { useStoreActions } from "@/state/app-store";
 
 export function QuickComposer({
   seed,
@@ -26,7 +27,7 @@ export function QuickComposer({
   onSavedRoutine: (routine: Routine) => void;
   onSavedCall: (call: CalendarCall) => void;
 }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const [kind, setKind] = useState<EventKind>(routinesOnly ? "routine" : seed.kind);
   const [name, setName] = useState(seed.name ?? "");
   const [description, setDescription] = useState(seed.description ?? "");

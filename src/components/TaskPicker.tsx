@@ -19,6 +19,7 @@ import { attentionJumpAction, attentionOwnerName, AttentionThreadRows, crossBotA
 import { formatUpdatedAt, orderedThreadList, threadByline, threadRecency, threadUpdatedLabel, useRelativeNow } from "./SidebarThreadRow";
 import { ClosedThreadList, NewTaskSheet, roomThreadFields, ThreadKindChip } from "./TaskCardPanel";
 import type { RoomThreadKind } from "../../shared/routing";
+import { useStoreActions } from "@/state/app-store";
 
 /** Click-to-switch used to close this menu immediately, which unmounted the
  * row before a double-click (or right-click) could start a rename. Linger
@@ -518,7 +519,7 @@ export function TaskPicker({ bot }: { bot: Bot }) {
 /** The same task affordance in a channel. DMs never render it because their
  * transcript is the private bot-to-bot exchange rather than user work. */
 export function GroupTaskPicker({ group }: { group: Group }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   // Task threads (phase 1b): each task carries its kind and status only
   // while the server has them on; closed threads are listed apart.
   const { tasks, closed, recorded } = useMemo(() => {

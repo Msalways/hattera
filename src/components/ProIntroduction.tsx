@@ -6,11 +6,12 @@
 import { useEffect, useState } from "react";
 import { Cloud, Crown } from "lucide-react";
 import type { CloudAccountState } from "../../electron/cloud-account.mjs";
-import { CLOUD_LINK_SETTINGS, useStore } from "@/state/store";
+import { CLOUD_LINK_SETTINGS } from "@/state/store";
 import { openExternalLink, PRICING_URL, withSource } from "@/lib/app-links";
 import { buyOfferAllowed, cloudPlanLine, cloudPlanView, moneyBackLine, offerTrialDays, usd, type CloudPlanView } from "@/lib/cloud-plan";
 import { useCloudOffer } from "@/lib/use-cloud-offer";
 import { t } from "@/lib/i18n";
+import { useStoreActions } from "@/state/app-store";
 
 /** Only someone signed out, or verified as signed in with no plan, no Cloud
  * and no payment being linked, is ever offered a plan (src/lib/cloud-plan.ts). */
@@ -37,7 +38,7 @@ export function useCloudPlan(): { view: CloudPlanView; account: CloudAccountStat
  * or one this app cannot check right now) sees that plan here instead, and
  * the way to it. */
 export function ProSettingsCard() {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const plan = useCloudPlan();
   const offering = plan !== null && buyOfferAllowed(plan.view);
   const offer = useCloudOffer(offering, plan?.account?.offer);
