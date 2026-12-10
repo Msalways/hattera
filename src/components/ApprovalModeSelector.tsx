@@ -77,11 +77,13 @@ export function approvalModeSelectionRequiresLocalDesktop(
   return currentMode === "custom" && !trustedModesAvailable;
 }
 
-/** How much this bot may do on its own, shown beside the composer with the
- * current mode as its icon. Opens a menu that lists every available mode with
- * its label and description and returns the chosen mode to the caller. Compact
- * (icon-only) by default; `wide` renders the labeled variant used on bot
- * settings. */
+/** How much this bot may do on its own, shown beside the composer as a chip
+ * with the current mode's icon and short name (amber for Full access). Opens
+ * a menu that lists every mode the provider supports with its label and
+ * description and returns the chosen mode to the caller. A mode this window
+ * cannot grant (Full access and Custom need the packaged desktop app) stays
+ * listed, greyed, with that reason. `wide` renders the full-width variant
+ * used on bot settings. */
 export function ApprovalModeSelector({
   approvalMode,
   autoApprove,
@@ -129,7 +131,10 @@ export function ApprovalModeSelector({
   const current = approvalModeOptionsFor(driverKind).find((option) => option.mode === mode)
     ?? allOptions.find((option) => option.mode === mode)
     ?? allOptions[0];
-  const visibleOptions = approvalModeOptionsFor(driverKind, trustedModesAvailable);
+  // Every mode the provider supports is listed; the ones this window cannot
+  // grant are greyed with their reason rather than hidden (QW-5).
+  const visibleOptions = approvalModeOptionsFor(driverKind);
+  const grantable = new Set(approvalModeOptionsFor(driverKind, trustedModesAvailable).map((option) => option.mode));
   const requiresLocalDesktop = approvalModeSelectionRequiresLocalDesktop(
     mode,
     trustedModesAvailable,
@@ -179,12 +184,15 @@ export function ApprovalModeSelector({
         aria-expanded={open}
         aria-label={t("approvalMode.triggerAria", { mode: current.label, provider: providerName })}
         disabled={triggerDisabled}
-        title={disabled ? t("approvalMode.busy") : wide ? undefined : current.chip}
+        title={disabled ? t("approvalMode.busy") : wide ? undefined : current.label}
         onClick={() => setOpen((value) => !value)}
         className={cn(
           wide
             ? "flex h-10 w-full items-center justify-between rounded-lg border border-hairline/40 bg-inset px-3.5 text-[13px] text-ink hover:bg-raised"
-            : "flex size-8 shrink-0 items-center justify-center rounded-full text-ink-secondary hover:bg-control hover:text-ink",
+            : cn("flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[13px] transition-colors",
+              mode === "full"
+                ? "border-warning/40 bg-warning/10 text-warning hover:bg-warning/15"
+                : "border-hairline/20 text-ink-secondary hover:bg-control hover:text-ink"),
           triggerDisabled && "cursor-not-allowed opacity-45 hover:bg-transparent hover:text-ink-secondary",
         )}
       >
@@ -194,7 +202,10 @@ export function ApprovalModeSelector({
             <span className="truncate">{current.label}</span>
           </span>
         ) : (
-          <CurrentIcon size={16} className="shrink-0 opacity-80" />
+          <>
+            <CurrentIcon size={14} aria-hidden className="shrink-0 opacity-80" />
+            <span>{current.chip}</span>
+          </>
         )}
         {wide && <span aria-hidden className="text-[11px] text-ink-secondary">⌄</span>}
       </button>
@@ -228,26 +239,30 @@ export function ApprovalModeSelector({
             {visibleOptions.map((option) => {
               const selected = option.mode === mode;
               const Icon = option.Icon;
+              const needsLocal = !grantable.has(option.mode);
+              const trusted = option.mode === "full" || option.mode === "custom";
+              const unavailable = modesDisabled || needsLocal || (busy && trusted);
               return (
                 <Fragment key={option.mode}>
                   <button
                     type="button"
                     role="menuitemradio"
                     aria-checked={selected}
-                    disabled={modesDisabled || (busy && (option.mode === "full" || option.mode === "custom"))}
+                    disabled={unavailable}
                     title={
                       disabled ? t("approvalMode.busy")
-                        : busy && (option.mode === "full" || option.mode === "custom") ? t("approvalMode.busyTrusted")
-                          : requiresLocalDesktop ? t("approvalMode.customLocalOnly") : undefined
+                        : requiresLocalDesktop ? t("approvalMode.customLocalOnly")
+                          : needsLocal ? t("approvalMode.needsLocal")
+                            : busy && trusted ? t("approvalMode.busyTrusted") : undefined
                     }
                     onClick={() => {
-                      if (modesDisabled || (busy && (option.mode === "full" || option.mode === "custom"))) return;
+                      if (unavailable) return;
                       onSelect(option.mode);
                       setOpen(false);
                     }}
                     className={cn(
                       "flex items-start gap-3 px-4 py-3 text-left hover:bg-raised-hover",
-                      (modesDisabled || (busy && (option.mode === "full" || option.mode === "custom"))) && "cursor-not-allowed opacity-45 hover:bg-transparent",
+                      unavailable && "cursor-not-allowed opacity-45 hover:bg-transparent",
                     )}
                   >
                     <Icon size={18} className="mt-0.5 shrink-0 opacity-80" />
@@ -259,6 +274,9 @@ export function ApprovalModeSelector({
                       <span className="text-[12.5px] leading-snug text-ink-secondary">
                         {option.description}
                       </span>
+                      {needsLocal && !requiresLocalDesktop && (
+                        <span className="text-[12px] font-medium leading-snug text-ink-secondary">{t("approvalMode.needsLocal")}</span>
+                      )}
                     </span>
                   </button>
                   {option.mode === "full" && allowlistAction}
@@ -266,13 +284,11 @@ export function ApprovalModeSelector({
               );
             })}
             {!visibleOptions.some((option) => option.mode === "full") && allowlistAction}
-            {!trustedModesAvailable && (trustedModesNotice || driverKind === "codex" || driverKind === "antigravityAgent" || requiresLocalDesktop) && (
+            {/* Each greyed mode carries its own reason; the footer is left
+                for a caller's notice and for a Custom bot locked whole. */}
+            {!trustedModesAvailable && (trustedModesNotice || requiresLocalDesktop) && (
               <div className="border-t border-hairline/20 px-4 py-2.5 text-[11.5px] leading-snug text-ink-secondary">
-                {trustedModesNotice ?? (requiresLocalDesktop
-                  ? t("approvalMode.customLocalOnlyDot")
-                  : driverKind === "antigravityAgent"
-                    ? t("approvalMode.antigravityLocalOnly")
-                    : t("approvalMode.trustedLocalOnly"))}
+                {trustedModesNotice ?? t("approvalMode.customLocalOnlyDot")}
               </div>
             )}
           </div>

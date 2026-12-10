@@ -105,20 +105,20 @@ describe("approval mode selector", () => {
     expect(approvalModeOptionsFor("customAgent").map((option) => option.mode)).toEqual(["ask", "auto"]);
   });
 
-  it("hides trusted modes when the packaged desktop bridge is unavailable", () => {
+  it("leaves out trusted modes from the grantable list when the packaged desktop bridge is unavailable", () => {
     expect(approvalModeOptionsFor("codex", false).map((option) => option.mode)).toEqual([
       "ask",
       "auto",
     ]);
   });
 
-  it("keeps the composer trigger icon-only and the settings trigger labeled", () => {
+  it("labels the composer chip with the mode's short name and the settings trigger with its full name", () => {
     const compact = renderToStaticMarkup(createElement(ApprovalModeSelector, {
       approvalMode: "full", providerName: "Grok", driverKind: "grokAgent", onSelect: () => {},
     }));
     expect(compact).toContain('aria-label="Full access for Grok"');
     expect(compact).toContain('title="Full access"');
-    expect(compact).not.toMatch(/<span class="truncate">Full access<\/span>/);
+    expect(compact).toMatch(/<span>Full access<\/span>/);
     const settings = renderToStaticMarkup(createElement(ApprovalModeSelector, {
       approvalMode: "full", providerName: "Grok", driverKind: "grokAgent", onSelect: () => {}, wide: true,
     }));
