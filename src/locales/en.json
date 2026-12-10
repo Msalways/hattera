@@ -4088,6 +4088,8 @@
   "canvas.bot": "Bot",
   "canvas.openChat": "Open chat",
   "canvas.openBotChat": "Open chat with {name}",
+  "canvas.openBotWork": "Open {name}'s work",
+  "canvas.botSettings": "Settings",
   "canvas.region": "Team canvas",
   "canvas.teamRegion": "{name} team",
   "canvas.botComputer": "Computer for {name}",

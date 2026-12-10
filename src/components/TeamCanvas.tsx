@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ArrowRight, BookOpen, Brain, Crown, MessageCircle, Minus, Monitor, MoreHorizontal, Pencil, Plus, Trash2, Users } from "lucide-react";
-import { api, openBot, useStore, type Bot } from "@/state/store";
+import { ArrowRight, BookOpen, Brain, Crown, Minus, Monitor, MoreHorizontal, Pencil, Plus, Settings, Trash2, Users } from "lucide-react";
+import { api, openBot, openBotThread, useStore, type Bot } from "@/state/store";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
-import { teamMapStatus, type TeamMapSection } from "@/lib/team-map";
+import { teamMapLiveThread, teamMapStatus, type TeamMapSection } from "@/lib/team-map";
 import { COMPUTER_DRAG_TYPE, fitTeams, layoutTeams, orderBots, parseBotOrders, parsePositions, reorderBot, zoomAt, type Point, type View } from "@/lib/team-canvas";
 import { BotAvatar } from "./Avatar";
 import { InstanceProviderMark, ProviderMark } from "./ProviderIcons";
@@ -20,7 +20,10 @@ type Gesture = {
 const iconButton = "flex size-9 shrink-0 items-center justify-center rounded-lg text-ink-secondary hover:bg-control hover:text-ink focus-visible:outline-2 focus-visible:outline-accent";
 const menuButton = "flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-[12px] text-ink-secondary hover:bg-control hover:text-ink";
 
-function BotCard({ bot, selected, moving, connected, onComputer, onArrange }: {
+/** One bot on the map. The card opens the bot's live work (the thread
+ * waiting on the person, else the one working, else the bot as its row
+ * opens it); the gear opens its settings. */
+export function BotCard({ bot, selected, moving, connected, onComputer, onArrange }: {
   bot: Bot;
   selected: boolean;
   moving: boolean;
@@ -35,8 +38,12 @@ function BotCard({ bot, selected, moving, connected, onComputer, onArrange }: {
   const model = instance?.models.options.find((item) => item.id === bot.modelSelection.model)?.label ?? bot.modelSelection.model;
   return <article className={cn("relative h-[126px] w-[236px] shrink-0 rounded-xl border bg-card shadow-sm transition-colors",
     selected ? "border-accent/60 ring-1 ring-accent/15" : connected ? "border-accent/40" : "border-hairline/50 hover:border-ink-secondary/40", moving && "opacity-35")}>
-    <button data-bot-id={bot.id} aria-label={t("canvas.editBot", { name: bot.name })}
-      onClick={() => dispatch({ type: "toggleSettings", botId: bot.id, section: "identity", open: true })}
+    <button data-bot-id={bot.id} aria-label={t("canvas.openBotWork", { name: bot.name })}
+      onClick={() => {
+        const live = teamMapLiveThread(bot);
+        if (live) openBotThread(dispatch, bot, live, showThreads);
+        else openBot(dispatch, bot, showThreads);
+      }}
       title={onArrange ? t("canvas.reorderHint") : undefined}
       onKeyDown={(event) => {
         if (!onArrange || !event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
@@ -52,8 +59,6 @@ function BotCard({ bot, selected, moving, connected, onComputer, onArrange }: {
       </span>
     </button>
     <div className="flex h-[43px] items-center gap-1 border-t border-hairline/30 px-2">
-      <button className={cn(iconButton, "size-8")} aria-label={t("canvas.openBotChat", { name: bot.name })} title={t("canvas.openChat")}
-        onClick={() => openBot(dispatch, bot, showThreads)}><MessageCircle size={13} /></button>
       {status.tone !== "idle" && <span className="flex items-center gap-1.5 text-[10px] text-ink-secondary" title={status.label}>
         <span className={cn("size-1.5 rounded-full", status.tone === "success" ? "bg-success" : status.tone === "warning" ? "bg-warning" : status.tone === "danger" ? "bg-danger" : "bg-ink-secondary/35")} />
         {status.label}
@@ -68,6 +73,8 @@ function BotCard({ bot, selected, moving, connected, onComputer, onArrange }: {
           : <ProviderMark driverKind="" size={13} />}</span>
         <span className="truncate">{model || t("canvas.defaultModel")}</span>
       </button>
+      <button className={cn(iconButton, "size-8")} aria-label={t("canvas.editBot", { name: bot.name })} title={t("canvas.botSettings")}
+        onClick={() => dispatch({ type: "toggleSettings", botId: bot.id, section: "identity", open: true })}><Settings size={13} /></button>
     </div>
   </article>;
 }
