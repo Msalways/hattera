@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useAdvancedMode } from "@/lib/interface-mode";
-import { Bug, Copy, Crown, Download, Gauge, ListChecks, MoreHorizontal, Pin, Search, X } from "lucide-react";
+import { Bug, Copy, Crown, Download, Gauge, ListChecks, MoreHorizontal, Pin, Search, SlidersHorizontal, X } from "lucide-react";
 import { contextChip, contextDetail, contextShare, costCaption, formatUsd, hasFiniteCost, lastTurnDetail, usageChip, usageDetail } from "@/lib/usage";
 import { useStore, type Bot, type Message, type AppState } from "@/state/store";
 import { peerLine } from "@/lib/peer-message";
@@ -195,5 +195,55 @@ export function ChatHeaderMenu({ bot, messages, findOpen, onFind }: {
         </span>
       )}
     />
+  );
+}
+
+/** The header's chips (model, usage, live call, computer). From md up they
+ * sit in the row. On a phone the row keeps only the bot's face and name and
+ * two buttons (QW-4): the chips wait behind this toggle and open as a small
+ * panel under it, closed by a click outside or Escape. */
+export function HeaderChips({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const id = useId();
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: MouseEvent) => { if (!ref.current?.contains(event.target as Node)) setOpen(false); };
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("mousedown", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+  return (
+    <div ref={ref} className="relative flex items-center">
+      <button
+        type="button"
+        data-chathead-overflow
+        aria-expanded={open}
+        aria-controls={id}
+        aria-label={t("chat.header.moreControls")}
+        title={t("chat.header.moreControls")}
+        onClick={() => setOpen((value) => !value)}
+        className={cn("rounded-md p-1.5 hover:bg-raised md:hidden", open ? "text-accent" : "text-ink-secondary hover:text-ink")}
+      >
+        <SlidersHorizontal size={18} />
+      </button>
+      <div
+        id={id}
+        data-chathead-chips
+        data-open={open ? "" : undefined}
+        className={cn(
+          "flex items-center gap-2",
+          open
+            ? "max-md:absolute max-md:right-0 max-md:top-full max-md:z-40 max-md:mt-2 max-md:flex-col max-md:items-stretch max-md:rounded-xl max-md:border max-md:border-hairline/40 max-md:bg-panel max-md:p-2 max-md:shadow-xl"
+            : "max-md:hidden",
+        )}
+      >
+        {children}
+      </div>
+    </div>
   );
 }

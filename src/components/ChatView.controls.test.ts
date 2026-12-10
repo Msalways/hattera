@@ -401,6 +401,27 @@ describe("thread control placement", () => {
     expect(controls[1].split(" ")).toEqual(expect.arrayContaining(["shrink-0", "@max-[30rem]/chathead:ml-auto", "@max-[30rem]/chathead:flex-wrap"]));
   });
 
+  // QW-4: at phone width (below md) the header is one row: the menu button,
+  // the bot's face and name, then two buttons. The model and usage chips
+  // (and the computer) wait behind one overflow toggle instead of crowding
+  // the row, and no brand logo sits under them.
+  it("puts the header's chips behind one overflow toggle on a phone, keeping the bot's name", () => {
+    const markup = renderToStaticMarkup(createElement(ChatView, { bot: { ...bot, busy: false } }));
+    expect(markup).not.toContain("hattera-mobile-brand");
+    const identity = markup.slice(markup.indexOf("data-chathead-identity"), markup.indexOf("data-chathead-controls"));
+    expect(identity).toContain(">Pepper<");
+    const toggle = /<button[^>]*data-chathead-overflow[^>]*>/.exec(markup)?.[0] ?? "";
+    expect(toggle).toContain('aria-expanded="false"');
+    expect(toggle).toContain('aria-label="Model, usage and computer"');
+    expect(toggle).toMatch(/class="[^"]*\bmd:hidden\b/);
+    const chips = /<div[^>]*data-chathead-chips[^>]*class="([^"]*)"/.exec(markup)!;
+    expect(chips[1].split(" ")).toContain("max-md:hidden");
+    const chipsAt = markup.indexOf("data-chathead-chips");
+    expect(markup.indexOf("data-test-model-control")).toBeGreaterThan(chipsAt);
+    expect(markup.indexOf('data-testid="chat-usage-entry"')).toBeGreaterThan(chipsAt);
+    expect(markup.indexOf('data-testid="chat-more"')).toBeGreaterThan(-1);
+  });
+
   it("keeps the Chief of Staff badge on one line instead of stacking a word per line", () => {
     // #1871: the badge shrank with the name and wrapped "Chief / of / Staff",
     // taller than the header row.

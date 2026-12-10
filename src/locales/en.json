@@ -1609,6 +1609,7 @@
   "chat.export.copyFailed": "Copy failed — try download",
   "chat.export.download": "Download as .md",
   "chat.usage.menu": "Usage",
+  "chat.header.moreControls": "Model, usage and computer",
   "chat.conversationWith": "Conversation with {name}",
   "chat.showEarlier": "Show earlier messages ({count} more)",
   "chat.loadEarlier": "Load earlier messages",

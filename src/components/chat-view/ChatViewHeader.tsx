@@ -1,4 +1,3 @@
-import { brand } from "@/lib/brand";
 import { Monitor } from "lucide-react";
 import { api, openNotificationTarget, openThread } from "@/state/store";
 import { BotAvatar } from "../Avatar";
@@ -12,7 +11,7 @@ import { ChatUsageEntry } from "../ChatUsageDetails";
 import { LiveCallChip } from "../LiveCallPill";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
-import { CHATHEAD_PILL, ChatHeaderMenu, PinnedBanner, chiefOfStaffBadge } from "./ChatHeaderParts";
+import { CHATHEAD_PILL, ChatHeaderMenu, HeaderChips, PinnedBanner, chiefOfStaffBadge } from "./ChatHeaderParts";
 import { NextRequestStrip } from "./ChatStrips";
 import type { ChatViewController } from "./useChatViewController";
 
@@ -45,7 +44,6 @@ export function renderChatViewHeader(s: ChatViewController) {
           when room is short it takes it from the empty side, which slides
           the name left rather than under the controls. */}
       <div data-chathead-row className="flex items-center justify-between @max-[30rem]/chathead:flex-wrap @max-[30rem]/chathead:gap-y-1 @min-[30rem]/chathead:grid @min-[30rem]/chathead:grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(max-content,1fr)]">
-      {!window.ogb?.platform && <div className="hattera-mobile-brand"><img src={brand().logo ?? "/hattera-mark.svg"} alt="" /><span>{brand().name}</span></div>}
       <div data-chathead-identity className="flex min-w-0 items-center gap-2 @max-[30rem]/chathead:basis-full @min-[30rem]/chathead:col-start-2 @min-[30rem]/chathead:justify-self-center" style={headerNoDragStyle}>
         {/* The bot as one pill, the same shape as the model chip across the
             header: avatar and name together, opening the bot's settings.
@@ -127,6 +125,7 @@ export function renderChatViewHeader(s: ChatViewController) {
         style={controlsShiftStyle}
       >
         {/* Stop lives once, in the composer beside the message box (QW-7). */}
+        <HeaderChips>
         {!remoteClient && <ModelPicker key={bot.threadId} bot={bot} threadId={bot.threadId} />}
         <ChatUsageEntry bot={bot} instances={state.instances} />
         {/* below md the sidebar (and its Live call pill) is hidden */}
@@ -142,6 +141,7 @@ export function renderChatViewHeader(s: ChatViewController) {
         >
           <Monitor size={18} />
         </button>
+        </HeaderChips>
         {/* Keep threads reachable even when the sidebar is collapsed.
             Less frequent actions share one menu. */}
         <ChatHeaderMenu key={`menu:${bot.threadId}`} bot={bot} messages={messages} findOpen={findOpen} onFind={() => setFindOpen((open) => !open)} />
