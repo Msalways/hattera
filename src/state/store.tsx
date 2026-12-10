@@ -3461,7 +3461,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         });
       });
     // The Live call snapshot is fire-and-forget: a server without the route
-    // answers 404, and the catch keeps that silent — a running call still
+    // answers 404, and the catch keeps that silent: a running call still
     // arrives moments later over the SSE `live.call` frame, so this is only
     // for the case where one was already live before this window connected.
     // Applied only if no live.call frame lands while it is out (a frame is
