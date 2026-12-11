@@ -8,8 +8,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { StoreProvider, api, type Bot } from "@/state/store";
 import { BotEditorContext } from "./BotEditorContext";
+import * as stubbedStore from "@/state/store";
 
 const fixture = vi.hoisted(() => ({ bots: [] as Bot[] }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/state/store")>();
   return { ...original, useStore: () => ({ state: { ...original.initialState, bots: fixture.bots }, dispatch: vi.fn() }) };
@@ -31,7 +36,7 @@ const CHIEF_COPY = "Chief-proposable";
 const OWNER_COPY = "Owner-only";
 
 function makeBot(overrides: Partial<Bot> = {}): Bot {
-  return {
+  return { avatarUrl: null, createdAt: 0,
     id: "bot-1",
     threadId: "thread-1",
     name: "Scout",

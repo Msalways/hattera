@@ -2,14 +2,16 @@
 // editor and central logs, so a routine never has a competing detail page.
 import { CalendarClock, FileText, Plus } from "lucide-react";
 import { useState } from "react";
-import { useStore, type Bot } from "@/state/store";
+import { type Bot } from "@/state/store";
 import type { Routine, RoutineRun, RoutineRunOn } from "@/lib/routines";
 import { t } from "@/lib/i18n";
 import { RoutineEditor } from "../RoutinesPage";
 import { RoutineList } from "../routines/RoutineList";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 export function RoutinesSection({ bot, routines, runs, defaultRunOn }: { bot: Bot; routines: Routine[]; runs: RoutineRun[]; defaultRunOn?: RoutineRunOn }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ routinesLoadState: store.routinesLoadState }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const [editing, setEditing] = useState<Routine | "new" | null>(null);
   return <div className="flex flex-col gap-4">
     <div className="rounded-xl bg-card p-4">

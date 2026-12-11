@@ -17,12 +17,11 @@ import { SKINS, type SkinId } from "@/lib/skins";
 import { StoreProvider, type Bot } from "@/state/store";
 import "./styles.css";
 
-const PREVIEW_BOT = {
-  id: "preview-bot",
-  name: "Maus",
-  color: "green",
-  soul: "",
-} as unknown as Bot;
+const PREVIEW_BOT: Bot = {
+  id: "preview-bot", threadId: "preview-thread", name: "Maus", title: "", description: "", soul: "",
+  color: "green", notifications: true, unread: false, avatarUrl: null, createdAt: 0, messages: [],
+  modelSelection: { instanceId: "", model: "" },
+};
 
 const BEATS = beatsFor({ dictation: true, reel: true });
 

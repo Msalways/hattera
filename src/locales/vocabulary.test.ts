@@ -35,6 +35,11 @@ const RETIRED: ReadonlyArray<readonly [string, RegExp, string]> = [
   ["Local (this computer)", /Local \(this computer\)/, "This computer"],
   ["Cloud as a Works on choice", /\b(?:[Cc]hoose|[Ss]elect) Cloud\b(?! computer)|\bAuto, Cloud\b(?! computer)|, Cloud, /, "Cloud computer"],
   ["T3", /\bT3\b/, "no other app's name"],
+  // A conversation of several bots is a room, the model routing picks is
+  // Auto, and a bot without a title has none (ui-plan principle 11).
+  ["group chat", /\bgroup chats?\b/i, "room"],
+  ["BotAgent", /\bBotAgent\b/, "the bot's title, or nothing"],
+  ["Picked at first message", /Picked at first message/i, "Auto"],
 ];
 
 /** "Boat" inside these phrases names the provider of a person's own key. */
@@ -204,5 +209,46 @@ describe("one name per thing", () => {
       "Included with your Cloud plan", "Add a Boat API key in Settings → API keys", "Connect Boat", "Check boat.dev",
       "Local VM", "Open your Plan page",
     ]) expect(retiredIn(good), good).toEqual([]);
+  });
+});
+
+// Words a person reads in the app, beyond the hard-coded scan above:
+// "channel" and a room called a "group" are a room, Soul is Instructions.
+// "group" alone stays for the execution groups (people sharing providers),
+// grouping and settings groups, so only the room senses are named here.
+const ROOM_AS_GROUP = /\bgroup (?:turns?|lead|behavior|instructions|members?|thread|working folder|setup|sharing|membership)\b|\b(?:in|to) a group\b|\b(?:in )?this group(?:'s)?\b|\bthe whole group\b|\bbots\/groups\b|\bthe groups\b/i;
+const IN_APP: ReadonlyArray<readonly [string, RegExp, string]> = [
+  ["channel", /(?<!Slack )\bchannels?\b/i, "room"],
+  ["group (a room)", ROOM_AS_GROUP, "room"],
+  ["Soul", /\bSoul\b|SOUL\.md/, "Instructions"],
+];
+/** Execution groups are a group of people sharing providers, not a room. */
+const NOT_ROOMS = ["execution."];
+const inAppRetired = (text: string) => IN_APP.filter(([, pattern]) => pattern.test(text)).map(([word, , use]) => `"${word}" (say ${use})`);
+
+describe("one word per thing in the app", () => {
+  it("English copy says room, Instructions and Auto", () => {
+    const offending = Object.entries(en as Record<string, string>)
+      .filter(([key]) => !NOT_ROOMS.some((prefix) => key.startsWith(prefix)))
+      .flatMap(([key, value]) => inAppRetired(value).map((what) => `${key}: ${what}`));
+    expect(offending).toEqual([]);
+  });
+
+  it("app screens never show Soul or SOUL.md, a host path's file name included", () => {
+    const offending = [...sources(join(ROOT, "src"))].flatMap((path) => {
+      const file = relative(ROOT, path).split("\\").join("/");
+      return literals(path).filter(({ text }) => /\bSoul\b|SOUL\.md/.test(text)).map(({ line, text }) => `${file}:${line}: ${JSON.stringify(text.trim().slice(0, 120))}`);
+    });
+    expect(offending).toEqual([]);
+  });
+
+  it("the check catches each word, and leaves other meanings alone", () => {
+    for (const bad of [
+      "Create group chat", "Group chats", "BotAgent", "Picked at first message", "A channel holds several bots",
+      "Channels are not included", "Group lead", "Every bot in this group", "Posting in a group", "Soul", "Edit SOUL.md",
+    ]) expect([...retiredIn(bad), ...inAppRetired(bad)], bad).not.toEqual([]);
+    for (const good of [
+      "Create room", "Post to the Slack channel", "Group by", "grouped", "Share group", "Room lead", "Instructions", "Auto",
+    ]) expect([...retiredIn(good), ...inAppRetired(good)], good).toEqual([]);
   });
 });

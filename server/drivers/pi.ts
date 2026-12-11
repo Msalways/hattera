@@ -39,6 +39,8 @@ import {
 import type { PromptSplitReceipt } from "./prompt-split.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { commandSummary, toolDetailPreview } from "../tool-summary.ts";
+import { createCommandCalls, piToolFacts } from "./tool-facts.ts";
+import { inReviewFolder, REVIEW_TIMEOUT_MS, reviewAborted, reviewAnswer, reviewModel } from "./review-call.ts";
 
 import type {
   DriverCreateInput,
@@ -623,6 +625,151 @@ function piEnvironment(source: Record<string, string | undefined>): Record<strin
   return env;
 }
 
+/** pi's dialog methods on extension_ui_request: each waits for an answer.
+ * The rest (setStatus, setWidget, notify...) are fire-and-forget. */
+const PI_DIALOG_METHODS = new Set(["select", "confirm", "input", "editor"]);
+/** Raw stdout a review may produce before it is refused: far above one short
+ * answer streamed as deltas, far below what could strain the server. */
+const PI_REVIEW_MAX_STDOUT = 4 * 1024 * 1024;
+/** How long a finished turn_end waits for agent_end before the review ends. */
+const PI_REVIEW_AGENT_END_GRACE_MS = 3_000;
+
+/** One isolated, tool-free permission review (ProviderInstance
+ * .reviewPermission). Isolation: a fresh `pi --mode rpc --no-session`
+ * process of its own, run in an empty temp folder (inReviewFolder) that also
+ * holds the 0600 extension config and is removed afterwards. Tool-free:
+ * pi's native tools run unasked, so Hattera's extension is loaded with no
+ * MCP servers and the empty tool scope, which strips every tool from the
+ * provider request and blocks every tool call; the prompt is sent only after
+ * the extension's scope-ready receipt confirms that, and any tool event or
+ * dialog during the run ends the review. The prompt rides stdin only. */
+async function piReview(options: {
+  cli: string;
+  environment: Record<string, string | undefined>;
+  model: string;
+  prompt: string;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const engine = "pi";
+  if (options.signal?.aborted) throw reviewAborted(engine);
+  const chosen = options.model ? ensurePiInjectModel(options.model, options.environment) : null;
+  return inReviewFolder(engine, async (cwd) => {
+    const toolScope = { allow: [] as string[] };
+    const configPath = join(cwd, "mcp.json");
+    const scopeReadyPath = join(cwd, "scope-ready.json");
+    writeFileSync(configPath, JSON.stringify({ mcpServers: {}, toolScope, scopeReadyPath }), { mode: 0o600 });
+    const child = spawnCli(options.cli, [...PI_ARGS, "-e", SPAWNED_PROXIES.piMcpExtension], {
+      stdio: ["pipe", "pipe", "pipe"],
+      cwd,
+      env: piEnvironment({ ...options.environment, OMB_MCP_CONFIG: configPath }),
+    });
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        let done = false;
+        let text = "";
+        let bytes = 0;
+        let lastTurn: { stopReason?: string; errorMessage?: string } | undefined;
+        let graceTimer: ReturnType<typeof setTimeout> | undefined;
+        const waiters = new Map<string, { resolve: () => void; reject: (error: Error) => void }>();
+        const finish = (error?: Error) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          if (graceTimer) clearTimeout(graceTimer);
+          options.signal?.removeEventListener("abort", onAbort);
+          for (const waiter of waiters.values()) waiter.reject(error ?? new Error("pi review ended"));
+          waiters.clear();
+          if (error) { reject(error); return; }
+          try { resolve(reviewAnswer(text, engine)); } catch (answerError) { reject(answerError as Error); }
+        };
+        const onAbort = () => finish(reviewAborted(engine));
+        const timer = setTimeout(() => finish(new Error("pi review timed out")), REVIEW_TIMEOUT_MS);
+        timer.unref?.();
+        options.signal?.addEventListener("abort", onAbort, { once: true });
+        const send = (frame: Record<string, unknown>) => child.stdin.write(`${JSON.stringify(frame)}\n`);
+        const request = (frame: Record<string, unknown> & { type: string }) => new Promise<void>((ok, fail) => {
+          if (done) { fail(new Error("pi review ended")); return; }
+          waiters.set(frame.type, { resolve: ok, reject: fail });
+          send(frame);
+        });
+        const endRun = () => {
+          const reason = lastTurn?.stopReason;
+          if (reason === "end_turn" || reason === "stop" || reason === undefined) finish();
+          else finish(new Error(`pi review failed: ${String(lastTurn?.errorMessage ?? reason).slice(0, 500)}`));
+        };
+        const onFrame = (evt: PiEvent) => {
+          if (evt.type.startsWith("tool_execution")) {
+            finish(new Error("pi review attempted a tool"));
+          } else if (evt.type === "extension_ui_request") {
+            if (!evt.method || !PI_DIALOG_METHODS.has(evt.method)) return;
+            send({ type: "extension_ui_response", id: evt.id, cancelled: true });
+            finish(new Error("pi review asked for input"));
+          } else if (evt.type === "response") {
+            const waiter = evt.command ? waiters.get(evt.command) : undefined;
+            if (!waiter || !evt.command) return;
+            waiters.delete(evt.command);
+            if (evt.success) waiter.resolve();
+            else waiter.reject(new Error(`pi ${evt.command} failed`));
+          } else if (evt.type === "turn_start") {
+            // Only the last turn's answer counts (a retry starts over).
+            text = "";
+          } else if (evt.type === "message_update") {
+            const delta = evt.assistantMessageEvent;
+            if (delta?.type === "text_delta" && typeof delta.delta === "string") text += delta.delta;
+          } else if (evt.type === "turn_end") {
+            lastTurn = { stopReason: evt.message?.stopReason, errorMessage: evt.message?.errorMessage };
+            if (graceTimer) clearTimeout(graceTimer);
+            graceTimer = setTimeout(endRun, PI_REVIEW_AGENT_END_GRACE_MS);
+            graceTimer.unref?.();
+          } else if (evt.type === "agent_end" && (evt.isTerminal === false || evt.willRetry === true)) {
+            if (graceTimer) clearTimeout(graceTimer);
+          } else if (evt.type === "agent_end" || evt.type === "agent_settled") {
+            endRun();
+          }
+        };
+        const chunks = new PiRpcChunks();
+        const readLine = piLineReader((line) => {
+          const frame = decodePiFrame(line, chunks);
+          if (frame && typeof frame.type === "string") onFrame(frame as unknown as PiEvent);
+          return done;
+        });
+        child.stdout.setEncoding("utf8");
+        child.stdout.on("data", (chunk: string) => {
+          if (done) return;
+          bytes += Buffer.byteLength(chunk);
+          if (bytes > PI_REVIEW_MAX_STDOUT) finish(new Error("pi review output exceeded its limit"));
+          else readLine(chunk);
+        });
+        child.stderr.resume();
+        child.stdin.on("error", () => finish(new Error("pi review stdin closed")));
+        child.on("error", (error) => finish(new Error(describeSpawnFailure(error as NodeJS.ErrnoException, options.cli, cwd).message)));
+        child.on("close", () => finish(new Error("pi exited before the review finished")));
+
+        void (async () => {
+          send(PI_NEGOTIATE_FRAME);
+          // Like sendTurn, a refused session or model keeps pi's own; the
+          // scope receipt below is the gate. The session and model events
+          // also run the extension's scope check, so the receipt is current.
+          const tolerate = (error: Error) => { if (done) throw error; };
+          await request({ type: "new_session" }).catch(tolerate);
+          if (chosen) await request({ type: "set_model", provider: chosen.provider, modelId: chosen.modelId }).catch(tolerate);
+          let ready = false;
+          try {
+            const receipt = JSON.parse(readFileSync(scopeReadyPath, "utf8")) as { ok?: unknown; toolScope?: unknown };
+            ready = receipt.ok === true && JSON.stringify(receipt.toolScope) === JSON.stringify(toolScope);
+          } catch { /* Missing or malformed readiness is never a grant. */ }
+          if (!ready) throw new Error("Pi tool selection enforcement is unavailable, so the review was not sent");
+          if (done) return;
+          await request({ type: "prompt", message: options.prompt });
+        })().catch((error: Error) => finish(error));
+      });
+    } finally {
+      try { child.stdin.end(); } catch { /* already closed */ }
+      await killCliTree(child).catch(() => false);
+    }
+  });
+}
+
 export const PiDriver: ProviderDriver<PiConfig> = {
   driverKind: DRIVER_KIND,
   metadata: { displayName: "pi", supportsMultipleInstances: true, access: "custom" },
@@ -943,6 +1090,12 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       };
       active.set(key, { stop, threadId, turnId, pending, child, steer: steerActiveTurn });
 
+      const commandCalls = createCommandCalls();
+      const piTool = (id: unknown, name: unknown, args: unknown) => {
+        const facts = piToolFacts(String(name ?? ""), args);
+        commandCalls.started(id, facts);
+        return facts;
+      };
       const onEvent = (evt: PiEvent) => {
         appendNative(threadId, { dir: "in", source: "pi.rpc", msg: evt });
         switch (evt.type) {
@@ -981,6 +1134,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
               title: String(evt.toolName ?? "tool").slice(0, 80),
               summary: commandSummary(evt.args),
               input: toolDetailPreview(evt.args),
+              tool: piTool(evt.toolCallId, evt.toolName, evt.args),
             });
             return;
           }
@@ -992,6 +1146,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
               itemId: evt.toolCallId,
               ok: !evt.isError,
               output: toolDetailPreview(evt.result),
+              result: commandCalls.result(evt.toolCallId, (evt.result as { content?: unknown } | undefined)?.content ?? evt.result, !evt.isError),
             });
             return;
           }
@@ -1352,10 +1507,17 @@ export const PiDriver: ProviderDriver<PiConfig> = {
       return { state: "available", version, authenticated: models.options.length > 0 };
     };
 
+    // A fresh tool-free pi process per review; see piReview for how.
+    const reviewPermission = async (prompt: string, signal?: AbortSignal) => {
+      if (startupModelRefresh) await startupModelRefresh;
+      return piReview({ cli: config.cli, environment: { ...process.env, ...input.environment }, model: reviewModel(models), prompt, signal });
+    };
+
     return {
       instanceId,
       driverKind: DRIVER_KIND,
       displayName: input.displayName,
+      reviewPermission,
       enabled: input.enabled,
       get models() {
         return models;

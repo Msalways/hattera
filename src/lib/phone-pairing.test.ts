@@ -4,6 +4,7 @@ import { setLocale, t } from "@/lib/i18n";
 import type { SessionState } from "./session";
 import type { CloudAccountState } from "../../electron/cloud-account.mjs";
 import {
+
   cloudPhoneDestination,
   connectPhoneEntry,
   currentPhonePairingTarget,
@@ -17,6 +18,12 @@ import {
   takePhonePairingRequest,
   type PhonePairingAccess,
 } from "./phone-pairing";
+
+// The sections every server's GET /api/config carries (shared/api/config.ts).
+const CONFIG = {
+  composio: { configured: false }, box: { configured: false }, vps: { configured: false, sshAlias: "" },
+  rooms: { turnTimeoutMinutes: 30 }, localVm: { mode: "shared", maxInstances: 1 },
+};
 
 const owner: SessionState = { kind: "loopback" };
 const admin: SessionState = { kind: "session", id: "s", label: "Mac", scopes: ["admin", "client"], expiresAt: 1 };
@@ -99,7 +106,7 @@ describe("asking the server", () => {
     }) as unknown as typeof fetch;
 
   it("reads the session, then whether pairing codes are on", async () => {
-    const fetchImpl = respond({ "/api/auth/session": { kind: "session", id: "s", label: "Mac", scopes: ["admin"], expiresAt: 1 }, "/api/config": { membership: { authority: "portal", pairingCodes: false } } });
+    const fetchImpl = respond({ "/api/auth/session": { kind: "session", id: "s", label: "Mac", scopes: ["admin"], expiresAt: 1 }, "/api/config": { ...CONFIG, membership: { authority: "portal", pairingCodes: false } } });
     expect(await loadPhonePairingAccess(fetchImpl)).toMatchObject({ session: { kind: "session" }, pairingCodes: false });
   });
 

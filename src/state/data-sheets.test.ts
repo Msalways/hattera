@@ -8,7 +8,16 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { DATA_ROUTES, type DataSheet } from "../../shared/data-surface";
 import type { ServerFrame } from "../../shared/wire";
-import type { AppState, BotAnnouncement } from "./store";
+import type { AppState, WireBot } from "./store";
+
+/** GET /api/bots as every server answers it (shared/api/bots.ts BotsSnapshot):
+ * each bot with its page and tasks, and every section the snapshot carries. */
+const snapshotOf = (bots: object[], groups: object[] = []) => ({
+  bots: bots.map((bot) => ({ tasks: [], messages: [], ...bot })),
+  groups: groups.map((group) => ({ messages: [], ...group })),
+  sections: [], computerControl: {}, botQueuedMessages: {},
+});
+
 
 class FixtureEventSource {
   static opened: FixtureEventSource[] = [];
@@ -20,7 +29,7 @@ class FixtureEventSource {
   send(frame: object, id?: string) { this.onmessage?.({ data: JSON.stringify(frame), lastEventId: id }); }
 }
 
-const bot: BotAnnouncement = {
+const bot: WireBot = { avatarUrl: null, createdAt: 0,
   id: "bot", threadId: "thread", name: "Fixture", title: "", description: "",
   notifications: true, unread: false, color: "green",
   modelSelection: { instanceId: "fake", model: "m" },
@@ -64,7 +73,7 @@ beforeAll(async () => {
   vi.stubGlobal("EventSource", FixtureEventSource);
   vi.stubGlobal("fetch", (path: string, init?: RequestInit) => {
     requests.push({ path, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : undefined });
-    return path.startsWith("/api/bots?") ? json({ bots: [bot], groups: [] }) : json(answers[path] ?? {});
+    return path.startsWith("/api/bots?") ? json(snapshotOf([bot])) : json(answers[path] ?? {});
   });
   const container = document.createElement("div");
   document.body.append(container);
@@ -91,7 +100,7 @@ describe("data sheets in the store", () => {
   });
   it("opens a receipt's bot the way selecting it does: unread clears and the read is posted", async () => {
     // Another bot with unread messages, not the one on screen.
-    const other: BotAnnouncement = { ...bot, id: "other", name: "Other", unread: true, tasks: [{ ...bot.tasks![0]!, unread: true }] };
+    const other: WireBot = { ...bot, id: "other", name: "Other", unread: true, tasks: [{ ...bot.tasks![0]!, unread: true }] };
     await send({ kind: "bot", bot: other as unknown as Extract<ServerFrame, { kind: "bot" }>["bot"] });
     expect(seen.selectedId).toBe("bot");
     expect(seen.bots.find((candidate) => candidate.id === "other")?.unread).toBe(true);

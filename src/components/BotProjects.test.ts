@@ -3,15 +3,20 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StoreProvider, type Bot } from "@/state/store";
 import { BotProjectDialog, FolderActions, FolderIcon, NewThreadButton } from "./BotProjects";
+import * as stubbedStore from "@/state/store";
 
 vi.mock("react-dom", async (original) => ({ ...await original<object>(), createPortal: (children: unknown) => children }));
 const dispatch = vi.hoisted(() => vi.fn());
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (original) => ({
   ...await original<object>(),
   useStore: () => ({ dispatch }),
 }));
 
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "maus", threadId: "current", name: "Maus", title: "", description: "", notifications: true,
   color: "green", unread: false, messages: [], modelSelection: { instanceId: "fake", model: "test" },
   projects: [{ id: "mail", name: "Email", emoji: "📬" }],

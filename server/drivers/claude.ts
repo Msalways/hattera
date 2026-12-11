@@ -21,6 +21,7 @@ import { openStartupModelCatalog, writeStartupModelCache } from "../startup-mode
 import { writeFileAtomic, writeFileAtomicIfChanged } from "../atomic.ts";
 import { augmentedPath } from "../env-path.ts";
 import { brokerSocketPath, describeSpawnFailure, execCli, killCliTree, spawnCli } from "../procs.ts";
+import { inReviewFolder, reviewAnswer, reviewModel } from "./review-call.ts";
 import { classifyResumeFailure, mayReplay, rebuiltSessionNotice, recoveryPromptFor } from "../resume-recovery.ts";
 import { hostTimeZone } from "../turn-clock.ts";
 import { ClaudeLoginController } from "./claude-login-auth.ts";
@@ -44,6 +45,7 @@ import { canUseMcpServer } from "../../shared/tool-scope.ts";
 import { assertToolScopeSupported } from "../../shared/tool-scope-support.ts";
 import { newEventId, newId, sessionKeyOf } from "../contracts.ts";
 import { askInputSummary, commandSummary, toolDetailPreview } from "../tool-summary.ts";
+import { claudeToolFacts, createCommandCalls } from "./tool-facts.ts";
 import { classifyError, computeBackoff, interruptibleDelay, RETRY_MAX_ATTEMPTS, USAGE_LIMIT } from "./retry.ts";
 import { sessionIdlePolicy } from "./session-idle.ts";
 import { parseVersionTriple, versionAtLeast } from "./acp/core.ts";
@@ -2050,6 +2052,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         costTotal: undefined,
       };
       sessions.set(key, session);
+      const commandCalls = createCommandCalls();
 
       // settles the TURN, not the process: the CLI stays for the next
       // message until it has been quiet for SESSION_IDLE_MS
@@ -2266,6 +2269,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             }
             for (const b of Array.isArray(msg.content) ? msg.content : []) {
               if (b.type === "tool_use") {
+                const tool = claudeToolFacts(b.name, b.input);
+                commandCalls.started(b.id, tool);
                 emit({
                   ...base(threadId, currentTurnId()),
                   type: "item.started",
@@ -2274,6 +2279,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                   title: b.name,
                   summary: commandSummary(b.input),
                   input: toolDetailPreview(b.input),
+                  tool,
                 });
               }
             }
@@ -2303,7 +2309,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             }
             for (const b of Array.isArray(o.message?.content) ? o.message.content : []) {
               if (b.type === "tool_result") {
-                emit({ ...base(threadId, currentTurnId()), type: "item.completed", itemType: "tool", itemId: b.tool_use_id, ok: !b.is_error, output: toolDetailPreview(b.content) });
+                emit({
+                  ...base(threadId, currentTurnId()), type: "item.completed", itemType: "tool", itemId: b.tool_use_id, ok: !b.is_error,
+                  output: toolDetailPreview(b.content), result: commandCalls.result(b.tool_use_id, b.content, !b.is_error),
+                });
                 for (const img of extractMcpImages(b.content)) {
                   emit({ ...base(threadId, currentTurnId()), type: "item.completed", itemType: "assistant_image", data: img.data });
                 }
@@ -2787,21 +2796,32 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
 
     /** One-shot Claude call with the prompt on stdin, never argv. Approval
      * summaries can contain paths, commands, or secrets, so the generic
-     * `claude -p "prompt"` shape is not safe for review. No tools or MCP
-     * servers are mounted in this isolated process. */
-    const generateReview = (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"]): Promise<string> =>
+     * `claude -p "prompt"` shape is not safe for review (review-call.ts).
+     * The process is isolated and tool-free: no built-in tools (`--tools ""`),
+     * no MCP server from any config (`--strict-mcp-config` with none given),
+     * this machine's own Claude Code settings left out as on a turn, in an
+     * empty temp folder removed after. Titles and memory upkeep use the same
+     * call. The model is the catalog's review model (cheapest listed). */
+    const generateReview = (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"]): Promise<string> => {
+      if (config.requireApiKey && !input.environment.ANTHROPIC_API_KEY) return Promise.reject(new Error(NO_ANTHROPIC_KEY));
+      if (signal?.aborted) return Promise.reject(new Error("Claude review aborted"));
+      return inReviewFolder("claude", (cwd) => claudeOneShot(cwd, prompt, signal, onUsage));
+    };
+    const claudeOneShot = (cwd: string, prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"]): Promise<string> =>
       new Promise((resolve, reject) => {
-        if (config.requireApiKey && !input.environment.ANTHROPIC_API_KEY) {
-          reject(new Error(NO_ANTHROPIC_KEY));
-          return;
-        }
-        const model = config.managedModels?.[0] ?? "claude-haiku-4-5";
+        const model = config.managedModels?.[0] ?? reviewModel(models);
+        const env = environment(model);
         const child = spawnCli(
           config.cli,
-          ["-p", "--model", model, "--output-format", onUsage ? "json" : "text"],
+          [
+            "-p", "--model", model, "--output-format", onUsage ? "json" : "text", "--tools", "",
+            ...(claudeCliSupports(cliVersion, "--strict-mcp-config") ? ["--strict-mcp-config"] : []),
+            ...(!inheritsUserConfig(env) && claudeCliSupports(cliVersion, "--setting-sources") ? ["--setting-sources", "project"] : []),
+          ],
           {
+            cwd,
             stdio: ["pipe", "pipe", "pipe"],
-            env: environment(model),
+            env,
           },
         );
         let stdout = "";
@@ -2954,7 +2974,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         },
       },
       generateText: (prompt, options) => generateReview(prompt, options?.signal, options?.onUsage),
-      reviewPermission: generateReview,
+      reviewPermission: async (prompt, signal) => reviewAnswer(await generateReview(prompt, signal), "Claude"),
       dispose: async () => {
         try {
           await login.dispose();

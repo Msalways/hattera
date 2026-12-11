@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { Bot } from "@/state/store";
 import type { Routine, RoutineRun } from "@/lib/routines";
+import * as stubbedStore from "@/state/store";
 
 // RoutinesSection mounts RoutineEditor from RoutineCalendarPage.tsx (only
 // when "New schedule" is clicked, which these tests never do) but that
@@ -14,6 +15,10 @@ vi.mock("@/components/DesktopCapabilities", () => ({
   useDesktopCapabilities: () => ({ capabilities: { host: { homeDir: undefined } } }),
 }));
 
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", () => ({
   api: vi.fn(),
   useStore: () => ({ state: { routinesLoadState: "ready" }, dispatch: vi.fn() }),
@@ -21,7 +26,7 @@ vi.mock("@/state/store", () => ({
 
 const { RoutinesSection } = await import("./RoutinesSection");
 
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "bot-1",
   threadId: "thread-1",
   name: "Scout",

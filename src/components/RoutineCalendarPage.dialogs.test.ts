@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot } from "@/state/store";
 import type { Routine } from "../../shared/routines";
+import * as stubbedStore from "@/state/store";
 
 const fixture = vi.hoisted(() => {
   vi.stubGlobal("window", {});
@@ -16,6 +17,10 @@ const fixture = vi.hoisted(() => {
 });
 vi.mock("@/hooks/use-modal-dialog", () => ({
   useModalDialog: (ref: RefObject<unknown>, onClose: () => void) => { fixture.calls.push({ ref, onClose }); },
+}));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
 }));
 vi.mock("@/state/store", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/state/store")>();
@@ -30,7 +35,7 @@ vi.mock("@/lib/analytics", () => ({ track: vi.fn() }));
 const { t } = await import("@/lib/i18n");
 const { EventDetails, PausedList } = await import("./RoutineCalendarPage");
 
-const bot = {
+const bot = { avatarUrl: null, createdAt: 0,
   id: "runner", threadId: "execution", name: "Runner", title: "", description: "", color: "green",
   notifications: true, unread: false, busy: false, messages: [],
   modelSelection: { instanceId: "test", model: "test" },

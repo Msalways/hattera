@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { MessageCircleQuestion, X } from "lucide-react";
-import { useStore, visibleMessages, type Message } from "@/state/store";
+import { visibleMessages, type Message } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { isPersistentQuestionCard, parseChoices } from "../../shared/ask-question";
 import { ASK_FIELD, ASK_QUIET_BUTTON, AskCard, AskSettledLine, moveChoiceFocus, returnFocusToComposer } from "./AskCard";
 import { ExpandableText } from "./ExpandableText";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 const LETTERS = ["A", "B", "C", "D", "E", "F"];
 
@@ -41,7 +42,8 @@ export function OptionCard({
   message: Message;
   groupId?: string;
 }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const [custom, setCustom] = useState("");
   const card = message.card;
   const bot = state.bots.find((candidate) => candidate.id === botId);

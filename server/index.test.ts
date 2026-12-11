@@ -1758,6 +1758,14 @@ describe("harness HTTP API", () => {
     expect(spa.headers.get("content-type")).toBe("text/html");
     expect(spa.headers.get("cache-control")).toBe("no-cache");
     expect(await spa.text()).toContain("Packaged Hattera");
+    // Every URL in the app's route table (src/lib/router/routes.ts) is the
+    // app on a reload or a pasted link: the router reads the view from it.
+    for (const path of ["/bot/b1/thread/t1", "/room/r1/thread/t1?settings=engines", "/routines", "/team-map"]) {
+      const page = await fetch(`${BASE}${path}`);
+      expect(page.status).toBe(200);
+      expect(page.headers.get("content-type")).toBe("text/html");
+      expect(await page.text()).toContain("Packaged Hattera");
+    }
 
     // A chunk an old page still asks for falls back to the page; that page
     // must never be cached as if it were the immutable chunk.

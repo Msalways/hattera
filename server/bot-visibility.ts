@@ -24,6 +24,7 @@
 // restricted bot's answers to people who cannot see it.
 //
 // Pure: no store, no server. server/index.ts supplies the records.
+import type { Presence } from "../shared/api/presence.ts";
 import { z } from "zod";
 
 import type { BotVisibility } from "../shared/wire.ts";
@@ -346,6 +347,16 @@ export function memberBot<T extends object>(bot: T, visible: VisibleSet): T {
   return { ...rest, ...(peers ? { peers } : {}) } as T;
 }
 
+/** A bot's presence as a member receives it: none for a bot it may not see,
+ * and no "where" when that thread or room is hidden from it. The same
+ * object when nothing changes. */
+export function memberPresence(presence: Presence, visible: VisibleSet): Presence | undefined {
+  if (!visible.bot(presence.botId)) return undefined;
+  const where = presence.where;
+  if (!where || (visible.thread(where.threadId) && (!where.roomId || visible.group(where.roomId)))) return presence;
+  return { ...presence, where: null };
+}
+
 /** A room as a member receives it: without its audience floor. */
 export function memberGroup<T extends object>(group: T): T {
   if (!("audienceFloor" in group)) return group;
@@ -455,6 +466,26 @@ export function frameForMember(payload: Record<string, unknown>, ctx: FrameConte
     case "computer":
     case "computer-control":
       return visible.bot(str(payload.botId)) ? payload : undefined;
+    // v2 frames (UI-06). Owner-only parts are already gone from the payload a
+    // member stream starts from (server/live/audience.ts clientPayload).
+    case "presence.changed": {
+      const presence = memberPresence(field("presence") as unknown as Presence, visible);
+      if (!presence) return undefined;
+      return presence === payload.presence ? payload : { ...payload, presence };
+    }
+    case "tool.event":
+      return visible.bot(str(payload.botId)) && visible.thread(str(payload.threadId)) ? payload : undefined;
+    case "turn.changes":
+    case "thread.changed":
+    case "card.changed":
+      return visible.thread(str(payload.threadId)) ? payload : undefined;
+    case "needs_you.changed":
+      return visible.bot(str(payload.botId)) && (payload.threadId === undefined || visible.thread(str(payload.threadId))) ? payload : undefined;
+    case "run.changed":
+      // A run with no thread names nothing a member can be shown.
+      return typeof payload.threadId === "string" && visible.thread(payload.threadId) ? payload : undefined;
+    case "health.changed":
+      return undefined;
     case "config":
     case "routine.deleted":
     case "webhook.deleted":

@@ -4,8 +4,11 @@ import { ExternalLink, KeyRound, Loader2, LockKeyhole, RefreshCw, X } from "luci
 import { credentialConfigPatch, credentialResumeOutcome } from "../../shared/credential-request";
 import { cn } from "@/lib/cn";
 import { appDisplayName } from "@/lib/brand";
-import { api, useStore, type ConfigStatus, type Message } from "@/state/store";
+import { api, type ConfigStatus, type Message } from "@/state/store";
+import { request } from "@/lib/api";
+import { configRoutes } from "../../shared/api/config";
 import { ASK_FIELD, ASK_PRIMARY_BUTTON, ASK_QUIET_BUTTON, AskCard, AskSettledLine, returnFocusToComposer } from "./AskCard";
+import { useStoreActions } from "@/state/app-store";
 
 // The key a bot asked for. It waits in the shared ask card with a masked
 // field, and once saved folds into one line that names the key and never
@@ -20,7 +23,7 @@ export function SecretRequestCard({
   threadId: string;
   message: Message;
 }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const secret = message.secret!;
   const remoteClient = window.ogb?.remoteClient?.active === true;
   const [value, setValue] = useState("");
@@ -87,10 +90,7 @@ export function SecretRequestCard({
         const next = value.trim();
         const status: ConfigStatus = window.ogb?.setCredential
           ? await window.ogb.setCredential(secret.target, next)
-          : await api("/api/config", {
-              method: "PUT",
-              body: JSON.stringify(credentialConfigPatch(secret.target, next)),
-            });
+          : await request(configRoutes.put, { body: credentialConfigPatch(secret.target, next) });
         dispatch({ type: "configStatus", config: status });
         setValue("");
         setSavedLocally(true);

@@ -7,11 +7,12 @@
 // and a key pasted here replaces it.
 import { useState } from "react";
 import { Check, ExternalLink, Loader2 } from "lucide-react";
-import { api, useStore, type ConfigStatus } from "@/state/store";
+import { api, type ConfigStatus } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { Card, SettingRow, Switch } from "./SettingsPrimitives";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 const KEY_URL = "https://typesafe.ai";
 
@@ -50,7 +51,8 @@ export function deciderFailureText(result: { reason: string; status?: number }, 
 const COMING_SOON: LocaleKey[] = ["decider.jobs.browserClicks", "decider.jobs.toolSelection", "decider.jobs.placement"];
 
 export function DecisionModelSettings() {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ config: store.config }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const decider = state.config?.decider;
   const configured = decider?.configured ?? false;
   // Cloud Pro's decisions, with no key saved: nothing to clear or replace.

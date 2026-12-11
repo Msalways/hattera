@@ -24,6 +24,10 @@ vi.mock("react", async (original) => ({
   },
 }));
 const store = vi.hoisted(() => ({ state: {} as Record<string, unknown>, api: vi.fn() }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", () => ({
   api: store.api,
   useStore: () => ({ state: store.state, dispatch: vi.fn() }),
@@ -32,6 +36,7 @@ vi.mock("@/lib/analytics", () => ({ emailGateDone: () => false }));
 vi.mock("./Spotlight", () => ({ Spotlight: () => null }));
 import { FirstConversationTour } from "./FirstConversationTour";
 import { Spotlight } from "./Spotlight";
+import * as stubbedStore from "@/state/store";
 
 function render(quiet: boolean) {
   fixture.index = 0;

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { ShieldAlert } from "lucide-react";
 import { appDisplayName } from "@/lib/brand";
+import { t } from "@/lib/i18n";
 
 export const FULL_ACCESS_WARNING =
   "This bot can read, edit, delete files, use the internet, and control its selected computer without asking—even for potentially destructive or sensitive actions. This also applies to scheduled work and tasks delegated by your Chief or other bots. It does not enable Full access on other bots. Some providers may still require approval. Questions and separate Hattera confirmations still wait for you. This does not grant operating-system permissions or access to accounts you have not connected.";
@@ -16,7 +17,7 @@ export function FullAccessWarning({
   open: boolean;
   onCancel: () => void;
   onConfirm: () => void;
-  scope?: "bot" | "thread";
+  scope?: "bot" | "thread" | "room";
   allThreads?: boolean;
   onAllThreadsChange?: (value: boolean) => void;
 }) {
@@ -74,7 +75,9 @@ export function FullAccessWarning({
               Enable Full access?
             </h2>
             <p id="full-access-warning-body" className="mt-1.5 text-[13px] leading-relaxed text-ink-secondary">
-              {scope === "thread"
+              {scope === "room"
+                ? t("room.approval.fullWarning", { app: appDisplayName() })
+                : scope === "thread"
                 ? `Enable Full access for this thread only, including work delegated here. It can read, edit and delete files, use the internet, and control its selected computer without asking—even for destructive or sensitive actions. The bot default and other threads keep their approval levels. Provider safety restrictions, questions and separate ${appDisplayName()} confirmations still apply.`
                 : FULL_ACCESS_WARNING.replace("Hattera", appDisplayName())}
             </p>

@@ -83,6 +83,8 @@ export interface RoomDiscussions {
   grant(threadId: string, rounds: number): Discussion;
   /** The thread's decisions, oldest first. */
   decisions(threadId: string): ThreadDecision[];
+  /** Every discussion whose lead asked the owner, across rooms (needs-you). */
+  waitingOwner(): Discussion[];
   /** The thread was deleted from its room. */
   forget(threadId: string): void;
 }
@@ -167,6 +169,10 @@ export function createRoomDiscussions(db: DatabaseSync, asks: Pick<RoomAsks, "ro
     decisions(threadId) {
       const rows = db.prepare("SELECT * FROM room_discussions WHERE thread_id = ? AND status = 'decided' ORDER BY outcome_at, id").all(threadId) as unknown as Row[];
       return rows.map((row) => ({ discussionId: row.id, text: row.outcome_text!, by: row.outcome_by!, at: Number(row.outcome_at), messageId: row.outcome_message_id }));
+    },
+    waitingOwner() {
+      const rows = db.prepare("SELECT * FROM room_discussions WHERE status = 'waiting_owner' ORDER BY outcome_at, id").all() as unknown as Row[];
+      return rows.map(discussionOf);
     },
     forget(threadId) {
       db.prepare("DELETE FROM room_discussions WHERE thread_id = ?").run(threadId);

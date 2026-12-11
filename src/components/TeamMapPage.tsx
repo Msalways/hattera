@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowRight, BookOpen, Box, Loader2, Monitor, Network, Plus, Save, Users, X } from "lucide-react";
 
-import { api, formatTime, openBot, openThread, useStore, type Bot } from "@/state/store";
+import { api, formatTime, openBot, openThread, type Bot } from "@/state/store";
+import { useAppSelector, useGetState, useStoreDispatch } from "@/state/app-store";
+import { useBots, useConfig, useGroups } from "@/state/resources";
 import {
   EMPTY_TEAM_MAP_SNAPSHOT,
   buildTeamMapEdges,
@@ -26,7 +28,8 @@ import type { TeamComputer } from "../../shared/team-computer";
 /** One hand-off between two bots. It opens the thread doing the work, the
  * room it ran in, or else the bot it went to, as its own row would. */
 export function EdgeRow({ edge, bots }: { edge: TeamMapEdge; bots: Bot[] }) {
-  const { state, dispatch } = useStore();
+  const dispatch = useStoreDispatch();
+  const getState = useGetState();
   const showThreads = useShowThreads();
   const source = bots.find((bot) => bot.id === edge.sourceBotId);
   const target = bots.find((bot) => bot.id === edge.targetBotId);
@@ -35,7 +38,7 @@ export function EdgeRow({ edge, bots }: { edge: TeamMapEdge; bots: Bot[] }) {
   return (
     <button
       onClick={() => {
-        if (!edge.groupId && edge.threadId) openThread(dispatch, { botId: target.id, threadId: edge.threadId }, state, showThreads);
+        if (!edge.groupId && edge.threadId) openThread(dispatch, { botId: target.id, threadId: edge.threadId }, getState(), showThreads);
         else if (edge.groupId) dispatch({ type: "select", id: edge.groupId });
         else openBot(dispatch, target, showThreads);
       }}
@@ -261,7 +264,13 @@ function SectionContextDialog({ section, label, onClose }: { section: string; la
 }
 
 export function TeamMapPage() {
-  const { state, dispatch } = useStore();
+  const dispatch = useStoreDispatch();
+  const allBots = useBots();
+  const groups = useGroups();
+  const teamNames = useAppSelector((state) => state.sections);
+  const config = useConfig();
+  const selectedId = useAppSelector((state) => state.selectedId);
+  const settingsOpen = useAppSelector((state) => state.settingsOpen);
   const { dragProps } = useCaptionChrome();
   const remoteClient = window.ogb?.remoteClient?.active === true;
   const [snapshot, setSnapshot] = useState<TeamMapSnapshot>(EMPTY_TEAM_MAP_SNAPSHOT);
@@ -280,12 +289,12 @@ export function TeamMapPage() {
   const pendingMoveRef = useRef(pendingMove);
   pendingMoveRef.current = pendingMove;
   useEffect(() => () => pendingMoveRef.current?.resolve(false), []);
-  const bots = useMemo(() => state.bots.filter((bot) => !bot.hidden), [state.bots]);
+  const bots = useMemo(() => allBots.filter((bot) => !bot.hidden), [allBots]);
   const sections = useMemo(() => {
-    const names = [...new Set([...(state.sections ?? []), ...state.groups.flatMap((group) => group.section ? [group.section] : [])])];
+    const names = [...new Set([...(teamNames ?? []), ...groups.flatMap((group) => group.section ? [group.section] : [])])];
     const order = (key: string) => key === "" ? -1 : names.includes(key) ? names.indexOf(key) : names.length;
     return buildTeamMapSections(bots, names).sort((a, b) => order(a.key) - order(b.key));
-  }, [bots, state.sections, state.groups]);
+  }, [bots, teamNames, groups]);
   const edges = useMemo(() => buildTeamMapEdges(bots, snapshot), [bots, snapshot]);
 
   const refresh = useCallback(async () => {
@@ -323,6 +332,7 @@ export function TeamMapPage() {
     pendingMoveRef.current?.resolve(false);
     setPendingMove({ bot, destination, resolve });
   });
+  const openBotAccess = useCallback((bot: Bot) => dispatch({ type: "toggleSettings", botId: bot.id, section: "access", open: true }), [dispatch]);
   const cancelMove = useCallback(() => {
     pendingMoveRef.current?.resolve(false);
     setPendingMove(null);
@@ -351,7 +361,7 @@ export function TeamMapPage() {
               <button className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-[12px] hover:bg-control" onClick={() => setTeamEditor({})}><Users size={14} />{t("team.create")}</button>
               <button className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-[12px] hover:bg-control" onClick={() => { setComputersOpen(true); setCreateComputerRequest((value) => value + 1); }}><Box size={14} />Cloud computer</button>
               {/* An OMB Cloud home has no Local VM (shared/cloud-home.ts). */}
-              {placeOffered("vm", state.config) && <button className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-[12px] hover:bg-control" onClick={() => dispatch({ type: "toggleAppSettings", section: "computer", open: true })}><Monitor size={14} />Local VM…</button>}
+              {placeOffered("vm", config) && <button className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-[12px] hover:bg-control" onClick={() => dispatch({ type: "toggleAppSettings", section: "computer", open: true })}><Monitor size={14} />Local VM…</button>}
             </div>
           </details>
         </div>}
@@ -362,8 +372,8 @@ export function TeamMapPage() {
       </div>}
       <div className="relative flex min-h-0 flex-1">
       <TeamCanvas sections={sections} canManage={!remoteClient} onMove={requestMove}
-        connectedBotIds={state.settingsOpen ? edges.flatMap((edge) => edge.sourceBotId === state.selectedId ? [edge.targetBotId] : edge.targetBotId === state.selectedId ? [edge.sourceBotId] : []) : []}
-        onComputer={(bot) => dispatch({ type: "toggleSettings", botId: bot.id, section: "access", open: true })}
+        connectedBotIds={settingsOpen ? edges.flatMap((edge) => edge.sourceBotId === selectedId ? [edge.targetBotId] : edge.targetBotId === selectedId ? [edge.sourceBotId] : []) : []}
+        onComputer={openBotAccess}
         teamComputers={Object.fromEntries(computers.filter((computer) => computer.section !== null).map((computer) => [computer.section!, { name: computer.name, state: computer.state }]))}
         onTeamComputer={() => setComputersOpen(true)}
         onComputerDrop={(id, section) => { if (!remoteClient) { setComputersOpen(true); setComputerDrop({ id, section }); } }}
@@ -371,7 +381,7 @@ export function TeamMapPage() {
         onMemory={(section, label) => setMemoryEditor({ section, label })}
         onEditTeam={(section, rename) => setTeamEditor({ section, rename })}
         onDeleteTeam={setDeletingTeam}
-        isEmpty={(key) => ![...state.bots, ...state.groups].some((record) => record.section?.trim() === key)} />
+        isEmpty={(key) => ![...allBots, ...groups].some((record) => record.section?.trim() === key)} />
       {!remoteClient && <CanvasComputers open={computersOpen} createRequest={createComputerRequest} drop={computerDrop} sections={sections}
         onClose={() => setComputersOpen(false)} onDropHandled={clearComputerDrop} onChange={setComputers} />}
       </div>

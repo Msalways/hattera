@@ -10,6 +10,15 @@ describe("isolated creation draft", () => {
     expect(draft.bot.toolScope).toBeUndefined();
     expect(draft.export().profile.toolScope).toBeNull();
   });
+  it("saves only defaults the server takes: a cleared mascot body is the default body, absent (QW-10)", () => {
+    const draft = new BotCreationDraft(EMPTY_BOT_DEFAULTS, vi.fn());
+    draft.patch({ approvalMode: "edits", mascotBody: "blob" });
+    expect(draft.export().profile).toEqual({ approvalMode: "edits", mascotBody: "blob" });
+    draft.patch({ mascotBody: null });
+    expect(draft.export().profile).toEqual({ approvalMode: "edits" });
+    expect(draft.bot.mascotBody).toBeUndefined();
+  });
+
   it("keeps profile, memory and routine edits local until commitment", async () => {
     const network = vi.fn();
     const draft = new BotCreationDraft(EMPTY_BOT_DEFAULTS, vi.fn(), network as typeof api);

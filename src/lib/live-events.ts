@@ -13,7 +13,10 @@ export const LIVE_EVENTS_STALE_MS = 40_000;
 export const LIVE_EVENTS_RETRY_MIN_MS = 500;
 export const LIVE_EVENTS_RETRY_MAX_MS = 10_000;
 
+/** One parsed stream frame: a JSON object whose transport fields are
+ * checked here; the rest is the application's (lib/live-frame). */
 export interface LiveFrame {
+  [field: string]: unknown;
   kind: string;
   cursor?: string;
   resumed?: boolean;

@@ -65,19 +65,19 @@ describe("RoomToolChip", () => {
 });
 
 describe("room header", () => {
-  const room: Group = {
+  const room: Group = { working: false,
     id: "room", threadId: "room-thread", name: "Launch planning", memberIds: [],
     defaultResponder: { kind: "member", botId: "atlas" }, bulletin: "", unread: false,
     createdAt: 1, setupCompletedAt: 1, messages: [],
   };
 
-  it("wraps into a name line and a control line when the column is narrow", () => {
-    // On a phone, or with a panel beside the room, the control row cannot
-    // shrink: the room name truncated to nothing. Narrow, the header wraps
-    // instead, as the 1:1 chat header does; the room's controls never fold
-    // to icons, so it wraps below 48rem. The query lives on the
-    // container's child row: a container query never matches the container
-    // element itself.
+  it("stays one row when the column is narrow, dropping only its quiet parts", () => {
+    // QW-3 and QW-4: the header used to wrap into four rows on a phone and
+    // hide the drawer button. Now it is one row: the name truncates, the
+    // five controls never wrap, and below the container's xl width the cost
+    // chip, the lead chip and the members' + step aside (room setup has
+    // them). The query lives on the container's descendants: a container
+    // query never matches the container element itself.
     vi.stubGlobal("window", { ogb: undefined });
     let markup: string;
     try {
@@ -87,11 +87,12 @@ describe("room header", () => {
     }
     expect(markup).toContain("@container/roomhead");
     const row = /data-roomhead-row="[^"]*" class="([^"]*)"/.exec(markup)!;
-    expect(row[1].split(" ")).toContain("@max-3xl/roomhead:flex-wrap");
+    expect(row[1]).not.toMatch(/flex-wrap/);
     const identity = /data-roomhead-identity="[^"]*" class="([^"]*)"/.exec(markup)!;
-    expect(identity[1].split(" ")).toEqual(expect.arrayContaining(["min-w-0", "@max-3xl/roomhead:basis-full"]));
+    expect(identity[1].split(" ")).toEqual(expect.arrayContaining(["min-w-0", "flex-1"]));
     const controls = /data-roomhead-controls="[^"]*" class="([^"]*)"/.exec(markup)!;
-    expect(controls[1].split(" ")).toEqual(expect.arrayContaining(["@max-3xl/roomhead:ml-auto", "@max-3xl/roomhead:flex-wrap"]));
+    expect(controls[1].split(" ")).toContain("shrink-0");
+    expect(/data-testid="group-usage-slot" class="([^"]*)"/.exec(markup)![1]).toContain("@max-xl/roomhead:hidden");
     expect(markup).toContain("Launch planning");
   });
 });

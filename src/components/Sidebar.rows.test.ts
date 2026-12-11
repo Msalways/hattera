@@ -52,7 +52,7 @@ const thread = (threadId: string, title: string, updatedAt: number): Task =>
   ({ threadId, title, createdAt: 1, updatedAt, busy: false, activity: "idle", modelSelection: { instanceId: "test", model: "m" }, approvalMode: "ask" });
 const reply = (id: string, parentId: string | undefined, text: string): Message =>
   ({ id, parentId, role: "bot", kind: "text", text, at: NOW - HOUR });
-const profile = (id: string, name: string, tasks: Task[], extra: Partial<Bot> = {}): Bot => ({
+const profile = (id: string, name: string, tasks: Task[], extra: Partial<Bot> = {}): Bot => ({ avatarUrl: null, createdAt: 0,
   id, threadId: tasks[0]!.threadId, name, title: "", description: "", color: "green",
   notifications: true, unread: false, busy: false, messages: [], modelSelection: { instanceId: "test", model: "m" },
   tasks, ...extra,

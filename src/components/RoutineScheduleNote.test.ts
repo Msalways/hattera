@@ -29,7 +29,12 @@ describe("the note's way to My Cloud", () => {
     const connectHome = vi.fn(async () => ({}));
     const confirm = vi.fn(() => false);
     vi.stubGlobal("window", { ogb: { cloudAccount: { connectHome } }, confirm });
-    vi.doMock("@/state/store", () => ({ useStore: () => ({ state: { config: { cloudHome: false } }, dispatch: vi.fn() }) }));
+    const stub = { state: { config: { cloudHome: false } }, dispatch: vi.fn() };
+    vi.doMock("@/state/store", () => ({ useStore: () => stub }));
+    vi.doMock("@/state/app-store", async (importOriginal) => ({
+      ...await importOriginal<typeof import("@/state/app-store")>(),
+      ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stub),
+    }));
     vi.doMock("./ProIntroduction", () => ({ useCloudPlan: () => ({ view: { kind: "paid", label: "Pro", checking: false }, account: { machine: { status: "ready" } } }) }));
     vi.doMock("./onboarding/WelcomeGate", () => ({ localDesktopPage: () => true }));
     vi.doMock("@/lib/brand", () => ({ brandStatus: () => ({ source: "default" }) }));
@@ -53,6 +58,6 @@ describe("the note's way to My Cloud", () => {
     find(tree)!.props.onClick();
     expect(connectHome).toHaveBeenCalledOnce();
     vi.unstubAllGlobals();
-    vi.doUnmock("@/state/store"); vi.doUnmock("./ProIntroduction"); vi.doUnmock("./onboarding/WelcomeGate"); vi.doUnmock("@/lib/brand");
+    vi.doUnmock("@/state/store"); vi.doUnmock("@/state/app-store"); vi.doUnmock("./ProIntroduction"); vi.doUnmock("./onboarding/WelcomeGate"); vi.doUnmock("@/lib/brand");
   });
 });

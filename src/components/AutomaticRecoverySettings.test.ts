@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConfigStatus, InstanceInfo } from "@/state/store";
 import { AutomaticRecoverySettings } from "./AutomaticRecoverySettings";
 import { Switch } from "./SettingsPrimitives";
+import * as stubbedStore from "@/state/store";
 
 const fixture = vi.hoisted(() => ({
   values: [] as unknown[], index: 0,
@@ -22,6 +23,10 @@ vi.mock("react", async (original) => ({
     const index = fixture.index++;
     return fixture.values[index] ??= { current: initial };
   },
+}));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
 }));
 vi.mock("@/state/store", () => ({
   api: fixture.api,
@@ -70,7 +75,7 @@ describe("AutomaticRecoverySettings", () => {
     expect(view.save.props.disabled).toBe(true);
     expect(view.html).toContain("If an ACP model provider (such as Qwen or OpenCode) fails before starting, try a backup once. Work that may have already run is not replayed.");
     expect(view.html).toContain("direct bot threads, including Chief and delegated work");
-    expect(view.html).toContain("Channels are not included");
+    expect(view.html).toContain("Rooms are not included");
     expect(view.html).toContain("Only this thread switches; bot defaults stay unchanged.");
     expect(view.html).toContain("Permissions stay unchanged; some provider switches need confirmation.");
     expect(view.html).toContain("can incur charges from its provider");

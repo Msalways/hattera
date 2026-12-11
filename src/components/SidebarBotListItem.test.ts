@@ -19,7 +19,7 @@ import { BotDeleteMenuItem, BotListItem, botConfirmCopy, botRowProps, currentArc
 import { endCall } from "@/lib/call";
 import { configureLiveMedia, resetLiveMedia, startLiveCall } from "@/lib/live-call-media";
 
-const bot = (overrides: Partial<Bot> = {}): Bot => ({
+const bot = (overrides: Partial<Bot> = {}): Bot => ({ avatarUrl: null, createdAt: 0,
   id: "atlas",
   threadId: "thread-atlas",
   name: "Atlas",
@@ -85,6 +85,22 @@ describe("BotListItem", () => {
     }));
     expect(markup).toContain("Created notes.txt with three lines.");
     expect(markup).not.toContain("[digest]");
+  });
+
+  // A tool step or the routed-model notice can be the last stored row of a
+  // finished turn; the row previews what the bot said, never "Bash" (QW-7).
+  it("previews the reply, not a tool step or notice stored after it", () => {
+    const markup = renderRow(bot({
+      messages: [
+        { id: "u1", role: "user", kind: "text", text: "check the weather", at: 1 },
+        { id: "b1", role: "bot", kind: "text", text: "It is sunny in Berlin.", at: 2 },
+        { id: "a1", role: "bot", kind: "activity", at: 3, tool: { name: "Bash", summary: "pnpm test", ok: true } },
+        { id: "n1", role: "bot", kind: "activity", at: 4, tool: { name: "notice: This conversation runs on a model picked by model routing.", ok: true } },
+      ] as Bot["messages"],
+    }));
+    expect(markup).toContain("It is sunny in Berlin.");
+    expect(markup).not.toContain(">Bash<");
+    expect(markup).not.toContain("notice:");
   });
 
   // A failed turn's row is stored as "error: …"; the preview reads like the

@@ -9,7 +9,8 @@
  * fails compilation until it is either declared here or explicitly listed
  * as server-private. */
 import type { DataBroadcast } from "./data-surface.ts";
-import type { ApprovalMode } from "./approval-mode.ts";
+import type { ApprovalMode, RoomApprovalStepDown } from "./approval-mode.ts";
+import type { LeadReviewNote } from "./lead-review.ts";
 import type { ToolScope } from "./tool-scope.ts";
 import type { CommandAllowlistCandidate } from "./command-allowlist.ts";
 import type { TurnDigest } from "./digest.ts";
@@ -18,7 +19,7 @@ import type { MascotBodyId } from "./mascot-bodies.ts";
 import type { CredentialTargetId } from "./credential-request.ts";
 import type { TeamSetupRequest } from "./team-setup.ts";
 import type { RoutineRequestCardData } from "./routine-request.ts";
-import type { DiscussionMark, RoomRunCard, RoomThreadKind, RoomThreadStatus } from "./routing.ts";
+import type { DiscussionMark, RoomRunCard, RoomThreadWireFields } from "./routing.ts";
 import type { ProfileRequestCardData } from "./profile-request.ts";
 import type { PlaceRow } from "./place-view.ts";
 import type { ModelRequestCardData } from "./model-request.ts";
@@ -28,8 +29,12 @@ import type { RoutineRunCardData } from "./routine-run.ts";
 import type { GroupGoalRunCardData } from "./group-goal-run.ts";
 import type { RuntimeEvent } from "./runtime-events.ts";
 import type { Notification } from "./notification.ts";
+import type { ToolEvent } from "./tool-events.ts";
+import type { Presence } from "./api/presence.ts";
+import type { RunStatusView } from "./routing.ts";
 import type { Routine, RoutineRun } from "./routines.ts";
 import type { WebhookAttempt, WebhookTrigger } from "./webhooks.ts";
+import type { ConfigStatus } from "./api/config.ts";
 
 /** Reasoning-effort levels, ascending. A union of everything any engine
  * accepts; each driver declares the subset its CLI will take. Lives here
@@ -355,6 +360,10 @@ export interface WireBot {
   managedSections?: string[];
   /** Pause for human approval before this bot talks to a peer. */
   approvePeerComms?: boolean;
+  /** SV-12: false stops the owner's Chief of Staff reviewing this bot's
+   * risky requests in its own chats under Approve for me. Absent (never
+   * changed) is on. */
+  leadReview?: boolean;
   /** Bot ids this bot is allowed to contact. */
   peers?: string[];
   /** Whether this bot may use the workspace's connected apps. */
@@ -520,6 +529,10 @@ export interface WireMessage {
   turnTerminal?: boolean;
   /** screen messages: a frame of the bot's computer (base64 image) */
   png?: string;
+  /** screen messages in a page or a live frame: the server holds the frame
+   * and serves it from `/api/threads/:threadId/messages/:id/image` instead
+   * of sending `png` (server/runtime.ts slimMessage). */
+  hasImage?: boolean;
   mime?: string;
   at: number;
   /** the message this one follows; null = thread root. */
@@ -615,6 +628,10 @@ export interface OptionCardData {
   commandAllowlist?: CommandAllowlistCandidate;
   /** Local actions never share remembered grants with cloud/tool approvals. */
   approvalScope?: "local-computer";
+  /** SV-12: the lead's part in a permission card that reached the owner:
+   * its recommendation when unsure, why it could not review it, or that
+   * the request is one a lead may never approve. */
+  leadReview?: LeadReviewNote;
   /** The bot's change applied without a person (a change to the bot itself,
    * or Full access): clients show a one-line receipt with Undo instead of
    * the approval box. */
@@ -713,8 +730,12 @@ export type GroupDefaultResponder =
   | { kind: "mentions" }
   | { kind: "auto"; fallbackBotId?: string };
 
-/** One independent conversation inside a user-created channel. */
-export interface GroupTask {
+/** One independent conversation inside a user-created channel. While
+ * features.taskThreads is on (phase 1b), the server adds the thread record's
+ * wire fields (server/routing/room-threads.ts withRoomThreadFields): what
+ * the thread is for, whether it is open, its card's state and its live
+ * discussion. All are absent while the flag is off. */
+export interface GroupTask extends Partial<RoomThreadWireFields> {
   sharedTopicId?: string;
   threadId: string;
   title: string;
@@ -735,12 +756,6 @@ export interface GroupTask {
   working?: boolean;
   /** The member bot currently speaking or generating in this thread, if any. */
   busyBotId?: string | null;
-  /** features.taskThreads only (phase 1b): what the thread is for, whether
-   * it is open, and its card's state. Absent while the flag is off. */
-  kind?: RoomThreadKind;
-  status?: RoomThreadStatus;
-  hasCard?: boolean;
-  cardVersion?: number;
 }
 
 /** A room as a client may see it: the record plus the computed working
@@ -796,6 +811,25 @@ export interface WireGroup {
   /** features.taskThreads only: the room's thread records could not be
    * read from hattera.db, so its tasks carry no kind. The reason. */
   roomThreadsError?: string;
+  /** SV-08: the permission level the room's members run at in it. Null
+   * (always sent, so a client can tell a cleared level from a frame that
+   * did not mention it) means each member runs at its own level, as before
+   * rooms had one. */
+  approvalMode?: ApprovalMode | null;
+  /** SV-08: per member, the level its turns here start at, and why when it
+   * is lower than the room's (its engine has no such level). Computed at
+   * projection time; empty while the room has no level. */
+  memberApproval?: RoomMemberApproval[];
+  /** SV-12: false stops the room's lead reviewing its members' risky
+   * requests under Approve for me. Absent (never changed) is on. */
+  leadReview?: boolean;
+}
+
+/** One member's level in a room with a level of its own (SV-08). */
+export interface RoomMemberApproval {
+  botId: string;
+  mode: ApprovalMode;
+  stepDown: RoomApprovalStepDown | null;
 }
 
 // ── live wire frames ───────────────────────────────────────────────────
@@ -836,7 +870,35 @@ export interface BotAssignedSkillsWire {
   skills: string[];
 }
 
+// ── v2 live frames (UI-06) ─────────────────────────────────────────────
+// Each says what changed in one resource. Presence and tool events carry the
+// new record; the others name what changed, and the client asks for that
+// resource again. Emitters: presence and tool events now (SV-02, SV-03);
+// turn changes with SV-04; needs-you with UI-07; runs after phase 2 (P2-07,
+// P2-11); threads, cards and health with the views that read them.
+
+/** One file a turn changed, and whether Undo can restore it (SV-04). */
+export interface TurnFileChange {
+  path: string;
+  added: number;
+  removed: number;
+  /** false for a change a shell command made, which a pre-image cannot undo */
+  undoable: boolean;
+}
+
+export type V2Frame =
+  | { kind: "presence.changed"; presence: Presence }
+  | { kind: "tool.event"; botId: string; threadId: string; event: ToolEvent }
+  | { kind: "turn.changes"; threadId: string; turnId: string; files: TurnFileChange[] }
+  | { kind: "needs_you.changed"; itemId: string; botId: string; threadId?: string; open: boolean }
+  | { kind: "run.changed"; runId: string; threadId?: string; status: RunStatusView }
+  | { kind: "thread.changed"; threadId: string; botId?: string; roomId?: string }
+  | { kind: "card.changed"; threadId: string; messageId: string; open: boolean }
+  /** Owner-only: never sent to a teammate's stream. */
+  | { kind: "health.changed"; component: string; status: "ok" | "degraded" | "down"; detail?: string };
+
 export type ServerFrame =
+  | V2Frame
   | { kind: "sections"; sections: string[] }
   | { kind: "bot.queued"; queues: BotQueuedMessages }
   | { kind: "message"; threadId: string; message: WireMessage }
@@ -864,6 +926,8 @@ export type ServerFrame =
   | DataBroadcast
   | { kind: "bot.deleted"; botId: string }
   | { kind: "live.call"; botId: string; threadId: string; call: LiveCallState | null }
-  /** The config status object spread flat into the frame; its full typing
-   * is the deferred client-model extraction (see j1-phase-bc-progress). */
-  | ({ kind: "config" } & Record<string, unknown>);
+  /** The config status spread flat into the frame, trimmed for a session
+   * that is not an administrator exactly as GET /api/config is (see
+   * ConfigStatus). `seq` is the stream's sequence number, which the
+   * transport adds to every frame. */
+  | ({ kind: "config"; seq?: number } & ConfigStatus);

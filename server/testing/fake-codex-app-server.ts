@@ -10,7 +10,9 @@
 //                     config-profile-unsupported | config-read-error | image |
 //                     logged-in-stdout | logged-out | unauthorized | late-request |
 //                     retry-then-complete | signin-refused | auth-recovery | mcp-401 | legacy-error |
-//                     key-401 | recovered-403 | recovered-401 | recovering-403
+//                     key-401 | recovered-403 | recovered-401 | recovering-403 |
+//                     review-answer | review-approval | review-hang
+//   FAKE_CODEX_REVIEW_ANSWER  review-answer: the text the review turn answers with
 //   FAKE_CODEX_LAUNCH_CRASHES  die at turn/start (before ack) with transient stderr,
 //                               exit 1, for the first N launches (launch count kept in
 //                               FAKE_CODEX_STATE)
@@ -393,7 +395,10 @@ process.stdin.on("data", (chunk) => {
     // response to our own server->client request (approval decision)
     if ((msg.id === 100 || msg.id === 101) && (msg.result !== undefined || msg.error !== undefined)) {
       decision = msg.result ?? { error: msg.error };
-      if ((mode === "question" || mode === "multi-question" || mode === "empty-question") && process.env.FAKE_CODEX_ASK_HOLD === "1") {
+      if (mode === "review-approval") {
+        // The review must end here: record the refusal, run nothing.
+        dump();
+      } else if ((mode === "question" || mode === "multi-question" || mode === "empty-question") && process.env.FAKE_CODEX_ASK_HOLD === "1") {
         // Hold: completing the turn would start the driver's child-reap
         // timers, which freeze on a test's fake clock.
         dump();
@@ -770,6 +775,26 @@ process.stdin.on("data", (chunk) => {
         }
         if (process.env.FAKE_CODEX_ROOM_PLAN) {
           playRoomPlanTurn(msg, process.env.FAKE_CODEX_ROOM_PLAN);
+          break;
+        }
+        if (mode === "review-answer" || mode === "review-approval" || mode === "review-hang") {
+          // A permission review turn: plain text only, a request to act, or
+          // nothing at all until killed.
+          out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: nativeTurnId } } });
+          if (mode === "review-answer") {
+            const answer = process.env.FAKE_CODEX_REVIEW_ANSWER ?? '{"decision":"deny"}';
+            notify("item/started", { item: { id: "r1", type: "reasoning" } });
+            notify("item/reasoning/textDelta", { itemId: "r1", delta: "weighing the request" });
+            notify("item/agentMessage/delta", { itemId: "m1", delta: answer.slice(0, 3) });
+            notify("item/agentMessage/delta", { itemId: "m1", delta: answer.slice(3) });
+            notify("item/completed", { item: { id: "m1", type: "agentMessage", text: answer } });
+            notify("turn/completed", { turn: { status: "completed" } });
+          } else if (mode === "review-approval") {
+            const approval = process.env.FAKE_CODEX_APPROVAL_REQUEST
+              ? JSON.parse(process.env.FAKE_CODEX_APPROVAL_REQUEST)
+              : { method: "item/commandExecution/requestApproval", params: { threadId: nativeThreadId, turnId: nativeTurnId, itemId: "c1", command: "rm -rf scratch" } };
+            out({ jsonrpc: "2.0", id: 100, ...approval });
+          }
           break;
         }
         if (mode === "early-turn-events") finishTurn();

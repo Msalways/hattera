@@ -120,3 +120,17 @@ export function teamMapStatus(bot: TeamMapBot): TeamMapStatus {
 export function teamMapBotCount(count: number): string {
   return count === 1 ? t("canvas.botCountOne") : t("canvas.botCount", { count });
 }
+
+/** The thread a team map card opens: the bot's live work. A thread waiting
+ * on the person comes first, then the one whose turn started last. An idle
+ * bot has none, and the card opens the bot itself (openBot). */
+export function teamMapLiveThread(bot: {
+  tasks?: Array<{ threadId: string; activity?: TeamMapBot["activity"]; busy?: boolean; turnStartedAt?: number }>;
+}): string | undefined {
+  const tasks = bot.tasks ?? [];
+  const waiting = tasks.find((task) => task.activity === "waiting-on-you");
+  if (waiting) return waiting.threadId;
+  const working = tasks.filter((task) => task.busy || task.activity === "working")
+    .sort((a, b) => (b.turnStartedAt ?? 0) - (a.turnStartedAt ?? 0));
+  return working[0]?.threadId;
+}

@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { Loader2, Plus } from "lucide-react";
-import { api, useStore, type InstanceInfo } from "@/state/store";
+import { api, type InstanceInfo } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { useStoreActions } from "@/state/app-store";
 
 export function ProviderProfiles({ instance }: { instance: InstanceInfo }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [rename, setRename] = useState(instance.displayName);

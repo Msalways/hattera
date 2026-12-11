@@ -6,7 +6,9 @@
 import { useEffect, useState } from "react";
 import { Check, Loader2, Volume2 } from "lucide-react";
 
-import { api, useStore, type Bot, type ConfigStatus } from "@/state/store";
+import { api, type Bot, type ConfigStatus } from "@/state/store";
+import { request as requestRoute } from "@/lib/api";
+import { configRoutes } from "../../shared/api/config";
 import { useDesktopCapabilities } from "@/components/DesktopCapabilities";
 import { speaker } from "@/lib/tts";
 import {
@@ -22,6 +24,7 @@ import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { voiceKeyDraftValue, type VoiceKeyDraft } from "@/lib/voice-key-draft";
 import { Switch } from "./SettingsPrimitives";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 const SAMPLE = "Morning. Overnight the tests went green, and I left two notes for you in the thread.";
 const FISH_MODELS = [
@@ -39,7 +42,8 @@ export function VoiceSettings({
   onPatch: (patch: Partial<Pick<Bot, "voice" | "speakReplies" | "voiceNotes">>) => void;
   workspaceConfigurationLocked?: boolean;
 }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ config: store.config }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const tts = state.config?.tts;
 
   const [keyDraft, setKeyDraft] = useState<VoiceKeyDraft>({ provider: null, value: "" });
@@ -160,8 +164,8 @@ export function VoiceSettings({
     setError(null);
     // the provider is a setting, not a secret — it rides the ordinary
     // config write, and the key row reappears or disappears with it
-    api("/api/config", { method: "PUT", body: JSON.stringify({ tts: { provider: next } }) })
-      .then((status: ConfigStatus) => dispatch({ type: "configStatus", config: status }))
+    requestRoute(configRoutes.put, { body: { tts: { provider: next } } })
+      .then((status) => dispatch({ type: "configStatus", config: status }))
       .catch((e: Error) => setError(e.message))
       .finally(() => setSwitching(false));
   };
@@ -197,8 +201,8 @@ export function VoiceSettings({
     setError(null);
     // both fields commit together: an address without its model id (or the
     // reverse) is half a setting
-    return api("/api/config", { method: "PUT", body: JSON.stringify({ tts: { baseUrl: next, model: model.trim() } }) })
-      .then((status: ConfigStatus) => dispatch({ type: "configStatus", config: status }))
+    return requestRoute(configRoutes.put, { body: { tts: { baseUrl: next, model: model.trim() } } })
+      .then((status) => dispatch({ type: "configStatus", config: status }))
       .catch((e: Error) => setError(e.message))
       .finally(() => setSavingServer(false));
   };
@@ -208,8 +212,8 @@ export function VoiceSettings({
     setSavingFishModel(true);
     setError(null);
     // a setting, not a secret: it rides the ordinary config write
-    api("/api/config", { method: "PUT", body: JSON.stringify({ tts: { fishModel: next } }) })
-      .then((status: ConfigStatus) => dispatch({ type: "configStatus", config: status }))
+    requestRoute(configRoutes.put, { body: { tts: { fishModel: next } } })
+      .then((status) => dispatch({ type: "configStatus", config: status }))
       .catch((e: Error) => setError(e.message))
       .finally(() => setSavingFishModel(false));
   };

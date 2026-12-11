@@ -9,22 +9,23 @@
 // 3" (rounds that ran out of its budget) and the owner's grant of 3 more.
 import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, ClipboardList } from "lucide-react";
-import { api } from "@/state/store";
+import { request } from "@/lib/api";
+import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { cn } from "@/lib/cn";
 import {
   DISCUSSION_ROUNDS,
-  ROOM_THREAD_KINDS,
   TASK_CARD_LIMITS,
   type RoomDiscussionState,
   type RoomThreadKind,
-  type RoomThreadsResponse,
   type RoomThreadView,
   type RoomThreadWireFields,
   type TaskCard,
 } from "../../shared/routing";
+import type { GroupTask } from "../../shared/wire";
 import { errorText } from "./ModelPoolSettings";
+import { SideSheet } from "./SideSheet";
 
 const KIND_KEYS: Record<RoomThreadKind, LocaleKey> = {
   overview: "room.threads.kind.overview",
@@ -36,41 +37,30 @@ const KIND_KEYS: Record<RoomThreadKind, LocaleKey> = {
 const FIELD = "w-full min-w-0 rounded-md border border-hairline/40 bg-raised/60 px-2 py-1 text-[12.5px] text-ink outline-none focus:border-accent";
 const BUTTON = "rounded-md border border-hairline/40 px-2 py-0.5 text-[12px] text-ink hover:bg-raised disabled:opacity-40";
 
-/** The thread record fields a wire task carries, read from the task as the
- * server sent it; null while task threads are off (no kind on the task). */
-export function roomThreadFields(task: object | null | undefined): RoomThreadWireFields | null {
-  if (!task) return null;
-  const fields = task as Partial<Record<keyof RoomThreadWireFields, unknown>>;
-  const kind = fields.kind;
-  if (typeof kind !== "string" || !(ROOM_THREAD_KINDS as readonly string[]).includes(kind)) return null;
-  const discussion = discussionOf(fields.discussion);
+/** The thread record fields of a room's task as the server sent them
+ * (GroupTask carries RoomThreadWireFields); null while task threads are off,
+ * which is when the task carries no kind. */
+export function roomThreadFields(task: GroupTask | null | undefined): RoomThreadWireFields | null {
+  if (!task?.kind) return null;
   return {
-    kind: kind as RoomThreadKind,
-    status: fields.status === "closed" ? "closed" : "open",
-    hasCard: fields.hasCard === true,
-    cardVersion: typeof fields.cardVersion === "number" ? fields.cardVersion : 0,
-    ...(discussion ? { discussion } : {}),
+    kind: task.kind,
+    status: task.status ?? "open",
+    hasCard: task.hasCard ?? false,
+    cardVersion: task.cardVersion ?? 0,
+    ...(task.discussion ? { discussion: task.discussion } : {}),
   };
-}
-
-function discussionOf(value: unknown): RoomDiscussionState | null {
-  if (!value || typeof value !== "object") return null;
-  const raw = value as Partial<Record<keyof RoomDiscussionState, unknown>>;
-  if (typeof raw.discussionId !== "string" || typeof raw.roundsUsed !== "number" || typeof raw.budget !== "number") return null;
-  if (raw.status !== "open" && raw.status !== "waiting_owner") return null;
-  return { discussionId: raw.discussionId, status: raw.status, roundsUsed: raw.roundsUsed, budget: raw.budget };
 }
 
 /** The thread's discussion: its round, and the owner's grant. The new
  * budget reaches the card through the room's wire state. */
-function DiscussionLine({ path, discussion, disabled }: { path: string; discussion: RoomDiscussionState; disabled: boolean }) {
+function DiscussionLine({ groupId, threadId, discussion, disabled }: { groupId: string; threadId: string; discussion: RoomDiscussionState; disabled: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const grant = async () => {
     setBusy(true);
     setError("");
     try {
-      await api(`${path}/discussion/grant`, { method: "POST" });
+      await request(routingRoutes.grantDiscussionRounds, { params: { groupId, threadId } });
     } catch (cause) {
       setError(errorText(cause));
     } finally {
@@ -88,12 +78,6 @@ function DiscussionLine({ path, discussion, disabled }: { path: string; discussi
       {error && <p role="alert" className="w-full text-[12px] text-danger">{error}</p>}
     </div>
   );
-}
-
-/** Why the room's thread records could not be read, as the server sent it. */
-export function roomThreadsErrorOf(group: object): string | null {
-  const error = (group as { roomThreadsError?: unknown }).roomThreadsError;
-  return typeof error === "string" && error ? error : null;
 }
 
 export function ThreadKindChip({ kind }: { kind: RoomThreadKind }) {
@@ -139,27 +123,26 @@ export function TaskCardPanel({ groupId, threadId, fields }: { groupId: string; 
   const [editing, setEditing] = useState<TaskCard | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const base = `/api/routing/rooms/${encodeURIComponent(groupId)}/threads`;
-  const path = `${base}/${encodeURIComponent(threadId)}`;
+  const params = { groupId, threadId };
 
   // Read again whenever the card or the status changes on the wire.
   useEffect(() => {
     let live = true;
     setError("");
-    api<RoomThreadsResponse>(base)
+    request(routingRoutes.roomThreads, { params: { groupId } })
       .then((reply) => live && setView(reply.threads.find((thread) => thread.threadId === threadId) ?? null))
       .catch((cause: unknown) => live && setError(errorText(cause)));
     return () => {
       live = false;
     };
-  }, [base, threadId, fields.cardVersion, fields.status]);
+  }, [groupId, threadId, fields.cardVersion, fields.status]);
 
-  const send = async (url: string, init: RequestInit) => {
+  const send = async (change: () => Promise<{ thread: RoomThreadView }>) => {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      setView((await api<{ thread: RoomThreadView }>(url, init)).thread);
+      setView((await change()).thread);
       setEditing(null);
     } catch (cause) {
       setError(errorText(cause));
@@ -182,20 +165,20 @@ export function TaskCardPanel({ groupId, threadId, fields }: { groupId: string; 
             <button type="button" className={BUTTON} disabled={busy} onClick={() => setEditing({ ...card })}>{t("room.threads.card.edit")}</button>
           )}
           {closed ? (
-            <button type="button" className={BUTTON} disabled={busy} onClick={() => void send(`${path}/reopen`, { method: "POST" })}>{t("room.threads.reopen")}</button>
+            <button type="button" className={BUTTON} disabled={busy} onClick={() => void send(() => request(routingRoutes.reopenRoomThread, { params }))}>{t("room.threads.reopen")}</button>
           ) : (
-            <button type="button" className={BUTTON} disabled={busy} onClick={() => void send(`${path}/close`, { method: "POST", body: JSON.stringify({}) })}>{t("room.threads.close")}</button>
+            <button type="button" className={BUTTON} disabled={busy} onClick={() => void send(() => request(routingRoutes.closeRoomThread, { params, body: {} }))}>{t("room.threads.close")}</button>
           )}
         </div>
         {error && <p role="alert" className="mt-1 text-[12px] text-danger">{error}</p>}
-        {!closed && fields.discussion && <DiscussionLine path={path} discussion={fields.discussion} disabled={busy} />}
+        {!closed && fields.discussion && <DiscussionLine groupId={groupId} threadId={threadId} discussion={fields.discussion} disabled={busy} />}
         {editing ? (
           <div className="mt-2">
             <CardFields draft={editing} onChange={setEditing} disabled={busy} />
             <div className="mt-2 flex justify-end gap-2">
               <button type="button" className={BUTTON} disabled={busy} onClick={() => setEditing(null)}>{t("room.threads.cancel")}</button>
               <button type="button" className={BUTTON} disabled={busy}
-                onClick={() => void send(path, { method: "PATCH", body: JSON.stringify({ card: cleanCard(editing) }) })}>{t("room.threads.save")}</button>
+                onClick={() => void send(() => request(routingRoutes.editRoomThreadCard, { params, body: { card: cleanCard(editing) } }))}>{t("room.threads.save")}</button>
             </div>
           </div>
         ) : card ? (
@@ -243,9 +226,15 @@ export function ClosedThreadList({ tasks, activeThreadId, onSwitch }: {
 
 const CREATABLE: RoomThreadKind[] = ["task", "decision", "question"];
 
-/** The owner's new thread with a kind and a card. It does not switch the
- * room to the new thread. */
-export function NewRoomThreadForm({ groupId, onDone }: { groupId: string; onDone: () => void }) {
+/** QW-9: the owner's new thread with a kind and a card, in a side sheet.
+ * Create and open makes it and hands its id to `onCreated`, which opens it;
+ * a plain thread, without a card, stays one step away. */
+export function NewTaskSheet({ groupId, onClose, onCreated, onPlainThread }: {
+  groupId: string;
+  onClose: () => void;
+  onCreated: (threadId: string) => void;
+  onPlainThread: () => void;
+}) {
   const [kind, setKind] = useState<RoomThreadKind>("task");
   const [title, setTitle] = useState("");
   const [draft, setDraft] = useState<TaskCard>({ brief: "", doneCheck: "", openQuestions: [] });
@@ -255,30 +244,60 @@ export function NewRoomThreadForm({ groupId, onDone }: { groupId: string; onDone
     setBusy(true);
     setError("");
     try {
-      await api(`/api/routing/rooms/${encodeURIComponent(groupId)}/threads`, { method: "POST", body: JSON.stringify({ kind, title: title.trim(), card: cleanCard(draft) }) });
-      onDone();
+      const { thread } = await request(routingRoutes.createRoomThread, { params: { groupId }, body: { kind, title: title.trim(), card: cleanCard(draft) } });
+      onCreated(thread.threadId);
     } catch (cause) {
       setError(errorText(cause));
-    } finally {
       setBusy(false);
     }
   };
-  return (
-    <div data-new-room-thread="" className="space-y-2 border-t border-hairline/40 px-3 py-2" onMouseDown={(event) => event.stopPropagation()}>
-      <div className="flex gap-2">
-        <select value={kind} disabled={busy} aria-label={t("room.threads.new.kind")} className={cn(FIELD, "w-auto")}
-          onChange={(event) => setKind(event.target.value as RoomThreadKind)}>
-          {CREATABLE.map((option) => <option key={option} value={option}>{t(KIND_KEYS[option])}</option>)}
-        </select>
-        <input value={title} disabled={busy} maxLength={80} placeholder={t("room.threads.new.title")} aria-label={t("room.threads.new.title")}
-          className={FIELD} onChange={(event) => setTitle(event.target.value)} />
-      </div>
-      <CardFields draft={draft} onChange={setDraft} disabled={busy} />
-      {error && <p role="alert" className="text-[12px] text-danger">{error}</p>}
-      <div className="flex justify-end gap-2">
-        <button type="button" className={BUTTON} disabled={busy} onClick={onDone}>{t("room.threads.cancel")}</button>
-        <button type="button" className={BUTTON} disabled={busy || !title.trim()} onClick={() => void create()}>{t("room.threads.new.create")}</button>
-      </div>
+  const label = "block text-[12.5px] font-medium text-ink";
+  const footer = (
+    <div className="flex items-center gap-2">
+      <button type="button" className="mr-auto text-[12.5px] text-ink-secondary hover:text-ink hover:underline disabled:opacity-40" disabled={busy} onClick={onPlainThread}>
+        {t("room.threads.new.plain")}
+      </button>
+      <button type="button" className={BUTTON} disabled={busy} onClick={onClose}>{t("room.threads.cancel")}</button>
+      <button type="submit" form="new-task-form" disabled={busy || !title.trim()}
+        className="rounded-md bg-accent px-3 py-1 text-[12.5px] font-semibold text-white hover:brightness-110 disabled:opacity-40">
+        {t("room.threads.new.createOpen")}
+      </button>
     </div>
+  );
+  return (
+    <SideSheet title={t("room.threads.new.sheetTitle")} onClose={onClose} footer={footer} testId="new-task-sheet">
+      <form id="new-task-form" data-new-room-thread="" className="space-y-3" onSubmit={(event) => {
+        event.preventDefault();
+        if (!busy && title.trim()) void create();
+      }}>
+        <label className={label}>
+          {t("room.threads.new.name")}
+          <input value={title} disabled={busy} maxLength={80} className={cn(FIELD, "mt-1 py-1.5")} onChange={(event) => setTitle(event.target.value)} />
+        </label>
+        <label className={label}>
+          {t("room.threads.new.brief")}
+          <textarea value={draft.brief} disabled={busy} maxLength={TASK_CARD_LIMITS.brief} rows={4} className={cn(FIELD, "mt-1")}
+            onChange={(event) => setDraft({ ...draft, brief: event.target.value })} />
+        </label>
+        <label className={label}>
+          {t("room.threads.new.doneWhen")}
+          <textarea value={draft.doneCheck} disabled={busy} maxLength={TASK_CARD_LIMITS.doneCheck} rows={2} className={cn(FIELD, "mt-1")}
+            onChange={(event) => setDraft({ ...draft, doneCheck: event.target.value })} />
+        </label>
+        <label className={label}>
+          {t("room.threads.new.questions")}
+          <textarea value={draft.openQuestions.join("\n")} disabled={busy} rows={2} className={cn(FIELD, "mt-1")}
+            onChange={(event) => setDraft({ ...draft, openQuestions: event.target.value.split("\n") })} />
+        </label>
+        <label className={label}>
+          {t("room.threads.new.kind")}
+          <select value={kind} disabled={busy} className={cn(FIELD, "mt-1")}
+            onChange={(event) => setKind(event.target.value as RoomThreadKind)}>
+            {CREATABLE.map((option) => <option key={option} value={option}>{t(KIND_KEYS[option])}</option>)}
+          </select>
+        </label>
+        {error && <p role="alert" className="text-[12px] text-danger">{error}</p>}
+      </form>
+    </SideSheet>
   );
 }

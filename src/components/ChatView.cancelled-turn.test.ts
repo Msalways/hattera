@@ -6,10 +6,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, InstanceInfo } from "@/state/store";
 import type { ApprovalModeSelector } from "./ApprovalModeSelector";
 import type { ModelPicker } from "./ModelPicker";
+import * as stubbedStore from "@/state/store";
 
 const fixture = vi.hoisted(() => ({
   dispatch: vi.fn(),
   showToolCalls: false,
+}));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
 }));
 vi.mock("@/state/store", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/state/store")>();
@@ -44,7 +49,7 @@ vi.mock("./ApprovalModeSelector", () => ({ ApprovalModeSelector: (_props: Compon
 const { ChatView } = await import("./ChatView");
 
 const CANCELLED = "The request was cancelled by the client.";
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "bot", threadId: "selected", name: "Pepper", title: "", description: "", color: "green",
   notifications: true, unread: false, busy: false, messages: [],
   modelSelection: { instanceId: "test", model: "profile-default" },

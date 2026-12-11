@@ -1,11 +1,13 @@
 import { createRoot } from "react-dom/client";
-import { StoreProvider, useStore } from "../state/store";
+import { StoreProvider } from "../state/store";
 import { BotProfileAvatarCard } from "../components/BotProfileAvatarCard";
 import { applySkin } from "../lib/skins";
 import "../styles.css";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 function Fixture() {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const bot = state.bots[0];
   return <main className="min-h-screen bg-panel p-6 text-ink">
     <div className="mx-auto max-w-md">

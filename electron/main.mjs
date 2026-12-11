@@ -3529,6 +3529,14 @@ ipcMain.handle("approvals:set-trusted-mode", localOnly("approvals:set-trusted-mo
   return trustedApprovalMode.request(serverProc, botId, mode, options);
 }));
 
+ipcMain.handle("approvals:set-trusted-room-mode", localOnly("approvals:set-trusted-room-mode", (_event, groupId, mode, options) => {
+  // A room's level (SV-08) takes the same private path as a bot's.
+  if (!app.isPackaged || !serverProc) {
+    throw new Error("Full and Custom approval modes require the embedded desktop server");
+  }
+  return trustedApprovalMode.requestRoom(serverProc, groupId, mode, options);
+}));
+
 async function broadcastDesktopCapabilities() {
   const localConnection = await cuaReady;
   const build = (remote) =>

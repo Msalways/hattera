@@ -36,6 +36,7 @@ import { LocalComputerAutoWarning } from "./LocalComputerAutoWarning";
 import { PlaceChip } from "./PlaceChip";
 import { FullAccessWarning } from "./FullAccessWarning";
 import { ApprovalModeSelector } from "./ApprovalModeSelector";
+import { RoomApprovalControl } from "./group-view/RoomApproval";
 import { ApprovalLevelNotice } from "./ApprovalLevelNotice";
 import { CommandAllowlistDialog } from "./CommandAllowlistDialog";
 import { approvalModeFor, type ApprovalMode } from "../../shared/approval-mode";
@@ -147,6 +148,9 @@ export function Composer({
   const groupBusyBotId = currentGroupTask?.busyBotId ?? (currentGroupTask?.working ? group?.busyBotId : (group?.threadId === threadId ? group?.busyBotId : null));
   const groupWorking = group ? openTaskWorking(group) : false;
   const busy = group ? Boolean(groupWorking || groupBusyBotId) : Boolean(bot?.busy);
+  // Stop is the chat's one Stop (QW-7): it also ends hand-offs a bot is
+  // still waiting on, as the header's Stop did.
+  const stoppable = busy || Boolean(!group && bot?.waitingForTeammates);
   // an engine with a live session takes a message INTO the running turn;
   // for those the composer never locks — the server steers instead of 409.
   // A room steers through its busy speaker's engine, mirroring how the
@@ -1091,6 +1095,8 @@ export function Composer({
                   onManageCommandAllowlist={ownerOrAdmin === true ? () => setCommandAllowlistTarget({ botId: modeBot.id, botName: modeBot.name, threadId: modeBot.threadId }) : undefined}
                 />
               )}
+              {/* A room's own level (SV-08): one chip for every member. */}
+              {group && !group.dm && <RoomApprovalControl group={group} />}
               {modeBot && !remoteClient && advanced && (
                 <PlaceChip
                   bot={modeBot}
@@ -1232,7 +1238,7 @@ export function Composer({
           <div data-composer-actions className="flex items-center gap-1 @max-[30rem]/composer:ml-auto">
           {/* Stop stays a stop. Stop-then-steer is named beside the queued
               message above, where its effect is visible before activation. */}
-          {busy && !locked && (
+          {stoppable && !locked && (
           <button
             onClick={interruptTurn}
             aria-label={t("chat.stopTurn")}

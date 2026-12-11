@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { setLocale } from "./i18n";
-import { buildTeamMapEdges, buildTeamMapSections, teamMapBotCount, teamMapStatus, type TeamMapSnapshot } from "./team-map";
+import { buildTeamMapEdges, buildTeamMapSections, teamMapBotCount, teamMapLiveThread, teamMapStatus, type TeamMapSnapshot } from "./team-map";
 
 const bots = [
   { id: "chief", name: "Atlas", section: "Work", chiefOfStaff: true, busy: true },
@@ -76,5 +76,24 @@ describe("team map header", () => {
     expect(teamMapBotCount(1)).toBe("1 bot");
     expect(teamMapBotCount(0)).toBe("0 bots");
     expect(teamMapBotCount(2)).toBe("2 bots");
+  });
+});
+
+describe("the thread a team map card opens", () => {
+  it("opens the thread waiting on the person first, then the busiest newest turn", () => {
+    expect(teamMapLiveThread({ tasks: [
+      { threadId: "busy", busy: true, turnStartedAt: 20 },
+      { threadId: "asks", activity: "waiting-on-you" },
+    ] })).toBe("asks");
+    expect(teamMapLiveThread({ tasks: [
+      { threadId: "older", busy: true, turnStartedAt: 10 },
+      { threadId: "newer", activity: "working", turnStartedAt: 30 },
+      { threadId: "idle" },
+    ] })).toBe("newer");
+  });
+
+  it("names no thread for an idle bot, so the card opens the bot as its row would", () => {
+    expect(teamMapLiveThread({ tasks: [{ threadId: "a" }, { threadId: "b", activity: "idle" }] })).toBeUndefined();
+    expect(teamMapLiveThread({})).toBeUndefined();
   });
 });

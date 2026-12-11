@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { Loader2, Trash2, RotateCcw } from "lucide-react";
-import { api, useStore, type InstanceInfo } from "@/state/store";
+import { api, type InstanceInfo } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { useStoreActions } from "@/state/app-store";
 
 export function EngineRuntimeRemoval({ instance }: { instance: InstanceInfo }) {
-  const { dispatch, refreshInstances } = useStore();
+  const { dispatch, refreshInstances } = useStoreActions();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

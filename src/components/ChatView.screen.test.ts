@@ -5,11 +5,16 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type { AppState, Bot, InstanceInfo, Message } from "@/state/store";
+import * as stubbedStore from "@/state/store";
 
 vi.hoisted(() => {
   vi.stubGlobal("window", {});
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
 });
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/state/store")>();
   return { ...original, useStore: () => ({
@@ -30,7 +35,7 @@ afterAll(() => vi.unstubAllGlobals());
 
 const IMAGE = 'src="/api/threads/t1/messages/shot/image"';
 const greeting: Message = { id: "hi", role: "bot", kind: "text", text: "Hello", at: 1 };
-const bot = (messages: Message[]): Bot => ({
+const bot = (messages: Message[]): Bot => ({ avatarUrl: null, createdAt: 0,
   id: "bot", threadId: "t1", name: "Pepper", title: "", description: "", color: "green",
   notifications: true, unread: false, busy: false, messages, activeLeafId: messages.at(-1)?.id,
   modelSelection: { instanceId: "test", model: "m" },

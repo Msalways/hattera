@@ -44,10 +44,11 @@ import {
 } from "@/lib/memory";
 import { shortPath } from "@/lib/short-path";
 import { t } from "@/lib/i18n";
-import { ApiError, useStore, type Bot } from "@/state/store";
+import { ApiError, type Bot } from "@/state/store";
 import { Switch } from "../SettingsPrimitives";
 import { useDesktopCapabilities } from "../DesktopCapabilities";
 import { inputCls } from "./field";
+import { useStoreActions } from "@/state/app-store";
 
 const buttonCls = "rounded-lg bg-control px-3 py-1.5 text-[13px] text-ink hover:bg-raised-hover disabled:opacity-50";
 const quietButtonCls = "rounded-md px-2 py-1 text-[12.5px] text-ink-secondary hover:bg-control hover:text-ink disabled:opacity-50";
@@ -114,7 +115,7 @@ export function MemorySection({ bot, active = true, onToggle }: { bot: Bot; acti
   const [lendingReview, setLendingReview] = useState<LendingReview | null>(null);
   const [lendingReviewStale, setLendingReviewStale] = useState(false);
   const [reviewing, setReviewing] = useState(false);
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
 
   const refresh = async (openPath?: string) => {
     const [nextOverview, nextJournal, nextUpkeep] = await Promise.all([

@@ -6,11 +6,13 @@ import {
   mcpCallTimeoutMinutes,
   parseMcpCallTimeoutMinutes,
 } from "@/lib/mcp-call-timeout";
-import { api, useStore, type ConfigStatus } from "@/state/store";
+import { api, type ConfigStatus } from "@/state/store";
 import { t } from "@/lib/i18n";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 export function McpCallTimeoutSettings() {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ config: store.config }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const confirmedMinutes = mcpCallTimeoutMinutes(state.config);
   const [value, setValue] = useState(String(confirmedMinutes));
   const [dirty, setDirty] = useState(false);

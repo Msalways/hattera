@@ -9,7 +9,16 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "../../shared/runtime-events";
 import type { ServerFrame } from "../../shared/wire";
-import type { AppState, BotAnnouncement } from "./store";
+import type { AppState, WireBot } from "./store";
+
+/** GET /api/bots as every server answers it (shared/api/bots.ts BotsSnapshot):
+ * each bot with its page and tasks, and every section the snapshot carries. */
+const snapshotOf = (bots: object[], groups: object[] = []) => ({
+  bots: bots.map((bot) => ({ tasks: [], messages: [], ...bot })),
+  groups: groups.map((group) => ({ messages: [], ...group })),
+  sections: [], computerControl: {}, botQueuedMessages: {},
+});
+
 
 class FixtureEventSource {
   static opened: FixtureEventSource[] = [];
@@ -21,7 +30,7 @@ class FixtureEventSource {
   send(frame: object, id?: string) { this.onmessage?.({ data: JSON.stringify(frame), lastEventId: id }); }
 }
 
-const bot: BotAnnouncement = {
+const bot: WireBot = { avatarUrl: null, createdAt: 0,
   id: "bot", threadId: "thread", name: "Fixture", title: "", description: "",
   notifications: true, unread: false, color: "green",
   modelSelection: { instanceId: "fake", model: "m" },
@@ -33,6 +42,7 @@ const answers: Record<string, unknown> = {
   "/api/config": {},
   "/api/routines": { routines: [], runs: [] },
   "/api/webhooks": { webhooks: [], attempts: [] },
+  "/api/presence": { presence: [{ botId: "bot", state: "idle", since: 1, where: null, last: null }] },
 };
 
 const { StoreProvider, useStore } = await import("./store");
@@ -56,7 +66,7 @@ const send = async (frame: ServerFrame) => {
 
 beforeAll(async () => {
   vi.stubGlobal("EventSource", FixtureEventSource);
-  vi.stubGlobal("fetch", (path: string) => path.startsWith("/api/bots?") ? json({ bots: [bot], groups: [] }) : json(answers[path] ?? {}));
+  vi.stubGlobal("fetch", (path: string) => path.startsWith("/api/bots?") ? json(snapshotOf([bot])) : json(answers[path] ?? {}));
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -132,5 +142,96 @@ describe("live frames the store does not keep", () => {
     stop();
     expect(missed).toHaveBeenCalledTimes(1);
     expect(FixtureEventSource.opened).toHaveLength(1);
+  });
+});
+
+// Every section GET /api/config answers; a frame carries the same, spread flat.
+const CONFIG = {
+  composio: { configured: false, mode: "unavailable" as const }, box: { configured: false }, vps: { configured: false, sshAlias: "" },
+  rooms: { turnTimeoutMinutes: 30 }, localVm: { mode: "shared" as const, maxInstances: 1, idleTimeoutMinutes: 30 },
+  profile: { name: "Desk", email: "desk@example.test", aboutMe: "" }, features: { skillAuthoring: false },
+  newBots: { effort: "high" as const }, decisions: { retentionDays: 90 }, signIn: { admins: ["desk@example.test"], members: [] },
+  membership: { authority: "portal" as const, pairingCodes: false, peopleUrl: "https://admin.example.test/people" },
+};
+
+describe("live frames checked at the stream boundary", () => {
+  it("report a frame that breaks its contract and keep it out of the store", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const heard: ServerFrame[] = [];
+    const stop = listenLiveFrames({ onFrame: (frame) => heard.push(frame) });
+    const before = seen;
+    let reported: unknown[];
+    try {
+      stream().send({ kind: "bot", bot: { id: "bot", name: "No thread" } }, `run:${++cursor}`);
+      stream().send({ kind: "routing.unknown", runId: "r1" }, `run:${++cursor}`);
+      await settle();
+      reported = errors.mock.calls.map(([error]) => error);
+    } finally {
+      stop();
+      errors.mockRestore();
+    }
+    expect(reported).toHaveLength(2);
+    expect(reported.every((error) => error instanceof Error && error.name === "FrameContractError")).toBe(true);
+    expect(String(reported[0])).toContain("bot");
+    expect(heard).toEqual([]);
+    expect(seen).toBe(before);
+  });
+
+  it("keep every config section a frame carries, so Settings still reads the new-bot effort", async () => {
+    await send({ kind: "config", ...CONFIG, seq: 41 });
+    expect(seen.config?.newBots?.effort).toBe("high");
+    expect(seen.config?.decisions).toEqual({ retentionDays: 90 });
+    expect(seen.config?.signIn).toEqual({ admins: ["desk@example.test"], members: [] });
+    expect(seen.config?.membership).toEqual(CONFIG.membership);
+    expect(seen.config).not.toHaveProperty("kind");
+    expect(seen.config).not.toHaveProperty("seq");
+  });
+
+  it("take a member's trimmed config frame as it comes", async () => {
+    const trimmed = { ...CONFIG, profile: { name: "Desk", email: "" }, signIn: { admins: [], members: [] }, edition: { edition: "oss" as const, features: [] } };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    let reported: unknown[];
+    try {
+      await send({ kind: "config", ...trimmed });
+      reported = errors.mock.calls.map(([error]) => error);
+    } finally {
+      errors.mockRestore();
+    }
+    expect(reported).toEqual([]);
+    expect(seen.config?.profile).toEqual({ name: "Desk", email: "" });
+    expect(seen.config?.edition).toEqual({ edition: "oss", features: [] });
+    expect(seen.config?.newBots?.effort).toBe("high");
+  });
+});
+
+
+describe("v2 live frames (UI-06)", () => {
+  it("start from GET /api/presence", () => {
+    expect(seen.presence.bot).toMatchObject({ state: "idle" });
+  });
+
+  it("fold a presence frame into that bot's presence, and keep an equal one as it was", async () => {
+    const presence = { botId: "bot", state: "working" as const, since: 5, where: { threadId: "thread" }, last: null, line: { kind: "tool" as const, tool: "read" as const, subject: "cart.ts" } };
+    await send({ kind: "presence.changed", presence });
+    expect(seen.presence.bot).toEqual(presence);
+    const before = seen;
+    await send({ kind: "presence.changed", presence: { ...presence } });
+    expect(seen).toBe(before);
+  });
+
+  it("keep a thread's tool events in order, a later event replacing its running one", async () => {
+    const running = { id: "tu-1", status: "running" as const, startedAt: 1, type: "command" as const, command: "pnpm test" };
+    await send({ kind: "tool.event", botId: "bot", threadId: "thread", event: running });
+    await send({ kind: "tool.event", botId: "bot", threadId: "thread", event: { id: "tu-2", status: "running", startedAt: 2, type: "read", paths: ["a.ts"] } });
+    await send({ kind: "tool.event", botId: "bot", threadId: "thread", event: { ...running, status: "failed", exitCode: 1, durationMs: 30 } });
+    expect(seen.toolEvents.thread!.map((event) => [event.id, event.status])).toEqual([["tu-1", "failed"], ["tu-2", "running"]]);
+  });
+
+  it("accept the frames no view reads yet without changing the state", async () => {
+    const before = seen;
+    await send({ kind: "turn.changes", threadId: "thread", turnId: "turn", files: [] });
+    await send({ kind: "run.changed", runId: "run", status: "running" });
+    await send({ kind: "health.changed", component: "spine", status: "ok" });
+    expect(seen).toBe(before);
   });
 });

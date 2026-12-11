@@ -61,6 +61,14 @@ import {
 } from "../shared/credential-request.ts";
 
 import { createRoomTurnLevels } from "./room-turn-level.ts";
+import { createRoomApprovalRoutes } from "./routes/room-approval.ts";
+import { createApproveForMe } from "./approve-for-me.ts";
+import { createApproveForMeRoutes } from "./routes/approve-for-me.ts";
+import { createLeadReview, reviewerOfNote, type ReviewEngine } from "./lead-review/index.ts";
+import { chooseReviewers } from "./lead-review/reviewers.ts";
+import { createLeadReviewRoutes } from "./routes/lead-review.ts";
+import type { LeadReviewNote } from "../shared/lead-review.ts";
+import { createRoomTrustedApproval, memberApprovals, roomApprovalMode, roomMemberLevel, roomTurnLevel } from "./room-approval.ts";
 import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, levelChangeVerdict } from "./auto-approve.ts";
 import { CommandAllowlistStore, commandAllowlistCandidate } from "./command-allowlist.ts";
 import type { CommandAllowlistCandidate, CommandAllowlistResponse } from "../shared/command-allowlist.ts";
@@ -291,7 +299,7 @@ import type { GroupGoalRunCardData, GroupGoalRunStatus } from "../shared/group-g
 import { BUILT_IN_DRIVERS } from "./drivers/builtIn.ts";
 import { openCodeProviderKeysAllowed, setOpenCodeProviderKeyPolicy } from "./drivers/acp/opencode-go.ts";
 import { getOrCreateChannel, mirrorActivity, mirrorExchange, mirrorReply, type CommsBus } from "./comms-visibility.ts";
-import { readMessageText, recallMessages, recentMessages, searchMessagesAsync, closeMessageSearch, closeMessageDb, chatFollowups, cancelledChatFollowup, settleChatFollowups, threadsReferencing } from "./message-db.ts";
+import { readMessageText, recallMessages, recentMessages, searchMessagesAsync, closeMessageSearch, closeMessageDb, chatFollowups, cancelledChatFollowup, settleChatFollowups, threadsReferencing, openRequestCardMessages } from "./message-db.ts";
 import { briefCrossingLabel, claimRecallCrossings, recallCrossingLabel } from "./recall-disclosure.ts";
 import { parseSince, parseUntil, recentWork, recentWorkPrompt, turnOutcomeLine } from "./recent-work.ts";
 import { chiefForBot, INCIDENTS_THREAD_TITLE, IncidentLedger, incidentChip, incidentRequest, incidentText, type Incident, type IncidentKind } from "./incidents.ts";
@@ -709,6 +717,8 @@ import { publishLocalRuntime } from "./local-runtime.ts";
 import { PROFILE_DRIVERS, profileConfig, publicAccountSetup } from "./provider-profiles.ts";
 import { findAntigravityLeftovers, removeAntigravityLeftovers } from "./drivers/antigravity-temp.ts";
 import { createLiveRoutes } from "./routes/live.ts";
+import { clientPayload, createLiveFrames, createPresenceRoutes, publicRuntimeEvent } from "./live/index.ts";
+import { createNeedsYouRoutes, createServerNeedsYou } from "./needs-you/server.ts";
 import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
@@ -4709,6 +4719,11 @@ function sourceApprovalMode(botId: string, threadId: string): ApprovalMode {
   const owner = connectorThread(botId, threadId);
   if (!owner) return "ask";
   const bot = store.projectBotForTask(botId, threadId) ?? owner.bot;
+  // In a room with a level of its own (SV-08) the member is at the room's
+  // level there: the running turn's, else the room's for it.
+  if (owner.group && roomApprovalMode(owner.group) !== undefined) {
+    return roomTurnLevels.forRequest(threadId, botId, () => roomMemberLevelOutsideTurn(owner.bot, threadId, () => "ask"));
+  }
   // Origin changes Custom to Auto, never Full; no live-turn state is needed.
   return approvalModeForTurn(bot, false, threadId);
 }
@@ -4782,18 +4797,62 @@ function applyDelegatedLevel(from: BotRecord, fromThreadId: string, target: BotR
   });
 }
 
-/** A room member's level for one turn. Work a Chief hands out in a room runs
- * at the Chief's level for that turn: the room thread is shared, so the
- * level is not stored on it — it rides the handoff. */
-function roomTurnApprovalMode(bot: BotRecord, threadId: string, orchestration?: GroupTurnOrchestration): ApprovalMode {
-  // On a Cloud home a room turn a guest drives runs in Ask (cloudGuestDriven).
-  if (cloudGuestDriven(threadId)) return "ask";
-  const handoff = orchestration?.roomHandoffId ? roomHandoffs.nodes.get(orchestration.roomHandoffId) : undefined;
-  const source = handoff?.parentId ? roomHandoffs.nodes.get(handoff.parentId) : undefined;
-  const from = source ? store.bot(source.botId) : undefined;
-  const own = approvalModeForTurn(bot, Boolean(orchestration?.roomHandoffId), threadId);
-  return (from && source && delegatedLevel(from, source.threadId, bot, own)) || own;
+/** A room member's level for one turn. In a room with a level of its own
+ * (SV-08) that is the room's level, stepped down to what the engine the turn
+ * runs on implements; neither the bot's own level nor a Chief's delegated
+ * level applies there (server/room-approval.ts has the rule). In a room
+ * without one, work a Chief hands out runs at the Chief's level for that
+ * turn: the room thread is shared, so the level is not stored on it, it
+ * rides the handoff. `selection` is the turn's engine when known. */
+function roomTurnApprovalMode(bot: BotRecord, threadId: string, orchestration?: GroupTurnOrchestration, selection: ModelSelection = bot.modelSelection): ApprovalMode {
+  const room = store.groupByThread(threadId);
+  return roomTurnLevel({
+    // On a Cloud home a room turn a guest drives runs in Ask (cloudGuestDriven).
+    guestDriven: cloudGuestDriven(threadId),
+    roomMode: room ? roomApprovalMode(room) : undefined,
+    supports: (mode) => supportsApprovalMode(selection, mode),
+    peerInitiated: Boolean(orchestration?.roomHandoffId),
+    withoutRoomLevel: () => {
+      const handoff = orchestration?.roomHandoffId ? roomHandoffs.nodes.get(orchestration.roomHandoffId) : undefined;
+      const source = handoff?.parentId ? roomHandoffs.nodes.get(handoff.parentId) : undefined;
+      const from = source ? store.bot(source.botId) : undefined;
+      const own = approvalModeForTurn(bot, Boolean(orchestration?.roomHandoffId), threadId);
+      return (from && source && delegatedLevel(from, source.threadId, bot, own)) || own;
+    },
+  });
 }
+
+/** The level a room member is at outside a recorded turn: the room's level
+ * for it when the room has one, else `own`. */
+function roomMemberLevelOutsideTurn(bot: BotRecord, threadId: string, own: () => ApprovalMode): ApprovalMode {
+  const room = store.groupByThread(threadId);
+  const mode = room?.memberIds.includes(bot.id) ? roomApprovalMode(room) : undefined;
+  if (mode === undefined) return own();
+  if (cloudGuestDriven(threadId)) return "ask";
+  return roomMemberLevel(mode, (level) => supportsApprovalMode(bot.modelSelection, level)).mode;
+}
+
+/** Whether any member of the room works on this computer: Approve for me
+ * there needs the same confirmed warning a bot's does. */
+function roomMemberOnThisComputer(group: GroupRecord): boolean {
+  return group.memberIds.some((id) => store.bot(id)?.computer === "local");
+}
+
+/** The room half of the trusted transitions (SV-08): the same messages and
+ * phases, addressed by groupId. */
+const handleRoomTrustedApproval = createRoomTrustedApproval({
+  group: (groupId) => store.group(groupId),
+  patchGroup: (groupId, patch) => store.patchGroup(groupId, patch),
+  working: (group) => groupIsWorking(group),
+  memberOnThisComputer: roomMemberOnThisComputer,
+  stopRoom: async (groupId) => {
+    await Promise.all((store.group(groupId)?.memberIds ?? []).map(async (botId) => {
+      const bot = store.bot(botId);
+      if (bot) await stopGroupTurnsForBot(bot, activeGroupTurnsForBot(botId).filter((turn) => turn.group.id === groupId));
+    }));
+  },
+  post: (message) => postDesktopPrivateMessage(message as DesktopPrivateMessage),
+});
 
 /** Privileged approval-mode transitions are deliberately absent from the
  * loopback HTTP authority model: a bot with shell access can curl that
@@ -4802,6 +4861,7 @@ function roomTurnApprovalMode(bot: BotRecord, threadId: string, orchestration?: 
 function handleDesktopTrustedApprovalMessage(raw: unknown): boolean {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
   const message = raw as Record<string, unknown>;
+  if (handleRoomTrustedApproval(message)) return true;
   const grantTarget = (bot: BotRecord) => bot.approvalGrant?.threadOnly
     ? store.projectBotForTask(bot.id, bot.approvalGrant.threadId!) : bot;
   const grantBusy = (bot: BotRecord) => bot.approvalGrant?.threadOnly
@@ -5948,8 +6008,15 @@ function readCursor(threadId: string): { lastReadMessageId?: string } {
 }
 
 function publicGroupState(record: GroupRecord): WireGroup {
-  // The organization library's part hashes stay server-side.
-  const { installedPackage: _installedPackage, ...group } = record;
+  // The organization library's part hashes and a room's pending elevation
+  // journal stay server-side.
+  const { installedPackage: _installedPackage, approvalGrant: _approvalGrant, ...group } = record;
+  // SV-08: each member's level here, judged on its default engine (a turn
+  // re-checks against the engine it actually runs on).
+  const memberApproval = record.dm ? undefined : memberApprovals(record, (botId) => {
+    const member = store.bot(botId);
+    return (mode) => Boolean(member && supportsApprovalMode(member.modelSelection, mode));
+  });
   let usage: WireGroup["usage"];
   try { usage = groupUsageReader.forThread(shownThreadForDisplay(group)); } catch { /* accounting must not block chat */ }
   const openHandoffs = [...roomHandoffs.nodes.values()].filter(n => n.groupId === group.id && !["completed", "failed", "cancelled"].includes(n.status));
@@ -5974,6 +6041,7 @@ function publicGroupState(record: GroupRecord): WireGroup {
     ...group,
     tasks: threads?.tasks,
     ...(threads?.error ? { roomThreadsError: threads.error } : {}),
+    ...(record.dm ? {} : { approvalMode: record.approvalMode ?? null, memberApproval: memberApproval ?? [] }),
     // Always present so a client can tell "back to the group default"
     // apart from a partial patch that did not mention the field.
     turnTimeoutMinutes: record.turnTimeoutMinutes ?? null,
@@ -6752,20 +6820,18 @@ function broadcast(payload: Record<string, unknown>, options: { adminOnly?: bool
   const frame = `id: ${STREAM_ID}:${seq}\ndata: ${JSON.stringify({ ...payload, seq })}\n\n`;
   // Store both projections as immutable frames: live and reconnecting clients
   // must receive the same filtered config without changing the admin event.
-  const clientFrame = options.adminOnly
-    ? null
-    : kind === "config"
-      ? `id: ${STREAM_ID}:${seq}\ndata: ${JSON.stringify({ ...configForAccess(payload as ReturnType<typeof configStatus>, false), seq })}\n\n`
-      : frame;
+  // Every other session's copy, owner-only parts removed (live/audience.ts).
+  const shared = options.adminOnly ? null : kind === "config" ? { ...configForAccess(payload as ReturnType<typeof configStatus>, false) } : clientPayload(payload);
+  const clientFrame = shared === null ? null : shared === payload ? frame : `id: ${STREAM_ID}:${seq}\ndata: ${JSON.stringify({ ...shared, seq })}\n\n`;
   // Live desktop captures can each be hundreds of kilobytes and become stale
   // as soon as the next one arrives. Keep their sequence slots so resume-gap
   // detection stays honest, but never retain their base64 payloads.
   // Streamed text deltas are not retained at all (see ./sse-replay.ts).
-  replayBuffer.push({ seq, kind, frame: kind === "screen" ? null : frame, clientFrame: kind === "screen" ? null : clientFrame, payload: kind === "screen" ? null : payload }, payload);
+  replayBuffer.push({ seq, kind, frame: kind === "screen" ? null : frame, clientFrame: kind === "screen" ? null : clientFrame, payload: kind === "screen" ? null : shared ?? payload }, payload);
   for (const client of Array.from(sseClients)) {
     if (!wants(client, kind)) continue;
     // Admin-only frames (clientFrame null) never reach members, and a member never falls back to the admin frame.
-    const out = client.admin ? frame : clientFrame === null ? null : memberFrame(client, seq, payload, clientFrame);
+    const out = client.admin ? frame : clientFrame === null ? null : memberFrame(client, seq, shared ?? payload, clientFrame);
     if (out === null) continue;
     // Screen frames are replaceable and durable events are not: see
     // ./sse-fanout.ts for the backpressure/bound decision this makes.
@@ -8737,6 +8803,107 @@ async function localVmInventoryPayload() {
   return { instances, maxInstances: localVmMaxInstances(cfg), available: true, problem: null };
 }
 
+const liveFrames = createLiveFrames({ broadcast, store, botFor: (threadId) => store.botByThread(threadId)?.id ?? groupSpeakers.get(threadId)?.botId,
+  modeFor: (botId, threadId) => { const bot = botForThread(botId, threadId); return bot ? approvalModeFor(bot) : undefined; } });
+ROUTES.push(createRoomApprovalRoutes({
+  group: (groupId) => store.group(groupId),
+  setLevel: (groupId, mode) => store.patchGroup(groupId, { approvalMode: mode ?? undefined }),
+  publicGroup: publicGroupState,
+  working: groupIsWorking,
+  memberOnThisComputer: roomMemberOnThisComputer,
+  widenRefused,
+  provesPerson: (auth) => provesPerson(auth, DESKTOP_MANAGED),
+  cloudRefusal: (auth) => CLOUD_HOME && !cloudOwnerSession(auth) ? "On this Cloud only its owner can change how a room's bots ask for approval." : null,
+}));
+/** "Approve for me everywhere" (SV-11): the rules are server/approve-for-me.ts. */
+const approveForMe = createApproveForMe({
+  bots: () => store.bots.filter((bot) => !bot.hidden).map((bot) => ({
+    id: bot.id, name: bot.name, mode: approvalModeFor({ ...bot, approvalGrant: undefined }),
+    threadModes: (bot.tasks ?? []).filter((task) => task.approvalMode !== undefined || task.autoApprove !== undefined).map((task) => approvalModeFor(task)),
+    driverKind: registry.cliTarget(bot.modelSelection.instanceId)?.driverKind, local: bot.computer === "local", confirming: Boolean(bot.approvalGrant),
+  })),
+  rooms: () => store.groups.filter((group) => !group.dm).map((group) => ({
+    id: group.id, name: group.name, mode: isApprovalMode(group.approvalMode) ? group.approvalMode : undefined,
+    memberLocal: roomMemberOnThisComputer(group), confirming: Boolean(group.approvalGrant),
+  })),
+  settings: () => ({ on: cfg.approvals?.approveForMeEverywhere === true, localAcknowledged: cfg.approvals?.localAutoAcknowledged === true, templateRaised: cfg.approvals?.templateRaised === true }),
+  saveSettings: (next) => {
+    const approvals = { approveForMeEverywhere: next.on, localAutoAcknowledged: next.localAcknowledged, templateRaised: next.templateRaised };
+    saveConfig({ approvals });
+    cfg.approvals = approvals;
+  },
+  raiseBot: (botId) => { store.raiseToApproveForMe(botId); },
+  raiseRoom: (groupId) => { store.patchGroup(groupId, { approvalMode: "auto" }); },
+  templateLevel: () => cfg.newBotDefaults?.profile.approvalMode,
+  setTemplateLevel: (mode) => {
+    const current = cfg.newBotDefaults ?? newBotDefaultsSchema.parse({});
+    const { approvalMode: _old, ...profile } = current.profile;
+    const next = newBotDefaultsSchema.parse({ ...current, profile: mode ? { ...profile, approvalMode: mode } : profile });
+    saveConfig({ newBotDefaults: next });
+    cfg.newBotDefaults = next;
+  },
+});
+ROUTES.push(createApproveForMeRoutes({
+  approveForMe,
+  widenRefused,
+  cloudRefusal: (auth) => CLOUD_HOME && !cloudOwnerSession(auth) ? "On this Cloud only its owner can change how bots ask for approval." : null,
+}));
+/** SV-12: a room's lead, or the owner's Chief outside a room, reviews a
+ * risky request first (server/lead-review). A room's lead is its member bound
+ * to the lead role, else the member who answers its messages; roles that
+ * cannot be read mean no lead, so the owner decides. */
+function roomReviewLead(group: GroupRecord): BotRecord | undefined {
+  const members = group.memberIds.map((id) => store.bot(id)).filter((member): member is BotRecord => Boolean(member && !member.hidden));
+  let leads: readonly string[];
+  try { leads = roomLeadBots(); } catch { return undefined; }
+  const bound = members.find((member) => leads.includes(member.id));
+  if (bound) return bound;
+  const responder = group.defaultResponder;
+  return responder?.kind === "member" ? members.find((member) => member.id === responder.botId) : undefined;
+}
+function chiefReviewer(bot: BotRecord): BotRecord | undefined {
+  const team = sectionKey(bot.section);
+  const chiefs = store.bots.filter((chief) => chief.chiefOfStaff && !chief.hidden);
+  return chiefs.find((chief) => sectionKey(chief.section) === team) ?? chiefs.find((chief) => chief.managedSections?.some((name) => sectionKey(name) === team));
+}
+const leadReview = createLeadReview({
+  leadFor: (request) => {
+    const room = request.room ? store.group(request.room.id) : undefined;
+    const requester = store.bot(request.requester.id);
+    const lead = room ? roomReviewLead(room) : requester ? chiefReviewer(requester) : undefined;
+    if (!lead) return undefined;
+    // Every engine as last seen, with its review call (reviewers.ts orders them).
+    const engines = selectableInstances(registry.instances().flatMap((instance) => {
+      const engine = threadEngine(instance.instanceId);
+      const review = instance.reviewPermission;
+      return engine ? [{ ...engine, name: instance.displayName ?? instance.driverKind,
+        ...(review ? { review: (prompt: string, signal: AbortSignal) => review.call(instance, prompt, signal) } : {}) }] : [];
+    }));
+    return { id: lead.id, name: lead.name, title: lead.title, instructions: lead.soul,
+      reviewers: chooseReviewers(lead.modelSelection.instanceId, engines, { ...selectionContext, pool: currentRoutingSpine()?.pool ?? null }) };
+  },
+  excerpt: (threadId) => store.messagesFor(threadId).filter((message) => message.kind === "text" && message.text).slice(-12).map((message) => ({
+    who: message.role === "user" ? "Person" : (message.from?.botId && store.bot(message.from.botId)?.name) || "Bot",
+    text: message.text ?? "",
+  })),
+  log: (row) => appendDecision(DATA_DIR, row),
+});
+ROUTES.push(createLeadReviewRoutes({
+  group: (groupId) => store.group(groupId),
+  bot: (botId) => store.bot(botId) ?? undefined,
+  // Stored either way, so a frame turning it back on carries `true` (clients
+  // merge frames into what they hold, and an absent field would keep false).
+  setGroup: (groupId, on) => store.patchGroup(groupId, { leadReview: on }),
+  setBot: (botId, on) => store.patchBot(botId, { leadReview: on }),
+  publicGroup: publicGroupState,
+  publicBot: wireBot,
+  widenRefused,
+  cloudRefusal: (auth) => CLOUD_HOME && !cloudOwnerSession(auth) ? "On this Cloud only its owner can change who reviews risky requests." : null,
+}));
+ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
+const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.json"), openCardsAtStart: openRequestCardMessages, broadcast, routineRuns: () => routines?.listRuns() ?? null,
+  routineReportsTo: (run) => routineSourceOwner(run)?.threadId, waitingOwner: () => discussionHost.discussions()?.waitingOwner() ?? null });
+ROUTES.push(createNeedsYouRoutes({ needsYou, visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 bus.subscribe((event: RuntimeEvent) => {
   if (shouldIgnoreProviderEvent(event)) return;
   const localVmTarget = localVmThreadTargets.get(event.threadId);
@@ -8800,10 +8967,8 @@ bus.subscribe((event: RuntimeEvent) => {
   // The durable message patch below is the public frame. Sending raw base64
   // through runtime SSE would multiply large bytes across every app window.
   if (!privateImageEvent) {
-    // Exact executable input is internal matching metadata, not inspector UI.
-    // The event bus's persistence redactor does not scrub its live event.
-    const publicEvent = event.type === "request.opened" ? { ...event, command: undefined } : event;
-    broadcast({ kind: "runtime", event: publicEvent });
+    broadcast({ kind: "runtime", event: publicRuntimeEvent(event) });
+    liveFrames.runtimeEvent(event);
   }
   const routineRun = privateImageEvent ? null : (routines?.handleRuntimeEvent(event) ?? null);
   const ownerBot = store.botByThread(event.threadId);
@@ -8964,7 +9129,7 @@ bus.subscribe((event: RuntimeEvent) => {
       // handoff may have raised (roomTurnApprovalMode). The bot's own level
       // would make a Full room turn ask on engines that leave requests to us.
       const effectiveApprovalMode = !asker || guestDriven ? "ask"
-        : group && speaker?.botId === asker.id ? roomTurnLevels.forRequest(event.threadId, asker.id, () => ownApprovalMode(asker))
+        : group && speaker?.botId === asker.id ? roomTurnLevels.forRequest(event.threadId, asker.id, () => roomMemberLevelOutsideTurn(asker, event.threadId, () => ownApprovalMode(asker)))
           : ownApprovalMode(asker);
       // Native shell descriptors are distinct from computer/MCP permissions;
       // choosing a local desktop must not disable an exact shell grant.
@@ -9052,81 +9217,116 @@ bus.subscribe((event: RuntimeEvent) => {
         });
         break;
       }
-      const heldContext = { source: verdict?.source, permission };
-      // A structured ask (Claude's AskUserQuestion) is a question whatever
-      // the provider routed it as: it has no allow/deny answer, only the
-      // model's own options. The card carries them so the person can choose.
-      const questions = event.questions?.length ? event.questions : undefined;
-      const message = pushMessage({
-        role: "bot",
-        kind: "options",
-        card: {
-          title:
-            permission && event.approvalScope === "local-computer"
-              ? "Local computer approval"
-              : permission
-                ? "Approval needed"
-                : "Your bot has a question",
-          subtitle: event.summary,
-          options: event.choices?.length ? event.choices : permission ? ["Allow", "Deny"] : [],
+      // The owner's card. SV-12: a lead may look first (server/lead-review),
+      // and the card then carries what it said, or why it was not asked.
+      const showCard = (leadNote?: LeadReviewNote, reviewedOn?: ReviewEngine) => {
+        const heldContext = { source: verdict?.source, permission };
+        // A structured ask (Claude's AskUserQuestion) is a question whatever
+        // the provider routed it as: it has no allow/deny answer, only the
+        // model's own options. The card carries them so the person can choose.
+        const questions = event.questions?.length ? event.questions : undefined;
+        const message = pushMessage({
+          role: "bot",
+          kind: "options",
+          card: {
+            title:
+              permission && event.approvalScope === "local-computer"
+                ? "Local computer approval"
+                : permission
+                  ? "Approval needed"
+                  : "Your bot has a question",
+            subtitle: event.summary,
+            options: event.choices?.length ? event.choices : permission ? ["Allow", "Deny"] : [],
+            requestId: event.requestId,
+            requestType: permission ? "permission" : "question",
+            tool: permission ? event.tool : undefined,
+            questionRequest: questions
+              ? { version: 1, questions, ...(event.origin === "output" ? { origin: "output" as const } : {}) }
+              : undefined,
+            commandAllowlist: command ?? undefined,
+            // Provider-owned session grants remain separate from exact commands.
+            // Never on a guest's turn: an "always" for it would outlive it.
+            allowSession: permission && event.allowSession && !event.requiresExplicitApproval && !guestDriven ? true : undefined,
+            // The text stays for cards saved before heldCode existed, and for
+            // clients that do not know the key yet.
+            held: approvalHeldReason(heldContext),
+            heldCode: approvalHeldNote(heldContext),
+            approvalScope: event.approvalScope,
+            // SV-12: what the lead said, or why it was not asked.
+            ...(leadNote ? { leadReview: leadNote } : {}),
+          },
+        });
+        if (event.requestId) askMessageByRequest.set(`${event.threadId}:${event.requestId}`, message.id);
+        if (command && asker && event.requestId) pendingCommandRules.set(`${event.threadId}:${event.requestId}`, { botId: asker.id, candidate: command });
+        // Every card that reaches a human is a decision too: "the provider
+        // left this for you, in this mode". `question` marks the cards no
+        // rule may ever answer; a permission card without a verdict (no known
+        // asker, or no requestId to answer through) can only mean nothing was
+        // granted.
+        appendDecision(DATA_DIR, {
+          threadId: event.threadId,
           requestId: event.requestId,
-          requestType: permission ? "permission" : "question",
-          tool: permission ? event.tool : undefined,
-          questionRequest: questions
-            ? { version: 1, questions, ...(event.origin === "output" ? { origin: "output" as const } : {}) }
-            : undefined,
-          commandAllowlist: command ?? undefined,
-          // Provider-owned session grants remain separate from exact commands.
-          // Never on a guest's turn: an "always" for it would outlive it.
-          allowSession: permission && event.allowSession && !event.requiresExplicitApproval && !guestDriven ? true : undefined,
-          // The text stays for cards saved before heldCode existed, and for
-          // clients that do not know the key yet.
-          held: approvalHeldReason(heldContext),
-          heldCode: approvalHeldNote(heldContext),
-          approvalScope: event.approvalScope,
-        },
-      });
-      if (event.requestId) askMessageByRequest.set(`${event.threadId}:${event.requestId}`, message.id);
-      if (command && asker && event.requestId) pendingCommandRules.set(`${event.threadId}:${event.requestId}`, { botId: asker.id, candidate: command });
-      // Every card that reaches a human is a decision too: "the provider
-      // left this for you, in this mode". `question` marks the cards no
-      // rule may ever answer; a permission card without a verdict (no known
-      // asker, or no requestId to answer through) can only mean nothing was
-      // granted.
-      appendDecision(DATA_DIR, {
-        threadId: event.threadId,
-        requestId: event.requestId,
-        botId: asker?.id,
-        botName: asker?.name,
-        tool: event.tool,
-        summary: event.summary,
-        decision: "card-shown",
-        source: !permission ? "question" : verdict ? verdict.source : "no-grant",
-        origin: !permission && event.origin === "output" ? "output" : undefined,
-        unattended: unattended || undefined,
-      });
-      // Notify from HERE, not from a separate subscriber on request.opened:
-      // this is the branch where a card actually reached a human. Anything
-      // Full access answered took the early return above and never buzzes.
-      if (asker) {
-        const card = store.messagesFor(event.threadId).find((candidate) => candidate.id === message.id)?.card;
-        if (card && !card.answered) {
-          // the bot is not working now — it is waiting on a person
-          if (bot) store.setTaskActivity(bot.id, event.threadId, "waiting-on-you");
-          else if (asker.busy) store.setActivity(asker.id, "waiting-on-you");
-          if (event.requestId) showWaitingOnPersonChip(event.threadId, event.requestId, asker, permission ? "approval" : "answer");
-          const notificationBot = (routineRun && routineSourceOwner(routineRun)?.bot) || asker;
-          notify(buildNotification(
-            permission ? "approval" : "question",
-            notificationBot,
-            (routineRun && routineSourceThread(routineRun)) || event.threadId,
-            event.summary,
-          ));
+          botId: asker?.id,
+          botName: asker?.name,
+          tool: event.tool,
+          summary: event.summary,
+          decision: "card-shown",
+          source: !permission ? "question" : leadNote?.outcome === "unsure" ? "lead-review" : verdict ? verdict.source : "no-grant",
+          ...(leadNote ? { reviewer: reviewerOfNote(leadNote, reviewedOn) } : {}),
+          origin: !permission && event.origin === "output" ? "output" : undefined,
+          unattended: unattended || undefined,
+        });
+        // Notify from HERE, not from a separate subscriber on request.opened:
+        // this is the branch where a card actually reached a human. Anything
+        // Full access answered took the early return above and never buzzes.
+        if (asker) {
+          const card = store.messagesFor(event.threadId).find((candidate) => candidate.id === message.id)?.card;
+          if (card && !card.answered) {
+            // the bot is not working now: it is waiting on a person
+            if (bot) store.setTaskActivity(bot.id, event.threadId, "waiting-on-you");
+            else if (asker.busy) store.setActivity(asker.id, "waiting-on-you");
+            if (event.requestId) showWaitingOnPersonChip(event.threadId, event.requestId, asker, permission ? "approval" : "answer");
+            const notificationBot = (routineRun && routineSourceOwner(routineRun)?.bot) || asker;
+            notify(buildNotification(
+              permission ? "approval" : "question",
+              notificationBot,
+              (routineRun && routineSourceThread(routineRun)) || event.threadId,
+              event.summary,
+            ));
+          }
         }
+      };
+      if (permission && asker && event.requestId && verdict) {
+        const requestId = event.requestId;
+        const sourceGeneration = directTurnGenerationByThread.get(event.threadId);
+        const sourceSpeaker = groupSpeakers.get(event.threadId);
+        const isCurrent = () => !shouldIgnoreProviderEvent(event) && (
+          (sourceGeneration !== undefined && directTurnGenerationByThread.get(event.threadId) === sourceGeneration) ||
+          (sourceSpeaker !== undefined && groupSpeakers.get(event.threadId) === sourceSpeaker)
+        );
+        leadReview.consider({
+          threadId: event.threadId, requestId, tool: event.tool, summary: event.summary, command: event.command,
+          requiresExplicitApproval: event.requiresExplicitApproval, approvalScope: event.approvalScope,
+          permission, guestDriven, level: effectiveApprovalMode, verdictSource: verdict.source,
+          requester: { id: asker.id, name: asker.name, leadReview: asker.leadReview },
+          room: group ? { id: group.id, name: group.name, brief: group.bulletin ?? "", leadReview: group.leadReview } : undefined,
+          chatTitle: bot ? store.taskByThread(bot.id, event.threadId)?.title : undefined,
+        }, {
+          showCard, isCurrent,
+          line: (text) => { pushMessage({ role: "bot", kind: "activity", tool: { name: text, ok: true } }); },
+          answer: async (decision) => {
+            const adapter = registry.get(event.providerInstanceId ?? asker.modelSelection.instanceId)?.adapter;
+            if (decision.behavior === "allow") return deliverFullAccessApproval(adapter, event.threadId, requestId, event.turnId, isCurrent);
+            return adapter ? adapter.respondToRequest(event.threadId, requestId, decision).catch(() => "failed" as const) : "failed";
+          },
+        });
+        break;
       }
+      showCard();
       break;
     }
     case "request.resolved": {
+      if (event.requestId) leadReview.resolved(event.threadId, event.requestId);
       if (event.requestId) pendingCommandRules.delete(`${event.threadId}:${event.requestId}`);
       if (event.requestId) settleWaitingOnPersonChips(event.threadId, event);
       // answered (by whoever): the turn is working again, unless it settled
@@ -13363,7 +13563,7 @@ routines = new RoutineManager({
     }
   },
   interruptGoal: interruptRoutineGroupGoal,
-  onRunChanged: syncRoutineRunToSource,
+  onRunChanged: (run) => { syncRoutineRunToSource(run); needsYou.routineRunChanged(); },
   onRunFailed: (run) => {
     if (run.threadId) {
       pendingDelegationWakes.delete(run.threadId);
@@ -14658,11 +14858,6 @@ async function runGroupMemberTurn(
   }
   revokeEarlierTurnCapabilities(threadId);
   spoken.add(botId);
-  // Must be the SAME resolver the readiness re-check uses below, or a Chief's
-  // delegated Full elevation makes the two disagree by construction: every
-  // such room turn then reads as "settings changed", retries once, and
-  // settles as busy without ever dispatching.
-  const preparedApprovalMode = roomTurnApprovalMode(bot, threadId, orchestration);
   // P1-21: the turn runs on its run's selection, read once here: the
   // owner's override for this bot in this thread, else the lead's ask
   // (1b-04), else the bot's default (always the default while the routing
@@ -14685,6 +14880,12 @@ async function runGroupMemberTurn(
   }
   const turnPlan = planned.plan;
   const preparedSelection = turnPlan.selection;
+  // Must be the SAME resolver the readiness re-check uses below, or a Chief's
+  // delegated Full elevation makes the two disagree by construction: every
+  // such room turn then reads as "settings changed", retries once, and
+  // settles as busy without ever dispatching. A room's own level is checked
+  // against the engine this turn runs on (SV-08).
+  const preparedApprovalMode = roomTurnApprovalMode(bot, threadId, orchestration, preparedSelection);
   const preparedDefault = { ...bot.modelSelection };
   const preparedComposio = bot.composio;
   const instance = registry.get(preparedSelection.instanceId);
@@ -14906,7 +15107,7 @@ async function runGroupMemberTurn(
   if (!readyGroup || !stillOwnsThread || !readyGroup.memberIds.includes(readyBot.id)) return false;
   const setupChanged =
     registry.get(preparedSelection.instanceId) !== instance ||
-    roomTurnApprovalMode(readyBot, threadId, orchestration) !== preparedApprovalMode ||
+    roomTurnApprovalMode(readyBot, threadId, orchestration, preparedSelection) !== preparedApprovalMode ||
     readyBot.modelSelection.instanceId !== preparedDefault.instanceId ||
     readyBot.modelSelection.model !== preparedDefault.model ||
     readyBot.modelSelection.effort !== preparedDefault.effort ||
@@ -15485,7 +15686,7 @@ async function runGroupMemberTurn(
     const roomRecalled = cardContinuation ? "" : autoRecallPrompt(bot, threadId, resolvedLatestImages.text, { conversations: false, userName });
     // The permission requests this turn raises are judged at the level it
     // was sent with, a Chief's delegated level included (request.opened).
-    const turnApprovalMode = roomTurnApprovalMode(readyBot, threadId, orchestration);
+    const turnApprovalMode = roomTurnApprovalMode(readyBot, threadId, orchestration, preparedSelection);
     if (!done) releaseTurnLevel = roomTurnLevels.dispatched(threadId, readyBot.id, turnApprovalMode);
     guardTurnDispatch(instance.adapter.sendTurn({
         threadId,
@@ -22891,13 +23092,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const hiddenMember = Array.isArray(body?.memberIds) ? body.memberIds.find((id: unknown) => typeof id === "string" && store.bot(id) && !visible.bot(id)) : undefined;
       if (hiddenMember) return json(res, 400, { error: `unknown channel member: ${String(hiddenMember)}` });
       const group = createChannel(body);
+      // SV-11: with "Approve for me everywhere" on, a room an admin makes starts there.
+      const startLevel = approveForMe.newRoomLevel({ dm: group.dm, memberLocal: roomMemberOnThisComputer(group), byAdmin: auth.scopes.includes("admin") });
+      if (startLevel) store.patchGroup(group.id, { approvalMode: startLevel });
       // On a Cloud home whoever opens a room names it (cloudRoomRefusal),
       // kept by the room's id; its one thread is theirs too.
       if (CLOUD_HOME && auth.kind === "session") {
         threadStarters.setRoomOpener(group.id, actorKey(auth));
         for (const threadId of roomThreadIds(group)) threadStarters.set(threadId, actorKey(auth));
       }
-      return json(res, 201, { group: { ...publicGroupState(group), messages: [] } });
+      return json(res, 201, { group: { ...publicGroupState(store.group(group.id) ?? group), messages: [] } });
     }
     if (method === "POST" && path === "/api/teams/export") {
       // Pictures the Share dialog prepared ride this body, so it is larger

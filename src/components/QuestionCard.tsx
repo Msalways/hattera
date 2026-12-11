@@ -12,7 +12,7 @@
 // sits in the shared AskCard shell, and folds into one line once answered.
 import { useMemo, useState, type KeyboardEvent } from "react";
 import { Check, X } from "lucide-react";
-import { useStore, type Bot, type Message } from "@/state/store";
+import { type Bot, type Message } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import {
@@ -32,6 +32,7 @@ import {
   returnFocusToComposer,
 } from "./AskCard";
 import { ExpandableText } from "./ExpandableText";
+import { useStoreActions } from "@/state/app-store";
 
 /** What each question has been answered with so far. Option labels and the
  * free-text reply are kept apart so toggling "Other" off cannot silently
@@ -132,7 +133,7 @@ export function QuestionCard({
   bot?: Pick<Bot, "name">;
   message: Message;
 }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const card = message.card;
   const questions = card?.questionRequest?.questions ?? [];
   const [drafts, setDrafts] = useState<Record<number, Draft>>({});

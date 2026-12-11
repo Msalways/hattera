@@ -397,7 +397,7 @@ if (["text", "json"].includes(argAfter("--output-format") ?? "")) {
   if (oneShotDump) {
     writeDumpAtomic(
       oneShotDump,
-      JSON.stringify({ pid: process.pid, argv, env: process.env, prompt, mcpConfig: null }, null, 2),
+      JSON.stringify({ pid: process.pid, argv, env: process.env, prompt, mcpConfig: null, cwd: process.cwd() }, null, 2),
     );
   }
   if (process.env.FAKE_CLAUDE_TEXT_HANG) {
@@ -424,6 +424,8 @@ if (["text", "json"].includes(argAfter("--output-format") ?? "")) {
     try {
       const routes = JSON.parse(readFileSync(process.env.FAKE_CLAUDE_TEXT_ROUTES, "utf8")) as Record<string, string>;
       const hit = Object.entries(routes).find(([marker]) => prompt.includes(marker));
+      // "__HANG__" never answers, for a caller's own time limit.
+      if (hit?.[1] === "__HANG__") await new Promise(() => setInterval(() => {}, 1 << 30));
       if (hit) {
         replyText(hit[1]);
       }
@@ -759,46 +761,93 @@ const playTurn = (prompt: JsonValue, late = false) => {
     return;
   }
 
-  // FAKE_CLAUDE_ASK_TOOL=<tool>: the turn asks the permission broker (the
-  // --permission-prompt-tool socket) for that tool, as the real CLI does when
-  // its mode does not already allow it, and continues only once answered.
-  // A set_permission_mode control_request that arrives meanwhile changes the
-  // mode this process reports, as the real CLI's does.
-  if (process.env.FAKE_CLAUDE_ASK_TOOL) {
+  // FAKE_CLAUDE_ASK_TOOL=<tool>[,<tool>…]: the turn calls each tool in turn
+  // and asks the permission broker (the --permission-prompt-tool socket) for
+  // it, as the real CLI does when its mode does not already allow it, and
+  // goes on only once answered. A set_permission_mode control_request that
+  // arrives meanwhile changes the mode this process reports, as the real
+  // CLI's does. With FAKE_CLAUDE_NATIVE_PERMISSIONS=1 the mode decides first,
+  // as the real CLI's does: bypassPermissions runs every tool, auto (its
+  // reviewer passes this fixture's harmless calls) runs Read, Edit, Write and
+  // Bash, acceptEdits runs Read, Edit and Write; anything else asks.
+  //
+  // FAKE_CLAUDE_ASK_SCRIPT=<file>: a JSON object {"<marker>": [{tool, input,
+  // ask?}]}, re-read each turn; the first marker the prompt contains plays
+  // those calls the same way, with their own input. `ask: true` is a call the
+  // native reviewer leaves for a person whatever the mode.
+  const scripted = (() => {
+    const file = process.env.FAKE_CLAUDE_ASK_SCRIPT;
+    if (!file || !existsSync(file)) return null;
+    try {
+      const routes = JSON.parse(readFileSync(file, "utf8")) as Record<string, Array<{ tool: string; input?: Record<string, unknown>; ask?: boolean }>>;
+      return Object.entries(routes).find(([marker]) => promptText(prompt).includes(marker))?.[1] ?? null;
+    } catch {
+      return null;
+    }
+  })();
+  if (process.env.FAKE_CLAUDE_ASK_TOOL || scripted) {
     launchFiles ??= readLaunchFiles();
     const ogb = (launchFiles.mcpConfig as { mcpServers?: Record<string, { args?: string[] }> } | null)?.mcpServers?.ogb;
     const socketPath = ogb?.args?.[1];
-    const askId = `ask-${process.pid}-${++toolUseCount}`;
-    const tool = process.env.FAKE_CLAUDE_ASK_TOOL;
-    const input = tool === "Bash" ? { command: "echo fixture" } : { file_path: "fixture.txt", content: "fixture" };
-    out({ type: "assistant", message: { content: [{ type: "tool_use", id: askId, name: tool, input }] } });
-    if (!socketPath) {
-      out({ type: "result", is_error: true, result: "fake-claude: no ogb broker socket in --mcp-config" });
-      turnRunning = false;
-      finishIfDone();
-      return;
-    }
-    const sock = connect(socketPath);
-    let acc = "";
-    sock.on("connect", () => sock.write(`${JSON.stringify({ t: "ask", id: askId, tool, input })}\n`));
-    sock.on("data", (c) => {
-      acc += c;
-      const nl = acc.indexOf("\n");
-      if (nl === -1) return;
-      let answer: { behavior?: string } = {};
-      try { answer = JSON.parse(acc.slice(0, nl)); } catch {}
-      sock.destroy();
-      const allowed = answer.behavior === "allow";
-      out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: askId, is_error: !allowed,
-        content: allowed ? "tool ran" : "denied" }] } });
-      out({ type: "assistant", message: { content: [{ type: "text", text: `ask ${allowed ? "allowed" : "denied"} in ${permissionMode} mode` }] } });
-      finishTurn();
-    });
-    sock.on("error", (e) => {
-      out({ type: "result", is_error: true, result: `fake-claude: broker socket failed: ${String(e)}` });
-      turnRunning = false;
-      finishIfDone();
-    });
+    const steps = scripted ?? (process.env.FAKE_CLAUDE_ASK_TOOL ?? "").split(",").map((tool) => tool.trim()).filter(Boolean)
+      .map((tool) => ({ tool, input: undefined as Record<string, unknown> | undefined, ask: false }));
+    const tools = steps.map((step) => step.tool);
+    const nativeAllows = (tool: string, ask?: boolean) => !ask && process.env.FAKE_CLAUDE_NATIVE_PERMISSIONS === "1" && (
+      permissionMode === "bypassPermissions" ||
+      (permissionMode === "auto" && ["Read", "Edit", "Write", "Bash"].includes(tool)) ||
+      (permissionMode === "acceptEdits" && ["Read", "Edit", "Write"].includes(tool)));
+    const outcomes: string[] = [];
+    const next = () => {
+      const step = steps.shift();
+      tools.shift();
+      if (!step) {
+        out({ type: "assistant", message: { content: [{ type: "text", text: outcomes.join("; ") }] } });
+        finishTurn();
+        return;
+      }
+      const tool = step.tool;
+      const askId = `ask-${process.pid}-${++toolUseCount}`;
+      const input = step.input ?? (tool === "Bash" ? { command: "echo fixture" } : { file_path: "fixture.txt", content: "fixture" });
+      out({ type: "assistant", message: { content: [{ type: "tool_use", id: askId, name: tool, input }] } });
+      if (nativeAllows(tool, step.ask)) {
+        out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: askId, is_error: false, content: "tool ran" }] } });
+        outcomes.push(`${tool} ran unasked in ${permissionMode} mode`);
+        next();
+        return;
+      }
+      if (!socketPath) {
+        out({ type: "result", is_error: true, result: "fake-claude: no ogb broker socket in --mcp-config" });
+        turnRunning = false;
+        finishIfDone();
+        return;
+      }
+      const sock = connect(socketPath);
+      let acc = "";
+      sock.on("connect", () => sock.write(`${JSON.stringify({ t: "ask", id: askId, tool, input })}\n`));
+      sock.on("data", (c) => {
+        acc += c;
+        const nl = acc.indexOf("\n");
+        if (nl === -1) return;
+        let answer: { behavior?: string; message?: string } = {};
+        try { answer = JSON.parse(acc.slice(0, nl)); } catch {}
+        sock.destroy();
+        const allowed = answer.behavior === "allow";
+        out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: askId, is_error: !allowed,
+          content: allowed ? "tool ran" : "denied" }] } });
+        // The single-tool wording earlier tests read; a scripted call also
+        // repeats what the denial told it.
+        const said = scripted && !allowed && answer.message ? ` (${answer.message})` : "";
+        outcomes.push(tools.length || outcomes.length ? `${tool} ask ${allowed ? "allowed" : "denied"} in ${permissionMode} mode${said}`
+          : `ask ${allowed ? "allowed" : "denied"} in ${permissionMode} mode${said}`);
+        next();
+      });
+      sock.on("error", (e) => {
+        out({ type: "result", is_error: true, result: `fake-claude: broker socket failed: ${String(e)}` });
+        turnRunning = false;
+        finishIfDone();
+      });
+    };
+    next();
     return;
   }
 

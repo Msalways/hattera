@@ -516,6 +516,21 @@ export function workingGoalRunMessages(): Array<{ threadId: string; message: Mes
   return rows.map((row) => ({ threadId: row.thread_id, message: JSON.parse(row.json) as Message }));
 }
 
+/** Provider request cards no answer has settled (needs-you, UI-07). At start
+ * these are the asks a restart left open: a query proportional to them, not
+ * to history, so no transcript is loaded to find them. The caller re-reads
+ * each card's state; dismissed and expired cards are left to it. */
+export function openRequestCardMessages(): Array<{ threadId: string; message: Message }> {
+  if (postgresSync()) return postgresSync()!.call("openRequestCardMessages");
+  const rows = db()
+    .prepare(
+      "SELECT thread_id, json FROM messages " +
+      "WHERE kind = 'options' AND json_extract(json, '$.card.requestId') IS NOT NULL AND json_extract(json, '$.card.answered') IS NULL",
+    )
+    .all() as Array<{ thread_id: string; json: string }>;
+  return rows.map((row) => ({ threadId: row.thread_id, message: JSON.parse(row.json) as Message }));
+}
+
 export function setActiveLeaf(threadId: string, leafId: string | null): void {
   if (postgresSync()) return postgresSync()!.call("setActiveLeaf", threadId, leafId);
   db()

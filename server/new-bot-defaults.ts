@@ -4,6 +4,7 @@ import { EFFORT_LEVELS } from "../shared/wire.ts";
 import { isModelVariant } from "./contracts.ts";
 import { normalizeCronSchedule } from "../shared/routine-schedule.ts";
 import { parseToolScope, type ToolScope } from "../shared/tool-scope.ts";
+import { APPROVAL_MODES } from "../shared/approval-mode.ts";
 
 const strings = (max: number, length: number) => z.array(z.string().max(length)).max(max);
 const clock = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
@@ -30,7 +31,9 @@ export const botDefaultsProfileSchema = profilePatchSchema.extend({
   cloudBackend: z.enum(["box", "vps"]).optional(),
   autoStartVps: z.boolean().optional(),
   cwd: z.string().max(4096).nullable().optional(),
-  approvalMode: z.enum(["ask", "auto", "full", "custom"]).optional(),
+  // Every level a bot's own PATCH takes, Auto-accept edits included; the
+  // engine's support is checked when the bot is created and patched.
+  approvalMode: z.enum(APPROVAL_MODES).optional(),
   alwaysAllow: strings(200, 500).optional(),
   chiefOfStaff: z.boolean().optional(),
   managedSections: strings(100, 60).optional(),

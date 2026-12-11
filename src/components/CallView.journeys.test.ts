@@ -25,7 +25,7 @@ import { createElement, useReducer, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AppState, Bot, Group } from "@/state/store";
+import type { AppState, Bot, ConfigStatus, Group } from "@/state/store";
 
 type Desktop = { capabilities: DesktopCapabilities; ready: boolean };
 const fixture = vi.hoisted(() => ({ desktop: null as Desktop | null }));
@@ -117,7 +117,7 @@ function open(app: { bridge: Bridge; desktop: Desktop }) {
   cacheDesktopCapabilities(app.desktop.capabilities);
 }
 
-const ada: Bot = {
+const ada: Bot = { avatarUrl: null, createdAt: 0,
   id: "ada", threadId: "thread-ada", name: "Ada", title: "", description: "", color: "green",
   notifications: true, unread: false, messages: [], voice: "voice-1",
   modelSelection: { instanceId: "claude", model: "m" },
@@ -127,11 +127,21 @@ const room = {
   bulletin: "", unread: false, createdAt: 1, messages: [],
 } as unknown as Group;
 const noKey = { configured: false, voice: "marin", readTypedReplies: true, idleMinutes: 5 };
+/** The sections every server's config answer carries (configStatus in
+ * server/runtime.ts, also the answer to PUT /api/config), at a new
+ * workspace's defaults (server/config.ts). */
+const SERVER_SECTIONS = {
+  composio: { configured: false, mode: "unavailable" },
+  box: { configured: false },
+  vps: { configured: false, sshAlias: "" },
+  rooms: { turnTimeoutMinutes: 5 },
+  localVm: { mode: "shared", maxInstances: 2, idleTimeoutMinutes: 480 },
+} satisfies Partial<ConfigStatus>;
 /** The person's own Cloud: the voice comes with the plan, Live has no key yet. */
-const CLOUD = { cloudHome: true, tts: { configured: true, ready: true, voice: "preset" }, live: noKey } as AppState["config"];
+const CLOUD: ConfigStatus = { ...SERVER_SECTIONS, cloudHome: true, tts: { configured: true, ready: true, voice: "preset" }, live: noKey };
 /** Someone else's server, saved in the app's server menu. */
-const SERVER = { tts: { configured: true, ready: true, voice: "preset" }, live: noKey } as AppState["config"];
-const THIS_COMPUTER = { tts: { configured: true, ready: true, voice: "voice-1" }, live: noKey } as AppState["config"];
+const SERVER: ConfigStatus = { ...SERVER_SECTIONS, tts: { configured: true, ready: true, voice: "preset" }, live: noKey };
+const THIS_COMPUTER: ConfigStatus = { ...SERVER_SECTIONS, tts: { configured: true, ready: true, voice: "voice-1" }, live: noKey };
 const KEY_FORM = "Live calls use OpenAI GPT-Live";
 const APP_REFUSED = "The app didn't let this page use the microphone. Open it in your web browser to make the Live call.";
 

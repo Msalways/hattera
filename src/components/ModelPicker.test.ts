@@ -43,7 +43,7 @@ function engine(effortLevels?: readonly EffortLevel[]): InstanceInfo {
 }
 
 function bot(effort?: EffortLevel): Bot {
-  return {
+  return { avatarUrl: null, createdAt: 0,
     id: "atlas",
     threadId: "thread-atlas",
     name: "Atlas",

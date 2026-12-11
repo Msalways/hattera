@@ -4,6 +4,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Bot, InstanceInfo } from "@/state/store";
 import type { EffortLevel } from "../../shared/wire";
+import * as stubbedStore from "@/state/store";
 
 // Same hook-by-call-order harness as ModelPicker.interaction.test.ts: the
 // picker's own state survives between renders, effects never run, and
@@ -39,6 +40,10 @@ vi.mock("react", async (original) => ({
 vi.mock("./MenuMotion", () => ({ useMenuMotion: (open: boolean) => ({ shown: open, closing: false, className: "" }) }));
 vi.mock("@/lib/interface-mode", () => ({ useAdvancedMode: () => fixture.advanced, setAdvancedMode: () => {} }));
 vi.mock("@/lib/use-owner-or-admin", () => ({ useOwnerOrAdmin: () => fixture.ownerOrAdmin }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/state/store")>()),
   useStore: () => ({
@@ -104,7 +109,7 @@ const many = (count: number): Option[] =>
   Array.from({ length: count }, (_, index) => ({ id: `model-${index + 1}`, label: `Model ${index + 1}` }));
 
 function bot(effort?: EffortLevel, instanceId = "claude", model = "claude-opus-5-5"): Bot {
-  return {
+  return { avatarUrl: null, createdAt: 0,
     id: "scout", threadId: "thread-scout", name: "Scout", title: "", description: "", notifications: true,
     color: "green", unread: false, messages: [],
     modelSelection: { instanceId, model, ...(effort ? { effort } : {}) },
@@ -442,6 +447,8 @@ describe("the model picker in Simple mode", () => {
     const routed = (routing: "pending" | "router"): Bot => ({ ...bot(), tasks: [{ threadId: "thread-scout", title: "", createdAt: 1, modelSelection: bot().modelSelection, followsBotModel: routing === "pending", modelRouting: routing }] });
     fixture.bots = [routed("router")];
     const opened = open(routed("router"));
+    // The chip says Auto before the model routing picked (one word per thing).
+    expect(opened.html).toMatch(/data-model-routing-auto[^>]*>Auto · </);
     expect(opened.nodes.some((node) => node.type === FollowBotModelRow)).toBe(false);
     pane(opened)!.props.onPick("claude-sonnet-5-5");
     expect(fixture.dispatch).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -465,7 +472,10 @@ describe("the model picker in Simple mode", () => {
     fixture.values = [];
     const pending = render(routed("pending"));
     expect(pending.html).toContain("data-model-routing-pending");
-    expect(pending.html).toContain("Picked at first message");
+    expect(pending.html).toMatch(/data-model-routing-pending[^>]*>Auto</);
+    expect(pending.html).not.toContain("Picked at first message");
+    // The narrow header folds the chip to an icon square; Auto has no icon, so it must not fold ("Au..." in a 30px square).
+    expect(pending.html).not.toContain("@max-4xl/chathead:size-[30px]");
     expect(pending.html).not.toContain("Opus 5.5");
   });
 

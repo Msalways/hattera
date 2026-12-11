@@ -1,0 +1,75 @@
+// Needs you as the server runs it (UI-07): the sources over the store, the
+// routine scheduler, the room discussions and the approvals a lead was unsure
+// about (server/lead-review/needs-you.ts), the owner's read state in the
+// data folder, and the store's changes marking which source to read again.
+// server/runtime.ts builds it once and tells it when a routine run changes.
+import type { RoutineRun } from "../../shared/routines.ts";
+import type { V2Frame, WireMessage } from "../../shared/wire.ts";
+import type { StoreChange } from "../store.ts";
+import { createNeedsYou } from "./index.ts";
+import { createNeedsYouReadState } from "./read-state.ts";
+import { createCardSource, createDiscussionSource, createPlaces, createRoutineSource, type PlaceStore, type WaitingDiscussion } from "./sources.ts";
+import { createLeadReviewSource } from "../lead-review/needs-you.ts";
+
+export { createNeedsYouRoutes } from "../routes/needs-you.ts";
+
+export interface ServerNeedsYouDeps {
+  store: PlaceStore & { onChange(listener: (change: StoreChange) => void): unknown };
+  /** The read state file. */
+  file: string;
+  /** Request cards open in the transcripts now, read once at start. */
+  openCardsAtStart(): Array<{ threadId: string; message: WireMessage }>;
+  routineRuns(): readonly RoutineRun[] | null;
+  routineReportsTo(run: RoutineRun): string | undefined;
+  waitingOwner(): readonly WaitingDiscussion[] | null;
+  broadcast(frame: V2Frame): void;
+  intervalMs?: number;
+}
+
+export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
+  const places = createPlaces(deps.store);
+  const cards = createCardSource({ places, openAtStart: deps.openCardsAtStart() });
+  const leadReviews = createLeadReviewSource({ places });
+  const needsYou = createNeedsYou({
+    sources: [
+      cards,
+      leadReviews,
+      createRoutineSource({ places, runs: deps.routineRuns, reportsTo: deps.routineReportsTo }),
+      createDiscussionSource({ places, waitingOwner: deps.waitingOwner }),
+    ],
+    readState: createNeedsYouReadState(deps.file),
+    emit: deps.broadcast,
+    ...(deps.intervalMs === undefined ? {} : { intervalMs: deps.intervalMs }),
+  });
+  deps.store.onChange((change) => {
+    switch (change.type) {
+      case "message":
+      case "message.patch":
+        if (cards.message(change.threadId, change.message)) needsYou.changed("card");
+        if (leadReviews.message(change.threadId, change.message)) needsYou.changed("lead_review");
+        // A discussion moves on with its room thread's messages: the lead's
+        // question or decision, the owner's reply, a grant of rounds.
+        if (deps.store.groupByThread(change.threadId)) needsYou.changed("discussion");
+        break;
+      case "thread.deleted":
+        cards.threadDeleted(change.threadId);
+        leadReviews.threadDeleted(change.threadId);
+        needsYou.changed();
+        break;
+      // A bot or room that went, or moved, takes its items' places with it.
+      case "bot.deleted":
+      case "group":
+      case "group.deleted":
+        needsYou.changed();
+        break;
+    }
+  });
+  return {
+    list: needsYou.list,
+    setRead: needsYou.setRead,
+    dispose: needsYou.dispose,
+    routineRunChanged: () => needsYou.changed("routine"),
+  };
+}
+
+export type ServerNeedsYou = ReturnType<typeof createServerNeedsYou>;

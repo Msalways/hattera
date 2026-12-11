@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { stateForBot } from "./mascot";
+import { mausColor, stateForBot } from "./mascot";
 
 describe("stateForBot", () => {
   it("still alerts on a failed tool call when a digest receipt follows it", () => {
@@ -17,5 +17,13 @@ describe("stateForBot", () => {
 
   it("keeps reading a pending card as curious behind a receipt", () => {
     expect(stateForBot({ name: "Atlas", messages: [{ kind: "options" }, { kind: "digest" }] })).toBe("curious");
+  });
+});
+
+describe("mausColor", () => {
+  it("keeps a color this app draws and reads any other name as blue", () => {
+    expect(mausColor("coral")).toBe("coral");
+    expect(mausColor("magenta")).toBe("blue");
+    expect(mausColor("")).toBe("blue");
   });
 });

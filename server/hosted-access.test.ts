@@ -11,6 +11,7 @@ import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { SessionRegistry } from "./sessions.ts";
 import { HOSTED_CONTRACT_HEADER, HOSTED_CONTRACT_METADATA } from "./hosted-contract.ts";
+import { CONFIG_SECTIONS, configRoutes } from "../shared/api/config.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let PORT: number;
@@ -42,6 +43,17 @@ function call(path: string, options: { method?: string; cookie?: string; token?:
     });
     req.on("error", reject); req.end(options.body === undefined ? undefined : JSON.stringify(options.body));
   });
+}
+/** GET /api/config for a session: it answers the client's contract, and
+ * every section it carries is one the client keeps (CONFIG_SECTIONS), so a
+ * live config frame of the same shape loses nothing. */
+async function expectConfigContract(cookie: string) {
+  const config = await call("/api/config", { cookie });
+  expect(config.status).toBe(200);
+  expect(Object.keys(config.body).filter((section) => !Object.hasOwn(CONFIG_SECTIONS, section))).toEqual([]);
+  const checked = configRoutes.get.response.safeParse(config.body);
+  expect(checked.success, JSON.stringify(checked.error?.issues)).toBe(true);
+  return config.body;
 }
 async function policyBot() {
   if (policyBotId) return policyBotId;
@@ -170,6 +182,7 @@ describe("hosted bridge in the full server", () => {
     const cookie = await login();
     expect((await call("/api/auth/session", { cookie })).body).toMatchObject({ scopes: ["admin", "client"], hosted: true });
     expect((await call("/", { cookie })).body).toContain("Fixture workspace");
+    await expectConfigContract(cookie);
     state("admin", true);
     expect((await call("/api/auth/session", { cookie })).status).toBe(503);
     state();
@@ -179,6 +192,11 @@ describe("hosted bridge in the full server", () => {
     const memberCookie = await login();
     expect((await call("/api/auth/session", { cookie: memberCookie })).body).toMatchObject({ scopes: ["client"], hosted: true });
     expect((await call("/api/auth/sessions", { cookie: memberCookie })).status).toBe(403);
+    // A member's GET /api/config is trimmed (configForAccess) and still meets
+    // the contract the client checks it against.
+    const member = await expectConfigContract(memberCookie);
+    expect(member.signIn).toEqual({ admins: [], members: [] });
+    expect(member.profile.email).toBe("");
   });
   it("closes an existing quiet event stream within fifteen seconds of remote revocation", async () => {
     state();

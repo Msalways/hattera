@@ -3,9 +3,12 @@ import { useCallback, useId, useState } from "react";
 import { LIVE_VOICE_OPTIONS } from "../../shared/live-call";
 import { t } from "@/lib/i18n";
 import { liveDisclosure } from "@/lib/call-mode";
-import { api, useStore, type ConfigStatus } from "@/state/store";
+import { api, type ConfigStatus } from "@/state/store";
+import { request } from "@/lib/api";
+import { configRoutes } from "../../shared/api/config";
 import type { LiveSettings } from "../../shared/wire";
 import { LiveKeySetup } from "./LiveKeySetup";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 const IDLE_CHOICES = [1, 2, 3, 5, 10, 15, 30, 60];
 
@@ -13,7 +16,8 @@ const IDLE_CHOICES = [1, 2, 3, 5, 10, 15, 30, 60];
  * It takes focus when it opens, so Escape closes it; `onClose` (Escape) puts
  * focus back on the gear. */
 export function LiveCallSettings({ onClose }: { onClose: () => void }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ config: store.config }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const live: LiveSettings = state.config?.live ?? { configured: false, voice: "", readTypedReplies: true, idleMinutes: 5 };
   const [saving, setSaving] = useState(false);
   const [changingKey, setChangingKey] = useState(false);
@@ -47,7 +51,7 @@ export function LiveCallSettings({ onClose }: { onClose: () => void }) {
     try {
       const status: ConfigStatus = window.ogb?.setCredential
         ? await window.ogb.setCredential("openaiLiveKey", "")
-        : await api("/api/config", { method: "PUT", body: JSON.stringify({ live: { key: "" } }) });
+        : await request(configRoutes.put, { body: { live: { key: "" } } });
       dispatch({ type: "configStatus", config: status });
     } catch (removeError) {
       setError(removeError instanceof Error ? removeError.message : String(removeError));

@@ -3,11 +3,15 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot } from "@/state/store";
 
-const atlas: Bot = {
+const atlas: Bot = { avatarUrl: null, createdAt: 0,
   id: "atlas", threadId: "thread-atlas", name: "Atlas", title: "", description: "", notifications: true,
   color: "green", unread: false, messages: [], modelSelection: { instanceId: "claude", model: "test" },
 };
 const fixture = vi.hoisted(() => ({ bots: [] as Bot[] }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/state/store")>();
   return { ...original, useStore: () => ({ state: { ...original.initialState, bots: fixture.bots }, dispatch: vi.fn() }) };
@@ -16,6 +20,7 @@ vi.mock("@/state/store", async (importOriginal) => {
 import { endCall } from "@/lib/call";
 import { configureLiveMedia, liveMedia, resetLiveMedia, startLiveCall } from "@/lib/live-call-media";
 import { LiveCallChip, LiveCallPill } from "./LiveCallPill";
+import * as stubbedStore from "@/state/store";
 
 type ElementProps = { children?: ReactNode; onClick?: () => void; [key: string]: unknown };
 function findElement(tree: ReactNode, match: (props: ElementProps) => boolean): ReactElement<ElementProps> | undefined {

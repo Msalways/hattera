@@ -16,6 +16,23 @@
 // Known sites would wait in scripts/model-literal-exceptions.json, each with
 // the slice that removes it (P1-10 emptied it). A listed literal that no
 // longer appears fails the check too, so that list can only shrink.
+//
+// UI-09 adds the UI code guard: every file in src/ and the view code in
+// shared/, so no view is written with an engine, vendor or model name. The
+// UI's route contracts in shared/api/ are guarded with it: UI-02 moved the
+// config shape there from src/state/store.tsx, and a contract must not start
+// deciding by a name the view may not use. A view
+// reads the name from data (the pool, the catalog, the engine's own fields)
+// and shows "vendor unknown" when there is none. Sites that are not routing
+// or view decisions (an engine's own sign-in screen, brand icons keyed by
+// data, a word that only looks like a vendor id) are listed with a reason in
+// scripts/ui-model-literal-allowlist.json, counted per file and literal: one
+// more occurrence fails, and so does a count that no longer matches.
+//
+// Invariant 15 (thin desktop shell): UI features add no new Electron IPC
+// handlers (ipcMain.handle / ipcMain.on in electron/). A UI feature is built
+// in the web UI over the server's HTTP API, so it works the same in a browser,
+// on the phone and in the desktop app.
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -24,11 +41,14 @@ import { SNAPSHOT_PATH } from "./build-model-catalog.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const EXCEPTIONS_PATH = join(root, "scripts", "model-literal-exceptions.json");
+export const UI_ALLOWLIST_PATH = join(root, "scripts", "ui-model-literal-allowlist.json");
 
 /** What is guarded. A path ending in "/" is a folder (all of it, and it may
  * not exist yet); any other path is a file that must exist. `symbols` narrows
  * a file to the named declarations, each of which must exist, so a rename
- * cannot quietly drop the guard. */
+ * cannot quietly drop the guard. `skip` leaves out folders under a guarded
+ * one. `allowlisted` lets the UI allowlist count a hit; every other guard
+ * is strict, and a file a strict guard names stays strict. */
 export const GUARDS = [
   { name: "routing modules", paths: ["server/routing/"] },
   { name: "default engine for new bots", paths: ["server/default-model-selection.ts"] },
@@ -47,6 +67,10 @@ export const GUARDS = [
   { name: "task threads", paths: ["server/routes/routing-room-threads.ts", "server/hdb/migrations/0009_room_threads.ts", "src/components/TaskCardPanel.tsx"] },
   // A4: the lead's room thread tools sit with the drivers but are no driver's own code.
   { name: "lead's room thread tools", paths: ["server/drivers/room-thread-tools.ts"] },
+  // UI-09: all UI code. Last, so the strict guards above keep their files.
+  // Locale files and the given-name lists are copy a person reads, not code
+  // that decides; the locale check (pnpm i18n:check) owns the copy.
+  { name: "UI code", paths: ["src/", "shared/api/", "shared/place-view.ts", "shared/provider-icon.ts"], skip: ["src/locales/", "src/data/"], allowlisted: true },
 ];
 
 /** Model ids by shape, so an id newer than the bundled catalog is still
@@ -89,6 +113,25 @@ export function loadExceptions(text) {
     if (typeof slice !== "string" || !/^P\d+-\d+$/.test(slice)) throw new Error(`${at}: needs the slice id that removes it.`);
     if (typeof why !== "string" || !why.trim()) throw new Error(`${at}: needs a reason.`);
     return { file, lines, literals, slice, why };
+  });
+}
+
+/** Parse and validate the UI allowlist's text: { file, literals: { literal:
+ * count }, why } per entry. A file may have several entries (one reason
+ * each); their counts add up. */
+export function loadUiAllowlist(text) {
+  const { allowed } = JSON.parse(text);
+  if (!Array.isArray(allowed)) throw new Error("ui-model-literal-allowlist.json: `allowed` must be a list.");
+  return allowed.map((entry, index) => {
+    const at = `ui-model-literal-allowlist.json entry ${index + 1}`;
+    const { file, literals, why } = entry ?? {};
+    if (typeof file !== "string" || !file) throw new Error(`${at}: needs a file.`);
+    if (!literals || typeof literals !== "object" || Array.isArray(literals) || !Object.keys(literals).length
+      || !Object.values(literals).every((count) => Number.isInteger(count) && count > 0)) {
+      throw new Error(`${at}: literals must map each literal to how many times it may appear.`);
+    }
+    if (typeof why !== "string" || !why.trim()) throw new Error(`${at}: needs a reason.`);
+    return { file, literals, why };
   });
 }
 
@@ -154,7 +197,7 @@ function classify(text, vocabulary) {
 }
 
 /** Scan `root` with the given guards, exceptions and vocabulary. */
-export function checkModelLiterals({ root: base, guards, exceptions, vocabulary }) {
+export function checkModelLiterals({ root: base, guards, exceptions, allowlist = [], vocabulary }) {
   const errors = [];
   const hits = [];
   const seen = new Set();
@@ -171,6 +214,7 @@ export function checkModelLiterals({ root: base, guards, exceptions, vocabulary 
       for (const path of files) {
         const file = relative(base, path).split(sep).join("/");
         if (unguarded(file, !guarded.endsWith("/"))) continue;
+        if (guard.skip?.some((folder) => file.startsWith(folder))) continue;
         const kind = file.endsWith(".json") ? ts.ScriptKind.JSON : file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
         const source = ts.createSourceFile(file, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, kind);
         let ranges;
@@ -190,30 +234,56 @@ export function checkModelLiterals({ root: base, guards, exceptions, vocabulary 
           const key = `${file}:${start}`;
           if (seen.has(key)) continue;
           seen.add(key);
-          hits.push({ file, line, literal: text, kind: category, guard: guard.name });
+          hits.push({ file, line, literal: text, kind: category, guard: guard.name, allowlisted: guard.allowlisted === true });
         }
       }
     }
   }
   const covers = (exception, hit) => exception.file === hit.file && hit.line >= exception.lines[0] && hit.line <= exception.lines[1] && exception.literals.includes(hit.literal);
-  const violations = hits.filter((hit) => !exceptions.some((exception) => covers(exception, hit)));
+  const unexcepted = hits.filter((hit) => !exceptions.some((exception) => covers(exception, hit)));
   const stale = exceptions.flatMap((exception) => exception.literals
     .filter((literal) => !hits.some((hit) => covers({ ...exception, literals: [literal] }, hit)))
     .map((literal) => ({ file: exception.file, lines: exception.lines, literal, slice: exception.slice })));
+  // The UI allowlist counts occurrences per file and literal, so it survives
+  // edits that move lines but not a new occurrence.
+  const allowedCount = new Map();
+  for (const entry of allowlist) {
+    for (const [literal, count] of Object.entries(entry.literals)) {
+      const key = `${entry.file}\0${literal}`;
+      allowedCount.set(key, (allowedCount.get(key) ?? 0) + count);
+    }
+  }
+  const foundCount = new Map();
+  for (const hit of unexcepted) {
+    if (!hit.allowlisted) continue;
+    const key = `${hit.file}\0${hit.literal}`;
+    foundCount.set(key, (foundCount.get(key) ?? 0) + 1);
+  }
+  const violations = unexcepted.filter((hit) => !hit.allowlisted
+    || (foundCount.get(`${hit.file}\0${hit.literal}`) ?? 0) > (allowedCount.get(`${hit.file}\0${hit.literal}`) ?? 0));
+  const staleAllowed = [...allowedCount].filter(([key, count]) => (foundCount.get(key) ?? 0) < count)
+    .map(([key, allowed]) => {
+      const [file, literal] = key.split("\0");
+      return { file, literal, allowed, found: foundCount.get(key) ?? 0 };
+    });
   const messages = [
     ...errors,
-    ...violations.map((v) => `${v.file}:${v.line}: ${JSON.stringify(v.literal)} is a ${v.kind} in ${v.guard}. Decide from the pool or the person's order instead (invariant 16).`),
+    ...violations.map((v) => v.allowlisted
+      ? `${v.file}:${v.line}: ${JSON.stringify(v.literal)} is a ${v.kind} in ${v.guard}. Read the name from data (the pool, the catalog or the engine's own fields) and show "vendor unknown" when there is none (UI-09, invariant 16).`
+      : `${v.file}:${v.line}: ${JSON.stringify(v.literal)} is a ${v.kind} in ${v.guard}. Decide from the pool or the person's order instead (invariant 16).`),
     ...stale.map((s) => `Stale exception ${s.file}:${s.lines[0]}-${s.lines[1]} ${JSON.stringify(s.literal)} (${s.slice}): it no longer matches. Remove it from scripts/model-literal-exceptions.json.`),
+    ...staleAllowed.map((s) => `Stale allowance ${s.file} ${JSON.stringify(s.literal)}: ${s.allowed} allowed, ${s.found} found. Lower it in scripts/ui-model-literal-allowlist.json.`),
   ];
-  return { ok: messages.length === 0, violations, stale, hits, messages };
+  return { ok: messages.length === 0, violations, stale, staleAllowed, hits, messages };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const exceptions = loadExceptions(readFileSync(EXCEPTIONS_PATH, "utf8"));
-  const result = checkModelLiterals({ root, guards: GUARDS, exceptions, vocabulary: await loadVocabulary() });
+  const allowlist = loadUiAllowlist(readFileSync(UI_ALLOWLIST_PATH, "utf8"));
+  const result = checkModelLiterals({ root, guards: GUARDS, exceptions, allowlist, vocabulary: await loadVocabulary() });
   if (!result.ok) {
     for (const message of result.messages) console.error(message);
     process.exit(1);
   }
-  console.log(`No engine, vendor or model literals in guarded code (${exceptions.length} listed exceptions remain).`);
+  console.log(`No engine, vendor or model literals in guarded code (${exceptions.length} listed exceptions remain; ${allowlist.length} UI allowances with reasons).`);
 }

@@ -27,18 +27,50 @@ export function isStreamDelta(payload: Record<string, unknown>): boolean {
   return event?.type === "content.delta";
 }
 
+/** Frames a later one replaces whole (S-UI-7): a bot's presence, and one
+ * tool step from running to finished. Only the newest of each is kept, so
+ * presence at a few frames a second per busy bot holds one slot per bot
+ * instead of pushing durable frames out of the buffer. A client resuming
+ * after the older one gets the newer, which says all the older did. */
+export function supersedeKey(payload: Record<string, unknown>): string | undefined {
+  if (payload.kind === "presence.changed") {
+    const botId = (payload.presence as { botId?: unknown } | null | undefined)?.botId;
+    return typeof botId === "string" ? `presence:${botId}` : undefined;
+  }
+  if (payload.kind === "tool.event") {
+    const id = (payload.event as { id?: unknown } | null | undefined)?.id;
+    return typeof id === "string" && typeof payload.threadId === "string" ? `tool:${payload.threadId}:${id}` : undefined;
+  }
+  return undefined;
+}
+
 export function createReplayBuffer(max: number) {
   const entries: ReplayEntry[] = [];
+  const newest = new Map<string, ReplayEntry>();
+  const keyOf = new WeakMap<ReplayEntry, string>();
   // Sequence of the newest retained frame that was evicted. A cursor below
   // it has missed something that can no longer be replayed.
   let evictedThrough = 0;
   return {
     entries,
-    /** Retain a frame. Stream deltas are skipped outright (no slot). */
+    /** Retain a frame. Stream deltas are skipped outright (no slot); a frame
+     * that supersedes an earlier one takes that one's place in the count. */
     push(entry: ReplayEntry, payload: Record<string, unknown>): void {
       if (isStreamDelta(payload)) return;
+      const key = supersedeKey(payload);
+      if (key) {
+        const older = newest.get(key);
+        if (older) entries.splice(entries.indexOf(older), 1);
+        newest.set(key, entry);
+        keyOf.set(entry, key);
+      }
       entries.push(entry);
-      if (entries.length > max) evictedThrough = entries.shift()!.seq;
+      if (entries.length > max) {
+        const evicted = entries.shift()!;
+        evictedThrough = evicted.seq;
+        const evictedKey = keyOf.get(evicted);
+        if (evictedKey && newest.get(evictedKey) === evicted) newest.delete(evictedKey);
+      }
     },
     /** Whether everything after `since` that is replayable is still held. */
     canResume(since: number, lastSeq: number): boolean {

@@ -5,13 +5,14 @@
 // self-hosted server and My Cloud.
 import { useEffect, useState } from "react";
 import { Check, Copy, ExternalLink, Loader2, LogIn, X } from "lucide-react";
-import { api, ApiError, useStore } from "@/state/store";
+import { api, ApiError } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { openExternalLink } from "@/lib/app-links";
 import { useCopyFeedback } from "@/lib/copy-text";
 import type { LocaleKey } from "@/locales";
 import { codexBrowserSignInLink, cursorBrowserSignInLink, deviceSignInLink, isDeviceSignInCode, type DeviceSignInProvider } from "../../shared/device-sign-in";
 import { CodexMark } from "./ProviderIcons";
+import { useStoreActions } from "@/state/app-store";
 
 export interface DeviceSignInStatus {
   phase: "waiting" | "succeeded" | "failed" | "expired" | "cancelled";
@@ -154,7 +155,7 @@ export function DeviceSignInProgress({ auth, browserPkce = false, provider = "co
 }
 
 export function DeviceSignIn({ instanceId, browserPkce = false, provider = "codex", availableMethods }: { instanceId: string; browserPkce?: boolean; provider?: DeviceSignInProvider; availableMethods?: ("device-code" | "browser-pkce")[] }) {
-  const { refreshInstances, refreshModels } = useStore();
+  const { refreshInstances, refreshModels } = useStoreActions();
   const localBrowser = typeof window !== "undefined" && ["localhost", "127.0.0.1", "[::1]"].includes(window.location?.hostname ?? "") && !window.ogb?.remoteClient?.active;
   const offersBoth = provider === "codex" && availableMethods?.includes("device-code") && availableMethods.includes("browser-pkce");
   const [method, setMethod] = useState<"device-code" | "browser-pkce">(browserPkce || offersBoth ? "browser-pkce" : "device-code");

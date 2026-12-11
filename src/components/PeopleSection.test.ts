@@ -64,12 +64,16 @@ describe("people table", () => {
 describe("people on a workspace the organisation's Admin manages", () => {
   const url = "https://admin.example.test/people?workspace=acme";
 
-  it("reads who decides membership defensively, defaulting to this server's own list", () => {
+  it("reads who decides membership, defaulting to this server's own list", () => {
     expect(readMembership({ membership: { authority: "portal", pairingCodes: false, peopleUrl: url } })).toEqual({ authority: "portal", pairingCodes: false, peopleUrl: url });
+    expect(readMembership({ membership: { authority: "local", pairingCodes: true } })).toEqual({ authority: "local", pairingCodes: true, peopleUrl: null });
     expect(readMembership({})).toEqual({ authority: "local", pairingCodes: true, peopleUrl: null });
     expect(readMembership(null)).toEqual({ authority: "local", pairingCodes: true, peopleUrl: null });
-    for (const peopleUrl of ["javascript:alert(1)", "http://admin.example.test/people", "not a url", 7]) {
-      expect(readMembership({ membership: { authority: "portal", peopleUrl } }).peopleUrl, String(peopleUrl)).toBeNull();
+  });
+
+  it("offers the People link only over https", () => {
+    for (const peopleUrl of ["javascript:alert(1)", "http://admin.example.test/people", "not a url", ""]) {
+      expect(readMembership({ membership: { authority: "portal", pairingCodes: false, peopleUrl } }).peopleUrl, peopleUrl).toBeNull();
     }
   });
 

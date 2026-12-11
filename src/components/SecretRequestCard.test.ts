@@ -7,12 +7,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "@/state/store";
 
 const dispatch = vi.fn();
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
   useStore: () => ({ dispatch }),
 }));
 
 import { SecretRequestCard } from "./SecretRequestCard";
+import * as stubbedStore from "@/state/store";
 
 const secretCard = (secret: Record<string, unknown>): Message => ({
   id: "secret-card",

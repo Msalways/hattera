@@ -5,10 +5,11 @@
 import { threadsOnOwnModel } from "../../shared/thread-model";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
-import { useStore, type Bot } from "@/state/store";
+import { type Bot } from "@/state/store";
+import { useStoreActions } from "@/state/app-store";
 
 export function ThreadModelsLine({ bot, className }: { bot: Bot; className?: string }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const count = threadsOnOwnModel(bot.modelSelection, bot.tasks ?? []).length;
   if (count === 0) return null;
   return (

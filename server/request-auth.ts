@@ -340,6 +340,10 @@ export const CLIENT_ALLOW: ReadonlyArray<{ methods: readonly string[]; path: Reg
   // reads: fleet, transcripts, search (no secrets in any of these)
   { methods: ["GET"], path: /^\/api\/bots$/ },
   { methods: ["GET"], path: /^\/api\/team-map$/ },
+  // trimmed per caller by the route (server/routes/presence.ts)
+  { methods: ["GET"], path: /^\/api\/presence$/ },
+  // trimmed per caller by the route (server/routes/needs-you.ts); read state stays admin-only
+  { methods: ["GET"], path: /^\/api\/needs-you$/ },
   // a link into the organisation's Admin: identifiers only, and Admin authorizes its own visitor
   { methods: ["GET"], path: /^\/api\/bots\/[\w-]+\/slack-management$/ },
   // what this bot's turns really get (browser / This PC), the same read the Computer panel shows;

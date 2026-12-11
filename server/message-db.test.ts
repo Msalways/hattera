@@ -13,6 +13,7 @@ import { closeMessageDb,
   insertMessage,
   latestPersonLineAts,
   latestSaidByBot,
+  openRequestCardMessages,
   readMessageText,
   recentMessages,
   recallMemory,
@@ -97,6 +98,18 @@ describe("message-db", () => {
     if (process.platform !== "win32") {
       expect(statSync(join(DATA_DIR, "messages.db")).mode & 0o777).toBe(0o600);
     }
+  });
+
+  it("openRequestCardMessages finds request cards no answer settled, across threads", () => {
+    const card = (requestId: string | undefined, extra: Record<string, unknown> = {}) =>
+      ({ title: "Approval needed", subtitle: "rm -rf build", options: ["Allow", "Deny"], ...(requestId ? { requestId } : {}), requestType: "permission" as const, ...extra });
+    insertMessage("t1", msg("open", "", { role: "bot", kind: "options", card: card("r1") }));
+    insertMessage("t1", msg("answered", "", { role: "bot", kind: "options", card: card("r2", { answered: "allow" }) }));
+    insertMessage("t2", msg("dismissed", "", { role: "bot", kind: "options", card: card("r3", { dismissed: true }) }));
+    insertMessage("t2", msg("quiz", "", { role: "bot", kind: "options", card: card(undefined) }));
+    insertMessage("t2", msg("text", "requestId", { role: "bot" }));
+    // dismissed and expired are left to the caller, which re-reads each card
+    expect(openRequestCardMessages().map((hit) => `${hit.threadId}/${hit.message.id}`).sort()).toEqual(["t1/open", "t2/dismissed"]);
   });
 
   it("deleteThread removes rows and state", () => {

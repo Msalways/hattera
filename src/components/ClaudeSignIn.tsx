@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { ExternalLink, Loader2, LogIn } from "lucide-react";
 import { api } from "@/state/store";
-import { useStore } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { deviceFlowUnavailable, type DeviceSignInStatus } from "./DeviceSignIn";
+import { useStoreActions } from "@/state/app-store";
 
 const SIGN_IN_HOSTS = ["claude.com", "claude.ai", "console.anthropic.com", "platform.claude.com"];
 
@@ -28,7 +28,7 @@ function endedFlow(phase: "expired" | "failed"): DeviceSignInStatus {
 /** Settings → Engines → Claude on a hosted server: open Anthropic's sign-in
  * page, paste the code it shows, done. The server drives the unmodified CLI. */
 export function ClaudeSignIn({ instanceId }: { instanceId: string }) {
-  const { refreshInstances, refreshModels } = useStore();
+  const { refreshInstances, refreshModels } = useStoreActions();
   const [auth, setAuth] = useState<DeviceSignInStatus | null>(null);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState<"start" | "finish" | "cancel" | null>(null);

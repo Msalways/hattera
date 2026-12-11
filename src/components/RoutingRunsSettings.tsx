@@ -3,13 +3,15 @@
 // requested model. Read from GET /api/routing/runs. Below the list, the
 // routing report over a window (P1-25, RoutingReportSettings).
 import { useCallback, useEffect, useState } from "react";
-import { api, useStore } from "@/state/store";
+import { request } from "@/lib/api";
+import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
-import { RUN_STATUSES, type RunActualSource, type RunSelectionSource, type RunStatusView, type RunsResponse, type RunView } from "../../shared/routing";
+import { RUN_STATUSES, type RunActualSource, type RunSelectionSource, type RunStatusView, type RunView } from "../../shared/routing";
 import { errorText, useSelectionLabel } from "./ModelPoolSettings";
 import { RoutingReportSettings } from "./RoutingReportSettings";
 import { Card } from "./SettingsPrimitives";
+import { useAppSelector, shallowEqual } from "@/state/app-store";
 
 const STATUS_KEYS: Record<RunStatusView, LocaleKey> = {
   queued: "settings.routing.runs.status.queued",
@@ -42,7 +44,7 @@ function Field({ name, children }: { name: string; children: React.ReactNode }) 
 }
 
 function RunRow({ run }: { run: RunView }) {
-  const { state } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots }), shallowEqual);
   const label = useSelectionLabel();
   const bot = run.botId ? state.bots.find((candidate) => candidate.id === run.botId)?.name ?? run.botId : null;
   return (
@@ -77,8 +79,7 @@ export function RoutingRunsSettings() {
   const load = useCallback(async (filter: RunStatusView | "") => {
     setError("");
     try {
-      const query = filter ? `?${new URLSearchParams({ status: filter })}` : "";
-      setRuns((await api<RunsResponse>(`/api/routing/runs${query}`)).runs);
+      setRuns((await request(routingRoutes.runs, { query: { status: filter || undefined } })).runs);
     } catch (cause) {
       setError(errorText(cause));
     }

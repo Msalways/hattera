@@ -1,14 +1,19 @@
-import type { WireBot } from "./wire";
-import type { RoutineInput } from "./routines";
-import type { ToolScope } from "./tool-scope";
+import type { WireBot } from "./wire.ts";
+import type { RoutineInput } from "./routines.ts";
+import type { ToolScope } from "./tool-scope.ts";
+import type { MascotBodyId } from "./mascot-bodies.ts";
 
 /** Data shared by the default template and an individual creation draft. */
 export type BotDefaultsProfile = Partial<Pick<WireBot,
   "name" | "title" | "description" | "soul" | "notifications" | "avatarUrl" | "avatarCrop" |
-  "mascotBody" | "color" | "voice" | "speakReplies" | "section" | "modelSelection" |
+  "color" | "voice" | "speakReplies" | "section" | "modelSelection" |
   "cloudBackend" | "autoStartVps" | "approvalMode" | "alwaysAllow" | "chiefOfStaff" |
   "managedSections" | "approvePeerComms" | "composio" | "browser"
 >> & {
+  /** A body id, or absent for the default body. A bot's null ("no body
+   * chosen") is that same default, so a template never stores it: the
+   * server's template parser takes an id only. */
+  mascotBody?: MascotBodyId;
   mascotExpression?: string | null;
   computer?: WireBot["computer"] | null;
   cwd?: string | null;

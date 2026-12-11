@@ -4,9 +4,10 @@
 // keeps every message a departing bot already sent.
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { track } from "@/lib/analytics";
-import { useStore, type Group } from "@/state/store";
+import { type Group } from "@/state/store";
 import { BotPickerList } from "./BotPickerList";
 import { nextMemberIds } from "@/lib/room-members";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 export function ManageMembersPanel({
   group,
@@ -17,7 +18,8 @@ export function ManageMembersPanel({
   onClose: () => void;
   triggerRef: RefObject<HTMLButtonElement | null>;
 }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const [picked, setPicked] = useState<Set<string>>(() => new Set(group.memberIds));
   const [saveError, setSaveError] = useState<string | null>(null);
   const openedMemberIds = useRef([...group.memberIds]);

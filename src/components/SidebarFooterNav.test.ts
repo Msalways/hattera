@@ -46,16 +46,25 @@ describe("sidebar footer places", () => {
     expect(html).not.toContain('data-sidebar-nav="apps"');
   });
 
-  it.each(["comfortable", "compact"] as const)("draws no place rows at all in Simple mode (%s)", (density) => {
+  it.each(["comfortable", "compact"] as const)("draws the same place rows in Simple mode, under the Tools header (%s)", (density) => {
     const { html } = render(density);
-    expect(html).toBe("");
+    expect(html).toContain(">Tools<");
+    for (const label of ["Routines", "Triggers", "Team map"]) expect(html).toContain(`>${label}</span>`);
+    expect(html).not.toContain('data-sidebar-nav="apps"');
   });
 
-  it("keeps Simple mode's Apps on the avatars-only rail, without Routines or Triggers", () => {
+  it("keeps Simple mode's places and Apps on the avatars-only rail", () => {
     const { html } = render("icons");
-    expect(html).toContain('aria-label="Apps" title="Apps"');
-    expect(html).not.toContain('data-sidebar-nav="routines"');
-    expect(html).not.toContain('data-sidebar-nav="triggers"');
+    for (const label of ["Routines", "Triggers", "Apps", "Team map"]) expect(html).toContain(`aria-label="${label}" title="${label}"`);
+  });
+
+  it("opens Team map and Routines from Simple mode too", () => {
+    const { nodes: tree } = render("comfortable");
+    const row = (id: string) => tree.find((node) => node.props.id === id && typeof node.props.onClick === "function")!;
+    (row("team-map").props.onClick as () => void)();
+    expect(fixture.dispatch).toHaveBeenLastCalledWith({ type: "showTeamMap" });
+    (row("routines").props.onClick as () => void)();
+    expect(fixture.dispatch).toHaveBeenLastCalledWith({ type: "showRoutines" });
   });
 
   it("opens each place through the store", () => {
@@ -146,11 +155,11 @@ describe("Tools header", () => {
     expect(render("comfortable", { collapsed: true }).html).not.toContain('data-testid="section-alert"');
   });
 
-  it("draws no Tools header in the avatars-only density or in Simple mode", () => {
-    fixture.advanced = true;
-    expect(render("icons").html).not.toContain(">Tools<");
-    fixture.advanced = false;
-    expect(render("comfortable").html).toBe("");
+  it("draws no Tools header in the avatars-only density", () => {
+    for (const advanced of [true, false]) {
+      fixture.advanced = advanced;
+      expect(render("icons").html).not.toContain(">Tools<");
+    }
   });
 
   it("keeps the guided tour's tools anchor on the header and rows together", () => {

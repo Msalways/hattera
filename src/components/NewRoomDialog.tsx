@@ -3,9 +3,10 @@ import { track } from "@/lib/analytics";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { withRetryHint } from "@/lib/retry-hint";
-import { useStore, useTeamsApi } from "@/state/store";
+import { useTeamsApi } from "@/state/store";
 import { BotPickerList } from "./BotPickerList";
 import { DialogField, SharedDialog, dialogControlClass } from "./SharedDialog";
+import { useAppSelector, shallowEqual } from "@/state/app-store";
 
 /** Pick members and an optional team, then create. The team is chosen from the
  * existing ones; typed text never creates one. A group stores its team by the
@@ -13,7 +14,7 @@ import { DialogField, SharedDialog, dialogControlClass } from "./SharedDialog";
  * the server to the groups that carry it. The dialog stays open, with every
  * entry kept, until the server accepts the group. */
 export function NewRoomDialog({ onClose }: { onClose: () => void }) {
-  const { state } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots, groups: store.groups, sections: store.sections, sectionsStatus: store.sectionsStatus }), shallowEqual);
   const { refreshSections, createGroup } = useTeamsApi();
   const [name, setName] = useState("");
   const [section, setSection] = useState("");

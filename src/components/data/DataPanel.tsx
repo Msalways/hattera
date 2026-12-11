@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { ChevronDown, Database, History, Loader2, Maximize2, Minimize2, Pin } from "lucide-react";
 import { DATA_ROUTES, type DataRunRequest } from "../../../shared/data-surface";
-import { api, useStore, type Bot } from "@/state/store";
+import { api, type Bot } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { useColorScheme } from "@/lib/color-scheme";
 import { SourcesStrip } from "./SourcesStrip";
@@ -9,6 +9,7 @@ import { DataCard, RunningStatus } from "./DataCard";
 import { DataResultFooter } from "./DataGrid";
 import { SqlEditor } from "./SqlEditor";
 import { cardsLatestFirst } from "./data-format";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 const QUERY_MIN_HEIGHT = 128;
 const RESULT_MIN_HEIGHT = 180;
@@ -33,7 +34,8 @@ export function DataPanel({ bot, requestedCard }: { bot: Bot; requestedCard?: { 
 }
 
 function BotDataPanel({ bot, requestedCard }: { bot: Bot; requestedCard?: { id: string; requestId: number } }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ connected: store.connected, dataSheets: store.dataSheets, dataTables: store.dataTables }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const sheet = state.dataSheets[bot.id];
   const theme = useColorScheme();
   const [loadError, setLoadError] = useState<string | null>(null);

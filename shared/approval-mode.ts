@@ -75,3 +75,23 @@ export function isEmergencyApprovalDowngrade(
 ): boolean {
   return next === "ask" && (current === "full" || current === "custom");
 }
+
+/** Why a room member runs at a lower level than the room's (SV-08): its
+ * engine has no such level. */
+export type RoomApprovalStepDown = "no-edits" | "no-full" | "no-custom";
+
+/** The level a member runs at in a room set to `roomMode` (SV-08), and why
+ * when it is lower. A level the member's engine does not implement steps
+ * down to the next one it has (Full to Approve for me, Auto-accept edits to
+ * Ask). Custom is one engine's own settings, not a rung on that ladder, so
+ * an engine without it asks. Never higher than the room's level. */
+export function roomMemberApprovalMode(
+  roomMode: ApprovalMode,
+  supports: (mode: ApprovalMode) => boolean,
+): { mode: ApprovalMode; stepDown: RoomApprovalStepDown | null } {
+  if (supports(roomMode)) return { mode: roomMode, stepDown: null };
+  if (roomMode === "custom") return { mode: "ask", stepDown: "no-custom" };
+  const ladder: ApprovalMode[] = ["full", "auto", "edits", "ask"];
+  const next = ladder.slice(ladder.indexOf(roomMode) + 1).find((mode) => mode === "ask" || supports(mode)) ?? "ask";
+  return { mode: next, stepDown: roomMode === "full" ? "no-full" : "no-edits" };
+}

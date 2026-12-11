@@ -12,8 +12,9 @@ import { currentStep } from "@/lib/guided-tour";
 import { anchorFor, cardAnswered, nextSpotlight, placementFor, tourComplete, type ChatObservation, type SpotlightId } from "@/lib/first-conversation";
 import { t } from "@/lib/i18n";
 import type { MausState } from "@/lib/mascot";
-import { api, useStore } from "@/state/store";
+import { api } from "@/state/store";
 import { Spotlight } from "./Spotlight";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 const COPY: Record<SpotlightId, { key: "onboarding.spot.composer" | "onboarding.spot.model" | "onboarding.spot.approval" | "onboarding.spot.connector"; mascot: MausState }> = {
   "spot.composer": { key: "onboarding.spot.composer", mascot: "happy" },
@@ -23,7 +24,8 @@ const COPY: Record<SpotlightId, { key: "onboarding.spot.composer" | "onboarding.
 };
 
 export function FirstConversationTour({ quiet = false }: { quiet?: boolean }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots, config: store.config, selectedId: store.selectedId, welcomeOpen: store.welcomeOpen }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const remoteClient = window.ogb?.remoteClient?.active === true;
   const record = state.config?.onboarding;
   // the guided tour covers the composer and the model chip; this watcher

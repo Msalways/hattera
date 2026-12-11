@@ -1,14 +1,15 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { StoreProvider, useStore } from "../state/store";
+import { StoreProvider } from "../state/store";
 import { ChatView } from "../components/ChatView";
 import { GroupView } from "../components/GroupView";
 import { DesktopCapabilitiesProvider } from "../components/DesktopCapabilities";
 import { applySkin } from "../lib/skins";
 import "../styles.css";
+import { useAppSelector, shallowEqual } from "@/state/app-store";
 
 function Fixture() {
-  const { state } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots, groups: store.groups }), shallowEqual);
   const [room, setRoom] = useState(true);
   const [dmPreview, setDmPreview] = useState(false);
   const bot = state.bots.find((b) => b.name === "Atlas");

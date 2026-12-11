@@ -35,7 +35,7 @@ const line = (id: string, role: Message["role"], minute: number, parentId?: stri
 const read = [line("u1", "user", 1), line("b2", "bot", 2, "u1"), line("u3", "user", 3, "b2")];
 const away = [line("b4", "bot", 4, "u3"), line("b5", "bot", 5, "b4")];
 
-const profile = (id: string, messages: Message[], unread: boolean): Bot => ({
+const profile = (id: string, messages: Message[], unread: boolean): Bot => ({ avatarUrl: null, createdAt: 0,
   id, threadId: `${id}-thread`, name: id, title: "", description: "", color: "green",
   notifications: true, unread, busy: false, messages, activeLeafId: messages.at(-1)?.id,
   modelSelection: { instanceId: "test", model: "m" },

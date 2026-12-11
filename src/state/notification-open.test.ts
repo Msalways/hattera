@@ -8,14 +8,24 @@
 // before it answers it (store.switchTask emits), so that frame reaches the
 // window while the bot is still on the thread it leaves. With threads shown
 // the bot is selected first, as it always was. The real provider, its live
-// stream, the real display preference, and a fake server answering in the
-// real one's order.
+// stream, the real display preference, the router that opens a click's
+// route (as the shell mounts it), and a fake server answering in the real
+// one's order.
 import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ServerFrame } from "../../shared/wire";
-import type { Action, AppState, BotAnnouncement } from "./store";
+import type { Action, AppState, WireBot } from "./store";
+
+/** GET /api/bots as every server answers it (shared/api/bots.ts BotsSnapshot):
+ * each bot with its page and tasks, and every section the snapshot carries. */
+const snapshotOf = (bots: object[], groups: object[] = []) => ({
+  bots: bots.map((bot) => ({ tasks: [], messages: [], ...bot })),
+  groups: groups.map((group) => ({ messages: [], ...group })),
+  sections: [], computerControl: {}, botQueuedMessages: {},
+});
+
 
 class FixtureEventSource {
   static opened: FixtureEventSource[] = [];
@@ -36,11 +46,11 @@ class FixtureNotification {
 // The person is in another bot's chat. Scout was left on "left-behind",
 // where a routine's reply landed unread; the person last wrote in
 // "main-chat"; "finished" is the side job the notification is about.
-const elsewhere: BotAnnouncement = {
+const elsewhere: WireBot = { avatarUrl: null, createdAt: 0,
   id: "other", threadId: "other-chat", name: "Other", title: "", description: "", notifications: true, unread: false,
   color: "blue", modelSelection: { instanceId: "fake", model: "m" }, tasks: [{ threadId: "other-chat", title: "Chat", createdAt: 1 }],
 };
-const scout: BotAnnouncement = {
+const scout: WireBot = { avatarUrl: null, createdAt: 0,
   id: "scout", threadId: "left-behind", mainThreadId: "main-chat", name: "Scout", title: "", description: "",
   notifications: true, unread: true, color: "green", modelSelection: { instanceId: "fake", model: "m" },
   tasks: [
@@ -52,7 +62,7 @@ const scout: BotAnnouncement = {
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const requests: Array<{ path: string; body?: string }> = [];
 /** Scout as the server keeps it: where it is, and what is unread. */
-let server: BotAnnouncement;
+let server: WireBot;
 let state: AppState;
 let dispatch: (action: Action) => void;
 
@@ -60,7 +70,8 @@ const { StoreProvider, useStore, openBot } = await import("./store");
 const { landOnSearchHit } = await import("@/lib/focus-message");
 const { threadsWhenTreeHidden } = await import("@/components/SidebarBotActivity");
 const { setAdvancedMode } = await import("@/lib/interface-mode");
-const { setShowThreads } = await import("@/lib/thread-preferences");
+const { setShowThreads, useShowThreads } = await import("@/lib/thread-preferences");
+const { useRouteSync } = await import("@/hooks/use-route-sync");
 
 let root: Root;
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((resolve) => setTimeout(resolve, 0)); };
@@ -73,6 +84,7 @@ const announcedThen = (body: unknown) => new Promise<Response>((resolve) => setT
 
 function Probe() {
   ({ state, dispatch } = useStore());
+  useRouteSync(state, dispatch, useShowThreads());
   return null;
 }
 
@@ -81,7 +93,7 @@ beforeAll(() => {
   vi.stubGlobal("Notification", FixtureNotification);
   vi.stubGlobal("fetch", (path: string, init?: RequestInit) => {
     requests.push({ path, ...(typeof init?.body === "string" ? { body: init.body } : {}) });
-    if (path.startsWith("/api/bots?")) return Promise.resolve(json({ bots: [elsewhere, server].map((bot) => ({ ...bot, messages: [] })), groups: [] }));
+    if (path.startsWith("/api/bots?")) return Promise.resolve(json(snapshotOf([elsewhere, server])));
     const switched = path.match(/^\/api\/bots\/scout\/tasks\/([\w-]+)/);
     if (switched && init?.method === "POST") {
       if (!server.tasks!.some((task) => task.threadId === switched[1])) return Promise.resolve(json({ error: "no such task" }, 404));
@@ -106,6 +118,7 @@ afterAll(() => vi.unstubAllGlobals());
 // Each test starts from the app as it opens: in the other bot's chat.
 beforeEach(async () => {
   server = structuredClone(scout);
+  history.replaceState(null, "", "/");
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -147,6 +160,7 @@ describe("following a notification", () => {
     // left, and the snapshot that lands after it does not put its dot back.
     expect(reads()).toEqual(["finished"]);
     expect(scoutNow().threadId).toBe("finished");
+    expect(location.pathname).toBe("/bot/scout/thread/finished");
     expect(unread("finished")).toBe(false);
     expect(unread("left-behind")).toBe(true);
     expect(server.tasks!.find((task) => task.threadId === "left-behind")!.unread).toBe(true);
@@ -167,6 +181,7 @@ describe("following a notification", () => {
     server = { ...server, tasks: server.tasks!.filter((task) => task.threadId !== "finished") };
     await followNotification();
     expect(scoutNow().threadId).toBe("left-behind");
+    expect(location.pathname).toBe("/bot/scout/thread/left-behind");
     expect(reads()).toEqual([]);
     // Scout is on screen at the thread it stayed on: news there is read.
     stream().send({ kind: "bot", bot: structuredClone(server) });

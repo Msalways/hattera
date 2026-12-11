@@ -5,6 +5,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Bot, InstanceInfo, Message, Task } from "@/state/store";
 import type { FeatureFlagConfig } from "@/lib/feature-flags";
+import * as stubbedStore from "@/state/store";
 
 // Same hook-by-call-order harness as ModelPicker.simple.test.ts: the panel's
 // own state survives between renders, effects never run, and handlers are
@@ -36,7 +37,8 @@ const fixture = vi.hoisted(() => {
 });
 
 // The panel's useState calls in source order, counted from `phase` (the only
-// one that starts as "checking"). Keep in step with ComputerPanel.tsx.
+// one that starts as "checking"). Keep in step with the panel's hooks in
+// computer-panel/useComputerSelection.ts and useComputerPanelState.ts.
 const PHASE_OFFSETS = { phase: 0, resolved: 2, vmViewerUrl: 10, vmStatus: 11, error: 17 } as const;
 let phaseIndex = -1;
 
@@ -88,6 +90,10 @@ vi.mock("./MacLocalControl", () => ({ MacLocalControl: () => null }));
 vi.mock("./CloudBackendPicker", () => ({ CloudBackendPicker: () => null }));
 vi.mock("./LocalComputerAutoWarning", () => ({ LocalComputerAutoWarning: () => null }));
 vi.mock("./bot-settings/RoutinesSection", () => ({ RoutinesSection: () => null }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/state/store")>(),
   api: (...args: unknown[]) => fixture.api(...args),

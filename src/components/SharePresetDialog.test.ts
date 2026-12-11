@@ -37,7 +37,7 @@ describe("Share as preset", () => {
     for (const line of [
       "Skills · arrive switched off 1 · objection-handling", "Starter notes None", "Pictures None",
       "Never included: model choices, folders, computers, approval levels, connected apps, MCP servers and routines.",
-      "Removed what looked like a key or password from: Support agent · standing instructions",
+      "Removed what looked like a key or password from: Support agent · instructions",
       "Support agent · skill · follow-up — a bot in the team has a different skill with this name",
     ]) expect(words).toContain(line);
   });

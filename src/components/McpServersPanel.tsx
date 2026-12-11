@@ -28,35 +28,9 @@ import { Switch } from "./SettingsPrimitives";
 import { WhopIcon } from "./WhopIcon";
 import { WHOP_MCP_URL, isWhopServer, whopServerName } from "@/lib/whop-integration";
 
-/** A server this computer starts (a command) or one reached at a URL —
- * the two shapes the server stores. Secrets arrive as names only. */
-interface StdioMcpListing {
-  name: string;
-  command: string;
-  args: string[];
-  envKeys: string[];
-  enabled: boolean;
-}
-interface RemoteMcpListing {
-  name: string;
-  type: "http" | "sse";
-  url: string;
-  headerKeys: string[];
-  enabled: boolean;
-  /** present when the server uses OAuth sign-in */
-  auth?: "signed-in" | "needs-sign-in";
-  /** a sign-in app registered in advance; its secret arrives as a boolean */
-  oauth?: McpOAuthClientListing;
-}
-interface McpOAuthClientListing {
-  clientId: string;
-  scopes: string[];
-  clientSecretConfigured: boolean;
-  redirectUri: string;
-}
-/** managedBy: the enrolled organisation has not approved this server, so it
- * stays configured but never reaches bots. */
-export type McpServerListing = (StdioMcpListing | RemoteMcpListing) & { managedBy?: string };
+import type { McpServerListing, RemoteMcpListing } from "../../shared/api/mcp";
+// Moved to shared/api/mcp.ts with the MCP route contracts (UI-02).
+export type { McpServerListing };
 
 export function isRemoteMcpListing(server: McpServerListing): server is RemoteMcpListing {
   return "url" in server;

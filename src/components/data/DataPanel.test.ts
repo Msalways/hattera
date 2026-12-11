@@ -19,6 +19,10 @@ const fixture = vi.hoisted(() => ({
   embedLoaded: false,
   embed: vi.fn(),
 }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", () => ({
   api: fixture.api,
   useStore: () => ({ state: { dataSheets: fixture.sheets, dataTables: fixture.tables, connected: fixture.connected }, dispatch: fixture.dispatch }),
@@ -29,6 +33,7 @@ vi.mock("vega-embed", () => {
   return { default: fixture.embed };
 });
 import { DataPanel, LIVE_RUN_DELAY_MS } from "./DataPanel";
+import * as stubbedStore from "@/state/store";
 
 const bot = { id: "pepper", threadId: "thread-1", name: "Pepper" } as Bot;
 const now = "2026-10-09T10:00:00.000Z";

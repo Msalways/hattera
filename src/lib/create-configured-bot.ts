@@ -1,4 +1,4 @@
-import { api, persistBotUpdate, type Bot } from "@/state/store";
+import { api, persistBotUpdate, type Bot, type WireBot } from "@/state/store";
 import type { Routine } from "./routines";
 import type { BotCreationDraft } from "./bot-creation-draft";
 import { imageAttachmentFromFile } from "./composer-attachments";
@@ -95,7 +95,9 @@ export async function createConfiguredBot(
   // undo a Chief handover, or invite a duplicate creation retry.
   if (chiefOfStaff) {
     try {
-      const result = await request<{ bot: Bot }>(`/api/bots/${bot.id}`, {
+      // A PATCH answers the bot without its transcript: the created bot's
+      // page stays.
+      const result = await request<{ bot: WireBot }>(`/api/bots/${bot.id}`, {
         method: "PATCH", body: JSON.stringify({ chiefOfStaff, managedSections, acknowledgePeerScope: true }),
       });
       bot = { ...bot, ...result.bot };

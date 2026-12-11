@@ -1,7 +1,9 @@
 import { useRef, useState } from "react";
 import { Bell, ChevronLeft, ImagePlus, Loader2, Trash2, X } from "lucide-react";
 
-import { api, useStore, type Bot } from "@/state/store";
+import { type Bot } from "@/state/store";
+import { request } from "@/lib/api";
+import { botRoutes, type BotProfilePatchRequest } from "../../shared/api/bots";
 import { cn } from "@/lib/cn";
 import { useCaptionChrome } from "@/components/DesktopCapabilities";
 import { VoiceSettings } from "./VoiceSettings";
@@ -10,10 +12,9 @@ import { BotAvatar } from "./Avatar";
 import { imageAttachmentFromFile } from "@/lib/composer-attachments";
 import { botAvatarUrlFromStoredPath } from "../../shared/bot-avatar";
 import { BOT_PROFILE_LIMITS } from "../../shared/bot-profile";
+import { useStoreActions } from "@/state/app-store";
 
-type RemoteProfilePatch = Partial<
-  Pick<Bot, "name" | "title" | "description" | "avatarUrl" | "avatarCrop" | "voice" | "speakReplies" | "notifications">
->;
+type RemoteProfilePatch = Pick<BotProfilePatchRequest, "name" | "title" | "description" | "avatarUrl" | "avatarCrop" | "voice" | "speakReplies" | "notifications">;
 
 export function RemoteAgentSettingsPanel({ bot, overlay = false }: {
   bot: Bot;
@@ -21,7 +22,7 @@ export function RemoteAgentSettingsPanel({ bot, overlay = false }: {
    * window cannot seat both columns (see App). */
   overlay?: boolean;
 }) {
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   // Docked flush under the Windows caption corner: drop the header 16px.
   const { padClass, dragProps } = useCaptionChrome();
   const [saving, setSaving] = useState(false);
@@ -43,10 +44,8 @@ export function RemoteAgentSettingsPanel({ bot, overlay = false }: {
         pendingPatch.current = null;
         setError("");
         try {
-          const result: { bot: Bot } = await api(`/api/bots/${bot.id}/profile`, {
-            method: "PATCH",
-            body: JSON.stringify(current),
-          });
+          // The answer is the bot without its transcript (WireBot).
+          const result = await request(botRoutes.patchProfile, { params: { botId: bot.id }, body: current });
           dispatch({ type: "botPatched", bot: result.bot });
         } catch (cause) {
           setError(cause instanceof Error ? cause.message : "Could not update this agent.");

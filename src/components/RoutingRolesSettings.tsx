@@ -2,11 +2,13 @@
 // the backup list the owner sets by hand (owner decisions A3/A4). Roles name
 // tiers, never a model; the lead's selection and backups come from the pool.
 import { useState } from "react";
-import { api, useStore } from "@/state/store";
+import { request } from "@/lib/api";
+import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { LeadSelection, LeadSelectionView, PoolResponse, RolePatch, RolePolicy, RolesPatch, RolesResponse } from "../../shared/routing";
 import { errorText, selectionKey, useSelectionLabel } from "./ModelPoolSettings";
 import { Card } from "./SettingsPrimitives";
+import { useAppSelector, shallowEqual } from "@/state/app-store";
 
 const SELECT = "cursor-pointer rounded-lg border border-hairline/40 bg-inset px-2 py-1 text-[12px] text-ink disabled:opacity-50";
 
@@ -28,7 +30,7 @@ function usePatchRoles(onChange: (next: RolesResponse) => void) {
     setBusy(true);
     setError("");
     try {
-      onChange(await api<RolesResponse>("/api/routing/roles", { method: "PATCH", body: JSON.stringify(body) }));
+      onChange(await request(routingRoutes.patchRoles, { body }));
     } catch (cause) {
       setError(errorText(cause));
     } finally {
@@ -39,7 +41,7 @@ function usePatchRoles(onChange: (next: RolesResponse) => void) {
 }
 
 function RoleEditor({ role, tiers, busy, patch }: { role: RolePolicy; tiers: string[]; busy: boolean; patch: (edit: RolePatch) => void }) {
-  const { state } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots }), shallowEqual);
   const toggle = <T,>(list: readonly T[], item: T) => (list.includes(item) ? list.filter((value) => value !== item) : [...list, item]);
   return (
     <li data-role={role.roleId} className="rounded-lg bg-inset px-3 py-2">

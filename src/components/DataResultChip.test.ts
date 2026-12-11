@@ -9,8 +9,13 @@ import { activityPreview, failedTurnCause } from "@/lib/failed-turn";
 import { roomActivityVisible } from "@/lib/room-activity";
 
 const dispatch = vi.fn();
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", () => ({ useStore: () => ({ state: { bots: [{ id: "bot" }] }, dispatch }) }));
 import { DataResultChip } from "./DataResultChip";
+import * as stubbedStore from "@/state/store";
 
 // As the server stores it: the tool that ran, with the card's title only in dataResult.
 const message: Message = { id: "receipt", at: 1, role: "bot", kind: "activity", tool: { name: "data_show", ok: true },

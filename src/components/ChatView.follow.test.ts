@@ -5,6 +5,7 @@ import { createElement, type DependencyList, type EffectCallback } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, expect, it, vi } from "vitest";
 import type { Bot, InstanceInfo, Message } from "@/state/store";
+import * as stubbedStore from "@/state/store";
 
 const fixture = vi.hoisted(() => {
   vi.stubGlobal("window", {});
@@ -17,6 +18,10 @@ vi.mock("react", async (original) => ({
   ...await original<typeof import("react")>(),
   useEffect: (effect: EffectCallback, deps?: DependencyList) => { fixture.effects.push({ effect, deps }); },
   useRef: (initial: unknown) => (fixture.refs[fixture.ref++] ??= { current: initial }),
+}));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
 }));
 vi.mock("@/state/store", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/state/store")>();
@@ -38,7 +43,7 @@ afterAll(() => vi.unstubAllGlobals());
 
 const question: Message = { id: "q", role: "user", kind: "text", text: "Summarise the report", at: 1 };
 const answer: Message = { id: "a", role: "bot", kind: "text", text: "Here is the summary.", at: 2, parentId: "q", turnTerminal: true };
-const bot = (busy: boolean, messages: Message[]): Bot => ({
+const bot = (busy: boolean, messages: Message[]): Bot => ({ avatarUrl: null, createdAt: 0,
   id: "bot", threadId: "thread", name: "Pepper", title: "", description: "", color: "green",
   notifications: true, unread: false, busy, activity: busy ? "working" : "idle", messages, activeLeafId: messages.at(-1)?.id,
   modelSelection: { instanceId: "test", model: "m" },

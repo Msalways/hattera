@@ -77,10 +77,10 @@ describe("archive / delete confirmation copy", () => {
 });
 
 describe("room delete confirmation copy", () => {
-  it("names the group chat and says what goes and what stays", () => {
+  it("names the room and says what goes and what stays", () => {
     const copy = roomDeleteCopy({ name: "Launch plan" });
     expect(copy.title).toBe("Delete Launch plan?");
-    expect(copy.body).toContain("Launch plan group chat");
+    expect(copy.body).toContain("Launch plan room");
     expect(copy.body).toMatch(/every thread in it/);
     expect(copy.body).toMatch(/routines/);
     expect(copy.body).toMatch(/bots in it are not deleted/);
@@ -93,7 +93,7 @@ describe("room delete confirmation copy", () => {
     const copy = roomDeleteCopy({ name: "Pen ⇄ Ink", dm: true });
     expect(copy.title).toBe("Delete Pen ⇄ Ink?");
     expect(copy.body).toContain("Pen ⇄ Ink thread");
-    expect(copy.body).not.toMatch(/group chat/);
+    expect(copy.body).not.toMatch(/\broom\b/);
     expect(copy.confirmLabel).toBe(t("sidebar.room.deleteChat"));
   });
 
@@ -106,7 +106,7 @@ describe("room delete confirmation copy", () => {
     }));
     expect(markup).toContain('role="alertdialog"');
     expect(markup).toContain("Delete Launch plan?");
-    expect(markup.indexOf(">Cancel</button>")).toBeLessThan(markup.indexOf(">Delete group chat</button>"));
+    expect(markup.indexOf(">Cancel</button>")).toBeLessThan(markup.indexOf(">Delete room</button>"));
     expect(markup).toContain("bg-danger");
   });
 

@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 
 import { t } from "@/lib/i18n";
-import { api } from "@/state/store";
+import { request } from "@/lib/api";
+import { configRoutes } from "../../shared/api/config";
+import { settingsRoutes } from "../../shared/api/settings";
 import { readSessionState, type SessionState } from "../lib/session";
 import { canPairDevices } from "./ServerPairingCard";
 import { Card } from "./SettingsPrimitives";
@@ -48,11 +50,11 @@ export function SignInAccessCard() {
 
   async function load() {
     try {
-      const config = await api("/api/config");
-      const current = config?.signIn;
+      const config = await request(configRoutes.get);
+      const current = config.signIn;
       setLists({ admins: Array.isArray(current?.admins) ? current.admins : [], members: Array.isArray(current?.members) ? current.members : [] });
-      const domain = await api("/api/settings/custom-domain").catch(() => null);
-      setPublicUrl(typeof domain?.publicUrl === "string" ? domain.publicUrl : null);
+      const domain = await request(settingsRoutes.customDomain).catch(() => null);
+      setPublicUrl(domain?.publicUrl ?? null);
     } catch (e) {
       setError(t("remote.signInAccess.error", { error: e instanceof Error ? e.message : String(e) }));
     }
@@ -71,7 +73,7 @@ export function SignInAccessCard() {
     setBusy(true);
     setError(null);
     try {
-      await api("/api/config", { method: "PUT", body: JSON.stringify({ signIn: next }) });
+      await request(configRoutes.put, { body: { signIn: next } });
       setLists(next);
     } catch (e) {
       setError(t("remote.signInAccess.error", { error: e instanceof Error ? e.message : String(e) }));

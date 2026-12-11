@@ -7,12 +7,14 @@
 // which was fine buried among a dozen other cards in the old aside; as this
 // section's entire content it would otherwise leave the panel blank, so a
 // short placeholder line is added for that case.
-import { useStore, type Bot } from "@/state/store";
+import { type Bot } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { botUsage, costCaption, formatUsageTokens, formatUsd, hasFiniteCost, tokensColumnLabel, usageDetail } from "@/lib/usage";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 export function UsageSection({ bot }: { bot: Bot }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ instances: store.instances }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const usage = botUsage(bot);
   const instance = state.instances.find((i) => i.instanceId === bot.modelSelection.instanceId);
 

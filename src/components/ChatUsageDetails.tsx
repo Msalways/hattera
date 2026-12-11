@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Gauge, Loader2, RefreshCw, X } from "lucide-react";
+import { Loader2, RefreshCw, X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { useAdvancedMode } from "@/lib/interface-mode";
@@ -45,7 +45,34 @@ function MetricRow({ label, value, detail }: { label: string; value: string; det
   );
 }
 
-function ContextOccupancy({ usage }: { usage: TaskUsage | undefined }) {
+type ContextShare = ReturnType<typeof contextShare>;
+
+/** How full the conversation is, in words: Simple mode's reading of the
+ * same share Advanced gives as a number. A share without a window has no
+ * fullness to name. */
+function contextLevel(share: ContextShare): string {
+  if (!share || share.percent === undefined) return t("chat.usage.contextLevel.unknown");
+  if (share.tone === "danger") return t("chat.usage.contextLevel.nearlyFull");
+  if (share.tone === "warning") return t("chat.usage.contextLevel.filling");
+  return t("chat.usage.contextLevel.roomy");
+}
+
+/** The context ring: a small circle filled as far as the conversation's
+ * context is. Drawn in both modes; the number beside it is Advanced only. */
+function ContextRing({ share }: { share: ContextShare }) {
+  const radius = 5.5;
+  const length = 2 * Math.PI * radius;
+  const filled = share?.percent !== undefined ? Math.min(100, Math.max(0, share.percent)) / 100 : 0;
+  const tone = share?.tone === "danger" ? "text-danger" : share?.tone === "warning" ? "text-warning" : "text-success";
+  return (
+    <svg data-context-ring width={14} height={14} viewBox="0 0 14 14" aria-hidden className={cn("shrink-0 -rotate-90", tone)}>
+      <circle cx={7} cy={7} r={radius} fill="none" strokeWidth={2} className="stroke-hairline" />
+      {filled > 0 && <circle cx={7} cy={7} r={radius} fill="none" strokeWidth={2} stroke="currentColor" strokeLinecap="round" strokeDasharray={`${filled * length} ${length}`} />}
+    </svg>
+  );
+}
+
+function ContextOccupancy({ usage, numbers }: { usage: TaskUsage | undefined; numbers: boolean }) {
   const share = usage ? contextShare(usage) : null;
   if (!usage || usage.turns === 0 && usage.input + usage.output === 0) {
     return <p className="text-[13px] leading-relaxed text-ink-secondary">{t("chat.usage.details.noTelemetry")}</p>;
@@ -56,10 +83,10 @@ function ContextOccupancy({ usage }: { usage: TaskUsage | undefined }) {
   const tone = share.tone === "danger" ? "text-danger" : share.tone === "warning" ? "text-warning" : "text-ink";
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-baseline justify-between gap-3">
+      {numbers ? <div className="flex items-baseline justify-between gap-3">
         <span className={cn("text-[15px] font-semibold tabular-nums", tone)}>{share.percent !== undefined ? `${share.percent}%` : contextChip(usage)}</span>
         <span className="text-[12px] text-ink-secondary">{share.percent !== undefined ? t("chat.usage.contextUsed", { percent: String(share.percent) }) : contextDetail(usage)}</span>
-      </div>
+      </div> : <span className={cn("text-[14px] font-semibold", tone)}>{contextLevel(share)}</span>}
       {share.window && share.percent !== undefined && (
         <div className="h-1.5 overflow-hidden rounded-full bg-inset" role="meter" aria-label={t("chat.usage.details.contextOccupancy")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.max(0, share.percent))}>
           <div className={cn("h-full rounded-full", share.tone === "danger" ? "bg-danger" : share.tone === "warning" ? "bg-warning" : "bg-success")} style={{ width: `${Math.min(100, Math.max(0, share.percent))}%` }} />
@@ -144,17 +171,18 @@ export function ChatUsageDetailsDialog({
         <div className="mb-3 flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h2 id="chat-usage-details-title" className="text-[15px] font-semibold text-ink">{t(advanced ? "chat.usage.details.title" : "chat.usage.details.titleSimple")}</h2>
-            <p className="mt-0.5 text-[12px] leading-relaxed text-ink-secondary">{t(advanced ? "chat.usage.details.subtitle" : "chat.usage.details.subtitleSimple")}</p>
+            <p className="mt-0.5 text-[12px] leading-relaxed text-ink-secondary">{t(advanced ? "chat.usage.details.subtitle" : "chat.usage.details.subtitleSimpleContext")}</p>
           </div>
           <button type="button" onClick={onClose} aria-label={t("common.close")} className="rounded-md p-2 text-ink-secondary hover:bg-control hover:text-ink min-h-11 min-w-11 flex items-center justify-center shrink-0">
             <X size={16} />
           </button>
         </div>
         <div className="flex flex-col gap-5">
-          {/* Context occupancy and the token ledger are diagnostics: Advanced only. */}
-          {advanced && <Section title={t("chat.usage.details.contextOccupancy")}>
-            <ContextOccupancy usage={usage} />
-          </Section>}
+          {/* The context meter shows in both modes; its numbers and the token
+              ledger are diagnostics, Advanced only. */}
+          <Section title={t("chat.usage.details.contextOccupancy")}>
+            <ContextOccupancy usage={usage} numbers={advanced} />
+          </Section>
           {advanced && <Section title={t("chat.usage.details.ledger")}>
             <Ledger usage={usage} instances={instances} bot={bot} />
           </Section>}
@@ -183,6 +211,7 @@ export function ChatUsageEntry({ bot, instances }: { bot: Bot; instances: AppSta
         : t(advanced ? "chat.usage.details.title" : "chat.usage.details.titleSimple");
   const tone = share?.tone === "danger" ? "text-danger border-danger/30" : share?.tone === "warning" ? "text-warning border-warning/30" : "text-ink-secondary border-hairline/40 hover:text-ink";
   const labelText = advanced && share ? compact : t("chat.usage.menu");
+  const level = contextLevel(share);
 
   return (
     <>
@@ -191,11 +220,12 @@ export function ChatUsageEntry({ bot, instances }: { bot: Bot; instances: AppSta
         data-testid="chat-usage-entry"
         onClick={() => setOpen(true)}
         className={cn("flex min-h-11 items-center gap-1.5 rounded-full border bg-raised/60 px-3 text-[12px] hover:bg-raised", advanced ? tone : "text-ink-secondary border-hairline/40 hover:text-ink")}
-        title={t(advanced ? "chat.usage.details.title" : "chat.usage.details.titleSimple")}
+        title={advanced ? t("chat.usage.details.title") : level}
         aria-label={t(advanced ? "chat.usage.details.openAria" : "chat.usage.details.openAriaSimple")}
       >
-        <Gauge size={14} className="shrink-0" />
+        <ContextRing share={share} />
         <span className="tabular-nums">{labelText}</span>
+        {!advanced && <span className="sr-only">{level}</span>}
       </button>
       {open && <ChatUsageDetailsDialog open={open} bot={bot} instances={instances} onClose={() => setOpen(false)} />}
     </>

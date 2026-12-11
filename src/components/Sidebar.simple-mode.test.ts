@@ -16,7 +16,7 @@ vi.mock("@/state/store", async (importOriginal) => {
 import { BotContextMenu, BotListItem, BotThreadList, botRowProps, GroupListItem, PinnedBotCircle, type BotRowProps } from "./Sidebar";
 import { SidebarBotActivity, sidebarBotActivityTasks } from "./SidebarBotActivity";
 
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "atlas", threadId: "last-selected", name: "Atlas", title: "", description: "",
   notifications: true, color: "green", unread: true,
   modelSelection: { instanceId: "fake", model: "test" }, messages: [],
@@ -235,7 +235,7 @@ describe("bot-first sidebar", () => {
 
   it("does not change group collaboration histories or creation", () => {
     fixture.showThreads = false;
-    const group: Group = {
+    const group: Group = { working: false,
       id: "group", name: "Planning", threadId: "group-thread", memberIds: [], defaultResponder: { kind: "mentions" }, bulletin: "", unread: false, createdAt: 0, messages: [],
       tasks: [{ threadId: "group-thread", title: "Group conversation", createdAt: 1 }, { threadId: "group-earlier", title: "Earlier planning", createdAt: 0 }],
     };
@@ -260,7 +260,7 @@ describe("bot-first sidebar", () => {
 
 describe("group preview", () => {
   it("previews the last reply, not the digest receipt that follows it", () => {
-    const group: Group = {
+    const group: Group = { working: false,
       id: "group", name: "Planning", threadId: "group-thread", memberIds: [], defaultResponder: { kind: "mentions" }, bulletin: "", unread: false, createdAt: 0,
       messages: [
         { id: "b1", role: "bot", kind: "text", text: "Plan drafted.", at: 2, from: { botId: "atlas", name: "Atlas", color: "green" } },

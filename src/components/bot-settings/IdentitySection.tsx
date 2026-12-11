@@ -1,12 +1,12 @@
 // Identity: avatar, name, title, and the short blurb every roster and the
-// phone show. Long standing instructions belong in Soul (SoulSection) —
+// phone show. Long standing instructions belong in Instructions (SoulSection);
 // this section only keeps the "View full" dialog for the blurb itself.
 // Moved out of SettingsPanel.tsx (its header, avatar card, Name, Title,
 // and Instructions block) with only the label and helper text changed.
 import { useState } from "react";
 import { BookOpen } from "lucide-react";
 
-import { useStore, type Bot } from "@/state/store";
+import { type Bot } from "@/state/store";
 import type { MausMotion, MausState } from "@/lib/mascot";
 import { cn } from "@/lib/cn";
 import { BOT_PROFILE_LIMITS } from "../../../shared/bot-profile";
@@ -19,6 +19,7 @@ import { PackageProvenance } from "./PackageProvenance";
 import { ProposalStatus } from "./ProposalStatus";
 import { randomBotName } from "@/lib/random-bot-name";
 import { t } from "@/lib/i18n";
+import { useAppSelector, shallowEqual } from "@/state/app-store";
 
 export function IdentitySection({
   bot,
@@ -26,23 +27,22 @@ export function IdentitySection({
   activeState,
   mascotMotion,
   namePlaceholder,
+  nameFirst = false,
 }: {
   bot: Bot;
   patch: (patch: BotPatch) => void;
   activeState: MausState;
   mascotMotion: { kind: Exclude<MausMotion, "none">; nonce: number } | null;
   namePlaceholder?: string;
+  /** New bot: the name comes first, in view on open; the mascot follows. */
+  nameFirst?: boolean;
 }) {
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const { draft } = useBotEditor();
-  const { state } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots }), shallowEqual);
 
-  return (
-    <div className="flex flex-col gap-4">
-      <BotProfileAvatarCard bot={bot} activeState={activeState} mascotMotion={mascotMotion} onPatch={patch} />
-      <PackageProvenance bot={bot} />
-
-      <div>
+  const nameField = (
+      <div data-bot-name-field>
         <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <label htmlFor={`bot-name-${bot.id}`} className="text-[13px] text-ink-secondary">Name</label>
           {draft && <div className="flex flex-wrap gap-1">
@@ -64,6 +64,14 @@ export function IdentitySection({
           onChange={(e) => patch({ name: e.target.value })}
         />
       </div>
+  );
+
+  return (
+    <div className="flex flex-col gap-4">
+      {nameFirst && nameField}
+      <BotProfileAvatarCard bot={bot} activeState={activeState} mascotMotion={mascotMotion} onPatch={patch} />
+      <PackageProvenance bot={bot} />
+      {!nameFirst && nameField}
       <Field label="Title">
         <ProposalStatus bot={bot} kind="chief" />
         <input
@@ -98,7 +106,7 @@ export function IdentitySection({
           onChange={(e) => patch({ description: e.target.value })}
         />
         <div className="mt-1.5 flex items-start justify-between gap-3 text-[11px] text-ink-secondary">
-          <span>Shown in rosters, on the phone, and to other bots. Standing instructions belong in Soul, which has room for a full document.</span>
+          <span>{t("botSettings.identity.blurbHelp")}</span>
           {/* The cap only matters when someone is near it; a counter under a
               one-line field otherwise reads as an invitation to fill it. */}
           {bot.description.length > 3_000 && (

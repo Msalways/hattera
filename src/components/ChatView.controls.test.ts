@@ -4,6 +4,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import type { Bot, InstanceInfo } from "@/state/store";
 import type { ApprovalModeSelector } from "./ApprovalModeSelector";
 import type { ModelPicker } from "./ModelPicker";
+import * as stubbedStore from "@/state/store";
 
 const fixture = vi.hoisted(() => {
   vi.stubGlobal("window", {});
@@ -11,6 +12,10 @@ const fixture = vi.hoisted(() => {
   return { showThreads: true, advanced: true, menus: [] as { ariaLabel: string; items: { key: string; disabled?: boolean; heading?: string; active?: boolean }[] }[], dispatch: vi.fn(), canWrite: null as boolean | null, showToolCalls: false, platform: "other", localReasonCode: "cua-driver-unavailable", localMessage: "", model: null as ComponentProps<typeof ModelPicker> | null,
     approval: null as ComponentProps<typeof ApprovalModeSelector> | null };
 });
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/state/store")>();
   return { ...original, useStore: () => ({
@@ -58,7 +63,7 @@ const { ChatView, ErrorRow, FailedTurnRow, NewConversationInstead, claudeUpdateT
 const { activityPreview } = await import("@/lib/failed-turn");
 afterAll(() => vi.unstubAllGlobals());
 
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "bot", threadId: "selected", name: "Pepper", title: "", description: "", color: "green",
   notifications: true, unread: false, busy: true, messages: [],
   modelSelection: { instanceId: "test", model: "profile-default" },
@@ -127,8 +132,15 @@ describe("header name", () => {
       expect(pillOf(busyMarkup)).toBe(pillOf(idleMarkup));
       expect(busyMarkup).toMatch(/<span role="status" class="sr-only" data-chathead-status="true">Working…<\/span>/);
       expect(idleMarkup).toMatch(/<span role="status" class="sr-only" data-chathead-status="true"><\/span>/);
-      // the turn stays visible without the dots: the header's Stop button
-      expect(busyMarkup).toContain('title="Stop this turn"');
+      // the turn stays visible without the dots: one Stop, in the composer
+      // beside the message box, never a second one in the header (QW-7)
+      expect(busyMarkup.match(/Stop this turn/g)).toHaveLength(1);
+      expect(busyMarkup.indexOf("Stop this turn")).toBeGreaterThan(busyMarkup.indexOf("data-composer-actions"));
+      expect(idleMarkup).not.toContain("Stop this turn");
+      // handoffs still running count as work to stop
+      const waitingMarkup = renderToStaticMarkup(createElement(ChatView, { bot: { ...bot, busy: false, waitingForTeammates: true,
+        tasks: bot.tasks!.map((task) => ({ ...task, waitingForTeammates: true })) } }));
+      expect(waitingMarkup.match(/Stop this turn/g)).toHaveLength(1);
     }
     fixture.advanced = true;
   });
@@ -193,7 +205,7 @@ describe("thread control placement", () => {
   it("keeps the composer inert until the deleted thread's replacement transcript arrives", () => {
     const markup = renderToStaticMarkup(createElement(ChatView, { bot: { ...bot, awaitingThreadSnapshot: true } }));
     expect(markup).toMatch(/<textarea[^>]*disabled=""[^>]*aria-busy="true"/);
-    expect(markup).not.toContain("Finish group setup");
+    expect(markup).not.toContain("Finish room setup");
   });
   it("offers trusted modes in the composer without requiring a Full bot default", () => {
     const fullBot = { ...bot, busy: false, approvalMode: "full" as const };
@@ -392,6 +404,27 @@ describe("thread control placement", () => {
     expect(identity[1].split(" ")).toEqual(expect.arrayContaining(["min-w-0", "@max-[30rem]/chathead:basis-full"]));
     const controls = /data-chathead-controls="[^"]*" class="([^"]*)"/.exec(markup)!;
     expect(controls[1].split(" ")).toEqual(expect.arrayContaining(["shrink-0", "@max-[30rem]/chathead:ml-auto", "@max-[30rem]/chathead:flex-wrap"]));
+  });
+
+  // QW-4: at phone width (below md) the header is one row: the menu button,
+  // the bot's face and name, then two buttons. The model and usage chips
+  // (and the computer) wait behind one overflow toggle instead of crowding
+  // the row, and no brand logo sits under them.
+  it("puts the header's chips behind one overflow toggle on a phone, keeping the bot's name", () => {
+    const markup = renderToStaticMarkup(createElement(ChatView, { bot: { ...bot, busy: false } }));
+    expect(markup).not.toContain("hattera-mobile-brand");
+    const identity = markup.slice(markup.indexOf("data-chathead-identity"), markup.indexOf("data-chathead-controls"));
+    expect(identity).toContain(">Pepper<");
+    const toggle = /<button[^>]*data-chathead-overflow[^>]*>/.exec(markup)?.[0] ?? "";
+    expect(toggle).toContain('aria-expanded="false"');
+    expect(toggle).toContain('aria-label="Model, usage and computer"');
+    expect(toggle).toMatch(/class="[^"]*\bmd:hidden\b/);
+    const chips = /<div[^>]*data-chathead-chips[^>]*class="([^"]*)"/.exec(markup)!;
+    expect(chips[1].split(" ")).toContain("max-md:hidden");
+    const chipsAt = markup.indexOf("data-chathead-chips");
+    expect(markup.indexOf("data-test-model-control")).toBeGreaterThan(chipsAt);
+    expect(markup.indexOf('data-testid="chat-usage-entry"')).toBeGreaterThan(chipsAt);
+    expect(markup.indexOf('data-testid="chat-more"')).toBeGreaterThan(-1);
   });
 
   it("keeps the Chief of Staff badge on one line instead of stacking a word per line", () => {

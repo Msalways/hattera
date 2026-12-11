@@ -10,7 +10,7 @@ vi.mock("./DesktopCapabilities", () => ({
 
 import { ArchivedBotRow, archivedDeleteAllCopy } from "./Sidebar";
 
-const waffle = (): Bot => ({
+const waffle = (): Bot => ({ avatarUrl: null, createdAt: 0,
   id: "waffle",
   threadId: "thread-waffle",
   name: "Waffle",

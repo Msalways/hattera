@@ -10,9 +10,10 @@
 import { useEffect, useState } from "react";
 import { emailGateDone } from "@/lib/analytics";
 import { hostedMember, LOCAL_VIEWER, welcomeDue, welcomeViewer, type BeatId, type WelcomeViewer } from "@/lib/onboarding";
-import { api, useStore } from "@/state/store";
+import { api } from "@/state/store";
 import { SharedWorkspaceHint } from "./SharedWorkspaceHint";
 import { WelcomeFlow } from "./WelcomeFlow";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 /** Only the desktop app's own pages get the full bridge; `remoteClient` is
  * part of it. A remote page the desktop app loads (Server → Connect hosted
@@ -49,7 +50,8 @@ export function useWelcomeViewer(): WelcomeViewer | null {
  * record says so) or on request from Settings. The decision waits for the
  * config to arrive, so a returning user never sees the tour flash. */
 export function WelcomeGate({ viewer }: { viewer: WelcomeViewer | null }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ appSettingsCloudLink: store.appSettingsCloudLink, appSettingsOpen: store.appSettingsOpen, appSettingsSection: store.appSettingsSection, bots: store.bots, config: store.config, welcomeOpen: store.welcomeOpen }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const [dismissed, setDismissed] = useState(false);
   // Set when the engines beat's organisation row opened Settings, so closing
   // Settings brings the person back to that beat rather than the greeting.

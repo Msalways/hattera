@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { api, useStore, type ConfigStatus } from "@/state/store";
+import { api, type ConfigStatus } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { Card } from "./SettingsPrimitives";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 /** Server bounds from server/config.ts, mirrored here so the form can
  * reject out-of-range input before the round trip. */
@@ -37,7 +38,8 @@ function mibText(bytes: number): string {
 type Knob = "retention" | "cap";
 
 export function ThreadCleanupSettings() {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ config: store.config }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const confirmedRetentionDays = state.config?.threads?.eventLogRetentionDays ?? null;
   const confirmedCapBytes = state.config?.threads?.eventLogMaxBytes ?? null;
   // a draft is the field the user is typing in; null means follow the server

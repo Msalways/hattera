@@ -3,10 +3,15 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import type { InstanceInfo } from "@/state/store";
 import { ClaudeAccountSettings } from "./ClaudeAccountSettings";
+import * as stubbedStore from "@/state/store";
 
 const fixture = vi.hoisted(() => ({
   instances: [] as InstanceInfo[], dispatch: vi.fn(), refreshInstances: vi.fn(),
   confirm: null as null | (() => void),
+}));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
 }));
 vi.mock("@/state/store", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/state/store")>(),

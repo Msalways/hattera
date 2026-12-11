@@ -2,12 +2,17 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppState, Bot, Group, Message } from "@/state/store";
+import * as stubbedStore from "@/state/store";
 
 const fixture = vi.hoisted(() => {
   vi.stubGlobal("window", {});
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
   return { state: null as Partial<AppState> | null, dispatch: vi.fn() };
 });
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/state/store")>();
   return {
@@ -28,14 +33,14 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-const bot = (patch: Partial<Bot> = {}): Bot => ({
+const bot = (patch: Partial<Bot> = {}): Bot => ({ avatarUrl: null, createdAt: 0,
   id: "aleta", threadId: "t-aleta", name: "Aleta", title: "", description: "", color: "green",
   notifications: true, unread: false, busy: false, messages: [],
   modelSelection: { instanceId: "test", model: "profile-default" },
   ...patch,
 });
 
-const group = (patch: Partial<Group> = {}): Group => ({
+const group = (patch: Partial<Group> = {}): Group => ({ working: false,
   id: "room", threadId: "room-thread", name: "Job search", memberIds: ["aleta"],
   defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 1,
   messages: [],

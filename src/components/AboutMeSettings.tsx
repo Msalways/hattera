@@ -1,20 +1,22 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { CircleHelp } from "lucide-react";
-import { api, useStore, type ConfigStatus } from "@/state/store";
+import { api } from "@/state/store";
+import { request } from "@/lib/api";
+import { configRoutes } from "../../shared/api/config";
 import { t } from "@/lib/i18n";
 import { createAboutMeDraft } from "./about-me-draft";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 const drafts = new WeakMap<object, ReturnType<typeof createAboutMeDraft>>();
 
 export function AboutMeSettings() {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ config: store.config }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const confirmed = state.config?.profile?.aboutMe ?? "";
   let controller = drafts.get(dispatch);
   if (!controller) {
     controller = createAboutMeDraft(confirmed, async (sent) => {
-      const config = await api<ConfigStatus>("/api/config", {
-        method: "PUT", body: JSON.stringify({ profile: { aboutMe: sent } }), timeoutMs: 10_000,
-      });
+      const config = await request(configRoutes.put, { body: { profile: { aboutMe: sent } }, timeoutMs: 10_000 });
       dispatch({ type: "profileSaved", profile: { aboutMe: config.profile?.aboutMe ?? sent } });
     });
     drafts.set(dispatch, controller);

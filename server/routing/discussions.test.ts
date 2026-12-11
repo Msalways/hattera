@@ -150,9 +150,12 @@ describe("the discussion store (1b-05)", () => {
     expect(discussionState(w.discussions.current("thread-t"))).toEqual({ discussionId: waiting.id, status: "waiting_owner", roundsUsed: 3, budget: 3 });
     expect(w.askNow().refusal).toBe(BUDGET_SPENT_LINE);
     expect(w.discussions.decisions("thread-t")).toEqual([]);
+    expect(w.discussions.waitingOwner().map((discussion) => discussion.id)).toEqual([waiting.id]);
 
     const granted = w.discussions.grant("thread-t", 3);
     expect(granted).toMatchObject({ id: waiting.id, status: "open", budget: 6, roundsUsed: 3 });
+    // needs-you: the discussion moved on, so nothing waits for the owner
+    expect(w.discussions.waitingOwner()).toEqual([]);
     for (let round = 0; round < 3; round += 1) {
       const { refusal, nodeIds } = w.askNow();
       expect(refusal).toBeNull();

@@ -6,7 +6,9 @@
 import { MentionText } from "./MentionText";
 import type { MentionPeer } from "@/lib/mentions";
 import { createContext, Fragment, useContext, useMemo, useRef, type ReactNode } from "react";
-import { botOpensTo, openBot, openThread, useStore, type Action, type AppState, type Bot, type Group, type ThreadTarget } from "@/state/store";
+import { openThread, useStore, type Action, type AppState, type Bot, type Group, type ThreadTarget } from "@/state/store";
+import { openView, showChatNotice } from "@/lib/router/app-routes";
+import type { Route } from "@/lib/router/routes";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { t } from "@/lib/i18n";
 import { parseBotRefUrl, parseThreadRefUrl, resolveThreadRefAddress, splitThreadRefsForDisplay, type ThreadRefCandidate } from "@/lib/thread-refs";
@@ -85,52 +87,32 @@ export function ThreadLink({ target, ambiguous, children }: { target: ThreadLink
   );
 }
 
-/** Open a chat link that came from outside the app (a browser or a
+/** The route a chat link from outside the app names (a browser or a
  * dashboard): the canonical openmausbot://thread/<id>?bot=<id> a chat's Copy
- * link makes, or openmausbot://bot/<id> for a bot's (or a room's) current
- * conversation, which a bot's row would open (openBot). Only navigates. A
- * chat that is not here, or not the named owner's, opens nothing and says
- * so where the person can see it. */
-export function openChatLink(dispatch: (action: Action) => void, link: string, state: AppState, threadsShown: boolean): boolean {
-  /** The bot, or room, a link names, opened as itself; its thread. */
-  const openOwner = (id: string) => {
-    const bot = state.bots.find((candidate) => candidate.id === id);
-    if (bot) {
-      openBot(dispatch, bot, threadsShown);
-      return { name: bot.name, threadId: botOpensTo(bot, threadsShown) };
-    }
-    const room = state.groups.find((group) => group.id === id && !group.dm);
-    // Opening it shows its current conversation; nothing is switched.
-    if (room) dispatch({ type: "select", id: room.id });
-    return room && { name: room.name, threadId: room.threadId };
-  };
-  const ownerAddress = parseBotRefUrl(link);
-  if (ownerAddress) {
-    const owner = openOwner(ownerAddress.botId);
-    if (owner) {
-      if (owner.threadId) dispatch({ type: "revealThread", threadId: owner.threadId });
-      return true;
-    }
-    showLinkNotice(dispatch, state, { kind: "bot-gone", botName: null });
-    return false;
-  }
+ * link makes is that bot's (or room's) thread, and openmausbot://bot/<id> is
+ * a bot's (or a room's) current conversation, as its row would open it. A
+ * thread link without an owner names the thread this window can place by its
+ * id. Null when the link names nothing this window can place. */
+export function chatLinkRoute(link: string, state: Pick<AppState, "bots" | "groups">): Route | null {
+  const owner = parseBotRefUrl(link);
+  if (owner) return { view: { kind: "bot", botId: owner.botId } };
   const address = parseThreadRefUrl(link);
-  const ref = address ? resolveThreadRefAddress(collectThreadRefs(state.bots, state.groups), address) : null;
-  if (ref) return openThread(dispatch, ref, state, threadsShown);
-  const owner = address?.botId ? openOwner(address.botId) : undefined;
-  if (owner) {
-    dispatch({ type: "notice", notice: { kind: "thread-gone", botName: owner.name } });
-  } else {
-    showLinkNotice(dispatch, state, { kind: "thread-gone", botName: null });
-  }
-  return false;
+  if (!address) return null;
+  if (address.botId) return { view: { kind: "bot", botId: address.botId, threadId: address.threadId } };
+  const ref = resolveThreadRefAddress(collectThreadRefs(state.bots, state.groups), address);
+  return ref ? { view: { kind: "bot", botId: ref.botId, threadId: ref.threadId } } : null;
 }
 
-/** A dead link's notice lives in the chat column, so a link opened from the
- * team map or the routines page returns to the open chat to show it. */
-function showLinkNotice(dispatch: (action: Action) => void, state: AppState, notice: NonNullable<AppState["notice"]>) {
-  if (state.activeView !== "chat" && state.selectedId) dispatch({ type: "select", id: state.selectedId });
-  dispatch({ type: "notice", notice });
+/** Open a chat link as the router opens its route. Only navigates. A chat
+ * that is not here, or not the named owner's, opens what is left of it and
+ * says so where the person can see it. */
+export function openChatLink(dispatch: (action: Action) => void, link: string, state: AppState, threadsShown: boolean): boolean {
+  const route = chatLinkRoute(link, state);
+  if (!route) {
+    showChatNotice(dispatch, state, { kind: "thread-gone", botName: null });
+    return false;
+  }
+  return openView(dispatch, state, route.view, threadsShown);
 }
 
 /** The markdown `span` component's props when the remark plugin produced

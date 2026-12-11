@@ -1,12 +1,13 @@
 import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Plus } from "lucide-react";
-import { api, useStore, type Bot } from "@/state/store";
+import { api, type Bot } from "@/state/store";
 import { BotPickerList } from "./BotPickerList";
 import { NewBotDialog } from "./lazy-screens";
 import { t } from "@/lib/i18n";
 import { withRetryHint } from "@/lib/retry-hint";
 import { DialogField, SharedDialog, dialogControlClass } from "./SharedDialog";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 /** A team may start empty; choosing bots moves their membership, never copies them. */
 export function TeamDialog({ section, rename = false, onClose, onRenamed }: {
@@ -15,7 +16,8 @@ export function TeamDialog({ section, rename = false, onClose, onRenamed }: {
   onRenamed?: (oldName: string, newName: string) => void;
   onClose: () => void;
 }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ botCreationPending: store.botCreationPending, bots: store.bots, groups: store.groups, sections: store.sections }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const [name, setName] = useState(section ?? "");
   const managing = Boolean(section) && !rename;
   const initialMembers = useRef(new Set(managing ? state.bots.filter(bot => !bot.hidden && (bot.section?.trim() ?? "") === section).map(bot => bot.id) : []));

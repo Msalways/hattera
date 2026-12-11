@@ -4,7 +4,9 @@
 // when the server reports them, and edit the same config the server reads.
 import { useEffect, useState } from "react";
 import { Loader2, Plus, Trash2 } from "lucide-react";
-import { api, useStore, type ConfigStatus } from "@/state/store";
+import { useStore, type ConfigStatus } from "@/state/store";
+import { request } from "@/lib/api";
+import { configRoutes } from "../../shared/api/config";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { formatUsd } from "@/lib/usage";
@@ -59,7 +61,7 @@ export function BudgetCard({ budget }: { budget: BudgetState | null }) {
     setSaving(true);
     setError(null);
     try {
-      const status: ConfigStatus = await api("/api/config", { method: "PUT", body: JSON.stringify({ budgets: { monthlyUsd, warnAtPercent } }) });
+      const status = await request(configRoutes.put, { body: { budgets: { monthlyUsd, warnAtPercent } } });
       dispatch({ type: "configStatus", config: status });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -151,7 +153,7 @@ export function PricesCard() {
     setSaving(true);
     setError(null);
     try {
-      const status: ConfigStatus = await api("/api/config", { method: "PUT", body: JSON.stringify({ billing: { currency: currency.trim().toUpperCase(), prices } }) });
+      const status = await request(configRoutes.put, { body: { billing: { currency: currency.trim().toUpperCase(), prices } } });
       dispatch({ type: "configStatus", config: status });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));

@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
 import { Check, Loader2, Sparkles } from "lucide-react";
 
-import { api, useStore, type ConfigStatus } from "@/state/store";
+import { type ConfigStatus } from "@/state/store";
+import { request } from "@/lib/api";
+import { configRoutes, type ConfigPatchRequest } from "../../shared/api/config";
 import { normalizeImageGenerationUrl, type AvatarImageProvider } from "../../shared/image-generation";
 import { appDisplayName } from "@/lib/brand";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 const PROVIDERS = {
   openai: { label: "OpenAI", keyLabel: "OpenAI image API key", credential: "openaiImageApiKey" },
@@ -27,7 +30,8 @@ export function AvatarImageGenerator({
   onGenerate: (direction: string) => Promise<void>;
   onSavingChange: (saving: boolean) => void;
 }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ config: store.config }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const imageGen = state.config?.imageGen;
   const savedProvider = imageGen?.provider ?? "openai";
   // Null means follow the shared configuration. Drafts stay local until saved.
@@ -64,22 +68,18 @@ export function AvatarImageGenerator({
     onSavingChange(pending);
   };
 
-  const saveConfig = async (patch: object) => {
-    const status: ConfigStatus = await api("/api/config", {
-      method: "PUT",
-      body: JSON.stringify(patch),
-    });
+  const saveConfig = async (patch: ConfigPatchRequest) => {
+    const status = await request(configRoutes.put, { body: patch });
     dispatch({ type: "configStatus", config: status });
   };
 
   const saveCredential = async (key: string) => {
     const status: ConfigStatus = window.ogb?.setCredential
       ? await window.ogb.setCredential(providerInfo.credential, key)
-      : await api("/api/config", {
-          method: "PUT",
-          body: JSON.stringify(provider === "xai"
+      : await request(configRoutes.put, {
+          body: provider === "xai"
             ? { xai: { key } }
-            : { imageGen: provider === "custom" ? { customApiKey: key } : { key } }),
+            : { imageGen: provider === "custom" ? { customApiKey: key } : { key } },
         });
     dispatch({ type: "configStatus", config: status });
     setImageKey("");

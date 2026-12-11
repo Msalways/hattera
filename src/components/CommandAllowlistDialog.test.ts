@@ -6,12 +6,17 @@ const portal = vi.hoisted(() => vi.fn((children: ReactNode, _container: unknown)
 vi.mock("react-dom", () => ({
   createPortal: (children: ReactNode, target: unknown) => portal(children, target),
 }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", () => ({
   useStore: () => ({ state: { instances: [] } }),
   api: vi.fn(),
 }));
 
 import { CommandAllowlistDialog } from "./CommandAllowlistDialog";
+import * as stubbedStore from "@/state/store";
 
 type Node = ReactElement<{
   children?: ReactNode;

@@ -1,0 +1,25 @@
+// An in-process fake of the server's JSON API for component tests: stubs the
+// global fetch, so calls made through request() (src/lib/api.ts) still have
+// their answers checked against the route contracts. The handler gets the
+// path as requested (with its query), the method and the parsed JSON body; it
+// returns the 200 answer, or throws to answer a refusal whose `error` is the
+// thrown message (which ApiError then carries).
+import { vi } from "vitest";
+
+export type FakeApiHandler = (path: string, method: string, body: any) => unknown;
+
+export function serveFakeApi(handle: FakeApiHandler): void {
+  vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
+    let status = 200;
+    let answer: unknown;
+    try {
+      answer = await handle(input, method, body);
+    } catch (error) {
+      status = 500;
+      answer = { error: error instanceof Error ? error.message : String(error) };
+    }
+    return new Response(JSON.stringify(answer ?? {}), { status, headers: { "content-type": "application/json" } });
+  }));
+}

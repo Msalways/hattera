@@ -62,6 +62,14 @@ export const MAUS_COLOR_NAMES = [
 
 export type MausColor = (typeof MAUS_COLOR_NAMES)[number];
 
+/** A color a message carries for another bot (a comm chip, a sender line).
+ * The wire keeps it a plain string: a shared room's lines come from other
+ * computers. A name this app does not know draws as blue, the server's own
+ * fallback for a teammate it cannot find. */
+export function mausColor(value: string): MausColor {
+  return MAUS_COLOR_NAMES.find((name) => name === value) ?? "blue";
+}
+
 export const MAUS_COLORS = {
   green: "#009957",
   blue: "#377FE6",

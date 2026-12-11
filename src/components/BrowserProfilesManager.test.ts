@@ -4,6 +4,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, BrowserProfile } from "@/state/store";
 
 const fixture = vi.hoisted(() => ({ profiles: [] as BrowserProfile[], bots: [] as Bot[] }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", () => ({
   api: vi.fn(),
   ApiError: class extends Error {},
@@ -14,6 +18,7 @@ vi.mock("@/state/store", () => ({
   }),
 }));
 import { BrowserProfilesManager } from "./BrowserProfilesManager";
+import * as stubbedStore from "@/state/store";
 
 const bot = { id: "pepper", name: "Pepper", browserProfile: "work" } as Bot;
 beforeEach(() => {

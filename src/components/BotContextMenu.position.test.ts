@@ -26,7 +26,7 @@ vi.mock("@/state/store", async (importOriginal) => {
 });
 
 const { BotContextMenu } = await import("./Sidebar");
-const bot: Bot = {
+const bot: Bot = { avatarUrl: null, createdAt: 0,
   id: "dumpling", threadId: "thread", name: "Dumpling", title: "", description: "", notifications: true,
   color: "green", unread: false, messages: [], modelSelection: { instanceId: "test", model: "test" },
 };

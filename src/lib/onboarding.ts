@@ -8,24 +8,9 @@
 import { withTourFinished } from "@/lib/guided-tour";
 import { SPOTLIGHTS } from "@/lib/first-conversation";
 
-/** How the welcome flow ended. A skip ends every tour; a finish offers the
- * guided tour and the first-conversation spotlights as before. */
-export type OnboardingOutcome = "finished" | "skipped";
-
-export interface OnboardingStatus {
-  /** ISO timestamp; "" until the welcome flow has been finished or skipped. */
-  completedAt: string;
-  /** Which welcome flow was completed; a newer flow may re-show itself. */
-  version: number;
-  /** Absent on records saved before the outcome was kept: those read as
-   * finished (see onboardingOutcome), which is what they always did. */
-  outcome?: OnboardingOutcome;
-  reelSeen: boolean;
-  hintsSeen: string[];
-  /** OMB Cloud home only: when a bot's turn first finished there. The
-   * server writes it (server/cloud-home.ts firstCloudTurnPatch). */
-  firstTurnAt?: string;
-}
+import type { OnboardingOutcome, OnboardingStatus } from "../../shared/api/config";
+// Moved to shared/api/config.ts with the config contract (UI-02).
+export type { OnboardingOutcome, OnboardingStatus };
 
 /** Bump when the welcome flow changes enough that existing users should see
  * it again. Completions at an older version count as not done. */

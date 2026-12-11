@@ -8,33 +8,22 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useReducer,
   useRef,
+  useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
-import type { BotVisibility, CardAnswerer, CloudBackend, ConnectorToolGrant, EffortLevel, InstalledPackageMetadata, LiveCallState, LiveSettings, ServerFrame, GroupThreadUsage, SteerQueueReason, ThreadModelRouting } from "../../shared/wire";
+import type { LiveCallState, ServerFrame, SteerQueueReason, TaskClosedBy, TaskOpenedBy, WireBot, WireGroup, WireMessage, WireTask } from "../../shared/wire";
 import { DATA_ROUTES, type DataSheet, type DataTable } from "../../shared/data-surface";
-import type { TurnDigest } from "../../shared/digest";
-import type { ToolScope } from "../../shared/tool-scope";
 import type { ModelVariantOption, RuntimeEvent } from "../../shared/runtime-events";
 import { foldLiveTurn, parseFrameCursor, THOUGHTS_MAX, thoughtsOf, type LiveCursor, type LiveTurn, type ThoughtRecord } from "@/lib/live-turn";
-import type { MausColor, MausMotion } from "@/lib/mascot";
-import type { BotAvatarCrop } from "../../shared/bot-avatar";
+import type { MausMotion } from "@/lib/mascot";
 import { approvalModeFor, type ApprovalMode } from "../../shared/approval-mode";
 import { sameModelSelection } from "../../shared/thread-model";
-import type { MascotBodyId } from "../../shared/mascot-bodies";
-import type { QuestionRequestCardData } from "../../shared/ask-question";
-import type { ProfileRequestCardData } from "../../shared/profile-request";
-import type { ModelRequestCardData } from "../../shared/model-request";
-import type { RoutineRequestCardData } from "../../shared/routine-request";
-import type { RoutineRunCardData } from "../../shared/routine-run";
-import type { GroupGoalRunCardData } from "../../shared/group-goal-run";
-import type { PlaceRow } from "../../shared/place-view";
 import {
   reviewedSkillSha256,
   skillRequestBehavior,
-  type SkillRequestCardData,
 } from "../../shared/skill-request";
 import type { Routine, RoutineInput, RoutineRun, RoutineRunStatusFilter } from "@/lib/routines";
 import type { WebhookAttempt, WebhookIngressStatus, WebhookTrigger } from "@/lib/webhooks";
@@ -44,16 +33,39 @@ import type { ComputerStart } from "@/lib/computer-start";
 import { answerResponse, dismissResponse } from "@/lib/card-answer";
 import { currentCall } from "@/lib/call";
 import { readLastConversation, rememberConversation } from "@/lib/last-conversation";
+import { routeForNotification } from "@/lib/router/app-routes";
+import { navigate } from "@/lib/router/history";
+import { conversationInUrl } from "@/lib/router/routes";
 import { readLastBotSection, rememberBotSection } from "@/lib/last-bot-section";
 import { showNotification, type NotificationTarget } from "@/lib/notify";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { speaker } from "@/lib/tts";
 import { roleProfilePatch, type BotRole } from "@/lib/bot-roles";
 import { t } from "@/lib/i18n";
-import { createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
+import { botStatePatch, createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
 import { useChatErrorClear } from "./chat-error";
-import type { OnboardingStatus } from "@/lib/onboarding";
+import { createAppStore, fixedSource, StateSourceContext, StoreActionsContext, type StoreActions } from "./app-store";
+import { createGapRefetch } from "./gap-refetch";
+import { createServerCache, ServerCacheContext } from "./server-cache";
+import { presenceFromList, withPresence, withToolEvent } from "./live-v2";
+import { api, ApiError, ContractError, request } from "@/lib/api";
+import { botRoutes, type MessagePage } from "../../shared/api/bots";
+import { configRoutes } from "../../shared/api/config";
+import { instanceRoutes } from "../../shared/api/instances";
+import { roomRoutes } from "../../shared/api/rooms";
+import { routineRoutes } from "../../shared/api/routines";
+import { presenceRoutes, type Presence } from "../../shared/api/presence";
+import type { NeedsYouItem } from "../../shared/api/needs-you";
+import { createCoalescedRefetch, loadNeedsYou, needsYouFromList, withoutNeedsYouItem, type NeedsYouList } from "./needs-you";
+import type { ToolEvent } from "../../shared/tool-events";
+import type { BrowserEngineSummary, BrowserProfile, ConfigStatus, ManagedPolicySummary } from "../../shared/api/config";
+import type { EngineInstall, InstanceInfo } from "../../shared/api/instances";
+// Moved to shared/api with their route contracts (UI-02); re-exported for existing imports.
+export type { BrowserEngineSummary, BrowserProfile, ConfigStatus, EngineInstall, InstanceInfo, ManagedPolicySummary };
+// Moved to src/lib/api.ts (UI-02); re-exported so existing imports keep working.
+export { api, ApiError };
 import { openLiveEvents, publishLiveFrame, publishMissedFrames } from "@/lib/live-events";
+import { readServerFrame } from "@/lib/live-frame";
 import { setLevelChangeNotice, type LevelChangeResult } from "@/lib/level-change";
 
 const MAX_ROUTINE_RUNS = 2_000;
@@ -78,477 +90,64 @@ function trimRoutineRuns(runs: readonly RoutineRun[]): RoutineRun[] {
 export type { MausColor } from "@/lib/mascot";
 export type { RoutineRunCardData } from "../../shared/routine-run";
 
-export interface OptionCardData {
-  title: string;
-  subtitle: string;
-  options: string[];
-  /** Distinguishes a provider question from an approval after its live run ends. */
-  requestType?: "permission" | "question";
-  /** what each option means, keyed by its label — a question that came with
-   * explanations (AskUserQuestion) shows them under the buttons. Kept beside
-   * `options` rather than inside it so every existing reader of the plain
-   * label list — the phone, call-mode narration, the sidebar preview — keeps
-   * working untouched. */
-  optionHints?: Record<string, string>;
-  /** the question takes more than one option; `answered` is then the chosen
-   * labels joined with ", ", which is the format the asking tool expects */
-  multiSelect?: boolean;
-  answered?: string;
-  /** The words an answered question card was answered with — `answered`
-   * only holds the behavior once the server settles a live ask. */
-  answeredText?: string;
-  /** Who settled the card; `via: "call"` when it was decided by voice on a Live call. */
-  answeredBy?: CardAnswerer;
-  dismissed?: boolean;
-  /** Present when this card is a live provider ask (approval/question). */
-  requestId?: string;
-  /** permission asks: the tool being requested (drives the approval box) */
-  tool?: string;
-  /** why auto mode stopped to ask anyway */
-  held?: string;
-  /** Terminal: this proposal went stale while open (revision mismatch or
-   * a superseding request). Nothing can answer it; a fresh proposal is
-   * needed, and clients must not offer its options. */
-  expired?: boolean;
-  /** catalog key for `held` when it is a fixed note, so it reads in the
-   * viewer's language; absent for free-text errors and older cards */
-  heldCode?: string;
-  /** the level this card was re-read against after the thread's approval level
-   * changed under it, and found still needing the person */
-  recheckedLevel?: string;
-  recheckedWhy?: "question" | "review" | "outbound" | "sandbox" | "native" | "level";
-  /** "level-change": the raised level covered this card, so nobody tapped it */
-  resolvedBy?: "level-change";
-  /** the narrow grant "always allow" remembers, e.g. "Bash:git" */
-  allowKey?: string;
-  allowSession?: boolean;
-  /** Exact provider command eligible for a durable, folder-scoped allow. */
-  commandAllowlist?: { command: string; cwd: string; providerInstanceId: string };
-  approvalScope?: "local-computer";
-  /** The bot's change applied without a person (a change to itself, or Full
-   * access): shown as one line with Undo instead of the approval box. */
-  autoApplied?: boolean;
-  /** A person undid that change. */
-  undone?: boolean;
-  /** Persisted proposal used by the server when the user confirms it. */
-  routineRequest?: RoutineRequestCardData;
-  /** Staged learned-skill change; applied only after the user confirms this card. */
-  skillRequest?: SkillRequestCardData;
-  /** calls: one per outbound call the card covers, in subtitle order. Absent
-   * on cards from older computers. */
-  outboundRequest?: { tool: string; app: string | null; calls?: Array<{ app: string | null; label: string }> };
-  teamMemoryRequest?: { section: string; entryId: string; kind: string };
-  /** Persisted profile proposal used by the server when the user confirms it. */
-  profileRequest?: ProfileRequestCardData;
-  /** Persisted default-model proposal used by the server when the user confirms it. */
-  modelRequest?: ModelRequestCardData;
-  teamSetupRequest?: import("../../shared/team-setup").TeamSetupRequest;
-  /** The model's own questions and options (Claude's AskUserQuestion), so
-   * the card offers choices instead of an unanswerable Allow/Deny. */
-  questionRequest?: QuestionRequestCardData;
-}
+// The client's model of server records is the wire model (shared/wire.ts),
+// not a copy of it (UI-03). Where the renderer keeps more than the server
+// sends (a thread's loaded message page, a switch in flight), the client type
+// extends the wire type with those fields and says so; it never restates a
+// wire field.
+import type { BotProject, BotVisibility, ConnectorCardData, GroupDefaultResponder, GroupTask, ModelSelection, OptionCardData, SecretRequestCardData, TaskUsage } from "../../shared/wire";
+export type { BotProject, ConnectorCardData, GroupDefaultResponder, GroupTask, ModelSelection, OptionCardData, SecretRequestCardData, TaskUsage, WireBot };
 
-export interface ConnectorCardData {
-  slug: string;
-  label: string;
-  description: string;
-  status: "required" | "authorizing" | "connected" | "failed";
-  resumeKey: string;
-  alias?: string;
-  error?: string;
-  dismissed?: boolean;
-  resumed?: boolean;
-}
-
-export interface SecretRequestCardData {
-  target: import("../../shared/credential-request").CredentialTargetId;
-  label: string;
-  description: string;
-  placeholder: string;
-  helpUrl: string;
-  requestKey: string;
-  provided?: boolean;
-  dismissed?: boolean;
-  /** A newer request for the same credential replaced this card; it no
-   * longer offers entry and cannot be provided or dismissed. */
-  superseded?: boolean;
-  resumed?: boolean;
-  error?: string;
-}
-
-export interface Message {
-  shared?: import("../../shared/wire").WireMessage["shared"];
-  id: string;
-  role: "bot" | "user";
-  kind: "text" | "options" | "activity" | "screen" | "connector" | "secret" | "routine.run" | "goal.run" | "digest" | "compaction";
-  text?: string;
-  /** digest messages: what the turn did, rendered in `text` and structured here. */
-  digest?: TurnDigest;
-  compaction?: import("../../shared/wire").WireMessage["compaction"];
-  /** Files attached to this assistant response: provider-generated images, and
-   * voice notes, documents, audio and video a bot attached with attach_file. */
-  attachments?: import("../../shared/wire").WireMessage["attachments"];
-  card?: OptionCardData;
-  connector?: ConnectorCardData;
-  secret?: SecretRequestCardData;
-  /** Lifecycle mirror for a routine whose real work lives in a fresh task. */
-  routineRun?: RoutineRunCardData;
-  /** Durable lifecycle receipt for a goal-driven channel run. */
-  goalRun?: GroupGoalRunCardData;
-  /** How a channel user message should be handled. Absent means ordinary chat. */
-  channelMode?: "chat" | "goal";
-  /** activity messages: tool name + outcome. `spoken` is the server's
-   * narration of the same chip ("reading a file"), used by call mode. */
-  /** `setup` marks an error fixed by installing something, not by retrying.
-   * `summary` is the call's input on one redacted line (the shell command). */
-  tool?: { name: string; ok?: boolean; spoken?: string; setup?: boolean; claudeUpdate?: boolean; place?: PlaceRow; summary?: string; input?: string; output?: string ; itemId?: string; outputPath?: string; fullResult?: boolean; durationMs?: number };
-  /** user messages sent into a running turn — the model saw it mid-turn */
-  steered?: boolean;
-  /** a peer bot's context folded into a running turn: never a new request */
-  aside?: boolean;
-  /** a user message that did not come from typing here: through the
-   * server's API, or spoken during a Live call. */
-  via?: "api" | "call";
-  /** Provider turn that produced this message. */
-  turnId?: string;
-  /** Last assistant text item from a settled provider turn. */
-  turnTerminal?: boolean;
-  /** screen messages: the server holds a frame of the bot's computer,
-   * served by `/api/threads/:threadId/messages/:id/image`. */
-  hasImage?: boolean;
-  /** screen messages in the full (unpaged) shape: the same frame, inline as
-   * base64. Shown through the image route all the same. */
-  png?: string;
-  mime?: string;
-  at: number;
-  /** the message this one follows; null = thread root. Edited messages
-   * share a parentId with the version they replace — that's a fork. */
-  parentId?: string | null;
-  /** Flat reply reference for an inline quote; unrelated to branch ancestry. */
-  replyToId?: string;
-  /** Stable client identity for at-most-once chat POST retries. */
-  sendId?: string;
-  /** rooms: which member said this (sender attribution). */
-  from?: { botId: string; name: string; color: MausColor };
-  /** a user-role line another bot delivered into this conversation
-   * (ask_bot, delegate_bot, start_thread): the words are that bot's, not
-   * the person's. Rendered as the peer speaking — see lib/peer-message. */
-  peerAsk?: { botId: string; name: string; unattended?: boolean };
-  /** coordinate_bots delivery identity, as stored: the request a teammate
-   * sent into this thread, or the result it reported back. */
-  roomRequest?: { id: string; phase: "request" | "result" };
-  /** emoji reactions; by = "user" or a member botId. */
-  reactions?: Array<{ emoji: string; by: string }>;
-  /** comm chips: "Messaged @X" linking to the bot⇄bot channel. */
-  comm?: { groupId: string; threadId?: string; withBotId: string; withName: string; withColor: MausColor };
-  /** thread chips: "Opened thread #Title on Bot" linking to that thread */
-  threadRef?: { botId: string; threadId: string; title: string };
-  dataResult?: import("../../shared/wire").WireMessage["dataResult"];
-  /** A delegated run's result card in a room task thread (1b-07). */
-  runCard?: import("../../shared/routing").RoomRunCard;
-  /** The lead's decision or question that closed a discussion (1b-05). */
-  decision?: import("../../shared/routing").DiscussionMark;
-  /** sent while the bot was mid-turn; auto-sends when the turn settles.
-   * Rendered only while the bot is busy, so a flag stranded by a server
-   * restart never shows a promise nothing will keep. */
-  queued?: boolean;
-  /** steer-queue entry this drained user line came from. Pending chips
-   * match on this id, not on equal text. Absent on ordinary sends. */
-  queueId?: string;
-  /** Auto rooms: the decision model picked this reply's speaker. */
-  routedBy?: import("../../shared/wire").WireMessage["routedBy"];
-}
-
-export type GroupDefaultResponder = import("../../shared/wire").GroupDefaultResponder;
-
-/** A room: several bots + you in one shared thread. */
-export interface Group {
-  sharedGroupId?: string;
-  usage?: GroupThreadUsage | null;
-  id: string;
-  threadId: string;
-  name: string;
-  memberIds: string[];
-  defaultResponder: GroupDefaultResponder;
-  bulletin: string;
-  unread: boolean;
-  /** The newest message on screen the last time the person read this
-   * conversation. The New divider goes after it. */
-  lastReadMessageId?: string;
-  createdAt: number;
-  /** auto-created bot⇄bot channel (ask_bot exchanges mirror here) */
-  dm?: boolean;
-  busyBotId?: string | null;
-  /** when the busy member's turn started — the group-side twin of a task's
-   * turnStartedAt; stamped by the server when the speaker claims the turn */
-  turnStartedAt?: number | null;
-  /** True for the whole orchestrated run, including hand-offs between members. */
-  working?: boolean;
-  /** the room's shared desk — where member turns run their shell tools,
-   * overriding each member's own folder; absent = each member's own */
-  cwd?: string;
-  /** folder the room's turns actually run in, pinned on the first turn;
-   * null = each member's own default; absent = not pinned yet */
-  pinnedCwd?: string | null;
-  /** the one message pinned to the top of this room's transcript */
-  pinnedMessageId?: string;
-  /** sidebar section heading this room is filed under (shared with bots) */
-  section?: string;
-  /** New user-created rooms remain in setup until Save or Skip. */
-  setupCompletedAt?: number | null;
-  setupSkippedAt?: number | null;
-  /** A direct-message conversation's turn ceiling. Null or absent uses the
-   * global group limit. Channel conversations store theirs on each task. */
-  turnTimeoutMinutes?: number | null;
-  /** Separate conversations in this channel. DMs deliberately stay on one
-   * thread and omit this collection. */
-  tasks?: GroupTask[];
-  messages: Message[];
-  /** The server answered a bounded page and older messages remain in storage.
-   * Absent on an unpaged response, which always carries the whole thread. */
-  hasMore?: boolean;
-}
-
-/** One of a channel's independent conversations. The channel's threadId
- * points at the active one; folder and pin state belong to the task. */
-export interface GroupTask {
-  sharedTopicId?: string;
-  threadId: string;
-  title: string;
-  createdAt: number;
-  pinnedCwd?: string | null;
-  pinnedMessageId?: string;
-  /** The person pinned this channel thread. Only true is a pin. */
-  pinned?: boolean;
-  /** Newest message time, or createdAt. Server-derived. */
-  updatedAt?: number;
-  /** This conversation's turn ceiling, in whole minutes. Absent uses the
-   * global group limit. */
-  turnTimeoutMinutes?: number;
-  /** Whether a turn is actively running in this thread. */
-  working?: boolean;
-  /** The member bot currently speaking or generating in this thread, if any. */
-  busyBotId?: string | null;
-}
-
-export interface ModelSelection {
-  instanceId: string;
-  model: string;
-  effort?: EffortLevel;
-  variant?: string;
-}
+/** One transcript line, exactly as the server sends it. */
+export type Message = WireMessage;
 
 /** One of a bot's separate contexts: its own thread, transcript and
  * provider session. The bot's threadId points at the active one. */
-export interface Task {
-  waitingForTeammates?: boolean;
-  threadId: string;
-  /** Internal routine execution; reachable through its run receipt, not history menus. */
-  routineRunId?: string;
-  projectId?: string;
-  title: string;
-  createdAt: number;
-  /** The person pinned this thread above the update-ordered list. */
-  pinned?: boolean;
-  /** Newest message time, or createdAt. Server-derived; local bumps use max. */
-  updatedAt?: number;
-  /** what this task has spent, banked once per settled turn */
-  usage?: TaskUsage;
-  /** folder this task's turns run in, pinned on its first turn; null =
-   * legacy home-folder session; absent = not pinned yet */
-  cwd?: string | null;
-  /** The model this thread runs on: its own when a person picked one here,
-   * else its bot's (followsBotModel). */
-  modelSelection?: ModelSelection;
-  /** true: runs on its bot's model and moves with it; false: a model a person
-   * picked in this thread. Absent from servers older than the field. */
-  followsBotModel?: boolean;
-  /** While model routing runs (A6): who chose this thread's model, or
-   * "pending" before the router picks it at the first turn (WireTask). */
-  modelRouting?: ThreadModelRouting;
-  approvalMode?: ApprovalMode;
-  autoApprove?: boolean;
-  alwaysAllow?: string[];
-  activity?: Bot["activity"];
-  busy?: boolean;
-  /** Epoch ms when this task's current turn became busy; the chat's elapsed
-   * readout anchors here so it survives thread switches. Absent while idle. */
-  turnStartedAt?: number;
-  unread?: boolean;
-  /** The newest message on screen the last time the person read this
-   * conversation. The New divider goes after it. */
-  lastReadMessageId?: string;
-  pinnedMessageId?: string;
-  /** where this conversation works, when pinned: by the person from the
-   * composer, or by its first Auto turn to the place it reached. Wins over
-   * the bot's Works on (except Off); absent = follows the bot. */
-  surface?: "cloud" | "vm" | "local" | "browser";
-  /** true when that pin is the machine's own record (an Auto turn's landing
-   * place or the bot's select_computer choice), which the next Works on
-   * change moves; absent on a person's pin or one older than the server's
-   * record of who set it. Server-derived. */
-  surfaceAuto?: true;
-  /** set when a bot (not the person) started this thread — its own or a
-   * teammate's; the sidebar shows a quiet "opened by <name>" under the title */
-  openedBy?: ThreadOpener;
-  /** set when a bot closed this thread with close_thread; the sidebar folds
-   * it out of the default list (still under "show all", never deleted) and
-   * the server clears it when a new turn starts there */
-  closedBy?: ThreadCloser;
-  /** when the person archived this thread: out of the default list, still
-   * under show-all and search, and back the moment it needs them again;
-   * absent = never archived. Syncs like every other task field. */
-  archivedAt?: number;
-  /** when the person snoozed this thread: 0 = until new activity (the
-   * server clears it on the first wake), a future epoch ms = until then
-   * (the server drops it from reads once past); absent = awake */
-  snoozedUntil?: number;
-}
+export type Task = WireTask;
 
 /** The bot that opened a thread on itself or a teammate. */
-export interface ThreadOpener {
-  botId: string;
-  name: string;
-  delegationId?: string;
-  at: number;
-}
+export type ThreadOpener = TaskOpenedBy;
 
 /** The bot that closed a thread it opened (or one of its own). */
-export interface ThreadCloser {
-  botId: string;
-  name: string;
-  at: number;
-}
+export type ThreadCloser = TaskClosedBy;
 
-export type TaskUsage = import("../../shared/wire").TaskUsage;
-
-export interface Bot {
-  /** Owner selection, independent of engine approval mode. */
-  toolScope?: ToolScope;
-  waitingForTeammates?: boolean;
-  id: string;
-  threadId: string;
-  /** The bot's main thread, worked out by the server (WireBot.mainThreadId). */
-  mainThreadId?: string;
-  /** every context this bot has, newest first */
-  tasks?: Task[];
-  projects?: BotProject[];
-  name: string;
-  title: string;
-  description: string;
-  /** Standing instructions (SOUL.md). Canonical on the server; the file is a mirror. */
-  soul?: string;
-  /** The SOUL.md mirror on disk differs from the record; the Soul editor offers apply/discard. */
-  soulDrift?: boolean;
-  notifications: boolean;
-  color: MausColor;
-  mascotExpression?: string | null;
-  /** Which body the bot wears. Unknown/absent values fall back to the cursor. */
-  mascotBody?: MascotBodyId | null;
-  /** App-owned image attachment used for this bot's profile. */
-  avatarUrl?: string | null;
-  /** Mascot, or the crop applied to avatarUrl. */
-  avatarCrop?: BotAvatarCrop;
-  /** Zoom of a custom image. Absent means 1. */
-  avatarZoom?: number;
-  /** Horizontal point of the image kept in the crop, 0–1. Absent means center. */
-  avatarFocusX?: number;
-  /** Vertical point of the image kept in the crop, 0–1. Absent means center. */
-  avatarFocusY?: number;
-  unread: boolean;
-  busy?: boolean;
-  /** what the bot is doing, as the harness sees it; busy is derived from it */
-  activity?: "working" | "waiting-on-you" | "idle" | "no-signal" | "dead" | "parked.computer";
-  /** The selected thread's turn-start anchor (epoch ms) while busy, else null;
-   * fed to the Thinking timer so elapsed time survives thread switches. */
-  turnStartedAt?: number | null;
-  modelSelection: ModelSelection;
-  /** Where this bot works: a computer, only the built-in browser tab, or
-   * nowhere; unset = auto (cloud boat if one exists, else local). */
-  computer?: "cloud" | "vm" | "local" | "browser" | "off";
-  /** Which cloud computer backs `computer: "cloud"`; absent means Boat. */
-  cloudBackend?: CloudBackend;
-  /** Allow Auto to prepare/start the managed VPS container. Off by default. */
-  autoStartVps?: boolean;
-  /** where new tasks run their shell tools; absent = the private bot workspace */
-  cwd?: string;
-  /** auto mode: the bot approves its own tool permissions */
-  autoApprove?: boolean;
-  /** Explicit approval level; absent records use the legacy autoApprove bit. */
-  approvalMode?: ApprovalMode;
-  /** tools this bot may always use without asking */
-  alwaysAllow?: string[];
-  /** speak this bot's replies aloud as they settle */
-  speakReplies?: boolean;
-  /** this bot's own voice id (falls back to the app-wide one) */
-  voice?: string;
-  /** whether this bot may send voice notes (on unless switched off) */
-  voiceNotes?: boolean;
-  /** whether this bot uses native memory (on unless switched off) */
-  memoryEnabled?: boolean;
-  pinned?: boolean;
-  hidden?: boolean;
-  /** Sidebar section this bot renders under; absent = unsectioned. */
-  section?: string;
-  /** the one message pinned to the top of this bot's active thread */
-  pinnedMessageId?: string;
-  /** This sidebar section's primary coordinator. */
-  chiefOfStaff?: boolean;
-  /** Additional teams the owner explicitly lets this Chief work with. */
-  managedSections?: string[];
-  /** When this bot wants to talk to another bot (ask_bot/delegate_bot),
-   * pause and ask the user first. Off by default. */
-  approvePeerComms?: boolean;
-  /** Explicit peer allow-list (bot ids); absent = every bot in its section,
-   * `[]` = none. Read-only on the web today; here so the settings dialog can
-   * refetch the overview when the server changes it. */
-  peers?: string[];
-  /** Whether this bot may use the workspace's connected apps. Unset means
-   * allowed for existing bots; imported bots start with this disabled. */
-  composio?: boolean;
-  /** Which connected-app tools this bot may call, by service slug. Absent
-   * defers to the composio boolean (unset/true = every tool, false = none);
-   * an explicit {} grants no tools. Edited from bot settings → Access. */
-  connectorTools?: Record<string, ConnectorToolGrant>;
-  connectorScopes?: { apps: Record<string, "read" | "write"> };
-  outbound?: { policy: "ask" | "allow"; dailyCap: number };
-  fallback?: Array<{ instanceId: string; model: string }>;
-  /** Whether this bot gets the app's built-in browser (Browser tab). On unless switched off. */
-  browser?: boolean;
-  /** Memory upkeep (Bot settings → Memory): background capture and the
-   * nightly tidy-up. On unless explicitly false. */
-  memoryUpkeep?: boolean;
-  /** Which app-wide MCP servers (Plugins → MCP servers) this bot mounts, by
-   * name. Absent = every enabled server; [] = none (null clears over PATCH). */
-  mcpServers?: string[] | null;
-  /** Named browser profile id (config.browserProfiles); absent/null = the
-   * bot's own session (null is how a clear travels over PATCH). */
-  browserProfile?: string | null;
-  /** Who may see this bot on a shared workspace; only admins receive it. */
-  visibility?: BotVisibility;
-  /** Where a shared or organization package put this bot (its provenance line). */
-  installedPackage?: InstalledPackageMetadata;
+/** What the renderer keeps beside a conversation's server record: the page of
+ * messages it has loaded, and a thread switch this window has started. */
+export interface LoadedThread {
   messages: Message[];
   /** The server answered a bounded page and older messages remain in storage.
    * Absent on an unpaged response, which always carries the whole thread. */
   hasMore?: boolean;
+  /** Renderer-only: the thread a switch in this window is opening, until its
+   * snapshot lands (a bot's taskSwitched, a room arriving on it) or the
+   * switch fails. Meanwhile this is the thread on screen, never threadId:
+   * the one left behind is not read by being left, and the URL waits
+   * (lib/router/app-routes). */
+  switchingTo?: string;
+}
+
+/** A bot as a live frame or a write's answer announces it: the wire bot, and
+ * its thread's message page when the answer carries one (a thread switch or
+ * deletion answered over HTTP, a snapshot). */
+export type AnnouncedBot = WireBot & Partial<MessagePage>;
+
+/** A room as the renderer holds it: the server's room plus its loaded page. */
+export interface Group extends WireGroup, LoadedThread {}
+
+/** A bot as the renderer holds it: the server's bot plus its loaded page and
+ * the state of the conversation on screen. */
+export interface Bot extends WireBot, LoadedThread {
   /** Renderer-only: a deleted selection moved to a thread whose full
    * transcript has not arrived yet. Never carry the deleted chat into it. */
   awaitingThreadSnapshot?: boolean;
-  /** Renderer-only: the thread a switch in this window is opening, until its
-   * snapshot lands (taskSwitched). The server announces the switch before it
-   * answers it, so meanwhile this is the thread on screen, never threadId:
-   * the one left behind is not read by being left (the "bot" frame). */
-  switchingTo?: string;
   /** leaf of the visible conversation branch (see visibleMessages) */
   activeLeafId?: string | null;
+  /** The selected thread's turn-start anchor (epoch ms) while busy, else null;
+   * fed to the Thinking timer so elapsed time survives thread switches.
+   * Derived from the task by currentTaskBot, never sent on a bot. */
+  turnStartedAt?: number | null;
 }
 
-export interface BotProject {
-  id: string;
-  name: string;
-  emoji?: string;
-}
 
 export type ProjectUpdatePatch = { name?: string; emoji?: string | null };
 
@@ -651,6 +250,16 @@ function openedUnreadDivider(state: AppState, threadId: string, unread: boolean,
   return messageId ? { threadId, messageId } : null;
 }
 
+/** A room this window has not seen joins the list only as a whole room (a
+ * live frame's, or a write's answer); a partial patch of an unknown room has
+ * nothing to show and is left out. */
+function addedRoom(group: Partial<Group> & { id: string }, groups: Group[]): Group[] {
+  const { threadId, name, memberIds, defaultResponder, bulletin, unread, createdAt, working } = group;
+  if (threadId === undefined || name === undefined || memberIds === undefined || defaultResponder === undefined ||
+      bulletin === undefined || unread === undefined || createdAt === undefined || working === undefined) return groups;
+  return [{ ...group, threadId, name, memberIds, defaultResponder, bulletin, unread, createdAt, working, messages: group.messages ?? [] }, ...groups];
+}
+
 /** The visible conversation: walk parentId links from the active leaf back
  * to the root. Falls back to the flat list for pre-branching payloads. */
 export function visibleMessages(bot: Pick<Bot, "messages" | "activeLeafId">): Message[] {
@@ -667,284 +276,20 @@ export function visibleMessages(bot: Pick<Bot, "messages" | "activeLeafId">): Me
   return path.reverse();
 }
 
-/** GET /api/config — configured flags only; secrets are never echoed. */
-export interface ConfigStatus {
-  xai?: { configured: boolean };
-  mistral?: { configured: boolean };
-  minimax?: { configured: boolean };
-  cerebras?: { configured: boolean };
-  groq?: { configured: boolean };
-  /** `everyClaudeBot`: the key runs every Claude bot, not only "Claude (API key)". */
-  anthropic?: { configured: boolean; everyClaudeBot?: boolean };
-  openai?: { configured: boolean };
-  openrouter?: { configured: boolean };
-  openaiCompat?: { configured: boolean; url?: string };
-  /** what this server is entitled to; Settings shows only what works here.
-   * `license` reaches admins only, and only while the key is inside its
-   * warning window or grace period. */
-  edition?: {
-    edition: "oss" | "enterprise";
-    features: string[];
-    license?: { expiresAt: string; expiresInDays: number; graceEndsAt?: string };
-  };
-  /** a fleet agent exists on this server (Settings → Workspaces) */
-  fleet?: { available: boolean };
-  budgets?: { monthlyUsd?: number; warnAtPercent?: number };
-  billing?: { currency?: string; prices?: Record<string, { inputPerMillion: number; outputPerMillion: number; cachedInputPerMillion?: number }> };
-  composio: { configured: boolean; mode?: "managed" | "self-hosted" | "unavailable" };
-  /** `included`: cloud computers come with Cloud Pro, no key is saved. */
-  box: { configured: boolean; included?: boolean };
-  vps: { configured: boolean; sshAlias: string };
-  rooms: { turnTimeoutMinutes: number };
-  /** Per-call ceiling (minutes) for a bot's MCP tools. Absent from servers
-   * older than the setting; read it with mcpCallTimeoutMinutes(). */
-  mcp?: { callTimeoutMinutes: number };
-  /** Workspace defaults for new bots; absent effort = no level is sent. */
-  newBots?: { effort?: EffortLevel };
-  threads?: { maxConcurrentPerBot: number; eventLogMaxBytes?: number; eventLogRetentionDays?: number };
-  automaticRecovery?: { enabled: boolean; backup?: ModelSelection };
-  localVm: { mode: "shared" | "per-bot" | "pool"; maxInstances: number; idleTimeoutMinutes?: number };
-  /** `providerKeys`: names of the keys saved for OpenCode's other
-   * providers, never the keys. */
-  opencodeGo?: { configured: boolean; providerKeys?: string[] };
-  /** Voice. `configured` = the engine has what it needs (an ElevenLabs or
-   * Fish Audio key, or a Chatterbox server address); `ready` = that AND a voice, which is
-   * what it takes to actually speak. The key itself is never echoed back;
-   * `baseUrl`/`model` are Chatterbox settings, not credentials. */
-  tts?: {
-    configured: boolean;
-    ready: boolean;
-    voice: string;
-    provider?: "elevenlabs" | "fish" | "system" | "chatterbox" | "xai";
-    baseUrl?: string;
-    model?: string;
-    /** Fish Audio speech model; present only while Fish is the provider. */
-    fishModel?: "s2.1-pro" | "s2.1-pro-free";
-    /** ElevenLabs voice comes with Cloud Pro; no key is saved. */
-    included?: boolean;
-  };
-  /** The decision model: switches and whether a key is on file. The key
-   * itself never comes back. `enabled` is the switch as it takes effect
-   * (off while no key is saved). `included`: Cloud Pro's decisions, no key
-   * saved. */
-  decider?: {
-    provider: "jev";
-    configured: boolean;
-    included?: boolean;
-    enabled: boolean;
-    jobs: { roomRouting: boolean };
-  };
-  /** Live calls (OpenAI GPT-Live): configured-or-not, never the key. */
-  live?: LiveSettings;
-  /** Shared write-only credential for on-demand GPT Image avatars. */
-  imageGen?: {
-    configured: boolean;
-    provider?: "openai" | "xai" | "custom";
-    model?: string;
-    customUrl?: string;
-    customModel?: string;
-    openaiConfigured?: boolean;
-    xaiConfigured?: boolean;
-    customKeyConfigured?: boolean;
-  };
-  /** who's using the app — collected in onboarding, shown in the sidebar */
-  profile?: { name: string; email: string; aboutMe?: string };
-  /** UI language override; "" (or absent) follows the system language. */
-  language?: string;
-  /** Opt-in flags. Absent means off. */
-  features?: { skillAuthoring: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; routingSpineFailed?: boolean };
-  /** First-run progress: whether the welcome tour was finished and which
-   * one-time hints were dismissed. Server-owned so it follows the workspace. */
-  onboarding?: OnboardingStatus;
-  /** Which browser this server can give bots: the desktop app's surface, the
-   * agent-browser engine, or nothing yet (with the reason). */
-  browserEngine?: BrowserEngineSummary;
-  /** Named browser sessions any bot can be pointed at. */
-  browserProfiles?: BrowserProfile[];
-  /** The enrolled organisation's read-only desktop policy; null when this
-   * desktop is not enrolled or its Admin sends no policy. */
-  managedPolicy?: ManagedPolicySummary | null;
-  /** This server is an OMB Cloud home: it offers no "this computer" and no
-   * Local VM (server/cloud-home.ts). Absent everywhere else. */
-  cloudHome?: boolean;
-}
+/** The live `config` frame: the config status spread flat, plus the
+ * stream's kind and sequence number. */
+export type ConfigStatusFrame = Extract<ServerFrame, { kind: "config" }>;
 
-export interface ManagedPolicySummary {
-  organizationName: string;
-  version: number;
-  companyModelsOnly: boolean;
-  allowedEngines: "all" | string[];
-  mcp: { allowCustom: boolean; allowlist: string[] };
-  computers: { thisComputer: boolean; localVm: boolean; box: boolean; vps: boolean };
-  remoteAccess: boolean;
-}
-
-export interface BrowserEngineSummary {
-  kind: "engine" | "unavailable";
-  reason?: string;
-  installable?: boolean;
-  version?: string;
-  installing?: boolean;
-  installError?: string;
-}
-
-export interface BrowserProfile {
-  id: string;
-  name: string;
-  /** Read-only durable Electron routing inherited from legacy profiles.
-   * Config PATCH payloads must omit it. */
-  partitionId?: string;
-}
-
-// Every section the server's config frame carries. A section left out here
-// is wiped from state.config whenever a live frame lands, so whichever of a
-// save's own response and its broadcast frame arrives last decides what
-// Settings shows (a saved key's Test button used to vanish that way).
-export type ConfigStatusFrame = Pick<
-  ConfigStatus,
-  "xai" | "mistral" | "minimax" | "cerebras" | "groq" | "anthropic" | "openai" | "openrouter" | "openaiCompat" | "fleet" | "composio" | "box" | "vps" | "rooms" | "mcp" | "threads" | "automaticRecovery" | "localVm" | "opencodeGo" | "tts" | "decider" | "imageGen" | "live" | "profile" | "language" | "features" | "onboarding" | "browserEngine" | "browserProfiles" | "edition" | "budgets" | "billing" | "managedPolicy" | "cloudHome"
->;
-
+/** The config status a live frame carries: every section the server sent,
+ * nothing of the stream's own. Copying sections by name once lost every
+ * section the list did not name (newBots, decisions, signIn, membership), so
+ * whichever of a save's own response and its broadcast frame arrived last
+ * decided what Settings showed. */
 export function configStatusFromFrame(frame: ConfigStatusFrame): ConfigStatus {
-  return {
-    xai: frame.xai,
-    mistral: frame.mistral,
-    minimax: frame.minimax,
-    cerebras: frame.cerebras,
-    groq: frame.groq,
-    anthropic: frame.anthropic,
-    openai: frame.openai,
-    openrouter: frame.openrouter,
-    openaiCompat: frame.openaiCompat,
-    fleet: frame.fleet,
-    composio: frame.composio,
-    box: frame.box,
-    vps: frame.vps,
-    rooms: frame.rooms,
-    mcp: frame.mcp,
-    threads: frame.threads,
-    automaticRecovery: frame.automaticRecovery,
-    localVm: frame.localVm,
-    opencodeGo: frame.opencodeGo,
-    tts: frame.tts,
-    decider: frame.decider,
-    imageGen: frame.imageGen,
-    live: frame.live,
-    profile: frame.profile,
-    language: frame.language,
-    features: frame.features,
-    onboarding: frame.onboarding,
-    browserEngine: frame.browserEngine,
-    browserProfiles: frame.browserProfiles,
-    edition: frame.edition,
-    budgets: frame.budgets,
-    billing: frame.billing,
-    managedPolicy: frame.managedPolicy,
-    ...(frame.cloudHome ? { cloudHome: true } : {}),
-  };
+  const { kind: _kind, seq: _seq, ...status } = frame;
+  return status;
 }
 
-/** How an engine gets installed — declared by its driver, mirrors
- * EngineInstall in server/contracts.ts. Absent for engines that need no
- * local binary. `command` omits platforms that have no one-liner. */
-export interface EngineInstall {
-  /** The server's platform, not the browser device's operating system. */
-  platform?: "darwin" | "win32" | "linux";
-  command?: Partial<Record<"darwin" | "win32" | "linux", string>>;
-  docsUrl?: string;
-  signInCommand?: string;
-  needsNode?: boolean;
-  managed?: { label: string; downloadBytes: number };
-  /** the server can install or update this engine itself, no terminal */
-  server?: { package: string } | { vendor: "cursor" | "hermes" };
-  /** configured with a key in Settings → API keys, not in a terminal */
-  settings?: "connections";
-}
-
-/** One row of GET /api/instances — the model picker's data. */
-export interface InstanceInfo {
-  /** Public setup defaults only; credentials are write-only. */
-  accountSetup?: { region?: string; model?: string; url?: string; form?: import("../../shared/provider-account-setup").ProviderAccountForm };
-  accountProfile?: { canAdd: boolean; isolated: boolean; removable: boolean };
-  instanceId: string;
-  driverKind: string;
-  displayName: string;
-  /** Optional presentation override belonging to this instance, independent
-   * of the driver that runs it. */
-  icon?: import("../../shared/provider-icon").ProviderIcon;
-  /** Company instances are owned by the desktop parent, never editable here. */
-  readOnly?: boolean;
-  /** An Hattera Cloud home's trial Claude credit (read-only): whether it
-   * can still run, or is used up or gone. The person's own engine always wins over it. */
-  trialCredit?: "active" | "used_up" | "ended";
-  managed?: { organizationId: string; organizationName: string };
-  /** The enrolled organisation's desktop policy does not allow bots to run on
-   * this instance: shown, but disabled, with the server's reason. */
-  policy?: { organizationName: string; reason: string };
-  snapshot: {
-    state: "available" | "unavailable";
-    reason?: string;
-    authenticated?: boolean;
-    chatgptPlan?: boolean;
-    authenticationUnavailableReason?: string;
-    account?: { email?: string; organization?: string; method?: "login" | "api-key" };
-    version?: string | null;
-    /** A newer provider version unlocks capabilities, but this installed
-     * version and its current models remain usable. */
-    update?: {
-      title: string;
-      message: string;
-      command: string;
-    };
-    /** a reported cost on a subscription is notional; the UI says so */
-    billing?: "metered" | "subscription";
-    /** a standing condition worth a look, with nothing to run */
-    warning?: {
-      title: string;
-      message: string;
-    };
-  };
-  models: { default: string; options: Array<{ id: string; label: string; custom?: boolean; loaded?: boolean; provider?: string; variants?: ModelVariantOption[] }> };
-  capabilities?: {
-    computerMcp?: boolean;
-    agentsMcp?: boolean;
-    composioMcp?: boolean;
-    browserMcp?: boolean;
-    images?: boolean;
-    effortLevels?: readonly EffortLevel[];
-    modelVariants?: boolean;
-    /** the engine keeps a live session and takes a message mid-turn */
-    queueing?: boolean;
-    localComputerMcp?: boolean;
-    /** This engine can answer a bounded review prompt without changing the
-     * bot's active conversation. */
-    approvalReview?: boolean;
-  };
-  /** `custom` agents sit below the rail divider — no subscription catalog. */
-  access?: "subscription" | "custom" | "api";
-  /** `signOut`: the browser may remove the stored sign-in to switch accounts. */
-  authentication?: { method: "device-code" | "paste-code" | "browser" | "browser-pkce"; methods?: ("device-code" | "browser-pkce")[]; signOut?: boolean };
-  install?: EngineInstall;
-  runtimeRemoval?: { key: string; removed: boolean; managed: boolean; restoreAvailable: boolean; accounts: number };
-  /** Configured CLI path override — set ONLY when the user overrode it;
-   * absent means the driver default is in effect. */
-  cli?: string;
-  /** Driver's default binary name (e.g. "claude"). */
-  cliDefault?: string;
-  /** Absolute paths of every default binary found on PATH, PATH order. */
-  cliCandidates?: string[];
-  /** Where the engine's binary was looked for and what each place gave
-   * (P1-18). Absent for an engine without a binary. */
-  detection?: import("../../shared/routing").DetectionReport;
-  /** What the engine's last model-list probe gave (P1-19); null for an
-   * instance that is not live. */
-  catalog?: import("../../shared/routing").CatalogState | null;
-  /** Server-owned Claude profile; a saved directory does not prove sign-in. */
-  claudeAccount?: { configDir: string; signInCommand: string; signInShell: "powershell" | "sh"; isDefault: boolean };
-  /** This engine can leave large temporary files behind on this server
-   * (Antigravity on Windows); Settings offers to clear them. */
-  freeUpSpace?: boolean;
-}
 
 export type AppSettingsSection =
   | "general"
@@ -1011,6 +356,15 @@ export interface AppState {
   /** Finished thoughts per thread, kept so one stays reopenable after its turn
    * ends. Display-only; the server does not store reasoning. */
   thoughts: Record<string, ThoughtRecord[]>;
+  /** Live presence per bot id (SV-03), from presence.changed frames and
+   * GET /api/presence. A bot with no entry has not reported one yet. */
+  presence: Record<string, Presence>;
+  /** Structured tool events per thread (SV-02), newest last, bounded
+   * (live-v2.ts). Display-only; the transcript keeps the rows. */
+  toolEvents: Record<string, ToolEvent[]>;
+  /** What only the owner can do now (UI-07), newest first, from
+   * GET /api/needs-you; null until it has answered (needs-you.ts). */
+  needsYou: NeedsYouList;
   config: ConfigStatus | null;
   /** The Live call the harness is running, including a call that has just
    * ended; null when no call is known. Follows `live.call` SSE frames and
@@ -1209,9 +563,12 @@ function replaceBotQueues(state: AppState, queues: AppState["pendingQueued"]): A
   return { ...state, pendingQueued, consumedQueueIds };
 }
 
-export type BotAnnouncement = Omit<Bot, "messages"> & { messages?: Message[] };
-
 export type Action =
+  | { type: "presenceHydrated"; presence: Presence[] }
+  | { type: "presenceChanged"; presence: Presence }
+  | { type: "needsYouHydrated"; items: NeedsYouItem[] }
+  | { type: "needsYouClosed"; itemId: string }
+  | { type: "toolEvent"; threadId: string; event: ToolEvent }
   | {
       type: "hydrate";
       bots: Bot[];
@@ -1264,8 +621,12 @@ export type Action =
       patch: Partial<Pick<Group, "name" | "bulletin" | "memberIds" | "defaultResponder" | "pinnedMessageId" | "section">>;
     }
   | { type: "deleteGroup"; groupId: string }
+  /** SV-08: the room's permission level; null lets each member run at its own. */
+  | { type: "setRoomApprovalMode"; groupId: string; mode: ApprovalMode | null; current: ApprovalMode | null;
+      acknowledgeLocalAuto?: boolean; confirmFullAccess?: boolean }
   | { type: "newGroupTask"; groupId: string }
   | { type: "switchGroupTask"; groupId: string; threadId: string }
+  | { type: "switchGroupTaskFailed"; groupId: string; threadId: string }
   | { type: "renameGroupTask"; groupId: string; threadId: string; title: string }
   | { type: "pinGroupTask"; groupId: string; threadId: string; pinned: boolean; title: string }
   | { type: "setConversationTurnLimit"; groupId: string; threadId: string; minutes: number | null; dm: boolean }
@@ -1351,7 +712,7 @@ export type Action =
   | { type: "botDeletionPending"; botId: string; on: boolean }
   | { type: "duplicateBot"; botId: string }
   | { type: "markUnread"; botId: string }
-  | { type: "botPatched"; bot: BotAnnouncement }
+  | { type: "botPatched"; bot: AnnouncedBot }
   | { type: "messageAdded"; threadId: string; message: Message }
   | { type: "messagePatched"; threadId: string; message: Message }
   /** `restoreLeafId` puts back the branch an optimistic edit replaced; a
@@ -1848,14 +1209,34 @@ export function reducer(state: AppState, action: Action): AppState {
             // question with it: a bounded page says so, and a frame sent
             // without that marker is the whole thread.
             hasMore: action.group.messages ? Boolean(action.group.hasMore) : g.hasMore,
+            // Arriving on the thread a switch asked for ends the switch.
+            switchingTo: g.switchingTo !== undefined && action.group.threadId !== g.switchingTo ? g.switchingTo : undefined,
           } : g))
-        : [{ ...(action.group as Group), messages: action.group.messages ?? [] }, ...fenced.groups];
+        : addedRoom(action.group, fenced.groups);
       return { ...fenced, groups };
     }
     case "groupDeleted": {
       const groups = state.groups.filter((g) => g.id !== action.groupId);
       const selectedId = state.selectedId === action.groupId ? (state.bots[0]?.id ?? "") : state.selectedId;
       return { ...state, groups, selectedId };
+    }
+    case "presenceHydrated": {
+      const presence = presenceFromList(state.presence, action.presence);
+      return presence === state.presence ? state : { ...state, presence };
+    }
+    case "presenceChanged": {
+      const presence = withPresence(state.presence, action.presence);
+      return presence === state.presence ? state : { ...state, presence };
+    }
+    case "toolEvent":
+      return { ...state, toolEvents: withToolEvent(state.toolEvents, action.threadId, action.event) };
+    case "needsYouHydrated": {
+      const needsYou = needsYouFromList(state.needsYou, action.items);
+      return needsYou === state.needsYou ? state : { ...state, needsYou };
+    }
+    case "needsYouClosed": {
+      const needsYou = withoutNeedsYouItem(state.needsYou, action.itemId);
+      return needsYou === state.needsYou ? state : { ...state, needsYou };
     }
     case "instances":
       return { ...state, instances: action.instances };
@@ -2434,24 +1815,9 @@ export function reducer(state: AppState, action: Action): AppState {
             ),
           }
         : animated;
-      const {
-        acknowledgeLocalAuto: _localAck,
-        confirmFullAccess: _fullConfirmation,
-        applyToAllThreads: _allThreads,
-        computer,
-        connectorTools,
-        connectorScopes,
-        ...rest
-      } = action.patch;
-      const botPatch: Partial<Bot> = { ...rest };
-      if (computer === null) botPatch.computer = undefined;
-      else if (computer !== undefined) botPatch.computer = computer;
-      // A dropped grants record returns the bot to the absent legacy field,
-      // exactly like a cleared computer destination.
-      if (connectorTools === null) botPatch.connectorTools = undefined;
-      else if (connectorTools !== undefined) botPatch.connectorTools = connectorTools;
-      if (connectorScopes === null) botPatch.connectorScopes = undefined;
-      else if (connectorScopes !== undefined) botPatch.connectorScopes = connectorScopes;
+      // Clearing nulls (computer, grants, browser profile, MCP list) become
+      // the absent fields bot state keeps.
+      const botPatch = botStatePatch(action.patch);
       return updateBot(next, action.botId, (b) => ({ ...b, ...botPatch }));
     }
     case "threadActive": {
@@ -2587,10 +1953,16 @@ export function reducer(state: AppState, action: Action): AppState {
     }
     case "deleteTask":
     case "newGroupTask":
-    case "switchGroupTask":
     case "deleteGroupTask":
     case "regenerateTaskTitle":
       return state;
+    case "switchGroupTask":
+      return { ...state, groups: state.groups.map((g) => (g.id === action.groupId ? { ...g, switchingTo: action.threadId } : g)) };
+    case "switchGroupTaskFailed":
+      return {
+        ...state,
+        groups: state.groups.map((g) => (g.id === action.groupId && g.switchingTo === action.threadId ? { ...g, switchingTo: undefined } : g)),
+      };
     case "newTask":
       // A chosen folder may fail validation. Keep the conversation beneath
       // its dialog in place until the server confirms the new thread.
@@ -2693,6 +2065,7 @@ export function reducer(state: AppState, action: Action): AppState {
     case "reorderProjects":
     case "interrupt":
     case "deleteGroup":
+    case "setRoomApprovalMode":
     case "interruptGroup":
     case "steerGroupQueued":
     case "createRoutine":
@@ -2760,6 +2133,9 @@ export const initialState: AppState = {
   modelVariantSessions: {},
   liveTurns: {},
   thoughts: {},
+  presence: {},
+  toolEvents: {},
+  needsYou: null,
   backgroundThreadEvents: {},
   loadingOlder: {},
   transcriptGeneration: {},
@@ -2846,18 +2222,6 @@ export function nextLiveCallLookup(): number {
   return liveCallLookups;
 }
 
-export class ApiError extends Error {
-  readonly status: number;
-  /** The refusal's JSON body, for callers that read more than `error`. */
-  readonly body?: Record<string, unknown>;
-  constructor(message: string, status: number, body?: Record<string, unknown>) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-    this.body = body;
-  }
-}
-
 /** Keep the created bot reachable even when applying its optional preset fails.
  * A restricted `visibility` rides the create itself, so the bot is never
  * announced to people who should not see it. */
@@ -2891,47 +2255,52 @@ export async function createBotWithRole(role?: BotRole, request: typeof api = ap
  * transcript window mounts. */
 export const MESSAGE_PAGE_SIZE = 200;
 
-export async function api<T = any>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<T> {
-  // timeoutMs races the fetch against AbortSignal.timeout, combined with any
-  // caller signal so either can cancel. Omitted means no behavior change.
-  const { timeoutMs, signal, ...rest } = init ?? {};
-  const res = await fetch(path, {
-    headers: { "content-type": "application/json" },
-    ...rest,
-    signal: timeoutMs === undefined
-      ? signal
-      : signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
-        : AbortSignal.timeout(timeoutMs),
-  });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const error = body?.error;
-    const message = typeof error === "string" ? error : typeof error?.message === "string" ? error.message : `${res.status} ${res.statusText}`;
-    throw new ApiError(message, res.status, body);
-  }
-  return body;
-}
-
 type TrustedApprovalBridge = {
   setMode(
     botId: string,
     mode: ApprovalMode,
     options?: { acknowledgeLocalAuto?: boolean; threadId?: string; threadOnly?: boolean; allThreads?: boolean; refreshPermissions?: boolean },
-  ): Promise<BotAnnouncement>;
+  ): Promise<WireBot>;
 };
+
+type TrustedRoomApprovalBridge = {
+  setRoomMode?(groupId: string, mode: ApprovalMode, options?: { acknowledgeLocalAuto?: boolean }): Promise<{ id: string; approvalMode: ApprovalMode }>;
+};
+
+/** A room's level (SV-08). Full and Custom, and leaving Custom, go over the
+ * desktop's private channel, never HTTP; Full needs the person's confirmed
+ * warning first. Everything else is the admin route. */
+export async function persistRoomApproval(
+  groupId: string,
+  mode: ApprovalMode | null,
+  current: ApprovalMode | null,
+  options: { acknowledgeLocalAuto?: boolean; confirmFullAccess?: boolean },
+  bridge: TrustedRoomApprovalBridge | undefined,
+  send: (groupId: string, body: { mode: ApprovalMode | null; acknowledgeLocalAuto?: boolean }) => Promise<{ group: Partial<Group> & { id: string } }> =
+    (id, body) => request(roomRoutes.setApprovalMode, { params: { groupId: id }, body }),
+): Promise<(Partial<Group> & { id: string }) | null> {
+  const trusted = mode === "full" || mode === "custom" || (current === "custom" && mode !== null);
+  if (mode === "full" && options.confirmFullAccess !== true) throw new Error("Confirm Full access for this room first");
+  if (trusted) {
+    if (!bridge?.setRoomMode) throw new Error("This approval change requires the packaged desktop app");
+    await bridge.setRoomMode(groupId, mode!, { acknowledgeLocalAuto: options.acknowledgeLocalAuto === true });
+    return null; // the room's frame carries the new level
+  }
+  const { group } = await send(groupId, { mode, ...(options.acknowledgeLocalAuto ? { acknowledgeLocalAuto: true } : {}) });
+  return group;
+}
 
 /** Composer changes use the same private bridge as bot settings, but never
  * change profile defaults. Confirmation is UI state, never an HTTP credential. */
 export async function persistTaskApproval(
   botId: string, threadId: string, patch: TaskUpdatePatch,
   bridge: TrustedApprovalBridge | undefined,
-  request: (path: string, init?: RequestInit) => Promise<{ bot: BotAnnouncement; levelChange?: LevelChangeResult }> = api,
+  request: (path: string, init?: RequestInit) => Promise<{ bot: WireBot; levelChange?: LevelChangeResult }> = api,
   /** live: the thread is working. Ask / Edits / Auto then go over the thread
    * route, which hands the level to the running engine; the desktop's private
    * channel refuses while a bot works and carries only Full and Custom. */
   options: { live?: boolean; onLevelChange?: (result: LevelChangeResult) => void } = {},
-): Promise<BotAnnouncement> {
+): Promise<WireBot> {
   const { approvalMode, autoApprove, confirmFullAccess, acknowledgeLocalAuto, ...ordinary } = patch;
   const mode = approvalMode ?? (autoApprove === undefined ? undefined : autoApprove ? "auto" : "ask");
   if (mode === "full" && confirmFullAccess !== true) throw new Error("Confirm Full access for this thread first");
@@ -2955,11 +2324,11 @@ export async function persistBotUpdate(
   botId: string,
   patch: BotUpdatePatch,
   signal: AbortSignal,
-  request: (path: string, init?: RequestInit) => Promise<{ bot: BotAnnouncement }> = api,
+  request: (path: string, init?: RequestInit) => Promise<{ bot: WireBot }> = api,
   trustedApprovals: TrustedApprovalBridge | undefined =
     typeof window === "undefined" ? undefined : window.ogb?.approvals,
-  currentBot?: BotAnnouncement,
-): Promise<BotAnnouncement> {
+  currentBot?: WireBot,
+): Promise<WireBot> {
   const {
     approvalMode,
     confirmFullAccess,
@@ -3071,33 +2440,8 @@ export async function requestConfirmedBotDeletion(
   }
 }
 
-export interface PeripheralSnapshotLoad<Key extends string = string> {
-  key: Key;
-  load: () => Promise<void>;
-}
-
 function normalizeSnapshotFailure(cause: unknown): Error {
   return cause instanceof Error ? cause : new Error(String(cause));
-}
-
-/** A refused SSE resume needs the chat transcript snapshot before its cursor
- * can be acknowledged. The other panels should refresh at the same boundary,
- * but a broken optional endpoint must not hold every chat frame hostage. */
-export async function loadSnapshotBoundary<Key extends string>(
-  loadChat: () => Promise<void>,
-  peripherals: readonly PeripheralSnapshotLoad<Key>[],
-  onPeripheralFailure: (part: PeripheralSnapshotLoad<Key>, error: Error) => void,
-): Promise<boolean> {
-  const [chat, ...settledPeripherals] = await Promise.allSettled([
-    loadChat(),
-    ...peripherals.map((part) => part.load()),
-  ]);
-  settledPeripherals.forEach((result, index) => {
-    if (result.status === "rejected") {
-      onPeripheralFailure(peripherals[index]!, normalizeSnapshotFailure(result.reason));
-    }
-  });
-  return chat.status === "fulfilled";
 }
 
 /** The model-variant fold's share of the runtime frames. */
@@ -3130,7 +2474,7 @@ const StoreContext = createContext<{
   state: AppState;
   dispatch: React.Dispatch<Action>;
   /** Commit any debounced profile edits before an operation reads the bot. */
-  flushBotPatches: (botId: string) => Promise<BotAnnouncement | null>;
+  flushBotPatches: (botId: string) => Promise<WireBot | null>;
   /** Re-fetch engine availability — after an install, without a restart. */
   refreshInstances: (options?: { reportErrors?: boolean }) => Promise<void>;
   /** Explicit provider/network model discovery. */
@@ -3152,7 +2496,7 @@ export function useTeamsApi(): TeamsApi {
   return value;
 }
 
-/** Lazy useReducer init: adopt the section this device last viewed once per
+/** Store init: adopt the section this device last viewed once per
  * launch, so a bare open starts there. The exported initialState stays
  * "overview"/false and the reducer never touches localStorage. */
 function restoreBotSettingsSection(state: AppState): AppState {
@@ -3161,12 +2505,19 @@ function restoreBotSettingsSection(state: AppState): AppState {
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const taskWrites = useRef(new Map<string, { botId: string; updatesDefault: boolean; promise: Promise<BotAnnouncement>; execution: Promise<unknown>; patch: TaskUpdatePatch }>()).current;
-  const withTaskWrites = (bot: BotAnnouncement): BotAnnouncement => ({
+  const taskWrites = useRef(new Map<string, { botId: string; updatesDefault: boolean; promise: Promise<WireBot>; execution: Promise<unknown>; patch: TaskUpdatePatch }>()).current;
+  const withTaskWrites = <B extends WireBot>(bot: B): B => ({
     ...bot,
     tasks: bot.tasks?.map((task) => ({ ...task, ...taskPatchFields(taskWrites.get(task.threadId)?.patch ?? {}) })),
   });
-  const [state, rawDispatch] = useReducer(reducer, initialState, restoreBotSettingsSection);
+  // One store per provider: the reducer folds every change; useStore()
+  // readers hear each one, useAppSelector() readers only theirs (app-store).
+  const [store] = useState(() => createAppStore(reducer, restoreBotSettingsSection(initialState)));
+  // Server reads kept by key (routing pool, roles, health): asked again with
+  // every other resource after a stream gap.
+  const [serverCache] = useState(createServerCache);
+  const rawDispatch = store.dispatch;
+  const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
   const stateRef = useRef(state);
   stateRef.current = state;
   const showThreads = useShowThreads();
@@ -3193,8 +2544,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         send: (botId, patch, signal, currentBot) =>
           persistBotUpdate(botId, patch, signal, api, window.ogb?.approvals, currentBot),
         reconcile: async (botId, signal) => {
-          const result: { bots: BotAnnouncement[] } = await api(`/api/bots?messages=${MESSAGE_PAGE_SIZE}`, { signal });
-          return result.bots.find((candidate) => candidate.id === botId) ?? null;
+          const { bots } = await request(botRoutes.snapshot, { query: { messages: MESSAGE_PAGE_SIZE }, signal });
+          return bots.find((candidate) => candidate.id === botId) ?? null;
         },
         onAuthoritative: (bot, optimisticOverlay) => {
           rawDispatch({ type: "botPatched", bot: withTaskWrites({ ...bot, ...optimisticOverlay }) });
@@ -3312,9 +2663,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // write supersedes it: those settings are still unconfirmed.
         if (taskWrites.get(threadId) === pending) {
           pending.patch = {};
-          void api(`/api/bots?messages=${MESSAGE_PAGE_SIZE}`).then(({ bots }) => {
+          void request(botRoutes.snapshot, { query: { messages: MESSAGE_PAGE_SIZE } }).then(({ bots }) => {
             if (taskWrites.get(threadId) !== pending) return;
-            const bot = bots.find((candidate: Bot) => candidate.id === botId);
+            const bot = bots.find((candidate) => candidate.id === botId);
             if (bot) {
               rawDispatch({ type: "botPatched", bot: withTaskWrites(bot) });
               taskWrites.delete(threadId);
@@ -3352,7 +2703,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // Pin before any await or optimistic state change, including legacy
       // callers such as keyboard shortcuts and voice controls.
       action = pinBotThreadAction(action, stateRef.current.bots);
-      if (action.type === "taskSwitched") action = { ...action, bot: withTaskWrites(action.bot) as Bot };
+      if (action.type === "taskSwitched") action = { ...action, bot: withTaskWrites(action.bot) };
       if (action.type === "botPatched") action = { ...action, bot: withTaskWrites(action.bot) };
       // One identity drives the optimistic row, HTTP retry protection, and
       // canonical SSE reconciliation. Callers may omit it; the store may not.
@@ -3460,10 +2811,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           api("/api/routines", { method: "POST", body: JSON.stringify(action.input) }).catch(showError);
           break;
         case "updateRoutine":
-          api(`/api/routines/${action.routineId}`, {
-            method: "PATCH",
-            body: JSON.stringify(action.patch),
-          }).catch(showError);
+          request(routineRoutes.patch, { params: { id: action.routineId }, body: action.patch }).catch(showError);
           break;
         case "deleteRoutine":
           api(`/api/routines/${action.routineId}`, { method: "DELETE" }).catch(showError);
@@ -3627,16 +2975,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         case "decideRequest": {
           const respond = () =>
-            api(`/api/threads/${action.threadId}/respond`, {
-              method: "POST",
-              body: JSON.stringify({
+            request(roomRoutes.respond, {
+              params: { threadId: action.threadId },
+              body: {
                 requestId: action.requestId,
                 behavior: action.behavior,
                 message: action.message,
                 reviewedSha256: action.reviewedSha256,
                 always: action.always,
                 rememberCommand: action.rememberCommand,
-              }),
+              },
             });
           void waitForExecutionSettings(executionBotsBeforeAction, action.threadId)
             .then(async () => {
@@ -3681,15 +3029,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 const response = card.skillRequest
                   ? { behavior: skillRequestBehavior(action.answer) }
                   : answerResponse(card, action.answer);
-                return api(`/api/threads/${action.threadId ?? host.threadId}/respond`, {
-                  method: "POST",
-                  body: JSON.stringify({
+                return request(roomRoutes.respond, {
+                  params: { threadId: action.threadId ?? host.threadId },
+                  body: {
                     requestId: card.requestId,
                     ...response,
                     reviewedSha256: response.behavior === "allow" && card.skillRequest
                       ? reviewedSkillSha256(card.skillRequest)
                       : undefined,
-                  }),
+                  },
                 });
               }
               if (inRoom) return;
@@ -3707,9 +3055,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (card?.requestId && host) {
             // a question is DECLINED rather than denied — the broker refuses
             // a deny on one (see card-answer.ts)
-            api(`/api/threads/${action.threadId ?? host.threadId}/respond`, {
-              method: "POST",
-              body: JSON.stringify({ requestId: card.requestId, ...dismissResponse(card) }),
+            request(roomRoutes.respond, {
+              params: { threadId: action.threadId ?? host.threadId },
+              body: { requestId: card.requestId, ...dismissResponse(card) },
             }).catch(() => {});
           } else if (!inRoom) {
             persistCard(action.botId, action.messageId, { dismissed: true });
@@ -3862,13 +3210,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "patchGroup":
-          api(`/api/groups/${action.groupId}`, {
-            method: "PATCH",
-            body: JSON.stringify(action.patch),
-          }).catch(showError);
+          request(roomRoutes.patchGroup, { params: { groupId: action.groupId }, body: action.patch }).catch(showError);
           break;
         case "deleteGroup":
           api(`/api/groups/${action.groupId}`, { method: "DELETE" }).catch(showError);
+          break;
+        case "setRoomApprovalMode":
+          persistRoomApproval(action.groupId, action.mode, action.current,
+            { acknowledgeLocalAuto: action.acknowledgeLocalAuto, confirmFullAccess: action.confirmFullAccess }, window.ogb?.approvals)
+            .then((group) => group && dispatch({ type: "groupPatched", group }))
+            .catch(showError);
           break;
         case "setModel":
           if (action.threadId) {
@@ -3909,7 +3260,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 threadId: action.threadId, threadOnly: true, refreshPermissions: true, acknowledgeLocalAuto,
               })
               : Promise.reject(new Error("This approval change requires the packaged desktop app"))
-            : api<{ bot: BotAnnouncement; levelChange?: LevelChangeResult }>(`/api/bots/${action.botId}/tasks/${action.threadId}`, {
+            : api<{ bot: WireBot; levelChange?: LevelChangeResult }>(`/api/bots/${action.botId}/tasks/${action.threadId}`, {
               method: "PATCH",
               body: JSON.stringify({ refreshPermissions: true, ...(acknowledgeLocalAuto ? { acknowledgeLocalAuto: true } : {}) }),
             }).then((result) => {
@@ -3923,7 +3274,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "followBotModel":
-          void api<{ bot: BotAnnouncement }>(`/api/bots/${action.botId}/threads/follow-model`, { method: "POST", body: "{}" })
+          void api<{ bot: WireBot }>(`/api/bots/${action.botId}/threads/follow-model`, { method: "POST", body: "{}" })
             .then(({ bot }) => rawDispatch({ type: "botPatched", bot: withTaskWrites(bot) }))
             .catch(showError);
           break;
@@ -4002,7 +3353,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             .catch((error) => { showError(error); action.onSettled?.(false); });
           break;
         case "deleteTask":
-          api<{ bot?: BotAnnouncement }>(`/api/bots/${action.botId}/tasks/${action.threadId}`, { method: "DELETE" })
+          api<{ bot?: WireBot }>(`/api/bots/${action.botId}/tasks/${action.threadId}`, { method: "DELETE" })
             .then((r) => r?.bot && dispatch({ type: "botPatched", bot: r.bot }))
             .catch(showError);
           break;
@@ -4016,7 +3367,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "switchGroupTask":
           api<{ group?: Partial<Group> & { id: string } }>(`/api/groups/${action.groupId}/tasks/${action.threadId}?messages=${MESSAGE_PAGE_SIZE}`, { method: "POST" })
             .then((r) => r?.group && dispatch({ type: "groupPatched", group: r.group }))
-            .catch(showError);
+            .catch((error) => {
+              rawDispatch({ type: "switchGroupTaskFailed", groupId: action.groupId, threadId: action.threadId });
+              showError(error);
+            });
           break;
         case "renameGroupTask":
           api(`/api/groups/${action.groupId}/tasks/${action.threadId}`, {
@@ -4092,21 +3446,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       {
         key: "instances",
         request: async () => {
-          const { instances } = await api("/api/instances");
+          const { instances } = await request(instanceRoutes.list);
           return () => rawDispatch({ type: "instances", instances });
         },
       },
       {
         key: "config",
         request: async () => {
-          const config = await api("/api/config");
+          const config = await request(configRoutes.get);
           return () => rawDispatch({ type: "configStatus", config });
         },
       },
       {
         key: "routines",
         request: async () => {
-          const { routines, runs } = await api("/api/routines");
+          const { routines, runs } = await request(routineRoutes.list);
           return () => rawDispatch({ type: "routinesHydrated", routines, runs });
         },
       },
@@ -4165,84 +3519,90 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const bumpPeripheralVersion = (...keys: PeripheralKey[]) => {
       for (const key of keys) refreshState(key).version += 1;
     };
-    const loadAll = async (): Promise<boolean> => {
-      // The Live call snapshot is its own fire-and-forget request: a server
-      // without the route answers 404, and the catch keeps that silent — a
-      // running call still arrives moments later over the SSE `live.call`
-      // frame, so this is only for the case where one was already live
-      // before this window connected.
-      // Applied only if no live.call frame lands while it is out (a frame
-      // is newer news than this answer), and only if the answer to a later
-      // lookup did not come back first. Rendered at once, like a frame.
+    // After a stream gap each resource asks the server again on its own
+    // (gap-refetch.ts), and a frame waits only for the resource it belongs
+    // to: chat frames for the conversations snapshot, a routine frame for
+    // the routines list. The first load counts as the first gap.
+    const conversations = () =>
+      request(botRoutes.snapshot, { query: { messages: MESSAGE_PAGE_SIZE } }).then(({ bots, groups, sections, computerControl, botQueuedMessages }) => {
+        if (!alive) return;
+        rawDispatch({
+          type: "hydrate",
+          bots,
+          groups,
+          sections,
+          computerControl,
+          botQueuedMessages,
+          // A pasted or reloaded URL names the conversation; else the one this device had open.
+          resumeId: (globalThis.location && conversationInUrl(globalThis.location.pathname)) ?? readLastConversation() ?? undefined,
+        });
+      });
+    // The Live call snapshot is fire-and-forget: a server without the route
+    // answers 404, and the catch keeps that silent: a running call still
+    // arrives moments later over the SSE `live.call` frame, so this is only
+    // for the case where one was already live before this window connected.
+    // Applied only if no live.call frame lands while it is out (a frame is
+    // newer news than this answer), and only if the answer to a later lookup
+    // did not come back first. Rendered at once, like a frame.
+    const liveCallLookup = async () => {
       const since = stateRef.current.liveCallVersion;
       const seq = nextLiveCallLookup();
-      void api<unknown>("/api/live/call")
+      await api<unknown>("/api/live/call")
         .then((body) => {
           const answer = liveCallFromFrame(body);
           if (alive && answer) flushSync(() => rawDispatch({ type: "liveCallLookup", call: answer.call, since, seq }));
         })
         .catch(() => {});
-      const chat = () =>
-        api(`/api/bots?messages=${MESSAGE_PAGE_SIZE}`).then(({ bots, groups, sections, computerControl, botQueuedMessages }) => {
-          if (!alive) return;
-          rawDispatch({
-            type: "hydrate",
-            bots,
-            groups: groups ?? [],
-            sections,
-            computerControl: computerControl ?? {},
-            botQueuedMessages,
-            resumeId: readLastConversation() ?? undefined,
-          });
-        });
-      const peripherals = peripheralParts.map((part) => ({
-        key: part.key,
-        load: () => loadPeripheral(part, false),
-      }));
-      const chatReady = await loadSnapshotBoundary(chat, peripherals, (failed, error) => {
-        const part = partByKey.get(failed.key);
-        if (part) schedulePeripheralRetry(part, error);
-      });
-      return alive && chatReady;
     };
-
-    // A snapshot and the live fold have to meet at a defined boundary. Start
-    // hydration only after the stream says hello, queue frames that arrive
-    // while the REST snapshot is in flight, then apply them on top. Otherwise
-    // a late hydrate can overwrite a newer event, or an event can land between
-    // an eager request and the stream opening and disappear entirely.
-    let hydrated = false;
-    let hydrationPromise: Promise<boolean> | null = null;
-    let rehydrateRequested = false;
-    const pendingFrames: Array<{ frame: ServerFrame; lastEventId?: string }> = [];
+    // A server without the route (older, or presence off) answers 404: the
+    // app then shows no presence, as before, and frames still fold in.
+    const presenceList = () =>
+      request(presenceRoutes.list)
+        .then(({ presence }) => { if (alive) rawDispatch({ type: "presenceHydrated", presence }); })
+        .catch((error) => { if (!(error instanceof ApiError && error.status === 404)) console.warn("snapshot: presence refresh failed", error); });
+    // Its own lane, like presence. Frames each ask again for the list; asks
+    // while one is out fold into one more (needs-you.ts).
+    const needsYouList = createCoalescedRefetch(() =>
+      loadNeedsYou()
+        .then((items) => { if (alive) rawDispatch({ type: "needsYouHydrated", items }); })
+        .catch((error) => { if (!(error instanceof ApiError && error.status === 404)) console.warn("snapshot: needs-you refresh failed", error); }));
+    const peripheralOwner = (frame: ServerFrame): PeripheralKey | null =>
+      frame.kind === "config" ? "config"
+        : frame.kind === "routine" || frame.kind === "routine.deleted" || frame.kind === "routine.run" ? "routines"
+          : frame.kind === "webhook" || frame.kind === "webhook.attempt" || frame.kind === "webhook.deleted" ? "webhooks"
+            : null;
     let handleFrame: (frame: ServerFrame, lastEventId?: string) => void;
-    const hydrate = (): Promise<boolean> => {
-      if (hydrationPromise) {
-        // A second non-resumable hello means this snapshot may have started
-        // before another connection gap. Run one more after it settles.
-        rehydrateRequested = true;
-        return hydrationPromise;
-      }
-      hydrated = false;
-      hydrationPromise = (async () => {
-        let loaded = false;
-        do {
-          rehydrateRequested = false;
-          loaded = await loadAll();
-        } while (alive && rehydrateRequested);
-        if (!alive || !loaded) return false;
-        hydrated = true;
-        for (const pending of pendingFrames.splice(0)) handleFrame(pending.frame, pending.lastEventId);
-        return true;
-      })().finally(() => {
-        hydrationPromise = null;
-      });
-      return hydrationPromise;
-    };
+    const gap = createGapRefetch<{ frame: ServerFrame; lastEventId?: string }>({
+      resources: [
+        // The stream's cursor moves on only once the transcripts are in.
+        { key: "conversations", required: true, refetch: conversations },
+        // A broken optional endpoint must not hold the chat: each peripheral
+        // reports its failure and retries on its own lane.
+        ...peripheralParts.map((part) => ({
+          key: part.key,
+          refetch: () => loadPeripheral(part, false).catch((error) => schedulePeripheralRetry(part, normalizeSnapshotFailure(error))),
+        })),
+        { key: "liveCall", refetch: liveCallLookup },
+        // Presence is replaced whole: a frame held while this is out is
+        // folded in after the list, so the newer word wins.
+        { key: "presence", refetch: presenceList },
+        { key: "needsYou", refetch: needsYouList },
+        { key: "serverReads", refetch: () => serverCache.refetchAll() },
+      ],
+      // A webhook frame on a remote client, which has no webhooks lane, is
+      // chat-owned as every other frame.
+      ownerOf: ({ frame }) => {
+        if (frame.kind === "presence.changed") return "presence";
+        if (frame.kind === "needs_you.changed") return "needsYou";
+        const owner = peripheralOwner(frame);
+        return owner && partByKey.has(owner) ? owner : "conversations";
+      },
+      apply: ({ frame, lastEventId }) => handleFrame(frame, lastEventId),
+    });
     // If SSE is unavailable, the app should still show its saved state. A
-    // later first hello hydrates again because it cannot prove there was no
+    // later first hello loads again because it cannot prove there was no
     // gap before that connection opened.
-    const hydrationFallback = setTimeout(hydrate, 1_000);
+    const refetchFallback = setTimeout(() => void gap.refetchAfterGap(), 1_000);
 
     // The hydrate decision belongs to the hello frame, not to onopen: the
     // server replays what we missed when it can, and re-downloading every
@@ -4259,6 +3619,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         bumpPeripheralVersion("webhooks");
       }
       switch (frame.kind) {
+        case "presence.changed":
+          rawDispatch({ type: "presenceChanged", presence: frame.presence });
+          break;
+        case "tool.event":
+          rawDispatch({ type: "toolEvent", threadId: frame.threadId, event: frame.event });
+          break;
+        case "needs_you.changed":
+          if (!frame.open) rawDispatch({ type: "needsYouClosed", itemId: frame.itemId });
+          void needsYouList();
+          break;
+        // No view reads these yet: each lands with the resource it names
+        // (SV-04 turn changes, runs after P2-07 and P2-11).
+        case "turn.changes":
+        case "run.changed":
+        case "thread.changed":
+        case "card.changed":
+        case "health.changed":
+          break;
         case "sections":
           rawDispatch({ type: "sections", sections: frame.sections });
           break;
@@ -4266,7 +3644,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           rawDispatch({ type: "botQueues", queues: frame.queues });
           break;
         case "message": {
-          rawDispatch({ type: "messageAdded", threadId: frame.threadId, message: frame.message as Message });
+          rawDispatch({ type: "messageAdded", threadId: frame.threadId, message: frame.message });
           if (frame.message?.role === "user" && typeof frame.message.queueId === "string") {
             rawDispatch({
               type: "consumePendingQueued",
@@ -4294,13 +3672,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "message.patch":
-          rawDispatch({ type: "messagePatched", threadId: frame.threadId, message: frame.message as Message });
+          rawDispatch({ type: "messagePatched", threadId: frame.threadId, message: frame.message });
           break;
         case "thread":
           rawDispatch({ type: "threadActive", threadId: frame.threadId, activeLeafId: frame.activeLeafId });
           break;
         case "bot": {
-          const bot = frame.bot as BotAnnouncement;
+          const bot = frame.bot;
           // reading the selected chat clears its badge immediately: the
           // thread on screen, the one a switch is opening while it is under
           // way (this frame may be its own announcement), never one it leaves
@@ -4322,27 +3700,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "group": {
-          const group = frame.group as Partial<Group> & { id: string };
+          const { group } = frame;
           // reading the selected room clears its badge immediately
-          if (group.unread && group.id === stateRef.current.selectedId) {
-            group.unread = false;
-            fetch(`/api/groups/${group.id}/read`, { method: "POST" }).catch(() => {});
-          }
-          rawDispatch({ type: "groupPatched", group });
+          const read = group.unread && group.id === stateRef.current.selectedId;
+          if (read) fetch(`/api/groups/${group.id}/read`, { method: "POST" }).catch(() => {});
+          rawDispatch({ type: "groupPatched", group: read ? { ...group, unread: false } : group });
           break;
         }
         // the harness decided this was worth interrupting for; the toggle
         // in each bot's settings is what gates it, server-side
         case "notify":
-          // the wrapped dispatch, not rawDispatch: `select` clears the badge
-          // in local state either way, but only the wrapper PATCHes
-          // unread:false back. Opening a bot from its own notification and
-          // watching the badge return on the next hydration is exactly the
-          // bug that makes notifications feel broken. Opened as the sidebar
-          // shows threads when it is clicked.
+          // A click opens the notification's thread by its URL: the router
+          // opens it through the wrapped dispatch (only the wrapper PATCHes
+          // unread:false back, so the badge does not return on the next
+          // hydration), as the sidebar shows threads when it is clicked, and
+          // Back returns to where the person was.
           showNotification(
             frame.notification,
-            (target) => openNotificationTarget(dispatch, target, stateRef.current, showThreadsRef.current),
+            (target) => navigate(routeForNotification(target, stateRef.current)),
             stateRef.current.bots.find((bot) => bot.id === frame.notification.botId)?.avatarUrl,
             visibleNotificationThread(stateRef.current),
           );
@@ -4413,7 +3788,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "config":
           rawDispatch({
             type: "configStatus",
-            config: configStatusFromFrame(frame as unknown as ConfigStatusFrame),
+            config: configStatusFromFrame(frame),
           });
           {
             const instances = partByKey.get("instances");
@@ -4430,24 +3805,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       onOpen: () => rawDispatch({ type: "connected", value: true }),
       onError: () => rawDispatch({ type: "connected", value: false }),
       onSnapshotRequired: () => {
-        clearTimeout(hydrationFallback);
+        clearTimeout(refetchFallback);
         publishMissedFrames();
-        // Frames buffered before this non-resumable stream belong to an
-        // abandoned generation. Keep the new generation behind hydrate().
-        pendingFrames.splice(0);
-        return hydrate();
+        // Frames held before this non-resumable stream belong to an
+        // abandoned generation. Keep the new generation behind the refetch.
+        gap.discardHeld();
+        return gap.refetchAfterGap();
       },
-      onFrame: (frame, lastEventId) => {
+      onFrame: (received, lastEventId) => {
+        // Checked against its contract here, once; a frame that breaks it is
+        // reported and goes nowhere (lib/live-frame).
+        const frame = readServerFrame(received);
+        if (!frame) return;
         // Open panels read what the store does not keep (live screens, raw
         // runtime events) from this same stream.
-        publishLiveFrame(frame as ServerFrame);
-        if (hydrated) handleFrame(frame as ServerFrame, lastEventId);
-        else pendingFrames.push({ frame: frame as ServerFrame, lastEventId });
+        publishLiveFrame(frame);
+        gap.receive({ frame, lastEventId });
       },
     });
     return () => {
       alive = false;
-      clearTimeout(hydrationFallback);
+      clearTimeout(refetchFallback);
       for (const refresh of peripheralRefresh.values()) {
         if (refresh.timer) clearTimeout(refresh.timer);
       }
@@ -4462,10 +3840,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const refreshInstances = useCallback(async (options?: { reportErrors?: boolean }) => {
     // Focus and an explicit Check again can arrive together. Share the probe,
     // but let the explicit caller display failure without breaking background callers.
-    const probe = instanceProbe.current ??= api("/api/instances", { timeoutMs: 120_000 }).then(({ instances }) => {
+    const probe = instanceProbe.current ??= request(instanceRoutes.list, { timeoutMs: 120_000 }).then(({ instances }) => {
       // Keep the last usable list if a proxy returns an empty/non-JSON 200.
+      // Production builds do not check the contract, so this test stays.
       if (!Array.isArray(instances)) throw new Error(t("engineSetup.invalidStatus"));
       rawDispatch({ type: "instances", instances });
+    }, (error: unknown) => {
+      // Where the contract is checked (development, tests) the same bad
+      // answer arrives as a ContractError: say it the same way.
+      throw error instanceof ContractError ? new Error(t("engineSetup.invalidStatus"), { cause: error }) : error;
     });
     try {
       await probe;
@@ -4547,8 +3930,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     () => ({ state, dispatch, flushBotPatches, refreshInstances, refreshModels }),
     [state, dispatch, flushBotPatches, refreshInstances, refreshModels],
   );
+  const actions = useMemo<StoreActions>(
+    () => ({ dispatch, flushBotPatches, refreshInstances, refreshModels }),
+    [dispatch, flushBotPatches, refreshInstances, refreshModels],
+  );
   const teamsApi = useMemo(() => ({ refreshSections, createGroup }), [refreshSections, createGroup]);
-  return <StoreContext.Provider value={value}><TeamsApiContext.Provider value={teamsApi}>{children}</TeamsApiContext.Provider></StoreContext.Provider>;
+  return <StateSourceContext.Provider value={store}><StoreActionsContext.Provider value={actions}><ServerCacheContext.Provider value={serverCache}>
+    <StoreContext.Provider value={value}><TeamsApiContext.Provider value={teamsApi}>{children}</TeamsApiContext.Provider></StoreContext.Provider>
+  </ServerCacheContext.Provider></StoreActionsContext.Provider></StateSourceContext.Provider>;
 }
 
 export function useStore() {
@@ -4559,7 +3948,15 @@ export function useStore() {
 
 /** Scoped state for an unsaved editor. The parent workspace remains intact. */
 export function BotEditorStore({ value, children }: { value: ReturnType<typeof useStore>; children: ReactNode }) {
-  return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
+  const { state, dispatch, flushBotPatches, refreshInstances, refreshModels } = value;
+  const source = useMemo(() => fixedSource(state), [state]);
+  const actions = useMemo<StoreActions>(
+    () => ({ dispatch, flushBotPatches, refreshInstances, refreshModels }),
+    [dispatch, flushBotPatches, refreshInstances, refreshModels],
+  );
+  return <StateSourceContext.Provider value={source}><StoreActionsContext.Provider value={actions}>
+    <StoreContext.Provider value={value}>{children}</StoreContext.Provider>
+  </StoreActionsContext.Provider></StateSourceContext.Provider>;
 }
 
 // Building a formatter costs far more than formatting with one, and every

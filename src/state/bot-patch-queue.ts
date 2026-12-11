@@ -1,4 +1,4 @@
-import type { Bot, BotAnnouncement } from "./store";
+import type { Bot, WireBot } from "./store";
 
 /** Every field written through the desktop's broad bot PATCH boundary. */
 export type BotUpdatePatch = Partial<
@@ -33,12 +33,15 @@ export type BotUpdatePatch = Partial<
     | "approvePeerComms"
     | "composio"
     | "browser"
-    | "browserProfile"
     | "memoryUpkeep"
-    | "mcpServers"
     | "modelSelection"
   >
 > & {
+  /** null clears the named browser profile: the bot's own session again.
+   * Bot state keeps that as an absent field. */
+  browserProfile?: Bot["browserProfile"] | null;
+  /** null clears the explicit list: every enabled MCP server again. */
+  mcpServers?: Bot["mcpServers"] | null;
   /** null is the wire representation for clearing an explicit destination
    * and returning to Auto. Bot state itself keeps Auto as an absent field. */
   computer?: Bot["computer"] | null;
@@ -63,23 +66,25 @@ export type BotUpdatePatch = Partial<
 /** A wire patch after clear-only values have been normalized for Bot state. */
 export type BotStatePatch = Omit<
   BotUpdatePatch,
-  "computer" | "connectorTools" | "connectorScopes" | "acknowledgeLocalAuto" | "confirmFullAccess" | "applyToAllThreads"
+  "computer" | "connectorTools" | "connectorScopes" | "browserProfile" | "mcpServers" | "acknowledgeLocalAuto" | "confirmFullAccess" | "applyToAllThreads"
 > & {
   computer?: Bot["computer"];
   connectorTools?: Bot["connectorTools"];
   connectorScopes?: Bot["connectorScopes"];
+  browserProfile?: Bot["browserProfile"];
+  mcpServers?: Bot["mcpServers"];
 };
 
 interface BotPatchQueueEntry {
   botId: string;
-  fallback: BotAnnouncement;
+  fallback: WireBot;
   pending: BotUpdatePatch;
   inFlight: BotUpdatePatch;
   timer: ReturnType<typeof setTimeout> | null;
   running: boolean;
   controller: AbortController | null;
   cancelled: boolean;
-  idleWaiters: Array<(bot: BotAnnouncement | null) => void>;
+  idleWaiters: Array<(bot: WireBot | null) => void>;
 }
 
 export interface BotPatchQueueOptions {
@@ -88,18 +93,18 @@ export interface BotPatchQueueOptions {
     botId: string,
     patch: BotUpdatePatch,
     signal: AbortSignal,
-    current: BotAnnouncement,
-  ) => Promise<BotAnnouncement>;
-  reconcile: (botId: string, signal: AbortSignal) => Promise<BotAnnouncement | null>;
-  onAuthoritative: (bot: BotAnnouncement, optimisticOverlay: BotStatePatch) => void;
+    current: WireBot,
+  ) => Promise<WireBot>;
+  reconcile: (botId: string, signal: AbortSignal) => Promise<WireBot | null>;
+  onAuthoritative: (bot: WireBot, optimisticOverlay: BotStatePatch) => void;
   onError: (error: Error) => void;
 }
 
 export interface BotPatchQueue {
-  enqueue: (botId: string, patch: BotUpdatePatch, fallback: BotAnnouncement) => void;
+  enqueue: (botId: string, patch: BotUpdatePatch, fallback: WireBot) => void;
   /** Wait for the lane to settle and return the server-authoritative bot.
    * null means there was no queued write (or the lane was cancelled). */
-  flush: (botId: string) => Promise<BotAnnouncement | null>;
+  flush: (botId: string) => Promise<WireBot | null>;
   overlayFor: (botId: string) => BotStatePatch;
   cancel: (botId: string) => void;
   /** Undo a dispose. Exists for React StrictMode, whose dev-mode mount probe
@@ -116,9 +121,11 @@ const hasOwn = (value: object, key: PropertyKey): boolean =>
 const isAbortError = (error: unknown): boolean =>
   Boolean(error && typeof error === "object" && (error as { name?: unknown }).name === "AbortError");
 
-/** What may fold back into renderer bot state: everything except the consent
- * flag, which is wire-only. One strip point covers both overlay paths. */
-const stateOverlay = (patch: BotUpdatePatch): BotStatePatch => {
+/** What may fold back into renderer bot state: everything except the
+ * wire-only consent and scope flags, with each clearing null turned into the
+ * absent field bot state keeps. The reducer's updateBot and the queue's
+ * overlays both go through here. */
+export function botStatePatch(patch: BotUpdatePatch): BotStatePatch {
   const {
     acknowledgeLocalAuto: _localAck,
     confirmFullAccess: _fullConfirmation,
@@ -126,17 +133,18 @@ const stateOverlay = (patch: BotUpdatePatch): BotStatePatch => {
     computer,
     connectorTools,
     connectorScopes,
+    browserProfile,
+    mcpServers,
     ...fields
   } = patch;
   const normalized: BotStatePatch = { ...fields };
-  if (computer === null) normalized.computer = undefined;
-  else if (computer !== undefined) normalized.computer = computer;
-  if (connectorTools === null) normalized.connectorTools = undefined;
-  else if (connectorTools !== undefined) normalized.connectorTools = connectorTools;
-  if (connectorScopes === null) normalized.connectorScopes = undefined;
-  else if (connectorScopes !== undefined) normalized.connectorScopes = connectorScopes;
+  if (computer !== undefined) normalized.computer = computer ?? undefined;
+  if (connectorTools !== undefined) normalized.connectorTools = connectorTools ?? undefined;
+  if (connectorScopes !== undefined) normalized.connectorScopes = connectorScopes ?? undefined;
+  if (browserProfile !== undefined) normalized.browserProfile = browserProfile ?? undefined;
+  if (mcpServers !== undefined) normalized.mcpServers = mcpServers ?? undefined;
   return normalized;
-};
+}
 
 /**
  * A per-bot mutation lane: edits debounce together, requests never overtake
@@ -167,7 +175,7 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
       const bot = await options.send(entry.botId, patch, controller.signal, entry.fallback);
       if (disposed || entry.cancelled) return;
       entry.fallback = bot;
-      options.onAuthoritative(bot, stateOverlay(entry.pending));
+      options.onAuthoritative(bot, botStatePatch(entry.pending));
     } catch (caught) {
       if (!disposed && !entry.cancelled) {
         const supersededApproval = controller.signal.aborted &&
@@ -177,7 +185,7 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
         // A rejected patch is no longer optimistic. Re-read before rolling back
         // because a lost HTTP response may still have committed and broadcast.
         entry.inFlight = {};
-        let bot: BotAnnouncement | null = entry.fallback;
+        let bot: WireBot | null = entry.fallback;
         try {
           bot = await options.reconcile(entry.botId, controller.signal);
           if (bot) entry.fallback = bot;
@@ -188,7 +196,7 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
         // Deletion may cancel this lane while the re-read is in flight. Folding
         // that result back into state would resurrect the deleted bot.
         if (disposed || entry.cancelled) return;
-        if (bot) options.onAuthoritative(bot, stateOverlay(entry.pending));
+        if (bot) options.onAuthoritative(bot, botStatePatch(entry.pending));
         options.onError(caught instanceof Error ? caught : new Error(String(caught)));
       }
     } finally {
@@ -262,7 +270,7 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
         clearTimeout(entry.timer);
         entry.timer = null;
       }
-      const idle = new Promise<BotAnnouncement | null>((resolve) => entry.idleWaiters.push(resolve));
+      const idle = new Promise<WireBot | null>((resolve) => entry.idleWaiters.push(resolve));
       void drain(entry);
       settleIfIdle(entry);
       return idle;
@@ -270,7 +278,7 @@ export function createBotPatchQueue(options: BotPatchQueueOptions): BotPatchQueu
 
     overlayFor(botId) {
       const entry = entries.get(botId);
-      return entry ? stateOverlay({ ...entry.inFlight, ...entry.pending }) : {};
+      return entry ? botStatePatch({ ...entry.inFlight, ...entry.pending }) : {};
     },
 
     cancel(botId) {

@@ -3,7 +3,8 @@ import { ChevronDown } from "lucide-react";
 
 import { t } from "@/lib/i18n";
 import { parseRoomTurnTimeoutMinutes } from "@/lib/room-turn-timeout";
-import { useStore, type Group } from "@/state/store";
+import { type Group } from "@/state/store";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 const PRESET_TURN_LIMITS = [30, 60, 120] as const;
 
@@ -13,7 +14,8 @@ const isPresetTurnLimit = (minutes: number): minutes is (typeof PRESET_TURN_LIMI
 /** Per-conversation ceiling for a group turn. Direct one-to-one chats keep
  * the inactivity watchdog and do not show this. */
 export function ConversationTurnLimit({ group }: { group: Group }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ config: store.config }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const globalMinutes = state.config?.rooms.turnTimeoutMinutes ?? 5;
   const task = group.dm ? undefined : group.tasks?.find((candidate) => candidate.threadId === group.threadId);
   const override = group.dm ? group.turnTimeoutMinutes : task?.turnTimeoutMinutes;

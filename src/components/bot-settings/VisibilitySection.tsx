@@ -7,10 +7,11 @@
 import { useEffect, useState } from "react";
 import { Check, Loader2 } from "lucide-react";
 
-import { api, useStore, type Bot } from "@/state/store";
+import { api, type Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import type { BotVisibility } from "../../../shared/wire";
+import { useAppSelector, shallowEqual } from "@/state/app-store";
 
 export type VisibilityMode = "everyone" | "admins" | "people";
 
@@ -59,7 +60,7 @@ const OPTIONS: Array<{ mode: VisibilityMode; key: "botSettings.visibility.everyo
 ];
 
 export function VisibilitySection({ bot }: { bot: Bot }) {
-  const { state } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots, groups: store.groups }), shallowEqual);
   const mixed = mixedRooms(bot, state.groups, state.bots);
   const saved = formFromVisibility(bot.visibility);
   const [mode, setMode] = useState<VisibilityMode>(saved.mode);

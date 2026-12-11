@@ -24,7 +24,7 @@ import {
   resolveTranscriptWindow,
   tailWindowStart,
 } from "@/lib/transcript-window";
-import { useStore } from "@/state/store";
+import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 export const AUTO_EXPAND_TOP_THRESHOLD = 250;
 
@@ -50,7 +50,8 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
   /** True when older messages remain on the server before messages[0]. */
   hasMore?: boolean;
 }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ focusMessage: store.focusMessage, loadingOlder: store.loadingOlder }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const scrollRef = useRef<HTMLDivElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const topSentinelRef = useRef<HTMLDivElement>(null);

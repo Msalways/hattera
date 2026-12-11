@@ -4,6 +4,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/lib/i18n";
+import * as stubbedStore from "@/state/store";
 
 type Status = "idle" | "loading" | "loaded" | "error";
 const refreshSections = vi.hoisted(() => vi.fn(async () => {}));
@@ -13,6 +14,10 @@ const storeState = vi.hoisted(() => ({
   sections: ["Delivery", "Personal"] as string[],
   bots: [{ id: "b1", name: "Atlas" }, { id: "b2", name: "Sage" }] as unknown[],
   groups: [] as unknown[],
+}));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
 }));
 vi.mock("@/state/store", () => ({
   useStore: () => ({ state: storeState, dispatch: vi.fn() }),
@@ -55,7 +60,7 @@ afterEach(() => {
   host.remove();
 });
 
-describe("New group chat dialog: team list states", () => {
+describe("New room dialog: team list states", () => {
   it("requests the team list when it has not been fetched and shows Loading, not an empty list", () => {
     render("idle", []);
     expect(refreshSections).toHaveBeenCalledTimes(1);
@@ -91,7 +96,7 @@ describe("New group chat dialog: team list states", () => {
   });
 });
 
-describe("New group chat dialog: under StrictMode", () => {
+describe("New room dialog: under StrictMode", () => {
   const renderStrict = () => {
     storeState.sectionsStatus = "loaded"; storeState.sections = ["Delivery"];
     flushSync(() => root.render(createElement(StrictMode, null, createElement(NewRoomDialog, { onClose }))));
@@ -104,7 +109,7 @@ describe("New group chat dialog: under StrictMode", () => {
     submit();
     await flush();
     expect(onClose).not.toHaveBeenCalled();
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Couldn’t create the group chat: Could not reach the server");
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Couldn’t create the room: Could not reach the server");
     expect(document.querySelector('[aria-label="Atlas"]')!.getAttribute("aria-checked")).toBe("true");
     expect(document.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(false);
   });
@@ -119,7 +124,7 @@ describe("New group chat dialog: under StrictMode", () => {
   });
 });
 
-describe("New group chat dialog: submit", () => {
+describe("New room dialog: submit", () => {
   beforeEach(() => render("loaded"));
 
   it("focuses the member choice on an invalid submit and shows the error", () => {
@@ -158,7 +163,7 @@ describe("New group chat dialog: submit", () => {
     await flush();
     expect(onClose).not.toHaveBeenCalled();
     const alert = [...document.querySelectorAll('[role="alert"]')].map((el) => el.textContent).join(" ");
-    expect(alert).toContain("Couldn’t create the group chat: Could not reach the server");
+    expect(alert).toContain("Couldn’t create the room: Could not reach the server");
     expect(alert).toContain("try again");
     expect(document.querySelector<HTMLInputElement>("input")!.value).toBe("Launch");
     expect(select().value).toBe("Delivery");

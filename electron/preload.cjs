@@ -155,6 +155,7 @@ const bridge = {
    * the embedded server's private utilityProcess port. */
   approvals: {
     setMode: (botId, mode, options) => ipcRenderer.invoke("approvals:set-trusted-mode", botId, mode, options),
+    setRoomMode: (groupId, mode, options) => ipcRenderer.invoke("approvals:set-trusted-room-mode", groupId, mode, options),
   },
   localControl: {
     status: () => ipcRenderer.invoke("cua:linux-status"),

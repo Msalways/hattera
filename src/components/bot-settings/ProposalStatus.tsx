@@ -5,8 +5,9 @@
 // covers the bot's section (nobody could propose) or in the new-bot draft
 // editor (the bot does not exist to propose for yet).
 import { t } from "@/lib/i18n";
-import { useStore, type Bot } from "@/state/store";
+import { type Bot } from "@/state/store";
 import { useBotEditor } from "./BotEditorContext";
+import { useAppSelector, shallowEqual } from "@/state/app-store";
 
 const sectionKey = (section?: string | null) => (section ?? "").trim();
 
@@ -25,7 +26,7 @@ function chiefCovers(bot: Bot, bots: ReadonlyArray<Bot>): boolean {
 
 export function ProposalStatus({ bot, kind }: { bot: Bot; kind: "chief" | "owner" }) {
   const { draft } = useBotEditor();
-  const { state } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots }), shallowEqual);
   if (draft || !chiefCovers(bot, state.bots)) return null;
   return (
     <div className="mt-1 text-[11.5px] leading-snug text-ink-secondary">

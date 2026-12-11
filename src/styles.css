@@ -355,7 +355,6 @@
   background: #563a40;
 }
 
-.hattera-mobile-brand { display: none; }
 [data-skin="hattera"] [data-chathead-row] { display: flex; min-height: 48px; }
 [data-skin="hattera"] [data-hattera-chat-header] [data-model-picker-content] {
   --color-ink: #111e32;
@@ -397,11 +396,16 @@
     min-height: 70px; background: #152633;
   }
   [data-skin="hattera"] [data-chathead-row] { flex-wrap: nowrap; gap: 6px; min-height: 42px; }
-  [data-skin="hattera"] [data-chathead-identity] { display: none; }
+  /* One row in every skin: the menu button, the bot's face and name, then
+     the chips' toggle and More (QW-4). With the chips folded away nothing
+     needs the narrow column's second line. */
+  [data-chathead-row] { flex-wrap: nowrap; }
+  [data-chathead-identity] { min-width: 0; flex: 1 1 auto; }
   [data-skin="hattera"] [data-chathead-controls] { flex-wrap: nowrap; gap: 4px; }
-  [data-skin="hattera"] [data-mobile-menu] { color: #fff; }
-  [data-skin="hattera"] .hattera-mobile-brand { display: flex; align-items: center; gap: 7px; min-width: 0; color: #fff; font-size: 18px; font-weight: 680; }
-  [data-skin="hattera"] .hattera-mobile-brand img { width: 27px; height: 27px; }
+  [data-skin="hattera"] [data-chathead-chips][data-open] { background: #152633; }
+  /* White only over the dark chat header: over the light team map or room
+     header it would vanish and leave no way back to the menu. */
+  [data-skin="hattera"] [data-mobile-menu]:has(~ * [data-hattera-chat-header]) { color: #fff; }
   [data-skin="hattera"] [data-tour="model"] { width: auto; max-width: 112px; padding: 4px 6px; gap: 4px; border-radius: 10px; }
   [data-skin="hattera"] [data-tour="model"] [data-model-label] { display: flex; font-size: 11px; }
   [data-skin="hattera"] [data-tour="model"] [data-model-label] > span { max-width: 67px; }

@@ -62,10 +62,17 @@ export interface GroupPackageStamp {
 
 /** A room record excludes working state and ledger usage, both computed by
  * publicGroupState at projection time. */
-export type GroupRecord = Omit<WireGroup, "working" | "usage"> & { installedPackage?: GroupPackageStamp };
-/** The one private field is stripped; projection adds computed display fields. */
-export type GroupWirePrivateKeys = "installedPackage";
-export type GroupWireProjection = Omit<GroupRecord, GroupWirePrivateKeys> & Pick<WireGroup, "usage"> & { working: boolean };
+export type GroupRecord = Omit<WireGroup, "working" | "usage" | "memberApproval"> & {
+  installedPackage?: GroupPackageStamp;
+  /** Server-private elevation journal for the room's level (SV-08), the
+   * room twin of BotRecord.approvalGrant: Full or Custom runs as Ask until
+   * Electron has carried the request through every phase over its private
+   * channel. One surviving a restart is revoked to Ask during Store load. */
+  approvalGrant?: { requestId: string; mode: "full" | "custom"; phase: "prepared" | "confirmed" | "activated" | "committed" };
+};
+/** The private fields are stripped; projection adds computed display fields. */
+export type GroupWirePrivateKeys = "installedPackage" | "approvalGrant";
+export type GroupWireProjection = Omit<GroupRecord, GroupWirePrivateKeys> & Pick<WireGroup, "usage" | "memberApproval"> & { working: boolean };
 export type GroupWireProjectionIsExact = AssertExact<WireGroup, GroupWireProjection> & AssertSameKeys<WireGroup, GroupWireProjection>;
 export const groupWireProjectionIsExact: GroupWireProjectionIsExact = true;
 
@@ -486,6 +493,12 @@ export function parseConnectorTools(value: unknown): { ok: true; grants: Record<
   return { ok: true, grants };
 }
 
+/** The line a new bot opens its first chat with. It names the bot, so it
+ * is derived from the current name: a rename rewrites it (syncGreeting),
+ * and a chat whose greeting predates the rename is corrected when read. */
+export const botGreeting = (name: string) => `Hi, I'm ${name}. What would you like me to do?`;
+const GREETING = /^Hi, I'm [\s\S]+\. What would you like me to do\?$/;
+
 const BOTS_FILE = join(DATA_DIR, "bots.json");
 const GROUPS_FILE = join(DATA_DIR, "groups.json");
 /** Written once the copies older builds made of a bot's model on its threads
@@ -825,6 +838,18 @@ export class Store {
     for (const g of this.groups) {
       g.busyBotId = null;
       delete g.turnStartedAt;
+      // A room's level that is not one of the five is dropped (members run
+      // at their own again), and a Full or Custom elevation that did not
+      // finish before the restart is revoked to Ask, as for a bot.
+      if (g.approvalMode !== undefined && !isApprovalMode(g.approvalMode)) {
+        delete g.approvalMode;
+        groupsMigrated = true;
+      }
+      if (g.approvalGrant !== undefined) {
+        g.approvalMode = "ask";
+        delete g.approvalGrant;
+        groupsMigrated = true;
+      }
       // A deleted bot used to stay a member for good: counted on the room's
       // Save button and refused by the roster check on every save (MOCA-264).
       // Bot-to-bot channels keep their pair; they are not edited as rooms.
@@ -1158,7 +1183,7 @@ export class Store {
   changeEmptySection(name: string, nextName: string | null): string | undefined {
     if (!this.sections.includes(name)) return "No such team";
     if ([...this.bots, ...this.groups].some((record) => sectionKey(record.section) === name)) {
-      return "Move all bots (including archived bots) and group chats out of this team first";
+      return "Move all bots (including archived bots) and rooms out of this team first";
     }
     if (nextName !== null && nextName !== name && this.sections.includes(nextName)) {
       return "A team with that name already exists";
@@ -1289,7 +1314,7 @@ export class Store {
     );
   }
 
-  patchGroup(id: string, patch: Partial<Pick<GroupRecord, "name" | "memberIds" | "defaultResponder" | "bulletin" | "unread" | "lastReadMessageId" | "busyBotId" | "cwd" | "pinnedMessageId" | "section" | "setupCompletedAt" | "setupSkippedAt" | "audienceFloor" | "installedPackage" | "turnTimeoutMinutes" | "sharedGroupId">>): GroupRecord | null {
+  patchGroup(id: string, patch: Partial<Pick<GroupRecord, "name" | "memberIds" | "defaultResponder" | "bulletin" | "unread" | "lastReadMessageId" | "busyBotId" | "cwd" | "pinnedMessageId" | "section" | "setupCompletedAt" | "setupSkippedAt" | "audienceFloor" | "installedPackage" | "turnTimeoutMinutes" | "sharedGroupId" | "approvalMode" | "approvalGrant" | "leadReview">>): GroupRecord | null {
     const group = this.group(id);
     if (!group) return null;
     if (Object.prototype.hasOwnProperty.call(patch, "section")) {
@@ -1308,6 +1333,9 @@ export class Store {
     }
     if (Object.prototype.hasOwnProperty.call(patch, "turnTimeoutMinutes") && patch.turnTimeoutMinutes == null) {
       delete group.turnTimeoutMinutes;
+    }
+    for (const key of ["approvalMode", "approvalGrant", "leadReview"] as const) {
+      if (Object.prototype.hasOwnProperty.call(patch, key) && patch[key] === undefined) delete group[key];
     }
     if (!group.dm && Object.prototype.hasOwnProperty.call(patch, "pinnedMessageId")) {
       const active = this.activeGroupTask(group.id);
@@ -1561,7 +1589,28 @@ export class Store {
     if (!activeLeafId) activeLeafId = messages.at(-1)?.id ?? null;
     const t = { messages, activeLeafId };
     this.threads.set(threadId, t);
+    // A chat read for the first time since its bot was renamed greets with
+    // the current name. Nobody holds these rows yet, so nothing to announce.
+    const owner = this.bots.find((bot) => bot.threadId === threadId);
+    if (owner) this.syncGreeting(owner, false);
     return t;
+  }
+
+  /** Point the seeded greeting (the first line of the bot's first chat) at
+   * its current name. Only a root bot line in the seed's exact shape is a
+   * greeting; anything the bot or the person said later is left alone. */
+  private syncGreeting(bot: BotRecord, announce = true): void {
+    const first = this.thread(bot.threadId).messages[0];
+    if (!first || first.parentId || first.role !== "bot" || first.kind !== "text" || !GREETING.test(first.text ?? "")) return;
+    const text = botGreeting(bot.name);
+    if (first.text === text) return;
+    if (announce) {
+      this.patchMessage(bot.threadId, first.id, { text });
+      return;
+    }
+    const next = { ...first, text };
+    mdb.updateMessage(bot.threadId, next);
+    this.thread(bot.threadId).messages[0] = next;
   }
 
   messagesFor(threadId: string): Message[] {
@@ -1879,7 +1928,7 @@ export class Store {
       this.appendMessage(bot.threadId, {
         role: "bot",
         kind: "text",
-        text: `Hi, I'm ${name}. What would you like me to do?`,
+        text: botGreeting(name),
       });
     }
     return bot;
@@ -1897,6 +1946,7 @@ export class Store {
         request.newTeams.some((name) => !name) || (request.newTeams.length && !chief.chiefOfStaff)) throw new Error("Invalid reviewed Chief team scope");
     const nextBots = [...this.bots];
     const changed: BotRecord[] = [];
+    const renamed = new Set<string>();
     for (const operation of request.operations) {
       const at = nextBots.findIndex((bot) => bot.id === operation.botId);
       let next: BotRecord;
@@ -1926,6 +1976,7 @@ export class Store {
         if (at < 0) throw new Error("A setup target no longer exists");
         const previous = nextBots[at];
         next = { ...previous, ...operation.fields };
+        if (next.name !== previous.name) renamed.add(next.id);
         if (operation.fields.modelSelection) next.tasks = this.withDefaultModel(previous, operation.fields.modelSelection);
         nextBots[at] = next;
       }
@@ -1953,6 +2004,7 @@ export class Store {
         console.warn(`[bot-folder] could not refresh reviewed setup mirror for ${bot.id}: ${(error as Error).message}`);
       }
       this.emit({ type: "bot", botId: bot.id });
+      if (renamed.has(bot.id)) this.syncGreeting(bot);
     }
     this.emit({ type: "bot", botId: chief.id });
     return result;
@@ -2087,6 +2139,7 @@ export class Store {
     // revocation, so it holds in memory like the others below.
     const toAsk = patch.modelSelection ? (bot.tasks ?? []).filter((task) => task.modelSelection === undefined &&
       this.switchNeedsAsk(id, task.threadId, bot.modelSelection, patch.modelSelection!)) : [];
+    const renamed = patch.name !== undefined && patch.name !== bot.name;
     // Runtime revocations must become effective in memory even when disk is
     // unavailable. Profile edits use the separate atomic path below.
     Object.assign(bot, patch);
@@ -2107,6 +2160,7 @@ export class Store {
       bot.toolScope = nextToolScope;
     } else this.saveBots();
     this.emit({ type: "bot", botId: id });
+    if (renamed) this.syncGreeting(bot);
     return bot;
   }
 
@@ -2132,6 +2186,7 @@ export class Store {
     const bot = this.bot(id);
     if (!bot) return null;
     const next = { ...bot, ...patch };
+    const renamed = next.name !== bot.name;
     if (patch.soul !== undefined) {
       next.soulHash = soulHash(patch.soul);
       next.soulDrift = false;
@@ -2146,6 +2201,7 @@ export class Store {
       }
     }
     this.emit({ type: "bot", botId: id });
+    if (renamed) this.syncGreeting(bot);
     return bot;
   }
 
@@ -2839,6 +2895,27 @@ export class Store {
     this.saveBots(this.bots.map(candidate => candidate === bot ? next : candidate));
     bot.tasks?.forEach((task, index) => Object.assign(task, tasks[index]));
     Object.assign(bot, patch, { approvalGrant: undefined });
+    this.emit({ type: "bot", botId });
+    return bot;
+  }
+
+  /** "Approve for me everywhere" (server/approve-for-me.ts): one durable
+   * write moving the bot's default, and each of its threads with a level of
+   * its own, from Ask or Auto-accept edits to Approve for me. Full access and
+   * Custom are left as they are, and a bot whose Full or Custom grant is
+   * still being confirmed is not touched. Standing approvals are kept. */
+  raiseToApproveForMe(botId: string): BotRecord | null {
+    const bot = this.bot(botId);
+    if (!bot || bot.approvalGrant) return null;
+    const movable = (record: Parameters<typeof approvalModeFor>[0]) => ["ask", "edits"].includes(approvalModeFor(record));
+    const auto = { approvalMode: "auto" as const, autoApprove: true };
+    const ownLevel = (task: TaskRecord) => task.approvalMode !== undefined || task.autoApprove !== undefined;
+    const tasks = (bot.tasks ?? []).map((task) => ownLevel(task) && movable(task) ? { ...task, ...auto } : task);
+    const patch = movable(bot) ? auto : {};
+    const next = { ...bot, ...patch, tasks };
+    this.saveBots(this.bots.map((candidate) => candidate === bot ? next : candidate));
+    bot.tasks?.forEach((task, index) => Object.assign(task, tasks[index]));
+    Object.assign(bot, patch);
     this.emit({ type: "bot", botId });
     return bot;
   }

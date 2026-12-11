@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Group } from "@/state/store";
 
 const fixture = vi.hoisted(() => ({ dispatch: vi.fn(), selectedId: "scout", showThreads: true }));
-const bot = (id: string, name: string, tasks: Bot["tasks"]): Bot => ({
+const bot = (id: string, name: string, tasks: Bot["tasks"]): Bot => ({ avatarUrl: null, createdAt: 0,
   id, threadId: tasks?.[0]?.threadId ?? id, name, title: "", description: "", notifications: true,
   color: "green", unread: false, messages: [], modelSelection: { instanceId: "fake", model: "test" }, tasks,
 });
@@ -13,7 +13,7 @@ const scout = bot("scout", "Scout", [
   { threadId: "qa-245", title: "QA PR 245", createdAt: 2 },
 ]);
 const ada = bot("ada", "Ada", [{ threadId: "ada-qa", title: "QA PR 245", createdAt: 3 }]);
-const room: Group = {
+const room: Group = { working: false,
   id: "standup", threadId: "standup-1", name: "Standup", memberIds: ["scout"], defaultResponder: { kind: "everyone" },
   bulletin: "", unread: false, createdAt: 1, messages: [], tasks: [{ threadId: "standup-1", title: "Monday plan", createdAt: 4 }],
 };

@@ -1,15 +1,16 @@
 import { useState } from "react";
 import { Check, Loader2, Plus, RefreshCw } from "lucide-react";
-import { api, useStore, type InstanceInfo } from "@/state/store";
+import { api, type InstanceInfo } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ChatGptPlanStatus } from "./ChatGptPlanStatus";
+import { useStoreActions, useAppSelector, shallowEqual } from "@/state/app-store";
 
 export function AddProviderAccount({ antigravityInstanceId }: { antigravityInstanceId?: string } = {}) {
   const antigravity = antigravityInstanceId !== undefined;
   const label = t(antigravity ? "engineSetup.antigravity.addAccount" : "engineSetup.chatgpt.addAccount");
-  const { dispatch } = useStore();
+  const { dispatch } = useStoreActions();
   const [open, setOpen] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [saving, setSaving] = useState(false);
@@ -50,7 +51,8 @@ export function AddProviderAccount({ antigravityInstanceId }: { antigravityInsta
  * connect their own account from the browser. Mirrors the Claude account
  * panel; sign-in itself stays on the setup card. */
 export function CodexAccountSettings({ instance }: { instance: InstanceInfo }) {
-  const { state, dispatch, refreshInstances } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots }), shallowEqual);
+  const { dispatch, refreshInstances } = useStoreActions();
   const [busy, setBusy] = useState<"check" | "signOut" | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState<string | null>(null);

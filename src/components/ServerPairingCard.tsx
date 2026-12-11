@@ -4,6 +4,8 @@ import { QRCodeSVG } from "qrcode.react";
 import { t } from "@/lib/i18n";
 import { copyText, type CopyFeedback } from "@/lib/copy-text";
 import { api } from "@/state/store";
+import { request } from "@/lib/api";
+import { configRoutes } from "../../shared/api/config";
 import { isOwnerOrAdmin, readSessionState, type SessionState } from "../lib/session";
 import { readMembership } from "../lib/membership";
 import { revealPhonePairing } from "../lib/phone-pairing";
@@ -105,7 +107,7 @@ export function ServerPairingCard({ initialSession = null, initialPairingCodes =
       setSession(state);
       if (canPairDevices(state)) void loadDevices();
       if (state.kind === "loopback" || state.kind === "session") {
-        void api("/api/config").then((config) => setPairingCodes(readMembership(config).pairingCodes)).catch(() => {});
+        void request(configRoutes.get).then((config) => setPairingCodes(readMembership(config).pairingCodes)).catch(() => {});
       }
     });
   }, []);

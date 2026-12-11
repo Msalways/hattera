@@ -6,13 +6,14 @@ import { cn } from "@/lib/cn";
 import { CommandLine } from "./SettingsPrimitives";
 import { ClaudeSignIn } from "./ClaudeSignIn";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { useStoreActions } from "@/state/app-store";
 
 export function ClaudeAccountForm({ instance, onSaved, onCancel }: {
   instance?: InstanceInfo;
   onSaved: () => void;
   onCancel?: () => void;
 }) {
-  const { refreshInstances } = useStore();
+  const { refreshInstances } = useStoreActions();
   const [displayName, setDisplayName] = useState(instance?.displayName ?? "");
   const [configDir, setConfigDir] = useState(instance?.claudeAccount?.configDir ?? "");
   const [saving, setSaving] = useState(false);

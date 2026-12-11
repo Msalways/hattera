@@ -8,30 +8,19 @@
 // start at boot (A3), an error with the reason and the way out: restore or
 // install for a database this build cannot open, the copy taken before a
 // failed migration, then restart; the rest of Hattera keeps working.
-import { useCallback, useEffect, useState } from "react";
-import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
+import { useRoutingHealth } from "@/state/routing-reads";
 import type { SpineHealthResponse, SpineStart } from "../../shared/routing";
 import { errorText } from "./ModelPoolSettings";
 
 const when = (at: number) => new Date(at).toLocaleString();
 
 export function RoutingHealthNotice() {
-  const [health, setHealth] = useState<SpineHealthResponse | null>(null);
-  const [error, setError] = useState("");
-  const load = useCallback(async () => {
-    try {
-      setHealth(await api<SpineHealthResponse>("/api/routing/health"));
-      setError("");
-    } catch (cause) {
-      setError(errorText(cause));
-    }
-  }, []);
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const read = useRoutingHealth();
+  const health: SpineHealthResponse | null = read.status === "ready" ? read.data : null;
+  const error = read.status === "error" ? errorText(read.error) : "";
   const check = (
-    <button type="button" onClick={() => void load()} className="mt-2 rounded-md border border-current/30 px-2 py-0.5 text-[12px] font-medium hover:bg-current/10">
+    <button type="button" onClick={() => void read.refetch()} className="mt-2 rounded-md border border-current/30 px-2 py-0.5 text-[12px] font-medium hover:bg-current/10">
       {t("settings.routing.health.check")}
     </button>
   );

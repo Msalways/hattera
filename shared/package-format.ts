@@ -647,7 +647,7 @@ function checkV2References(pkg: PackageDefinition): void {
   if (isTeam && !pkg.team) throw invalid("A package with bots needs a team");
   if (!isTeam) {
     if (pkg.team || pkg.rooms?.length || pkg.routines?.length) {
-      throw invalid("A package without bots cannot have a team, group chats or routines");
+      throw invalid("A package without bots cannot have a team, rooms or routines");
     }
     if (!pkg.skills?.entries.length && !pkg.presets?.length) {
       throw invalid("A package without bots needs at least one skill or preset");
@@ -693,12 +693,12 @@ function checkV2References(pkg: PackageDefinition): void {
   for (const routine of pkg.routines ?? []) {
     if (!agents.has(routine.agent)) throw invalid(`Routine ${routine.key} references unknown agent: ${routine.agent}`);
     if (routine.room === undefined) continue;
-    if (!rooms.has(routine.room)) throw invalid(`Routine ${routine.key} references unknown group chat: ${routine.room}`);
-    if (routine.runOn !== "maus") throw invalid(`Routine ${routine.key} is a group chat goal, which only runs on this computer`);
-    if (routine.continuity) throw invalid(`Routine ${routine.key} is a group chat goal, which cannot carry continuity`);
+    if (!rooms.has(routine.room)) throw invalid(`Routine ${routine.key} references unknown room: ${routine.room}`);
+    if (routine.runOn !== "maus") throw invalid(`Routine ${routine.key} is a room goal, which only runs on this computer`);
+    if (routine.continuity) throw invalid(`Routine ${routine.key} is a room goal, which cannot carry continuity`);
     // The goal scheduler refuses a lead who is not in the room.
     if (!roomMembers.get(routine.room)!.has(routine.agent)) {
-      throw invalid(`Routine ${routine.key} is led by ${routine.agent}, who is not a member of group chat ${routine.room}`);
+      throw invalid(`Routine ${routine.key} is led by ${routine.agent}, who is not a member of room ${routine.room}`);
     }
   }
 }
