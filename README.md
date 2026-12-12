@@ -12,7 +12,29 @@ Hattera is a local-first workspace for personal AI agents. Each bot has its own 
 
 *A bot conversation and its profile, shown in a repository capture from an earlier build.*
 
-[What is Hattera](#what-is-hattera) · [Get started](#get-started) · [Try this first](#try-this-first) · [Visual tour](#visual-tour) · [How it works](#how-it-works) · [Explore](#explore)
+[How it differs](#how-hattera-is-different) · [Good at](#what-its-good-at) · [What is Hattera](#what-is-hattera) · [Get started](#get-started) · [Visual tour](#visual-tour) · [Explore](#explore)
+
+## How Hattera is different
+
+These are common starting points, not rules for every tool in a category.
+
+| If you know… | Hattera brings together… |
+| --- | --- |
+| **Single-agent coding CLIs**, usually centered on one terminal session | Multiple persistent bots in one workspace, each with its own model, account, instructions, memory and permissions. Hattera works with existing engines such as Claude Code, Codex and OpenCode. |
+| **Agent frameworks and SDKs**, which provide building blocks for an app | A desktop or local web app with conversations, groups, tools, memory and a Chief of Staff that can delegate to permitted teammates and return their results. |
+| **Hosted assistant chat apps**, often organized around one assistant or provider | Bots configured with different supported providers and models, their own Markdown memory and group conversations in a local-first workspace. |
+| **Workflow and automation tools**, often organized around scheduled workflows | Conversational bots with their own context and permissions, plus routines for scheduled work and results in Hattera. |
+
+The local runtime stores its workspace on your machine and runs its locally configured processes there. A cloud model provider still receives the data sent to it; a shared bot's work runs on its owner's installation. [Shared execution](docs/verification/shared-execution.md)
+
+## What it's good at
+
+- **A small team across providers:** give specialists different models and bring them together in a group or through a Chief of Staff.
+- **A personal assistant that keeps context:** bot-specific Markdown memory carries notes between conversations.
+- **Recurring work:** schedule a routine and return to the result of each run.
+- **Different perspectives on a task:** ask bots configured with different supported models in a shared group.
+- **Research with your materials:** attach files, preview supported text documents and use the Data workspace for SQL, tables and charts.
+- **Working with a colleague:** share a selected bot across installations over Tailscale; its account credentials stay with its owner.
 
 ## What is Hattera?
 
