@@ -4,24 +4,34 @@
 
 **One workspace for your personal agents and the work you give them.**
 
-Hattera runs a local-first workspace where bots have their own models, instructions, memory and permissions. Talk to one directly, or ask a Chief of Staff to coordinate work and bring the results back to you.
+Hattera is a local-first workspace for personal AI agents. Each bot has its own model, instructions, memory and permissions, and you can talk to it in a thread or bring bots together in a group. A Chief of Staff can coordinate permitted teammates and return their results to the conversation that asked.
 
 [![npm version](https://img.shields.io/npm/v/hattera)](https://www.npmjs.com/package/hattera) [![License: MIT and third-party](https://img.shields.io/badge/license-MIT%20%2B%20third--party-blue)](#license)
 
-[![Hattera coding-team tutorial: a Chief receives a sample coding task](docs/demos/hattera-tutorial/hattera-demo-poster.jpg)](docs/demos/hattera-tutorial/README.md)
+![Hattera workspace with a bot conversation and agent profile](docs/screenshots/agent-profile-desktop.png)
 
-*A real coding-team tutorial using Docker installations and simulated network transport. Select the image for the recording and its scope.*
+*A bot conversation and its profile, shown in a repository capture from an earlier build.*
 
-[Why Hattera](#why-hattera) · [Get started](#get-started) · [Try this first](#try-this-first) · [Visual tour](#visual-tour) · [How it works](#how-it-works) · [Explore](#explore)
+[What is Hattera](#what-is-hattera) · [Get started](#get-started) · [Try this first](#try-this-first) · [Visual tour](#visual-tour) · [How it works](#how-it-works) · [Explore](#explore)
 
-## Why Hattera
+## What is Hattera?
 
-- **Pick the right model for each job.** Give bots their own provider, model and account: Claude, Codex, OpenCode and others can work on the same team. [Bot configuration](shared/wire.ts) · [Provider coverage](docs/verification/provider-coverage.md)
-- **Ask once, get the work back.** A Chief of Staff delegates to permitted teammates and brings their results back to the conversation that asked. [Chief of Staff](server/chief-of-staff.ts)
-- **Keep memory in files you can read.** Each bot's notes live in Markdown, where you can inspect and edit them. [Memory store](server/memory-store.ts)
-- **Choose what each bot can do.** Set its permissions and respond to approval requests in the conversation. [Tool policy](server/agent-tool-policy.ts) · [Approval levels](docs/approval-levels.md)
-- **Put repeat work on a schedule.** Routines start tasks once or on a recurring schedule and keep a result for each run. [Routines](server/routines.ts)
-- **Work with a colleague across installations.** Connect through Tailscale and explicitly share selected bots; each owner's accounts and task execution stay on their own machine. [Collaboration service](server/collaboration-service.ts) · [Shared execution](docs/verification/shared-execution.md)
+Hattera brings conversations, agents and their tools into one workspace. It runs as a desktop app or as a local web workspace started from the CLI.
+
+| Part of Hattera | What it does |
+| --- | --- |
+| **Bots and threads** | Give each bot a model, provider account, instructions, memory and permissions. Talk to it in its own threads. |
+| **Groups and Chief of Staff** | Bring selected bots into a group, or have a Chief delegate to permitted teammates and return their results. |
+| **Providers** | Configure supported engines and API providers, including Claude Code, Codex and OpenCode. Model and tool support differ by adapter. |
+| **Memory** | Keep bot notes as inspectable, editable Markdown, with topic files for deeper context. |
+| **Tools and skills** | Connect MCP servers, enable skills per bot and handle supported tool approval requests in the conversation. |
+| **Routines** | Schedule a task once or repeatedly, with a separate result for each run. The runtime must be running. |
+| **Data and files** | Attach files, preview supported text documents, and work with SQL, tables and charts in the Data workspace. |
+| **Browser and computer** | Use the built-in browser and configured computer surfaces where available and permitted. |
+| **Voice** | Configure spoken replies and voice notes for bots with the corresponding voice setup. |
+| **Private collaboration** | Connect installations through Tailscale and explicitly share selected bots. Each owner's accounts and execution stay on their own machine. |
+
+See [provider coverage](docs/verification/provider-coverage.md), [memory](docs/memory.md), [custom MCP servers](docs/custom-mcp-servers.md), [schedules](docs/routine-schedules.md), [approval levels](docs/approval-levels.md) and [shared execution](docs/verification/shared-execution.md).
 
 ## Get started
 
@@ -42,24 +52,18 @@ npm exec --yes --package=hattera@2.0.0 -- hattera stop
 ## Try this first
 
 1. Connect a model provider in **Model providers and accounts**.
-2. Create a bot, select its model, and set its workspace and permissions.
-3. Point its workspace at a repository you want to understand. Open a thread and send:
+2. Create a bot, choose its model, and set its instructions and permissions.
+3. Open a thread and send a message, for example:
 
-   > Read this repository and explain what it does, where the main entry points are, and how to run its tests. Cite the files you used. Don't change anything.
+   > Help me plan my week. Ask me what I need to get done, then organize it into a short list of priorities.
 
-4. Watch the bot inspect files and return a map of the project with file references. If it asks to use a tool, review the request in the thread.
-5. When you need a second opinion, set up a Chief of Staff and permitted teammates. Ask the Chief to have one bot investigate while another reviews the findings.
-
-For a worked example, [watch the coding-team tutorial](docs/demos/hattera-tutorial/README.md). It shows a sample bug fix and a separate review, with the recording's limitations documented alongside it.
+4. Continue the conversation in the same thread. Review any tool requests that need your decision.
+5. Explore **Tasks & routines** to schedule a recurring task, or create a group to talk with selected bots together.
 
 ## Visual tour
 
 <details>
 <summary>See the workspace, model picker and shared group</summary>
-
-**A bot of your own** — a conversation alongside its editable agent profile.
-
-![Bot conversation and agent profile](docs/screenshots/agent-profile-desktop.png)
 
 **Pick a model** — the model picker beside a bot conversation.
 
@@ -75,16 +79,22 @@ These are repository captures from earlier builds; labels and layout can differ 
 
 ## How it works
 
-You talk to one bot; it can send work to several teammates in parallel and bring their results back in one answer.
+Talk to a bot in a thread or gather bots in a group. A Chief can delegate work to permitted teammates; bots use their own memory and configured tools.
 
 ```mermaid
 flowchart LR
-    You -->|task| Chief[Chief of Staff]
-    Chief -->|assignment| Builder[Builder bot]
-    Chief -->|assignment| Reviewer[Reviewer bot]
-    Builder -->|result| Chief
-    Reviewer -->|result| Chief
-    Chief -->|combined response| You
+    Person[You] --> Thread[Conversation thread]
+    Person --> Group[Group chat]
+    Thread --> Bot[Bot]
+    Thread --> Chief[Chief of Staff]
+    Group --> Bot
+    Group --> Chief
+    Chief -->|delegates to| Teammates[Permitted teammates]
+    Teammates -->|results| Chief
+    Bot --> Memory[Its memory files]
+    Bot --> Tools[Its tools and skills]
+    Teammates --> TeamMemory[Their memory files]
+    Teammates --> TeamTools[Their tools and skills]
 ```
 
 | Part | What it does |
