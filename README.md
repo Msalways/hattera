@@ -27,22 +27,20 @@ npm exec --yes --package=hattera@2.0.0 -- hattera stop
 
 [![npm version](https://img.shields.io/npm/v/hattera)](https://www.npmjs.com/package/hattera) [![License: MIT and third-party](https://img.shields.io/badge/license-MIT%20%2B%20third--party-blue)](#license)
 
-[Why Hattera](#how-hattera-is-different) · [What it can do](#what-is-hattera) · [Try a first task](#try-this-first) · [Visual tour](#visual-tour) · [Explore](#explore)
+[How Hattera is different](#how-hattera-is-different) · [What it's good at](#what-its-good-at) · [What's inside](#whats-inside) · [Try this first](#try-this-first) · [How it works](#how-it-works) · [Visual tour](#visual-tour) · [Architecture and development](#architecture-and-development)
 
 <img src="docs/screenshots/agent-profile-desktop.png" width="640" alt="Hattera workspace with a bot conversation and agent profile">
 
-*A bot conversation and its profile, shown in a repository capture from an earlier build.*
+*A bot conversation and its profile.*
 
 ## How Hattera is different
 
-These are common starting points, not rules for every tool in a category.
-
 | If you know… | Hattera brings together… |
 | --- | --- |
-| **Single-agent coding CLIs**, usually centered on one terminal session | Multiple persistent bots in one workspace, each with its own model, account, instructions, memory and permissions. Hattera works with existing engines such as Claude Code, Codex and OpenCode. |
-| **Agent frameworks and SDKs**, which provide building blocks for an app | A desktop or local web app with conversations, groups, tools, memory and a Chief of Staff that can delegate to permitted teammates and return their results. |
-| **Hosted assistant chat apps**, often organized around one assistant or provider | Bots configured with different supported providers and models, their own Markdown memory and group conversations in a local-first workspace. |
-| **Workflow and automation tools**, often organized around scheduled workflows | Conversational bots with their own context and permissions, plus routines for scheduled work and results in Hattera. |
+| **Single-agent coding CLIs**, centered on a terminal session | Multiple persistent bots in one workspace, each with its own model, account, instructions, memory and permissions. Hattera works with existing engines such as Claude Code, Codex and OpenCode. |
+| **Agent frameworks and SDKs** | A desktop or local web app with conversations, groups, tools, memory and a Chief of Staff that can delegate to permitted teammates and return their results. |
+| **Hosted assistant chat apps**, organized around an assistant or provider | Bots configured with different supported providers and models, their own Markdown memory and group conversations in a local-first workspace. |
+| **Workflow and automation tools**, organized around scheduled workflows | Conversational bots with their own context and permissions, plus routines for scheduled work and results in Hattera. |
 
 The local runtime stores its workspace on your machine and runs its locally configured processes there. A cloud model provider still receives the data sent to it; a shared bot's work runs on its owner's installation. [Shared execution](docs/verification/shared-execution.md)
 
@@ -55,7 +53,7 @@ The local runtime stores its workspace on your machine and runs its locally conf
 - **Research with your materials:** attach files, preview supported text documents and use the Data workspace for SQL, tables and charts.
 - **Working with a colleague:** share a selected bot across installations over Tailscale; its account credentials stay with its owner.
 
-## What is Hattera?
+## What's inside
 
 Hattera brings conversations, agents and their tools into one workspace. It runs as a desktop app or as a local web workspace started from the CLI.
 
@@ -63,44 +61,27 @@ Hattera brings conversations, agents and their tools into one workspace. It runs
 | --- | --- |
 | **Bots and threads** | Give each bot a model, provider account, instructions, memory and permissions. Talk to it in its own threads. |
 | **Groups and Chief of Staff** | Bring selected bots into a group, or have a Chief delegate to permitted teammates and return their results. |
-| **Providers** | Configure supported engines and API providers, including Claude Code, Codex and OpenCode. Model and tool support differ by adapter. |
+| **Providers** | Configure supported engines and API providers, including Claude Code, Codex and OpenCode. |
 | **Memory** | Keep bot notes as inspectable, editable Markdown, with topic files for deeper context. |
 | **Tools and skills** | Connect MCP servers, enable skills per bot and handle supported tool approval requests in the conversation. |
 | **Routines** | Schedule a task once or repeatedly, with a separate result for each run. The runtime must be running. |
 | **Data and files** | Attach files, preview supported text documents, and work with SQL, tables and charts in the Data workspace. |
-| **Browser and computer** | Use the built-in browser and configured computer surfaces where available and permitted. |
-| **Voice** | Configure spoken replies and voice notes for bots with the corresponding voice setup. |
+| **Browser and computer** | Use the built-in browser and configured computer surfaces. |
+| **Voice** | Configure spoken replies and voice notes for bots. |
 | **Private collaboration** | Connect installations through Tailscale and explicitly share selected bots. Each owner's accounts and execution stay on their own machine. |
 
-See [provider coverage](docs/verification/provider-coverage.md), [memory](docs/memory.md), [custom MCP servers](docs/custom-mcp-servers.md), [schedules](docs/routine-schedules.md), [approval levels](docs/approval-levels.md) and [shared execution](docs/verification/shared-execution.md).
+Docs: [providers](docs/verification/provider-coverage.md) · [memory](docs/memory.md) · [MCP servers](docs/custom-mcp-servers.md) · [schedules](docs/routine-schedules.md) · [approvals](docs/approval-levels.md) · [shared execution](docs/verification/shared-execution.md).
 
 ## Try this first
 
-1. Connect a model provider in **Model providers and accounts**.
-2. Create a bot, choose its model, and set its instructions and permissions.
-3. Open a thread and send a message, for example:
+1. Connect two model providers in **Model providers and accounts**.
+2. Create two bots and select a different configured model for each.
+3. Create a group with both bots and set its default responder to **Everyone responds**.
+4. Send the group a question, for example:
 
-   > Help me plan my week. Ask me what I need to get done, then organize it into a short list of priorities.
+   > Compare two ways to structure a personal budget spreadsheet and recommend one.
 
-4. Continue the conversation in the same thread. Review any tool requests that need your decision.
-5. Explore **Tasks & routines** to schedule a recurring task, or create a group to talk with selected bots together.
-
-## Visual tour
-
-<details>
-<summary>See the workspace, model picker and shared group</summary>
-
-**Pick a model** — the model picker beside a bot conversation.
-
-![Model picker in a bot conversation](docs/screenshots/docs-model-picker.png)
-
-**Work across installations** — a recorded shared-group result on three isolated installations. The demo uses simulated Tailscale transport; select the image to watch it.
-
-[![Shared group across three installations](docs/demos/three-cli-team.jpg)](docs/demos/three-cli-team.mp4)
-
-These are repository captures from earlier builds; labels and layout can differ from the current interface.
-
-</details>
+5. Read both replies in the group. Continue with either bot, or add a Chief of Staff to the group and ask it to combine their perspectives.
 
 ## How it works
 
@@ -122,36 +103,29 @@ flowchart LR
     Teammates --> TeamTools[Their tools and skills]
 ```
 
-| Part | What it does |
-| --- | --- |
-| Bot | Keeps an identity, instructions, memory, model and tool permissions. |
-| Thread | Holds a conversation and its execution state. |
-| Chief of Staff | Assigns work to permitted teammates and receives their results. |
-| Group | Brings selected bots together in a shared conversation. |
-
-## Explore
+## Visual tour
 
 <details>
-<summary>Memory, tools and scheduled work</summary>
+<summary>See the model picker and shared group</summary>
 
-- Bot memory is stored as inspectable Markdown, with topic files for deeper notes. See [memory](docs/memory.md).
-- Connect supported MCP servers and choose which bots may use them. See [custom MCP servers](docs/custom-mcp-servers.md).
-- Create routines for one-time or recurring work; the runtime must be running for scheduled work to execute. See [schedule syntax](docs/routine-schedules.md).
-- Attach files and use the Data workspace for SQL, tables and charts. See the [Data engine](server/data/engine.ts).
+**Pick a model** — the model picker beside a bot conversation.
+
+![Model picker in a bot conversation](docs/screenshots/docs-model-picker.png)
+
+**Work across installations** — a recorded shared-group result on three isolated installations. The demo uses simulated Tailscale transport; select the image to watch it.
+
+[![Shared group across three installations](docs/demos/three-cli-team.jpg)](docs/demos/three-cli-team.mp4)
+
+These are repository captures from earlier builds; labels and layout can differ from the current interface.
 
 </details>
 
-<details>
-<summary>Providers and approvals</summary>
-
-Hattera connects to native agent engines and API providers. Installation, model options and permission behavior vary by adapter. See the [provider coverage](docs/verification/provider-coverage.md) and [approval levels](docs/approval-levels.md).
-
-</details>
+## Architecture and development
 
 <details>
-<summary>Architecture and development</summary>
+<summary>How the app is built</summary>
 
-The React interface communicates with a Node.js harness over HTTP and server-sent events. The harness manages provider processes, task coordination and persistence. See the [development guide](CONTRIBUTING.md) and [package scripts](package.json).
+The React interface communicates with a Node.js harness over HTTP and server-sent events. The harness manages provider processes, task coordination and persistence. Model options and permission behavior vary by adapter. See the [development guide](CONTRIBUTING.md) and [package scripts](package.json).
 
 </details>
 
