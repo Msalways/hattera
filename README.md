@@ -1,18 +1,37 @@
-<p align="center"><img src="public/hattera-mark.svg" width="72" alt="Hattera logo"></p>
+<h1><img src="public/hattera-mark.svg" width="40" alt=""> Hattera</h1>
 
-# Hattera
+**Your own workspace for a team of AI agents.**
 
-**One workspace for your personal agents and the work you give them.**
+Run a local-first app that brings Claude Code, Codex, OpenCode and other supported providers together. Each bot has its own model, Markdown memory and permissions; a coordinating bot can delegate work and return the results to your conversation.
 
-Hattera is a local-first workspace for personal AI agents. Each bot has its own model, instructions, memory and permissions, and you can talk to it in a thread or bring bots together in a group. A Chief of Staff can coordinate permitted teammates and return their results to the conversation that asked.
+Use Hattera to research your files, get different models' perspectives, and schedule recurring tasks.
+
+## Get started
+
+With Node.js 24 or later and npm, start the local web workspace:
+
+```sh
+npm exec --yes --package=hattera@2.0.0 -- hattera web --cli-only
+```
+
+Open the printed address and connect a model provider in the app. The runtime stays running after the command exits.
+
+<details>
+<summary>Stop the local runtime</summary>
+
+```sh
+npm exec --yes --package=hattera@2.0.0 -- hattera stop
+```
+
+</details>
 
 [![npm version](https://img.shields.io/npm/v/hattera)](https://www.npmjs.com/package/hattera) [![License: MIT and third-party](https://img.shields.io/badge/license-MIT%20%2B%20third--party-blue)](#license)
 
-![Hattera workspace with a bot conversation and agent profile](docs/screenshots/agent-profile-desktop.png)
+[Why Hattera](#how-hattera-is-different) · [What it can do](#what-is-hattera) · [Try a first task](#try-this-first) · [Visual tour](#visual-tour) · [Explore](#explore)
+
+<img src="docs/screenshots/agent-profile-desktop.png" width="640" alt="Hattera workspace with a bot conversation and agent profile">
 
 *A bot conversation and its profile, shown in a repository capture from an earlier build.*
-
-[How it differs](#how-hattera-is-different) · [Good at](#what-its-good-at) · [What is Hattera](#what-is-hattera) · [Get started](#get-started) · [Visual tour](#visual-tour) · [Explore](#explore)
 
 ## How Hattera is different
 
@@ -54,22 +73,6 @@ Hattera brings conversations, agents and their tools into one workspace. It runs
 | **Private collaboration** | Connect installations through Tailscale and explicitly share selected bots. Each owner's accounts and execution stay on their own machine. |
 
 See [provider coverage](docs/verification/provider-coverage.md), [memory](docs/memory.md), [custom MCP servers](docs/custom-mcp-servers.md), [schedules](docs/routine-schedules.md), [approval levels](docs/approval-levels.md) and [shared execution](docs/verification/shared-execution.md).
-
-## Get started
-
-You need Node.js 24 or later and npm. Start the local web workspace:
-
-```sh
-npm exec --yes --package=hattera@2.0.0 -- hattera web --cli-only
-```
-
-Open the address printed in the terminal. The runtime stays running after the command exits. Connect a model provider in the app before asking a bot to work.
-
-To stop the runtime:
-
-```sh
-npm exec --yes --package=hattera@2.0.0 -- hattera stop
-```
 
 ## Try this first
 
