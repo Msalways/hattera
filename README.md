@@ -6,8 +6,7 @@
 
 <p><strong>Your own workspace for a team of AI agents.</strong></p>
 
-<p>Run a local-first app that brings Claude Code, Codex, OpenCode and other supported providers together.<br>
-Each bot has its own model, Markdown memory and permissions; a coordinating bot can delegate work and return the results to your conversation.</p>
+<p>Run a local-first app that brings Claude Code, Codex, OpenCode and other supported providers together. Each bot has its own model, Markdown memory and permissions; a coordinating bot can delegate work and return the results to your conversation.</p>
 
 <p>Use Hattera to research your files, get different models' perspectives, and schedule recurring tasks.</p>
 
