@@ -1,10 +1,25 @@
-<h1><img src="public/hattera-mark.svg" width="40" alt=""> Hattera</h1>
+<div align="center">
 
-**Your own workspace for a team of AI agents.**
+<img src="public/hattera-mark.svg" width="72" alt="Hattera logo">
 
-Run a local-first app that brings Claude Code, Codex, OpenCode and other supported providers together. Each bot has its own model, Markdown memory and permissions; a coordinating bot can delegate work and return the results to your conversation.
+<h1>Hattera</h1>
 
-Use Hattera to research your files, get different models' perspectives, and schedule recurring tasks.
+<p><strong>Your own workspace for a team of AI agents.</strong></p>
+
+<p>Run a local-first app that brings Claude Code, Codex, OpenCode and other supported providers together.<br>
+Each bot has its own model, Markdown memory and permissions; a coordinating bot can delegate work and return the results to your conversation.</p>
+
+<p>Use Hattera to research your files, get different models' perspectives, and schedule recurring tasks.</p>
+
+[![npm version](https://img.shields.io/npm/v/hattera)](https://www.npmjs.com/package/hattera) [![License: MIT and third-party](https://img.shields.io/badge/license-MIT%20%2B%20third--party-blue)](#license)
+
+[How Hattera is different](#how-hattera-is-different) · [What it's good at](#what-its-good-at) · [What's inside](#whats-inside) · [Try this first](#try-this-first) · [How it works](#how-it-works) · [Visual tour](#visual-tour) · [Architecture and development](#architecture-and-development)
+
+<img src="docs/screenshots/agent-profile-desktop.png" width="720" alt="Hattera workspace with a bot conversation and agent profile">
+
+<sub>A bot conversation and its profile.</sub>
+
+</div>
 
 ## Get started
 
@@ -24,14 +39,6 @@ npm exec --yes --package=hattera@2.0.0 -- hattera stop
 ```
 
 </details>
-
-[![npm version](https://img.shields.io/npm/v/hattera)](https://www.npmjs.com/package/hattera) [![License: MIT and third-party](https://img.shields.io/badge/license-MIT%20%2B%20third--party-blue)](#license)
-
-[How Hattera is different](#how-hattera-is-different) · [What it's good at](#what-its-good-at) · [What's inside](#whats-inside) · [Try this first](#try-this-first) · [How it works](#how-it-works) · [Visual tour](#visual-tour) · [Architecture and development](#architecture-and-development)
-
-<img src="docs/screenshots/agent-profile-desktop.png" width="640" alt="Hattera workspace with a bot conversation and agent profile">
-
-*A bot conversation and its profile.*
 
 ## How Hattera is different
 
@@ -110,11 +117,11 @@ flowchart LR
 
 **Pick a model** — the model picker beside a bot conversation.
 
-![Model picker in a bot conversation](docs/screenshots/docs-model-picker.png)
+<p align="center"><img src="docs/screenshots/docs-model-picker.png" width="720" alt="Model picker in a bot conversation"></p>
 
 **Work across installations** — a recorded shared-group result on three isolated installations. The demo uses simulated Tailscale transport; select the image to watch it.
 
-[![Shared group across three installations](docs/demos/three-cli-team.jpg)](docs/demos/three-cli-team.mp4)
+<p align="center"><a href="docs/demos/three-cli-team.mp4"><img src="docs/demos/three-cli-team.jpg" width="720" alt="Shared group across three installations"></a></p>
 
 These are repository captures from earlier builds; labels and layout can differ from the current interface.
 
