@@ -1,0 +1,97 @@
+// @vitest-environment happy-dom
+// SV-04: the Changes tab. Turns newest first with +n -m per file, a file's
+// diff on click, Undo with a confirmation that restores or says it changed
+// since, and an edit line's View landing on its file. Only fetch is substituted.
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChangesResponse } from "../../../shared/api/changes";
+import { changedFileFor, type ChangesState } from "@/state/changes";
+import { BotEditorStore, initialState, type AppState, type Bot, type useStore } from "@/state/store";
+import { ChangesTab } from "./ChangesTab";
+
+let root: Root;
+let host: HTMLDivElement;
+const network = vi.fn<typeof fetch>();
+const bot = { id: "pepper", threadId: "t1", name: "Pepper", messages: [], modelSelection: { instanceId: "x", model: "m" } } as unknown as Bot;
+const file = (path: string, added = 1, removed = 1) => ({ path, status: "changed" as const, added, removed, binary: false, undoable: true });
+const tracked: ChangesResponse = {
+  tracked: true, folder: "/Users/me/shop",
+  turns: [
+    { turnId: "turn-2", at: 2_000, files: [file("src/total.ts", 1, 1), { ...file("logo.png", 0, 0), status: "added", binary: true }] },
+    { turnId: "turn-1", at: 1_000, files: [file("README.md", 3, 0)] },
+  ],
+};
+const settle = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 20)); }); };
+const reload = vi.fn();
+
+function mount(state: ChangesState, app: Partial<AppState> = {}) {
+  const value = { state: { ...initialState, ...app }, dispatch: vi.fn() } as unknown as ReturnType<typeof useStore>;
+  return act(() => root.render(createElement(BotEditorStore, { value, children: createElement(ChangesTab, { bot, state, reload }) })));
+}
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("fetch", network);
+  network.mockReset();
+  reload.mockReset();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
+
+describe("Changes tab", () => {
+  it("says why a thread without a project folder has none", async () => {
+    await mount({ status: "ready", changes: { tracked: false, reason: "no_project_folder", turns: [] } });
+    expect(host.textContent).toContain("Pepper works in its own private folder in this chat");
+  });
+
+  it("lists turns newest first, each file with +n -m, and shows a file's diff on click", async () => {
+    network.mockImplementation(async () => new Response(JSON.stringify({ path: "src/total.ts", diff: "diff --git a/src/total.ts b/src/total.ts\n@@ -1 +1 @@\n-a\n+b\n", truncated: false, binary: false })));
+    await mount({ status: "ready", changes: tracked });
+    expect([...host.querySelectorAll("[data-changes-turn]")].map((turn) => turn.getAttribute("data-changes-turn"))).toEqual(["turn-2", "turn-1"]);
+    const row = host.querySelector('[data-changes-file="src/total.ts"]')!;
+    expect(row.textContent).toContain("+1 -1");
+    expect(host.querySelector('[data-changes-file="logo.png"]')!.textContent).toContain("binary");
+    await act(() => (row.querySelector("button") as HTMLButtonElement).click());
+    await vi.waitFor(async () => { await settle(); expect(host.querySelector("[data-changes-diff]")).not.toBeNull(); });
+    expect(String(network.mock.calls[0]![0])).toBe("/api/threads/t1/changes/turn-2/diff?path=src%2Ftotal.ts");
+    const lines = [...host.querySelectorAll("[data-changes-diff] span")].map((line) => [line.textContent, line.className.includes("bg-success/10") ? "+" : line.className.includes("bg-danger/10") ? "-" : " "]);
+    expect(lines).toEqual([["@@ -1 +1 @@", " "], ["-a", "-"], ["+b", "+"]]);
+  });
+
+  it("undoes a file after confirming, and says when it changed since", async () => {
+    network.mockImplementation(async (url, init) => {
+      if (String(url).includes("/diff")) return new Response(JSON.stringify({ path: "src/total.ts", diff: "@@ -1 +1 @@\n-a\n+b\n", truncated: false, binary: false }));
+      const body = JSON.parse(String(init?.body)) as { path?: string };
+      return body.path
+        ? new Response(JSON.stringify({ restored: [body.path] }))
+        : new Response(JSON.stringify({ error: "changed since; open in Changes", code: "changed_since", changed: ["src/total.ts"] }), { status: 409 });
+    });
+    await mount({ status: "ready", changes: tracked });
+    await act(() => (host.querySelector('[data-changes-file="src/total.ts"] button') as HTMLButtonElement).click());
+    await vi.waitFor(async () => { await settle(); expect(host.querySelector("[data-changes-diff]")).not.toBeNull(); });
+    const undoFile = [...host.querySelectorAll("button")].find((button) => button.textContent === "Undo this file")!;
+    await act(() => undoFile.click());
+    expect(document.body.textContent).toContain("Undo the changes to src/total.ts?");
+    const confirm = [...document.querySelectorAll("button")].find((button) => button.textContent === "Undo")!;
+    await act(() => confirm.click());
+    await vi.waitFor(async () => { await settle(); expect(host.querySelector('[role="status"]')?.textContent).toBe("Undid the changes to src/total.ts."); });
+    const post = network.mock.calls.find(([, init]) => init?.method === "POST")!;
+    expect(String(post[0])).toBe("/api/threads/t1/changes/turn-2/undo");
+    expect(reload).toHaveBeenCalled();
+
+    await act(() => ([...host.querySelectorAll("button")].find((button) => button.textContent === "Undo turn") as HTMLButtonElement).click());
+    await act(() => ([...document.querySelectorAll("button")].find((button) => button.textContent === "Undo") as HTMLButtonElement).click());
+    await vi.waitFor(async () => { await settle(); expect(host.querySelector('[role="alert"]')?.textContent).toContain("Changed since that turn, so nothing was undone."); });
+  });
+
+  it("opens the file an edit line's View names, newest turn first", async () => {
+    network.mockImplementation(async () => new Response(JSON.stringify({ path: "src/total.ts", diff: "@@ -1 +1 @@\n-a\n+b\n", truncated: false, binary: false })));
+    await mount({ status: "ready", changes: tracked }, { changesFocus: { threadId: "t1", path: "/Users/me/shop/src/./total.ts", at: 5 } });
+    await vi.waitFor(async () => { await settle(); expect(host.querySelector("[data-changes-focused]")?.getAttribute("data-changes-file")).toBe("src/total.ts"); });
+    expect(changedFileFor(tracked, "README.md")).toEqual({ turnId: "turn-1", path: "README.md" });
+    expect(changedFileFor(tracked, "/Users/me/shop/src")).toBeNull();
+  });
+});

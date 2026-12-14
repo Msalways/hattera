@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolEvent } from "../../shared/tool-events";
 import type { Message } from "@/state/store";
 import { ToolActivity } from "./ToolActivity";
-import { OpenSavedFileProvider, ToolEventsProvider } from "./ToolEvents";
+import { OpenChangedFileProvider, OpenSavedFileProvider, ToolEventsProvider } from "./ToolEvents";
 import { StatusActivityRow } from "./StatusActivityRow";
 import { CompactionChip } from "./DigestChip";
 
@@ -104,6 +104,18 @@ describe("event lines", () => {
     expect(card.getAttribute("aria-label")).toBe("Open boiler-email-draft.txt in the Library");
     act(() => card.click());
     expect(open).toHaveBeenCalledWith("library/boiler-email-draft.txt");
+  });
+
+  it("gives a finished edit a View that opens Changes on its file, in a bot's conversation (SV-04)", () => {
+    renderTurn();
+    expect(lines()[2]!.querySelector("[data-event-view]")).toBeNull();
+    const open = vi.fn();
+    act(() => root.render(createElement(OpenChangedFileProvider, { value: open }, createElement(ToolEventsProvider, { events: turn }, rowFor(turn[2]!, "Edit")))));
+    const view = host.querySelector<HTMLButtonElement>("[data-event-view]")!;
+    expect(view.textContent).toBe("View");
+    expect(view.getAttribute("aria-label")).toBe("View the change to src/total.ts in Changes");
+    act(() => view.click());
+    expect(open).toHaveBeenCalledWith("src/total.ts");
   });
 });
 

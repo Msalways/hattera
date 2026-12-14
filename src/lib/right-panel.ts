@@ -1,15 +1,24 @@
 // The right panel (UI-11): one panel beside a conversation, with tabs.
-// Details, Library and Computer in both modes; Changes and Terminal join
-// them in Code mode (UI-40, UI-41), so their slots are reserved here and
-// Cmd 4 and Cmd 5 already point at them. The tab is part of the URL
-// (?panel=details); the width is this device's preference.
+// Details, Library and Computer in both modes. Changes (SV-04) is the fourth
+// in both, shown in the strip only when the thread works in a project folder
+// (panelStripTabs); Cmd 4 opens it either way, and the tab then says why it
+// has nothing. Terminal joins in Code mode (UI-41), so its slot and Cmd 5 are
+// reserved here. The tab is part of the URL (?panel=details); the width is
+// this device's preference.
 
 export const PANEL_TABS = ["details", "library", "computer", "changes", "terminal"] as const;
 export type PanelTab = (typeof PANEL_TABS)[number];
 
 /** The tabs a mode shows, in shortcut order. */
 export function panelTabsFor(mode: "personal" | "code"): readonly PanelTab[] {
-  return mode === "code" ? PANEL_TABS : PANEL_TABS.slice(0, 3);
+  return mode === "code" ? PANEL_TABS : PANEL_TABS.slice(0, 4);
+}
+
+/** The tabs the strip shows: Changes only for a thread whose folder is a
+ * project folder, or while it is the open tab (Cmd 4, an edit's View), so
+ * it can say why it is empty. */
+export function panelStripTabs(mode: "personal" | "code", open: PanelTab, changesTracked: boolean): readonly PanelTab[] {
+  return panelTabsFor(mode).filter((tab) => tab !== "changes" || changesTracked || open === "changes");
 }
 
 export function isPanelTab(value: unknown): value is PanelTab {

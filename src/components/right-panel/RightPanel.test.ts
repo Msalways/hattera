@@ -16,6 +16,11 @@ vi.mock("@/components/DesktopCapabilities", async (importOriginal) => ({
 }));
 vi.mock("./DetailsTab", () => ({ DetailsTab: () => createElement("p", null, "details body") }));
 vi.mock("./LibraryTab", () => ({ LibraryTab: () => createElement("p", null, "library body") }));
+vi.mock("./ChangesTab", () => ({ ChangesTab: () => createElement("p", null, "changes body") }));
+const changes = vi.hoisted(() => ({ tracked: false }));
+vi.mock("@/state/changes", () => ({
+  useThreadChanges: () => ({ state: { status: "ready", changes: { tracked: changes.tracked, turns: [] } }, reload: () => {} }),
+}));
 vi.mock("@/components/lazy-screens", () => ({
   ComputerPanel: () => createElement("p", null, "computer body"),
   RemoteDesktopPanel: () => createElement("p", null, "remote computer body"),
@@ -47,6 +52,17 @@ describe("right panel", () => {
     expect(render({ panelTab: "library" }).html).toContain("library body");
     expect(render({ panelTab: "computer" }).html).toContain("computer body");
     expect(render({ panelTab: "computer" }, true).html).toContain("remote computer body");
+  });
+
+  it("shows Changes fourth for a thread in a project folder, and hides it otherwise unless it is open", () => {
+    changes.tracked = true;
+    expect(tabsIn(render({ panelTab: "details" }).html)).toEqual(["details", "library", "computer", "changes"]);
+    changes.tracked = false;
+    expect(tabsIn(render({ panelTab: "details" }).html)).toEqual(["details", "library", "computer"]);
+    // Cmd 4 or an edit's View opened it: it shows, and its body says why it is empty.
+    const opened = render({ panelTab: "changes" }).html;
+    expect(tabsIn(opened)).toEqual(["details", "library", "computer", "changes"]);
+    expect(opened).toContain("changes body");
   });
 
   it("opens Details for a Code mode tab while every panel is a Personal one", () => {
@@ -87,9 +103,10 @@ describe("panel tab shortcuts", () => {
     expect(panelTabForShortcut(key("3"), true)).toBe("computer");
   });
 
-  it("leaves the digits to bot jumps with the panel closed, and 4 and 5 to Code mode", () => {
+  it("opens Changes with Cmd 4, leaves 5 to Code mode, and the digits to bot jumps with the panel closed", () => {
     expect(panelTabForShortcut(key("1"), false)).toBeNull();
-    expect(panelTabForShortcut(key("4"), true)).toBeNull();
+    expect(panelTabForShortcut(key("4"), true)).toBe("changes");
+    expect(panelTabForShortcut(key("5"), true)).toBeNull();
     expect(panelTabForShortcut(key("4"), true, "code")).toBe("changes");
     expect(panelTabForShortcut(key("5"), true, "code")).toBe("terminal");
     expect(panelTabForShortcut(key("1", { shiftKey: true }), true)).toBeNull();

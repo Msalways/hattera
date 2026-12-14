@@ -20,12 +20,14 @@ import { useCaptionChrome } from "@/components/DesktopCapabilities";
 import { ComputerPanel, RemoteDesktopPanel } from "@/components/lazy-screens";
 import { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from "@/components/computer-panel/panel-types";
 import { usePanelResize } from "@/components/computer-panel/usePanelResize";
-import { panelTabsFor, type PanelTab } from "@/lib/right-panel";
+import { panelStripTabs, panelTabsFor, type PanelTab } from "@/lib/right-panel";
+import { useThreadChanges } from "@/state/changes";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { DetailsTab } from "./DetailsTab";
 import { LibraryTab } from "./LibraryTab";
+import { ChangesTab } from "./ChangesTab";
 
 const TAB_META: Record<PanelTab, { icon: LucideIcon; label: LocaleKey }> = {
   details: { icon: Info, label: "panel.tab.details" },
@@ -46,10 +48,14 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace }: {
 }) {
   const { dispatch } = useStoreActions();
   const storedTab = useAppSelector((state) => state.panelTab);
-  // Code mode (UI-21) adds Changes and Terminal; until then every panel is
-  // a Personal one, and a URL naming those tabs opens Details.
-  const tabs = panelTabsFor("personal");
-  const tab = tabs.includes(storedTab) ? storedTab : tabs[0]!;
+  // Code mode (UI-21) adds Terminal; until then every panel is a Personal
+  // one, and a URL naming it opens Details. Changes shows in the strip for
+  // a project folder, or while it is open (it then says why it is empty).
+  const personal = panelTabsFor("personal");
+  const tab = personal.includes(storedTab) ? storedTab : personal[0]!;
+  const changes = useThreadChanges(bot.threadId);
+  const tracked = changes.state.status === "ready" && changes.state.changes.tracked;
+  const tabs = panelStripTabs("personal", tab, tracked);
   const { padClass, dragProps } = useCaptionChrome();
   const { panelWidth, onResizeStart, onResizeMove, onResizeEnd, separatorRef, separatorWidth, onSeparatorKeyDown } = usePanelResize();
   const id = useId();
@@ -174,6 +180,8 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace }: {
         >
           {tab === "details" ? (
             <DetailsTab key={`details:${bot.id}`} bot={bot} />
+          ) : tab === "changes" ? (
+            <ChangesTab key={`changes:${bot.threadId}`} bot={bot} state={changes.state} reload={changes.reload} />
           ) : tab === "library" ? (
             <LibraryTab key={`library:${bot.id}`} bot={bot} />
           ) : remoteClient ? (

@@ -9,7 +9,7 @@ import { allowedLabel, eventLine } from "@/lib/event-lines";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { DiffPreview } from "./ToolActivity";
-import { useOpenSavedFile } from "./ToolEvents";
+import { useOpenChangedFile, useOpenSavedFile } from "./ToolEvents";
 
 const ICONS: Record<ToolEventType, LucideIcon> = {
   read: FileText,
@@ -40,7 +40,7 @@ function Label({ children }: { children: string }) {
   return <div className="mb-1 text-[11px] font-medium text-ink-secondary">{children}</div>;
 }
 
-function Details({ event }: { event: ToolEvent }) {
+function Details({ event, openChanged }: { event: ToolEvent; openChanged: ((path: string) => void) | null }) {
   switch (event.type) {
     case "command":
       return (
@@ -61,6 +61,17 @@ function Details({ event }: { event: ToolEvent }) {
       ]);
       return (
         <>
+          {openChanged && event.status === "done" && (
+            <button
+              type="button"
+              data-event-view
+              onClick={() => openChanged(event.path)}
+              aria-label={t("eventLine.viewInChangesAria", { path: event.path })}
+              className="rounded-md px-2 py-1 text-[12px] font-medium text-accent-text hover:bg-raised focus-visible:outline-2 focus-visible:outline-accent"
+            >
+              {t("eventLine.view")}
+            </button>
+          )}
           {diff.length ? <DiffPreview lines={diff} /> : <p>{t("toolRow.diffUnavailable")}</p>}
           {event.hunksCut && <p>{t("eventLine.moreChanges")}</p>}
           {event.otherPaths?.length ? <Pre>{[event.path, ...event.otherPaths].join("\n")}</Pre> : null}
@@ -107,6 +118,8 @@ function FileCard({ event }: { event: ToolEvent & { type: "file_saved" } }) {
 
 export function EventLine({ event }: { event: ToolEvent }) {
   const [open, setOpen] = useState(false);
+  // An edit's View opens the Changes tab on its file, in a bot's chat (SV-04).
+  const openChanged = useOpenChangedFile();
   if (event.type === "file_saved" && event.status === "done") return <FileCard event={event} />;
   const line = eventLine(event);
   const allowed = allowedLabel(event);
@@ -147,7 +160,7 @@ export function EventLine({ event }: { event: ToolEvent }) {
         <ChevronRight size={12} aria-hidden="true" className="shrink-0 opacity-0 touch:opacity-50 group-hover/event:opacity-50 group-open/event:rotate-90 group-open/event:opacity-50 group-focus-within/event:opacity-50 rtl:rotate-180" />
       </summary>
       <div data-event-details className="mb-1.5 ms-8 mt-1 space-y-2 text-[12px] text-ink-secondary">
-        <Details event={event} />
+        <Details event={event} openChanged={openChanged} />
       </div>
     </details>
   );
