@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SelectableInstance } from "../default-model-selection.ts";
+import type { EngineCapability } from "../../shared/routing.ts";
 import { engineCapability } from "./capabilities.ts";
 import { checkRedo, routeSelection, type DelegateRequest } from "./delegate.ts";
 import { avoidedBy, createRunWaiter, failureAction, type Timers } from "./failures.ts";
@@ -40,10 +41,10 @@ describe("the failure-to-action table (P1-16)", () => {
     expect(act("auth", ok, false)).toEqual({ kind: "report", reason: "no-role" });
   });
 
-  it("rules out the accounts and entries earlier attempts failed on", () => {
+  it("rules out the accounts and entries earlier attempts failed on; a sign-in failure rules out only the account's keyed models", () => {
     const run = (instanceId: string, model: string, failureClass: string | null) => ({ failureClass, requested: { instanceId, model, frozen: true as const } });
     expect(avoidedBy([run("acct-a", "m", "auth"), run("acct-b", "m", "unknown_model"), run("acct-c", "m", "quota"), run("acct-d", "m", "engine_startup"), run("acct-e", "m", null)]))
-      .toEqual({ accounts: ["acct-a", "acct-d"], entries: [{ instanceId: "acct-b", model: "m", variant: "" }] });
+      .toEqual({ accounts: ["acct-d"], keyedAccounts: ["acct-a"], entries: [{ instanceId: "acct-b", model: "m", variant: "" }] });
   });
 
   it("resumes a waiting run once, at its reset", () => {
@@ -81,19 +82,23 @@ const keyOf = (instanceId: string) => ({ instanceId, model: "model-x", variant: 
 function spineWithPool(): RoutingSpine {
   const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-failures-")), appVersion: "1.2.3" });
   spine.pool.sync(engines);
-  spine.pool.patch({ entries: ACCOUNTS.map(({ instanceId, tier }) => ({ instanceId, model: "model-x", tier })) });
+  // The owner admits each account's model at its tier (S1 admission).
+  spine.pool.patch({ entries: ACCOUNTS.map(({ instanceId, tier }) => ({ instanceId, model: "model-x", tier, status: "in_pool" as const })) });
   return spine;
 }
 
 function world(spine: RoutingSpine): RouterWorld {
-  return { pool: spine.pool.list(engines), engines: engines.map((engine) => engineCapability(engine, null)), models: () => null, quota: spine.headroom, now: Date.now() };
+  // Engines that enforce permissions per call, with Ask and Approve for me:
+  // the builder writes, and a run may carry its approval mode (P2-23).
+  return { pool: spine.pool.list(engines), engines: engines.map((engine) => ({ ...engineCapability(engine, null), perCallEnforcement: true, approvalModes: ["ask", "auto"] as EngineCapability["approvalModes"] })),
+    models: () => null, quota: spine.headroom, now: Date.now() };
 }
 const roles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: [] });
 const builder = (spine: RoutingSpine) => spine.roles.get("builder", { chiefBotIds: [] })!;
 
 /** A builder run on `instanceId`, as the lead's delegate makes it, started. */
-function delegated(spine: RoutingSpine, instanceId: string, threadId: string, request: DelegateRequest = brief()) {
-  const decided = decide(world(spine), { role: builder(spine), pick: keyOf(instanceId), reason: "the test's pick", requestedBy: { kind: "lead", botId: "lead" } });
+function delegated(spine: RoutingSpine, instanceId: string, threadId: string, request: DelegateRequest = brief(), constraints: Parameters<typeof decide>[1]["constraints"] = undefined) {
+  const decided = decide(world(spine), { role: builder(spine), pick: keyOf(instanceId), reason: "the test's pick", requestedBy: { kind: "lead", botId: "lead" }, ...(constraints ? { constraints } : {}) });
   if (!decided.ok) throw new Error(decided.error);
   const decision = spine.routeDecisions.record(decided.decision);
   const run = spine.delegations.open({ botId: "worker", roleId: "builder", threadId, requested: { instanceId, model: "model-x" }, selectionSource: "lead", routeDecisionId: decision.id, request });
@@ -103,6 +108,22 @@ function delegated(spine: RoutingSpine, instanceId: string, threadId: string, re
 const failed = { ok: false, reply: "", failure: "Delegated turn did not finish" };
 
 describe("delegated run failures (P1-16)", () => {
+  it("a rerouted run keeps the run's approval mode and its role's writer rule (P2-23)", () => {
+    const spine = spineWithPool();
+    const run = delegated(spine, "acct-a", "thread-p23", brief(), { approvalMode: "auto" });
+    noteTurnError({ instanceId: "acct-a", threadId: "thread-p23", message: "You've hit your usage limit for this session.", resetsAt: Date.now() + 3 * 3_600_000 });
+    expect(settleDelegatedRun("thread-p23", failed)?.recovery).toEqual({ kind: "reroute", runId: run.id });
+    // acct-b cannot enforce permissions per call, so the only other standard
+    // entry is out for the builder: the reroute goes down a tier instead.
+    const view = world(spine);
+    const engines = view.engines.map((engine) => engine.instanceId === "acct-b" ? { ...engine, perCallEnforcement: false } : engine);
+    const planned = spine.delegations.planReroute(run.id, { ...view, engines }, roles(spine));
+    expect(planned.ok).toBe(true);
+    const plan = (planned as Extract<typeof planned, { ok: true }>).plan;
+    expect(plan.selection.instanceId).toBe("acct-c");
+    expect(plan.decision.constraints.approvalMode).toBe("auto");
+  });
+
   it("quota before progress, reset in 3 hours: a new run on another account; bot and thread models untouched; one recovery row of scope run", () => {
     const spine = spineWithPool();
     const run = delegated(spine, "acct-a", "thread-1");
@@ -220,10 +241,40 @@ describe("delegated run failures (P1-16)", () => {
     const reasoned = routeSelection(brief({ tier: "premium", previousRun: run.id, reason: "the split slices each need the whole schema in view" }), world(spine), roles(spine), lead, facts, redo.value);
     expect(reasoned).toMatchObject({ ok: true, value: { selection: { instanceId: "acct-p" } } });
     // A sharper brief on the default tier needs no reason; the new run is linked back.
-    expect(routeSelection(brief({ previousRun: run.id }), world(spine), roles(spine), lead, facts, redo.value).ok).toBe(true);
+    // too_big is no capability failure: the redo does not climb the ladder.
+    expect(routeSelection(brief({ previousRun: run.id }), world(spine), roles(spine), lead, facts, redo.value))
+      .toMatchObject({ ok: true, value: { decision: { profile: {}, chosen: { tier: "standard" }, reason: null } } });
     const again = spine.delegations.open({ botId: "worker", roleId: "builder", threadId: "thread-2", requested: { instanceId: "acct-b", model: "model-x" }, previousRunId: run.id });
     expect(again).toMatchObject({ previousRunId: run.id, rootRunId: run.rootRunId });
     expect(checkRedo("no-such-run", spine.runs).ok).toBe(false);
+  });
+
+  it("worker reports failed, a capability failure: the redo climbs one tier with the failure as its reason; further still needs the lead's (S1 ladder)", () => {
+    const spine = spineWithPool();
+    const lead = { botId: "lead" };
+    const failOn = (instanceId: string, threadId: string) => {
+      const run = delegated(spine, instanceId, threadId);
+      spine.delegations.submit(threadId, "worker", { status: "failed", summary: "The types would not line up.", artifacts: [], openQuestions: [], proposedSplit: [] });
+      settleDelegatedRun(threadId, { ok: true, reply: "", failure: "" });
+      expect(spine.runs.get(run.id)).toMatchObject({ status: "failed", failureClass: "worker_reported" });
+      const redo = checkRedo(run.id, spine.runs);
+      if (!redo.ok) throw new Error(redo.error);
+      return { run, redo: redo.value };
+    };
+    // From the cheapest tier: one step up, to the role's default.
+    const cheap = failOn("acct-c", "thread-1");
+    expect(routeSelection(brief({ previousRun: cheap.run.id }), world(spine), roles(spine), lead, facts, cheap.redo)).toMatchObject({ ok: true, value: {
+      decision: { profile: { tier: "standard" }, chosen: { tier: "standard" }, chosenBy: "router-top", reason: `escalation: run ${cheap.run.id} failed (worker_reported) on tier economy` },
+    } });
+    // Two steps up is the lead's own call, with its own reason.
+    expect(routeSelection(brief({ previousRun: cheap.run.id, tier: "premium" }), world(spine), roles(spine), lead, facts, cheap.redo)).toMatchObject({ ok: false });
+    // From the default tier: one step up is premium, with no reason from the lead.
+    const mid = failOn("acct-a", "thread-2");
+    expect(routeSelection(brief({ previousRun: mid.run.id }), world(spine), roles(spine), lead, facts, mid.redo)).toMatchObject({ ok: true, value: {
+      selection: { instanceId: "acct-p" }, decision: { profile: { tier: "premium" }, reason: `escalation: run ${mid.run.id} failed (worker_reported) on tier standard` },
+    } });
+    // The lead may stay on the failed tier instead.
+    expect(routeSelection(brief({ previousRun: mid.run.id, tier: "standard" }), world(spine), roles(spine), lead, facts, mid.redo)).toMatchObject({ ok: true, value: { decision: { chosen: { tier: "standard" } } } });
   });
 
   it("no candidate left: the run fails with no-candidate and the exclusion list, back to the lead", () => {

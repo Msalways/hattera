@@ -29,11 +29,11 @@ function open(): { hdb: Hdb; ledger: ModelChangeLedger; sessions: SessionModels 
 
 const entry = (instanceId: string, model: string, tier: string, overrides: Partial<PoolEntry> = {}): PoolEntry => ({
   instanceId, model, variant: "", vendor: `${instanceId}-vendor`, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
-  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, ...overrides,
+  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, ...overrides,
 });
 const capability = (instanceId: string): EngineCapability => ({
   instanceId, driverKind: `${instanceId}-driver`, vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null,
-  effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], images: true,
+  effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], perCallEnforcement: true, images: true,
   contextWindow: null, agentsMcp: true, place: "host", provenance: {},
 });
 function world(entries: PoolEntry[], prices: Record<string, ModelPrice> = {}): RouterWorld {
@@ -46,7 +46,7 @@ function world(entries: PoolEntry[], prices: Record<string, ModelPrice> = {}): R
   };
 }
 const role = (roleId: string, defaultTier: string, bots: string[] = []): RolePolicy => ({
-  roleId, defaultTier, allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots, botsSource: bots.length ? "owner" : "none",
+  roleId, defaultTier, writerClass: "none", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots, botsSource: bots.length ? "owner" : "none",
   source: "seed", updatedAt: 1,
 });
 

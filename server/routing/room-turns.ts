@@ -115,7 +115,7 @@ export function resolveRoomTurn(input: { override: LeadSelection | null; leadAsk
 export function checkOverride(selection: LeadSelection, pool: PoolResponse, facts: (instanceId: string, model: string) => EngineFacts | null): LeadSelection {
   const entry = pool.entries.find((candidate) => sameKey(candidate, selection));
   if (!entry || entry.status !== "in_pool") {
-    throw new RoomOverrideError(409, `${selectionText(selection)} is not in the model pool${entry ? ": the owner removed it" : ""}. Pick an in-pool model.`);
+    throw new RoomOverrideError(409, `${selectionText(selection)} is not in the model pool${entry ? entry.status === "offered" ? ": the owner has not admitted it yet" : ": the owner removed it" : ""}. Pick an in-pool model.`);
   }
   const found = facts(selection.instanceId, selection.model);
   if (selection.variant && !found?.variants.includes(selection.variant)) {

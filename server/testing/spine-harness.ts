@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect } from "vitest";
 
 import { removeTempDir, waitForExit } from "./cleanup.ts";
+import { admitOfferedModels } from "./pool-admission.ts";
 import { freePortBlock } from "./ports.ts";
 import { waitForServerReady } from "./server-ready.ts";
 
@@ -238,6 +239,8 @@ export async function startSpineHarness(options: {
       if (Date.now() > seeded) throw new Error(`the pool never held ${options.seededInstances} engines: ${JSON.stringify(await harness.pool())}`);
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
+    // The owner admits the fixture engines' models (S1 admission).
+    if (options.seededInstances > 0) await admitOfferedModels(base);
   } catch (error) {
     // The caller never gets the harness, so its afterAll cannot stop it.
     await harness.stop();

@@ -11,6 +11,7 @@
 // runtime.ts builds the handler once and calls it inside its /api/internal/
 // block, after the turn capability is checked, with that turn's capability
 // and its sender. Every runtime fact comes in through the deps.
+import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import type { RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import type { BotRecord, TaskRecord } from "../store.ts";
@@ -65,6 +66,12 @@ export interface DelegateInternalDeps<C extends DelegateCaller, O extends Delega
   owner(botId: string, threadId: string): O | null;
   /** The selection the lead's turn runs on in that conversation. */
   leadSelection(bot: BotRecord, threadId: string): ModelSelection | undefined;
+  /** The approval level a run `from` hands out from `threadId` will ask for
+   * (P2-23), before its engine is chosen: the router keeps the run on
+   * engines that have it. `target` is null when the bot is not known yet
+   * (route_preview by role): the level is then what the sender's own level
+   * guarantees, or undefined when nothing is known. */
+  runApprovalMode(from: BotRecord, threadId: string, target: BotRecord | null): ApprovalMode | undefined;
   roomThreads: Pick<RoomThreadHost, "records" | "roomOfThread">;
   /** The bots bound to the lead role. Throws when the roles cannot be read. */
   leadBots(): readonly string[];
@@ -99,7 +106,9 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const world = await deps.world(spine);
     const related = parsed.value.relatedRun ? relatedRunOf(parsed.value.relatedRun, spine.runs.get(parsed.value.relatedRun), world.pool) : null;
     if (related && !related.ok) return reply(409, { error: related.error });
-    const preview = previewRoute(world, deps.roles(spine), parsed.value, deps.leadSelection(from, caller.threadId), related?.value);
+    const target = parsed.value.toBotId ? deps.bot(parsed.value.toBotId) : null;
+    const preview = previewRoute(world, deps.roles(spine), parsed.value, deps.leadSelection(from, caller.threadId), related?.value,
+      deps.runApprovalMode(from, caller.threadId, target));
     return preview.ok ? reply(200, { text: preview.value }) : reply(409, { error: preview.error });
   }
 
@@ -143,7 +152,8 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const world = await deps.world(spine);
     const related = request.relatedRun ? relatedRunOf(request.relatedRun, spine.runs.get(request.relatedRun), world.pool) : null;
     if (related && !related.ok) return reply(409, { error: related.error });
-    const routed = routeSelection(request, world, deps.roles(spine), { botId: from.id, selection: deps.leadSelection(from, fromThreadId) }, deps.engineFacts, redo?.value, related?.value);
+    const routed = routeSelection(request, world, deps.roles(spine), { botId: from.id, selection: deps.leadSelection(from, fromThreadId) }, deps.engineFacts, redo?.value, related?.value,
+      deps.runApprovalMode(from, fromThreadId, target));
     if (!routed.ok) return reply(409, { error: routed.error });
     const selection = routed.value.selection;
     // Discovery can yield: the turn must still be live before anything is written.

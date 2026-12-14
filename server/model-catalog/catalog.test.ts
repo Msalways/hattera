@@ -9,6 +9,7 @@ import {
   MODELS_DEV_URL,
   ModelCatalogStore,
   catalogEntries,
+  catalogModelLookup,
   modelCatalogCachePath,
   type ModelCatalog,
   type ModelCatalogOptions,
@@ -393,5 +394,19 @@ describe("catalogEntries", () => {
     expect(entries.filter((entry) => entry.recommended !== undefined)).toHaveLength(13);
     for (const entry of entries) if (entry.doc) expect(entry.doc.startsWith("https://")).toBe(true);
     expect(entries.find((entry) => entry.id === "minimax")).toMatchObject({ npm: "@ai-sdk/openai-compatible", api: "https://api.minimax.io/v1" });
+  });
+});
+
+describe("model facts for routing (S1)", () => {
+  it("reads tools, reasoning and image input of a provider's model, and nothing for one the catalog lacks", () => {
+    const lookup = catalogModelLookup({ get: () => ({ origin: "snapshot", updatedAt: "2026-01-01T00:00:00Z", providers: { "vendor-a": {
+      id: "vendor-a", name: "A", env: [], models: {
+        seeing: { id: "seeing", name: "S", tool_call: true, reasoning: true, attachment: true, modalities: { input: ["text", "image"] } },
+        plain: { id: "plain", name: "P", tool_call: true, reasoning: false, attachment: false, modalities: { input: ["text"] } },
+      } } } }) });
+    expect(lookup("vendor-a", "seeing")).toEqual({ tools: true, reasoning: true, images: true });
+    expect(lookup("vendor-a", "plain")).toEqual({ tools: true, reasoning: false, images: false });
+    expect(lookup("vendor-a", "missing")).toBeUndefined();
+    expect(lookup("vendor-b", "seeing")).toBeUndefined();
   });
 });

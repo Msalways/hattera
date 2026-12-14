@@ -121,9 +121,10 @@ describe("GET /api/routing/health", () => {
 
     it("reports a migration that throws with the copy taken before migrating", async () => {
       const dataDir = mkdtempSync(join(tmpdir(), "omb-health-start-"));
-      // The database as an older build left it, then a column the last
-      // migration adds already there, so that migration throws.
-      openHdb({ dataDir, appVersion: "9.9.8", migrations: HDB_MIGRATIONS.slice(0, -1) }).close();
+      // The database as an older build left it, then a column the vendor
+      // source migration adds already there, so that migration throws.
+      const failing = HDB_MIGRATIONS.findIndex((migration) => migration.name === "0015_pool_vendor_source");
+      openHdb({ dataDir, appVersion: "9.9.8", migrations: HDB_MIGRATIONS.slice(0, failing) }).close();
       const db = new DatabaseSync(join(dataDir, "hattera.db"));
       db.exec("ALTER TABLE pool_entries ADD COLUMN vendor_source TEXT");
       db.close();
@@ -132,7 +133,7 @@ describe("GET /api/routing/health", () => {
       if (health.start.state !== "failed") throw new Error("not failed");
       expect(health.start.backupFile!.startsWith(join(dataDir, "backups"))).toBe(true);
       expect(existsSync(health.start.backupFile!)).toBe(true);
-      expect(health.start.reason).toContain(HDB_MIGRATIONS.at(-1)!.name);
+      expect(health.start.reason).toContain(HDB_MIGRATIONS[failing]!.name);
       expect(health.start.reason).toContain(health.start.backupFile!);
     });
 

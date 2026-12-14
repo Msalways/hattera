@@ -69,7 +69,7 @@ import { chooseReviewers } from "./lead-review/reviewers.ts";
 import { createLeadReviewRoutes } from "./routes/lead-review.ts";
 import type { LeadReviewNote } from "../shared/lead-review.ts";
 import { createRoomTrustedApproval, memberApprovals, roomApprovalMode, roomMemberLevel, roomTurnLevel } from "./room-approval.ts";
-import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, levelChangeVerdict } from "./auto-approve.ts";
+import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, delegatedRunApprovalMode, levelChangeVerdict } from "./auto-approve.ts";
 import { CommandAllowlistStore, commandAllowlistCandidate } from "./command-allowlist.ts";
 import type { CommandAllowlistCandidate, CommandAllowlistResponse } from "../shared/command-allowlist.ts";
 import { updateClaudeCli } from "./claude-update.ts";
@@ -582,6 +582,7 @@ import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing
 import type { Run } from "./routing/runs.ts";
 import type { EngineFacts, Recovery } from "./routing/delegate.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
+import { catalogModelLookup, ModelCatalogStore } from "./model-catalog/catalog.ts";
 import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
 import type { RouterWorld } from "./routing/router.ts";
 import type { LeadSelection } from "../shared/routing.ts";
@@ -723,6 +724,8 @@ import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
+import { createImportSetupRoutes } from "./routes/import-setup.ts";
+import { planImportSetup, type ImportSetupDeps } from "./import-setup.ts";
 import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-overrides.ts";
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
 import { roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
@@ -4765,14 +4768,27 @@ function peerReviewRequired(bot: BotRecord, threadId: string): boolean {
  * capped at what its engine implements). Only a Chief passes its level on —
  * an ordinary bot's delegation still uses the recipient's setting. Returns
  * null to keep the recipient's own level. */
-function delegatedLevel(from: BotRecord, fromThreadId: string, target: BotRecord, recipientMode: ApprovalMode): ApprovalMode | null {
+function delegatedLevel(from: BotRecord, fromThreadId: string, target: BotRecord, recipientMode: ApprovalMode,
+  selection: ModelSelection = target.modelSelection): ApprovalMode | null {
   return delegatedApprovalMode({
     senderIsChief: Boolean(from.chiefOfStaff),
     senderMode: sourceApprovalMode(from.id, fromThreadId),
     sameBot: from.id === target.id,
     recipientMode,
-    recipientDriverKind: registry.cliTarget(target.modelSelection.instanceId)?.driverKind,
+    // The engine the work runs on: a delegated run's thread is frozen on
+    // its routed selection, which need not be the bot's default.
+    recipientDriverKind: registry.cliTarget(selection.instanceId)?.driverKind,
   });
+}
+
+/** The level a run `from` delegates from `fromThreadId` asks for before
+ * its engine is chosen (P2-23); the router keeps the run on engines that
+ * have it. Without a known target (route_preview by role), only a Chief's
+ * own level says anything. */
+function delegatedRunLevel(from: BotRecord, fromThreadId: string, target: BotRecord | null): ApprovalMode | undefined {
+  const senderMode = sourceApprovalMode(from.id, fromThreadId);
+  if (!target) return from.chiefOfStaff ? approvalModeForOrigin(senderMode, { peerInitiated: true }) : undefined;
+  return delegatedRunApprovalMode({ senderIsChief: Boolean(from.chiefOfStaff), senderMode, sameBot: from.id === target.id, recipientMode: approvalModeFor(target) });
 }
 
 /** The teammate's own level for a thread of its own, before any delegation. */
@@ -4786,7 +4802,7 @@ const DELEGATED_LEVEL_NAMES: Partial<Record<ApprovalMode, string>> = { edits: "A
  * once, so the level the chip shows and the level the turns run at agree,
  * and the person can see where it came from (and change it there). */
 function applyDelegatedLevel(from: BotRecord, fromThreadId: string, target: BotRecord, threadId: string): void {
-  const level = delegatedLevel(from, fromThreadId, target, ownThreadLevel(target, threadId));
+  const level = delegatedLevel(from, fromThreadId, target, ownThreadLevel(target, threadId), store.taskByThread(target.id, threadId)?.modelSelection);
   if (!level || store.taskByThread(target.id, threadId)?.approvalMode === level) return;
   store.patchTask(target.id, threadId, { approvalMode: level, autoApprove: false, alwaysAllow: [] });
   const name = DELEGATED_LEVEL_NAMES[level] ?? level;
@@ -18567,11 +18583,14 @@ function syncedSpinePool(spine: RoutingSpine, engines: readonly SelectableInstan
   spine.pool.sync(engines, selectionContext);
   return spine.pool.list(engines, selectionContext);
 }
+/** Per-model facts for the lead's list (S1): the catalog Hattera ships or
+ * cached, read only, never fetched here. */
+const routingCatalog = catalogModelLookup(new ModelCatalogStore({ dataDir: DATA_DIR, fetchDisabled: true }));
 /** The router's world now: engines described, the pool synced (P1-14). */
 async function spineRouterWorld(spine: RoutingSpine): Promise<RouterWorld> {
   const engines = selectableInstances(await registry.describe());
   return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: selectionContext,
-    pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now() });
+    pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
 }
 const spineRoles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id) });
 function chiefBotIds(): string[] {
@@ -18585,7 +18604,7 @@ const sessionRoute: SessionRoute = {
   world: (spine) => {
     const engines = selectableInstances(registry.instances().flatMap((instance) => threadEngine(instance.instanceId) ?? []));
     return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: selectionContext,
-      pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now() });
+      pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
   },
   roles: (spine) => spineRoles(spine),
   get chiefBotIds() {
@@ -18655,6 +18674,30 @@ ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
   describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal,
   facts: (instanceId, model) => engineFactsOf(instanceId, model), botExists: (botId) => Boolean(store.bot(botId)),
   chiefBotIds: () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id),
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+/** H-1: what an import's one confirmation reads and changes. */
+function importSetupDeps(): ImportSetupDeps {
+  return {
+    bots: () => store.bots,
+    skills: (botId) => listSkills(botId),
+    setSkillEnabled,
+    roles: () => { const spine = currentRoutingSpine(); return spine ? spineRoles(spine) : null; },
+    bindRoles: (patches) => {
+      const spine = currentRoutingSpine();
+      if (!spine) throw new Error("The routing spine is off, so roles cannot be bound.");
+      spine.roles.patchRoles(patches, { tiers: spine.pool.tiers(), botExists: (botId) => Boolean(store.bot(botId)) });
+    },
+    levels: (bot) => ({
+      id: bot.id, name: bot.name, mode: approvalModeFor({ ...bot, approvalGrant: undefined }),
+      threadModes: (bot.tasks ?? []).filter((task) => task.approvalMode !== undefined || task.autoApprove !== undefined).map((task) => approvalModeFor(task)),
+      driverKind: registry.cliTarget(bot.modelSelection.instanceId)?.driverKind, local: bot.computer === "local", confirming: Boolean(bot.approvalGrant),
+    }),
+    raiseToApproveForMe: (botId) => { store.raiseToApproveForMe(botId); },
+    patchBot: (botId, patch) => { store.patchBot(botId, patch); },
+    leadRole: LEAD_ROLE,
+  };
+}
+ROUTES.push(createImportSetupRoutes({ setup: importSetupDeps, widenRefused,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createRoutingRoomOverridesRoutes({ spine: () => currentRoutingSpine(),
   describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal,
@@ -18738,6 +18781,7 @@ const delegateInternal = createDelegateInternal({
   roles: (spine) => spineRoles(spine),
   owner: (botId, threadId) => connectorThread(botId, threadId),
   leadSelection: (bot, threadId) => leadOwnSelection(bot, threadId),
+  runApprovalMode: (from, threadId, target) => delegatedRunLevel(from, threadId, target),
   roomThreads: roomThreadHost,
   leadBots: roomLeadBots,
   maxDepth: MAX_COMMS_DEPTH,
@@ -23455,6 +23499,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         brief: imported.brief,
         notes: imported.notes,
         presets: imported.presets ?? [],
+        // H-1: what the package suggests beyond persona, for one confirmation.
+        installId: imported.installId ?? null,
+        setup: imported.installId ? planImportSetup(importSetupDeps(), imported.installId) : null,
       });
     }
     m = path.match(/^\/api\/groups\/([\w-]+)\/setup$/);

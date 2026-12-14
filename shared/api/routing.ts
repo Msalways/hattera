@@ -6,6 +6,7 @@ import { APPROVAL_MODES } from "../approval-mode.ts";
 import {
   ROOM_THREAD_KINDS,
   RUN_STATUSES,
+  WRITER_CLASSES,
   type CatalogState,
   type EngineCapabilitiesResponse,
   type EngineCapability,
@@ -64,6 +65,7 @@ const engineCapability: z.ZodType<EngineCapability> = z.object({
   variants: nullable(z.boolean()),
   toolScopeSupport: nullable(z.enum(["native-and-mcp", "mcp"])),
   approvalModes: nullable(z.array(z.enum(APPROVAL_MODES))),
+  perCallEnforcement: nullable(z.boolean()),
   images: nullable(z.boolean()),
   contextWindow: nullable(z.number()),
   agentsMcp: nullable(z.boolean()),
@@ -80,19 +82,20 @@ const poolEntry: z.ZodType<PoolEntry> = z.object({
   variant: z.string(),
   vendor: nullable(z.string()),
   vendorSource: z.enum(["engine", "owner"]),
-  tier: z.string(),
+  tier: nullable(z.string()),
   tierSource: z.enum(["suggested", "owner"]),
   tierBasis: z.enum(["free", "price", "no_price", "owner"]),
   check: z.boolean(),
-  status: z.enum(["in_pool", "removed_by_owner"]),
+  status: z.enum(["in_pool", "offered", "removed_by_owner"]),
   place: z.literal("host"),
   addedAt: z.number(),
   addedReason: z.enum(["seed", "catalog_new", "migration"]),
   updatedAt: z.number(),
   available: z.boolean(),
   unavailableReason: nullable(z.string()),
+  auth: nullable(z.enum(["none", "present", "missing"])),
 });
-const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), tiers: z.array(z.string()), entries: z.array(poolEntry) });
+const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), tiers: z.array(z.string()), entries: z.array(poolEntry), premiumTargetShare: nullable(z.number()).optional(), leadListCap: z.number().optional() });
 
 // ── roles and the lead ──
 const leadSelection: z.ZodType<LeadSelection> = z.object({ instanceId: z.string(), model: z.string(), variant: z.string().optional(), effort: z.enum(EFFORT_LEVELS).optional() });
@@ -101,12 +104,13 @@ const leadSelectionView: z.ZodType<LeadSelectionView> = z.object({
   model: z.string(),
   variant: z.string().optional(),
   effort: z.enum(EFFORT_LEVELS).optional(),
-  poolStatus: z.enum(["in_pool", "removed_by_owner", "not_in_pool"]),
+  poolStatus: z.enum(["in_pool", "offered", "removed_by_owner", "not_in_pool"]),
   available: z.boolean(),
 });
 const rolePolicy: z.ZodType<RolePolicy> = z.object({
   roleId: z.string(),
   defaultTier: z.string(),
+  writerClass: z.enum(WRITER_CLASSES),
   allowedTiers: z.array(z.string()),
   highRiskTiers: z.array(z.string()),
   diversity: z.array(z.object({ differentFrom: z.string(), level: z.enum(["vendor", "account", "model"]), required: z.boolean() })),
@@ -211,6 +215,7 @@ const report: z.ZodType<RoutingReportResponse> = z.object({
     reason: nullable(z.string()),
     createdAt: z.number(),
   })),
+  premiumShare: z.object({ target: nullable(z.number()), premiumRuns: z.number(), runs: z.number(), share: nullable(z.number()), recalibration: z.literal("not-built") }),
   overrides: z.object({
     decisions: z.number(),
     overridden: z.array(z.object({
@@ -243,7 +248,7 @@ const overrides: z.ZodType<RoomOverridesResponse> = z.object({
   overrides: z.array(z.object({
     botId: z.string(),
     selection: leadSelection,
-    poolStatus: z.enum(["in_pool", "removed_by_owner", "not_in_pool"]),
+    poolStatus: z.enum(["in_pool", "offered", "removed_by_owner", "not_in_pool"]),
     available: z.boolean(),
     setAt: z.number(),
   })),

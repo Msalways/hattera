@@ -11,6 +11,7 @@ import { cloudHomeConfigured } from "../../cloud-home.ts";
 import { DATA_DIR, OPENCODE_PROVIDER_ENV } from "../../config.ts";
 import { hostedWorkspaceConfigured } from "../../enterprise.ts";
 import { decodeInjectId, hostApiKey, localHost, mergeLocalInject } from "../local-inject.ts";
+import { ModelCatalogStore } from "../../model-catalog/catalog.ts";
 import { createAcpDriver, offeredModels, type AccountErrorCode, type AcpSupport } from "./core.ts";
 import type { ModelCatalog, ProviderErrorCode } from "../../contracts.ts";
 import { titleCaseModelId } from "../../contracts.ts";
@@ -586,6 +587,70 @@ function storedAuthPaths(env: Record<string, string | undefined>): string[] {
   return [...new Set(roots)].map((root) => join(root, "opencode", "auth.json"));
 }
 
+/** The key variables OpenCode reads for a provider (models.dev's `env`),
+ * from the catalog Hattera ships or has cached. Never fetched here. */
+let modelsDev: ModelCatalogStore | null = null;
+function providerKeyEnv(provider: string): readonly string[] {
+  modelsDev ??= new ModelCatalogStore({ dataDir: DATA_DIR, fetchDisabled: true });
+  return modelsDev.get().providers[provider]?.env ?? [];
+}
+
+/** A config `apiKey` OpenCode can use: a literal, or `{env:NAME}` with NAME set. */
+function usableApiKey(value: unknown, env: Record<string, string | undefined>): boolean {
+  if (typeof value !== "string" || !value.trim()) return false;
+  const reference = /^\{env:([^}]+)\}$/u.exec(value.trim());
+  return reference ? Boolean(env[reference[1]!]?.trim()) : true;
+}
+
+/** Which providers this OpenCode environment holds a credential for, found
+ * where OpenCode itself looks: a login in auth.json (`opencode auth login`),
+ * an `apiKey` in its global config, OPENCODE_CONFIG or
+ * OPENCODE_CONFIG_CONTENT, or one of the provider's key variables
+ * (`keyEnv`, models.dev's `env`). Reads only; never writes OpenCode's files. */
+export function openCodeCredentials(
+  env: Record<string, string | undefined>,
+  keyEnv: (provider: string) => readonly string[] = providerKeyEnv,
+): (provider: string) => boolean {
+  const found = new Set<string>();
+  for (const path of storedAuthPaths(env)) {
+    const stored = parseJsonc(readText(path) ?? "");
+    if (stored && typeof stored === "object" && !Array.isArray(stored)) {
+      for (const [provider, value] of Object.entries(stored)) if (value && typeof value === "object") found.add(provider);
+    }
+  }
+  const fromConfig = (raw: string | undefined) => {
+    const config = raw ? parseJsonc(raw) as { provider?: unknown } | undefined : undefined;
+    const providers = config && typeof config === "object" ? config.provider : undefined;
+    if (!providers || typeof providers !== "object" || Array.isArray(providers)) return;
+    for (const [provider, value] of Object.entries(providers as Record<string, unknown>)) {
+      const options = value && typeof value === "object" ? (value as { options?: unknown }).options : undefined;
+      if (options && typeof options === "object" && usableApiKey((options as { apiKey?: unknown }).apiKey, env)) found.add(provider);
+    }
+  };
+  const global = opencodeConfigDir(env);
+  for (const name of ["config.json", "opencode.json", "opencode.jsonc"]) fromConfig(readText(join(global, name)));
+  if (env.OPENCODE_CONFIG) fromConfig(readText(env.OPENCODE_CONFIG));
+  fromConfig(env.OPENCODE_CONFIG_CONTENT);
+  return (provider) => found.has(provider) || keyEnv(provider).some((name) => Boolean(env[name]?.trim()));
+}
+
+/** Each model's sign-in need (ModelAuth): a free model, or one on this
+ * machine, needs none; any other needs its provider's credential, which the
+ * environment has (`present`) or not (`missing`). The provider is the part of
+ * OpenCode's `providerID/modelID` before the first slash. */
+export function openCodeModelAuth(
+  options: ModelCatalog["options"],
+  env: Record<string, string | undefined>,
+  keyEnv?: (provider: string) => readonly string[],
+): ModelCatalog["options"] {
+  const has = openCodeCredentials(env, keyEnv);
+  return options.map((option) => {
+    if (option.price?.basis === "free" || option.custom || decodeInjectId(option.id)) return { ...option, auth: "none" as const };
+    const separator = option.id.indexOf("/");
+    return { ...option, auth: separator > 0 && has(option.id.slice(0, separator)) ? "present" as const : "missing" as const };
+  });
+}
+
 /** Whether `path` is `folder` itself or somewhere inside it. */
 function withinFolder(path: string, folder: string): boolean {
   const rest = relative(resolvePath(folder), resolvePath(path));
@@ -864,10 +929,12 @@ const support = (loadCatalog: OpenCodeCatalogLoader): AcpSupport => ({
   login: "none",
   classifyError: classifyOpenCodeError,
   describeAccountError: describeOpenCodeAccountError,
-  resolveModels: async (environment, config) => mergeLocalInject(
-    await loadCatalog(environment, config.cli),
-    environment,
-  ),
+  // Each model says whether it needs a key this environment lacks: the
+  // engine is ready for its free models even when its paid ones are not.
+  resolveModels: async (environment, config) => {
+    const catalog = await mergeLocalInject(await loadCatalog(environment, config.cli), environment);
+    return { ...catalog, options: openCodeModelAuth(catalog.options, environment) };
+  },
   buildPromptText: (turn) => turn.system ? `${turn.system}\n\n${turn.text}` : turn.text,
 });
 

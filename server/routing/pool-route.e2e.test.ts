@@ -71,7 +71,7 @@ posixOnly("GET/PATCH /api/routing/pool (fake Claude, Codex and no-login OpenCode
   };
   const of = (entries: PoolEntry[], instanceId: string) => entries.filter((entry) => entry.instanceId === instanceId);
 
-  it("seeds every model of every ready engine; the no-login engine's free models are economy, suggested", async () => {
+  it("lists every model of every ready engine; the no-login engine's free models join the pool at economy, the rest wait for the owner", async () => {
     const models = await catalogs();
     expect(models.opencode).toEqual(FREE_MODELS);
     await expect.poll(async () => (await pool()).entries.length, { timeout: 20_000 })
@@ -81,24 +81,39 @@ posixOnly("GET/PATCH /api/routing/pool (fake Claude, Codex and no-login OpenCode
     for (const entry of of(entries, "opencode")) {
       expect(entry).toMatchObject({ tier: "economy", tierSource: "suggested", tierBasis: "free", status: "in_pool", addedReason: "seed", available: true });
     }
-    // No price in their catalogs: the middle tier, flagged to check.
+    // No price in their catalogs: offered, with no tier until the owner admits them.
     for (const entry of [...of(entries, "claude"), ...of(entries, "codex")]) {
-      expect(entry).toMatchObject({ tier: "standard", tierSource: "suggested", check: true });
+      expect(entry).toMatchObject({ tier: null, tierSource: "suggested", tierBasis: "no_price", status: "offered" });
     }
   }, 40_000);
+
+  it("admits every offered model of one engine at the tier the owner gives, and none without one (S1 admission)", async () => {
+    const before = await pool();
+    const refused = await patch({ admitAll: { instanceId: "codex" } });
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: string }).error).toContain("no known price");
+    expect((await patch({ admitAll: { instanceId: "codex", tier: 7 } })).status).toBe(400);
+    const res = await patch({ admitAll: { instanceId: "codex", tier: "standard" } });
+    expect(res.status, await res.clone().text()).toBe(200);
+    const after = (await res.json()) as PoolResponse;
+    expect(after.version).toBe(before.version + 1);
+    for (const entry of of(after.entries, "codex")) expect(entry).toMatchObject({ status: "in_pool", tier: "standard", tierSource: "owner" });
+    for (const entry of of(after.entries, "claude")) expect(entry).toMatchObject({ status: "offered" });
+    expect((await patch({ admitAll: { instanceId: "codex", tier: "standard" } })).status).toBe(404);
+  });
 
   it("an owner's removal and tier survive a reseed and bump the version", async () => {
     const before = await pool();
     const [first, second] = of(before.entries, "claude");
     const res = await patch({ entries: [
       { instanceId: first!.instanceId, model: first!.model, status: "removed_by_owner" },
-      { instanceId: second!.instanceId, model: second!.model, tier: "premium" },
+      { instanceId: second!.instanceId, model: second!.model, tier: "premium", status: "in_pool" },
     ] });
     expect(res.status, await res.clone().text()).toBe(200);
     const after = await pool();
     expect(after.version).toBe(before.version + 1);
     expect(after.entries.find((entry) => entry.model === first!.model && entry.instanceId === first!.instanceId)).toMatchObject({ status: "removed_by_owner" });
-    expect(after.entries.find((entry) => entry.model === second!.model && entry.instanceId === second!.instanceId)).toMatchObject({ tier: "premium", tierSource: "owner" });
+    expect(after.entries.find((entry) => entry.model === second!.model && entry.instanceId === second!.instanceId)).toMatchObject({ tier: "premium", tierSource: "owner", status: "in_pool" });
     // Every read reseeds; nothing the owner set moves.
     expect((await pool()).entries).toEqual(after.entries);
   });

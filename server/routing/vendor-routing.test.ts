@@ -47,7 +47,7 @@ function openPool(engines: SelectableInstance[]): PoolStore {
   const pool = createPoolStore(hdb);
   pool.sync(engines);
   // One tier for all, so only vendor and price tell the entries apart.
-  pool.patch({ entries: engines.map((candidate) => ({ instanceId: candidate.instanceId, model: candidate.models.default, tier: "standard" })) });
+  pool.patch({ entries: engines.map((candidate) => ({ instanceId: candidate.instanceId, model: candidate.models.default, tier: "standard", status: "in_pool" as const })) });
   return pool;
 }
 
@@ -63,7 +63,7 @@ function worldOf(pool: PoolStore, engines: SelectableInstance[]): RouterWorld {
 }
 
 const role = (roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy => ({
-  roleId, defaultTier: "standard", allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {},
+  roleId, defaultTier: "standard", writerClass: "none", allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {},
   bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...overrides,
 });
 

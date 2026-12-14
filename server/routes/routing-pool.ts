@@ -25,9 +25,14 @@ export async function syncedPool(deps: Omit<RoutingPoolDeps, "pool">, pool: Pool
 
 function isPatch(value: unknown): value is PoolPatch {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const { tiers, entries, ...rest } = value as Record<string, unknown>;
+  const { tiers, entries, admitAll, premiumTargetShare, leadListCap, ...rest } = value as Record<string, unknown>;
+  if (leadListCap !== undefined && typeof leadListCap !== "number") return false;
+  if (premiumTargetShare !== undefined && premiumTargetShare !== null && typeof premiumTargetShare !== "number") return false;
   if (Object.keys(rest).length) return false;
   if (tiers !== undefined && !Array.isArray(tiers)) return false;
+  if (admitAll !== undefined && (!admitAll || typeof admitAll !== "object" || Array.isArray(admitAll)
+    || typeof (admitAll as Record<string, unknown>).instanceId !== "string"
+    || !["string", "undefined"].includes(typeof (admitAll as Record<string, unknown>).tier))) return false;
   if (entries === undefined) return true;
   return Array.isArray(entries) && entries.every((entry) => entry && typeof entry === "object" && !Array.isArray(entry)
     && typeof (entry as Record<string, unknown>).instanceId === "string" && typeof (entry as Record<string, unknown>).model === "string");
@@ -42,7 +47,7 @@ export function createRoutingPoolRoutes(deps: RoutingPoolDeps): RouteHandler {
     if (method === "GET") return json(res, 200, await syncedPool(deps, pool));
     if (!auth.scopes.includes("admin")) return json(res, 403, { error: "Only this installation's administrator can edit the model pool." });
     const body: unknown = await readBody(req, 256 * 1024).catch(() => undefined);
-    if (!isPatch(body)) return json(res, 400, { error: "Send { tiers?: string[], entries?: [{ instanceId, model, variant?, tier?, status?, vendor? }] }." });
+    if (!isPatch(body)) return json(res, 400, { error: "Send { tiers?: string[], entries?: [{ instanceId, model, variant?, tier?, status?, vendor? }], admitAll?: { instanceId, tier? }, premiumTargetShare?: number | null, leadListCap?: number }." });
     // Sync first, so an edit can name a model that only just appeared.
     await syncedPool(deps, pool);
     try {

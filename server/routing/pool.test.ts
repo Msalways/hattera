@@ -10,7 +10,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { SelectableInstance } from "../default-model-selection.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
-import type { ModelPrice } from "../../shared/routing.ts";
+import { HDB_MIGRATIONS } from "../hdb/migrations/index.ts";
+import type { ModelAuth, ModelPrice } from "../../shared/routing.ts";
 import { createPoolStore, PoolEditError, suggestTiers, type PoolStore } from "./pool.ts";
 
 const opened: Hdb[] = [];
@@ -24,7 +25,7 @@ function openPool(): { hdb: Hdb; pool: PoolStore } {
   return { hdb, pool: createPoolStore(hdb) };
 }
 
-type Model = string | { id: string; price?: ModelPrice; provider?: string; vendor?: string };
+type Model = string | { id: string; price?: ModelPrice; provider?: string; vendor?: string; auth?: ModelAuth };
 
 function engine(instanceId: string, models: Model[], overrides: Partial<SelectableInstance> = {}): SelectableInstance {
   const options = models.map((model) => (typeof model === "string" ? { id: model, label: model } : { label: model.id, ...model }));
@@ -51,7 +52,7 @@ const fixture = () => [
 const key = (instanceId: string, model: string) => ({ instanceId, model, variant: "" });
 
 describe("model pool (P1-05)", () => {
-  it("seeds every model of every ready engine; free models are the cheapest tier, suggested", () => {
+  it("lists every model of every ready engine; only free models join the pool on their own, at the cheapest tier (S1 admission rule)", () => {
     const { pool } = openPool();
     const engines = fixture();
     const result = pool.sync(engines);
@@ -63,10 +64,113 @@ describe("model pool (P1-05)", () => {
     for (const entry of entries.filter((candidate) => candidate.instanceId === "no-login")) {
       expect(entry).toMatchObject({ tier: "economy", tierSource: "suggested", tierBasis: "free", check: false, status: "in_pool", addedReason: "seed", available: true, place: "host" });
     }
-    // No price at all: the middle tier, flagged for the owner to check.
+    // No price at all: offered to the owner, with no tier. An unknown price
+    // is never placed in a tier by default.
     for (const entry of entries.filter((candidate) => candidate.instanceId !== "no-login")) {
-      expect(entry).toMatchObject({ tier: "standard", tierSource: "suggested", tierBasis: "no_price", check: true });
+      expect(entry).toMatchObject({ tier: null, tierSource: "suggested", tierBasis: "no_price", status: "offered", available: true });
     }
+  });
+
+  it("admits an offered model on the owner's word: a priced one at its suggested tier, one with no price only with a tier the owner picks", () => {
+    const { pool } = openPool();
+    const metered = (input: number, output: number): ModelPrice => ({ basis: "metered", usdPerMTok: { input, output } });
+    const engines = [engine("api", [{ id: "cheap", price: metered(0.1, 0.4) }, { id: "dear", price: metered(5, 25) }, "unpriced"])];
+    pool.sync(engines);
+    expect(pool.get(key("api", "cheap"))).toMatchObject({ status: "offered", tier: "economy", tierBasis: "price" });
+    const before = pool.version();
+    pool.patch({ entries: [{ instanceId: "api", model: "cheap", status: "in_pool" }] });
+    expect(pool.get(key("api", "cheap"))).toMatchObject({ status: "in_pool", tier: "economy", tierSource: "suggested" });
+    expect(pool.version()).toBe(before + 1);
+    expect(() => pool.patch({ entries: [{ instanceId: "api", model: "unpriced", status: "in_pool" }] })).toThrow(/no known price.*pick a tier/);
+    expect(pool.get(key("api", "unpriced"))).toMatchObject({ status: "offered", tier: null });
+    pool.patch({ entries: [{ instanceId: "api", model: "unpriced", status: "in_pool", tier: "standard" }] });
+    expect(pool.get(key("api", "unpriced"))).toMatchObject({ status: "in_pool", tier: "standard", tierSource: "owner" });
+    // An admitted model the catalog later prices keeps the owner's tier.
+    pool.sync([engine("api", [{ id: "cheap", price: metered(0.1, 0.4) }, { id: "dear", price: metered(5, 25) }, { id: "unpriced", price: metered(9, 9) }])]);
+    expect(pool.get(key("api", "unpriced"))).toMatchObject({ status: "in_pool", tier: "standard" });
+    expect(pool.get(key("api", "dear"))).toMatchObject({ status: "offered", tier: "premium" });
+  });
+
+  it("admits every offered model of one engine at once; those with no price take the tier the owner gives, and none is admitted without it", () => {
+    const { pool } = openPool();
+    const metered: ModelPrice = { basis: "metered", usdPerMTok: { input: 1, output: 2 } };
+    const engines = [engine("api", [{ id: "priced", price: metered }, "unpriced-1", "unpriced-2", { id: "free-one", price: free }]), engine("other", ["o-one"])];
+    pool.sync(engines);
+    pool.patch({ entries: [{ instanceId: "api", model: "unpriced-2", status: "removed_by_owner" }] });
+    expect(() => pool.patch({ admitAll: { instanceId: "api" } })).toThrow(/1 of them have no known price/);
+    expect(pool.list(engines).entries.filter((entry) => entry.status === "in_pool").map((entry) => entry.model)).toEqual(["free-one"]);
+    expect(() => pool.patch({ admitAll: { instanceId: "api", tier: "gold" } })).toThrow(/gold is not a tier/);
+    expect(() => pool.patch({ admitAll: { instanceId: "nobody", tier: "standard" } })).toThrow(/no model of nobody is waiting/);
+    const before = pool.version();
+    pool.patch({ admitAll: { instanceId: "api", tier: "premium" } });
+    const status = Object.fromEntries(pool.list(engines).entries.map((entry) => [entry.model, [entry.status, entry.tier]]));
+    expect(status).toEqual({
+      priced: ["in_pool", "economy"], "unpriced-1": ["in_pool", "premium"], "unpriced-2": ["removed_by_owner", null], "free-one": ["in_pool", "economy"], "o-one": ["offered", null],
+    });
+    expect(pool.version()).toBe(before + 1);
+  });
+
+  it("stores the owner's target share of premium runs, from 0 to 1, and clears it with null (S1)", () => {
+    const { pool } = openPool();
+    expect(pool.premiumTargetShare()).toBeNull();
+    const before = pool.version();
+    pool.patch({ premiumTargetShare: 0.15 });
+    expect(pool.list([]).premiumTargetShare).toBe(0.15);
+    expect(pool.version()).toBe(before + 1);
+    for (const share of [-0.1, 1.5, Number.NaN, "half" as unknown as number]) expect(() => pool.patch({ premiumTargetShare: share })).toThrow(/0 to 1/);
+    pool.patch({ premiumTargetShare: null });
+    expect(pool.premiumTargetShare()).toBeNull();
+  });
+
+  it("stores how many candidates the lead reads, 12 until the owner says, 1 to 50 (S1)", () => {
+    const { pool } = openPool();
+    expect(pool.list([]).leadListCap).toBe(12);
+    pool.patch({ leadListCap: 20 });
+    expect(pool.leadListCap()).toBe(20);
+    for (const cap of [0, 51, 2.5]) expect(() => pool.patch({ leadListCap: cap })).toThrow(/1 to 50/);
+  });
+
+  it("admits an offered model on its own once its catalog says it is free", () => {
+    const { pool } = openPool();
+    pool.sync([engine("api", ["later-free"])]);
+    expect(pool.get(key("api", "later-free"))).toMatchObject({ status: "offered" });
+    pool.sync([engine("api", [{ id: "later-free", price: free }])]);
+    expect(pool.get(key("api", "later-free"))).toMatchObject({ status: "in_pool", tier: "economy", tierBasis: "free" });
+  });
+
+  it("keeps every entry of an existing install as it was across the admission migration; models found later follow the rule", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-pool-migrate-"));
+    const old = openHdb({ dataDir, appVersion: "9.9.8", migrations: HDB_MIGRATIONS.filter((migration) => migration.number < 30) });
+    // What the seed-everything rule left: every model in the pool, the unpriced
+    // ones at the middle tier, one removed by the owner.
+    const insert = old.db.prepare(`INSERT INTO pool_entries (instance_id, model, variant, vendor, tier, tier_source, tier_basis, status, place, added_at, added_reason, updated_at)
+      VALUES (?, ?, '', NULL, ?, 'suggested', ?, ?, 'host', 1, 'seed', 1)`);
+    insert.run("account-a", "a-one", "standard", "no_price", "in_pool");
+    insert.run("account-a", "a-two", "standard", "no_price", "removed_by_owner");
+    insert.run("no-login", "n-one", "economy", "free", "in_pool");
+    const before = old.db.prepare("SELECT * FROM pool_entries ORDER BY model").all();
+    old.close();
+    const hdb = openHdb({ dataDir, appVersion: "9.9.9" });
+    opened.push(hdb);
+    expect(hdb.db.prepare("SELECT * FROM pool_entries ORDER BY model").all()).toEqual(before);
+    expect(hdb.db.prepare("SELECT model, status, tier FROM pool_entries ORDER BY model").all()).toEqual([
+      { model: "a-one", status: "in_pool", tier: "standard" }, { model: "a-two", status: "removed_by_owner", tier: "standard" }, { model: "n-one", status: "in_pool", tier: "economy" },
+    ]);
+    const pool = createPoolStore(hdb);
+    pool.sync([engine("account-a", ["a-one", "a-two", "a-three"]), engine("no-login", [{ id: "n-one", price: free }, { id: "n-two", price: free }])]);
+    expect(pool.get(key("account-a", "a-one"))).toMatchObject({ status: "in_pool", tier: "standard" });
+    expect(pool.get(key("account-a", "a-three"))).toMatchObject({ status: "offered", tier: null, addedReason: "catalog_new" });
+    expect(pool.get(key("no-login", "n-two"))).toMatchObject({ status: "in_pool", tier: "economy" });
+  });
+
+  it("says per entry whether its model needs a key or sign-in, as the engine's catalog does (S1 routing)", () => {
+    const { pool } = openPool();
+    const engines = [engine("mixed", [{ id: "m-free", price: free, auth: "none" }, { id: "m-keyed", auth: "missing" }]), engine("covered", ["c-one"])];
+    pool.sync(engines);
+    const auth = Object.fromEntries(pool.list(engines).entries.map((entry) => [entry.model, entry.auth]));
+    expect(auth).toEqual({ "m-free": "none", "m-keyed": "missing", "c-one": null });
+    // A model the catalog no longer lists says nothing about its sign-in.
+    expect(pool.list([engine("mixed", [{ id: "m-free", price: free, auth: "none" }]), engine("covered", ["c-one"])]).entries.find((entry) => entry.model === "m-keyed")?.auth).toBeNull();
   });
 
   it("does not seed an engine that is not ready, and seeds it once it is", () => {
@@ -87,7 +191,7 @@ describe("model pool (P1-05)", () => {
     expect(result.added).toEqual([key("account-b", "b-four")]);
     const entries = pool.list(refreshed).entries;
     expect(entries.find((entry) => entry.model === "b-two")).toMatchObject({ status: "removed_by_owner" });
-    expect(entries.find((entry) => entry.model === "b-four")).toMatchObject({ status: "in_pool", addedReason: "catalog_new" });
+    expect(entries.find((entry) => entry.model === "b-four")).toMatchObject({ status: "offered", addedReason: "catalog_new" });
     expect(entries).toHaveLength(8);
   });
 
@@ -111,7 +215,7 @@ describe("model pool (P1-05)", () => {
     pool.sync(later);
     const entries = pool.list(later).entries;
     expect(entries).toHaveLength(7);
-    expect(entries.find((entry) => entry.model === "a-two")).toMatchObject({ status: "in_pool", available: false, unavailableReason: "engine account-a no longer offers a-two" });
+    expect(entries.find((entry) => entry.model === "a-two")).toMatchObject({ status: "offered", available: false, unavailableReason: "engine account-a no longer offers a-two" });
     expect(entries.find((entry) => entry.model === "b-one")).toMatchObject({ available: false, unavailableReason: "engine account-b is not ready: sign in again" });
     expect(entries.find((entry) => entry.model === "n-one")).toMatchObject({ available: false, unavailableReason: "engine no-login is no longer configured" });
     expect(entries.find((entry) => entry.model === "a-one")).toMatchObject({ available: true, unavailableReason: null });
@@ -127,13 +231,13 @@ describe("model pool (P1-05)", () => {
     pool.sync(engines);
     const tierOf = (model: string) => pool.get(key("api", model))?.tier;
     expect([tierOf("m-cheap"), tierOf("m-mid"), tierOf("m-top")]).toEqual(["economy", "standard", "premium"]);
-    expect(pool.get(key("api", "m-unpriced"))).toMatchObject({ tier: "standard", tierBasis: "no_price", check: true });
-    expect(pool.get(key("api", "s-plan"))).toMatchObject({ tier: "standard", tierBasis: "no_price", check: true });
+    expect(pool.get(key("api", "m-unpriced"))).toMatchObject({ tier: null, tierBasis: "no_price", status: "offered" });
+    expect(pool.get(key("api", "s-plan"))).toMatchObject({ tier: null, tierBasis: "no_price", status: "offered" });
 
     // Tiers are the owner's labels: suggestions follow their positions.
     const options = engines[0]!.models.options.map((option) => ({ key: option.id, option }));
     const own = suggestTiers(options, ["low", "mid", "high"]);
-    expect(["m-cheap", "m-mid", "m-top", "s-plan"].map((id) => own.get(id)?.tier)).toEqual(["low", "mid", "high", "mid"]);
+    expect(["m-cheap", "m-mid", "m-top", "s-plan"].map((id) => own.get(id)?.tier)).toEqual(["low", "mid", "high", null]);
   });
 
   it("gives equal prices the same tier", () => {
@@ -190,6 +294,7 @@ describe("model pool (P1-05)", () => {
   it("refuses unknown entries, unknown tiers and removing a tier still in use", () => {
     const { pool } = openPool();
     pool.sync(fixture());
+    pool.patch({ entries: [{ instanceId: "account-b", model: "b-one", tier: "standard", status: "in_pool" }] });
     const error = (work: () => unknown) => {
       try {
         work();
@@ -203,6 +308,6 @@ describe("model pool (P1-05)", () => {
     expect(error(() => pool.patch({ tiers: ["economy", "premium"] })).message).toContain("standard");
     expect(error(() => pool.patch({ tiers: [] })).status).toBe(400);
     expect(error(() => pool.patch({ tiers: ["a", "a"] })).status).toBe(400);
-    expect(pool.version()).toBe(1);
+    expect(pool.version()).toBe(2);
   });
 });

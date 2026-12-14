@@ -8,7 +8,7 @@ import { pickRoleBot, runsTodayOf } from "./role-target.ts";
 import type { Run } from "./runs.ts";
 
 const role = (bots: string[]): RolePolicy => ({
-  roleId: "builder", defaultTier: "standard", allowedTiers: ["standard"], highRiskTiers: [], diversity: [], required: {}, bots,
+  roleId: "builder", defaultTier: "standard", writerClass: "writer", allowedTiers: ["standard"], highRiskTiers: [], diversity: [], required: {}, bots,
   botsSource: bots.length ? "owner" : "none", source: "seed", updatedAt: 1,
 });
 

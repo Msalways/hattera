@@ -18,17 +18,18 @@
 // as in P1-08. A run for a role alone goes to a bot Hattera picks
 // (role-target.ts, P1-15).
 import { classifyError } from "../drivers/retry.ts";
+import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import type { PoolEntry, PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import { isEffortLevel, type ModelSelection } from "../../shared/wire.ts";
 import {
-  avoidedBy, continuationNote, ENGINE_STARTUP_CLASS, failureAction, NO_CANDIDATE_CLASS, reportHint, rerouteDecision, resumeNote,
+  avoidedBy, continuationNote, ENGINE_STARTUP_CLASS, failureAction, isCapabilityFailure, NO_CANDIDATE_CLASS, reportHint, rerouteDecision, resumeNote,
   WORKER_FAILURE_CLASSES, type FailureAction, type ReportReason,
 } from "./failures.ts";
 import { leadLabel, policyFor, refusalText, requesterVendorOf, resolvePick, selectionSourceOf, type PickInput } from "./lead-routing.ts";
 import type { ModelChangeLedger } from "./model-changes.ts";
 import type { Headroom } from "./quota.ts";
 import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
-import { decide, type RelatedRun, type RouteDecisionDraft, type RouterWorld } from "./router.ts";
+import { decide, isComplexity, type Complexity, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import type { RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
 
 /** The harness enforces this; the model is told, not trusted. */
@@ -60,6 +61,8 @@ export interface DelegateRequest {
   tier?: string;
   /** The brief is marked high-risk: the role's high-risk tiers open up. */
   highRisk?: boolean;
+  /** The lead's judgement of the work's difficulty (S1, router.ts). */
+  complexity?: Complexity;
   effort?: string;
   reason?: string;
   /** The failed run this one redoes (P1-16): a re-delegation after the
@@ -120,6 +123,7 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
     selection = id ? { id } : { instanceId, model, ...(variant ? { variant } : {}) };
   }
   if (raw.highRisk !== undefined && typeof raw.highRisk !== "boolean") return { ok: false, error: "high_risk is true or false" };
+  if (raw.complexity !== undefined && !isComplexity(raw.complexity)) return { ok: false, error: "complexity is low, medium or high" };
   const optional = (key: string) => (text(raw[key]) ? { [key]: text(raw[key]) } : {});
   return {
     ok: true,
@@ -131,6 +135,7 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
       ...optional("role"),
       ...optional("tier"),
       ...(raw.highRisk === true ? { highRisk: true } : {}),
+      ...(isComplexity(raw.complexity) ? { complexity: raw.complexity } : {}),
       ...optional("effort"),
       ...optional("reason"),
       ...optional("previousRun"),
@@ -173,8 +178,10 @@ export function checkSelection(chosen: { instanceId: string; model: string; vari
   const entry = pool.entries.find((candidate) => candidate.instanceId === chosen.instanceId && candidate.model === chosen.model && candidate.variant === "");
   const refuse = (why: string): Parsed<ModelSelection> => ({ ok: false, error: `${chosen.instanceId} · ${chosen.model} ${why}.\n${alternatives(pool, chosen.instanceId)}` });
   if (!entry) return refuse("is not in the model pool");
+  if (entry.status === "offered") return refuse("is not in the model pool: the owner has not admitted it yet");
   if (entry.status !== "in_pool") return refuse("is not in the model pool: the owner removed it");
   if (!entry.available) return refuse(`cannot run now (${entry.unavailableReason ?? "unavailable"})`);
+  if (entry.auth === "missing") return refuse("cannot run now: it needs a key or sign-in its engine does not have");
   return freeze(chosen, effort, facts);
 }
 
@@ -201,7 +208,7 @@ function freeze(chosen: { instanceId: string; model: string; variant?: string },
 
 /** What routing reads of a request: a delegate's, or a lead's room ask
  * (room-asks.ts), which has no title or brief. */
-export type RouteRequest = Pick<DelegateRequest, "toBotId" | "role" | "selection" | "tier" | "highRisk" | "effort" | "reason">;
+export type RouteRequest = Pick<DelegateRequest, "toBotId" | "role" | "selection" | "tier" | "highRisk" | "complexity" | "effort" | "reason">;
 
 /** How a run's selection was made: the router's decision when a role
  * routed it, null for a bot's explicit pick outside any role. */
@@ -237,6 +244,23 @@ export function checkRedo(previousRunId: string, runs: Pick<RunStore, "get" | "l
   return { ok: true, value: { run, workerFailures } };
 }
 
+/** The escalation ladder (S1): after a capability failure, the redo may run
+ * one tier above the failed run's, with the failure as its reason. Null when
+ * the redo's failure is no capability failure, its run had no pool tier, or
+ * the role has no higher tier for this brief. */
+function escalation(redo: Redo | undefined, world: RouterWorld, role: RolePolicy, profile: RouteProfile): { tier: string; ceiling: number; reason: string } | null {
+  if (!redo || !isCapabilityFailure(redo.run.failureClass)) return null;
+  const { requested } = redo.run;
+  const failedTier = world.pool.entries.find((entry) => entry.instanceId === requested.instanceId && entry.model === requested.model
+    && entry.variant === (requested.variant ?? ""))?.tier ?? null;
+  if (failedTier === null) return null;
+  const tiers = world.pool.tiers;
+  const allowed = new Set([...role.allowedTiers, ...(profile.highRisk || profile.complexity === "high" ? role.highRiskTiers : [])]);
+  const next = tiers[tiers.indexOf(failedTier) + 1];
+  if (next === undefined || !allowed.has(next)) return null;
+  return { tier: next, ceiling: tiers.indexOf(next), reason: `escalation: run ${redo.run.id} failed (${redo.run.failureClass}) on tier ${failedTier}` };
+}
+
 function firstFailureText(redo: Redo, role: RolePolicy): string {
   return `Run ${redo.run.id} failed once (${redo.run.failureClass ?? redo.run.status}). Re-split the task or sharpen the brief first: a tier above the ${role.roleId} role's default (${role.defaultTier}) on a first failure needs a reason that says why a better brief is not enough.`;
 }
@@ -247,8 +271,11 @@ function firstFailureText(redo: Redo, role: RolePolicy): string {
  * lead: entries by candidate id, no brand. A re-delegation (`redo`) of work
  * that failed once on the worker's report may not go above the role's
  * default tier without a reason, whoever picked the tier. `related` is the
- * run the request's related_run names (lead-routing relatedRunOf). */
-export function routeSelection(request: RouteRequest, world: RouterWorld, roles: readonly RolePolicy[], requester: RouteRequesterInfo, facts: EngineFactsOf, redo?: Redo, related?: RelatedRun): Parsed<RoutedSelection> {
+ * run the request's related_run names (lead-routing relatedRunOf).
+ * `approvalMode` is the level the run will ask for (P2-23): the router keeps
+ * it on engines that have it. */
+export function routeSelection(request: RouteRequest, world: RouterWorld, roles: readonly RolePolicy[], requester: RouteRequesterInfo, facts: EngineFactsOf, redo?: Redo, related?: RelatedRun,
+  approvalMode?: ApprovalMode): Parsed<RoutedSelection> {
   const policy = policyFor({ ...(request.role ? { role: request.role } : {}), ...(request.toBotId ? { botId: request.toBotId } : {}) }, roles);
   if (!policy.ok) return policy;
   let pick: PoolKey | undefined;
@@ -265,23 +292,31 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
     const checked = checkSelection(pick, request.effort, world.pool, facts);
     return checked.ok ? { ok: true, value: { selection: checked.value, source: "lead", roleId: null, decision: null } } : checked;
   }
+  const asked: RouteProfile = { ...(request.highRisk ? { highRisk: true } : {}), ...(request.complexity ? { complexity: request.complexity } : {}) };
+  // The ladder: with no tier or pick of its own, the redo runs one tier up;
+  // a tier or pick at or below that step carries the failure as its reason.
+  const step = escalation(redo, world, policy.value, asked);
+  const tier = request.tier ?? (step && !pick ? step.tier : undefined);
+  const pickTier = pick ? world.pool.entries.find((entry) => entry.instanceId === pick!.instanceId && entry.model === pick!.model && entry.variant === pick!.variant)?.tier ?? null : null;
+  const climbing = step !== null && world.pool.tiers.indexOf((pick ? pickTier : tier) ?? policy.value.defaultTier) <= step.ceiling;
+  const reason = request.reason?.trim() || (climbing ? step.reason : undefined);
   const decided = decide(world, {
     role: policy.value,
-    profile: { ...(request.highRisk ? { highRisk: true } : {}), ...(request.tier ? { tier: request.tier } : {}) },
-    ...(related ? { constraints: { related: [related] } } : {}),
+    profile: { ...asked, ...(tier ? { tier } : {}) },
+    constraints: { ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}) },
     requestedBy: { kind: "lead", botId: requester.botId },
     requesterVendor: requesterVendorOf(world.pool, requester.selection),
     ...(pick ? { pick } : {}),
-    ...(request.reason ? { reason: request.reason } : {}),
+    ...(reason ? { reason } : {}),
     brandFree: leadLabel,
   });
   const firstFailure = redo?.workerFailures === 1;
   if (!decided.ok) {
-    const text = refusalText(world, decided, requesterVendorOf(world.pool, requester.selection));
+    const text = refusalText(world, decided, requesterVendorOf(world.pool, requester.selection), policy.value.roleId);
     return { ok: false, error: firstFailure && decided.code === "reason-required" ? `${firstFailureText(redo!, policy.value)}\n${text}` : text };
   }
   const tiers = world.pool.tiers;
-  if (firstFailure && !request.reason?.trim() && tiers.indexOf(decided.decision.chosen.tier) > tiers.indexOf(policy.value.defaultTier)) {
+  if (firstFailure && !reason && tiers.indexOf(decided.decision.chosen.tier) > tiers.indexOf(policy.value.defaultTier)) {
     return { ok: false, error: firstFailureText(redo!, policy.value) };
   }
   const frozen = freeze(decided.decision.chosen, request.effort, facts);
@@ -640,7 +675,11 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       }
       const chain = runs.list({ rootRunId: run.rootRunId }).filter((candidate) => candidate.id !== run.id);
       const avoid = avoidedBy([...chain, { failureClass: failed.failureClass, requested: run.requested }]);
-      const rerouted = rerouteDecision(world, { failed: run, failureClass: failed.failureClass, role, profile: decision.profile, constraints: decision.constraints.related ? { related: decision.constraints.related } : {}, avoid });
+      const rerouted = rerouteDecision(world, { failed: run, failureClass: failed.failureClass, role, profile: decision.profile, constraints: {
+        ...(decision.constraints.related ? { related: decision.constraints.related } : {}),
+        // The level the run was routed for still holds for its retry (P2-23).
+        ...(decision.constraints.approvalMode ? { approvalMode: decision.constraints.approvalMode } : {}),
+      }, avoid });
       if (!rerouted.ok) {
         const report = failWith(run, NO_CANDIDATE_CLASS, `${failed.failure}\n${failed.failureClass}, then ${rerouted.text}`, null, submitted.get(runId));
         forget(runId);

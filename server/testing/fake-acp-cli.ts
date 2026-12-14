@@ -106,6 +106,14 @@
 //                        answers an empty list with exit 0 (its first answer
 //                        after the background service starts), and `models
 //                        --verbose` is rejected with exit 1
+//   FAKE_ACP_MODEL_COSTS  JSON map of model -> {input, output} that `models
+//                        --verbose` prints as each record's `cost`, the way
+//                        OpenCode 1 prices Zen models (0/0 is free)
+//   FAKE_ACP_PROBE_LISTS_NOTHING  a session/new with no MCP servers (a
+//                        catalog probe; every turn mounts Hattera's) answers
+//                        without configOptions, so discovery falls back to
+//                        `models --verbose` as with an OpenCode 1 whose ACP
+//                        session gave no list
 //   FAKE_ACP_VERBOSE_FAIL_ONCE  path of a marker file: the first `models
 //                        --verbose` creates it and fails, the way a first run
 //                        in a new OpenCode home loses the race to create its
@@ -202,6 +210,7 @@ function savedDelegatedTaskId(): string {
   }
   return chiefDelegatedTaskId;
 }
+const modelCosts = JSON.parse(process.env.FAKE_ACP_MODEL_COSTS ?? "{}") as Record<string, { input: number; output: number }>;
 const configOptions = () => {
   const variant = variantConfigs[currentModel ?? ""];
   const options = [
@@ -358,6 +367,7 @@ if (argv[0] === "models" || argv.includes("--list-models")) {
               name: slug,
               status: "active",
               limit: { context: 200_000 },
+              ...(modelCosts[slug] ? { cost: modelCosts[slug] } : {}),
             }, null, 2),
           ]
         : [slug]).join("\n"),
@@ -715,7 +725,8 @@ function handle(msg: any) {
       if (process.env.FAKE_ACP_DUMP) {
         writeFileSync(`${process.env.FAKE_ACP_DUMP}.mcp.json`, JSON.stringify(servers, null, 2));
       }
-      const opts = configOptions();
+      const probeListsNothing = process.env.FAKE_ACP_PROBE_LISTS_NOTHING === "1" && servers.length === 0;
+      const opts = probeListsNothing ? null : configOptions();
       const mdls = sessionModels();
       liveSession = "fake-acp-session";
       resultAndConfigUpdates(msg.id, {

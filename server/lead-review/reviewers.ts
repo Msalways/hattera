@@ -65,7 +65,8 @@ function fallbackOrder(engines: readonly Ready[], pool: DefaultSelectionContext[
     }
     const tiers = pool.tiers();
     const entry = pool.get({ instanceId: engine.instanceId, model: reviewModel(engine.models), variant: "" });
-    const position = entry ? tiers.indexOf(entry.tier) : -1;
+    // An offered model the owner has not admitted is not in the pool yet.
+    const position = entry?.status === "in_pool" && entry.tier !== null ? tiers.indexOf(entry.tier) : -1;
     return { engine, index, rank: position < 0 ? tiers.length : position, removed: entry?.status === "removed_by_owner" };
   });
   return ranked.filter((entry) => !entry.removed)

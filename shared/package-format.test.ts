@@ -257,3 +257,35 @@ describe("files for older apps", () => {
     expect(downgradeToV1(document)).toEqual({ error: expect.stringContaining("5 to 240 minutes") });
   });
 });
+
+describe("roles and working folders a package suggests (H-1)", () => {
+  const withAgent = (extra: Record<string, unknown>) => {
+    const document = fixture("full-team.v2.json");
+    document.package.agents[0] = { ...document.package.agents[0], ...extra };
+    return document;
+  };
+
+  it("reads a role id and a relative folder; a package without them reads as before", () => {
+    const parsed = parsePackageDocument(withAgent({ role: "builder", workingFolder: "slices/app" }));
+    expect(parsed.package.agents[0]).toMatchObject({ role: "builder", workingFolder: "slices/app" });
+    const plain = parsePackageDocument(fixture("full-team.v2.json"));
+    expect(plain.package.agents[0]).not.toHaveProperty("role");
+    expect(plain.package.agents[0]).not.toHaveProperty("workingFolder");
+  });
+
+  it.each([
+    ["role", "Builder"], ["role", "claude-opus-4-5 please"], ["role", ""],
+    ["workingFolder", "/Users/someone/work"], ["workingFolder", "~/work"], ["workingFolder", "../outside"], ["workingFolder", "slices/../../etc"],
+    ["workingFolder", "C:\\work"], ["workingFolder", "a/./b"],
+  ])("refuses %s %j", (field, value) => {
+    expect(refusal(withAgent({ [field]: value })).code).toBe("invalid");
+  });
+
+  it("an older app's copy leaves both out and says so", () => {
+    const result = downgradeToV1(parsePackageDocument(withAgent({ role: "builder", workingFolder: "slices" })));
+    if ("error" in result) throw new Error(result.error);
+    const key = parsePackageDocument(fixture("full-team.v2.json")).package.agents[0]!.key;
+    expect(result.dropped).toEqual(expect.arrayContaining([`agents[${key}].role`, `agents[${key}].workingFolder`]));
+    expect(result.document.package.agents[0]).not.toHaveProperty("role");
+  });
+});

@@ -87,6 +87,7 @@ export function RoomModelOverrides({ threadId, members }: { threadId: string; me
             const standing = !current ? null
               : current.poolStatus === "not_in_pool" ? t("settings.routing.lead.notInPool")
               : current.poolStatus === "removed_by_owner" ? t("settings.routing.lead.removedFromPool")
+              : current.poolStatus === "offered" ? t("settings.routing.lead.notAdmitted")
               : current.available ? null : t("settings.routing.lead.unavailable");
             return (
               <li key={member.id} data-room-model-bot={member.id}>

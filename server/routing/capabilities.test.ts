@@ -55,6 +55,7 @@ describe("engineCapability", () => {
       variants: null,
       toolScopeSupport: null,
       approvalModes: null,
+      perCallEnforcement: null,
       images: null,
       contextWindow: null,
       agentsMcp: null,
@@ -62,6 +63,14 @@ describe("engineCapability", () => {
       provenance: {},
       catalog: null,
     });
+  });
+
+  it("reads per-call enforcement from the driver's facts: yes, no, or unknown; never a default (P2-23)", () => {
+    const declared: Declared = { sessionModelSwitch: "unsupported" };
+    expect(engineCapability(engine({ driverKind: "claudeAgent" }), declared).perCallEnforcement).toBe(true);
+    expect(engineCapability(engine({ driverKind: "piAgent" }), declared).perCallEnforcement).toBe(false);
+    expect(engineCapability(engine({ driverKind: "opencodeGo" }), declared).perCallEnforcement).toBeNull();
+    expect(engineCapability(engine({ driverKind: "claudeAgent" }), null).perCallEnforcement).toBeNull();
   });
 
   it("passes declared facts through as declared", () => {
