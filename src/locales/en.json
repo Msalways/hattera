@@ -1671,6 +1671,7 @@
   "chat.findShortcut": "Find in conversation (⌘F)",
   "chat.stop": "Stop",
   "chat.stopTurn": "Stop this turn",
+  "chat.stopHint": "Stop (Esc)",
   "chat.computer": "Bot's computer",
   "chat.advancedOnly": "In Advanced mode",
   "chat.inspector": "Inspector",

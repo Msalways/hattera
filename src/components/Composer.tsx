@@ -2,6 +2,7 @@ import { track } from "@/lib/analytics";
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { ArrowUp, BookOpen, Clock, Mic, Paperclip, Sparkles, Square, Target, Users, X } from "lucide-react";
 import { useStore, visibleMessages, currentTaskBot, type Bot, type Group, type Message } from "@/state/store";
+import { sendAwaitingTurn } from "@/lib/turn-tail";
 import { cn } from "@/lib/cn";
 import { useMenuMotion } from "./MenuMotion";
 import { activeLocale, t } from "@/lib/i18n";
@@ -146,9 +147,12 @@ export function Composer({
   const groupBusyBotId = currentGroupTask?.busyBotId ?? (currentGroupTask?.working ? group?.busyBotId : (group?.threadId === threadId ? group?.busyBotId : null));
   const groupWorking = group ? openTaskWorking(group) : false;
   const busy = group ? Boolean(groupWorking || groupBusyBotId) : Boolean(bot?.busy);
+  // A message just sent is a turn on its way: Stop shows now, not when the
+  // server's busy frame lands (C4).
+  const starting = !group && !busy && Boolean(bot) && sendAwaitingTurn(visibleMessages(bot!));
   // Stop is the chat's one Stop (QW-7): it also ends hand-offs a bot is
   // still waiting on, as the header's Stop did.
-  const stoppable = busy || Boolean(!group && bot?.waitingForTeammates);
+  const stoppable = busy || starting || Boolean(!group && bot?.waitingForTeammates);
   // an engine with a live session takes a message INTO the running turn;
   // for those the composer never locks — the server steers instead of 409.
   // A room steers through its busy speaker's engine, mirroring how the
@@ -455,10 +459,24 @@ export function Composer({
     Boolean(approval),
   );
   const [steering, setSteering] = useState(false);
+  // A Stop pressed while the turn is still starting has nothing to stop yet;
+  // it is kept and sent the moment the turn runs (C4).
+  const [stopWhenStarted, setStopWhenStarted] = useState(false);
   const interruptTurn = () => {
+    if (starting) {
+      setStopWhenStarted(true);
+      return;
+    }
     if (group) dispatch({ type: "interruptGroup", groupId: group.id, threadId });
     else if (bot) dispatch({ type: "interrupt", botId: bot.id, threadId });
   };
+  useEffect(() => {
+    if (!stopWhenStarted) return;
+    if (busy && bot) {
+      setStopWhenStarted(false);
+      dispatch({ type: "interrupt", botId: bot.id, threadId });
+    } else if (!starting) setStopWhenStarted(false);
+  }, [stopWhenStarted, busy, starting, bot, dispatch, threadId]);
   const queueHeadId = queuedMessages[0]?.queueId;
   const steerQueued = () => {
     if (!queueHeadId) return;
@@ -586,6 +604,21 @@ export function Composer({
     refocusInput();
   };
   const hasContent = Boolean(effectiveText.trim()) || attachments.length > 0;
+  // In the send slot Stop is the accent button Send is; beside Send it is quiet.
+  const stopButton = (slot: boolean) => (
+    <button
+      type="button"
+      onClick={interruptTurn}
+      aria-label={t("chat.stopTurn")}
+      title={t("chat.stopHint")}
+      className={cn(
+        "flex size-8 shrink-0 items-center justify-center rounded-full",
+        slot ? "bg-accent text-white hover:brightness-110" : "text-ink-secondary hover:bg-raised hover:text-ink",
+      )}
+    >
+      <Square size={slot ? 12 : 14} className="fill-current" />
+    </button>
+  );
   const retryFailedSend = (failed: FailedComposerSend) => {
     const failedMode = failed.channelMode ?? "chat";
     if (failed.requestText.includes("<attached-image ") && !imageTargetsSupport(failed.requestText, failedMode)) {
@@ -1213,18 +1246,11 @@ export function Composer({
           )}
           <div data-composer-actions className="ms-auto flex items-center gap-1">
           {/* Stop stays a stop. Stop-then-steer is named beside the queued
-              message above, where its effect is visible before activation. */}
-          {stoppable && !locked && (
-          <button
-            onClick={interruptTurn}
-            aria-label={t("chat.stopTurn")}
-            className="flex size-8 shrink-0 items-center justify-center rounded-full text-ink-secondary hover:bg-raised hover:text-ink"
-            title={t("chat.stop")}
-          >
-            <Square size={14} className="fill-current" />
-          </button>
-        )}
-        {!locked && !busy && !hasContent && capabilities.dictation.available && (
+              message above, where its effect is visible before activation.
+              With text in the box Send keeps the slot and Stop sits just
+              before it, quiet; otherwise Stop is the slot (below). */}
+          {stoppable && !locked && hasContent && stopButton(false)}
+        {!locked && !busy && !starting && !hasContent && capabilities.dictation.available && (
           <button
             onClick={toggleMic}
             aria-label={recording ? t("composer.dictation.stop") : t("composer.dictation.start")}
@@ -1272,6 +1298,7 @@ export function Composer({
             {busy && !canSteer ? <Clock size={15} /> : <ArrowUp size={17} />}
           </button>
           )}
+          {stoppable && !locked && !hasContent && stopButton(true)}
           </div>
           </div>
         </div>

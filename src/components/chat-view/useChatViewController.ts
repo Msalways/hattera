@@ -9,7 +9,7 @@ import { useGrowToEnd } from "../LiveTurn";
 import { resolveThoughtAnchor, visibleLiveTurn } from "@/lib/live-turn";
 import { showToolCallsEnabled, skillAuthoringEnabled } from "@/lib/feature-flags";
 import { peerLine } from "@/lib/peer-message";
-import { showWorkingDots } from "@/lib/turn-tail";
+import { sendAwaitingTurn, showWorkingDots } from "@/lib/turn-tail";
 import { runSteps, runSummary } from "@/lib/verify-steps";
 import { useShowRunCard } from "@/lib/run-card-preferences";
 import { effectivePlace } from "@/lib/place";
@@ -205,10 +205,13 @@ export function useChatViewController(profile: Bot) {
   // is finished, the whole bubble pops in above the mascot.
   const lastMessage = messages.at(-1);
   const toolInFlight = lastMessage?.kind === "activity" && lastMessage.tool?.ok === undefined;
+  // A message on its way starts a turn: the working row shows from the send,
+  // not from the server's busy frame (C4).
+  const working = Boolean(bot.busy) || sendAwaitingTurn(messages);
   const waiting = Boolean(
-    bot.busy &&
+    working &&
       bot.activity !== "waiting-on-you" &&
-      showWorkingDots(bot.busy, lastMessage),
+      showWorkingDots(working, lastMessage),
   );
   const wasWaiting = useRef(false);
   const [popping, setPopping] = useState<string | null>(null);

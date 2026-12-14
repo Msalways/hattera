@@ -118,6 +118,18 @@ describe("header name", () => {
     expect(pill).toContain("Rename Pepper");
   });
 
+  it("shows the working row and Stop at once after a send, before the server's busy frame (C4)", () => {
+    fixture.advanced = false;
+    const sent = { id: "optimistic-s1", role: "user", kind: "text", text: "run the tests", at: 2, sendId: "s1", parentId: null } as Bot["messages"][number];
+    const idle = { ...bot, busy: false, messages: [], tasks: [] };
+    const sending = renderToStaticMarkup(createElement(ChatView, { bot: { ...idle, messages: [sent], activeLeafId: sent.id } }));
+    expect(sending).toContain("turn-presence");
+    expect(sending).toContain("Stop this turn");
+    const settled = renderToStaticMarkup(createElement(ChatView, { bot: { ...idle, messages: [{ ...sent, id: "m1" }], activeLeafId: "m1" } }));
+    expect(settled).not.toContain("turn-presence");
+    expect(settled).not.toContain("Stop this turn");
+  });
+
   it("draws no working dots in the header pill, keeping one width, while a status still tells a screen reader", () => {
     for (const advanced of [true, false]) {
       fixture.advanced = advanced;
