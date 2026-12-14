@@ -67,6 +67,7 @@ import { createApproveForMeRoutes } from "./routes/approve-for-me.ts";
 import { createLeadReview, reviewerOfNote, type ReviewEngine } from "./lead-review/index.ts";
 import { chooseReviewers } from "./lead-review/reviewers.ts";
 import { createLeadReviewRoutes } from "./routes/lead-review.ts";
+import { createBrowserSignInRoutes } from "./routes/browser-signin.ts";
 import type { LeadReviewNote } from "../shared/lead-review.ts";
 import { createRoomTrustedApproval, memberApprovals, roomApprovalMode, roomMemberLevel, roomTurnLevel } from "./room-approval.ts";
 import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, levelChangeVerdict } from "./auto-approve.ts";
@@ -249,7 +250,7 @@ import { clearObservedMetrics } from "./account-metrics.ts";
 import { GroupUsageReader } from "./group-thread-usage.ts";
 import { ledgerCost } from "./model-prices.ts";
 import type { PriceList } from "./prices.ts";
-import { WIDEN_NEEDS_PERSON, provesPerson, type RequestAuth } from "./request-auth.ts";
+import { provesPerson, widenNeedsPerson, type RequestAuth } from "./request-auth.ts";
 import { checkProviderKey, PROVIDER_KEY_KINDS, providerBaseUrl, type ProviderKeyKind } from "./provider-key-check.ts";
 import { forgetKey, noteKeyAccepted, noteKeyRejected, onKeyRejectionChange } from "./key-rejections.ts";
 import { assertWithinBudget, noteSpend, spendAlertText, spendState, takeSpendAlert } from "./spend.ts";
@@ -919,6 +920,8 @@ const APPROVAL_RANK = { ask: 0, edits: 1, auto: 2, full: 3, custom: 4 } as const
  * possible caller, so an unproven widening is refused whatever headers it sent. */
 const widenRefused = (auth: RequestAuth): boolean =>
   !provesPerson(auth, DESKTOP_MANAGED) && store.bots.some((bot) => bot.busy);
+/** Who is working, for the refusal: the reason a person must be proven. */
+const workingBotNames = (): string[] => store.bots.filter((bot) => bot.busy).map((bot) => bot.name);
 const SHARED_WORKSPACE_FULL_ACCESS = sharedWorkspaceFullAccessConfigured();
 const sharedWorkspaceFullAccessEnabled = () => SHARED_WORKSPACE_FULL_ACCESS && Boolean(workspaceAccess) && entitled("admin");
 // Who a loopback request without a session is (server/request-auth.ts
@@ -927,12 +930,13 @@ const sharedWorkspaceFullAccessEnabled = () => SHARED_WORKSPACE_FULL_ACCESS && B
 const LOOPBACK = resolveLoopbackTrust({ desktopManaged: DESKTOP_MANAGED, hostedWorkspace: HOSTED_WORKSPACE, cloudHome: Boolean(CLOUD_HOME) });
 const LOCAL_CLI = process.env.OMB_LOCAL_CLI === "1";
 delete process.env.OMB_LOCAL_CLI;
-// `hattera serve` on a service-trust server hands the server it starts a
-// per-launch secret on stdin, then closes it (server/cli.ts). It opens only
-// the pairing route, for that CLI. Never an environment variable: every
-// engine this server starts inherits its environment.
+// `hattera serve` hands the server it starts a per-launch secret on stdin,
+// then closes it (server/cli.ts). It opens only the pairing and browser
+// sign-in routes, for that CLI (request-auth.ts CLI_OWNER_ROUTE). Never an
+// environment variable: every engine this server starts inherits its
+// environment. The desktop app has its own private channel instead.
 let cliOwnerToken: string | undefined;
-if (process.env.OMB_CLI_OWNER_STDIN === "1" && LOOPBACK.trust === "service" && process.stdin) {
+if (process.env.OMB_CLI_OWNER_STDIN === "1" && !DESKTOP_MANAGED && process.stdin) {
   let received = "";
   process.stdin.setEncoding("utf8");
   process.stdin.on("error", () => { /* the CLI went away; no pairing through it */ });
@@ -8813,6 +8817,10 @@ ROUTES.push(createRoomApprovalRoutes({
   memberOnThisComputer: roomMemberOnThisComputer,
   widenRefused,
   provesPerson: (auth) => provesPerson(auth, DESKTOP_MANAGED),
+  workingBots: (group) => {
+    const working = workingBotNames();
+    return working.length ? working : group.memberIds.flatMap((id) => store.bot(id)?.name ?? []);
+  },
   cloudRefusal: (auth) => CLOUD_HOME && !cloudOwnerSession(auth) ? "On this Cloud only its owner can change how a room's bots ask for approval." : null,
 }));
 /** "Approve for me everywhere" (SV-11): the rules are server/approve-for-me.ts. */
@@ -8846,6 +8854,7 @@ const approveForMe = createApproveForMe({
 ROUTES.push(createApproveForMeRoutes({
   approveForMe,
   widenRefused,
+  workingBots: workingBotNames,
   cloudRefusal: (auth) => CLOUD_HOME && !cloudOwnerSession(auth) ? "On this Cloud only its owner can change how bots ask for approval." : null,
 }));
 /** SV-12: a room's lead, or the owner's Chief outside a room, reviews a
@@ -8898,7 +8907,15 @@ ROUTES.push(createLeadReviewRoutes({
   publicGroup: publicGroupState,
   publicBot: wireBot,
   widenRefused,
+  workingBots: workingBotNames,
   cloudRefusal: (auth) => CLOUD_HOME && !cloudOwnerSession(auth) ? "On this Cloud only its owner can change who reviews risky requests." : null,
+}));
+ROUTES.push(createBrowserSignInRoutes({
+  sessions,
+  unavailable: () => DESKTOP_MANAGED ? "The desktop app is already signed in on this computer."
+    : HOSTED_WORKSPACE ? "Sign in through the workspace portal."
+      : CLOUD_HOME ? "On My Cloud, choose Use in your browser on your Plan page." : null,
+  workingBots: workingBotNames,
 }));
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.json"), openCardsAtStart: openRequestCardMessages, broadcast, routineRuns: () => routines?.listRuns() ?? null,
@@ -19069,6 +19086,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return preview ? json(res, 200, preview) : json(res, 401, { error: "this sign-in link has expired or was already used" });
       }
       if (browser && !wantsCookie) return json(res, 400, { error: "a browser sign-in sets this browser's cookie; send cookie: true" });
+      // Redeemed only from this server's own page: a browser says so with an
+      // Origin equal to this server's, or Sec-Fetch-Site: same-origin. Another
+      // site's page, or a client that sends neither, is refused before the
+      // window is spent. (Anyone who holds the link can still set these
+      // headers; single use and the short life are what protect it.)
+      if (browser && !provesSameOrigin(req)) return json(res, 403, { error: "open this sign-in link in a browser" });
       const result = sessions.exchange({ code, label, attemptId, browser, source: requestSource(req), fallbackLabel: labelFromUserAgent(req.headers["user-agent"]) });
       if (!result.ok) {
         console.warn(`pairing refused from ${requestSource(req)}: ${result.error}`);
@@ -19260,6 +19283,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 200, { ok: true });
     }
     if (method === "POST" && path === "/api/auth/pairing") {
+      // A pairing code becomes a session, and a session proves a person. A
+      // bare local request while a bot works may be that bot's shell, so it
+      // may not mint one, exactly as it may not widen a level directly. The
+      // CLI that started this server presents its own secret (cliOwner).
+      if (widenRefused(auth) && !(auth.kind === "loopback" && auth.cliOwner)) return json(res, 409, widenNeedsPerson(workingBotNames()));
       const body = await readBody(req);
       // Authentication happened before the request body was read. A session
       // can be revoked while a slow client is still sending that body, so do
@@ -24756,7 +24784,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         body.alwaysAllow.some((key: unknown) => typeof key === "string" && !(existingBot?.alwaysAllow ?? []).includes(key));
       if (((approvalChangeRequested && APPROVAL_RANK[requestedApprovalMode] > APPROVAL_RANK[currentApprovalMode]) || botWidensList) &&
         widenRefused(auth)) {
-        return json(res, 409, { error: WIDEN_NEEDS_PERSON });
+        return json(res, 409, widenNeedsPerson(workingBotNames()));
       }
       if (body.approvalMode !== undefined || body.autoApprove !== undefined) {
         patch.approvalMode = requestedApprovalMode;
@@ -26290,7 +26318,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const nextAllow = profile.alwaysAllow ?? [];
         const widensAllow = nextAllow.some((key) => !(current.alwaysAllow ?? []).includes(key));
         if ((widensMode || widensAllow) && widenRefused(auth)) {
-          return json(res, 409, { error: WIDEN_NEEDS_PERSON });
+          return json(res, 409, widenNeedsPerson(workingBotNames()));
         }
         const levelBefore = approvalModeFor(current);
         const task = store.refreshTaskPermissions(profile.id, m[2]);
@@ -26367,7 +26395,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const levelRank = { ask: 0, edits: 1, auto: 2, full: 3, custom: 4 } as const;
         if (levelRank[mode] > levelRank[approvalModeFor(current)] &&
           (widenRefused(auth) || (!provesPerson(auth, DESKTOP_MANAGED) && threadBusy(current.id, current.threadId)))) {
-          return json(res, 409, { error: WIDEN_NEEDS_PERSON });
+          const working = workingBotNames();
+          return json(res, 409, widenNeedsPerson(working.length ? working : [current.name]));
         }
         if (mode === "auto" && current.computer === "local" && approvalModeFor(current) !== "auto" && body.acknowledgeLocalAuto !== true) {
           return json(res, 400, { error: "Auto mode on this computer requires confirming the warning first (acknowledgeLocalAuto)" });

@@ -139,9 +139,10 @@ export async function pairWithCode(
 
 /** Whose Cloud a browser sign-in (takeBrowserSignInFromLocation) signs in
  * to, as the machine recorded it; the page shows this before the person
- * continues. Asking redeems nothing. Null when it is spent, expired or not
- * one at all. */
-export async function previewBrowserSignIn(credential: string, fetchImpl: typeof fetch = fetch): Promise<{ owner: string } | null> {
+ * continues. `owner: null` is this computer's own sign-in link (`hattera
+ * serve`, `hattera open`), which names no account. Asking redeems nothing.
+ * Null when it is spent, expired or not one at all. */
+export async function previewBrowserSignIn(credential: string, fetchImpl: typeof fetch = fetch): Promise<{ owner: string | null } | null> {
   try {
     const res = await fetchImpl("/api/auth/pair", {
       method: "POST",
@@ -150,7 +151,9 @@ export async function previewBrowserSignIn(credential: string, fetchImpl: typeof
       body: JSON.stringify({ code: credential, browser: true, preview: true }),
     });
     const owner: unknown = Reflect.get(Object(await res.json().catch(() => ({}))), "owner");
-    return res.ok && typeof owner === "string" && owner ? { owner } : null;
+    if (!res.ok) return null;
+    if (owner === null) return { owner: null };
+    return typeof owner === "string" && owner ? { owner } : null;
   } catch {
     return null;
   }
@@ -182,6 +185,11 @@ async function postAuth(path: string, body: Record<string, unknown>, fetchImpl: 
   if (res.ok) return { ok: true };
   const error = Reflect.get(Object(parsed), "error");
   return { ok: false, error: typeof error === "string" ? error : `${res.status} ${res.statusText}` };
+}
+
+/** Sign this browser out: its session ends and its cookie is cleared. */
+export function signOutThisBrowser(fetchImpl: typeof fetch = fetch): Promise<{ ok: true } | { ok: false; error: string }> {
+  return postAuth("/api/auth/logout", {}, fetchImpl);
 }
 
 /** Ask the server to email a sign-in code (the server checks its allow-list first). */

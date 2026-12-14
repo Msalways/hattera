@@ -26,6 +26,7 @@
 //   whatever the level), and a bot's own questions always reach a person.
 import { hasNativeAutoReview, type ApprovalMode } from "../shared/approval-mode.ts";
 import type { ApproveForMeEntry, ApproveForMeOutcome, ApproveForMeStatus } from "../shared/api/approvals.ts";
+import { widenNeedsPerson, type WidenRefusal } from "./request-auth.ts";
 
 /** A bot as the switch reads it. */
 export interface BotLevels {
@@ -102,7 +103,7 @@ export interface ApproveForMeDeps {
   setTemplateLevel(mode: ApprovalMode | undefined): void;
 }
 
-export type ApproveForMeRefusal = { status: number; error: string };
+export type ApproveForMeRefusal = { status: number; error: string } & Partial<Omit<WidenRefusal, "error">>;
 
 export function createApproveForMe(deps: ApproveForMeDeps) {
   const status = (): ApproveForMeStatus => {
@@ -115,7 +116,7 @@ export function createApproveForMe(deps: ApproveForMeDeps) {
     on: () => deps.settings().on,
     /** Turn the switch on or off. `widenRefused`: the request cannot prove
      * a person made it while a bot works. */
-    set(input: { on: unknown; acknowledgeLocalAuto: unknown; widenRefused: boolean }): { ok: true; status: ApproveForMeStatus } | ({ ok: false } & ApproveForMeRefusal) {
+    set(input: { on: unknown; acknowledgeLocalAuto: unknown; widenRefused: boolean; workingBots?: readonly string[] }): { ok: true; status: ApproveForMeStatus } | ({ ok: false } & ApproveForMeRefusal) {
       if (typeof input.on !== "boolean") return { ok: false, status: 400, error: "on must be true or false" };
       if (input.acknowledgeLocalAuto !== undefined && typeof input.acknowledgeLocalAuto !== "boolean") {
         return { ok: false, status: 400, error: "acknowledgeLocalAuto must be true or false" };
@@ -126,7 +127,7 @@ export function createApproveForMe(deps: ApproveForMeDeps) {
         deps.saveSettings({ ...settings, on: false, templateRaised: false });
         return { ok: true, status: status() };
       }
-      if (input.widenRefused) return { ok: false, status: 409, error: "Turning on Approve for me everywhere needs a person: confirm it in the app" };
+      if (input.widenRefused) return { ok: false, status: 409, ...widenNeedsPerson(input.workingBots ?? []) };
       const acknowledged = settings.localAcknowledged || input.acknowledgeLocalAuto === true;
       const plan = planApproveForMe({ bots: deps.bots(), rooms: deps.rooms(), localAcknowledged: acknowledged });
       if (plan.needsLocalWarning) {

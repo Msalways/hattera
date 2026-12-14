@@ -8,6 +8,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { request } from "@/lib/api";
 import { t } from "@/lib/i18n";
+import { errorText } from "@/lib/widen-refusal";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { approvalRoutes, type ApproveForMeEntry, type ApproveForMeStatus } from "../../shared/api/approvals";
 import { LocalComputerAutoWarning } from "./LocalComputerAutoWarning";
@@ -52,7 +53,7 @@ export function ApproveForMeEverywhere() {
     try {
       setStatus(await request(approvalRoutes.setApproveForMe, { body: { on, ...(acknowledgeLocalAuto ? { acknowledgeLocalAuto: true } : {}) } }));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorText(cause));
     } finally {
       setSaving(false);
     }

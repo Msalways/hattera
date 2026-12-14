@@ -3,6 +3,7 @@ import { Github, Server } from "lucide-react";
 import { DesktopWorkspaceSwitcher } from "../components/DesktopWorkspaceSwitcher";
 
 import {
+  BROWSER_SIGN_IN_FAILED,
   defaultDeviceLabel,
   isConnected,
   newAttemptId,
@@ -16,6 +17,7 @@ import {
 } from "../lib/session";
 import { pairedDestination } from "../lib/phone-pairing";
 import { brand } from "../lib/brand";
+import { t } from "../lib/i18n";
 
 const input = "mt-1 w-full rounded-md border border-hairline/40 bg-inset px-3 py-2 text-[14px] text-ink outline-none focus:border-accent-border";
 const button = "mt-5 w-full rounded-md bg-accent px-4 py-2 text-[14px] font-medium text-accent-ink disabled:opacity-50";
@@ -51,7 +53,12 @@ export function pairIntro({ mode, sent, email, cloudHome }: { mode: "email" | "c
  * app shows instead of itself when a remote browser has no session yet.
  * When the server has a sign-in allow-list, "sign in with your email" comes
  * first and the pairing code stays one link away. */
-export function PairPage({ initialCode, initialEmail = null, reason }: { initialCode: string | null; initialEmail?: string | null; reason?: string }) {
+export function PairPage({ initialCode, initialEmail = null, reason: givenReason, signInFailed = false }: {
+  initialCode: string | null; initialEmail?: string | null; reason?: string;
+  /** A browser sign-in link that was spent or expired: the way to a new one
+   * depends on whether this is My Cloud or a server on this computer. */
+  signInFailed?: boolean;
+}) {
   const [code, setCode] = useState(initialCode ?? "");
   const [label, setLabel] = useState(defaultDeviceLabel());
   const [environment, setEnvironment] = useState<EnvironmentDescriptor | null>(null);
@@ -97,6 +104,7 @@ export function PairPage({ initialCode, initialEmail = null, reason }: { initial
   }, []);
 
   const connected = isConnected(session);
+  const reason = signInFailed ? (environment?.capabilities.cloudHome ? BROWSER_SIGN_IN_FAILED : t("signIn.localFailed")) : givenReason;
   const emailOffered = environment?.capabilities.emailSignIn === true;
   const cloudHome = environment?.capabilities.cloudHome === true;
   const githubFailure = new URLSearchParams(location.search).get("github");

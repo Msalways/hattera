@@ -24,6 +24,8 @@ import {
   sanitizeSource,
   serializeSessionCookie,
   sessionCookieName,
+  WIDEN_NEEDS_PERSON_CODE,
+  widenNeedsPerson,
 } from "./request-auth.ts";
 import { SESSION_TTL_MS, SessionRegistry } from "./sessions.ts";
 
@@ -613,7 +615,9 @@ describe("loopback trust: owner on one person's machine, service on a shared wor
       resolveRequestAuth(request({ ...local, ...(header ? { "x-openmausbot-cli-owner": header } : {}) }, method), {
         sessions, cookieName, streamPath: "/api/events", url: new URL(path, "http://x"), loopbackTrust: "service", cliOwnerToken: token ?? undefined,
       });
-    expect(as("POST", "/api/auth/pairing", secret).auth).toEqual({ kind: "loopback", scopes: ["admin", "client"] });
+    expect(as("POST", "/api/auth/pairing", secret).auth).toEqual({ kind: "loopback", scopes: ["admin", "client"], cliOwner: true });
+    expect(as("POST", "/api/auth/browser-signin", secret).auth).toEqual({ kind: "loopback", scopes: ["admin", "client"], cliOwner: true });
+    expect(as("POST", "/api/auth/browser-signin").auth).toBeNull();
     expect(as("GET", "/api/auth/pairing", secret).auth?.kind).toBe("loopback");
     // nothing else opens with it, and nothing opens without it
     for (const [method, path] of [["PUT", "/api/config"], ["GET", "/api/auth/sessions"], ["DELETE", "/api/auth/pairing"], ["POST", "/api/bots"]] as const) {
@@ -623,6 +627,48 @@ describe("loopback trust: owner on one person's machine, service on a shared wor
     expect(as("POST", "/api/auth/pairing", "d".repeat(43)).auth).toBeNull();
     expect(as("POST", "/api/auth/pairing", "", null).auth).toBeNull();
     expect(as("POST", "/api/auth/pairing", secret, null).auth).toBeNull();
+  });
+});
+
+describe("the serving CLI's secret on an owner-trust server", () => {
+  const secret = "s".repeat(43);
+  const sessions = new SessionRegistry({ file: join(tmpdir(), `omb-cli-owner-${process.pid}.json`) });
+  const local = { host: "127.0.0.1:8799" };
+  const as = (path: string, header: string | undefined, options: { desktop?: boolean } = {}) =>
+    resolveRequestAuth(request({ ...local, ...(header === undefined ? {} : { "x-openmausbot-cli-owner": header }) }, "POST"), {
+      sessions, cookieName: "c", streamPath: "/api/events", url: new URL(path, "http://x"), loopbackTrust: "owner", cliOwnerToken: secret,
+      ...(options.desktop ? { loopbackMutationToken: "d".repeat(43) } : {}),
+    }).auth;
+
+  it("marks the CLI that started the server, and only on its two routes", () => {
+    expect(as("/api/auth/browser-signin", secret)).toEqual({ kind: "loopback", scopes: ["admin", "client"], cliOwner: true });
+    expect(as("/api/auth/pairing", secret)).toEqual({ kind: "loopback", scopes: ["admin", "client"], cliOwner: true });
+    // A bare local request is the plain owner-trust loopback it always was: no mark.
+    expect(as("/api/auth/browser-signin", undefined)).toEqual({ kind: "loopback", scopes: ["admin", "client"] });
+    expect(as("/api/auth/browser-signin", "x".repeat(43))).toEqual({ kind: "loopback", scopes: ["admin", "client"] });
+    expect(as("/api/bots", secret)).toEqual({ kind: "loopback", scopes: ["admin", "client"] });
+  });
+
+  it("is no person: the mark opens minting, never a widening", () => {
+    expect(provesPerson(as("/api/auth/browser-signin", secret)!, false)).toBe(false);
+  });
+
+  it("does nothing in the desktop app, which has its own private channel", () => {
+    expect(as("/api/auth/browser-signin", secret, { desktop: true })).toBeNull();
+  });
+});
+
+describe("widenNeedsPerson (the refusal)", () => {
+  it("names the bots at work and says how to sign this browser in", () => {
+    const one = widenNeedsPerson(["Lumen"]);
+    expect(one).toMatchObject({ code: WIDEN_NEEDS_PERSON_CODE, workingBots: ["Lumen"] });
+    expect(one.error).toMatch(/^Lumen is working, and this browser is not signed in/);
+    expect(one.error).toContain("press Enter in the terminal where Hattera runs");
+    expect(one.error).toContain("`hattera open`");
+    expect(widenNeedsPerson(["Lumen", "Pip", "Lumen"]).error).toMatch(/^Lumen and Pip are working/);
+    expect(widenNeedsPerson(["Ada", "Bea", "Cy"]).error).toMatch(/^Ada, Bea and Cy are working/);
+    expect(widenNeedsPerson([]).error).toMatch(/^A bot is working/);
+    expect(widenNeedsPerson([]).error).not.toMatch(/\u2014/);
   });
 });
 

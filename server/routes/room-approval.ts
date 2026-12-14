@@ -16,6 +16,8 @@ export interface RoomApprovalRouteDeps {
   memberOnThisComputer(group: GroupRecord): boolean;
   widenRefused(auth: RequestAuth): boolean;
   provesPerson(auth: RequestAuth): boolean;
+  /** Who is working, named when a widening is refused. */
+  workingBots(group: GroupRecord): string[];
   /** On a Cloud home, the refusal for anyone but its owner; null elsewhere. */
   cloudRefusal(auth: RequestAuth): string | null;
 }
@@ -42,8 +44,12 @@ export function createRoomApprovalRoutes(deps: RoomApprovalRouteDeps): RouteHand
       memberOnThisComputer: deps.memberOnThisComputer(group),
       widenRefused: deps.widenRefused(auth),
       provesPerson: deps.provesPerson(auth),
+      workingBots: deps.workingBots(group),
     });
-    if (!checked.ok) return json(res, checked.status, { error: checked.error });
+    if (!checked.ok) {
+      const { ok: _ok, status, ...refusal } = checked;
+      return json(res, status, refusal);
+    }
     const updated = checked.mode === (group.approvalMode ?? undefined) ? group : deps.setLevel(group.id, checked.mode);
     if (!updated) return json(res, 404, { error: "no such room" });
     return json(res, 200, { group: deps.publicGroup(updated) });
