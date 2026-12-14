@@ -31,6 +31,9 @@ export function renderChatViewTranscript(s: ChatViewController) {
     <div
       ref={scrollRef}
       className="glass-scroller h-full overflow-x-hidden overflow-y-auto overscroll-y-contain px-5 [overflow-anchor:none]"
+      // Rows scrolled into view (keyboard focus, the edit box) stop above
+      // the docked message box, not under it: the same room the rows get.
+      style={{ scrollPaddingBottom: composerDock.pad }}
       {...scrollHandlers}
     >
       <div

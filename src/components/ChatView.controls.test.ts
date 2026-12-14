@@ -172,6 +172,18 @@ describe("glass header", () => {
   });
 });
 
+describe("room under the message box", () => {
+  it("keeps keyboard focus and scrolled-to rows clear of the docked message box", () => {
+    // The dock floats over the scroller's bottom. The rows are padded by its
+    // height, but scrolling a row into view (Tab to a reply's Copy, opening
+    // the edit box) aimed at the scroller's own bottom edge, under the dock.
+    const markup = renderToStaticMarkup(createElement(ChatView, { bot }));
+    const scroller = /<div class="glass-scroller [^"]*"([^>]*)>/.exec(markup)!;
+    expect(scroller[1]).toContain('style="scroll-padding-bottom:calc(64px + 0.75rem)"');
+    expect(markup).toContain('style="padding-bottom:calc(64px + 0.75rem)"');
+  });
+});
+
 describe("thread control placement", () => {
   it.each([true, false])("leaves All threads to the sidebar in both modes (advanced: %s)", (advanced) => {
     fixture.advanced = advanced;
