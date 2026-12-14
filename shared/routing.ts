@@ -160,6 +160,11 @@ export interface PoolResponse {
   version: number;
   tiers: string[];
   entries: PoolEntry[];
+  /** The owner's target share (0 to 1) of delegated runs on the highest
+   * tier, or null when none is set. Shown against the current share in the
+   * routing report; nothing recalibrates routing from it yet. Absent only
+   * in records built without the store. */
+  premiumTargetShare?: number | null;
 }
 
 /** PATCH /api/routing/pool: owner edits. Each entry change names its key.
@@ -173,6 +178,8 @@ export interface PoolPatch {
   /** Admit every offered entry of one engine instance; those with no tier
    * take `tier`, which is then required. */
   admitAll?: { instanceId: string; tier?: string };
+  /** The target share of premium runs, 0 to 1; null clears it. */
+  premiumTargetShare?: number | null;
 }
 
 // ── Roles, tiers and the lead's selection (P1-11) ──────────────────────
@@ -523,6 +530,9 @@ export interface RoutingReportResponse {
   limits: Array<{ week: string; quotaLimitErrors: number; quotaFailedRuns: number }>;
   runsByRoleTier: ReportRoleTier[];
   premiumRuns: ReportPremiumRun[];
+  /** Delegated runs in the window on the premium tier, against the owner's
+   * target. Recalibrating routing toward the target is not built. */
+  premiumShare: { target: number | null; premiumRuns: number; runs: number; share: number | null; recalibration: "not-built" };
   overrides: { decisions: number; overridden: ReportOverride[] };
   /** Metric 3 by vendor: usage turns and tokens per role. */
   vendorShare: Array<{ roleId: string | null; total: { turns: number; tokens: number }; vendors: ReportVendorShare[] }>;

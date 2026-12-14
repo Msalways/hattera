@@ -110,6 +110,18 @@ describe("model pool (P1-05)", () => {
     expect(pool.version()).toBe(before + 1);
   });
 
+  it("stores the owner's target share of premium runs, from 0 to 1, and clears it with null (S1)", () => {
+    const { pool } = openPool();
+    expect(pool.premiumTargetShare()).toBeNull();
+    const before = pool.version();
+    pool.patch({ premiumTargetShare: 0.15 });
+    expect(pool.list([]).premiumTargetShare).toBe(0.15);
+    expect(pool.version()).toBe(before + 1);
+    for (const share of [-0.1, 1.5, Number.NaN, "half" as unknown as number]) expect(() => pool.patch({ premiumTargetShare: share })).toThrow(/0 to 1/);
+    pool.patch({ premiumTargetShare: null });
+    expect(pool.premiumTargetShare()).toBeNull();
+  });
+
   it("admits an offered model on its own once its catalog says it is free", () => {
     const { pool } = openPool();
     pool.sync([engine("api", ["later-free"])]);

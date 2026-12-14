@@ -205,6 +205,8 @@ describe("verifier diversity from the lead (related_run, phase-1-slices section 
     expect(relatedRunOf("run-x", null, pool)).toMatchObject({ ok: false, error: expect.stringContaining("There is no delegated run run-x") });
     expect(relatedRunOf("run-b", builderRun("work-account", "house-mid", { roleId: null }), pool)).toMatchObject({ ok: false, error: expect.stringContaining("serves no role") });
     expect(parsePreviewAsk({ role: "verifier", relatedRun: "run-b" })).toEqual({ ok: true, value: { role: "verifier", relatedRun: "run-b" } });
+    expect(parsePreviewAsk({ role: "builder", complexity: "low" })).toEqual({ ok: true, value: { role: "builder", complexity: "low" } });
+    expect(parsePreviewAsk({ role: "builder", complexity: 3 })).toEqual({ ok: false, error: "complexity is low, medium or high" });
   });
 
   it("the builder run's vendor ranks below the others for the verifier, with a diversity note", () => {

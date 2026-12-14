@@ -90,8 +90,17 @@ export interface RouterWorld {
   now: number;
 }
 
+/** How hard the lead judges the work (S1): low prefers free models and the
+ * cheapest tiers, medium (the default) the role's default tier, high opens
+ * the role's high-risk tiers and ranks the highest tier first. */
+export const COMPLEXITIES = ["low", "medium", "high"] as const;
+export type Complexity = (typeof COMPLEXITIES)[number];
+export const isComplexity = (value: unknown): value is Complexity => COMPLEXITIES.includes(value as Complexity);
+
 /** What the brief says about the work. */
 export interface RouteProfile {
+  /** The lead's judgement of the work's difficulty; absent is medium. */
+  complexity?: Complexity;
   /** The brief is marked high-risk (auth, money, migrations, concurrency):
    * the role's high-risk tiers join its allowed tiers. */
   highRisk?: boolean;
@@ -195,6 +204,11 @@ interface Scored {
 
 interface RankContext {
   defaultTierIndex: number;
+  /** The tier ranked first: the role's default, the cheapest allowed for a
+   * low-complexity brief, the highest allowed for a high one. */
+  targetTierIndex: number;
+  /** A low-complexity brief ranks free models before every other. */
+  freeFirst: boolean;
   /** Times each account and vendor was already chosen in this batch. */
   accountUses: ReadonlyMap<string, number>;
   vendorUses: ReadonlyMap<string, number>;
@@ -218,8 +232,11 @@ const cheaperOrEqual = (a: Scored, b: Scored) => PRICE_ORDER[a.priceBasis] < PRI
 const RANKING: readonly { name: string; compare: Comparator }[] = [
   // A preferred diversity rule drops a matching entry below the others.
   { name: "diversity", compare: (a, b) => Number(a.diversityPenalty) - Number(b.diversityPenalty) },
-  // The default tier first, then cheaper neighbours before dearer ones.
-  { name: "tier fit", compare: (a, b, context) => tierFit(a.tierIndex, context.defaultTierIndex) - tierFit(b.tierIndex, context.defaultTierIndex) },
+  // A low-complexity brief takes a free model wherever it sits.
+  { name: "free first", compare: (a, b, context) => (context.freeFirst ? Number(b.priceBasis === "free") - Number(a.priceBasis === "free") : 0) },
+  // The target tier first (the role's default unless the brief's complexity
+  // says otherwise), then cheaper neighbours before dearer ones.
+  { name: "tier fit", compare: (a, b, context) => tierFit(a.tierIndex, context.targetTierIndex) - tierFit(b.tierIndex, context.targetTierIndex) },
   { name: "verified", compare: (a, b) => Number(b.verified) - Number(a.verified) },
   { name: "headroom", compare: (a, b) => HEADROOM_ORDER[a.headroom] - HEADROOM_ORDER[b.headroom] },
   { name: "price", compare: (a, b) => PRICE_ORDER[a.priceBasis] - PRICE_ORDER[b.priceBasis] || (a.priceBasis === "metered" ? compareMetered(a, b) : 0) },
@@ -243,9 +260,10 @@ const keyOf = (entry: PoolKey): PoolKey => ({ instanceId: entry.instanceId, mode
 const keyText = (key: PoolKey) => `${key.instanceId} · ${key.model}${key.variant ? ` (${key.variant})` : ""}`;
 const sameKey = (a: PoolKey, b: PoolKey) => a.instanceId === b.instanceId && a.model === b.model && a.variant === b.variant;
 
-/** The tiers a role may run on for this brief, in the pool's order. */
+/** The tiers a role may run on for this brief, in the pool's order. A
+ * high-risk or high-complexity brief opens the role's high-risk tiers. */
 function allowedTiersFor(role: RolePolicy, profile: RouteProfile, poolTiers: readonly string[]): string[] {
-  const allowed = new Set([...role.allowedTiers, ...(profile.highRisk ? role.highRiskTiers : [])]);
+  const allowed = new Set([...role.allowedTiers, ...(profile.highRisk || profile.complexity === "high" ? role.highRiskTiers : [])]);
   return poolTiers.filter((tier) => allowed.has(tier));
 }
 
@@ -381,7 +399,11 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
     if (engine.state !== "ready" || engine.catalog?.models !== 0 || pooled.has(engine.instanceId)) continue;
     excluded.push({ key: { instanceId: engine.instanceId, model: "", variant: "" }, vendor: null, tier: "", code: "no-models", detail: noModelsDetail(engine) });
   }
-  const context: RankContext = { defaultTierIndex: world.pool.tiers.indexOf(role.defaultTier), accountUses: uses.accounts, vendorUses: uses.vendors };
+  const defaultTierIndex = world.pool.tiers.indexOf(role.defaultTier);
+  const indexes = tiers.map((tier) => world.pool.tiers.indexOf(tier));
+  const targetTierIndex = !indexes.length ? defaultTierIndex
+    : profile.complexity === "low" ? Math.min(...indexes) : profile.complexity === "high" ? Math.max(...indexes) : defaultTierIndex;
+  const context: RankContext = { defaultTierIndex, targetTierIndex, freeFirst: profile.complexity === "low", accountUses: uses.accounts, vendorUses: uses.vendors };
   scored.sort((a, b) => {
     for (const { compare } of RANKING) {
       const order = compare(a, b, context);

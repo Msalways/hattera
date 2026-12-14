@@ -350,6 +350,42 @@ describe("sign-in per model (S1 routing)", () => {
   });
 });
 
+describe("complexity to tier (S1 routing)", () => {
+  // Every tier holds a free and a paid entry; premium is high-risk only for
+  // the verifier.
+  const ladder = () => world({
+    entries: [
+      entry("acct-a", "eco-paid", "vendor-a", "economy"), entry("acct-f", "eco-free", "vendor-f", "economy"),
+      entry("acct-a", "std-paid", "vendor-a", "standard"), entry("acct-f", "std-free", "vendor-f", "standard"),
+      entry("acct-a", "top-paid", "vendor-a", "premium"),
+    ],
+    prices: { "acct-a/eco-paid": metered(1, 2), "acct-a/std-paid": metered(3, 15), "acct-a/top-paid": metered(15, 75), "acct-f/eco-free": { basis: "free" }, "acct-f/std-free": { basis: "free" } },
+  });
+  const order = (profile: Parameters<typeof candidates>[2], policy = role("builder")) => candidates(ladder(), policy, profile).candidates.map((candidate) => keyText(candidate.key));
+
+  it("low prefers free models first, then the cheapest tier", () => {
+    expect(order({ complexity: "low" })).toEqual(["acct-f/eco-free", "acct-f/std-free", "acct-a/eco-paid", "acct-a/std-paid", "acct-a/top-paid"]);
+  });
+
+  it("medium, and a brief that says nothing, rank the role's default tier first", () => {
+    const medium = order({ complexity: "medium" });
+    expect(medium).toEqual(order({}));
+    expect(medium.slice(0, 2)).toEqual(["acct-f/std-free", "acct-a/std-paid"]);
+  });
+
+  it("high ranks the premium tier first and opens the role's high-risk tiers", () => {
+    expect(order({ complexity: "high" })[0]).toBe("acct-a/top-paid");
+    const verifier = role("verifier", { allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"] });
+    expect(order({}, verifier)).not.toContain("acct-a/top-paid");
+    expect(order({ complexity: "high" }, verifier)[0]).toBe("acct-a/top-paid");
+  });
+
+  it("the router's own top pick on a high brief needs no reason; it is recorded with the profile", () => {
+    const decided = decide(ladder(), { role: role("builder"), profile: { complexity: "high" }, ...lead() });
+    expect(decided).toMatchObject({ ok: true, decision: { chosen: { model: "top-paid", tier: "premium" }, chosenBy: "router-top", profile: { complexity: "high" }, concerns: [] } });
+  });
+});
+
 describe("catalog model facts (P1-13)", () => {
   it("reads price and context window from the catalog, unknown when it says nothing", () => {
     const facts = catalogModelFacts([{

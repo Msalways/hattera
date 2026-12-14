@@ -48,6 +48,11 @@ describe("delegate input (P1-08)", () => {
     // P1-14: a candidate id, a tier and a high-risk mark.
     expect(parseDelegateRequest({ title: "T", role: "builder", brief: { goal: "g", doneCheck: "d" }, selection: { id: "k3f9a" }, tier: "economy", highRisk: true }))
       .toEqual({ ok: true, value: { title: "T", role: "builder", brief: { goal: "g", doneCheck: "d" }, selection: { id: "k3f9a" }, tier: "economy", highRisk: true } });
+    // S1: the brief's complexity, one of three words.
+    expect(parseDelegateRequest({ title: "T", role: "builder", brief: { goal: "g", doneCheck: "d" }, complexity: "high" }))
+      .toEqual({ ok: true, value: { title: "T", role: "builder", brief: { goal: "g", doneCheck: "d" }, complexity: "high" } });
+    expect(parseDelegateRequest({ title: "T", role: "builder", brief: { goal: "g", doneCheck: "d" }, complexity: "extreme" }))
+      .toEqual({ ok: false, error: "complexity is low, medium or high" });
     expect(parseDelegateRequest({ title: "T", brief: { goal: "g", doneCheck: "d" }, selection: { model: "m" } })).toMatchObject({ ok: false });
   });
 

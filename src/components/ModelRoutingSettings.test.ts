@@ -81,6 +81,7 @@ function fakeServer(path: string, method: string, body: any): unknown {
           ...(edit.vendor !== undefined ? { vendor: edit.vendor, vendorSource: edit.vendor === null ? "engine" as const : "owner" as const } : {}) }
         : item);
     }
+    if (body.premiumTargetShare !== undefined) pool = { ...pool, premiumTargetShare: body.premiumTargetShare };
     pool = { ...pool, version: pool.version + 1 };
     return pool;
   }
@@ -142,6 +143,7 @@ beforeEach(async () => {
     delegations: { runs: 30, briefs: 26 },
     limits: [{ week: "2026-11-02", quotaLimitErrors: 3, quotaFailedRuns: 2 }],
     runsByRoleTier: [{ roleId: "builder", tier: "standard", runs: 11, succeeded: 7, failed: 3, other: 1 }, { roleId: null, tier: null, runs: 1, succeeded: 1, failed: 0, other: 0 }],
+    premiumShare: { target: 0.1, premiumRuns: 1, runs: 30, share: 1 / 30, recalibration: "not-built" },
     premiumRuns: [{ runId: "run-p", roleId: "builder", botId: "bot-a", selection: select("engine-2", "model-mine", "premium"), selectionSource: "lead",
       reason: "large refactor", createdAt: 1, status: "failed", failureClass: "worker_reported", resultStatus: "failed" }],
     overrides: { decisions: 27, overridden: [{ decisionId: "d-1", roleId: "verifier", decidedAt: 1, chosen: select("engine-2", "model-mine", "premium"),
@@ -219,6 +221,18 @@ describe("Model routing settings", () => {
     expect(patches("/api/routing/pool").at(-1)).toEqual({ admitAll: { instanceId: "engine-2", tier: "economy" } });
     expect(q('[data-pool-entry="engine-2/model-offered-two"]')).not.toBeNull();
     expect(offered.isConnected).toBe(true);
+  });
+
+  it("saves the owner's target share of premium runs, and the report shows the real share beside it (S1)", async () => {
+    const form = q("[data-pool-premium-target]")!;
+    const input = form.querySelector("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "15");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    expect(patches("/api/routing/pool").at(-1)).toEqual({ premiumTargetShare: 0.15 });
+    await expect.poll(() => q("[data-report-premium-share]")?.textContent).toBe("1 of 30 delegated runs on this tier (3.3%); your target is 10.0%. Routing does not adjust itself toward the target yet.");
   });
 
   it("marks an in-pool model that needs a key or sign-in its engine lacks (S1 routing)", async () => {

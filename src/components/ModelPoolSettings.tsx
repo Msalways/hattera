@@ -207,6 +207,26 @@ function OfferedSection({ pool, busy, label, engineName, onAdmit, onAdmitAll }: 
   );
 }
 
+/** The owner's target share of premium runs, in percent; empty clears it. */
+function PremiumTarget({ value, busy, onSave }: { value: number | null; busy: boolean; onSave: (share: number | null) => Promise<boolean> }) {
+  const shown = value === null ? "" : String(Math.round(value * 1000) / 10);
+  const [draft, setDraft] = useState(shown);
+  const parsed = draft.trim() === "" ? null : Number(draft);
+  const valid = parsed === null || (Number.isFinite(parsed) && parsed >= 0 && parsed <= 100);
+  return (
+    <form data-pool-premium-target className="mb-3 flex flex-wrap items-center gap-2 text-[12px]" title={t("settings.routing.pool.premiumTargetHint")}
+      onSubmit={(event) => { event.preventDefault(); if (valid) void onSave(parsed === null ? null : parsed / 100); }}>
+      <label className="flex items-center gap-2 text-ink-secondary">
+        {t("settings.routing.pool.premiumTarget")}
+        <input type="number" min={0} max={100} step={1} value={draft} disabled={busy} placeholder={t("settings.routing.pool.premiumTargetNone")}
+          onChange={(event) => setDraft(event.target.value)} className="w-20 rounded-lg border border-hairline/40 bg-card px-2 py-1 text-ink" />
+        %
+      </label>
+      <button type="submit" disabled={busy || !valid || draft === shown} className="ui-button ui-button-sm rounded-lg">{t("common.save")}</button>
+    </form>
+  );
+}
+
 export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onChange: (next: PoolResponse) => void }) {
   const label = useSelectionLabel();
   const engines = useAppSelector((store) => ({ instances: store.instances }), shallowEqual);
@@ -233,6 +253,7 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
   return (
     <Card title={t("settings.routing.pool.title")} subtitle={t("settings.routing.pool.subtitle")}>
       {error && <p role="alert" className="mb-3 text-[12px] text-danger">{error}</p>}
+      <PremiumTarget value={pool.premiumTargetShare ?? null} busy={busy} onSave={(share) => save({ premiumTargetShare: share })} />
       {anyUnknown && <p data-pool-unknown-note className="mb-3 rounded-lg bg-warning/10 px-3 py-2 text-[12px] text-ink-secondary">{t("settings.routing.pool.unknownNote")}</p>}
       <datalist id={VENDOR_SUGGESTIONS}>{vendorsOf(pool).map((vendor) => <option key={vendor} value={vendor} />)}</datalist>
       <div className="space-y-4">

@@ -35,6 +35,12 @@ import type { Run } from "./runs.ts";
 
 /** A worker's own report, as a failure class. */
 export const WORKER_FAILURE_CLASSES = { failed: "worker_reported", too_big: "worker_too_big", blocked: "worker_blocked" } as const;
+/** Failures that say the model could not do the work (S1 escalation
+ * ladder): the worker itself reported `failed`. Not a quota, sign-in or
+ * engine failure (those move to another candidate at the same tier), and
+ * not too_big or blocked, which a better split or brief fixes. */
+export const CAPABILITY_FAILURE_CLASSES: readonly string[] = [WORKER_FAILURE_CLASSES.failed];
+export const isCapabilityFailure = (failureClass: string | null): boolean => failureClass !== null && CAPABILITY_FAILURE_CLASSES.includes(failureClass);
 /** The engine could not start the turn (a setup error). */
 export const ENGINE_STARTUP_CLASS = "engine_startup";
 /** Recovery found no pool entry to move the run to. */

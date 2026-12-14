@@ -17,7 +17,7 @@ import type { SelectableInstance } from "../default-model-selection.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import type { PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import { engineCapability, type CapabilityContext, type DeclaredCapabilities } from "./capabilities.ts";
-import { candidates, catalogModelFacts, tierRefusal, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { candidates, catalogModelFacts, isComplexity, tierRefusal, type Complexity, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import type { Run, SelectionSource } from "./runs.ts";
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -170,6 +170,7 @@ export function previewText(world: RouterWorld, role: RolePolicy, profile: Route
   const asked = [
     ...(profile.tier ? [`tier ${profile.tier} asked`] : []),
     ...(profile.highRisk ? ["high-risk brief"] : []),
+    ...(profile.complexity ? [`${profile.complexity} complexity`] : []),
   ];
   const head = `Role ${role.roleId}, default tier ${role.defaultTier}${asked.length ? ` (${asked.join(", ")})` : ""}.`;
   const excluded = excludedLine(list);
@@ -211,6 +212,7 @@ export interface PreviewAsk {
   toBotId?: string;
   tier?: string;
   highRisk?: boolean;
+  complexity?: Complexity;
   /** Another role's run on the same slice (relatedRunOf). */
   relatedRun?: string;
 }
@@ -227,6 +229,8 @@ export function parsePreviewAsk(body: unknown): Parsed<PreviewAsk> {
   }
   if (raw.highRisk !== undefined && typeof raw.highRisk !== "boolean") return { ok: false, error: "high_risk is true or false" };
   if (raw.highRisk === true) ask.highRisk = true;
+  if (raw.complexity !== undefined && !isComplexity(raw.complexity)) return { ok: false, error: "complexity is low, medium or high" };
+  if (isComplexity(raw.complexity)) ask.complexity = raw.complexity;
   return { ok: true, value: ask };
 }
 
@@ -241,7 +245,7 @@ export function previewRoute(world: RouterWorld, roles: readonly RolePolicy[], a
   if (!policy.value) {
     return { ok: false, error: `Give the role the slice serves (role: ${roles.map((role) => role.roleId).join(", ")})${ask.toBotId ? "; this teammate serves no role, or more than one" : ""}.` };
   }
-  const profile: RouteProfile = { ...(ask.highRisk ? { highRisk: true } : {}), ...(ask.tier ? { tier: ask.tier } : {}) };
+  const profile: RouteProfile = { ...(ask.highRisk ? { highRisk: true } : {}), ...(ask.complexity ? { complexity: ask.complexity } : {}), ...(ask.tier ? { tier: ask.tier } : {}) };
   const refused = tierRefusal(policy.value, profile, world.pool.tiers);
   if (refused) return { ok: false, error: refused };
   const requesterVendor = requesterVendorOf(world.pool, requesterSelection);

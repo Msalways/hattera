@@ -86,6 +86,8 @@ export interface PoolStore {
   patch(patch: PoolPatch): PoolResponse["version"];
   version(): number;
   tiers(): string[];
+  /** The owner's target share of premium runs (0 to 1), or null. */
+  premiumTargetShare(): number | null;
   /** A run found that the account does not know this model (P1-16): the
    * entry reads unavailable for that account from now on. Kept in process;
    * the owner clears it by setting the entry's status again (PATCH), and a
@@ -194,7 +196,8 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
   const { db } = hdb;
   const refusedByAccount = new Map<string, string>();
 
-  const meta = () => db.prepare("SELECT version, tiers_json FROM pool_meta WHERE id = 1").get() as { version: number; tiers_json: string };
+  const meta = () => db.prepare("SELECT version, tiers_json, premium_target_share FROM pool_meta WHERE id = 1").get() as { version: number; tiers_json: string; premium_target_share: number | null };
+  const premiumTargetShare = () => meta().premium_target_share ?? null;
   const version = () => Number(meta().version);
   const tiers = () => JSON.parse(meta().tiers_json) as string[];
   const bump = (at: number) => db.prepare("UPDATE pool_meta SET version = version + 1, seeded_at = coalesce(seeded_at, ?) WHERE id = 1").run(at);
@@ -285,6 +288,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
       return {
         version: version(),
         tiers: tiers(),
+        premiumTargetShare: premiumTargetShare(),
         entries: rows().map((entry) => ({ ...toEntry(entry), ...availability(entry, byId, context), auth: authOf(entry, byId) })),
       };
     },
@@ -358,6 +362,16 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
             }
           }
         }
+        if (patch.premiumTargetShare !== undefined) {
+          const share = patch.premiumTargetShare;
+          if (share !== null && (typeof share !== "number" || !Number.isFinite(share) || share < 0 || share > 1)) {
+            throw new PoolEditError(400, "premiumTargetShare is a share from 0 to 1, or null to clear it");
+          }
+          if (share !== premiumTargetShare()) {
+            db.prepare("UPDATE pool_meta SET premium_target_share = ? WHERE id = 1").run(share);
+            changed = true;
+          }
+        }
         if (patch.admitAll !== undefined) {
           const instanceId = String(patch.admitAll?.instanceId ?? "");
           const waiting = rows().filter((entry) => entry.instance_id === instanceId && entry.status === "offered");
@@ -379,6 +393,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
     },
     version,
     tiers,
+    premiumTargetShare,
     markUnavailableForAccount(key, reason) {
       if (row(key)) refusedByAccount.set(keyOf(key.instanceId, key.model, key.variant), reason.slice(0, 200));
     },
