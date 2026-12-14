@@ -1229,8 +1229,9 @@ export function Composer({
         )}
         {/* Calling the bot lives here, beside dictation, rather than in the
             chat header: it is another way to talk to it. Rooms keep their
-            group call button in the room header. */}
-        {bot && !group && <CallButton bot={bot} placement="composer" />}
+            group call button in the room header. Like dictation it makes way
+            for Send once there is something to send. */}
+        {bot && !group && !hasContent && <CallButton bot={bot} placement="composer" />}
         {hasContent && !locked && (
           <button
             onClick={send}

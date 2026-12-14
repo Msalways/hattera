@@ -193,6 +193,19 @@ describe("thread control placement", () => {
     fixture.advanced = true;
   });
 
+  it("hides the call button once there is text, leaving Send alone at the end", async () => {
+    const { restoreComposerDraft } = await import("@/lib/drafts");
+    restoreComposerDraft("bot:bot:selected", { text: "hello", attachments: [] });
+    try {
+      const markup = renderToStaticMarkup(createElement(ChatView, { bot }));
+      expect(markup).not.toContain("data-call-button");
+      expect(markup.slice(markup.indexOf("data-composer-actions"))).toContain('aria-label="Send message"');
+    } finally {
+      restoreComposerDraft("bot:bot:selected", { text: "", attachments: [] });
+    }
+    expect(renderToStaticMarkup(createElement(ChatView, { bot }))).toContain('data-call-button="composer"');
+  });
+
   it("gives the editor its own full-width row above the chips at every width", () => {
     const markup = renderToStaticMarkup(createElement(ChatView, { bot }));
     const row = /data-composer-row="[^"]*" class="([^"]*)"/.exec(markup)!;
