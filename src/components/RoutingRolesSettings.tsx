@@ -106,6 +106,7 @@ export function RoutingRolesSettings({ roles, onChange }: { roles: RolesResponse
 function standing(view: LeadSelectionView): string | null {
   if (view.poolStatus === "not_in_pool") return t("settings.routing.lead.notInPool");
   if (view.poolStatus === "removed_by_owner") return t("settings.routing.lead.removedFromPool");
+  if (view.poolStatus === "offered") return t("settings.routing.lead.notAdmitted");
   return view.available ? null : t("settings.routing.lead.unavailable");
 }
 

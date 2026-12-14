@@ -71,6 +71,10 @@ const HEALTH_OK: SpineHealthResponse = {
 function fakeServer(path: string, method: string, body: any): unknown {
   if (path === "/api/routing/pool" && method === "GET") return pool;
   if (path === "/api/routing/pool" && method === "PATCH") {
+    if (body.admitAll) {
+      pool.entries = pool.entries.map((item) => item.instanceId === body.admitAll.instanceId && item.status === "offered"
+        ? { ...item, status: "in_pool" as const, tier: item.tier ?? body.admitAll.tier } : item);
+    }
     for (const edit of body.entries ?? []) {
       pool.entries = pool.entries.map((item) => item.instanceId === edit.instanceId && item.model === edit.model && item.variant === (edit.variant ?? "")
         ? { ...item, ...(edit.tier ? { tier: edit.tier, tierSource: "owner" as const, tierBasis: "owner" as const, check: false } : {}), ...(edit.status ? { status: edit.status } : {}),
@@ -182,6 +186,48 @@ const choose = (select: HTMLSelectElement, value: string) => act(async () => {
 const patches = (path: string) => server.calls.filter((call) => call.path === path && call.method === "PATCH").map((call) => call.body);
 
 describe("Model routing settings", () => {
+  it("lists offered models by engine below the tiers; admits one at its tier, and every one of an engine after a confirmation (S1 admission)", async () => {
+    pool.entries.push(
+      entry({ instanceId: "engine-1", model: "model-offered-priced", status: "offered", tier: "premium", tierBasis: "price" }),
+      entry({ instanceId: "engine-1", model: "model-offered-unknown", status: "offered", tier: null, tierBasis: "no_price", auth: "missing" }),
+      entry({ instanceId: "engine-2", model: "model-offered-two", status: "offered", tier: null, tierBasis: "no_price" }),
+    );
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    const offered = q("[data-pool-offered-section]")!;
+    expect(qa("[data-pool-offered-engine]").map((group) => group.dataset.poolOfferedEngine)).toEqual(["engine-1", "engine-2"]);
+    // Offered models are not in any tier group.
+    expect(q('[data-pool-entry="engine-1/model-offered-priced"]')).toBeNull();
+    const unknown = q('[data-pool-offered="engine-1/model-offered-unknown"]')!;
+    expect(unknown.textContent).toContain("Price unknown");
+    expect(unknown.textContent).toContain("Needs a key or sign-in");
+    expect(q('[data-pool-offered="engine-1/model-offered-priced"]')!.textContent).toContain("Priced, suggested tier premium");
+    // No tier, no admission.
+    expect(button(unknown, "Admit").disabled).toBe(true);
+    await choose(unknown.querySelector("select")!, "standard");
+    await click(button(q('[data-pool-offered="engine-1/model-offered-unknown"]')!, "Admit"));
+    expect(patches("/api/routing/pool").at(-1)).toEqual({ entries: [{ instanceId: "engine-1", model: "model-offered-unknown", variant: "", status: "in_pool", tier: "standard" }] });
+    // Admit all from Engine Two: its model has no price, so a tier comes first, then a confirmation.
+    const two = q('[data-pool-offered-engine="engine-2"]')!;
+    expect(button(two, "Admit all from Engine Two").disabled).toBe(true);
+    await choose(two.querySelector("select")!, "economy");
+    await click(button(q('[data-pool-offered-engine="engine-2"]')!, "Admit all from Engine Two"));
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"], [role="alertdialog"]')!;
+    expect(dialog.textContent).toContain("Admit 1 models from Engine Two?");
+    expect(dialog.textContent).toContain("go to tier economy");
+    expect(patches("/api/routing/pool").at(-1)).not.toHaveProperty("admitAll");
+    await click(button(dialog, "Admit"));
+    expect(patches("/api/routing/pool").at(-1)).toEqual({ admitAll: { instanceId: "engine-2", tier: "economy" } });
+    expect(q('[data-pool-entry="engine-2/model-offered-two"]')).not.toBeNull();
+    expect(offered.isConnected).toBe(true);
+  });
+
+  it("marks an in-pool model that needs a key or sign-in its engine lacks (S1 routing)", async () => {
+    pool.entries[0] = { ...pool.entries[0]!, auth: "missing" };
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    expect(poolRow("model-priced").querySelector("[data-pool-needs-auth]")?.textContent).toBe("Needs a key or sign-in");
+    expect(poolRow("model-unpriced").querySelector("[data-pool-needs-auth]")).toBeNull();
+  });
+
   it("groups the pool by tier in the pool's order, with the suggestions to check first and marked", () => {
     expect(qa("[data-pool-tier]").map((group) => group.dataset.poolTier)).toEqual(["economy", "standard", "premium", "removed"]);
     const models = (tier: string) => [...q(`[data-pool-tier="${tier}"]`)!.querySelectorAll<HTMLElement>("[data-pool-entry]")].map((row) => row.dataset.poolEntry);

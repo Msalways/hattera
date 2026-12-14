@@ -137,7 +137,7 @@ export function rerouteDecision(world: RouterWorld, input: RerouteInput): Rerout
   const constraints: RouteConstraints = { ...input.constraints, avoid: input.avoid };
   const list = candidates(world, role, profile, constraints);
   const failedTier = world.pool.entries.find((entry) => entry.instanceId === failed.requested.instanceId && entry.model === failed.requested.model
-    && entry.variant === (failed.requested.variant ?? ""))?.tier;
+    && entry.variant === (failed.requested.variant ?? ""))?.tier ?? undefined;
   const ceiling = failedTier === undefined ? world.pool.tiers.indexOf(role.defaultTier) : world.pool.tiers.indexOf(failedTier);
   const next = list.candidates.find((candidate) => world.pool.tiers.indexOf(candidate.tier) <= ceiling);
   if (!next) {

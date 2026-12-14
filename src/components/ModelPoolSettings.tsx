@@ -1,7 +1,10 @@
 // P1-20: the model pool, grouped by tier. Suggested tiers are marked and the
 // ones to check come first in their tier (owner decisions A3/A4); the owner
 // assigns tiers, removes entries and restores them, and sets or corrects an
-// entry's vendor (A2). Every name shown (engine, model, vendor) comes from the
+// entry's vendor (A2). S1 admission: models an engine offers that are not
+// free wait below the tiers, by engine, until the owner admits them, one at a
+// time or every one of an engine at once (with a confirmation); one with no
+// known price needs the owner's tier. Every name shown (engine, model, vendor) comes from the
 // routing and engine APIs; vendor suggestions are the vendors already in the
 // pool.
 import { useState } from "react";
@@ -10,8 +13,9 @@ import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { cn } from "@/lib/cn";
-import type { PoolEntry, PoolEntryStatus, PoolResponse, PoolTierBasis } from "../../shared/routing";
+import type { PoolEntry, PoolEntryStatus, PoolPatch, PoolResponse, PoolTierBasis } from "../../shared/routing";
 import { Card } from "./SettingsPrimitives";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { useAppSelector, shallowEqual } from "@/state/app-store";
 
 /** One selection as a stable string, for keys and select values. */
@@ -41,7 +45,7 @@ const BASIS_KEYS: Record<Exclude<PoolTierBasis, "owner">, LocaleKey> = {
 const REMOVED = "removed";
 const VENDOR_SUGGESTIONS = "pool-vendor-suggestions";
 
-type EntryChange = { tier: string } | { status: PoolEntryStatus } | { vendor: string | null };
+type EntryChange = { tier: string } | { status: Exclude<PoolEntryStatus, "offered"> } | { vendor: string | null } | { status: "in_pool"; tier: string };
 
 /** The vendors already in the pool, for the vendor field's suggestions. */
 function vendorsOf(pool: PoolResponse): string[] {
@@ -91,7 +95,7 @@ function VendorField({ entry, busy, onSave }: { entry: PoolEntry; busy: boolean;
  * tier, the suggestions to check first, otherwise as the pool lists them. */
 function groupsOf(pool: PoolResponse): Array<{ id: string; label: string; entries: PoolEntry[] }> {
   const inPool = pool.entries.filter((entry) => entry.status === "in_pool");
-  const tiers = [...pool.tiers, ...new Set(inPool.map((entry) => entry.tier).filter((tier) => !pool.tiers.includes(tier)))];
+  const tiers = [...pool.tiers, ...new Set(inPool.flatMap((entry) => (entry.tier !== null && !pool.tiers.includes(entry.tier) ? [entry.tier] : [])))];
   const groups = tiers.map((tier) => ({
     id: tier,
     label: tier,
@@ -101,17 +105,120 @@ function groupsOf(pool: PoolResponse): Array<{ id: string; label: string; entrie
   return removed.length ? [...groups, { id: REMOVED, label: t("settings.routing.pool.removed"), entries: removed }] : groups;
 }
 
+/** Offered models, by engine instance, in the pool's order. */
+function offeredByEngine(pool: PoolResponse): Array<{ instanceId: string; entries: PoolEntry[] }> {
+  const groups = new Map<string, PoolEntry[]>();
+  for (const entry of pool.entries) if (entry.status === "offered") groups.set(entry.instanceId, [...(groups.get(entry.instanceId) ?? []), entry]);
+  return [...groups].map(([instanceId, entries]) => ({ instanceId, entries }));
+}
+
+/** A tier to admit an entry at (its own, when it has one) and the button. */
+function TierAdmit({ entry, tiers, busy, action, onAdmit }: { entry: PoolEntry; tiers: string[]; busy: boolean; action: string; onAdmit: (tier: string) => void }) {
+  const [tier, setTier] = useState(entry.tier ?? "");
+  return (
+    <div className="flex shrink-0 items-center gap-2">
+      <select value={tier} disabled={busy} aria-label={t("settings.routing.pool.tierLabel", { model: entry.model })} onChange={(event) => setTier(event.target.value)}
+        className="cursor-pointer rounded-lg border border-hairline/40 bg-card px-2 py-1 text-[12px] text-ink disabled:opacity-50">
+        {!tier && <option value="">{t("settings.routing.pool.pickTier")}</option>}
+        {tiers.map((option) => <option key={option} value={option}>{option}</option>)}
+      </select>
+      <button type="button" disabled={busy || !tier} onClick={() => onAdmit(tier)} className="ui-button ui-button-sm rounded-lg">{action}</button>
+    </div>
+  );
+}
+
+/** One offered model: its price as far as known, a tier and Admit. */
+function OfferedEntry({ entry, tiers, busy, label, onAdmit }: { entry: PoolEntry; tiers: string[]; busy: boolean; label: string; onAdmit: (tier: string) => void }) {
+  return (
+    <li data-pool-offered={`${entry.instanceId}/${entry.model}`} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-inset px-3 py-2">
+      <div className="min-w-0 flex-1">
+        <div className="truncate font-mono text-[12px] text-ink">{label}</div>
+        <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-ink-secondary">
+          <span>{entry.tier === null ? t("settings.routing.pool.priceUnknown") : t("settings.routing.pool.priceTier", { tier: entry.tier })}</span>
+          {entry.auth === "missing" && <span className="rounded bg-warning/15 px-1.5 text-warning">{t("settings.routing.pool.needsAuth")}</span>}
+        </div>
+      </div>
+      <TierAdmit entry={entry} tiers={tiers} busy={busy} action={t("settings.routing.pool.admit")} onAdmit={onAdmit} />
+    </li>
+  );
+}
+
+/** The models an engine offers that are not in the pool yet. */
+function OfferedSection({ pool, busy, label, engineName, onAdmit, onAdmitAll }: {
+  pool: PoolResponse;
+  busy: boolean;
+  label: (entry: PoolEntry) => string;
+  engineName: (instanceId: string) => string;
+  onAdmit: (entry: PoolEntry, tier: string) => void;
+  onAdmitAll: (instanceId: string, tier: string | undefined) => Promise<boolean>;
+}) {
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const [bulkTier, setBulkTier] = useState<Record<string, string>>({});
+  const groups = offeredByEngine(pool);
+  if (!groups.length) return null;
+  const pending = groups.find((group) => group.instanceId === confirming);
+  const unknownIn = (entries: PoolEntry[]) => entries.filter((entry) => entry.tier === null).length;
+  return (
+    <section data-pool-offered-section aria-label={t("settings.routing.pool.offeredTitle")}>
+      <h4 className="text-[13px] font-medium text-ink">{t("settings.routing.pool.offeredTitle")}</h4>
+      <p className="mt-1 text-[12px] text-ink-secondary">{t("settings.routing.pool.offeredHint")}</p>
+      {groups.map((group) => {
+        const unknown = unknownIn(group.entries);
+        const tier = bulkTier[group.instanceId] ?? "";
+        return (
+          <div key={group.instanceId} data-pool-offered-engine={group.instanceId} className="mt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[12px] font-medium text-ink">{engineName(group.instanceId)} <span className="text-ink-secondary">({group.entries.length})</span></span>
+              {unknown > 0 && (
+                <select value={tier} disabled={busy} aria-label={t("settings.routing.pool.bulkTierLabel", { engine: engineName(group.instanceId) })}
+                  onChange={(event) => setBulkTier({ ...bulkTier, [group.instanceId]: event.target.value })}
+                  className="cursor-pointer rounded-lg border border-hairline/40 bg-card px-2 py-1 text-[12px] text-ink disabled:opacity-50">
+                  <option value="">{t("settings.routing.pool.pickTierUnknown")}</option>
+                  {pool.tiers.map((option) => <option key={option} value={option}>{option}</option>)}
+                </select>
+              )}
+              <button type="button" disabled={busy || (unknown > 0 && !tier)} onClick={() => setConfirming(group.instanceId)}
+                className="ui-button ui-button-sm rounded-lg">{t("settings.routing.pool.admitAll", { engine: engineName(group.instanceId) })}</button>
+            </div>
+            <ul className="mt-2 space-y-2">
+              {group.entries.map((entry) => (
+                <OfferedEntry key={selectionKey(entry)} entry={entry} tiers={pool.tiers} busy={busy} label={label(entry)} onAdmit={(chosen) => onAdmit(entry, chosen)} />
+              ))}
+            </ul>
+          </div>
+        );
+      })}
+      <ConfirmDialog
+        open={pending !== undefined}
+        title={t("settings.routing.pool.admitAllTitle", { count: pending?.entries.length ?? 0, engine: pending ? engineName(pending.instanceId) : "" })}
+        body={pending && unknownIn(pending.entries)
+          ? t("settings.routing.pool.admitAllBodyUnknown", { count: unknownIn(pending.entries), tier: bulkTier[pending.instanceId] ?? "" })
+          : t("settings.routing.pool.admitAllBody")}
+        confirmLabel={t("settings.routing.pool.admit")}
+        tone="neutral"
+        pending={busy}
+        onCancel={() => setConfirming(null)}
+        onConfirm={() => {
+          if (!pending) return;
+          void onAdmitAll(pending.instanceId, unknownIn(pending.entries) ? bulkTier[pending.instanceId] : undefined).then((saved) => { if (saved) setConfirming(null); });
+        }}
+      />
+    </section>
+  );
+}
+
 export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onChange: (next: PoolResponse) => void }) {
   const label = useSelectionLabel();
+  const engines = useAppSelector((store) => ({ instances: store.instances }), shallowEqual);
+  const engineName = (instanceId: string) => engines.instances.find((instance) => instance.instanceId === instanceId)?.displayName ?? instanceId;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   /** Whether the edit was saved. */
-  const edit = async (entry: PoolEntry, change: EntryChange): Promise<boolean> => {
+  const save = async (body: PoolPatch): Promise<boolean> => {
     if (busy) return false;
     setBusy(true);
     setError("");
     try {
-      const body = { entries: [{ instanceId: entry.instanceId, model: entry.model, variant: entry.variant, ...change }] };
       onChange(await request(routingRoutes.patchPool, { body }));
       return true;
     } catch (cause) {
@@ -121,6 +228,7 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
       setBusy(false);
     }
   };
+  const edit = (entry: PoolEntry, change: EntryChange) => save({ entries: [{ instanceId: entry.instanceId, model: entry.model, variant: entry.variant, ...change }] });
   const anyUnknown = pool.entries.some((entry) => entry.status === "in_pool" && entry.vendor === null);
   return (
     <Card title={t("settings.routing.pool.title")} subtitle={t("settings.routing.pool.subtitle")}>
@@ -164,18 +272,22 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
                         </div>
                         {entry.status === "in_pool" ? (
                           <div className="flex shrink-0 items-center gap-2">
-                            <select value={entry.tier} disabled={busy} aria-label={t("settings.routing.pool.tierLabel", { model: entry.model })}
+                            <select value={entry.tier ?? ""} disabled={busy} aria-label={t("settings.routing.pool.tierLabel", { model: entry.model })}
                               onChange={(event) => void edit(entry, { tier: event.target.value })}
                               className="cursor-pointer rounded-lg border border-hairline/40 bg-card px-2 py-1 text-[12px] text-ink disabled:opacity-50">
-                              {(pool.tiers.includes(entry.tier) ? pool.tiers : [...pool.tiers, entry.tier]).map((tier) => <option key={tier} value={tier}>{tier}</option>)}
+                              {(entry.tier === null || pool.tiers.includes(entry.tier) ? pool.tiers : [...pool.tiers, entry.tier]).map((tier) => <option key={tier} value={tier}>{tier}</option>)}
                             </select>
-                            {entry.check && (
-                              <button type="button" disabled={busy} onClick={() => void edit(entry, { tier: entry.tier })}
+                            {entry.check && entry.tier !== null && (
+                              <button type="button" disabled={busy} onClick={() => void edit(entry, { tier: entry.tier! })}
                                 className="ui-button ui-button-sm rounded-lg">{t("settings.routing.pool.keepTier")}</button>
                             )}
                             <button type="button" disabled={busy} onClick={() => void edit(entry, { status: "removed_by_owner" })}
                               className="ui-button ui-button-sm rounded-lg">{t("settings.routing.pool.remove")}</button>
                           </div>
+                        ) : entry.tier === null ? (
+                          // Removed before it had a tier: restoring it needs one.
+                          <TierAdmit entry={entry} tiers={pool.tiers} busy={busy} action={t("settings.routing.pool.restore")}
+                            onAdmit={(tier) => void edit(entry, { status: "in_pool", tier })} />
                         ) : (
                           <button type="button" disabled={busy} onClick={() => void edit(entry, { status: "in_pool" })}
                             className="ui-button ui-button-sm shrink-0 rounded-lg">{t("settings.routing.pool.restore")}</button>
@@ -187,6 +299,9 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
               )}
           </section>
         ))}
+        <OfferedSection pool={pool} busy={busy} label={label} engineName={engineName}
+          onAdmit={(entry, tier) => void edit(entry, { status: "in_pool", tier })}
+          onAdmitAll={(instanceId, tier) => save({ admitAll: { instanceId, ...(tier ? { tier } : {}) } })} />
       </div>
     </Card>
   );

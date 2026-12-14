@@ -13,6 +13,7 @@ const inPool = (pool: PoolResponse, instanceId: string) =>
 export function poolProposalRefusal(pool: PoolResponse, selection: { instanceId: string; model: string }): string | null {
   const entry = pool.entries.find((candidate) => candidate.instanceId === selection.instanceId && candidate.model === selection.model && candidate.variant === "");
   if (!entry) return `model "${selection.model}" on instance "${selection.instanceId}" is not in the model pool`;
+  if (entry.status === "offered") return `model "${selection.model}" on instance "${selection.instanceId}" is not in the model pool: the owner has not admitted it yet`;
   if (entry.status !== "in_pool") return `model "${selection.model}" on instance "${selection.instanceId}" was removed from the model pool by the owner`;
   return null;
 }

@@ -1,17 +1,24 @@
-// The model pool (P1-05): every selection the owner can route to, seeded from
+// The model pool (P1-05): every selection the owner can route to, listed from
 // every ready engine's catalog (owner decision 16: signed-in accounts and
 // engines that need no login), with an owner-editable cost tier.
 //
 // Rules:
-// - A sync adds each model a ready engine offers that the pool has never
+// - A sync lists each model a ready engine offers that the pool has never
 //   seen: `seed` for an engine with no entries yet, `catalog_new` for a new
 //   model of a known engine. An entry the owner removed stays removed.
+// - Admission (S1 routing): only a free model joins the pool on its own. A
+//   priced model, or one whose price nobody reports, is `offered` until the
+//   owner admits it, one by one or every offered model of an engine at once.
+//   An offered model that becomes free is admitted on the next sync.
+//   Migration 0030 kept every entry an install had before this rule.
 // - Nothing is ever deleted. A model that leaves its catalog, or whose
 //   engine stops being ready, stays in the pool and reads as unavailable.
 // - A suggested tier comes from catalog data only (ModelPrice), never from a
 //   name: free is the lowest tier; metered models with a reported price are
-//   spread over the tiers by price; anything else gets the middle tier,
-//   flagged for the owner to check. An owner's tier is never re-suggested.
+//   spread over the tiers by price; a model with no known price gets no tier
+//   (unknown stays unknown) until the owner gives one, and an admitted entry
+//   keeps the tier it has when its price goes unknown. An owner's tier is
+//   never re-suggested.
 // - Tiers are the owner's labels, ordered cheapest first. Suggestions use
 //   their positions, so renamed tiers keep working.
 // - The version moves on every change to what the pool holds or how it is
@@ -61,8 +68,9 @@ export interface PoolSyncResult {
 }
 
 export interface PoolStore {
-  /** Seeds new models from every ready engine and refreshes suggested
-   * tiers. Call it whenever catalogs may have changed. */
+  /** Lists new models from every ready engine (free ones in the pool,
+   * others offered) and refreshes suggested tiers. Call it whenever catalogs
+   * may have changed. */
   sync(engines: readonly SelectableInstance[], context?: PoolContext): PoolSyncResult;
   /** Every entry, with whether it can run now on `engines`. */
   list(engines: readonly SelectableInstance[], context?: PoolContext): PoolResponse;
@@ -91,7 +99,7 @@ interface EntryRow {
   variant: string;
   vendor: string | null;
   vendor_source: PoolVendorSource;
-  tier: string;
+  tier: string | null;
   tier_source: PoolTierSource;
   tier_basis: PoolTierBasis;
   status: PoolEntryStatus;
@@ -104,7 +112,8 @@ interface EntryRow {
 type CatalogOption = SelectableInstance["models"]["options"][number];
 
 interface Suggestion {
-  tier: string;
+  /** Null when the price is unknown. */
+  tier: string | null;
   basis: Exclude<PoolTierBasis, "owner">;
 }
 
@@ -120,7 +129,7 @@ function toEntry(row: EntryRow): Omit<PoolEntry, "available" | "unavailableReaso
     tier: row.tier,
     tierSource: row.tier_source,
     tierBasis: row.tier_basis,
-    check: row.tier_source === "suggested" && row.tier_basis === "no_price",
+    check: row.status === "in_pool" && row.tier_source === "suggested" && row.tier_basis === "no_price",
     status: row.status,
     place: "host",
     addedAt: Number(row.added_at),
@@ -131,18 +140,18 @@ function toEntry(row: EntryRow): Omit<PoolEntry, "available" | "unavailableReaso
 
 /** Suggested tiers for every option ready engines offer, from catalog data
  * only. Metered models with a price are ranked by input plus output price
- * and spread evenly over the tiers (thirds with three tiers). */
+ * and spread evenly over the tiers (thirds with three tiers); a model with
+ * no known price gets none. */
 export function suggestTiers(options: readonly { key: string; option: CatalogOption }[], tiers: readonly string[]): Map<string, Suggestion> {
   if (!tiers.length) throw new Error("The pool needs at least one tier.");
   const lowest = tiers[0]!;
-  const middle = tiers[Math.floor((tiers.length - 1) / 2)]!;
   const suggestions = new Map<string, Suggestion>();
   const priced: { key: string; cost: number }[] = [];
   for (const { key, option } of options) {
     const price = option.price;
     if (price?.basis === "free") suggestions.set(key, { tier: lowest, basis: "free" });
     else if (price?.basis === "metered" && price.usdPerMTok) priced.push({ key, cost: price.usdPerMTok.input + price.usdPerMTok.output });
-    else suggestions.set(key, { tier: middle, basis: "no_price" });
+    else suggestions.set(key, { tier: null, basis: "no_price" });
   }
   priced.sort((a, b) => a.cost - b.cost || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   // Equal prices share a tier: each price takes the band of its first rank.
@@ -237,26 +246,34 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           const entry = known.get(key);
           const vendor = option.vendor?.trim() || null;
           if (!entry) {
+            // Only a free model joins on its own; the owner admits the rest.
+            const status: PoolEntryStatus = suggestion.basis === "free" ? "in_pool" : "offered";
             db.prepare(`INSERT INTO pool_entries (instance_id, model, variant, vendor, tier, tier_source, tier_basis, status, place,
-              added_at, added_reason, updated_at) VALUES (?, ?, '', ?, ?, 'suggested', ?, 'in_pool', ?, ?, ?, ?)`).run(
-              instanceId, option.id, vendor, suggestion.tier, suggestion.basis, HOST_PLACE, at,
+              added_at, added_reason, updated_at) VALUES (?, ?, '', ?, ?, 'suggested', ?, ?, ?, ?, ?, ?)`).run(
+              instanceId, option.id, vendor, suggestion.tier, suggestion.basis, status, HOST_PLACE, at,
               seededInstances.has(instanceId) ? "catalog_new" : "seed", at,
             );
             known.set(key, row({ instanceId, model: option.id, variant: "" })!);
             added.push({ instanceId, model: option.id, variant: "" });
             continue;
           }
-          const retier = entry.tier_source === "suggested" && (entry.tier !== suggestion.tier || entry.tier_basis !== suggestion.basis);
-          if (retier) retiered.push({ instanceId, model: option.id, variant: "" });
+          // An entry in the pool keeps its tier when its price goes unknown:
+          // only a price moves it.
+          const tier = suggestion.tier ?? (entry.status === "in_pool" ? entry.tier : null);
+          const retier = entry.tier_source === "suggested" && (entry.tier !== tier || entry.tier_basis !== suggestion.basis);
+          // An offered model that became free joins the pool on its own.
+          const admit = entry.status === "offered" && suggestion.basis === "free";
+          if (retier || admit) retiered.push({ instanceId, model: option.id, variant: "" });
           // The engine's vendor follows its catalog, also back to unknown;
           // the owner's is never touched.
           const revendor = entry.vendor_source === "engine" && vendor !== entry.vendor;
           if (revendor) revendored = true;
-          if (retier || revendor) {
+          if (retier || revendor || admit) {
             db.prepare(`UPDATE pool_entries SET tier = CASE WHEN tier_source = 'suggested' THEN ? ELSE tier END,
               tier_basis = CASE WHEN tier_source = 'suggested' THEN ? ELSE tier_basis END,
+              status = CASE WHEN ? THEN 'in_pool' ELSE status END,
               vendor = CASE WHEN vendor_source = 'engine' THEN ? ELSE vendor END, updated_at = ?
-              WHERE instance_id = ? AND model = ? AND variant = ''`).run(suggestion.tier, suggestion.basis, vendor, at, instanceId, option.id);
+              WHERE instance_id = ? AND model = ? AND variant = ''`).run(tier, suggestion.basis, admit ? 1 : 0, vendor, at, instanceId, option.id);
           }
         }
         if (added.length || retiered.length || revendored) bump(at);
@@ -299,7 +316,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         let labels = tiers();
         if (patch.tiers !== undefined) {
           const next = checkTiers(patch.tiers);
-          const orphaned = [...new Set(rows().map((entry) => entry.tier))].filter((tier) => !next.includes(tier));
+          const orphaned = [...new Set(rows().flatMap((entry) => (entry.tier === null ? [] : [entry.tier])))].filter((tier) => !next.includes(tier));
           if (orphaned.length) throw new PoolEditError(409, `entries still use ${orphaned.join(", ")}; move them to another tier first`);
           const named = (options.tiersNamedElsewhere?.() ?? []).filter((tier) => !next.includes(tier));
           if (named.length) throw new PoolEditError(409, `roles still name ${named.join(", ")}; change those roles first`);
@@ -330,6 +347,9 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           }
           if (edit.status !== undefined) {
             if (edit.status !== "in_pool" && edit.status !== "removed_by_owner") throw new PoolEditError(400, "status is in_pool or removed_by_owner");
+            if (edit.status === "in_pool" && row(key)!.tier === null) {
+              throw new PoolEditError(400, `${key.model} has no known price, so it has no tier yet: pick a tier to admit it`);
+            }
             refusedByAccount.delete(keyOf(key.instanceId, key.model, key.variant));
             if (edit.status !== entry.status) {
               db.prepare("UPDATE pool_entries SET status = ?, updated_at = ? WHERE instance_id = ? AND model = ? AND variant = ?")
@@ -337,6 +357,21 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
               changed = true;
             }
           }
+        }
+        if (patch.admitAll !== undefined) {
+          const instanceId = String(patch.admitAll?.instanceId ?? "");
+          const waiting = rows().filter((entry) => entry.instance_id === instanceId && entry.status === "offered");
+          if (!waiting.length) throw new PoolEditError(404, `no model of ${instanceId} is waiting to be admitted`);
+          const tier = patch.admitAll.tier;
+          if (tier !== undefined && !labels.includes(tier)) throw new PoolEditError(400, `${tier} is not a tier; the tiers are ${labels.join(", ")}`);
+          const untiered = waiting.filter((entry) => entry.tier === null).length;
+          if (untiered && tier === undefined) {
+            throw new PoolEditError(400, `${untiered} of them have no known price, so they have no tier yet: give the tier to admit them at`);
+          }
+          db.prepare(`UPDATE pool_entries SET tier = ?, tier_source = 'owner', tier_basis = 'owner', updated_at = ?
+            WHERE instance_id = ? AND status = 'offered' AND tier IS NULL`).run(tier ?? null, at, instanceId);
+          db.prepare("UPDATE pool_entries SET status = 'in_pool', updated_at = ? WHERE instance_id = ? AND status = 'offered'").run(at, instanceId);
+          changed = true;
         }
         if (changed) bump(at);
         return version();

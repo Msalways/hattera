@@ -128,7 +128,7 @@ describe("routing spine: the router reads the quota ledger (P1-12 into P1-13)", 
   it("excludes a limited account and the lead's reserved one with quota-limited, and ranks a low one after an ok one", () => {
     const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-spine-")), appVersion: "1.2.3" });
     spine.pool.sync(engines);
-    spine.pool.patch({ entries: ACCOUNTS.map((instanceId) => ({ instanceId, model: "model-x", tier: "standard" })) });
+    spine.pool.patch({ entries: ACCOUNTS.map((instanceId) => ({ instanceId, model: "model-x", tier: "standard", status: "in_pool" as const })) });
     const pool = spine.pool.list(engines);
     spine.roles.setLead({ selection: { instanceId: "account-lead", model: "model-x" } }, { pool, facts: () => ({ effortLevels: null, variants: [] }) });
     const now = Date.now();

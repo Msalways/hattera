@@ -82,7 +82,8 @@ const keyOf = (instanceId: string) => ({ instanceId, model: "model-x", variant: 
 function spineWithPool(): RoutingSpine {
   const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-failures-")), appVersion: "1.2.3" });
   spine.pool.sync(engines);
-  spine.pool.patch({ entries: ACCOUNTS.map(({ instanceId, tier }) => ({ instanceId, model: "model-x", tier })) });
+  // The owner admits each account's model at its tier (S1 admission).
+  spine.pool.patch({ entries: ACCOUNTS.map(({ instanceId, tier }) => ({ instanceId, model: "model-x", tier, status: "in_pool" as const })) });
   return spine;
 }
 

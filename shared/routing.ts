@@ -111,7 +111,9 @@ export function modelAuthOf(value: unknown): ModelAuth | null {
  * price at all (a guess the owner should check). `owner` once they set it. */
 export type PoolTierBasis = "free" | "price" | "no_price" | "owner";
 export type PoolTierSource = "suggested" | "owner";
-export type PoolEntryStatus = "in_pool" | "removed_by_owner";
+/** `offered`: the engine offers the model, but it is not in the pool until
+ * the owner admits it (only free models join on their own). */
+export type PoolEntryStatus = "in_pool" | "offered" | "removed_by_owner";
 export type PoolAddedReason = "seed" | "catalog_new" | "migration";
 /** Who set an entry's vendor: the engine's catalog (refreshed on every
  * sync), or the owner (kept until the owner hands it back). */
@@ -131,7 +133,9 @@ export interface PoolEntry extends PoolKey {
    * verifier diversity then do not apply to the entry. Data, never ranked. */
   vendor: string | null;
   vendorSource: PoolVendorSource;
-  tier: string;
+  /** Null only for a model not in the pool whose price nobody reports: it
+   * gets a tier when the owner admits it. */
+  tier: string | null;
   tierSource: PoolTierSource;
   tierBasis: PoolTierBasis;
   /** A suggestion the owner has not confirmed yet. */
@@ -163,7 +167,12 @@ export interface PoolResponse {
  * to the engine's catalog. */
 export interface PoolPatch {
   tiers?: string[];
-  entries?: Array<Partial<Pick<PoolKey, "variant">> & Pick<PoolKey, "instanceId" | "model"> & { tier?: string; status?: PoolEntryStatus; vendor?: string | null }>;
+  /** `status: in_pool` admits an offered entry (or restores a removed one);
+   * one with no tier needs `tier` in the same edit. */
+  entries?: Array<Partial<Pick<PoolKey, "variant">> & Pick<PoolKey, "instanceId" | "model"> & { tier?: string; status?: Exclude<PoolEntryStatus, "offered">; vendor?: string | null }>;
+  /** Admit every offered entry of one engine instance; those with no tier
+   * take `tier`, which is then required. */
+  admitAll?: { instanceId: string; tier?: string };
 }
 
 // ── Roles, tiers and the lead's selection (P1-11) ──────────────────────

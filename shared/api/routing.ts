@@ -82,11 +82,11 @@ const poolEntry: z.ZodType<PoolEntry> = z.object({
   variant: z.string(),
   vendor: nullable(z.string()),
   vendorSource: z.enum(["engine", "owner"]),
-  tier: z.string(),
+  tier: nullable(z.string()),
   tierSource: z.enum(["suggested", "owner"]),
   tierBasis: z.enum(["free", "price", "no_price", "owner"]),
   check: z.boolean(),
-  status: z.enum(["in_pool", "removed_by_owner"]),
+  status: z.enum(["in_pool", "offered", "removed_by_owner"]),
   place: z.literal("host"),
   addedAt: z.number(),
   addedReason: z.enum(["seed", "catalog_new", "migration"]),
@@ -104,7 +104,7 @@ const leadSelectionView: z.ZodType<LeadSelectionView> = z.object({
   model: z.string(),
   variant: z.string().optional(),
   effort: z.enum(EFFORT_LEVELS).optional(),
-  poolStatus: z.enum(["in_pool", "removed_by_owner", "not_in_pool"]),
+  poolStatus: z.enum(["in_pool", "offered", "removed_by_owner", "not_in_pool"]),
   available: z.boolean(),
 });
 const rolePolicy: z.ZodType<RolePolicy> = z.object({
@@ -247,7 +247,7 @@ const overrides: z.ZodType<RoomOverridesResponse> = z.object({
   overrides: z.array(z.object({
     botId: z.string(),
     selection: leadSelection,
-    poolStatus: z.enum(["in_pool", "removed_by_owner", "not_in_pool"]),
+    poolStatus: z.enum(["in_pool", "offered", "removed_by_owner", "not_in_pool"]),
     available: z.boolean(),
     setAt: z.number(),
   })),

@@ -180,6 +180,8 @@ const PRICE_ORDER: Record<PriceBasis, number> = { free: 0, subscription: 1, mete
 /** Everything ranking reads about one candidate. */
 interface Scored {
   entry: PoolEntry;
+  /** The entry's tier: a candidate always has one. */
+  tier: string;
   tierIndex: number;
   verified: boolean;
   headroom: HeadroomClass;
@@ -345,20 +347,24 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
   const excluded: Exclusion[] = [];
   const requester = constraints.requesterVendor ?? null;
   for (const entry of world.pool.entries) {
-    if (!tiers.includes(entry.tier)) continue;
+    // A model the owner has not admitted is not in the pool: it is neither
+    // a candidate nor an exclusion.
+    const tier = entry.tier;
+    if (entry.status === "offered" || tier === null || !tiers.includes(tier)) continue;
     const key = keyOf(entry);
     const facts = world.models(key);
     const headroom = world.quota.headroom(key);
     const out = exclusionOf(entry, engines.get(entry.instanceId), facts, headroom, role, constraints, world.now);
     if (out) {
-      excluded.push({ key, vendor: entry.vendor, tier: entry.tier, ...out });
+      excluded.push({ key, vendor: entry.vendor, tier, ...out });
       continue;
     }
     const price = facts?.price ?? null;
     const preferredClash = diversityClash(entry, role, constraints, false);
     scored.push({
       entry,
-      tierIndex: world.pool.tiers.indexOf(entry.tier),
+      tier,
+      tierIndex: world.pool.tiers.indexOf(tier),
       verified: facts?.verified ?? false,
       headroom: headroomClass(headroom, world.now),
       priceBasis: price?.basis ?? "unknown",
@@ -387,7 +393,7 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
   const candidates = scored.map((item, index): Candidate => ({
     key: keyOf(item.entry),
     vendor: item.entry.vendor,
-    tier: item.entry.tier,
+    tier: item.tier,
     rank: index + 1,
     verified: item.verified,
     headroom: item.headroom,
@@ -507,12 +513,12 @@ function decideOne(world: RouterWorld, request: DecideRequest, uses: { accounts:
     explain.push(`${name(keyOf(chosen.entry))} is not the top candidate (${name(keyOf(scored[0]!.entry))})`);
     if (chosen.tierIndex > context.defaultTierIndex) {
       concerns.push("above-default-tier");
-      explain.push(`its tier ${chosen.entry.tier} is above ${roleName}'s default tier (${request.role.defaultTier}): say why a better brief on the default tier is not enough`);
+      explain.push(`its tier ${chosen.tier} is above ${roleName}'s default tier (${request.role.defaultTier}): say why a better brief on the default tier is not enough`);
     }
     if (chosen.ownVendor) {
       // Everything before the pick ranks at least as high.
       const rival = scored.slice(0, pickIndex).find((item) => item.entry.vendor !== null && !item.ownVendor
-        && item.entry.tier === chosen.entry.tier && cheaperOrEqual(item, chosen));
+        && item.tier === chosen.tier && cheaperOrEqual(item, chosen));
       if (rival) {
         concerns.push("own-vendor");
         explain.push(brandFree
@@ -540,7 +546,7 @@ function decideOne(world: RouterWorld, request: DecideRequest, uses: { accounts:
       quotaSnapshotAt: list.quotaSnapshotAt,
       candidates: list.candidates,
       excluded: list.excluded,
-      chosen: { ...keyOf(chosen.entry), vendor: chosen.entry.vendor, tier: chosen.entry.tier },
+      chosen: { ...keyOf(chosen.entry), vendor: chosen.entry.vendor, tier: chosen.tier },
       chosenBy: pickIndex === 0 ? "router-top" : "lead-override",
       reason,
       concerns,

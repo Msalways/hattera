@@ -174,6 +174,7 @@ export function checkSelection(chosen: { instanceId: string; model: string; vari
   const entry = pool.entries.find((candidate) => candidate.instanceId === chosen.instanceId && candidate.model === chosen.model && candidate.variant === "");
   const refuse = (why: string): Parsed<ModelSelection> => ({ ok: false, error: `${chosen.instanceId} · ${chosen.model} ${why}.\n${alternatives(pool, chosen.instanceId)}` });
   if (!entry) return refuse("is not in the model pool");
+  if (entry.status === "offered") return refuse("is not in the model pool: the owner has not admitted it yet");
   if (entry.status !== "in_pool") return refuse("is not in the model pool: the owner removed it");
   if (!entry.available) return refuse(`cannot run now (${entry.unavailableReason ?? "unavailable"})`);
   if (entry.auth === "missing") return refuse("cannot run now: it needs a key or sign-in its engine does not have");

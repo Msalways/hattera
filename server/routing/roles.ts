@@ -174,7 +174,7 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
   function checkSelection(selection: LeadSelection, label: string, context: LeadEditContext): LeadSelection {
     const entry = context.pool.entries.find((candidate) => sameSelection(candidate, selection));
     if (!entry || entry.status !== "in_pool") {
-      throw new RoleEditError(409, `${label}, ${selectionText(selection)} is not in the model pool${entry ? ": the owner removed it" : ""}.\n${alternatives(context.pool)}`);
+      throw new RoleEditError(409, `${label}, ${selectionText(selection)} is not in the model pool${entry ? entry.status === "offered" ? ": the owner has not admitted it yet" : ": the owner removed it" : ""}.\n${alternatives(context.pool)}`);
     }
     const facts = context.facts(selection.instanceId, selection.model);
     if (selection.variant && !facts?.variants.includes(selection.variant)) {

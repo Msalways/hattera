@@ -17,6 +17,7 @@ import { migration0012RoomThreadRuns } from "./0012_room_thread_runs.ts";
 import { migration0013ThreadSelections } from "./0013_thread_selections.ts";
 import { migration0015PoolVendorSource } from "./0015_pool_vendor_source.ts";
 import { migration0029RoleWriterClass } from "./0029_role_writer_class.ts";
+import { migration0030PoolAdmission } from "./0030_pool_admission.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -34,4 +35,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0013ThreadSelections,
   migration0015PoolVendorSource,
   migration0029RoleWriterClass,
+  migration0030PoolAdmission,
 ];

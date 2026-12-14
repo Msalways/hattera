@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "../testing/cleanup.ts";
+import { admitOfferedModels } from "../testing/pool-admission.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import type { PoolResponse } from "../../shared/routing.ts";
 import { candidateId } from "./lead-routing.ts";
@@ -258,6 +259,8 @@ beforeAll(async () => {
     if (Date.now() > seeded) throw new Error(`the pool never held all three engines: ${JSON.stringify(await pool())}`);
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
+  // The owner admits the engines' models that are not free (S1 admission).
+  await admitOfferedModels(base);
 }, 60_000);
 
 afterAll(async () => {
@@ -499,7 +502,7 @@ posixOnly("verifier diversity from the lead (related_run)", () => {
     expect(builderRequested.instanceId).not.toBe("opencode");
     const verifierTiers = ((await api("GET", "/api/routing/roles")).body.roles as any[]).find((role) => role.roleId === "verifier").allowedTiers as string[];
     const sameAccountIds = entries.filter((entry) => entry.instanceId === builderRequested.instanceId && entry.status === "in_pool" && entry.available
-      && verifierTiers.includes(entry.tier)).map((entry) => candidateId(entry));
+      && verifierTiers.includes(entry.tier ?? "")).map((entry) => candidateId(entry));
     expect(sameAccountIds.length).toBeGreaterThan(0);
     const marked = (text: string) => text.split("\n").filter((line) => line.endsWith(" diversity")).map((line) => line.split(" ")[1]);
 

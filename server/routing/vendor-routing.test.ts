@@ -47,7 +47,7 @@ function openPool(engines: SelectableInstance[]): PoolStore {
   const pool = createPoolStore(hdb);
   pool.sync(engines);
   // One tier for all, so only vendor and price tell the entries apart.
-  pool.patch({ entries: engines.map((candidate) => ({ instanceId: candidate.instanceId, model: candidate.models.default, tier: "standard" })) });
+  pool.patch({ entries: engines.map((candidate) => ({ instanceId: candidate.instanceId, model: candidate.models.default, tier: "standard", status: "in_pool" as const })) });
   return pool;
 }
 

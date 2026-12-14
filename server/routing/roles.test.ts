@@ -21,6 +21,7 @@ import type { RolesResponse } from "../../shared/routing.ts";
 import { createModelChangeLedger, type ModelChangeLedger } from "./model-changes.ts";
 import { createPoolStore, PoolEditError, type PoolStore } from "./pool.ts";
 import { createRoleStore, type RoleStore } from "./roles.ts";
+import { admitOfferedInStore } from "../testing/pool-admission.ts";
 
 const opened: Hdb[] = [];
 const servers: Server[] = [];
@@ -52,6 +53,7 @@ async function serve(options: { scopes?: RequestAuth["scopes"]; spineOff?: boole
   const roles = createRoleStore(hdb, modelChanges);
   const pool = createPoolStore(hdb, Date.now, { tiersNamedElsewhere: () => roles.tiersInUse() });
   pool.sync(ENGINES);
+  admitOfferedInStore(pool);
   const routes = [createRoutingRolesRoutes({
     spine: () => (options.spineOff ? null : { pool, roles }),
     describe: async () => ENGINES,
