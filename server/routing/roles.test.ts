@@ -102,8 +102,23 @@ describe("role tiers, bot roles and the lead's selection (P1-11)", () => {
     });
     expect(role(response, "builder")).toMatchObject({ allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [] });
     for (const seeded of response.roles) expect(Object.keys(seeded).sort()).toEqual(
-      ["allowedTiers", "bots", "botsSource", "defaultTier", "diversity", "highRiskTiers", "required", "roleId", "source", "updatedAt"],
+      ["allowedTiers", "bots", "botsSource", "defaultTier", "diversity", "highRiskTiers", "required", "roleId", "source", "updatedAt", "writerClass"],
     );
+  });
+
+  it("seeds each role's writer class; the owner may change it; a new role writes unless told otherwise (P2-23)", async () => {
+    const { base } = await serve();
+    expect(Object.fromEntries((await get(base)).roles.map((candidate) => [candidate.roleId, candidate.writerClass]))).toEqual({
+      builder: "writer", mechanical: "writer", designer: "reader", verifier: "reader", lead: "none", planner: "none", general: "none",
+    });
+    expect((await patch(base, { roles: [{ roleId: "designer", writerClass: "writer" }, { roleId: "scribe", defaultTier: "standard", allowedTiers: ["standard"] },
+      { roleId: "auditor", defaultTier: "standard", allowedTiers: ["standard"], writerClass: "reader" }] })).status).toBe(200);
+    const after = await get(base);
+    expect([role(after, "designer")?.writerClass, role(after, "scribe")?.writerClass, role(after, "auditor")?.writerClass]).toEqual(["writer", "writer", "reader"]);
+    // Binding a bot keeps the class.
+    expect((await patch(base, { roles: [{ roleId: "auditor", bots: ["ada"] }] })).status).toBe(200);
+    expect(role(await get(base), "auditor")?.writerClass).toBe("reader");
+    expect((await patch(base, { roles: [{ roleId: "builder", writerClass: "sometimes" }] })).status).toBe(400);
   });
 
   it("binds the lead role to the Chief of Staff until the owner binds it", async () => {

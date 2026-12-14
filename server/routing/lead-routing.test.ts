@@ -21,14 +21,14 @@ function entry(instanceId: string, model: string, vendor: string | null, tier: s
 function capability(instanceId: string, overrides: Partial<EngineCapability> = {}): EngineCapability {
   return {
     instanceId, driverKind: `${instanceId}-driver`, vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null,
-    effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], images: true,
+    effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], perCallEnforcement: true, images: true,
     contextWindow: null, agentsMcp: true, place: "host", provenance: {}, ...overrides,
   };
 }
 
 function role(roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy {
   return {
-    roleId, defaultTier: "standard", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none",
+    roleId, defaultTier: "standard", writerClass: "none", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none",
     source: "seed", updatedAt: 1, ...overrides,
   };
 }
@@ -217,5 +217,22 @@ describe("verifier diversity from the lead (related_run, phase-1-slices section 
     expect(plain.ok && top(plain.value)).toBe(candidateId({ instanceId: "work-account", model: "house-mid", variant: "" }));
     expect(diverse.ok && top(diverse.value)).toBe(candidateId({ instanceId: "api-key", model: "metered-mid", variant: "" }));
     expect(diverse.ok && diverse.value).toMatch(new RegExp(`${candidateId({ instanceId: "work-account", model: "house-mid", variant: "" })} .* diversity$`, "m"));
+  });
+});
+
+describe("route_preview for a writer role (P2-23)", () => {
+  it("leaves out engines that cannot enforce permissions per call and says so, without naming them; readers keep them", () => {
+    const view = world([entry("enforcing", "mid-e", "vendor-a", "standard"), entry("open", "mid-o", "vendor-b", "standard"), entry("unknown", "mid-u", "vendor-c", "standard")], {
+      engines: [capability("enforcing"), capability("open", { perCallEnforcement: false }), capability("unknown", { perCallEnforcement: null })],
+    });
+    const writer = previewRoute(view, [role("builder", { writerClass: "writer" })], { role: "builder" }, undefined, undefined, "auto");
+    expect(writer.ok && writer.value).toContain("Excluded: 2 no-enforcement.");
+    expect(writer.ok && writer.value).toContain(candidateId({ instanceId: "enforcing", model: "mid-e", variant: "" }));
+    for (const hidden of ["open", "unknown", "mid-o", "mid-u"]) expect(writer.ok && writer.value).not.toContain(hidden);
+    const reader = previewRoute(view, [role("verifier", { writerClass: "reader" })], { role: "verifier" }, undefined, undefined, "auto");
+    expect(reader.ok && reader.value).not.toContain("Excluded");
+    // The run's approval mode is a constraint of the preview as of delegate.
+    const strict = previewRoute(view, [role("verifier", { writerClass: "reader" })], { role: "verifier" }, undefined, undefined, "custom");
+    expect(strict.ok && strict.value).toContain("Excluded: 3 approval-incompatible.");
   });
 });

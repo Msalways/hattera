@@ -69,7 +69,7 @@ import { chooseReviewers } from "./lead-review/reviewers.ts";
 import { createLeadReviewRoutes } from "./routes/lead-review.ts";
 import type { LeadReviewNote } from "../shared/lead-review.ts";
 import { createRoomTrustedApproval, memberApprovals, roomApprovalMode, roomMemberLevel, roomTurnLevel } from "./room-approval.ts";
-import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, levelChangeVerdict } from "./auto-approve.ts";
+import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, delegatedRunApprovalMode, levelChangeVerdict } from "./auto-approve.ts";
 import { CommandAllowlistStore, commandAllowlistCandidate } from "./command-allowlist.ts";
 import type { CommandAllowlistCandidate, CommandAllowlistResponse } from "../shared/command-allowlist.ts";
 import { updateClaudeCli } from "./claude-update.ts";
@@ -4765,14 +4765,27 @@ function peerReviewRequired(bot: BotRecord, threadId: string): boolean {
  * capped at what its engine implements). Only a Chief passes its level on —
  * an ordinary bot's delegation still uses the recipient's setting. Returns
  * null to keep the recipient's own level. */
-function delegatedLevel(from: BotRecord, fromThreadId: string, target: BotRecord, recipientMode: ApprovalMode): ApprovalMode | null {
+function delegatedLevel(from: BotRecord, fromThreadId: string, target: BotRecord, recipientMode: ApprovalMode,
+  selection: ModelSelection = target.modelSelection): ApprovalMode | null {
   return delegatedApprovalMode({
     senderIsChief: Boolean(from.chiefOfStaff),
     senderMode: sourceApprovalMode(from.id, fromThreadId),
     sameBot: from.id === target.id,
     recipientMode,
-    recipientDriverKind: registry.cliTarget(target.modelSelection.instanceId)?.driverKind,
+    // The engine the work runs on: a delegated run's thread is frozen on
+    // its routed selection, which need not be the bot's default.
+    recipientDriverKind: registry.cliTarget(selection.instanceId)?.driverKind,
   });
+}
+
+/** The level a run `from` delegates from `fromThreadId` asks for before
+ * its engine is chosen (P2-23); the router keeps the run on engines that
+ * have it. Without a known target (route_preview by role), only a Chief's
+ * own level says anything. */
+function delegatedRunLevel(from: BotRecord, fromThreadId: string, target: BotRecord | null): ApprovalMode | undefined {
+  const senderMode = sourceApprovalMode(from.id, fromThreadId);
+  if (!target) return from.chiefOfStaff ? approvalModeForOrigin(senderMode, { peerInitiated: true }) : undefined;
+  return delegatedRunApprovalMode({ senderIsChief: Boolean(from.chiefOfStaff), senderMode, sameBot: from.id === target.id, recipientMode: approvalModeFor(target) });
 }
 
 /** The teammate's own level for a thread of its own, before any delegation. */
@@ -4786,7 +4799,7 @@ const DELEGATED_LEVEL_NAMES: Partial<Record<ApprovalMode, string>> = { edits: "A
  * once, so the level the chip shows and the level the turns run at agree,
  * and the person can see where it came from (and change it there). */
 function applyDelegatedLevel(from: BotRecord, fromThreadId: string, target: BotRecord, threadId: string): void {
-  const level = delegatedLevel(from, fromThreadId, target, ownThreadLevel(target, threadId));
+  const level = delegatedLevel(from, fromThreadId, target, ownThreadLevel(target, threadId), store.taskByThread(target.id, threadId)?.modelSelection);
   if (!level || store.taskByThread(target.id, threadId)?.approvalMode === level) return;
   store.patchTask(target.id, threadId, { approvalMode: level, autoApprove: false, alwaysAllow: [] });
   const name = DELEGATED_LEVEL_NAMES[level] ?? level;
@@ -18738,6 +18751,7 @@ const delegateInternal = createDelegateInternal({
   roles: (spine) => spineRoles(spine),
   owner: (botId, threadId) => connectorThread(botId, threadId),
   leadSelection: (bot, threadId) => leadOwnSelection(bot, threadId),
+  runApprovalMode: (from, threadId, target) => delegatedRunLevel(from, threadId, target),
   roomThreads: roomThreadHost,
   leadBots: roomLeadBots,
   maxDepth: MAX_COMMS_DEPTH,

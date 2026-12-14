@@ -107,7 +107,9 @@ export interface RelatedRun {
 }
 
 export interface RouteConstraints {
-  /** The approval mode the run will use; engines without it are excluded. */
+  /** The approval mode the run will use; engines without it are excluded.
+   * A writer role's need for per-call enforcement is the role's own
+   * (RolePolicy.writerClass), so no caller can leave it out. */
   approvalMode?: ApprovalMode;
   related?: readonly RelatedRun[];
   /** The vendor of the requester's own selection (the lead's), for
@@ -120,7 +122,7 @@ export interface RouteConstraints {
 
 // ── Outputs ─────────────────────────────────────────────────────────────
 
-export const EXCLUSION_CODES = ["removed", "not-ready", "no-models", "capability", "tool-scope", "approval-incompatible", "quota-limited", "diversity", "failed-before"] as const;
+export const EXCLUSION_CODES = ["removed", "not-ready", "no-models", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before"] as const;
 export type ExclusionCode = (typeof EXCLUSION_CODES)[number];
 
 export type HeadroomClass = "ample" | "some" | "unknown" | "low";
@@ -273,6 +275,13 @@ function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, fac
     if (support === null || (required.toolScope === "native-and-mcp" && support !== "native-and-mcp")) {
       return { code: "tool-scope", detail: `the role needs ${required.toolScope} tool scope; the engine declares ${support ?? "none"}` };
     }
+  }
+  // Q11 (P2-23): without a sandbox, a writer role's run goes only to an
+  // engine that enforces permissions per call. Unknown is not yes.
+  if (role.writerClass === "writer" && engine.perCallEnforcement !== true) {
+    return { code: "no-enforcement", detail: engine.perCallEnforcement === null
+      ? "the role writes code; whether the engine enforces permissions per call is unknown"
+      : "the role writes code; the engine does not enforce permissions per call" };
   }
   if (constraints.approvalMode && !engine.approvalModes?.includes(constraints.approvalMode)) {
     return { code: "approval-incompatible", detail: `the engine has no ${constraints.approvalMode} approval mode` };

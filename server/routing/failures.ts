@@ -145,7 +145,8 @@ export function rerouteDecision(world: RouterWorld, input: RerouteInput): Rerout
   const decided = decide(world, {
     role,
     profile: { ...profile, tier: next.tier },
-    constraints: input.constraints.related ? { related: input.constraints.related, avoid: input.avoid } : { avoid: input.avoid },
+    // The same constraints the candidates above were listed under.
+    constraints,
     requestedBy: { kind: "system", component: "failure-table" },
     reason: `recovery: run ${failed.id} failed (${input.failureClass})`,
   });

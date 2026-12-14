@@ -18,6 +18,7 @@
 // as in P1-08. A run for a role alone goes to a bot Hattera picks
 // (role-target.ts, P1-15).
 import { classifyError } from "../drivers/retry.ts";
+import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import type { PoolEntry, PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import { isEffortLevel, type ModelSelection } from "../../shared/wire.ts";
 import {
@@ -247,8 +248,11 @@ function firstFailureText(redo: Redo, role: RolePolicy): string {
  * lead: entries by candidate id, no brand. A re-delegation (`redo`) of work
  * that failed once on the worker's report may not go above the role's
  * default tier without a reason, whoever picked the tier. `related` is the
- * run the request's related_run names (lead-routing relatedRunOf). */
-export function routeSelection(request: RouteRequest, world: RouterWorld, roles: readonly RolePolicy[], requester: RouteRequesterInfo, facts: EngineFactsOf, redo?: Redo, related?: RelatedRun): Parsed<RoutedSelection> {
+ * run the request's related_run names (lead-routing relatedRunOf).
+ * `approvalMode` is the level the run will ask for (P2-23): the router keeps
+ * it on engines that have it. */
+export function routeSelection(request: RouteRequest, world: RouterWorld, roles: readonly RolePolicy[], requester: RouteRequesterInfo, facts: EngineFactsOf, redo?: Redo, related?: RelatedRun,
+  approvalMode?: ApprovalMode): Parsed<RoutedSelection> {
   const policy = policyFor({ ...(request.role ? { role: request.role } : {}), ...(request.toBotId ? { botId: request.toBotId } : {}) }, roles);
   if (!policy.ok) return policy;
   let pick: PoolKey | undefined;
@@ -268,7 +272,7 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
   const decided = decide(world, {
     role: policy.value,
     profile: { ...(request.highRisk ? { highRisk: true } : {}), ...(request.tier ? { tier: request.tier } : {}) },
-    ...(related ? { constraints: { related: [related] } } : {}),
+    constraints: { ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}) },
     requestedBy: { kind: "lead", botId: requester.botId },
     requesterVendor: requesterVendorOf(world.pool, requester.selection),
     ...(pick ? { pick } : {}),
@@ -640,7 +644,11 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       }
       const chain = runs.list({ rootRunId: run.rootRunId }).filter((candidate) => candidate.id !== run.id);
       const avoid = avoidedBy([...chain, { failureClass: failed.failureClass, requested: run.requested }]);
-      const rerouted = rerouteDecision(world, { failed: run, failureClass: failed.failureClass, role, profile: decision.profile, constraints: decision.constraints.related ? { related: decision.constraints.related } : {}, avoid });
+      const rerouted = rerouteDecision(world, { failed: run, failureClass: failed.failureClass, role, profile: decision.profile, constraints: {
+        ...(decision.constraints.related ? { related: decision.constraints.related } : {}),
+        // The level the run was routed for still holds for its retry (P2-23).
+        ...(decision.constraints.approvalMode ? { approvalMode: decision.constraints.approvalMode } : {}),
+      }, avoid });
       if (!rerouted.ok) {
         const report = failWith(run, NO_CANDIDATE_CLASS, `${failed.failure}\n${failed.failureClass}, then ${rerouted.text}`, null, submitted.get(runId));
         forget(runId);

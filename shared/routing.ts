@@ -45,6 +45,10 @@ export interface EngineCapability {
   variants: boolean | null;
   toolScopeSupport: "native-and-mcp" | "mcp" | null;
   approvalModes: ApprovalMode[] | null;
+  /** The engine enforces permissions per call (Q11, P2-23,
+   * shared/approval-mode.ts perCallEnforcement); null when unknown, which
+   * routing never reads as yes. */
+  perCallEnforcement: boolean | null;
   images: boolean | null;
   /** Context window of the catalog's default model, when the catalog knows it. */
   contextWindow: number | null;
@@ -170,9 +174,16 @@ export interface RoleRequirements {
 
 /** The routing part of a role (phase 1): tiers, never a model. Tiers are the
  * pool's own labels. */
+/** What a role's runs do to code (P2-23; P2-16 makes it versioned):
+ * `writer` changes it, `reader` only reads it, `none` does no code work. A
+ * writer run goes only to an engine with per-call enforcement. */
+export const WRITER_CLASSES = ["writer", "reader", "none"] as const;
+export type WriterClass = (typeof WRITER_CLASSES)[number];
+
 export interface RolePolicy {
   roleId: string;
   defaultTier: string;
+  writerClass: WriterClass;
   /** Tiers the role may run on, cheapest first; includes the default. */
   allowedTiers: string[];
   /** Tiers allowed only for a run whose brief is marked high-risk. */
@@ -219,6 +230,7 @@ export interface RolesResponse {
 export interface RolePatch {
   roleId: string;
   defaultTier?: string;
+  writerClass?: WriterClass;
   allowedTiers?: string[];
   highRiskTiers?: string[];
   diversity?: DiversityRule[];

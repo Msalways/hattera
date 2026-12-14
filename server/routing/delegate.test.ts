@@ -94,7 +94,7 @@ describe("routing a delegated run (P1-14)", () => {
   ];
   const capability = (instanceId: string): EngineCapability => ({
     instanceId, driverKind: "d", vendors: null, needsLogin: "none", state: "ready", reason: null, sessionModelSwitch: null, effortLevels: null, variants: null,
-    toolScopeSupport: "native-and-mcp", approvalModes: null, images: true, contextWindow: null, agentsMcp: true, place: "host", provenance: {},
+    toolScopeSupport: "native-and-mcp", approvalModes: null, perCallEnforcement: true, images: true, contextWindow: null, agentsMcp: true, place: "host", provenance: {},
   });
   const world: RouterWorld = {
     pool: pool(entries), engines: ["engine-a", "engine-b", "engine-c"].map(capability),
@@ -102,7 +102,7 @@ describe("routing a delegated run (P1-14)", () => {
     quota: UNKNOWN_HEADROOM, now: 1,
   };
   const policy = (roleId: string, bots: string[] = []): RolePolicy => ({
-    roleId, defaultTier: "standard", allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {}, bots,
+    roleId, defaultTier: "standard", writerClass: "none", allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {}, bots,
     botsSource: bots.length ? "owner" : "none", source: "seed", updatedAt: 1,
   });
   const roles = [policy("builder", ["worker"]), policy("mechanical")];
@@ -147,6 +147,28 @@ describe("routing a delegated run (P1-14)", () => {
 
   it("refuses an effort the chosen engine does not take", () => {
     expect(route({ effort: "max" })).toMatchObject({ ok: false, error: expect.stringContaining("does not take effort max") });
+  });
+
+  it("a writer role's run never lands on an engine without per-call enforcement; the run's approval mode reaches the router (P2-23)", () => {
+    const enforcing = { ...world, engines: [
+      { ...capability("engine-a"), approvalModes: ["ask", "auto"] as EngineCapability["approvalModes"] },
+      { ...capability("engine-b"), perCallEnforcement: false, approvalModes: ["ask", "auto"] as EngineCapability["approvalModes"] },
+      { ...capability("engine-c"), perCallEnforcement: null, approvalModes: ["ask"] as EngineCapability["approvalModes"] },
+    ] };
+    const builder = { ...policy("builder", ["worker"]), writerClass: "writer" as const };
+    const verifier = { ...policy("verifier"), writerClass: "reader" as const };
+    const writer = routeSelection(request({ selection: undefined }), enforcing, [builder, verifier], lead, facts, undefined, undefined, "auto");
+    expect(writer).toMatchObject({ ok: true, value: { roleId: "builder", selection: { instanceId: "engine-a", model: "mid-a" } } });
+    expect(writer.ok && writer.value.decision?.constraints.approvalMode).toBe("auto");
+    expect(writer.ok && writer.value.decision?.excluded.map((excluded) => [excluded.key.instanceId, excluded.code]).sort())
+      .toEqual([["engine-b", "no-enforcement"], ["engine-c", "no-enforcement"]]);
+    // The lead cannot name an excluded entry for a writer either.
+    const picked = routeSelection(request({ selection: { instanceId: "engine-b", model: "mid-b" }, reason: "cheaper" }), enforcing, [builder, verifier], lead, facts, undefined, undefined, "auto");
+    expect(picked).toMatchObject({ ok: false, error: expect.stringContaining("is excluded (no-enforcement)") });
+    // A reader may run anywhere its approval mode exists.
+    const reader = routeSelection(request({ selection: undefined, toBotId: "other", role: "verifier" }), enforcing, [builder, verifier], lead, facts, undefined, undefined, "auto");
+    expect(reader).toMatchObject({ ok: true, value: { roleId: "verifier", selection: { instanceId: "engine-b" } } });
+    expect(reader.ok && reader.value.decision?.excluded.map((excluded) => [excluded.key.instanceId, excluded.code])).toEqual([["engine-c", "approval-incompatible"]]);
   });
 });
 

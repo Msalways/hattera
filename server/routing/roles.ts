@@ -28,6 +28,7 @@ import type {
   RoleRequirements,
   RolesPatch,
   RolesResponse,
+  WriterClass,
 } from "../../shared/routing.ts";
 import type { EngineFacts } from "./delegate.ts";
 import { LEAD_SELECTION_SCOPE_ID, leadBackupScopeId, type ModelChangeLedger, type NewModelChange } from "./model-changes.ts";
@@ -90,6 +91,7 @@ interface RoleRow {
   high_risk_tiers_json: string;
   diversity_json: string;
   required_json: string;
+  writer_class: WriterClass;
   bots_set_by_owner: number;
   source: "seed" | "owner";
   updated_at: number;
@@ -140,6 +142,7 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
     return {
       roleId: found.role_id,
       defaultTier: found.default_tier,
+      writerClass: found.writer_class,
       allowedTiers: JSON.parse(found.allowed_tiers_json) as string[],
       highRiskTiers: JSON.parse(found.high_risk_tiers_json) as string[],
       diversity: JSON.parse(found.diversity_json) as DiversityRule[],
@@ -209,13 +212,16 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
           const diversity = patch.diversity ?? (existing ? (JSON.parse(existing.diversity_json) as DiversityRule[]) : []);
           if (diversity.some((rule) => rule.differentFrom === patch.roleId)) throw new RoleEditError(400, `${patch.roleId}: a diversity rule cannot differ from itself`);
           const required = patch.required ?? (existing ? (JSON.parse(existing.required_json) as RoleRequirements) : {});
-          const values = [defaultTier, JSON.stringify(allowed), JSON.stringify(highRisk), JSON.stringify(diversity), JSON.stringify(required)];
+          // A new role writes unless the owner says otherwise: the strict
+          // class, so an unstated one never loosens routing (P2-23).
+          const writerClass = patch.writerClass ?? existing?.writer_class ?? "writer";
+          const values = [defaultTier, JSON.stringify(allowed), JSON.stringify(highRisk), JSON.stringify(diversity), JSON.stringify(required), writerClass];
           if (existing) {
             db.prepare(`UPDATE role_policy SET default_tier = ?, allowed_tiers_json = ?, high_risk_tiers_json = ?, diversity_json = ?, required_json = ?,
-              source = 'owner', updated_at = ? WHERE role_id = ?`).run(...values, at, patch.roleId);
+              writer_class = ?, source = 'owner', updated_at = ? WHERE role_id = ?`).run(...values, at, patch.roleId);
           } else {
             db.prepare(`INSERT INTO role_policy (role_id, default_tier, allowed_tiers_json, high_risk_tiers_json, diversity_json, required_json,
-              bots_set_by_owner, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, 'owner', ?, ?)`).run(patch.roleId, ...values, at, at);
+              writer_class, bots_set_by_owner, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'owner', ?, ?)`).run(patch.roleId, ...values, at, at);
           }
           if (patch.bots !== undefined) {
             const missing = patch.bots.find((botId) => !context.botExists(botId));

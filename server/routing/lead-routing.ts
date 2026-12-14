@@ -14,6 +14,7 @@
 import { createHash } from "node:crypto";
 
 import type { SelectableInstance } from "../default-model-selection.ts";
+import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import type { PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import { engineCapability, type CapabilityContext, type DeclaredCapabilities } from "./capabilities.ts";
 import { candidates, catalogModelFacts, tierRefusal, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
@@ -231,8 +232,10 @@ export function parsePreviewAsk(body: unknown): Parsed<PreviewAsk> {
 
 /** route_preview: the ranked candidates for the role an ask names, as the
  * lead reads them. `requesterSelection` is the lead's own selection;
- * `related` the run the ask's related_run names. */
-export function previewRoute(world: RouterWorld, roles: readonly RolePolicy[], ask: PreviewAsk, requesterSelection: { instanceId: string; model: string } | undefined, related?: RelatedRun): Parsed<string> {
+ * `related` the run the ask's related_run names; `approvalMode` the level
+ * the run would ask for, when known (P2-23), as delegate passes it. */
+export function previewRoute(world: RouterWorld, roles: readonly RolePolicy[], ask: PreviewAsk, requesterSelection: { instanceId: string; model: string } | undefined, related?: RelatedRun,
+  approvalMode?: ApprovalMode): Parsed<string> {
   const policy = policyFor({ ...(ask.role ? { role: ask.role } : {}), ...(ask.toBotId ? { botId: ask.toBotId } : {}) }, roles);
   if (!policy.ok) return policy;
   if (!policy.value) {
@@ -242,5 +245,7 @@ export function previewRoute(world: RouterWorld, roles: readonly RolePolicy[], a
   const refused = tierRefusal(policy.value, profile, world.pool.tiers);
   if (refused) return { ok: false, error: refused };
   const requesterVendor = requesterVendorOf(world.pool, requesterSelection);
-  return { ok: true, value: previewText(world, policy.value, profile, candidates(world, policy.value, profile, { requesterVendor, ...(related ? { related: [related] } : {}) }), requesterVendor) };
+  return { ok: true, value: previewText(world, policy.value, profile, candidates(world, policy.value, profile, {
+    requesterVendor, ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}),
+  }), requesterVendor) };
 }

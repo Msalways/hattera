@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SelectableInstance } from "../default-model-selection.ts";
+import type { EngineCapability } from "../../shared/routing.ts";
 import { engineCapability } from "./capabilities.ts";
 import { checkRedo, routeSelection, type DelegateRequest } from "./delegate.ts";
 import { avoidedBy, createRunWaiter, failureAction, type Timers } from "./failures.ts";
@@ -86,14 +87,17 @@ function spineWithPool(): RoutingSpine {
 }
 
 function world(spine: RoutingSpine): RouterWorld {
-  return { pool: spine.pool.list(engines), engines: engines.map((engine) => engineCapability(engine, null)), models: () => null, quota: spine.headroom, now: Date.now() };
+  // Engines that enforce permissions per call, with Ask and Approve for me:
+  // the builder writes, and a run may carry its approval mode (P2-23).
+  return { pool: spine.pool.list(engines), engines: engines.map((engine) => ({ ...engineCapability(engine, null), perCallEnforcement: true, approvalModes: ["ask", "auto"] as EngineCapability["approvalModes"] })),
+    models: () => null, quota: spine.headroom, now: Date.now() };
 }
 const roles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: [] });
 const builder = (spine: RoutingSpine) => spine.roles.get("builder", { chiefBotIds: [] })!;
 
 /** A builder run on `instanceId`, as the lead's delegate makes it, started. */
-function delegated(spine: RoutingSpine, instanceId: string, threadId: string, request: DelegateRequest = brief()) {
-  const decided = decide(world(spine), { role: builder(spine), pick: keyOf(instanceId), reason: "the test's pick", requestedBy: { kind: "lead", botId: "lead" } });
+function delegated(spine: RoutingSpine, instanceId: string, threadId: string, request: DelegateRequest = brief(), constraints: Parameters<typeof decide>[1]["constraints"] = undefined) {
+  const decided = decide(world(spine), { role: builder(spine), pick: keyOf(instanceId), reason: "the test's pick", requestedBy: { kind: "lead", botId: "lead" }, ...(constraints ? { constraints } : {}) });
   if (!decided.ok) throw new Error(decided.error);
   const decision = spine.routeDecisions.record(decided.decision);
   const run = spine.delegations.open({ botId: "worker", roleId: "builder", threadId, requested: { instanceId, model: "model-x" }, selectionSource: "lead", routeDecisionId: decision.id, request });
@@ -103,6 +107,22 @@ function delegated(spine: RoutingSpine, instanceId: string, threadId: string, re
 const failed = { ok: false, reply: "", failure: "Delegated turn did not finish" };
 
 describe("delegated run failures (P1-16)", () => {
+  it("a rerouted run keeps the run's approval mode and its role's writer rule (P2-23)", () => {
+    const spine = spineWithPool();
+    const run = delegated(spine, "acct-a", "thread-p23", brief(), { approvalMode: "auto" });
+    noteTurnError({ instanceId: "acct-a", threadId: "thread-p23", message: "You've hit your usage limit for this session.", resetsAt: Date.now() + 3 * 3_600_000 });
+    expect(settleDelegatedRun("thread-p23", failed)?.recovery).toEqual({ kind: "reroute", runId: run.id });
+    // acct-b cannot enforce permissions per call, so the only other standard
+    // entry is out for the builder: the reroute goes down a tier instead.
+    const view = world(spine);
+    const engines = view.engines.map((engine) => engine.instanceId === "acct-b" ? { ...engine, perCallEnforcement: false } : engine);
+    const planned = spine.delegations.planReroute(run.id, { ...view, engines }, roles(spine));
+    expect(planned.ok).toBe(true);
+    const plan = (planned as Extract<typeof planned, { ok: true }>).plan;
+    expect(plan.selection.instanceId).toBe("acct-c");
+    expect(plan.decision.constraints.approvalMode).toBe("auto");
+  });
+
   it("quota before progress, reset in 3 hours: a new run on another account; bot and thread models untouched; one recovery row of scope run", () => {
     const spine = spineWithPool();
     const run = delegated(spine, "acct-a", "thread-1");

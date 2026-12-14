@@ -6,6 +6,7 @@ import { APPROVAL_MODES } from "../approval-mode.ts";
 import {
   ROOM_THREAD_KINDS,
   RUN_STATUSES,
+  WRITER_CLASSES,
   type CatalogState,
   type EngineCapabilitiesResponse,
   type EngineCapability,
@@ -64,6 +65,7 @@ const engineCapability: z.ZodType<EngineCapability> = z.object({
   variants: nullable(z.boolean()),
   toolScopeSupport: nullable(z.enum(["native-and-mcp", "mcp"])),
   approvalModes: nullable(z.array(z.enum(APPROVAL_MODES))),
+  perCallEnforcement: nullable(z.boolean()),
   images: nullable(z.boolean()),
   contextWindow: nullable(z.number()),
   agentsMcp: nullable(z.boolean()),
@@ -107,6 +109,7 @@ const leadSelectionView: z.ZodType<LeadSelectionView> = z.object({
 const rolePolicy: z.ZodType<RolePolicy> = z.object({
   roleId: z.string(),
   defaultTier: z.string(),
+  writerClass: z.enum(WRITER_CLASSES),
   allowedTiers: z.array(z.string()),
   highRiskTiers: z.array(z.string()),
   diversity: z.array(z.object({ differentFrom: z.string(), level: z.enum(["vendor", "account", "model"]), required: z.boolean() })),

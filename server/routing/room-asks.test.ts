@@ -34,7 +34,7 @@ const pool = (entries: PoolEntry[]): PoolResponse => ({ version: 1, tiers: ["eco
 const facts = () => ({ effortLevels: ["low", "high"], variants: [] });
 const capability = (instanceId: string): EngineCapability => ({
   instanceId, driverKind: "d", vendors: null, needsLogin: "none", state: "ready", reason: null, sessionModelSwitch: null, effortLevels: null, variants: null,
-  toolScopeSupport: "native-and-mcp", approvalModes: null, images: true, contextWindow: null, agentsMcp: true, place: "host", provenance: {},
+  toolScopeSupport: "native-and-mcp", approvalModes: null, perCallEnforcement: true, images: true, contextWindow: null, agentsMcp: true, place: "host", provenance: {},
 });
 const entries = [
   entry("engine-a", "mid-a", { vendor: "vendor-a" }), entry("engine-b", "mid-b", { vendor: "vendor-b" }),
@@ -46,7 +46,7 @@ const world: RouterWorld = {
   quota: UNKNOWN_HEADROOM, now: 1,
 };
 const policy = (roleId: string, bots: string[] = []): RolePolicy => ({
-  roleId, defaultTier: "standard", allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {}, bots,
+  roleId, defaultTier: "standard", writerClass: "none", allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {}, bots,
   botsSource: bots.length ? "owner" : "none", source: "seed", updatedAt: 1,
 });
 const roles = [policy("lead", ["lead"]), policy("builder", ["builder", "second"]), policy("reviewer", ["second"])];

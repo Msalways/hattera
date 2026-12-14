@@ -27,14 +27,14 @@ function entry(instanceId: string, model: string, vendor: string | null, tier: s
 function capability(instanceId: string, overrides: Partial<EngineCapability> = {}): EngineCapability {
   return {
     instanceId, driverKind: `${instanceId}-driver`, vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null,
-    effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], images: true,
+    effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], perCallEnforcement: true, images: true,
     contextWindow: null, agentsMcp: true, place: "host", provenance: {}, ...overrides,
   };
 }
 
 function role(roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy {
   return {
-    roleId, defaultTier: "standard", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none",
+    roleId, defaultTier: "standard", writerClass: "none", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none",
     source: "seed", updatedAt: 1, ...overrides,
   };
 }
@@ -128,6 +128,35 @@ describe("router candidates (P1-13)", () => {
       gone: "removed", empty: "no-models", blind: "capability", small: "capability", bare: "tool-scope", strict: "approval-incompatible", limited: "quota-limited",
     });
     expect(list.candidates.map((candidate) => keyText(candidate.key))).toEqual(["fine/ok"]);
+  });
+
+  it("a writer role goes only to engines that enforce permissions per call; unknown is not yes; readers and non-code roles may use any (P2-23)", () => {
+    const pool = world({
+      entries: [entry("enforcing", "e", "vendor-a", "standard"), entry("open", "o", "vendor-b", "standard"), entry("unknown", "u", "vendor-c", "standard")],
+      engines: [capability("enforcing"), capability("open", { perCallEnforcement: false }), capability("unknown", { perCallEnforcement: null })],
+    });
+    const writer = candidates(pool, role("builder", { writerClass: "writer" }));
+    expect(writer.candidates.map((candidate) => candidate.key.instanceId)).toEqual(["enforcing"]);
+    expect(Object.fromEntries(writer.excluded.map((excluded) => [excluded.key.instanceId, [excluded.code, excluded.detail]]))).toEqual({
+      open: ["no-enforcement", "the role writes code; the engine does not enforce permissions per call"],
+      unknown: ["no-enforcement", "the role writes code; whether the engine enforces permissions per call is unknown"],
+    });
+    for (const writerClass of ["reader", "none"] as const) {
+      const other = candidates(pool, role("verifier", { writerClass }));
+      expect(other.excluded).toEqual([]);
+      expect(other.candidates.map((candidate) => candidate.key.instanceId).sort()).toEqual(["enforcing", "open", "unknown"]);
+    }
+    // decide() never picks an excluded entry, even when the lead names it.
+    const refused = decide(pool, { role: role("builder", { writerClass: "writer" }), ...lead(), pick: { instanceId: "open", model: "o", variant: "" }, reason: "cheaper" });
+    expect(refused).toMatchObject({ ok: false, code: "not-a-candidate" });
+    // The run's approval mode is a constraint of its own: an enforcing engine
+    // without that level is still excluded, and the decision records it.
+    const strict = world({ entries: [entry("enforcing", "e", "vendor-a", "standard")], engines: [capability("enforcing", { approvalModes: ["ask"] })] });
+    expect(candidates(strict, role("builder", { writerClass: "writer" }), {}, { approvalMode: "auto" }).excluded)
+      .toEqual([expect.objectContaining({ code: "approval-incompatible" })]);
+    const decided = decide(pool, { role: role("builder", { writerClass: "writer" }), ...lead(), constraints: { approvalMode: "auto" } });
+    expect(decided.ok && decided.decision.constraints.approvalMode).toBe("auto");
+    expect(decided.ok && decided.decision.policy.writerClass).toBe("writer");
   });
 
   it("verifier diversity: the builder run's vendor drops below the others when preferred, and is excluded only when required", () => {

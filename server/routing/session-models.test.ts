@@ -33,7 +33,7 @@ const entry = (instanceId: string, model: string, tier: string, overrides: Parti
 });
 const capability = (instanceId: string): EngineCapability => ({
   instanceId, driverKind: `${instanceId}-driver`, vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null,
-  effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], images: true,
+  effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], perCallEnforcement: true, images: true,
   contextWindow: null, agentsMcp: true, place: "host", provenance: {},
 });
 function world(entries: PoolEntry[], prices: Record<string, ModelPrice> = {}): RouterWorld {
@@ -46,7 +46,7 @@ function world(entries: PoolEntry[], prices: Record<string, ModelPrice> = {}): R
   };
 }
 const role = (roleId: string, defaultTier: string, bots: string[] = []): RolePolicy => ({
-  roleId, defaultTier, allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots, botsSource: bots.length ? "owner" : "none",
+  roleId, defaultTier, writerClass: "none", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots, botsSource: bots.length ? "owner" : "none",
   source: "seed", updatedAt: 1,
 });
 
