@@ -105,19 +105,10 @@ import {
   type SavedAttachment,
   validateAttachmentUploadId,
 } from "./attachments.ts";
-import {
-  messageFileDisposition,
-  messageFileDownloadName,
-  messageAttachmentName,
-  messageFileRoots,
-  messageImageTargetAt,
-  messageReferencesFile,
-  listMessageFolder,
-  messageFolderEntryName,
-  openMessageFile,
-  openMessageFolderEntry,
-  referencedFileName,
-} from "./message-file.ts";
+import { messageFileRoots } from "./message-file.ts";
+import { createFileSnapshotStore } from "./file-snapshots.ts";
+import { createFileShares, readSavedFileEvents, type SavedFileEvent } from "./file-shares.ts";
+import { createMessageFileRoutes } from "./routes/message-files.ts";
 import {
   avatarGenerationRequestSchema,
   avatarGenerationStateMatches,
@@ -181,7 +172,7 @@ import {
   type LocalVmTarget,
   type Runtime,
 } from "./container-computer.ts";
-import { attachForTurn, deliveredCopy, saveBotAttachment } from "./bot-attachment.ts";
+import { attachForTurn, saveBotAttachment } from "./bot-attachment.ts";
 import {
   cacheUntilConfigChanges,
   ensureDirs,
@@ -8804,8 +8795,37 @@ async function localVmInventoryPayload() {
   return { instances, maxInstances: localVmMaxInstances(cfg), available: true, problem: null };
 }
 
+// Files a conversation shared: copies kept when a reply links a file or a
+// step saves one, so the link keeps opening (server/file-shares.ts).
+const fileSnapshots = createFileSnapshotStore({ dir: join(DATA_DIR, "file-snapshots") });
+const fileShares = createFileShares({ snapshots: fileSnapshots, rootsFor: messageFileRootsForThread });
+store.onChange((change) => {
+  if (change.type === "thread.deleted") void fileSnapshots.dropThread(change.threadId);
+  // A deleted bot or room takes its threads along: their copies go too.
+  if (change.type === "bot.deleted" || change.type === "group.deleted") {
+    void fileSnapshots.prune((threadId) => Boolean(store.botByThread(threadId) || store.groupByThread(threadId)));
+  }
+  if (change.type !== "message" || change.message.role !== "bot" || change.message.kind !== "text" || change.message.shared?.remote) return;
+  const senderId = store.botByThread(change.threadId)?.id ?? change.message.from?.botId;
+  if (senderId && change.message.text) void fileShares.captureMessageLinks(change.threadId, senderId, change.message);
+});
+ROUTES.push(createMessageFileRoutes({
+  conversation: (threadId) => {
+    const directBot = store.botByThread(threadId);
+    if (directBot) return { directBotId: directBot.id };
+    return store.groupByThread(threadId) ? {} : null;
+  },
+  messages: (threadId) => store.messagesFor(threadId),
+  rootsFor: messageFileRootsForThread,
+  attachmentsDir: ATTACHMENTS_DIR,
+  shares: fileShares,
+  savedFileEvents: (threadId): SavedFileEvent[] => readSavedFileEvents(EVENTS_DIR, threadId),
+}));
 const liveFrames = createLiveFrames({ broadcast, store, botFor: (threadId) => store.botByThread(threadId)?.id ?? groupSpeakers.get(threadId)?.botId,
-  modeFor: (botId, threadId) => { const bot = botForThread(botId, threadId); return bot ? approvalModeFor(bot) : undefined; } });
+  modeFor: (botId, threadId) => { const bot = botForThread(botId, threadId); return bot ? approvalModeFor(bot) : undefined; },
+  onToolEvent: (botId, threadId, event) => {
+    if (event.type === "file_saved" && event.status === "done") void fileShares.captureSavedFile(threadId, botId, event);
+  } });
 ROUTES.push(createRoomApprovalRoutes({
   group: (groupId) => store.group(groupId),
   setLevel: (groupId, mode) => store.patchGroup(groupId, { approvalMode: mode ?? undefined }),
@@ -22697,142 +22717,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         "cache-control": "private, max-age=31536000, immutable",
       });
       return res.end(bytes);
-    }
-
-    // Download one local file only when this exact stored message grants it:
-    // a bot must render a Markdown link or carry a generated-image attachment,
-    // while a user message must carry the standalone composer tag. The bot
-    // branch derives conversation/workspace roots; the user branch is limited
-    // to Hattera's private attachment directory. This is deliberately not
-    // a general path reader.
-    m = path.match(/^\/api\/threads\/([\w-]+)\/messages\/([\w-]+)\/file$/);
-    const streamsMessageImage = Boolean(
-      m && method === "GET" && url.searchParams.get("preview") === "1",
-    );
-    if (m && (method === "POST" || streamsMessageImage)) {
-      if (method === "POST" && !String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
-        return json(res, 415, { error: "content-type must be application/json" });
-      }
-      const threadId = m[1]!;
-      const directBot = store.botByThread(threadId);
-      const group = directBot ? undefined : store.groupByThread(threadId);
-      if (!directBot && !group) return json(res, 404, { error: "no such conversation" });
-
-      const message = store.messagesFor(threadId).find((candidate) => candidate.id === m![2]);
-      if (!message) return json(res, 404, { error: "no such message" });
-      if (message.shared?.remote) return json(res, 403, { error: "A peer's text cannot grant access to files on this machine." });
-      if (message.kind !== "text" || (!message.text && !message.attachments?.length)) {
-        return json(res, 403, { error: "that message does not share this file" });
-      }
-      const messageText = message.text ?? "";
-      const body = method === "POST" ? await readBody(req) : null;
-      const rawReference = streamsMessageImage ? url.searchParams.get("ref") : null;
-      if (streamsMessageImage && (!rawReference || !/^\d+$/.test(rawReference))) {
-        return json(res, 400, { error: "ref must identify a rendered image" });
-      }
-      const href = method === "POST"
-        ? (typeof body.path === "string" ? body.path : "")
-        : messageImageTargetAt(messageText, Number(rawReference));
-      if (!href) return json(res, 400, { error: "path is required" });
-
-      let roots: string[];
-      let downloadName: string | undefined;
-      // A file the bot attached with attach_file lives in the private
-      // attachment store; the message itself is the grant, exactly as a
-      // user's attachment tag is for their own uploads.
-      const botAttachment = message.role === "bot"
-        ? message.attachments?.find((attachment) => attachment.path === href)
-        : undefined;
-      if (message.role === "user") {
-        downloadName = messageAttachmentName(messageText, href) ?? undefined;
-        if (!downloadName) {
-          return json(res, 403, { error: "that message does not share this file" });
-        }
-        roots = [ATTACHMENTS_DIR];
-      } else if (botAttachment) {
-        // Files and images alike: the stored message is the grant, so the
-        // mobile clients can fetch an attached image through this route too.
-        downloadName = botAttachment.kind === "file" ? botAttachment.name : undefined;
-        roots = [ATTACHMENTS_DIR];
-      } else {
-        if (!messageReferencesFile(messageText, href)) {
-          return json(res, 403, { error: "that bot message does not link to this file" });
-        }
-        const senderId = directBot?.id ?? message.from?.botId;
-        // The persisted bot-role message is the author record. Membership is
-        // intentionally not consulted: removing a bot must not break files it
-        // already shared in channel history.
-        if (!senderId) {
-          return json(res, 403, { error: "the file's bot author could not be verified" });
-        }
-        roots = messageFileRootsForThread(senderId, threadId);
-      }
-
-      // A link to a folder answers with its files; each one is then fetched
-      // by plain name under the same message grant and file checks.
-      const folderEntry = method === "POST" && body.entry !== undefined
-        ? messageFolderEntryName(body.entry)
-        : undefined;
-      if (folderEntry === null) return json(res, 400, { error: "entry must be one file name" });
-      let file: Awaited<ReturnType<typeof openMessageFile>>;
-      try {
-        file = folderEntry
-          ? await openMessageFolderEntry(href, folderEntry, roots)
-          : await openMessageFile(href, roots);
-      } catch (error) {
-        const code = (error as { code?: unknown } | null)?.code;
-        const status = (error as { status?: unknown } | null)?.status;
-        // A reply's file outside the conversation's folders, or gone, that
-        // its bot delivered with attach_file this turn: the stored copy is
-        // what the reply shows and saves, as a chat link's would be.
-        const name = message.role === "bot" && !botAttachment && !folderEntry && (code === "outside_workspace" || status === 404)
-          ? referencedFileName(href)
-          : null;
-        const copy = name ? deliveredCopy(store.messagesFor(threadId), message, name) : null;
-        if (copy) {
-          file = await openMessageFile(copy.path, [ATTACHMENTS_DIR]);
-          downloadName = copy.name;
-        } else {
-          // Only a client that asks for listings gets one; older clients keep the 400.
-          if (body?.listFolder !== true || folderEntry || code !== "directory") throw error;
-          const listing = await listMessageFolder(href, roots);
-          res.setHeader("x-openmausbot-folder", "1");
-          res.setHeader("cache-control", "private, no-store");
-          return json(res, 200, listing);
-        }
-      }
-      if ((streamsMessageImage || botAttachment?.kind === "image") && !file.mime.startsWith("image/")) {
-        await file.handle.close();
-        return json(res, 415, { error: "only images can be previewed here" });
-      }
-      res.writeHead(200, {
-        "content-type": file.mime,
-        "content-length": String(file.bytes),
-        ...(streamsMessageImage
-          ? { "content-disposition": "inline" }
-          : { "content-disposition": messageFileDisposition(messageFileDownloadName(downloadName, file.name)) }),
-        "cache-control": streamsMessageImage ? "private, max-age=3600" : "private, no-store",
-        "cdn-cache-control": "no-store",
-        "cloudflare-cdn-cache-control": "no-store",
-        pragma: "no-cache",
-        vary: "Authorization",
-        "x-content-type-options": "nosniff",
-        ...(streamsMessageImage
-          ? {
-              "cross-origin-resource-policy": "same-origin",
-              "referrer-policy": "no-referrer",
-            }
-          : {}),
-      });
-      if (file.bytes === 0) {
-        await file.handle.close();
-        return res.end();
-      }
-      const stream = file.handle.createReadStream({ start: 0, end: file.bytes - 1, autoClose: true });
-      stream.on("error", () => res.destroy());
-      res.on("close", () => stream.destroy());
-      stream.pipe(res);
-      return;
     }
 
     // ── image attachments ────────────────────────────────────────────────

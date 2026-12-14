@@ -18,6 +18,8 @@ export interface OpenedMessageFile {
   bytes: number;
   name: string;
   mime: string;
+  /** The canonical path the handle was opened at. */
+  path: string;
 }
 
 export function messageFileRoots(options: {
@@ -247,6 +249,50 @@ export function messageReferencesFile(text: string, requested: string): boolean 
   return false;
 }
 
+/** The local file links a message renders (links, images and reference
+ * definitions), each once, as the message spells them. Web links and
+ * malformed targets are left out. */
+export function messageLinkTargets(text: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const target of renderedMarkdownTargets(text)) {
+    let identity: string;
+    try {
+      identity = referencedPathIdentity(target, false);
+    } catch {
+      continue;
+    }
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    out.push(target);
+  }
+  return out;
+}
+
+/** Whether two link spellings name the same file (see referencedPathIdentity). */
+export function sameReferencedPath(a: string, b: string): boolean {
+  try {
+    return referencedPathIdentity(a) === referencedPathIdentity(b);
+  } catch {
+    return false;
+  }
+}
+
+/** A link's file as one normalized absolute path on this host: relative
+ * spellings resolve against `base`. Null when it is not a local file link,
+ * or is relative with no base. This is an identity for matching, never a
+ * grant: opening still goes through openMessageFile. */
+export function absoluteReferencedPath(href: string, base?: string | null): string | null {
+  let path: string;
+  try {
+    path = referencedPath(href, false, false);
+  } catch {
+    return null;
+  }
+  if (isAbsolute(path)) return resolve(path);
+  return base ? resolve(base, path) : null;
+}
+
 /** Decode exactly the entity spellings the composer writes into an
  * attachment tag. A single pass is intentional: double-encoded input stays
  * encoded and must not turn into a path only while it is being authorised. */
@@ -450,6 +496,7 @@ export async function openMessageFile(href: string, roots: readonly string[]): P
         bytes: opened.size,
         name: basename(canonicalAfter),
         mime: mimeFor(canonicalAfter),
+        path: canonicalAfter,
       };
     } catch (error) {
       await handle?.close().catch(() => undefined);

@@ -50,7 +50,7 @@ export interface FileSnapshot {
   source: SnapshotSource;
   /** The bot message whose link was checked (source "link"). */
   messageId?: string;
-  /** The link as the message spells it (source "link"). */
+  /** The file as the link or the saving step spelled it. */
   href?: string;
   /** The tool event that recorded it (source "saved"). */
   eventId?: string;
