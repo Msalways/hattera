@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Webhook } from "lucide-react";
-import { MESSAGE_ROW, MessageActions, messageActionClass } from "@/components/MessageActions";
+import { ChevronLeft, ChevronRight, Pencil, RefreshCw, Webhook } from "lucide-react";
+import { ACTION_ICON, MESSAGE_ROW, MessageActions, messageActionClass } from "@/components/MessageActions";
 import { useBotMessageMenu, userMessageMenu } from "@/components/message-menu";
 import { useSpeech } from "@/lib/tts/useSpeech";
 import { formatTime, type Message } from "@/state/store";
@@ -158,7 +158,6 @@ export const Bubble = memo(function Bubble({
     canSpeak: message.kind === "text" && !peer,
     viewRaw,
     onToggleRaw: () => setViewRaw((raw) => !raw),
-    onRegenerate: !busy ? onRegenerate : undefined,
     pin: remoteClient ? undefined : {
       pinned,
       onToggle: () => dispatch({ type: "updateTask", botId, threadId, patch: { pinnedMessageId: pinned ? "" : message.id } }),
@@ -220,14 +219,17 @@ export const Bubble = memo(function Bubble({
             side="user"
             menu={userMessageMenu({
               messageId: message.id,
-              // editing rewinds the thread, so it waits for the turn to end,
-              // same rule as the version switcher below
-              onEdit: message.kind === "text" && !webhookView && !hasAttachments && !busy && !message.id.startsWith("optimistic-")
-                ? () => onStartEdit(message.id) : undefined,
               pin: remoteClient ? undefined : { pinned, onToggle: togglePin },
             })}
           >
             <ReplyAction onReply={() => onReply(message)} />
+            {/* editing rewinds the thread, so it waits for the turn to end,
+                same rule as the version switcher below */}
+            {message.kind === "text" && !webhookView && !hasAttachments && !busy && !message.id.startsWith("optimistic-") && (
+              <button type="button" onClick={() => onStartEdit(message.id)} aria-label={t("chat.editMessage")} title={t("chat.editMessage")} className={messageActionClass}>
+                <Pencil {...ACTION_ICON} aria-hidden="true" />
+              </button>
+            )}
             {Boolean(visibleText.trim()) && <CopyButton text={visibleText} className={messageActionClass} />}
           </MessageActions>
         )}
@@ -338,6 +340,12 @@ export const Bubble = memo(function Bubble({
           <MessageActions side="bot" forceOpen={viewRaw || speaking} menu={botMenu}>
             <ReplyAction onReply={() => onReply(message)} />
             {text && <CopyButton text={text} className={messageActionClass} />}
+            {/* the last answer only, and not while a turn runs */}
+            {onRegenerate && !busy && (
+              <button type="button" onClick={onRegenerate} aria-label={t("chat.retry")} title={t("chat.regenerate")} className={messageActionClass}>
+                <RefreshCw {...ACTION_ICON} aria-hidden="true" />
+              </button>
+            )}
             {/* a state the person turned on keeps its switch in view */}
             {text && viewRaw && <RawToggleAction active onToggle={() => setViewRaw(false)} className={messageActionClass} />}
             {text && speaking && (

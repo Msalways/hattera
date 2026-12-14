@@ -182,9 +182,15 @@ describe("chat transcript rows", () => {
     expect(document.body.textContent).not.toContain("Today");
   });
 
-  it("offers Regenerate on the last answer only, and not during a turn", async () => {
-    const regenerate = async () => (await menusWith(t("chat.regenerate"))).map((item) => item.mid);
+  // M5: Retry sits in the last answer's hover row, beside Reply and Copy,
+  // not behind "...". M4: so does Edit on the person's own messages.
+  const rowButtons = (label: string) =>
+    [...document.querySelectorAll<HTMLButtonElement>(`[data-mid] [data-testid="message-actions"] > button[aria-label="${label}"]`)]
+      .map((button) => button.closest("[data-mid]")!.getAttribute("data-mid"));
+  it("offers Retry in the last answer's hover row only, and not during a turn", async () => {
+    const regenerate = async () => rowButtons(t("chat.retry"));
     expect(await regenerate()).toEqual(["m5"]);
+    expect(await menusWith(t("chat.regenerate"))).toEqual([]);
     const busy = (value: boolean) => (current: AppState) => {
       const { messages: _transcript, ...frame } = current.bots.find((bot) => bot.id === "pepper")!;
       const tasks = frame.tasks?.map((task) => ({ ...task, busy: value, activity: value ? "working" as const : "idle" as const }));
@@ -194,6 +200,19 @@ describe("chat transcript rows", () => {
     expect(await regenerate()).toEqual([]);
     await rowRendersAfter(busy(false));
     expect(await regenerate()).toEqual(["m5"]);
+  });
+
+  it("offers Edit in the hover row of the person's messages, not in the menu", async () => {
+    expect(rowButtons(t("chat.editMessage"))).toEqual(["m0", "m3", "m6"]);
+    expect(await menusWith(t("chat.editMessage"))).toEqual([]);
+    const edit = document.querySelector<HTMLButtonElement>(`[data-mid="m6"] [data-testid="message-actions"] > button[aria-label="${t("chat.editMessage")}"]`)!;
+    flushSync(() => edit.click());
+    await settle();
+    expect(document.querySelector('[data-mid="m6"] textarea')).not.toBeNull();
+    flushSync(() => (document.querySelector('[data-mid="m6"] textarea') as HTMLTextAreaElement)
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await settle();
+    expect(document.querySelector('[data-mid="m6"] textarea')).toBeNull();
   });
 
   // A paired Mac keeps its voice choice ("This Mac" or "Host voice") on the
