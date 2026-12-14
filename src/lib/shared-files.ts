@@ -23,19 +23,22 @@ export class SharedFileError extends Error {
   }
 }
 
-export async function openSharedFile(target: SharedFileTarget, signal: AbortSignal, version?: SharedFileVersion): Promise<Response> {
+/** The one way the UI asks for a shared file's bytes (downloads, previews,
+ * folder listings), so every caller gets the same grant and the same
+ * refusal codes. `extra` carries the folder fields of a message link. */
+export async function openSharedFile(target: SharedFileTarget, signal: AbortSignal, version?: SharedFileVersion, extra: Record<string, unknown> = {}, fallbackError?: string): Promise<Response> {
   const url = target.kind === "message"
     ? `/api/threads/${encodeURIComponent(target.threadId)}/messages/${encodeURIComponent(target.messageId)}/file`
     : `/api/threads/${encodeURIComponent(target.threadId)}/library/${encodeURIComponent(target.id)}/file`;
   const response = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ ...(target.kind === "message" ? { path: target.path } : {}), ...(version ? { version } : {}) }),
+    body: JSON.stringify({ ...(target.kind === "message" ? { path: target.path } : {}), ...(version ? { version } : {}), ...extra }),
     signal,
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: string; code?: string } | null;
-    throw new SharedFileError(body?.error ?? response.statusText, response.status, body?.code);
+    throw new SharedFileError(body?.error || fallbackError || response.statusText, response.status, body?.code);
   }
   return response;
 }

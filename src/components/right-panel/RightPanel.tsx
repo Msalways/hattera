@@ -13,7 +13,7 @@
 // UI-60 adds the phone sheet's peek, half and full heights and Details rows
 // as their own pages.
 import { BookOpen, Info, Monitor, SquareTerminal, X, GitCompareArrows, type LucideIcon } from "lucide-react";
-import { useId, useRef, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, type KeyboardEvent } from "react";
 import type { Bot } from "@/state/store";
 import { useAppSelector, useStoreActions } from "@/state/app-store";
 import { useCaptionChrome } from "@/components/DesktopCapabilities";
@@ -60,6 +60,10 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace }: {
   const { panelWidth, onResizeStart, onResizeMove, onResizeEnd, separatorRef, separatorWidth, onSeparatorKeyDown } = usePanelResize();
   const id = useId();
   const tabRefs = useRef(new Map<PanelTab, HTMLButtonElement>());
+  // On a phone the tab strip scrolls: keep the open tab in view.
+  useEffect(() => {
+    tabRefs.current.get(tab)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [tab]);
   const close = () => dispatch({ type: "togglePanel", open: false });
   const select = (next: PanelTab) => dispatch({ type: "togglePanel", open: true, tab: next });
 
@@ -138,7 +142,7 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace }: {
             role="tablist"
             aria-label={t("panel.tabs")}
             onKeyDown={onTabKeyDown}
-            className={cn("flex min-w-0 items-center gap-1 max-md:rounded-full max-md:bg-inset max-md:p-0.5", "lg:max-[1440px]:flex-col lg:max-[1440px]:items-stretch")}
+            className={cn("flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] max-md:rounded-full max-md:bg-inset max-md:p-0.5", "lg:max-[1440px]:flex-col lg:max-[1440px]:items-stretch")}
             data-right-panel-tabs
           >
             {tabs.map((name) => {

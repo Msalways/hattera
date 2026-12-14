@@ -89,16 +89,20 @@ export function ChangesTab({ bot, state, reload }: { bot: Bot; state: ChangesSta
 
   // An edit line's View: open that file in the newest turn that changed it.
   const focusAt = focus?.threadId === bot.threadId ? focus.at : null;
-  const target = useMemo(() => (changes && focus && focus.threadId === bot.threadId ? changedFileFor(changes, focus.path) : null), [changes, focus, bot.threadId]);
+  // Keyed by turn and path, so a reload of the list (after an undo, on a
+  // new turn) does not open and mark the file again.
+  const targetKey = useMemo(() => {
+    const found = changes && focus && focus.threadId === bot.threadId ? changedFileFor(changes, focus.path) : null;
+    return found ? `${found.turnId}:${found.path}` : null;
+  }, [changes, focus, bot.threadId]);
   useEffect(() => {
-    if (focusAt === null || !target) return;
-    const key = `${target.turnId}:${target.path}`;
-    setOpen(key);
-    setFlash(key);
-    rows.current.get(key)?.scrollIntoView?.({ block: "nearest" });
+    if (focusAt === null || !targetKey) return;
+    setOpen(targetKey);
+    setFlash(targetKey);
+    rows.current.get(targetKey)?.scrollIntoView?.({ block: "nearest" });
     const timer = setTimeout(() => setFlash(null), 2_400);
     return () => clearTimeout(timer);
-  }, [focusAt, target]);
+  }, [focusAt, targetKey]);
 
   const undo = async () => {
     if (!ask) return;
