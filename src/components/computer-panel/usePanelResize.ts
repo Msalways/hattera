@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { PANEL_WIDTH_KEY, PANEL_MIN_WIDTH, PANEL_MAX_WIDTH, PANEL_RESIZE_STEP, readPanelWidth } from "./panel-types";
+import { PANEL_WIDTH_KEY, PANEL_RESIZE_STEP, clampPanelWidth, readPanelWidth } from "./panel-types";
 
 export function usePanelResize() {
   const [panelWidth, setPanelWidth] = useState(readPanelWidth);
@@ -17,7 +17,7 @@ export function usePanelResize() {
   };
   const onResizeMove = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!resizeFrom.current) return;
-    const next = Math.min(PANEL_MAX_WIDTH, Math.max(PANEL_MIN_WIDTH, resizeFrom.current.width + (resizeFrom.current.x - event.clientX)));
+    const next = clampPanelWidth(resizeFrom.current.width + (resizeFrom.current.x - event.clientX));
     setPanelWidth(next);
   };
   const onResizeEnd = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -30,7 +30,7 @@ export function usePanelResize() {
    * uses, so arrow-key changes stay in React state like a drag would. */
   const onResizeBy = (delta: number) => {
     setPanelWidth((current) => {
-      const next = Math.min(PANEL_MAX_WIDTH, Math.max(PANEL_MIN_WIDTH, current + delta));
+      const next = clampPanelWidth(current + delta);
       persistPanelWidth(next);
       return next;
     });

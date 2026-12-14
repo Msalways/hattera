@@ -1,0 +1,98 @@
+// UI-11: the right panel. One panel with the same tabs at every size; the
+// frame (column, icon strip, drawer, bottom sheet) is CSS by breakpoint.
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+import { BotEditorStore, initialState, type AppState, type Bot, type useStore } from "@/state/store";
+import { panelTabForShortcut } from "@/lib/right-panel";
+
+vi.hoisted(() => {
+  vi.stubGlobal("window", {});
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
+});
+vi.mock("@/components/DesktopCapabilities", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/components/DesktopCapabilities")>(),
+  useCaptionChrome: () => ({ padClass: undefined, dragProps: {} }),
+}));
+vi.mock("./DetailsTab", () => ({ DetailsTab: () => createElement("p", null, "details body") }));
+vi.mock("./LibraryTab", () => ({ LibraryTab: () => createElement("p", null, "library body") }));
+vi.mock("@/components/lazy-screens", () => ({
+  ComputerPanel: () => createElement("p", null, "computer body"),
+  RemoteDesktopPanel: () => createElement("p", null, "remote computer body"),
+}));
+
+const { RightPanel } = await import("./RightPanel");
+
+const bot = { id: "pepper", threadId: "t1", name: "Pepper", messages: [], modelSelection: { instanceId: "x", model: "m" } } as unknown as Bot;
+
+function render(state: Partial<AppState>, remoteClient = false) {
+  const dispatch = vi.fn();
+  const value = { state: { ...initialState, computerOpen: true, ...state }, dispatch } as unknown as ReturnType<typeof useStore>;
+  const html = renderToStaticMarkup(createElement(BotEditorStore, { value, children: createElement(RightPanel, { bot, remoteClient }) }));
+  return { html, dispatch };
+}
+
+const tabsIn = (html: string) => [...html.matchAll(/data-panel-tab="(\w+)"/g)].map(([, tab]) => tab);
+
+describe("right panel", () => {
+  it("shows Details, Library and Computer, Details first", () => {
+    const { html } = render({ panelTab: "details" });
+    expect(tabsIn(html)).toEqual(["details", "library", "computer"]);
+    expect(html).toContain('role="tablist"');
+    expect(html).toMatch(/aria-selected="true"[^>]*data-panel-tab="details"/);
+    expect(html).toContain("details body");
+  });
+
+  it("shows the tab the store names", () => {
+    expect(render({ panelTab: "library" }).html).toContain("library body");
+    expect(render({ panelTab: "computer" }).html).toContain("computer body");
+    expect(render({ panelTab: "computer" }, true).html).toContain("remote computer body");
+  });
+
+  it("opens Details for a Code mode tab while every panel is a Personal one", () => {
+    const { html } = render({ panelTab: "terminal" });
+    expect(html).toContain("details body");
+    expect(tabsIn(html)).not.toContain("terminal");
+  });
+
+  it("is a resizable column from 1024 up, an icon strip below 1440, a drawer on a tablet and a sheet on a phone", () => {
+    const { html } = render({ panelTab: "details" });
+    const aside = /<aside[^>]*>/.exec(html)![0];
+    expect(aside).toContain("lg:w-(--panel-width)");
+    expect(aside).toContain("--panel-width:420px");
+    expect(aside).toContain("lg:max-[1440px]:flex-row");
+    expect(aside).toContain("md:max-lg:absolute");
+    expect(aside).toContain("max-md:bottom-0");
+    expect(html).toMatch(/role="separator"[^>]*aria-valuemin="380"[^>]*aria-valuemax="680"/);
+    const backdrop = /<div[^>]*data-right-panel-backdrop[^>]*>/.exec(html)![0];
+    expect(backdrop).toContain("lg:hidden");
+  });
+
+  it("names its icon-only close button, and closes the panel with it", () => {
+    expect(render({ panelTab: "details" }).html).toContain('aria-label="Close the side panel"');
+  });
+
+  it("never wraps its tabs to a second line", () => {
+    const tablist = /<div role="tablist"[^>]*>/.exec(render({ panelTab: "details" }).html)![0];
+    expect(tablist).not.toContain("flex-wrap");
+  });
+});
+
+describe("panel tab shortcuts", () => {
+  const key = (k: string, extra: Partial<KeyboardEvent> = {}) => ({ key: k, metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, ...extra });
+
+  it("picks a tab with Cmd or Ctrl 1 to 3 while the panel is open", () => {
+    expect(panelTabForShortcut(key("1"), true)).toBe("details");
+    expect(panelTabForShortcut(key("2", { metaKey: false, ctrlKey: true }), true)).toBe("library");
+    expect(panelTabForShortcut(key("3"), true)).toBe("computer");
+  });
+
+  it("leaves the digits to bot jumps with the panel closed, and 4 and 5 to Code mode", () => {
+    expect(panelTabForShortcut(key("1"), false)).toBeNull();
+    expect(panelTabForShortcut(key("4"), true)).toBeNull();
+    expect(panelTabForShortcut(key("4"), true, "code")).toBe("changes");
+    expect(panelTabForShortcut(key("5"), true, "code")).toBe("terminal");
+    expect(panelTabForShortcut(key("1", { shiftKey: true }), true)).toBeNull();
+    expect(panelTabForShortcut(key("1", { metaKey: false }), true)).toBeNull();
+  });
+});

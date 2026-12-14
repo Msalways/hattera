@@ -4741,5 +4741,14 @@
   "capability.browser.botOff.next": "Switch on \"Let this bot use a browser\".",
   "capability.browser.engineUnsupported.title": "This model can't use the browser",
   "capability.browser.engineUnsupported.reason": "The bot's current model has no built-in browser tools.",
-  "capability.browser.engineUnsupported.next": "Choose a model that supports the browser."
+  "capability.browser.engineUnsupported.next": "Choose a model that supports the browser.",
+  "panel.toggle": "Show or hide the side panel",
+  "panel.aria": "{name}'s side panel",
+  "panel.tabs": "Side panel tabs",
+  "panel.close": "Close the side panel",
+  "panel.tab.details": "Details",
+  "panel.tab.library": "Library",
+  "panel.tab.computer": "Computer",
+  "panel.tab.changes": "Changes",
+  "panel.tab.terminal": "Terminal"
 }

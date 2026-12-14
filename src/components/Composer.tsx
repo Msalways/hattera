@@ -666,7 +666,7 @@ export function Composer({
     // The viewed Data result travels as its own field of the send, never in
     // the words: only for this bot's own thread, and never ahead of an
     // opening command the server parses first.
-    const dataContext = dataContextFor(body, state.computerOpen ? state.dataView : null, !group && bot ? { botId: bot.id, threadId } : undefined);
+    const dataContext = dataContextFor(body, state.computerOpen && state.panelTab === "computer" ? state.dataView : null, !group && bot ? { botId: bot.id, threadId } : undefined);
     const sentDraft: ComposerDraftSnapshot = {
       draftId,
       revision: draftRevision(draftId),

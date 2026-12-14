@@ -20,7 +20,8 @@ export function routeOfState(state: AppState): Route | null {
   const settings = state.appSettingsOpen ? { settings: state.appSettingsSection } : {};
   if (state.activeView !== "chat") return { view: { kind: state.activeView }, ...settings };
   const bot = state.bots.find((candidate) => candidate.id === state.selectedId);
-  if (bot) return bot.switchingTo ? null : { view: { kind: "bot", botId: bot.id, threadId: bot.threadId }, ...settings };
+  const panel = state.computerOpen ? { panel: state.panelTab } : {};
+  if (bot) return bot.switchingTo ? null : { view: { kind: "bot", botId: bot.id, threadId: bot.threadId }, ...settings, ...panel };
   const room = state.groups.find((candidate) => candidate.id === state.selectedId);
   if (room) return room.switchingTo ? null : { view: { kind: "room", roomId: room.id, threadId: room.threadId }, ...settings };
   return { view: { kind: "home" }, ...settings };
@@ -101,6 +102,12 @@ export function showChatNotice(dispatch: Dispatch, state: AppState, notice: NonN
 export function openRoute(dispatch: Dispatch, state: AppState, route: Route, threadsShown: boolean): void {
   if (!route.settings && state.appSettingsOpen) dispatch({ type: "toggleAppSettings", open: false });
   openView(dispatch, state, route.view, threadsShown);
+  // A URL with a panel tab opens the panel there. One without leaves the
+  // panel as it is: a chat link or a notification moves the conversation,
+  // not the panel beside it.
+  if (route.panel && (!state.computerOpen || state.panelTab !== route.panel)) {
+    dispatch({ type: "togglePanel", open: true, tab: route.panel });
+  }
   if (route.settings && (!state.appSettingsOpen || state.appSettingsSection !== route.settings)) {
     dispatch({ type: "toggleAppSettings", open: true, section: route.settings });
   }

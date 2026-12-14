@@ -138,6 +138,35 @@ function AccountAllowance({ instanceId, instanceName, open }: { instanceId: stri
   );
 }
 
+/** The conversation's context, its ledger and the account's allowance: the
+ * usage dialog's body, and the right panel's Details tab reads it too. */
+export function ChatUsageSections({ bot, instances, open = true }: {
+  bot: Bot;
+  instances: AppState["instances"];
+  /** The allowance loads only while shown. */
+  open?: boolean;
+}) {
+  const advanced = useAdvancedMode();
+  const usage = taskUsageForThread(bot);
+  const instanceId = bot.modelSelection.instanceId;
+  const instanceName = instances.find((instance) => instance.instanceId === instanceId)?.displayName ?? instanceId;
+  return (
+    <div className="flex flex-col gap-5">
+      {/* The context meter shows in both modes; its numbers and the token
+          ledger are diagnostics, Advanced only. */}
+      <Section title={t("chat.usage.details.contextOccupancy")}>
+        <ContextOccupancy usage={usage} numbers={advanced} />
+      </Section>
+      {advanced && <Section title={t("chat.usage.details.ledger")}>
+        <Ledger usage={usage} instances={instances} bot={bot} />
+      </Section>}
+      <Section title={t("chat.usage.details.allowance")}>
+        <AccountAllowance instanceId={instanceId} instanceName={instanceName} open={open} />
+      </Section>
+    </div>
+  );
+}
+
 export function ChatUsageDetailsDialog({
   open,
   bot,
@@ -152,9 +181,6 @@ export function ChatUsageDetailsDialog({
   const dialogRef = useRef<HTMLDivElement>(null);
   useModalDialog(dialogRef, onClose);
   const advanced = useAdvancedMode();
-  const usage = taskUsageForThread(bot);
-  const instanceId = bot.modelSelection.instanceId;
-  const instanceName = instances.find((instance) => instance.instanceId === instanceId)?.displayName ?? instanceId;
 
   if (!open || typeof document === "undefined") return null;
 
@@ -177,19 +203,7 @@ export function ChatUsageDetailsDialog({
             <X size={16} />
           </button>
         </div>
-        <div className="flex flex-col gap-5">
-          {/* The context meter shows in both modes; its numbers and the token
-              ledger are diagnostics, Advanced only. */}
-          <Section title={t("chat.usage.details.contextOccupancy")}>
-            <ContextOccupancy usage={usage} numbers={advanced} />
-          </Section>
-          {advanced && <Section title={t("chat.usage.details.ledger")}>
-            <Ledger usage={usage} instances={instances} bot={bot} />
-          </Section>}
-          <Section title={t("chat.usage.details.allowance")}>
-            <AccountAllowance instanceId={instanceId} instanceName={instanceName} open={open} />
-          </Section>
-        </div>
+        <ChatUsageSections bot={bot} instances={instances} open={open} />
       </div>
     </div>,
     document.body,

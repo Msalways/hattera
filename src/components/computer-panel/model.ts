@@ -11,7 +11,7 @@ import type { PlaceOptions } from "./place-options";
 export type ComputerPanelBase = {
   profileBot: Bot;
   onOpenVmWorkspace?: (botId: string) => void;
-} & Pick<ReturnType<typeof useCaptionChrome>, "padClass" | "dragProps"> & ComputerSelection & ComputerPanelState & ScreenPreview & ComputerControls & BrowserSwitch;
+} & Pick<ReturnType<typeof useCaptionChrome>, "dragProps"> & ComputerSelection & ComputerPanelState & ScreenPreview & ComputerControls & BrowserSwitch;
 
 /** What the panel's render pieces read: the hooks' values and the place options. */
 export type ComputerPanelModel = ComputerPanelBase & PlaceOptions;

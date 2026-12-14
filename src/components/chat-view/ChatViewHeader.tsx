@@ -1,4 +1,4 @@
-import { Monitor } from "lucide-react";
+import { PanelRight } from "lucide-react";
 import { api, openNotificationTarget, openThread } from "@/state/store";
 import { BotAvatar } from "../Avatar";
 import { stateForBot } from "@/lib/mascot";
@@ -128,20 +128,22 @@ export function renderChatViewHeader(s: ChatViewController) {
             (UI-12): the header keeps the bot's face, name and badge, the
             panel button and More. A Live call shows here only while one runs. */}
         <LiveCallChip currentBotId={bot.id} onOpen={(botId, threadId) => openThread(dispatch, { botId, threadId }, state, showThreads)} />
+        {/* The right panel: Details, Library, Computer (UI-11), on the tab
+            it last showed. */}
         <button
           type="button"
           data-tour="computer"
           data-chathead-panel
-          onClick={() => dispatch({ type: "toggleComputer" })}
+          onClick={() => dispatch({ type: "togglePanel" })}
           aria-pressed={state.computerOpen}
           className={cn(
             "rounded-md p-1.5 hover:bg-raised",
-            state.computerOpen ? "text-accent" : "text-ink-secondary hover:text-ink",
+            state.computerOpen ? "text-accent-text" : "text-ink-secondary hover:text-ink",
           )}
-          title={t("chat.computer")}
-          aria-label={t("chat.computer")}
+          title={t("panel.toggle")}
+          aria-label={t("panel.toggle")}
         >
-          <Monitor size={18} />
+          <PanelRight size={18} />
         </button>
         {/* Keep threads reachable even when the sidebar is collapsed.
             Less frequent actions share one menu. */}

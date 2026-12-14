@@ -12,11 +12,13 @@
 //   /routines                           the routines calendar
 //   /team-map                           the team map
 //   ?settings=<section>                 Settings, open on that section, over any of them
+//   ?panel=<tab>                        the right panel open on that tab, beside a bot
 //
 // /pair and /desktop-viewer are separate pages chosen in main.tsx and are not
 // in this table. Other query parameters (one-shot desktop requests such as
 // ?desktop-settings=) belong to their own readers and are left alone.
 import type { AppSettingsSection } from "@/state/store";
+import { isPanelTab, PANEL_PARAM, type PanelTab } from "@/lib/right-panel";
 import { botPath, roomPath } from "../../../shared/app-paths";
 
 export type View =
@@ -30,6 +32,8 @@ export interface Route {
   view: View;
   /** Settings is a modal over the view, so it is a query parameter. */
   settings?: AppSettingsSection;
+  /** The right panel's tab, beside a bot's conversation (UI-11). */
+  panel?: PanelTab;
 }
 
 export const SETTINGS_PARAM = "settings";
@@ -75,8 +79,14 @@ function parseView(pathname: string): View | null {
 export function parseRoute(pathname: string, search: string): Route | null {
   const view = parseView(pathname);
   if (!view) return null;
-  const settings = new URLSearchParams(search).get(SETTINGS_PARAM);
-  return isSection(settings) ? { view, settings } : { view };
+  const params = new URLSearchParams(search);
+  const settings = params.get(SETTINGS_PARAM);
+  const panel = params.get(PANEL_PARAM);
+  return {
+    view,
+    ...(isSection(settings) ? { settings } : {}),
+    ...(view.kind === "bot" && isPanelTab(panel) ? { panel } : {}),
+  };
 }
 
 function viewPath(view: View): string {
@@ -93,9 +103,13 @@ function viewPath(view: View): string {
   }
 }
 
-/** The path and route query of a route, e.g. /bot/scout/thread/t1?settings=engines. */
+/** The path and route query of a route, e.g. /bot/scout/thread/t1?settings=engines&panel=details. */
 export function formatRoute(route: Route): string {
-  return viewPath(route.view) + (route.settings ? `?${SETTINGS_PARAM}=${encodeURIComponent(route.settings)}` : "");
+  const query = [
+    route.settings && `${SETTINGS_PARAM}=${encodeURIComponent(route.settings)}`,
+    route.panel && `${PANEL_PARAM}=${route.panel}`,
+  ].filter(Boolean).join("&");
+  return viewPath(route.view) + (query ? `?${query}` : "");
 }
 
 export function sameView(a: View, b: View): boolean {

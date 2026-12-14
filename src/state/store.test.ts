@@ -2369,6 +2369,19 @@ describe("activity panel", () => {
     expect(reducer(open, { type: "toggleComputer", open: true }).activityOpen).toBe(false);
   });
 
+  it("opens the right panel on the tab asked for, and the Computer tab for computer actions", () => {
+    const details = reducer(initialState, { type: "togglePanel" });
+    expect(details).toMatchObject({ computerOpen: true, panelTab: "details" });
+    const library = reducer(details, { type: "togglePanel", open: true, tab: "library" });
+    expect(library).toMatchObject({ computerOpen: true, panelTab: "library" });
+    // The header's button toggles the panel on the last tab it showed.
+    const closed = reducer(library, { type: "togglePanel" });
+    expect(closed.computerOpen).toBe(false);
+    expect(reducer(closed, { type: "togglePanel" }).panelTab).toBe("library");
+    expect(reducer(library, { type: "toggleComputer", open: true }).panelTab).toBe("computer");
+    expect(reducer({ ...initialState, activityOpen: true }, { type: "togglePanel", open: true }).activityOpen).toBe(false);
+  });
+
   it("opening bot settings closes activity without changing the other panels", () => {
     const open = { ...initialState, activityOpen: true, computerOpen: true };
     const next = reducer(open, { type: "toggleSettings", open: true });

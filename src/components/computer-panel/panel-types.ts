@@ -78,16 +78,27 @@ export const computerControlSnapshotSchema = z.object({
   helpReason: z.string().nullable().optional().default(null),
 }).passthrough();
 
-export const PANEL_WIDTH_KEY = "omb-computer-panel-width";
-export const PANEL_MIN_WIDTH = 360;
-export const PANEL_MAX_WIDTH = 960;
-export const PANEL_DEFAULT_WIDTH = 400;
+// The right panel's width (UI-11): 380 to 680, remembered per device. The
+// panel used to be the Computer panel alone, up to 960 wide under its own
+// key; a width stored there is carried over, clamped, until one is stored here.
+export const PANEL_WIDTH_KEY = "omb-right-panel-width";
+const LEGACY_PANEL_WIDTH_KEY = "omb-computer-panel-width";
+export const PANEL_MIN_WIDTH = 380;
+export const PANEL_MAX_WIDTH = 680;
+export const PANEL_DEFAULT_WIDTH = 420;
 export const PANEL_RESIZE_STEP = 40;
+
+export function clampPanelWidth(width: number): number {
+  return Math.min(PANEL_MAX_WIDTH, Math.max(PANEL_MIN_WIDTH, width));
+}
 
 export function readPanelWidth(): number {
   try {
-    const stored = Number(localStorage.getItem(PANEL_WIDTH_KEY));
-    if (Number.isFinite(stored) && stored >= PANEL_MIN_WIDTH && stored <= PANEL_MAX_WIDTH) return stored;
+    for (const key of [PANEL_WIDTH_KEY, LEGACY_PANEL_WIDTH_KEY]) {
+      const raw = localStorage.getItem(key);
+      const stored = Number(raw);
+      if (raw !== null && raw !== "" && Number.isFinite(stored) && stored > 0) return clampPanelWidth(stored);
+    }
   } catch {
     /* storage blocked — default width */
   }

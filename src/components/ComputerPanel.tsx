@@ -9,12 +9,12 @@
 // An inherited team Boat is shown as a shared resource, managed from Team map;
 // it must never fall back to this host or become a private Cloud selection.
 //
-// This file is the container: the hooks below run in the panel's original
-// order, and the pieces in ./computer-panel/ render its parts.
+// This file is the Computer tab of the right panel (right-panel/RightPanel):
+// the hooks below run in the panel's original order, and the pieces in
+// ./computer-panel/ render its parts. The panel's frame, width and close
+// button belong to the right panel.
 import { lazy, Suspense } from "react";
 import type { Bot } from "@/state/store";
-import { ComputerFilesPane } from "./ComputerFilesPane";
-import { cn } from "@/lib/cn";
 import { useCaptionChrome } from "@/components/DesktopCapabilities";
 import { RoutinesSection } from "./bot-settings/RoutinesSection";
 import { AndroidDevicePanel } from "./AndroidDevicePanel";
@@ -23,8 +23,6 @@ import { AndroidDevicePanel } from "./AndroidDevicePanel";
 const DataPanel = lazy(() => import("./data/DataPanel").then((module) => ({ default: module.DataPanel })));
 import { LocalComputerAutoWarning } from "./LocalComputerAutoWarning";
 import { t } from "@/lib/i18n";
-import { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from "./computer-panel/panel-types";
-import { usePanelResize } from "./computer-panel/usePanelResize";
 import { useComputerSelection } from "./computer-panel/useComputerSelection";
 import { useComputerPanelState } from "./computer-panel/useComputerPanelState";
 import { useResolveComputer } from "./computer-panel/useResolveComputer";
@@ -45,18 +43,16 @@ export function ComputerPanel({
   bot: Bot;
   onOpenVmWorkspace?: (botId: string) => void;
 }) {
-  // Docked flush under the Windows caption corner: drop the header 16px.
-  const { padClass, dragProps } = useCaptionChrome();
-  // The panel is a fixed column by default; a drag handle on its left edge
-  // makes it wide enough to actually read a page in the Browser tab.
-  const { panelWidth, onResizeStart, onResizeMove, onResizeEnd, separatorRef, separatorWidth, onSeparatorKeyDown } = usePanelResize();
+  // The right panel's tabs sit above this one, so its own header needs no
+  // caption clearance; it is still a drag region for the window.
+  const { dragProps } = useCaptionChrome();
   const selection = useComputerSelection(profileBot);
   const panelState = useComputerPanelState({ profileBot, ...selection });
   useResolveComputer({ profileBot, ...selection, ...panelState });
   const preview = useScreenPreview({ profileBot, ...selection, ...panelState });
   const controls = useComputerControl({ profileBot, ...selection, ...panelState });
   const browser = useBrowserSwitch({ profileBot, ...selection, ...panelState });
-  const base = { profileBot, onOpenVmWorkspace, padClass, dragProps, ...selection, ...panelState, ...preview, ...controls, ...browser };
+  const base = { profileBot, onOpenVmWorkspace, dragProps, ...selection, ...panelState, ...preview, ...controls, ...browser };
   const panel = { ...base, ...computerPlaceOptions(base) };
   const {
     state, dispatch, bot, localAutoWarningTarget, setLocalAutoWarningTarget, setResolvedComputerSelection, setPhase,
@@ -65,35 +61,9 @@ export function ComputerPanel({
 
   return (
     <>
-    <aside
-      className={cn(
-        "animate-panel-in relative flex h-full shrink-0 flex-col border-l border-hairline/40 bg-panel",
-        // Below md (a phone on remote access) the stored width would push the
-        // chat to zero and run off the edge, so cover the window like the
-        // settings and inspector panels. `!` beats the inline width.
-        "max-md:absolute max-md:inset-0 max-md:z-40 max-md:w-full!",
-      )}
-      style={{ width: panelWidth }}
-    >
-      <div
-        ref={separatorRef}
-        role="separator"
-        aria-orientation="vertical"
-        aria-label={t("computer.resizeAria")}
-        aria-valuemin={PANEL_MIN_WIDTH}
-        aria-valuemax={PANEL_MAX_WIDTH}
-        aria-valuenow={separatorWidth ?? undefined}
-        tabIndex={0}
-        onKeyDown={onSeparatorKeyDown}
-        onPointerDown={onResizeStart}
-        onPointerMove={onResizeMove}
-        onPointerUp={onResizeEnd}
-        onPointerCancel={onResizeEnd}
-        className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize hover:bg-accent/40 focus-visible:bg-accent/60 max-md:hidden"
-      />
-      {/* Header: tabs centred as a segmented pill; gear and close pinned to the edges. */}
-      {/* ml-1.5 keeps the header's drag region clear of the resize handle,
-          which comes first in the DOM (a later drag region wins). */}
+    <div className="flex min-h-0 flex-1 flex-col" data-computer-tab>
+      {/* Header: Computer, Browser, Data (and Advanced's Routines, Android)
+          as a segmented pill; the gear pinned to the left edge. */}
       {renderPanelHeader(panel)}
 
       {panelView === "routines" ? (
@@ -108,8 +78,6 @@ export function ComputerPanel({
             <DataPanel key={bot.id} bot={bot} requestedCard={dataRequest} />
           </Suspense>
         </div>
-      ) : panelView === "files" ? (
-        <ComputerFilesPane bot={bot} />
       ) : panelView === "android" && androidConnected ? (
         <div className="flex-1 overflow-y-auto px-4 pt-2">
           <AndroidDevicePanel status={androidStatus} />
@@ -125,7 +93,7 @@ export function ComputerPanel({
       </div>
       )}
 
-    </aside>
+    </div>
     <LocalComputerAutoWarning
       open={localAutoWarningTarget !== null}
       onCancel={() => setLocalAutoWarningTarget(null)}

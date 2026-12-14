@@ -2,6 +2,7 @@
 // it dispatches typed commands over HTTP and folds the one SSE event
 // stream from the harness server into local state. The reducer stays
 // pure; everything async lives in the wrapped dispatch + SSE fold.
+import { DEFAULT_PANEL_TAB, type PanelTab } from "@/lib/right-panel";
 import {
   createContext,
   useCallback,
@@ -398,7 +399,10 @@ export interface AppState {
   newBotOpen: boolean;
   /** Creation continues even when the role picker is dismissed. */
   botCreationPending: boolean;
+  /** The right panel beside a bot's conversation (UI-11). Named for the
+   * Computer panel it grew from; `panelTab` says which tab shows. */
   computerOpen: boolean;
+  panelTab: PanelTab;
   /** the per-thread event inspector (runtime stream + native protocol tee) */
   inspectorOpen: boolean;
   activityOpen: boolean;
@@ -736,7 +740,10 @@ export type Action =
   | { type: "togglePlugins"; open?: boolean; surface?: "apps" | "mcp" }
   | { type: "toggleTriggers"; open?: boolean }
   | { type: "toggleNewBot"; open?: boolean }
+  /** Open (or close) the right panel on its Computer tab. */
   | { type: "toggleComputer"; open?: boolean }
+  /** Open, close or toggle the right panel; a tab opens it on that tab. */
+  | { type: "togglePanel"; open?: boolean; tab?: PanelTab }
   | { type: "openDataResult"; botId: string; cardId: string }
   | { type: "dataResultFocusConsumed"; requestId: number }
   | { type: "toggleInspector"; open?: boolean }
@@ -1718,11 +1725,14 @@ export function reducer(state: AppState, action: Action): AppState {
     case "dataResultFocusConsumed":
       return state.dataResultFocus?.requestId === action.requestId
         ? { ...state, dataResultFocus: { ...state.dataResultFocus, consumed: true } } : state;
-    case "toggleComputer": {
+    case "toggleComputer":
+      return reducer(state, { type: "togglePanel", open: action.open ?? !state.computerOpen, tab: "computer" });
+    case "togglePanel": {
       const open = action.open ?? !state.computerOpen;
       return {
         ...state,
         computerOpen: open,
+        panelTab: open && action.tab ? action.tab : state.panelTab,
         settingsOpen: open ? false : state.settingsOpen,
         inspectorOpen: open ? false : state.inspectorOpen,
         activityOpen: open ? false : state.activityOpen,
@@ -2164,6 +2174,7 @@ export const initialState: AppState = {
   newBotOpen: false,
   botCreationPending: false,
   computerOpen: false,
+  panelTab: DEFAULT_PANEL_TAB,
   inspectorOpen: false,
   activityOpen: false,
   appSettingsOpen: false,

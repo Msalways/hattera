@@ -1,0 +1,188 @@
+// The right panel beside a bot's conversation (UI-11, docs ui-plan 3.2): one
+// panel, the same tabs at every size; only its frame changes with the screen.
+//
+//   wide (1440 and up)  a column beside the chat, tabs with icon and label
+//                       across the top, left edge drags from 380 to 680 px
+//   laptop (1024+)      the same column, tabs as an icon strip with short
+//                       labels down its left edge (the sidebar folds to icons)
+//   tablet (768+)       a full-height drawer over the chat, dim backdrop
+//   phone               a bottom sheet over the chat, pill tabs on top
+//
+// The frames are CSS breakpoints, not JS: the panel renders once and the
+// stylesheet decides, so there is no flash of the wrong frame on load.
+// UI-60 adds the phone sheet's peek, half and full heights and Details rows
+// as their own pages.
+import { BookOpen, Info, Monitor, SquareTerminal, X, GitCompareArrows, type LucideIcon } from "lucide-react";
+import { useId, useRef, type KeyboardEvent } from "react";
+import type { Bot } from "@/state/store";
+import { useAppSelector, useStoreActions } from "@/state/app-store";
+import { useCaptionChrome } from "@/components/DesktopCapabilities";
+import { ComputerPanel, RemoteDesktopPanel } from "@/components/lazy-screens";
+import { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from "@/components/computer-panel/panel-types";
+import { usePanelResize } from "@/components/computer-panel/usePanelResize";
+import { panelTabsFor, type PanelTab } from "@/lib/right-panel";
+import { cn } from "@/lib/cn";
+import { t } from "@/lib/i18n";
+import type { LocaleKey } from "@/locales";
+import { DetailsTab } from "./DetailsTab";
+import { LibraryTab } from "./LibraryTab";
+
+const TAB_META: Record<PanelTab, { icon: LucideIcon; label: LocaleKey }> = {
+  details: { icon: Info, label: "panel.tab.details" },
+  library: { icon: BookOpen, label: "panel.tab.library" },
+  computer: { icon: Monitor, label: "panel.tab.computer" },
+  changes: { icon: GitCompareArrows, label: "panel.tab.changes" },
+  terminal: { icon: SquareTerminal, label: "panel.tab.terminal" },
+};
+
+// The laptop frame is `lg:max-[1440px]:` (from 1024 up to the wide frame).
+// Written out in full in every class: Tailwind finds classes in the source
+// text, so an interpolated prefix would never be generated.
+
+export function RightPanel({ bot, remoteClient, onOpenVmWorkspace }: {
+  bot: Bot;
+  remoteClient: boolean;
+  onOpenVmWorkspace?: (botId: string) => void;
+}) {
+  const { dispatch } = useStoreActions();
+  const storedTab = useAppSelector((state) => state.panelTab);
+  // Code mode (UI-21) adds Changes and Terminal; until then every panel is
+  // a Personal one, and a URL naming those tabs opens Details.
+  const tabs = panelTabsFor("personal");
+  const tab = tabs.includes(storedTab) ? storedTab : tabs[0]!;
+  const { padClass, dragProps } = useCaptionChrome();
+  const { panelWidth, onResizeStart, onResizeMove, onResizeEnd, separatorRef, separatorWidth, onSeparatorKeyDown } = usePanelResize();
+  const id = useId();
+  const tabRefs = useRef(new Map<PanelTab, HTMLButtonElement>());
+  const close = () => dispatch({ type: "togglePanel", open: false });
+  const select = (next: PanelTab) => dispatch({ type: "togglePanel", open: true, tab: next });
+
+  // Arrow keys move between tabs (both orientations), Home and End jump.
+  const onTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const index = tabs.indexOf(tab);
+    const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
+    const target = event.key === "Home" ? tabs[0] : event.key === "End" ? tabs.at(-1) : step ? tabs[(index + step + tabs.length) % tabs.length] : undefined;
+    if (!target) return;
+    event.preventDefault();
+    select(target);
+    tabRefs.current.get(target)?.focus();
+  };
+
+  return (
+    <>
+      {/* Tablet and phone: the panel covers the chat; the backdrop closes it. */}
+      <div aria-hidden onMouseDown={close} className="absolute inset-0 z-30 bg-black/30 lg:hidden" data-right-panel-backdrop />
+      <aside
+        data-right-panel
+        aria-label={t("panel.aria", { name: bot.name })}
+        style={{ "--panel-width": `${panelWidth}px` } as React.CSSProperties}
+        className={cn(
+          "z-40 flex flex-col bg-panel",
+          // phone: a bottom sheet
+          "max-md:motion-safe:animate-sheet-in max-md:absolute max-md:inset-x-0 max-md:bottom-0 max-md:h-[88dvh] max-md:rounded-t-2xl max-md:border-t max-md:border-hairline/40 max-md:shadow-2xl",
+          // tablet: a drawer from the right edge
+          "md:motion-safe:animate-panel-in md:max-lg:absolute md:max-lg:inset-y-0 md:max-lg:right-0 md:max-lg:w-[min(440px,92vw)] md:max-lg:border-l md:max-lg:border-hairline/40 md:max-lg:shadow-2xl",
+          // laptop and wide: a column beside the chat
+          "lg:relative lg:h-full lg:w-(--panel-width) lg:shrink-0 lg:border-l lg:border-hairline/40",
+          "lg:max-[1440px]:flex-row",
+        )}
+      >
+        <div
+          ref={separatorRef}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t("computer.resizeAria")}
+          aria-valuemin={PANEL_MIN_WIDTH}
+          aria-valuemax={PANEL_MAX_WIDTH}
+          aria-valuenow={separatorWidth ?? undefined}
+          tabIndex={0}
+          onKeyDown={onSeparatorKeyDown}
+          onPointerDown={onResizeStart}
+          onPointerMove={onResizeMove}
+          onPointerUp={onResizeEnd}
+          onPointerCancel={onResizeEnd}
+          className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize hover:bg-accent/40 focus-visible:bg-accent/60 max-lg:hidden"
+        />
+        {/* The phone sheet's grab handle: a visual cue only until UI-60
+            makes the sheet's height draggable. */}
+        <div aria-hidden className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-hairline md:hidden" />
+        <div
+          {...dragProps}
+          className={cn(
+            "flex shrink-0 items-center gap-1 border-b border-hairline/40 px-3 py-2",
+            "lg:max-[1440px]:w-[68px] lg:max-[1440px]:flex-col lg:max-[1440px]:items-stretch lg:max-[1440px]:gap-1 lg:max-[1440px]:border-r lg:max-[1440px]:border-b-0 lg:max-[1440px]:px-1.5 lg:max-[1440px]:py-2",
+            // ml-1.5 keeps the drag region clear of the resize handle.
+            "lg:ml-1.5",
+            padClass,
+          )}
+        >
+          <button
+            type="button"
+            onClick={close}
+            className={cn(
+              "order-last ml-auto flex size-8 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:bg-control hover:text-ink",
+              "lg:max-[1440px]:order-first lg:max-[1440px]:mx-auto lg:max-[1440px]:mb-1",
+            )}
+            aria-label={t("panel.close")}
+            title={t("panel.close")}
+          >
+            <X size={17} />
+          </button>
+          <div
+            role="tablist"
+            aria-label={t("panel.tabs")}
+            onKeyDown={onTabKeyDown}
+            className={cn("flex min-w-0 items-center gap-1 max-md:rounded-full max-md:bg-inset max-md:p-0.5", "lg:max-[1440px]:flex-col lg:max-[1440px]:items-stretch")}
+            data-right-panel-tabs
+          >
+            {tabs.map((name) => {
+              const { icon: Icon, label } = TAB_META[name];
+              const active = name === tab;
+              return (
+                <button
+                  key={name}
+                  ref={(node) => { if (node) tabRefs.current.set(name, node); else tabRefs.current.delete(name); }}
+                  type="button"
+                  role="tab"
+                  id={`${id}-tab-${name}`}
+                  aria-selected={active}
+                  aria-controls={`${id}-panel`}
+                  tabIndex={active ? 0 : -1}
+                  data-panel-tab={name}
+                  onClick={() => select(name)}
+                  title={t(label)}
+                  className={cn(
+                    "flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] whitespace-nowrap transition-colors",
+                    "max-md:rounded-full max-md:px-3 max-md:py-1",
+                    "lg:max-[1440px]:flex-col lg:max-[1440px]:gap-0.5 lg:max-[1440px]:px-1 lg:max-[1440px]:py-2 lg:max-[1440px]:text-[11px]",
+                    active ? "bg-raised font-medium text-ink" : "text-ink-secondary hover:bg-raised/60 hover:text-ink",
+                  )}
+                >
+                  <Icon size={15} aria-hidden className={active ? "text-accent-text" : undefined} />
+                  <span>{t(label)}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div
+          role="tabpanel"
+          id={`${id}-panel`}
+          aria-labelledby={`${id}-tab-${tab}`}
+          className="flex min-h-0 min-w-0 flex-1 flex-col"
+          data-right-panel-body={tab}
+        >
+          {tab === "details" ? (
+            <DetailsTab key={`details:${bot.id}`} bot={bot} />
+          ) : tab === "library" ? (
+            <LibraryTab key={`library:${bot.id}`} bot={bot} />
+          ) : remoteClient ? (
+            <RemoteDesktopPanel key={`computer:${bot.id}`} bot={bot} />
+          ) : (
+            <ComputerPanel key={`computer:${bot.id}`} bot={bot} onOpenVmWorkspace={onOpenVmWorkspace} />
+          )}
+        </div>
+      </aside>
+    </>
+  );
+}
