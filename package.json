@@ -38,6 +38,7 @@
     "verify:hattera": "node --experimental-strip-types scripts/verify-hattera-app.ts",
     "test:e2e": "node --experimental-strip-types scripts/verify-hattera-e2e.ts",
     "eval": "node --experimental-strip-types evals/runners/run-evals.ts",
+    "eval:live-routing": "vitest run --config evals/live/cross-provider-routing.config.ts",
     "dev:desktop": "node scripts/prepare-cloudflared.mjs --current && electron .",
     "build": "tsc -b && tsc -p tsconfig.server.json && vite build",
     "typecheck": "tsc -b && tsc -p tsconfig.server.json",
