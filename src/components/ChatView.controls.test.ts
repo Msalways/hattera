@@ -430,12 +430,16 @@ describe("thread control placement", () => {
     expect(pill.indexOf("data-test-model-control")).toBeLessThan(pill.indexOf("data-context-chip"));
   });
 
-  it("moves the request route out of the main view into More, Advanced only", () => {
+  it("keeps the request route out of the main view; More opens it in Details, Advanced only", () => {
     fixture.menus = [];
     const markup = renderToStaticMarkup(createElement(ChatView, { bot }));
     expect(markup).not.toContain("data-chat-route");
     const more = fixture.menus.find((menu) => menu.ariaLabel === "More")!;
-    expect(more.items.map((item) => item.key)).toContain("route");
+    const route = more.items.find((item) => item.key === "route") as unknown as { onSelect: () => void };
+    expect(route).toBeDefined();
+    fixture.dispatch.mockClear();
+    route.onSelect();
+    expect(fixture.dispatch).toHaveBeenCalledWith({ type: "togglePanel", open: true, tab: "details" });
     fixture.advanced = false;
     fixture.menus = [];
     renderToStaticMarkup(createElement(ChatView, { bot }));

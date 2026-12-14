@@ -11,13 +11,12 @@ import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { CHATHEAD_PILL, ChatHeaderMenu, PinnedBanner, chiefOfStaffBadge } from "./ChatHeaderParts";
 import { ChatFullAccessBanner } from "./FullAccessBanner";
-import { NextRequestStrip } from "./ChatStrips";
 import type { ChatViewController } from "./useChatViewController";
 
 export function renderChatViewHeader(s: ChatViewController) {
   const {
     bot, state, dispatch, showThreads, remoteClient, headerDragProps, headerNoDragStyle, controlsShiftStyle,
-    advanced, mascotMotion, findOpen, setFindOpen, messages, headerAnimated, routeOpen, setRouteOpen,
+    advanced, mascotMotion, findOpen, setFindOpen, messages, headerAnimated,
   } = s;
   return (
     <div
@@ -153,8 +152,7 @@ export function renderChatViewHeader(s: ChatViewController) {
           messages={messages}
           findOpen={findOpen}
           onFind={() => setFindOpen((open) => !open)}
-          routeOpen={routeOpen}
-          onRoute={advanced && !remoteClient ? () => setRouteOpen((open) => !open) : undefined}
+          onRoute={advanced && !remoteClient ? () => dispatch({ type: "togglePanel", open: true, tab: "details" }) : undefined}
         />
       </div>
       </div>
@@ -164,18 +162,14 @@ export function renderChatViewHeader(s: ChatViewController) {
 
 export function renderChatViewBanners(s: ChatViewController) {
   const {
-    bot, state, dispatch, showThreads, remoteClient, advanced, findOpen, setFindOpen, messages,
-    routeOpen, setRouteOpen, routineExecution, resultsThreadId, canOpenResults,
+    bot, state, dispatch, showThreads, remoteClient, findOpen, setFindOpen, messages,
+    routineExecution, resultsThreadId, canOpenResults,
   } = s;
   return (
     <>
       <BotActivityPicker bot={bot} />
       {/* Full access says so, with one way back (UI-12). */}
       <ChatFullAccessBanner bot={bot} />
-      {/* Diagnostic strip: Advanced only, and only when asked for from the
-          More menu (UI-12). Simple mode never shows the routing internals
-          (server, account profile, raw model id). */}
-      {advanced && !remoteClient && routeOpen && <NextRequestStrip bot={bot} onClose={() => setRouteOpen(false)} />}
       {routineExecution && <div className="mx-5 mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[11.5px] text-ink-secondary">
         <span className="min-w-0 flex-1 truncate">{t("routines.executionDetails", { name: routineExecution.routineName })}</span>
         {canOpenResults && resultsThreadId && <button type="button" onClick={() => openNotificationTarget(dispatch, { botId: bot.id, threadId: resultsThreadId }, state, showThreads)} className="rounded px-2 py-1 text-accent hover:bg-raised">{t("routines.results.back")}</button>}

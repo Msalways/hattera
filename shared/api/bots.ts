@@ -179,4 +179,7 @@ export const botRoutes = {
   defaults: route()("GET", "/api/bot-defaults", defaults),
   computerControl: route<ComputerControlRequest>()("POST", "/api/bots/:botId/computer/control", control),
   computerProvision: route<Record<string, never>>()("POST", "/api/bots/:botId/computer/provision", provision),
+  /** Summarize the thread's context now. A turn of its own: it shares turn
+   * admission and Stop, keeps the full history, and runs no agent step. */
+  compact: route<{ threadId: string }>()("POST", "/api/bots/:botId/compact", z.object({ ok: z.literal(true), threadId: z.string() })),
 } as const;

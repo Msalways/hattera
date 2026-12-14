@@ -109,14 +109,13 @@ function usageSummary(bot: Bot, instances: AppState["instances"], advanced: bool
 
 /** The header's "more" menu: find, export, usage and the inspector, behind
  * one button that opens on hover. */
-export function ChatHeaderMenu({ bot, messages, findOpen, onFind, routeOpen = false, onRoute }: {
+export function ChatHeaderMenu({ bot, messages, findOpen, onFind, onRoute }: {
   bot: Bot;
   messages: readonly Message[];
   findOpen: boolean;
   onFind: () => void;
-  /** The request route strip is open under the header. */
-  routeOpen?: boolean;
-  /** Show or hide the request route strip (Advanced, this computer only). */
+  /** Open the request route in the right panel's Details tab (Advanced,
+   * this computer only). */
   onRoute?: () => void;
 }) {
   const state = useAppSelector((store) => ({ activityOpen: store.activityOpen, inspectorOpen: store.inspectorOpen, instances: store.instances, config: store.config }), shallowEqual);
@@ -199,7 +198,6 @@ export function ChatHeaderMenu({ bot, messages, findOpen, onFind, routeOpen = fa
       key: "route",
       label: t("chat.requestRoute"),
       icon: <Route size={16} />,
-      active: routeOpen,
       onSelect: onRoute,
     } satisfies SidebarMenuItem] : []), {
       key: "inspector",
@@ -223,7 +221,7 @@ export function ChatHeaderMenu({ bot, messages, findOpen, onFind, routeOpen = fa
           data-testid="chat-more"
           className={cn(
             "flex rounded-md p-1.5 hover:bg-raised",
-            open || findOpen || routeOpen || state.inspectorOpen || state.activityOpen ? "text-accent" : "text-ink-secondary hover:text-ink",
+            open || findOpen || state.inspectorOpen || state.activityOpen ? "text-accent" : "text-ink-secondary hover:text-ink",
           )}
           title={t("chat.more")}
         >

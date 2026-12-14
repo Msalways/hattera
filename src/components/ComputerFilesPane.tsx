@@ -13,6 +13,7 @@ import { truncatePathMiddle } from "@/lib/display-format";
 import { CopyButton } from "./CopyableValue";
 import { t } from "@/lib/i18n";
 import { useStoreActions } from "@/state/app-store";
+import { cn } from "@/lib/cn";
 
 const MAX_FILES = 20;
 
@@ -84,7 +85,9 @@ function splitPath(path: string): { name: string; folder: string } {
   return cut < 0 ? { name: path, folder: "" } : { name: path.slice(cut + 1), folder: path.slice(0, cut) };
 }
 
-export function ComputerFilesPane({ bot }: { bot: Bot }) {
+/** Where the bot works in this conversation, with Copy and Change: the
+ * Library tab and the Details tab both show it. */
+export function WorkingFolderCard({ bot, className }: { bot: Bot; className?: string }) {
   const { dispatch } = useStoreActions();
   const { capabilities } = useDesktopCapabilities();
   const home = capabilities.host.homeDir;
@@ -93,40 +96,48 @@ export function ComputerFilesPane({ bot }: { bot: Bot }) {
   // home-folder session, which must not inherit a later bot default.
   const pinned = task?.cwd;
   const cwd = pinned === undefined ? bot.cwd : pinned;
+  return (
+    <div className={cn("rounded-xl bg-card p-4", className)} data-working-folder>
+      <div className="text-[13px] font-medium text-ink">{t("computer.files.folder")}</div>
+      <div className="mt-2 flex items-center gap-2">
+        <FolderOpen size={15} className="shrink-0 text-ink-secondary" aria-hidden="true" />
+        {/* The folder's identifying end stays visible: the middle is what is cut,
+            and the complete path is focusable and copyable. */}
+        <span
+          className="min-w-0 flex-1 break-all font-mono text-[12px] text-ink"
+          title={cwd ?? undefined}
+          tabIndex={cwd ? 0 : undefined}
+          aria-label={cwd ? `${t("path.fullLabel")}: ${cwd}` : undefined}
+        >
+          {cwd ? truncatePathMiddle(shortPath(cwd, home), 44) : cwd === null ? t("computer.files.homeFolder") : t("computer.files.privateFolder", { name: bot.name })}
+        </span>
+        {cwd && <CopyButton value={cwd} label={t("path.copyFull")} />}
+        <button
+          type="button"
+          onClick={() => {
+            // Same entry as the Advanced header's gear: the working folder
+            // lives in the bot's Access settings.
+            dispatch({ type: "toggleComputer", open: false });
+            dispatch({ type: "toggleSettings", open: true, section: "access" });
+          }}
+          className="shrink-0 rounded-lg bg-control px-2.5 py-1 text-[12px] text-ink hover:bg-raised-hover"
+        >
+          {t(pinned === undefined ? "computer.files.changeFolder" : "computer.files.changeDefaultFolder")}
+        </button>
+      </div>
+      {pinned !== undefined && <p className="mt-2 text-[12px] leading-5 text-ink-secondary">{t("computer.files.pinnedFolderHint")}</p>}
+    </div>
+  );
+}
+
+export function ComputerFilesPane({ bot }: { bot: Bot }) {
+  const { capabilities } = useDesktopCapabilities();
+  const home = capabilities.host.homeDir;
   const files = recentChangedFiles(bot);
   const shared = useMemo(() => sharedFileReferences(bot), [bot.messages, bot.activeLeafId, bot.threadId, bot.tasks, bot.cwd]);
   return (
     <div className="flex-1 overflow-y-auto px-5 pb-5" data-testid="computer-files">
-      <div className="mt-2 rounded-xl bg-card p-4">
-        <div className="text-[13px] font-medium text-ink">{t("computer.files.folder")}</div>
-        <div className="mt-2 flex items-center gap-2">
-          <FolderOpen size={15} className="shrink-0 text-ink-secondary" aria-hidden="true" />
-          {/* The folder's identifying end stays visible: the middle is what is cut,
-              and the complete path is focusable and copyable. */}
-          <span
-            className="min-w-0 flex-1 break-all font-mono text-[12px] text-ink"
-            title={cwd ?? undefined}
-            tabIndex={cwd ? 0 : undefined}
-            aria-label={cwd ? `${t("path.fullLabel")}: ${cwd}` : undefined}
-          >
-            {cwd ? truncatePathMiddle(shortPath(cwd, home), 44) : cwd === null ? t("computer.files.homeFolder") : t("computer.files.privateFolder", { name: bot.name })}
-          </span>
-          {cwd && <CopyButton value={cwd} label={t("path.copyFull")} />}
-          <button
-            type="button"
-            onClick={() => {
-              // Same entry as the Advanced header's gear: the working folder
-              // lives in the bot's Access settings.
-              dispatch({ type: "toggleComputer", open: false });
-              dispatch({ type: "toggleSettings", open: true, section: "access" });
-            }}
-            className="shrink-0 rounded-lg bg-control px-2.5 py-1 text-[12px] text-ink hover:bg-raised-hover"
-          >
-            {t(pinned === undefined ? "computer.files.changeFolder" : "computer.files.changeDefaultFolder")}
-          </button>
-        </div>
-        {pinned !== undefined && <p className="mt-2 text-[12px] leading-5 text-ink-secondary">{t("computer.files.pinnedFolderHint")}</p>}
-      </div>
+      <WorkingFolderCard bot={bot} className="mt-2" />
       <div className="mt-3 rounded-xl bg-card p-4">
         <div className="text-[13px] font-medium text-ink">{t("computer.files.recent")}</div>
         {files.length === 0 ? (
