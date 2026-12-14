@@ -17,7 +17,7 @@ import {
 import { flushSync } from "react-dom";
 import type { LiveCallState, ServerFrame, SteerQueueReason, TaskClosedBy, TaskOpenedBy, WireBot, WireGroup, WireMessage, WireTask } from "../../shared/wire";
 import { DATA_ROUTES, type DataSheet, type DataTable } from "../../shared/data-surface";
-import type { ModelVariantOption, RuntimeEvent } from "../../shared/runtime-events";
+import { fromProviderClient, type ModelVariantOption, type RuntimeEvent } from "../../shared/runtime-events";
 import { foldLiveTurn, parseFrameCursor, THOUGHTS_MAX, thoughtsOf, type LiveCursor, type LiveTurn, type ThoughtRecord } from "@/lib/live-turn";
 import type { MausMotion } from "@/lib/mascot";
 import { approvalModeFor, type ApprovalMode } from "../../shared/approval-mode";
@@ -2491,7 +2491,7 @@ export function liveTurnFrameActionFor(event: RuntimeEvent, lastEventId: string 
 export function liveTurnFrameAction(event: RuntimeEvent, cursor?: LiveCursor): Action | null {
   // An engine's own API-error text is stored as a failed-turn row, never
   // drawn as a reply, so it does not stream as one either.
-  if (event.type === "content.delta" && event.synthetic) return null;
+  if (event.type === "content.delta" && fromProviderClient(event)) return null;
   return event.type === "content.delta" ||
     event.type === "turn.started" ||
     event.type === "turn.completed" ||
