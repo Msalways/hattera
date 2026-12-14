@@ -123,9 +123,13 @@ it("validates MCP grants, refuses live changes and client sessions, and rechecks
     expect((await api("PATCH", `/api/bots/${idle.id}`, { mcpServers: [] })).status).toBe(200);
     const pair = async (scopes: string[]) => {
       const opened = await api("POST", "/api/auth/pairing", { scopes });
+      expect(opened.status, JSON.stringify(opened.body)).toBe(200);
       return (await api("POST", "/api/auth/pair", { code: opened.body.code, label: "Fixture client" })).body;
     };
     const client = await pair(["client"]);
+    // Paired while no bot works: once one does, a bare local request may not
+    // mint a pairing code (it could be that bot's shell).
+    const person = await pair(["client", "admin"]);
     const clientHeaders = { authorization: `Bearer ${client.token}` };
     expect((await api("PATCH", `/api/bots/${bot.id}`, { mcpServers: [] }, clientHeaders)).status).toBe(403);
     expect((await api("POST", "/api/mcp/servers/import", { json: "{}" }, clientHeaders)).status).toBe(403);
@@ -138,7 +142,6 @@ it("validates MCP grants, refuses live changes and client sessions, and rechecks
     expect((await api("PATCH", `/api/bots/${idle.id}`, { mcpServers: ["notes"] }, { origin: url })).status).toBe(409);
     // A signed-in session proves the person, so it may grant an idle bot
     // access while another bot works (fbe5fbb9).
-    const person = await pair(["client", "admin"]);
     expect((await api("PATCH", `/api/bots/${idle.id}`, { mcpServers: ["notes"] }, { authorization: `Bearer ${person.token}` })).status).toBe(200);
     await control(["interrupt", "--bot", bot.id]);
     // Stopping a deliberately hung provider can report failed rather than a
