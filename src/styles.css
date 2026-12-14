@@ -26,7 +26,7 @@
   border: 1px solid var(--color-hairline);
   border-radius: 18px;
   background: var(--color-panel);
-  box-shadow: 0 26px 80px #07111a18;
+  box-shadow: 0 26px 80px color-mix(in srgb, black 9%, transparent);
 }
 .hattera-pair-main::before {
   content: "";
@@ -311,12 +311,15 @@
   --color-ink: #111e32;
   --color-ink-secondary: #53647d;
   --color-ink-tertiary: #596982;
-  --color-accent: #bd332d;
-  --color-accent-border: #ee584b;
-  --color-accent-text: #ad2e29;
-  --color-focus: #bd332d;
+  /* The accent family is the Personal mode's; the Code mode block below
+     swaps only these five (and the two nav accents), at the same lightness
+     and chroma, so the switch reads as a change of colour, not brightness. */
+  --color-accent: #aa4941;
+  --color-accent-border: #c56157;
+  --color-accent-text: #9b3f38;
+  --color-focus: #aa4941;
   --color-accent-ink: #ffffff;
-  --color-bubble-user: #fbe0db;
+  --color-bubble-user: #f8e2df;
   --color-bubble-user-ink: #111e32;
   --color-success: #087d62;
   --color-danger: #bd332d;
@@ -328,47 +331,87 @@
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --radius-lg: 10px;
   --radius-xl: 16px;
+  /* The navy navigation: the sidebar, and the chat header on a phone where
+     the sidebar is a drawer. Kept as skin tokens so the contrast check reads
+     them; the ink sits at Lc 87, off-white rather than paper-white. */
+  --nav-panel: #152633;
+  --nav-raised: #33434f;
+  --nav-raised-hover: #40515c;
+  --nav-card: #223440;
+  --nav-inset: #263945;
+  --nav-hairline: #52636f;
+  --nav-ink: #e2e4e6;
+  --nav-ink-secondary: #c1cdd7;
+  --nav-ink-tertiary: #b8c6d1;
+  --nav-bubble-user: #4d3337;
+  --nav-accent-text: #ea988f;
+  --nav-selected: #55332f;
+}
+
+/* Code mode: the same skin with a blue accent family (UI-10; the switch
+   itself is UI-21). Grounds and inks never change with the mode. */
+[data-skin="hattera"][data-mode="code"] {
+  --color-accent: #0a71b1;
+  --color-accent-border: #3089cb;
+  --color-accent-text: #0165a1;
+  --color-focus: #0a71b1;
+  --color-bubble-user: #dbeaf8;
+  --nav-accent-text: #79b8ed;
+  --nav-selected: #264056;
+}
+
+/* The mode switch crossfades the accent family in 180ms; under reduced
+   motion it switches at once. Registered as colours so they can transition;
+   every value set anywhere is a colour, so nothing falls back. */
+@property --color-accent { syntax: "<color>"; inherits: true; initial-value: #1084fe; }
+@property --color-accent-border { syntax: "<color>"; inherits: true; initial-value: #459ffe; }
+@property --color-accent-text { syntax: "<color>"; inherits: true; initial-value: #7fc0ff; }
+@property --color-focus { syntax: "<color>"; inherits: true; initial-value: #459ffe; }
+@property --color-bubble-user { syntax: "<color>"; inherits: true; initial-value: #5a5a5a; }
+@property --nav-accent-text { syntax: "<color>"; inherits: true; initial-value: transparent; }
+@property --nav-selected { syntax: "<color>"; inherits: true; initial-value: transparent; }
+:root {
+  transition-property: --color-accent, --color-accent-border, --color-accent-text, --color-focus, --color-bubble-user, --nav-accent-text, --nav-selected;
+  transition-duration: 180ms;
+  transition-timing-function: ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { transition-duration: 0s; }
 }
 
 /* The dark navigation rail is local to Hattera; dialogs and settings retain
    the light page tokens. Saved upstream skins keep their original palettes. */
 [data-skin="hattera"] [data-sidebar] {
-  --color-panel: #152633;
-  --color-raised: #33434f;
-  --color-raised-hover: #40515c;
-  --color-card: #223440;
-  --color-menu: #223440;
-  --color-inset: #263945;
-  --color-control: #33434f;
-  --color-hairline: #52636f;
-  --color-ink: #f8fafc;
-  --color-ink-secondary: #c1cdd7;
-  --color-ink-tertiary: #b8c6d1;
-  --color-accent-text: #ff8c80;
-  --color-bubble-user: #4d3337;
-  --color-bubble-user-ink: #ffffff;
-  --color-scrollbar: #52636f;
+  --color-panel: var(--nav-panel);
+  --color-raised: var(--nav-raised);
+  --color-raised-hover: var(--nav-raised-hover);
+  --color-card: var(--nav-card);
+  --color-menu: var(--nav-card);
+  --color-inset: var(--nav-inset);
+  --color-control: var(--nav-raised);
+  --color-hairline: var(--nav-hairline);
+  --color-ink: var(--nav-ink);
+  --color-ink-secondary: var(--nav-ink-secondary);
+  --color-ink-tertiary: var(--nav-ink-tertiary);
+  --color-accent-text: var(--nav-accent-text);
+  --color-bubble-user: var(--nav-bubble-user);
+  --color-bubble-user-ink: var(--nav-ink);
+  --color-scrollbar: var(--nav-hairline);
 }
 
 [data-skin="hattera"] [data-sidebar] [aria-current="page"],
 [data-skin="hattera"] [data-sidebar] [aria-selected="true"] {
-  background: #563a40;
+  background: var(--nav-selected);
 }
 
 [data-skin="hattera"] [data-chathead-row] { display: flex; min-height: 48px; }
-[data-skin="hattera"] [data-hattera-chat-header] [data-model-picker-content] {
-  --color-ink: #111e32;
-  --color-ink-secondary: #53647d;
-  --color-ink-tertiary: #596982;
-  --color-control: #dfe4eb;
-  --color-raised-hover: #e9edf2;
-  --color-hairline: #c4ccd8;
-}
 [data-skin="hattera"] [data-chathead-identity] { justify-self: auto; }
 [data-skin="hattera"] [data-chathead-controls] { margin-left: auto; }
 [data-skin="hattera"] [data-chathead-pill] { border-color: transparent; background: transparent; }
-[data-skin="hattera"] [data-chat-bubble].bg-card { border: 1px solid #dce3eb; background: #fff; box-shadow: 0 6px 24px #1526330b; }
-[data-skin="hattera"] [data-tour="composer"] { max-width: 940px; margin-inline: auto; border: 1px solid #dce3eb; box-shadow: 0 8px 30px #15263315; }
+/* Lifted by a lighter surface, a hairline and a soft neutral shadow (light
+   skin only): no tinted shadow, no fixed colours. */
+[data-skin="hattera"] [data-chat-bubble].bg-card { border: 1px solid var(--color-composer-ring); background: var(--color-composer); box-shadow: 0 4px 16px color-mix(in srgb, black 4%, transparent); }
+[data-skin="hattera"] [data-tour="composer"] { max-width: 940px; margin-inline: auto; border: 1px solid var(--color-composer-ring); box-shadow: 0 6px 20px color-mix(in srgb, black 6%, transparent); }
 [data-hattera-settings-open] > [data-chat-main] { display: none; }
 .hattera-settings-back { flex: none; border-bottom: 1px solid var(--color-hairline); padding: 13px 25px; }
 .hattera-settings-back button { display: inline-flex; align-items: center; gap: 5px; color: var(--color-ink-secondary); font-size: 14px; }
@@ -389,11 +432,14 @@
 .hattera-settings-section-icon { display: grid; width: 50px; height: 50px; flex: none; place-items: center; border-radius: 13px; color: var(--color-accent-text); background: color-mix(in srgb, var(--color-accent) 9%, var(--color-panel)); }
 @media (max-width: 800px) { .hattera-settings-layout { grid-template-columns: 180px minmax(0,1fr); } .hattera-settings-content { padding: 24px; } }
 @media (max-width: 580px) { .hattera-settings-back { padding: 14px 20px; } .hattera-settings-heading { padding: 13px 20px; } .hattera-settings-layout { display: flex; flex-direction: column; } .hattera-settings-nav { display: flex; flex: none; gap: 5px; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--color-hairline); padding: 8px 12px; } .hattera-settings-nav button { width: auto; flex: none; gap: 6px; padding: 8px 10px; white-space: nowrap; font-size: 12px; } .hattera-settings-nav button svg { width: 14px; } .hattera-settings-content { padding: 22px 20px 40px; } .hattera-settings-test { padding: 8px 10px; font-size: 12px; } }
+/* On a phone the sidebar is a drawer, so the Hattera chat header carries
+   the navy navigation instead. */
 @media (max-width: 767px) {
   [data-skin="hattera"] [data-hattera-chat-header] {
-    --color-ink: #fff; --color-ink-secondary: #d6e0e8; --color-control: #263945;
-    --color-hairline: #52636f; --color-raised-hover: #33434f;
-    min-height: 70px; background: #152633;
+    --color-ink: var(--nav-ink); --color-ink-secondary: var(--nav-ink-secondary); --color-ink-tertiary: var(--nav-ink-tertiary);
+    --color-control: var(--nav-inset); --color-hairline: var(--nav-hairline); --color-raised: var(--nav-raised);
+    --color-raised-hover: var(--nav-raised); --color-accent-text: var(--nav-accent-text);
+    min-height: 70px; background: var(--nav-panel);
   }
   [data-skin="hattera"] [data-chathead-row] { flex-wrap: nowrap; gap: 6px; min-height: 42px; }
   /* One row in every skin: the menu button, the bot's face and name, then
@@ -404,10 +450,7 @@
   [data-skin="hattera"] [data-chathead-controls] { flex-wrap: nowrap; gap: 4px; }
   /* White only over the dark chat header: over the light team map or room
      header it would vanish and leave no way back to the menu. */
-  [data-skin="hattera"] [data-mobile-menu]:has(~ * [data-hattera-chat-header]) { color: #fff; }
-  [data-skin="hattera"] [data-tour="model"] { width: auto; max-width: 112px; padding: 4px 6px; gap: 4px; border-radius: 10px; }
-  [data-skin="hattera"] [data-tour="model"] [data-model-label] { display: flex; font-size: 11px; }
-  [data-skin="hattera"] [data-tour="model"] [data-model-label] > span { max-width: 67px; }
+  [data-skin="hattera"] [data-mobile-menu]:has(~ * [data-hattera-chat-header]) { color: var(--nav-ink); }
   [data-skin="hattera"] [data-tour="composer"] { margin-inline: 0; }
 }
 
@@ -531,7 +574,7 @@
   --color-control: #262019;       /* = raised: Foundry is unchanged */
   --color-hairline: #3d3529;      /* visible on purpose — this UI has edges */
 
-  --color-ink: #f4efe4;           /* warm off-white, never pure #fff */
+  --color-ink: #e5e0d5;           /* warm off-white at Lc 88, never pure #fff */
   --color-ink-secondary: #b0a696; /* 6.7:1 on raised, 5.9:1 on hover */
   --color-ink-tertiary: #9c9384;
 
@@ -542,7 +585,7 @@
   --color-focus: #e0a44c;         /* the ring rides the accent, not Grok blue */
   --color-accent-ink: #1c150c;    /* 7.4:1 on the brass fill */
   --color-bubble-user: #2a2318;   /* your own messages, one step out of the card */
-  --color-bubble-user-ink: #f4efe4;   /* = ink: unchanged */
+  --color-bubble-user-ink: #e5e0d5;   /* = ink: unchanged */
 
   --color-success: #57b078;
   --color-danger: #e0685e;        /* a lamp, not a paint chip */
@@ -642,7 +685,7 @@
   --color-control: #2a2d32;
   --color-hairline: #3b4048;
 
-  --color-ink: #f2f4f7;
+  --color-ink: #dee0e3;
   --color-ink-secondary: #b3b8c2;
   --color-ink-tertiary: #9fa4ad;
 
@@ -652,7 +695,7 @@
   --color-focus: #8fb4df;
   --color-accent-ink: #ffffff;
   --color-bubble-user: #30343a;
-  --color-bubble-user-ink: #f2f4f7;   /* = ink: unchanged */
+  --color-bubble-user-ink: #dee0e3;   /* = ink: unchanged */
 
   --color-success: #63b58a;
   --color-danger: #dd6b73;
@@ -731,7 +774,7 @@
   --color-control: #2b2630;
   --color-hairline: #403847;
 
-  --color-ink: #f4eff6;
+  --color-ink: #e3dfe5;
   --color-ink-secondary: #b9afbd;
   --color-ink-tertiary: #a199a5;
 
@@ -741,7 +784,7 @@
   --color-focus: #c49bd2;
   --color-accent-ink: #ffffff;
   --color-bubble-user: #332b38;
-  --color-bubble-user-ink: #f4eff6;   /* = ink: unchanged */
+  --color-bubble-user-ink: #e3dfe5;   /* = ink: unchanged */
 
   --color-success: #6fad83;
   --color-danger: #db727a;
@@ -1386,9 +1429,10 @@ body {
   0%, 60%, 100% { transform: none; opacity: 0.5; }
   30% { transform: translateY(-3px); opacity: 1; }
 }
+/* a click ring: a thin accent outline that widens and fades, no glow */
 @keyframes ripple {
-  from { box-shadow: 0 0 0 0 color-mix(in oklab, var(--color-accent) 55%, transparent); }
-  to { box-shadow: 0 0 0 14px color-mix(in oklab, var(--color-accent) 0%, transparent); }
+  from { outline: 2px solid color-mix(in oklab, var(--color-accent) 55%, transparent); outline-offset: 0; }
+  to { outline: 2px solid color-mix(in oklab, var(--color-accent) 0%, transparent); outline-offset: 12px; }
 }
 @keyframes bolt {
   0% { transform: translateX(-4px) scale(0.9); opacity: 0.2; }

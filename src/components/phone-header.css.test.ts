@@ -1,8 +1,8 @@
 // QW-4: the Hattera skin's phone header (styles.css). The chat header shows
 // the bot's face and name, never the brand logo the chips used to overlap,
-// and the menu button turns white only over that dark chat header: over the
-// light team map or room header a white button was invisible, leaving no
-// way back to the menu.
+// and the menu button takes the navigation ink only over that dark chat
+// header: over the light team map or room header a light button was
+// invisible, leaving no way back to the menu.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -21,8 +21,8 @@ describe("the Hattera skin's phone header", () => {
     expect(block).toMatch(/\n  \[data-chathead-identity\] \{[^}]*flex: 1 1 auto/);
   });
 
-  it("whitens the menu button only beside the dark chat header", () => {
-    const rule = /([^\n{}]*\[data-mobile-menu\][^{]*)\{[^}]*color:\s*#fff/.exec(block);
+  it("lightens the menu button only beside the dark chat header", () => {
+    const rule = /([^\n{}]*\[data-mobile-menu\][^{]*)\{[^}]*color:\s*var\(--nav-ink\)/.exec(block);
     expect(rule).not.toBeNull();
     expect(rule![1]).toContain(":has(~ * [data-hattera-chat-header])");
   });
