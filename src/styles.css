@@ -953,6 +953,15 @@
   text-align: start;
 }
 
+/* A word longer than the bubble is wide (an identifier, a hash, a path)
+   breaks where it must instead of running past the bubble's edge. break-word,
+   not anywhere: it does not shrink a table's or code block's minimum width,
+   so those still scroll sideways rather than breaking every cell. */
+.chat-md,
+.chat-text {
+  overflow-wrap: break-word;
+}
+
 html,
 body,
 #root {
