@@ -227,6 +227,24 @@ function PremiumTarget({ value, busy, onSave }: { value: number | null; busy: bo
   );
 }
 
+/** How many candidates the lead reads in route_preview. */
+function LeadListCap({ value, busy, onSave }: { value: number; busy: boolean; onSave: (cap: number) => Promise<boolean> }) {
+  const [draft, setDraft] = useState(String(value));
+  const parsed = Number(draft);
+  const valid = Number.isInteger(parsed) && parsed >= 1 && parsed <= 50;
+  return (
+    <form data-pool-lead-list-cap className="mb-3 flex flex-wrap items-center gap-2 text-[12px]" title={t("settings.routing.pool.leadListCapHint")}
+      onSubmit={(event) => { event.preventDefault(); if (valid) void onSave(parsed); }}>
+      <label className="flex items-center gap-2 text-ink-secondary">
+        {t("settings.routing.pool.leadListCap")}
+        <input type="number" min={1} max={50} step={1} value={draft} disabled={busy} onChange={(event) => setDraft(event.target.value)}
+          className="w-20 rounded-lg border border-hairline/40 bg-card px-2 py-1 text-ink" />
+      </label>
+      <button type="submit" disabled={busy || !valid || draft === String(value)} className="ui-button ui-button-sm rounded-lg">{t("common.save")}</button>
+    </form>
+  );
+}
+
 export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onChange: (next: PoolResponse) => void }) {
   const label = useSelectionLabel();
   const engines = useAppSelector((store) => ({ instances: store.instances }), shallowEqual);
@@ -254,6 +272,7 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
     <Card title={t("settings.routing.pool.title")} subtitle={t("settings.routing.pool.subtitle")}>
       {error && <p role="alert" className="mb-3 text-[12px] text-danger">{error}</p>}
       <PremiumTarget value={pool.premiumTargetShare ?? null} busy={busy} onSave={(share) => save({ premiumTargetShare: share })} />
+      {pool.leadListCap !== undefined && <LeadListCap value={pool.leadListCap} busy={busy} onSave={(cap) => save({ leadListCap: cap })} />}
       {anyUnknown && <p data-pool-unknown-note className="mb-3 rounded-lg bg-warning/10 px-3 py-2 text-[12px] text-ink-secondary">{t("settings.routing.pool.unknownNote")}</p>}
       <datalist id={VENDOR_SUGGESTIONS}>{vendorsOf(pool).map((vendor) => <option key={vendor} value={vendor} />)}</datalist>
       <div className="space-y-4">

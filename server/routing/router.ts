@@ -68,16 +68,42 @@ export interface ModelFacts {
   /** Whether the model needs a key or sign-in (ModelAuth); null when the
    * engine's own sign-in covers it. */
   auth?: ModelAuth | null;
+  /** Per-model facts from the shared model catalog (models.dev), null when
+   * it does not know the model: it calls tools, it reasons, it reads
+   * images. The catalog keeps only tool-calling models, so tools is true
+   * or unknown. */
+  tools?: boolean | null;
+  reasoning?: boolean | null;
+  images?: boolean | null;
 }
+
+/** What the shared model catalog says about one model of a vendor. */
+export interface CatalogModelFacts {
+  tools: boolean;
+  reasoning: boolean;
+  images: boolean;
+}
+
+/** Looks a model up in the shared model catalog by its vendor (a catalog
+ * provider id) and its id there; undefined when the catalog lacks it. */
+export type CatalogLookup = (vendor: string, model: string) => CatalogModelFacts | undefined;
 
 /** Model facts read from the engines' catalogs. `verified` says which
  * entries a run has acknowledged; none until a caller knows. */
-export function catalogModelFacts(engines: readonly SelectableInstance[], verified: (key: PoolKey) => boolean = () => false): (key: PoolKey) => ModelFacts | null {
+export function catalogModelFacts(engines: readonly SelectableInstance[], verified: (key: PoolKey) => boolean = () => false, lookup?: CatalogLookup): (key: PoolKey) => ModelFacts | null {
   const byId = new Map(engines.map((engine) => [engine.instanceId, engine]));
   return (key) => {
     const option = byId.get(key.instanceId)?.models.options.find((candidate) => candidate.id === key.model);
     if (!option) return null;
-    return { price: modelPriceOf(option.price), contextWindow: option.contextWindow ?? null, verified: verified(key), auth: modelAuthOf(option.auth) };
+    // The catalog keys a model by its vendor's own id: an engine id of the
+    // form `vendor/model` drops the vendor part. Nothing is guessed: no
+    // vendor, no lookup.
+    const vendor = option.vendor?.trim();
+    const known = vendor && lookup ? lookup(vendor, option.id.startsWith(`${vendor}/`) ? option.id.slice(vendor.length + 1) : option.id) : undefined;
+    return {
+      price: modelPriceOf(option.price), contextWindow: option.contextWindow ?? null, verified: verified(key), auth: modelAuthOf(option.auth),
+      tools: known ? known.tools : null, reasoning: known ? known.reasoning : null, images: known ? known.images : null,
+    };
   };
 }
 
@@ -86,6 +112,9 @@ export interface RouterWorld {
   pool: PoolResponse;
   engines: readonly EngineCapability[];
   models(key: PoolKey): ModelFacts | null;
+  /** Past outcomes of runs of a role on an entry; null when there are none
+   * (absent: nothing known). */
+  outcomes?(key: PoolKey, roleId: string): { pass: number; fail: number } | null;
   quota: QuotaHeadroom;
   now: number;
 }

@@ -504,7 +504,7 @@ posixOnly("verifier diversity from the lead (related_run)", () => {
     const sameAccountIds = entries.filter((entry) => entry.instanceId === builderRequested.instanceId && entry.status === "in_pool" && entry.available
       && verifierTiers.includes(entry.tier ?? "")).map((entry) => candidateId(entry));
     expect(sameAccountIds.length).toBeGreaterThan(0);
-    const marked = (text: string) => text.split("\n").filter((line) => line.endsWith(" diversity")).map((line) => line.split(" ")[1]);
+    const marked = (text: string) => text.split("\n").filter((line) => /^\d+ /.test(line) && line.split(" ").includes("diversity")).map((line) => line.split(" ")[1]);
 
     const plain = await proxyCall(lead.threadId, "route_preview", { role: "verifier" });
     expect(marked(plain.text)).toEqual([]);

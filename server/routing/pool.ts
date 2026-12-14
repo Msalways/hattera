@@ -88,6 +88,8 @@ export interface PoolStore {
   tiers(): string[];
   /** The owner's target share of premium runs (0 to 1), or null. */
   premiumTargetShare(): number | null;
+  /** How many candidates the lead reads in route_preview. */
+  leadListCap(): number;
   /** A run found that the account does not know this model (P1-16): the
    * entry reads unavailable for that account from now on. Kept in process;
    * the owner clears it by setting the entry's status again (PATCH), and a
@@ -196,7 +198,8 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
   const { db } = hdb;
   const refusedByAccount = new Map<string, string>();
 
-  const meta = () => db.prepare("SELECT version, tiers_json, premium_target_share FROM pool_meta WHERE id = 1").get() as { version: number; tiers_json: string; premium_target_share: number | null };
+  const meta = () => db.prepare("SELECT version, tiers_json, premium_target_share, lead_list_cap FROM pool_meta WHERE id = 1").get() as { version: number; tiers_json: string; premium_target_share: number | null; lead_list_cap: number };
+  const leadListCap = () => Number(meta().lead_list_cap);
   const premiumTargetShare = () => meta().premium_target_share ?? null;
   const version = () => Number(meta().version);
   const tiers = () => JSON.parse(meta().tiers_json) as string[];
@@ -289,6 +292,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         version: version(),
         tiers: tiers(),
         premiumTargetShare: premiumTargetShare(),
+        leadListCap: leadListCap(),
         entries: rows().map((entry) => ({ ...toEntry(entry), ...availability(entry, byId, context), auth: authOf(entry, byId) })),
       };
     },
@@ -372,6 +376,14 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
             changed = true;
           }
         }
+        if (patch.leadListCap !== undefined) {
+          const cap = patch.leadListCap;
+          if (!Number.isInteger(cap) || cap < 1 || cap > 50) throw new PoolEditError(400, "leadListCap is a whole number from 1 to 50");
+          if (cap !== leadListCap()) {
+            db.prepare("UPDATE pool_meta SET lead_list_cap = ? WHERE id = 1").run(cap);
+            changed = true;
+          }
+        }
         if (patch.admitAll !== undefined) {
           const instanceId = String(patch.admitAll?.instanceId ?? "");
           const waiting = rows().filter((entry) => entry.instance_id === instanceId && entry.status === "offered");
@@ -394,6 +406,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
     version,
     tiers,
     premiumTargetShare,
+    leadListCap,
     markUnavailableForAccount(key, reason) {
       if (row(key)) refusedByAccount.set(keyOf(key.instanceId, key.model, key.variant), reason.slice(0, 200));
     },

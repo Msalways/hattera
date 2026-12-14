@@ -392,9 +392,25 @@ describe("catalog model facts (P1-13)", () => {
       instanceId: "acct-a", driverKind: "acct-a-driver", snapshot: { state: "available", authenticated: true },
       models: { default: "one", options: [{ id: "one", label: "one", price: metered(1, 2), contextWindow: 64_000, auth: "missing" }, { id: "two", label: "two" }] },
     }], (key) => key.model === "one");
-    expect(facts({ instanceId: "acct-a", model: "one", variant: "" })).toEqual({ price: metered(1, 2), contextWindow: 64_000, verified: true, auth: "missing" });
-    expect(facts({ instanceId: "acct-a", model: "two", variant: "" })).toEqual({ price: null, contextWindow: null, verified: false, auth: null });
+    const unknown = { tools: null, reasoning: null, images: null };
+    expect(facts({ instanceId: "acct-a", model: "one", variant: "" })).toEqual({ price: metered(1, 2), contextWindow: 64_000, verified: true, auth: "missing", ...unknown });
+    expect(facts({ instanceId: "acct-a", model: "two", variant: "" })).toEqual({ price: null, contextWindow: null, verified: false, auth: null, ...unknown });
     expect(facts({ instanceId: "acct-b", model: "one", variant: "" })).toBeNull();
+  });
+
+  it("reads tools, reasoning and image input from the shared catalog by the entry's vendor, never by a guess (S1)", () => {
+    const seen: string[] = [];
+    const facts = catalogModelFacts([{
+      instanceId: "acct-a", driverKind: "acct-a-driver", snapshot: { state: "available", authenticated: true },
+      models: { default: "vendor-a/one", options: [{ id: "vendor-a/one", label: "one", vendor: "vendor-a" }, { id: "two", label: "two", vendor: "vendor-a" }, { id: "three", label: "three" }] },
+    }], () => false, (vendor, model) => {
+      seen.push(`${vendor}:${model}`);
+      return model === "one" ? { tools: true, reasoning: true, images: false } : undefined;
+    });
+    expect(facts({ instanceId: "acct-a", model: "vendor-a/one", variant: "" })).toMatchObject({ tools: true, reasoning: true, images: false });
+    expect(facts({ instanceId: "acct-a", model: "two", variant: "" })).toMatchObject({ tools: null, reasoning: null, images: null });
+    expect(facts({ instanceId: "acct-a", model: "three", variant: "" })).toMatchObject({ tools: null });
+    expect(seen).toEqual(["vendor-a:one", "vendor-a:two"]);
   });
 });
 

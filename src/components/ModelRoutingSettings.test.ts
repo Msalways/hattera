@@ -82,6 +82,7 @@ function fakeServer(path: string, method: string, body: any): unknown {
         : item);
     }
     if (body.premiumTargetShare !== undefined) pool = { ...pool, premiumTargetShare: body.premiumTargetShare };
+    if (body.leadListCap !== undefined) pool = { ...pool, leadListCap: body.leadListCap };
     pool = { ...pool, version: pool.version + 1 };
     return pool;
   }
@@ -233,6 +234,19 @@ describe("Model routing settings", () => {
     await act(async () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     expect(patches("/api/routing/pool").at(-1)).toEqual({ premiumTargetShare: 0.15 });
     await expect.poll(() => q("[data-report-premium-share]")?.textContent).toBe("1 of 30 delegated runs on this tier (3.3%); your target is 10.0%. Routing does not adjust itself toward the target yet.");
+  });
+
+  it("saves how many candidates the lead reads (S1)", async () => {
+    pool.leadListCap = 12;
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    const form = q("[data-pool-lead-list-cap]")!;
+    const input = form.querySelector("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "8");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    expect(patches("/api/routing/pool").at(-1)).toEqual({ leadListCap: 8 });
   });
 
   it("marks an in-pool model that needs a key or sign-in its engine lacks (S1 routing)", async () => {

@@ -582,6 +582,7 @@ import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing
 import type { Run } from "./routing/runs.ts";
 import type { EngineFacts, Recovery } from "./routing/delegate.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
+import { catalogModelLookup, ModelCatalogStore } from "./model-catalog/catalog.ts";
 import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
 import type { RouterWorld } from "./routing/router.ts";
 import type { LeadSelection } from "../shared/routing.ts";
@@ -18582,11 +18583,14 @@ function syncedSpinePool(spine: RoutingSpine, engines: readonly SelectableInstan
   spine.pool.sync(engines, selectionContext);
   return spine.pool.list(engines, selectionContext);
 }
+/** Per-model facts for the lead's list (S1): the catalog Hattera ships or
+ * cached, read only, never fetched here. */
+const routingCatalog = catalogModelLookup(new ModelCatalogStore({ dataDir: DATA_DIR, fetchDisabled: true }));
 /** The router's world now: engines described, the pool synced (P1-14). */
 async function spineRouterWorld(spine: RoutingSpine): Promise<RouterWorld> {
   const engines = selectableInstances(await registry.describe());
   return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: selectionContext,
-    pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now() });
+    pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
 }
 const spineRoles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id) });
 function chiefBotIds(): string[] {
@@ -18600,7 +18604,7 @@ const sessionRoute: SessionRoute = {
   world: (spine) => {
     const engines = selectableInstances(registry.instances().flatMap((instance) => threadEngine(instance.instanceId) ?? []));
     return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: selectionContext,
-      pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now() });
+      pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
   },
   roles: (spine) => spineRoles(spine),
   get chiefBotIds() {

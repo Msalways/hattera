@@ -988,6 +988,8 @@
   "settings.routing.pool.premiumTarget": "Target share of premium runs",
   "settings.routing.pool.premiumTargetHint": "Percent of delegated runs you expect on the highest tier. The routing report shows the real share beside it; routing does not adjust itself toward it yet.",
   "settings.routing.pool.premiumTargetNone": "No target",
+  "settings.routing.pool.leadListCap": "Candidates the lead reads",
+  "settings.routing.pool.leadListCapHint": "How many of the best ranked models the lead sees before it delegates (1 to 50). A shorter list costs the lead less to read.",
   "settings.routing.report.selection": "Selection",
   "settings.routing.report.outcome": "Outcome",
   "settings.routing.report.workerSaid": "worker said {status}",

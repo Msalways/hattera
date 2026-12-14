@@ -5,8 +5,8 @@
 import { describe, expect, it } from "vitest";
 
 import type { EngineCapability, ModelPrice, PoolEntry, PoolKey, RolePolicy } from "../../shared/routing.ts";
-import { candidateId, leadLabel, parsePreviewAsk, policyFor, previewRoute, previewText, refusalText, relatedRunOf, requesterVendorOf, resolvePick, selectionSourceOf, verifiedKeys } from "./lead-routing.ts";
-import { candidates, decide, UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
+import { candidateId, leadLabel, parsePreviewAsk, pastOutcomes, policyFor, previewRoute, previewText, refusalText, relatedRunOf, requesterVendorOf, resolvePick, selectionSourceOf, verifiedKeys } from "./lead-routing.ts";
+import { candidates, decide, UNKNOWN_HEADROOM, type ModelFacts, type RouterWorld } from "./router.ts";
 import type { Run } from "./runs.ts";
 
 const TIERS = ["economy", "standard", "premium"];
@@ -35,11 +35,21 @@ function role(roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy {
 
 const keyText = (key: PoolKey) => `${key.instanceId}/${key.model}`;
 
-function world(entries: PoolEntry[], options: { prices?: Record<string, ModelPrice>; context?: Record<string, number>; engines?: EngineCapability[] } = {}): RouterWorld {
+interface WorldOptions {
+  prices?: Record<string, ModelPrice>;
+  context?: Record<string, number>;
+  engines?: EngineCapability[];
+  facts?: Record<string, Partial<ModelFacts>>;
+  outcomes?: Record<string, { pass: number; fail: number }>;
+  cap?: number;
+}
+
+function world(entries: PoolEntry[], options: WorldOptions = {}): RouterWorld {
   return {
-    pool: { version: 3, tiers: TIERS, entries },
+    pool: { version: 3, tiers: TIERS, entries, ...(options.cap ? { leadListCap: options.cap } : {}) },
     engines: options.engines ?? [...new Set(entries.map((candidate) => candidate.instanceId))].map((instanceId) => capability(instanceId)),
-    models: (key) => ({ price: options.prices?.[keyText(key)] ?? { basis: "subscription" }, contextWindow: options.context?.[keyText(key)] ?? null, verified: false }),
+    models: (key) => ({ price: options.prices?.[keyText(key)] ?? { basis: "subscription" }, contextWindow: options.context?.[keyText(key)] ?? null, verified: false, ...options.facts?.[keyText(key)] }),
+    outcomes: (key, roleId) => options.outcomes?.[`${roleId}:${keyText(key)}`] ?? null,
     quota: UNKNOWN_HEADROOM,
     now: 1_800_000_000_000,
   };
@@ -100,21 +110,21 @@ describe("which role an ask routes by (P1-14)", () => {
 });
 
 describe("route_preview text (P1-14)", () => {
-  it("lists candidates by tier with id, cost, context, images, headroom and account, never a model, engine or vendor name", () => {
+  it("lists candidates by tier with id, cost, context, images, tools, reasoning, headroom and account, never a model, engine or vendor name", () => {
     const view = fixture();
     const list = candidates(view, role("builder"));
     const text = previewText(view, role("builder"), {}, list, "vendor-a");
     const ids = list.candidates.map((candidate) => candidateId(candidate.key));
     expect(text.split("\n")).toEqual([
-      "Role builder, default tier standard. Candidates, best first: rank id cost context images headroom account [notes].",
+      "Role builder, default tier standard. Candidates, best first: rank id cost context images tools reasoning headroom account [notes].",
       "standard:",
-      `1 ${ids[0]} sub 200k img quota? D yours`,
-      `2 ${ids[1]} $3/$15 ctx? no-img quota? A`,
+      `1 ${ids[0]} sub 200k img tools? think? quota? D yours`,
+      `2 ${ids[1]} $3/$15 ctx? no-img tools? think? quota? A`,
       "economy:",
-      `3 ${ids[2]} free ctx? img? quota? B`,
-      `4 ${ids[3]} free 128k img? quota? B`,
+      `3 ${ids[2]} free ctx? img? tools? think? quota? B`,
+      `4 ${ids[3]} free 128k img? tools? think? quota? B`,
       "premium:",
-      `5 ${ids[4]} sub ctx? img quota? D yours above-default`,
+      `5 ${ids[4]} sub ctx? img tools? think? quota? D yours above-default`,
       "Excluded: 1 not-ready.",
       "delegate with no selection takes rank 1. To take another, pass selection {\"id\"} and a reason; a tier above the default needs one too.",
     ]);
@@ -129,13 +139,47 @@ describe("route_preview text (P1-14)", () => {
       .toBe("Role builder, default tier standard. No pool entry can serve it now.\nExcluded: 1 not-ready.");
   });
 
-  it("stays under 2,000 characters for 30 pool entries (tool contract)", () => {
+  it("shows the top 12 by rank, says how many it left out, and stays under 2,000 characters for 30 pool entries (tool contract)", () => {
     const entries = Array.from({ length: 30 }, (_, index) => entry(`account-${index % 7}`, `model-number-${index}`, `vendor-${index % 4}`, TIERS[index % 3]!));
     const view = world(entries, { context: Object.fromEntries(entries.map((candidate) => [keyText(candidate), 1_000_000])) });
     const list = candidates(view, role("builder"));
     expect(list.candidates).toHaveLength(30);
     const text = previewText(view, role("builder"), { highRisk: true }, list, "vendor-0");
+    const lines = text.split("\n");
+    expect(lines.filter((line) => /^\d+ [0-9a-z]{5} /.test(line)).map((line) => Number(line.split(" ")[0]))).toEqual(Array.from({ length: 12 }, (_, index) => index + 1));
+    expect(lines).toContain("18 more candidates rank below these; the list shows the top 12.");
     expect(text.length).toBeLessThan(2_000);
+  });
+
+  it("takes the owner's cap, and lists every candidate when there are no more than the cap", () => {
+    const entries = Array.from({ length: 5 }, (_, index) => entry("account", `m-${index}`, "vendor-a", "standard"));
+    const capped = world(entries, { cap: 3 });
+    const text = previewText(capped, role("builder"), {}, candidates(capped, role("builder")), null);
+    expect(text.split("\n").filter((line) => /^\d+ [0-9a-z]{5} /.test(line))).toHaveLength(3);
+    expect(text).toContain("2 more candidates rank below these; the list shows the top 3.");
+    const open = world(entries);
+    expect(previewText(open, role("builder"), {}, candidates(open, role("builder")), null)).not.toContain("more candidates");
+  });
+
+  it("shows each model's own facts without its name: tools, reasoning, its images, free, verified, and this role's past outcomes", () => {
+    const view = world([entry("acct", "known", "vendor-a", "standard"), entry("acct", "plain", "vendor-a", "standard")], {
+      prices: { "acct/known": { basis: "free" } },
+      context: { "acct/known": 1_000_000 },
+      facts: { "acct/known": { tools: true, reasoning: true, images: false, verified: true }, "acct/plain": { tools: null, reasoning: false, images: true } },
+      outcomes: { "builder:acct/known": { pass: 3, fail: 1 }, "verifier:acct/plain": { pass: 9, fail: 0 } },
+    });
+    const list = candidates(view, role("builder"));
+    const [known, plain] = ["known", "plain"].map((model) => candidateId({ instanceId: "acct", model, variant: "" }));
+    const lines = previewText(view, role("builder"), {}, list, null).split("\n");
+    expect(lines).toContain(`1 ${known} free 1m no-img tools think quota? A verified 3ok/1fail`);
+    expect(lines).toContain(`2 ${plain} sub ctx? img tools? no-think quota? A`);
+    expect(lines.join("\n")).not.toMatch(/known|plain|vendor-a|acct\b/);
+  });
+
+  it("says the brief's complexity in the head line (S1)", () => {
+    const view = fixture();
+    expect(previewText(view, role("builder"), { complexity: "low" }, candidates(view, role("builder"), { complexity: "low" }), null).split("\n")[0])
+      .toBe("Role builder, default tier standard (low complexity). Candidates, best first: rank id cost context images tools reasoning headroom account [notes].");
   });
 });
 
@@ -150,9 +194,9 @@ describe("routed decisions for the lead (P1-14)", () => {
     const text = refusalText(view, refused, "vendor-a");
     expect(text.split("\n")).toEqual([
       `A pick other than the top candidate needs a reason: id ${candidateId(premium)} is not the top candidate (id ${candidateId(top.ok ? top.decision.chosen : premium)}); its tier premium is above the builder role's default tier (standard): say why a better brief on the default tier is not enough.`,
-      "Candidates: rank id tier cost context images headroom account [notes].",
-      expect.stringMatching(/^1 [0-9a-z]{5} standard sub 200k img quota\? D yours$/),
-      expect.stringMatching(/^2 [0-9a-z]{5} standard \$3\/\$15 ctx\? no-img quota\? A$/),
+      "Candidates: rank id tier cost context images tools reasoning headroom account [notes].",
+      expect.stringMatching(/^1 [0-9a-z]{5} standard sub 200k img tools\? think\? quota\? D yours$/),
+      expect.stringMatching(/^2 [0-9a-z]{5} standard \$3\/\$15 ctx\? no-img tools\? think\? quota\? A$/),
       expect.stringMatching(/^3 /),
       expect.stringMatching(/^4 /),
       expect.stringMatching(/^5 [0-9a-z]{5} premium .* above-default$/),
@@ -182,6 +226,18 @@ describe("routed decisions for the lead (P1-14)", () => {
     expect(requesterVendorOf(pool, { instanceId: "api-key", model: "metered-mid" })).toBe("vendor-b");
     expect(requesterVendorOf(pool, { instanceId: "elsewhere", model: "x" })).toBeNull();
     expect(requesterVendorOf(pool, undefined)).toBeNull();
+  });
+
+  it("counts a role's past runs on an entry: succeeded passes, the worker's own failure fails, an account failure says nothing (S1)", () => {
+    const run = (roleId: string | null, status: Run["status"], failureClass: string | null = null) =>
+      ({ roleId, status, failureClass, requested: { instanceId: "acct", model: "m", frozen: true } }) as Run;
+    const outcomes = pastOutcomes([run("builder", "succeeded"), run("builder", "succeeded"), run("builder", "failed", "worker_reported"), run("builder", "failed", "quota"),
+      run("builder", "running"), run("verifier", "succeeded"), run(null, "succeeded")]);
+    const key = { instanceId: "acct", model: "m", variant: "" };
+    expect(outcomes(key, "builder")).toEqual({ pass: 2, fail: 1 });
+    expect(outcomes(key, "verifier")).toEqual({ pass: 1, fail: 0 });
+    expect(outcomes(key, "mechanical")).toBeNull();
+    expect(outcomes({ ...key, model: "other" }, "builder")).toBeNull();
   });
 
   it("an entry is verified once a run on it had its model reported by the engine", () => {

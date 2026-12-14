@@ -122,6 +122,14 @@ describe("model pool (P1-05)", () => {
     expect(pool.premiumTargetShare()).toBeNull();
   });
 
+  it("stores how many candidates the lead reads, 12 until the owner says, 1 to 50 (S1)", () => {
+    const { pool } = openPool();
+    expect(pool.list([]).leadListCap).toBe(12);
+    pool.patch({ leadListCap: 20 });
+    expect(pool.leadListCap()).toBe(20);
+    for (const cap of [0, 51, 2.5]) expect(() => pool.patch({ leadListCap: cap })).toThrow(/1 to 50/);
+  });
+
   it("admits an offered model on its own once its catalog says it is free", () => {
     const { pool } = openPool();
     pool.sync([engine("api", ["later-free"])]);

@@ -165,6 +165,9 @@ export interface PoolResponse {
    * routing report; nothing recalibrates routing from it yet. Absent only
    * in records built without the store. */
   premiumTargetShare?: number | null;
+  /** How many candidates the lead reads in route_preview (top N by rank).
+   * Absent only in records built without the store (12 then). */
+  leadListCap?: number;
 }
 
 /** PATCH /api/routing/pool: owner edits. Each entry change names its key.
@@ -180,6 +183,8 @@ export interface PoolPatch {
   admitAll?: { instanceId: string; tier?: string };
   /** The target share of premium runs, 0 to 1; null clears it. */
   premiumTargetShare?: number | null;
+  /** How many candidates the lead reads, 1 to 50. */
+  leadListCap?: number;
 }
 
 // ── Roles, tiers and the lead's selection (P1-11) ──────────────────────

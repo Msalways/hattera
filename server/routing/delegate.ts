@@ -312,7 +312,7 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
   });
   const firstFailure = redo?.workerFailures === 1;
   if (!decided.ok) {
-    const text = refusalText(world, decided, requesterVendorOf(world.pool, requester.selection));
+    const text = refusalText(world, decided, requesterVendorOf(world.pool, requester.selection), policy.value.roleId);
     return { ok: false, error: firstFailure && decided.code === "reason-required" ? `${firstFailureText(redo!, policy.value)}\n${text}` : text };
   }
   const tiers = world.pool.tiers;

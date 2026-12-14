@@ -399,7 +399,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
   {
     name: "route_preview",
     description:
-      "The ranked model candidates for one slice, before you delegate it: by tier, best first, each with a short id, its cost, context window, image input, quota headroom and account letter. Pass the same complexity you will give delegate. Give the role the slice serves, or a bot_id that serves exactly one role. Read it, then call delegate: with no selection it takes rank 1; any other pick, or a tier above the role's default, needs a one-line reason.",
+      "The ranked model candidates for one slice, before you delegate it: the top ones by tier, best first, each with a short id, its cost (free when it costs nothing), context window, image input, tool calls, reasoning, quota headroom, account letter, and notes (verified, this role's past runs on it as passed/failed); then how many more rank below and how many are excluded, by reason. Pass the same complexity you will give delegate. Give the role the slice serves, or a bot_id that serves exactly one role. Read it, then call delegate: with no selection it takes rank 1; any other pick, or a tier above the role's default, needs a one-line reason.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
