@@ -384,6 +384,11 @@ function runImport(source: ImportSource, options: PackageImportOptions, deps: Pa
             installId,
             agentKey: member.key,
             ...(agent?.approval ? { suggestedApproval: agent.approval } : {}),
+            // H-1: suggestions only. The import grants none of them; an
+            // admin's one confirmation of the setup (import-setup.ts) does.
+            ...(agent?.role ? { suggestedRole: agent.role } : {}),
+            ...(agent?.workingFolder ? { suggestedFolder: agent.workingFolder } : {}),
+            ...(agent?.skills?.length && !org ? { packageSkills: [...agent.skills] } : {}),
             ...(org ? { publisher: { ...org.publisher }, ref: org.ref, sha256: org.sha256 } : {}),
           }
         : undefined;

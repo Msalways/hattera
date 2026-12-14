@@ -723,6 +723,8 @@ import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
+import { createImportSetupRoutes } from "./routes/import-setup.ts";
+import { planImportSetup, type ImportSetupDeps } from "./import-setup.ts";
 import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-overrides.ts";
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
 import { roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
@@ -18669,6 +18671,30 @@ ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
   facts: (instanceId, model) => engineFactsOf(instanceId, model), botExists: (botId) => Boolean(store.bot(botId)),
   chiefBotIds: () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+/** H-1: what an import's one confirmation reads and changes. */
+function importSetupDeps(): ImportSetupDeps {
+  return {
+    bots: () => store.bots,
+    skills: (botId) => listSkills(botId),
+    setSkillEnabled,
+    roles: () => { const spine = currentRoutingSpine(); return spine ? spineRoles(spine) : null; },
+    bindRoles: (patches) => {
+      const spine = currentRoutingSpine();
+      if (!spine) throw new Error("The routing spine is off, so roles cannot be bound.");
+      spine.roles.patchRoles(patches, { tiers: spine.pool.tiers(), botExists: (botId) => Boolean(store.bot(botId)) });
+    },
+    levels: (bot) => ({
+      id: bot.id, name: bot.name, mode: approvalModeFor({ ...bot, approvalGrant: undefined }),
+      threadModes: (bot.tasks ?? []).filter((task) => task.approvalMode !== undefined || task.autoApprove !== undefined).map((task) => approvalModeFor(task)),
+      driverKind: registry.cliTarget(bot.modelSelection.instanceId)?.driverKind, local: bot.computer === "local", confirming: Boolean(bot.approvalGrant),
+    }),
+    raiseToApproveForMe: (botId) => { store.raiseToApproveForMe(botId); },
+    patchBot: (botId, patch) => { store.patchBot(botId, patch); },
+    leadRole: LEAD_ROLE,
+  };
+}
+ROUTES.push(createImportSetupRoutes({ setup: importSetupDeps, widenRefused,
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createRoutingRoomOverridesRoutes({ spine: () => currentRoutingSpine(),
   describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal,
   facts: (instanceId, model) => engineFactsOf(instanceId, model),
@@ -23469,6 +23495,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         brief: imported.brief,
         notes: imported.notes,
         presets: imported.presets ?? [],
+        // H-1: what the package suggests beyond persona, for one confirmation.
+        installId: imported.installId ?? null,
+        setup: imported.installId ? planImportSetup(importSetupDeps(), imported.installId) : null,
       });
     }
     m = path.match(/^\/api\/groups\/([\w-]+)\/setup$/);
