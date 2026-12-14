@@ -17,7 +17,7 @@ export function plainSnippet(hit: { snippet: string; matchStart: number; matchLe
   const rawAfter = snippet.slice(matchStart + matchLength);
   // Mark the match, read the whole snippet as plain text, and find the
   // marks again: Markdown around and across the match reads as it should.
-  const plain = spaced(`${rawBefore}${OPEN}${rawMatch}${CLOSE}${rawAfter}`);
+  const plain = plainPreviewText(unfold(`${rawBefore}${OPEN}${rawMatch}${CLOSE}${rawAfter}`));
   const open = plain.indexOf(OPEN);
   const close = plain.indexOf(CLOSE);
   if (open >= 0 && close > open && plain.indexOf(OPEN, open + 1) < 0) {
@@ -26,10 +26,21 @@ export function plainSnippet(hit: { snippet: string; matchStart: number; matchLe
   // The match was inside markup that reads as nothing (a link's address):
   // each side on its own, the match as typed.
   return {
-    before: spaced(rawBefore.replace(/\[([^\]]*)\]\([^)]*$/, "$1 ")),
+    before: spaced(unfold(rawBefore.replace(/\[([^\]]*)\]\([^)]*$/, "$1 "))),
     match: rawMatch,
-    after: spaced(rawAfter),
+    after: spaced(unfold(rawAfter)),
   };
+}
+
+/** The server folds a snippet's whitespace to single spaces, so the line
+ * starts plainPreviewText reads a heading or a table row by are gone. The
+ * marks still in the text are read here: a heading's hashes, a table's rule
+ * and the pipes between its cells. */
+function unfold(text: string): string {
+  return text
+    .replace(/(^|\s)#{1,6}\s+/g, "$1")
+    .replace(/\|?(?:\s*:?-{3,}:?\s*\|)+(?:\s*:?-{3,}:?\s*)?/g, " ")
+    .replace(/\s*\|\s*/g, " ");
 }
 
 /** plainPreviewText, keeping one space where the text had space at an end:

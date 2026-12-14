@@ -9,6 +9,14 @@ describe("plainSnippet (SB4)", () => {
     expect(parts).toEqual({ before: "Here is a full ", match: "walkthrough", after: " of the change. Summary The parser now handles nested lists" });
   });
 
+  // the server folds a snippet's whitespace to single spaces, so the line
+  // starts that mark a heading or a table row are gone by the time it lands
+  it("reads headings and table rows a folded snippet still carries", () => {
+    const parts = plainSnippet(hit("… change. ## Summary Here is a full walkthrough of the run. | Step | Result | |---|---| | Read | done |", "walkthrough"));
+    expect(parts.before).toBe("… change. Summary Here is a full ");
+    expect(parts.after).toBe(" of the run. Step Result Read done");
+  });
+
   it("keeps the match when it sits inside markup", () => {
     expect(plainSnippet(hit("The **parser** now", "parser"))).toEqual({ before: "The ", match: "parser", after: " now" });
     expect(plainSnippet(hit("see [the docs](https://example.com/docs) here", "docs"))).toEqual({ before: "see the ", match: "docs", after: " here" });
