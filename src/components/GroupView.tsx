@@ -2,8 +2,7 @@
 // carry the personality; avatars inside the room stay still so a busy group
 // does not become a wall of competing motion. Plain messages go to the room's
 // default responder; @mentions override that routing.
-import { t } from "@/lib/i18n";
-import { ArrowDown } from "lucide-react";
+import { JumpToLatest } from "./JumpToLatest";
 import { type Group } from "@/state/store";
 import { GroupCallOverlay } from "./GroupCallView";
 import { ManageMembersPanel } from "./ManageMembersPanel";
@@ -46,16 +45,7 @@ export function GroupView({ group }: { group: Group }) {
 
       <TranscriptAnnouncer threadKey={transcriptKey} snapshot={announcement} />
 
-      {!following && (
-        <button
-          onClick={jumpToLatest}
-          aria-label={t("chat.jumpToLatestAria")}
-          className="animate-pop-in absolute left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-hairline/40 bg-raised px-3 py-1.5 text-[12.5px] text-ink shadow-lg hover:bg-raised-hover"
-          style={{ bottom: composerDock.height }}
-        >
-          <ArrowDown size={13} /> {t("chat.jumpToLatest")}
-        </button>
-      )}
+      {!following && <JumpToLatest onClick={jumpToLatest} dockHeight={composerDock.height} />}
 
       {renderGroupViewDock(s)}
       </GlassScrollFrame>
