@@ -11,6 +11,7 @@ import { useShowThreads } from "@/lib/thread-preferences";
 import { cn } from "@/lib/cn";
 import type { SearchHit } from "@/lib/search-hit";
 import { landOnSearchHit } from "@/lib/focus-message";
+import { useReturnFocusToMessageBox } from "@/lib/message-box-focus";
 
 type PaletteEntry =
   | { kind: "bot"; bot: Bot }
@@ -63,6 +64,8 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   useEffect(() => {
     onOpenChange?.(open);
   }, [onOpenChange, open]);
+  // closing (Esc, a pick, a press outside) hands focus back to the message box
+  useReturnFocusToMessageBox(open);
 
   const q = query.trim().toLowerCase();
 

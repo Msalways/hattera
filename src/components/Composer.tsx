@@ -29,6 +29,7 @@ import {
 import { BotAvatar } from "./Avatar";
 import { ComposerMenuRow } from "./ComposerMenuRow";
 import { MentionTextarea } from "./MentionTextarea";
+import { MESSAGE_BOX_ATTRIBUTE } from "@/lib/message-box-focus";
 import { ComposerAttachments, pathForFile } from "./ComposerAttachments";
 import { splitTranscriptCitations, type CitationAttachment } from "@/lib/citations";
 import { PlaceChip } from "./PlaceChip";
@@ -1010,6 +1011,7 @@ export function Composer({
           />
           <MentionTextarea
           wrapperClassName="w-full"
+          {...{ [MESSAGE_BOX_ATTRIBUTE]: "" }}
           inputRef={inputRef}
           peers={group ? members ?? [] : state.bots.filter((member) => member.id !== bot?.id)}
           everyone={Boolean(group && !group.dm)}

@@ -231,6 +231,11 @@ describe("thread control placement", () => {
     expect(textarea[1]).not.toContain("max-h-[9rem]");
   });
 
+  it("marks the message box so closing overlays can hand focus back to it", () => {
+    const markup = renderToStaticMarkup(createElement(ChatView, { bot }));
+    expect(markup).toMatch(/<textarea[^>]*data-message-box=""/);
+  });
+
   it("keeps the composer inert until the deleted thread's replacement transcript arrives", () => {
     const markup = renderToStaticMarkup(createElement(ChatView, { bot: { ...bot, awaitingThreadSnapshot: true } }));
     expect(markup).toMatch(/<textarea[^>]*disabled=""[^>]*aria-busy="true"/);

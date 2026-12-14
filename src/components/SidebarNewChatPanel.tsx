@@ -11,6 +11,7 @@ import { usePopoverDismiss } from "@/hooks/use-popover-dismiss";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { BotAvatar } from "./Avatar";
+import { useReturnFocusToMessageBox } from "@/lib/message-box-focus";
 
 /** Below this much room beside the sidebar the panel takes the whole width
  * (a phone, or a narrow window with the sidebar open over the chat). */
@@ -78,6 +79,8 @@ export function SidebarNewChatPanel({
   const selectedRef = useRef<HTMLButtonElement>(null);
 
   usePopoverDismiss(true, rootRef, onClose);
+  // a picked chat, Esc or a press outside: typing goes to the message box next
+  useReturnFocusToMessageBox();
 
   useLayoutEffect(() => {
     const measure = () => setPlace(newChatPanelPlacement(
