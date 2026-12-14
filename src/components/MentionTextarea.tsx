@@ -6,8 +6,7 @@ import { MentionText } from "./MentionText";
 /** A native textarea retains selection, undo, IME and accessibility. Its
  * aria-hidden mirror paints mentions without changing wrapping or caret offsets. */
 export function MentionTextarea({ inputRef, peers, everyone = false, wrapperClassName, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement> & {
-  /** Classes for the flex child around the editor: the composer uses it to
-   * move the editor onto its own line when the row is too narrow. */
+  /** Classes for the box around the editor: the composer gives it a full row. */
   wrapperClassName?: string;
   inputRef: RefObject<HTMLTextAreaElement | null>;
   peers: readonly MentionPeer[];
@@ -26,9 +25,10 @@ export function MentionTextarea({ inputRef, peers, everyone = false, wrapperClas
     const input = inputRef.current;
     if (!input) return;
     const scrollTop = input.scrollTop;
-    const line = parseFloat(getComputedStyle(input).lineHeight) || 24;
+    // Fit the draft; the caller's max-height decides where it starts to
+    // scroll, so the cap follows the window instead of a line count.
     input.style.height = "auto";
-    input.style.height = `${Math.min(input.scrollHeight, line * 6)}px`;
+    input.style.height = `${input.scrollHeight}px`;
     input.scrollTop = scrollTop;
     sync();
   }, [inputRef, sync]);
@@ -45,7 +45,7 @@ export function MentionTextarea({ inputRef, peers, everyone = false, wrapperClas
     if (inputRef.current) observer.observe(inputRef.current);
     return () => observer.disconnect();
   }, [inputRef, resize, sync]);
-  return <div className={cn("mention-editor relative min-w-0 flex-1 self-center", wrapperClassName)}>
+  return <div className={cn("mention-editor relative min-w-0", wrapperClassName)}>
     <div ref={mirrorRef} dir={props.dir} aria-hidden="true" className="mention-editor-mirror pointer-events-none absolute inset-0 overflow-hidden">
       <MentionText text={String(props.value ?? "")} peers={peers} everyone={everyone} />{"\n"}
     </div>

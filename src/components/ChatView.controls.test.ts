@@ -193,13 +193,29 @@ describe("thread control placement", () => {
     fixture.advanced = true;
   });
 
-  it("gives the editor its own row in a narrow chat", () => {
+  it("gives the editor its own full-width row above the chips at every width", () => {
     const markup = renderToStaticMarkup(createElement(ChatView, { bot }));
-    expect(markup).toContain("@container/composer");
     const row = /data-composer-row="[^"]*" class="([^"]*)"/.exec(markup)!;
-    expect(row[1]).toContain("@max-[30rem]/composer:flex-wrap");
+    expect(row[1].split(" ")).toContain("flex-col");
+    // no width condition: a wide window lays it out like a phone does
+    expect(markup).not.toContain("@max-[30rem]/composer");
     const editor = /class="mention-editor ([^"]*)"/.exec(markup)!;
-    expect(editor[1].split(" ")).toEqual(expect.arrayContaining(["min-w-0", "flex-1", "@max-[30rem]/composer:order-first", "@max-[30rem]/composer:basis-full"]));
+    expect(editor[1].split(" ")).toContain("w-full");
+    // the editor comes first, then the footer with the chips and the actions
+    const rowStart = markup.indexOf("data-composer-row");
+    const editorAt = markup.indexOf('class="mention-editor', rowStart);
+    const footerAt = markup.indexOf("data-composer-footer", rowStart);
+    expect(editorAt).toBeGreaterThan(rowStart);
+    expect(footerAt).toBeGreaterThan(editorAt);
+    expect(markup.indexOf("data-composer-actions")).toBeGreaterThan(footerAt);
+    expect(markup.indexOf('aria-label="Attach a file"')).toBeGreaterThan(footerAt);
+  });
+
+  it("lets the message box grow to about 40% of the window before it scrolls", () => {
+    const markup = renderToStaticMarkup(createElement(ChatView, { bot }));
+    const textarea = /<textarea[^>]*class="([^"]*)"/.exec(markup)!;
+    expect(textarea[1].split(" ")).toContain("max-h-[max(9rem,40vh)]");
+    expect(textarea[1]).not.toContain("max-h-[9rem]");
   });
 
   it("keeps the composer inert until the deleted thread's replacement transcript arrives", () => {
@@ -421,7 +437,7 @@ describe("thread control placement", () => {
     for (const gone of ["data-chathead-overflow", "data-chathead-chips", "data-test-model-control", 'data-testid="chat-usage-entry"', "data-test-approval-control", "data-chat-route"]) {
       expect(header).not.toContain(gone);
     }
-    const pill = markup.slice(markup.indexOf("rounded-3xl bg-composer"), markup.indexOf("<textarea"));
+    const pill = markup.slice(markup.indexOf("data-composer-footer"), markup.indexOf("data-composer-actions"));
     expect(pill).toContain("data-test-approval-control");
     expect(pill).toContain("data-test-model-control");
     expect(pill).toContain("data-context-chip");
@@ -481,11 +497,13 @@ describe("thread control placement", () => {
   it("keeps the selected thread's model and permissions inside the composer pill", () => {
     const markup = renderToStaticMarkup(createElement(ChatView, { bot }));
     expect(markup.match(/data-test-model-control/g)).toHaveLength(1);
-    expect(markup.indexOf("data-test-model-control")).toBeGreaterThan(markup.indexOf("rounded-3xl bg-composer"));
-    expect(markup.indexOf("data-test-model-control")).toBeLessThan(markup.indexOf("<textarea"));
+    // in the pill's footer, under the message box
     expect(markup.indexOf("rounded-3xl bg-composer")).toBeGreaterThan(-1);
-    expect(markup.indexOf("data-test-approval-control")).toBeGreaterThan(markup.indexOf("rounded-3xl bg-composer"));
-    expect(markup.indexOf("data-test-approval-control")).toBeLessThan(markup.indexOf("<textarea"));
+    for (const control of ["data-test-model-control", "data-test-approval-control"]) {
+      expect(markup.indexOf(control)).toBeGreaterThan(markup.indexOf("<textarea"));
+      expect(markup.indexOf(control)).toBeGreaterThan(markup.indexOf("data-composer-footer"));
+      expect(markup.indexOf(control)).toBeLessThan(markup.indexOf("data-composer-actions"));
+    }
     expect(markup).not.toContain('aria-label="Thread settings"');
     expect(fixture.model).toMatchObject({ threadId: "selected", menuDirection: "up", bot: { modelSelection: { model: "thread-model" } } });
     // the level stays changeable while a bot works; only busy is passed (5c9c9c7c)
@@ -505,7 +523,7 @@ describe("thread control placement", () => {
   it.each([true, false])("pins a place per conversation from the composer only in Advanced (advanced: %s)", (advanced) => {
     fixture.advanced = advanced;
     const markup = renderToStaticMarkup(createElement(ChatView, { bot }));
-    const pill = markup.slice(markup.indexOf("rounded-3xl bg-composer"), markup.indexOf("<textarea"));
+    const pill = markup.slice(markup.indexOf("data-composer-footer"), markup.indexOf("data-composer-actions"));
     expect(pill.match(/data-testid="place-chip"/g) ?? []).toHaveLength(advanced ? 1 : 0);
     // Nowhere else in the chat either: Simple follows the bot's Works on.
     expect(markup.includes("Where this conversation works")).toBe(advanced);

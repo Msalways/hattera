@@ -986,19 +986,17 @@ export function Composer({
             data-composer-backdrop
             className="pointer-events-none absolute -left-5 -right-5 -bottom-3 top-1/2 bg-app"
           />
-        {/* One row while it fits: chips, editor, mic. The editor is the only
-            child that can shrink, so in a narrow column (a bot's settings open
-            beside the chat, a small window) it collapsed to a few pixels and
-            its placeholder stacked one letter per line, while the auto-grow
-            made the box tall to fit them. Below the container width where the
-            chips and the placeholder cannot share a line, the editor takes a
-            full line of its own above the chips instead. */}
-        <div data-tour="composer" className="@container/composer relative z-[1] rounded-3xl bg-composer px-2 py-1.5 ring-1 ring-composer-ring">
+        {/* The editor has a full row of its own, above a footer with the
+            chips and the actions, at every width. Sharing one row with the
+            chips squeezed the text into whatever the chips left over: a
+            narrow column on a wide window, one letter per line in a narrow
+            one. */}
+        <div data-tour="composer" className="relative z-[1] rounded-3xl bg-composer px-2 py-1.5 ring-1 ring-composer-ring">
         {replyTo && <ComposerReplyStrip message={replyTo} fallbackName={bot?.name} onClear={onClearReply} />}
         {modeBot && approvalEngine && !remoteClient && (
           <ApprovalLevelNotice threadId={modeBot.threadId} busy={Boolean(modeBot.busy)} savedMode={approvalModeFor(modeBot)} />
         )}
-        <div data-composer-row className="flex items-end gap-1 @max-[30rem]/composer:flex-wrap">
+        <div data-composer-row className="flex flex-col gap-1">
           <input
             ref={fileInput}
             type="file"
@@ -1010,71 +1008,8 @@ export function Composer({
               e.target.value = "";
             }}
           />
-          {!locked && (
-            <div className="flex flex-wrap items-center gap-1">
-              <button
-                type="button"
-                onClick={() => fileInput.current?.click()}
-                aria-label={t("composer.attach")}
-                title={t("composer.attach")}
-                className="flex size-8 shrink-0 items-center justify-center rounded-full text-ink-secondary hover:bg-control hover:text-ink"
-              >
-                <Paperclip size={17} />
-              </button>
-              {group && !group.dm && (
-                <button
-                  type="button"
-                  aria-pressed={effectiveChannelMode === "goal"}
-                  aria-label={t("composer.goal.aria")}
-                  title={t("composer.goal.title")}
-                  onClick={() => {
-                    markDraftEdited(draftId);
-                    if (typedGoalText !== null) {
-                      const nextCaret = Math.max(0, caret - (text.length - typedGoalText.length));
-                      editText(typedGoalText);
-                      setCaret(nextCaret);
-                      setChannelMode("chat");
-                      requestAnimationFrame(() => {
-                        inputRef.current?.focus();
-                        inputRef.current?.setSelectionRange(nextCaret, nextCaret);
-                      });
-                      return;
-                    }
-                    setChannelMode((current) => current === "goal" ? "chat" : "goal");
-                  }}
-                  className={cn(
-                    "flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-[13px] transition-colors",
-                    effectiveChannelMode === "goal"
-                      ? "border-accent/35 bg-accent/10 text-accent"
-                      : "border-hairline/20 bg-transparent text-ink-secondary hover:bg-raised hover:text-ink",
-                  )}
-                >
-                  <Target size={14} aria-hidden="true" />
-                  {effectiveChannelMode === "goal" ? "/goal" : t("composer.goal.chip")}
-                </button>
-              )}
-              {modeBot && <ThreadModeControl bot={modeBot} />}
-              {/* Model and context sit with the mode, by the message box
-                  (UI-12). A room's members each run their own model. */}
-              {modeBot && !remoteClient && (
-                <ModelPicker key={modeBot.threadId} bot={modeBot} threadId={modeBot.threadId} menuDirection="up" />
-              )}
-              {modeBot && <ChatUsageEntry bot={modeBot} instances={state.instances} compact onOpenDetails={() => dispatch({ type: "togglePanel", open: true, tab: "details" })} />}
-              {/* A room's own level (SV-08): one chip for every member. */}
-              {group && !group.dm && <RoomApprovalControl group={group} />}
-              {modeBot && !remoteClient && advanced && (
-                <PlaceChip
-                  bot={modeBot}
-                  task={composerTask}
-                  live={Boolean(modeBot.busy)}
-                  disabled={Boolean(modeBot.busy)}
-                  onPin={(surface) => dispatch({ type: "updateTask", botId: modeBot.id, threadId: modeBot.threadId, patch: { surface } })}
-                />
-              )}
-            </div>
-          )}
           <MentionTextarea
-          wrapperClassName="@max-[30rem]/composer:order-first @max-[30rem]/composer:basis-full"
+          wrapperClassName="w-full"
           inputRef={inputRef}
           peers={group ? members ?? [] : state.bots.filter((member) => member.id !== bot?.id)}
           everyone={Boolean(group && !group.dm)}
@@ -1198,9 +1133,73 @@ export function Composer({
                   : t("composer.placeholder.bot", { name: bot?.name ?? "" })
           }
           aria-label={t("composer.placeholder.bot", { name: group ? group.name : (bot?.name ?? "") })}
-            className="block max-h-[9rem] min-h-6 w-full resize-none overflow-y-auto bg-transparent px-1 py-1 text-[15px] leading-6 placeholder:text-ink-secondary focus:outline-none"
+            className="block max-h-[max(9rem,40vh)] min-h-6 w-full resize-none overflow-y-auto bg-transparent px-1 py-1 text-[15px] leading-6 placeholder:text-ink-secondary focus:outline-none"
           />
-          <div data-composer-actions className="flex items-center gap-1 @max-[30rem]/composer:ml-auto">
+          <div data-composer-footer className="flex items-end gap-1">
+          {!locked && (
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onClick={() => fileInput.current?.click()}
+                aria-label={t("composer.attach")}
+                title={t("composer.attach")}
+                className="flex size-8 shrink-0 items-center justify-center rounded-full text-ink-secondary hover:bg-control hover:text-ink"
+              >
+                <Paperclip size={17} />
+              </button>
+              {group && !group.dm && (
+                <button
+                  type="button"
+                  aria-pressed={effectiveChannelMode === "goal"}
+                  aria-label={t("composer.goal.aria")}
+                  title={t("composer.goal.title")}
+                  onClick={() => {
+                    markDraftEdited(draftId);
+                    if (typedGoalText !== null) {
+                      const nextCaret = Math.max(0, caret - (text.length - typedGoalText.length));
+                      editText(typedGoalText);
+                      setCaret(nextCaret);
+                      setChannelMode("chat");
+                      requestAnimationFrame(() => {
+                        inputRef.current?.focus();
+                        inputRef.current?.setSelectionRange(nextCaret, nextCaret);
+                      });
+                      return;
+                    }
+                    setChannelMode((current) => current === "goal" ? "chat" : "goal");
+                  }}
+                  className={cn(
+                    "flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-[13px] transition-colors",
+                    effectiveChannelMode === "goal"
+                      ? "border-accent/35 bg-accent/10 text-accent"
+                      : "border-hairline/20 bg-transparent text-ink-secondary hover:bg-raised hover:text-ink",
+                  )}
+                >
+                  <Target size={14} aria-hidden="true" />
+                  {effectiveChannelMode === "goal" ? "/goal" : t("composer.goal.chip")}
+                </button>
+              )}
+              {modeBot && <ThreadModeControl bot={modeBot} />}
+              {/* Model and context sit with the mode, by the message box
+                  (UI-12). A room's members each run their own model. */}
+              {modeBot && !remoteClient && (
+                <ModelPicker key={modeBot.threadId} bot={modeBot} threadId={modeBot.threadId} menuDirection="up" />
+              )}
+              {modeBot && <ChatUsageEntry bot={modeBot} instances={state.instances} compact onOpenDetails={() => dispatch({ type: "togglePanel", open: true, tab: "details" })} />}
+              {/* A room's own level (SV-08): one chip for every member. */}
+              {group && !group.dm && <RoomApprovalControl group={group} />}
+              {modeBot && !remoteClient && advanced && (
+                <PlaceChip
+                  bot={modeBot}
+                  task={composerTask}
+                  live={Boolean(modeBot.busy)}
+                  disabled={Boolean(modeBot.busy)}
+                  onPin={(surface) => dispatch({ type: "updateTask", botId: modeBot.id, threadId: modeBot.threadId, patch: { surface } })}
+                />
+              )}
+            </div>
+          )}
+          <div data-composer-actions className="ms-auto flex items-center gap-1">
           {/* Stop stays a stop. Stop-then-steer is named beside the queued
               message above, where its effect is visible before activation. */}
           {stoppable && !locked && (
@@ -1260,6 +1259,7 @@ export function Composer({
             {busy && !canSteer ? <Clock size={15} /> : <ArrowUp size={17} />}
           </button>
           )}
+          </div>
           </div>
         </div>
         </div>
