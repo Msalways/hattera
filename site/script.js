@@ -1,3 +1,5 @@
+document.querySelectorAll("button[data-copy]").forEach((button) => { button.hidden = false; });
+
 document.addEventListener("click", async (event) => {
   const button = event.target.closest("button[data-copy]");
   if (!button) return;
