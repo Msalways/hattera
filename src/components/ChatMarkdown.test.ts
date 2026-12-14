@@ -46,6 +46,30 @@ vi.mock("shiki/engine/javascript", () => ({
   createJavaScriptRegexEngine: () => ({}),
 }));
 
+describe("strikethrough and spoilers", () => {
+  const html = (text: string) => renderToStaticMarkup(createElement(ChatMarkdown, { text }));
+
+  it("draws ~~text~~ struck through, as GFM means it, not hidden behind a spoiler", () => {
+    const out = html("Use the new flag, ~~not the old one~~ now.");
+    expect(out).toMatch(/<del[^>]*>not the old one<\/del>/);
+    expect(out).not.toContain("aria-label=\"Show hidden text\"");
+  });
+
+  it("keeps spoilers, on ||text||", () => {
+    const out = html("The answer is ||forty two|| of course.");
+    expect(out).toContain('aria-label="Show hidden text"');
+    expect(out).toContain("forty two");
+    expect(out).not.toContain("||");
+  });
+
+  it("leaves || alone in code, in logic written as prose, and unpaired", () => {
+    expect(html("`a || b`")).toContain("<code");
+    expect(html("`a || b`")).not.toContain("Show hidden text");
+    expect(html("true || false || maybe")).not.toContain("Show hidden text");
+    expect(html("only || once")).not.toContain("Show hidden text");
+  });
+});
+
 describe("mention highlighting", () => {
   it("renders peer text without local file authority or automatic image loads", () => {
     const html = renderToStaticMarkup(createElement(ChatMarkdown, { portable: true,
