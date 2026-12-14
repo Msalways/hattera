@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { WorkingDots } from "@/components/WorkingIndicator";
 import { TurnPresence } from "../TurnPresence";
 import { LiveTurn } from "../LiveTurn";
@@ -93,8 +94,12 @@ export function renderChatViewTranscript(s: ChatViewController) {
             </div>
           </div>
         )}
-        {live?.reasoning && <ThoughtSlot key={bot.threadId} threadId={bot.threadId} afterId={null} resolveAnchor={resolveThoughtAnchorFor} />}
-        <LiveTurn key={bot.threadId} live={live} botName={bot.name} mentionPeers={mentionPeers} onGrow={growToEnd} />
+        {/* The live slots start over when the thread changes: one key for
+            the pair, not the same key on two siblings. */}
+        <Fragment key={bot.threadId}>
+          {live?.reasoning && <ThoughtSlot threadId={bot.threadId} afterId={null} resolveAnchor={resolveThoughtAnchorFor} />}
+          <LiveTurn live={live} botName={bot.name} mentionPeers={mentionPeers} onGrow={growToEnd} />
+        </Fragment>
         {/* One neutral anchor per turn: "Working…" until the first real item.
             A running tool row or streamed text is the anchor after that, so
             no mascot, rotating phrase or timer sits beside it. */}
