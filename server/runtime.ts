@@ -38,6 +38,7 @@ import { botAvatarUrlFromStoredPath } from "../shared/bot-avatar.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
 import { CLOUD_COMPUTER_BUSY_ERROR } from "../shared/computer-contention.ts";
 import { failedTurnTool } from "../shared/failed-turn.ts";
+import { routedModelNoticeName } from "../shared/routed-model-notice.ts";
 import { STOPPED_TURN_NAME, assistantTranscript, errorTranscript } from "../shared/client-cancel.ts";
 import { phonePairingLink } from "../shared/pairing-link.ts";
 import { canWorkOnCloud, type CloudEngine } from "../shared/cloud-computer.ts";
@@ -18685,7 +18686,7 @@ function sessionModelFor(botId: string, threadId: string): ModelSelection | null
   };
   if (chosen.picked) {
     store.appendMessage(threadId, { role: "bot", kind: "activity", tool: {
-      name: `notice: This conversation runs on ${modelName(selection)}, picked by model routing for ${store.bot(botId)?.name ?? botId}. Switch it for this conversation in the model menu.`,
+      name: routedModelNoticeName(modelName(selection), store.bot(botId)?.name ?? botId),
       ok: true,
     } });
   }

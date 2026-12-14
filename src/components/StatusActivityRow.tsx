@@ -3,6 +3,7 @@ import { statusActivity } from "@/lib/activity-runs";
 import { systemNote } from "@/lib/event-lines";
 import type { Message } from "@/state/store";
 import { CancelledTurnRow } from "./CancelledTurnRow";
+import { isRoutedModelNotice } from "../../shared/routed-model-notice";
 import { QUIET_LINE } from "./EventLine";
 
 /** An engine's own word about this conversation: automatic recovery moved it
@@ -15,6 +16,8 @@ export function StatusActivityRow({ message }: { message: Message }) {
   const status = statusActivity(message);
   if (!status) return null;
   if (status.kind === "stopped") return <CancelledTurnRow />;
+  // the model chip says this already ("Auto · model", and why in its tooltip)
+  if (message.tool && isRoutedModelNotice(message.tool.name)) return null;
   const Icon = status.kind === "recovery" ? RefreshCw : Info;
   const note = systemNote(status.text);
   if (note) {

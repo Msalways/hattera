@@ -138,6 +138,12 @@ describe("system notes and compaction in plain words", () => {
     expect(row.className).not.toMatch(/\bborder\b/);
   });
 
+  it("leaves out the routed-model note: the model chip says it (M11)", () => {
+    act(() => root.render(createElement(StatusActivityRow, { message: note("This conversation runs on Fixture · Claude Fable 5, picked by model routing for Pepper. Switch it for this conversation in the model menu.") })));
+    expect(host.querySelector("[data-system-note]")).toBeNull();
+    expect(host.textContent).toBe("");
+  });
+
   it("marks a compaction with one quiet line that opens to the summary", () => {
     const message: Message = { id: "k1", role: "bot", kind: "compaction", at: 1,
       compaction: { summary: "Fixed the cart total.", firstKeptId: "a", foldedThroughId: "b", tokensBefore: 90_000, by: "harness" } };
