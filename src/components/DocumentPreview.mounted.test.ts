@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // Only fetch and unsupported native dialog methods are substituted. This does
 // not establish browser focus containment, inertness, or 360px geometry.
-import { act, createElement } from 'react';
+import { act, createElement, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DocumentPreviewButton } from './DocumentPreview';
@@ -25,7 +25,8 @@ beforeEach(() => {
   vi.stubGlobal('fetch', network);
   network.mockReset();
   vi.spyOn(HTMLDialogElement.prototype, 'showModal').mockImplementation(function (this: HTMLDialogElement) { this.open = true; });
-  vi.spyOn(HTMLDialogElement.prototype, 'close').mockImplementation(function (this: HTMLDialogElement) { this.open = false; });
+  // As browsers do, close() queues a `close` event.
+  vi.spyOn(HTMLDialogElement.prototype, 'close').mockImplementation(function (this: HTMLDialogElement) { this.open = false; setTimeout(() => this.dispatchEvent(new Event('close')), 0); });
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -61,14 +62,31 @@ describe('mounted document preview', () => {
     await vi.waitFor(async () => { await settle(); expect(document.querySelector('dialog pre')?.textContent).toBe('Second document'); });
     old.resolve(new Response('OLD DOCUMENT')); await settle(); expect(document.body.textContent).not.toContain('OLD DOCUMENT');
   });
-  it.each([403, 404])('shows %s failure and retries through the real effect', async status => {
-    network.mockResolvedValueOnce(new Response(JSON.stringify({ error: `Fixture failure ${status}` }), { status })).mockResolvedValue(new Response('Recovered plan'));
+  it.each([
+    [404, 'missing', 'This file is gone, and no copy of it was kept.'],
+    [403, 'outside_workspace', 'This file is outside the folders this chat can open.'],
+    [413, 'too_big', 'This file is too big to open here.'],
+  ])('words a %s refusal plainly and offers no Retry that cannot help', async (status, code, words) => {
+    network.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'raw server words', code }), { status }));
     await render('plan.txt'); await open();
-    await vi.waitFor(async () => { await settle(); expect(document.querySelector('[role=alert]')?.textContent).toBe(`Fixture failure ${status}`); });
+    await vi.waitFor(async () => { await settle(); expect(document.querySelector('[role=alert]')?.textContent).toBe(words); });
+    expect(document.body.textContent).not.toContain('raw server words');
+    expect(document.querySelectorAll('dialog button')).toHaveLength(1);
+  });
+  it('retries a file that changed while opening, through the real effect', async () => {
+    network.mockResolvedValueOnce(new Response(JSON.stringify({ error: 'x', code: 'changed' }), { status: 409 })).mockResolvedValue(new Response('Recovered plan'));
+    await render('plan.txt'); await open();
+    await vi.waitFor(async () => { await settle(); expect(document.querySelector('[role=alert]')?.textContent).toBe('The file changed while it was opening.'); });
     const buttons = document.querySelectorAll('dialog button'); await click(buttons[buttons.length - 1]!);
     await vi.waitFor(async () => { await settle(); expect(document.querySelector('dialog pre')?.textContent).toBe('Recovered plan'); });
     expect(network).toHaveBeenCalledTimes(2); expect(document.querySelector('[role=alert]')).toBeNull();
   });
+  it('stays open under StrictMode, whose rehearsal unmount used to close it', async () => {
+    // StrictMode runs the fetch effect twice: each run gets its own response.
+    network.mockImplementation(async () => new Response('Strict plan'));
+    await act(() => root.render(createElement(StrictMode, null, createElement(DocumentPreviewButton, { path: 'plan.txt', name: 'plan.txt', message }))));
+    await open();
+    await vi.waitFor(async () => { await settle(); expect(document.querySelector('dialog pre')?.textContent).toBe('Strict plan'); });
+    expect(document.querySelector('dialog')?.open).toBe(true);
+  });
 });
-
-

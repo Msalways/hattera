@@ -50,12 +50,21 @@ const toolEvent: z.ZodType<ToolEvent> = z.discriminatedUnion("type", [
   z.object({ ...toolCommon, type: z.literal("file_saved"), path: z.string(), lines: z.number() }),
 ]);
 
+export const turnFileChangeSchema = z.object({
+  path: z.string(),
+  status: z.enum(["added", "changed", "deleted"]),
+  added: z.number(),
+  removed: z.number(),
+  binary: z.boolean(),
+  undoable: z.boolean(),
+});
+
 const frameSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("presence.changed"), presence: presenceSchema }),
   z.object({ kind: z.literal("tool.event"), botId: z.string(), threadId: z.string(), event: toolEvent }),
   z.object({
     kind: z.literal("turn.changes"), threadId: z.string(), turnId: z.string(),
-    files: z.array(z.object({ path: z.string(), added: z.number(), removed: z.number(), undoable: z.boolean() })),
+    files: z.array(turnFileChangeSchema),
   }),
   z.object({ kind: z.literal("needs_you.changed"), itemId: z.string(), botId: z.string(), threadId: z.string().optional(), open: z.boolean() }),
   z.object({ kind: z.literal("run.changed"), runId: z.string(), threadId: z.string().optional(), status: z.enum(RUN_STATUSES as [RunStatusView, ...RunStatusView[]]) }),

@@ -52,3 +52,11 @@ export const OpenSavedFileProvider = OpenSavedFileContext.Provider;
 export function useOpenSavedFile(): ((path: string) => void) | null {
   return useContext(OpenSavedFileContext);
 }
+
+/** Where an edit line's View leads: the right panel's Changes tab on that
+ * file, in a bot's conversation (SV-04). Absent in a room. */
+const OpenChangedFileContext = createContext<((path: string) => void) | null>(null);
+export const OpenChangedFileProvider = OpenChangedFileContext.Provider;
+export function useOpenChangedFile(): ((path: string) => void) | null {
+  return useContext(OpenChangedFileContext);
+}

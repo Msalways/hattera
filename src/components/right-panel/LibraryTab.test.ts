@@ -1,10 +1,11 @@
-// UI-18: the Library tab. What the bot saved, newest first; a saved draft
-// sits at the top and opens (preview and download) once a reply shares it.
+// UI-18: the Library tab. The list comes from the server (src/state/library.ts);
+// an entry opens through its kept copy, else through the reply that links it,
+// else it says why it cannot open.
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { BotEditorStore, initialState, type AppState, type Bot, type Message, type useStore } from "@/state/store";
-import type { ToolEvent } from "../../../shared/tool-events";
+import type { LibraryEntry } from "../../../shared/api/library";
+import { BotEditorStore, initialState, type AppState, type Bot, type useStore } from "@/state/store";
 
 vi.hoisted(() => {
   vi.stubGlobal("window", {});
@@ -14,47 +15,50 @@ vi.mock("../DesktopCapabilities", async (importOriginal) => ({
   ...await importOriginal<typeof import("../DesktopCapabilities")>(),
   useDesktopCapabilities: () => ({ ready: true, capabilities: { host: { homeDir: "/Users/me", packaged: true, platform: "darwin" } } }),
 }));
+const library = vi.hoisted(() => ({ items: [] as LibraryEntry[], status: "ready" as "ready" | "loading" | "failed" }));
+vi.mock("@/state/library", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/library")>(),
+  useThreadLibrary: () => ({ items: library.items, status: library.status, retry: () => {} }),
+}));
 
-const { LibraryTab, savedFiles } = await import("./LibraryTab");
+const { LibraryTab, libraryBadge, libraryTarget } = await import("./LibraryTab");
 
-const saved = (id: string, path: string, startedAt: number): ToolEvent =>
-  ({ id, turnId: "turn", type: "file_saved", path, lines: 12, status: "done", startedAt } as ToolEvent);
-const reply = (id: string, text: string, parentId?: string): Message => ({ id, role: "bot", kind: "text", text, at: 1, parentId } as Message);
-const bot = (messages: Message[]): Bot => ({
-  id: "pepper", threadId: "t1", name: "Pepper", messages, activeLeafId: messages.at(-1)?.id,
-  modelSelection: { instanceId: "x", model: "m" }, cwd: "/Users/me/work", tasks: [{ threadId: "t1", title: "", createdAt: 1 }],
-} as unknown as Bot);
-const draft = "/Users/me/work/boiler-email-draft.txt";
-const events = [saved("f1", "/Users/me/work/notes.md", 1), saved("f2", draft, 2)];
+const bot = { id: "pepper", threadId: "t1", name: "Pepper", messages: [], modelSelection: { instanceId: "x", model: "m" }, cwd: "/Users/me/work", tasks: [{ threadId: "t1", title: "", createdAt: 1 }] } as unknown as Bot;
+const file = (path: string, extra: Partial<LibraryEntry> = {}): LibraryEntry => ({ key: path, path, name: path.split("/").at(-1)!, at: 1, saved: true, ...extra });
 
-function render(forBot: Bot, toolEvents: ToolEvent[]) {
-  const value = { state: { ...initialState, toolEvents: { t1: toolEvents } } as AppState, dispatch: vi.fn() } as unknown as ReturnType<typeof useStore>;
-  return renderToStaticMarkup(createElement(BotEditorStore, { value, children: createElement(LibraryTab, { bot: forBot }) }));
+function render(items: LibraryEntry[], status: typeof library.status = "ready") {
+  library.items = items;
+  library.status = status;
+  const value = { state: { ...initialState } as AppState, dispatch: vi.fn() } as unknown as ReturnType<typeof useStore>;
+  return renderToStaticMarkup(createElement(BotEditorStore, { value, children: createElement(LibraryTab, { bot }) }));
 }
 
 describe("Library tab", () => {
-  it("puts the newest saved file at the top, once each", () => {
-    expect(savedFiles(bot([]), [...events, saved("f3", draft, 3)]).map((file) => file.name)).toEqual(["boiler-email-draft.txt", "notes.md"]);
+  it("opens an entry through its kept copy first, then the reply that links it", () => {
+    const copy = { id: "copy-1", savedAt: 1, bytes: 1, evicted: false };
+    const link = { messageId: "m1", href: "./a.md" };
+    expect(libraryTarget("t1", file("/a.md", { snapshot: copy, link }))).toEqual({ kind: "library", threadId: "t1", id: "copy-1" });
+    expect(libraryTarget("t1", file("/a.md", { snapshot: { ...copy, evicted: true }, link }))).toEqual({ kind: "message", threadId: "t1", messageId: "m1", path: "./a.md" });
+    expect(libraryTarget("t1", file("/a.md"))).toBeNull();
   });
 
-  it("opens a saved draft that a reply shares", () => {
-    const shared = bot([reply("m1", "Done."), reply("m2", `I saved the draft: [boiler-email-draft.txt](${draft})`, "m1")]);
-    const html = render(shared, events);
-    const first = html.indexOf("data-library-item=");
-    expect(html.slice(first, first + 80)).toContain(draft);
-    // the shared file's chip: download and preview, under the reply's grant
-    expect(html).toContain('aria-label="Save a copy of boiler-email-draft.txt"');
-    expect(html).toContain("Preview boiler-email-draft.txt");
+  it("says plainly what each entry has", () => {
+    expect(libraryBadge(file("/a", { snapshot: { id: "c", savedAt: 1, bytes: 1, evicted: false } }))).toBe("Copy kept");
+    expect(libraryBadge(file("/a", { snapshot: { id: "c", savedAt: 1, bytes: 1, evicted: true } }))).toBe("Copy removed");
+    expect(libraryBadge(file("/a", { link: { messageId: "m", href: "/a" } }))).toBe("Shared");
+    expect(libraryBadge(file("/a"))).toBe("Not shared yet");
   });
 
-  it("says when a saved file has not been shared yet instead of offering a dead button", () => {
-    const html = render(bot([reply("m1", "Done.")]), events);
-    expect(html).toContain("Not shared yet");
-    expect(html).not.toContain('aria-label="Save a copy of notes.md"');
+  it("lists the server's files with their folder, newest first", () => {
+    const html = render([file("/Users/me/work/draft.txt"), file("/Users/me/work/notes.md")]);
+    expect(html.indexOf("draft.txt")).toBeLessThan(html.indexOf("notes.md"));
+    expect(html).toContain('data-library-item="/Users/me/work/draft.txt"');
+    expect(html).toContain("~/work/draft.txt");
   });
 
-  it("keeps the files changed in this chat and the folder below", () => {
-    const html = render(bot([]), []);
+  it("says it is loading, or empty, and keeps the changed files and folder below", () => {
+    expect(render([], "loading")).toContain("Loading files…");
+    const html = render([]);
     expect(html).toContain("Files Pepper saves in this chat show up here, newest first.");
     expect(html).toContain('data-testid="computer-files"');
   });

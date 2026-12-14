@@ -8,7 +8,7 @@ import { localDay } from "@/lib/transcript-derivations";
 import { MessagesList } from "./MessagesList";
 import { EmptyChat } from "./TranscriptRows";
 import { ChatRowsContext } from "./rows";
-import { OpenSavedFileProvider, ToolEventsProvider } from "../ToolEvents";
+import { OpenChangedFileProvider, OpenSavedFileProvider, ToolEventsProvider } from "../ToolEvents";
 import { useThreadToolEvents } from "@/state/resources";
 import type { ChatViewController } from "./useChatViewController";
 
@@ -22,8 +22,11 @@ export function renderChatViewTranscript(s: ChatViewController) {
   } = s;
   // Typed tool events (SV-02) turn this thread's tool rows into event lines (UI-13).
   const toolEvents = useThreadToolEvents(bot.threadId);
-  // A saved file's card opens the right panel's Library tab (UI-18).
-  const openSavedFile = useCallback(() => dispatch({ type: "togglePanel", open: true, tab: "library" }), [dispatch]);
+  // A saved file's card opens the right panel's Library tab on that file
+  // (UI-18); an edit line's View opens the Changes tab on it (SV-04).
+  const threadId = bot.threadId;
+  const openSavedFile = useCallback((path: string) => dispatch({ type: "focusPanelFile", tab: "library", threadId, path }), [dispatch, threadId]);
+  const openChangedFile = useCallback((path: string) => dispatch({ type: "focusPanelFile", tab: "changes", threadId, path }), [dispatch, threadId]);
   return (
     <div
       ref={scrollRef}
@@ -55,6 +58,7 @@ export function renderChatViewTranscript(s: ChatViewController) {
         <ChatRowsContext.Provider value={rows}>
           <ToolEventsProvider events={toolEvents}>
           <OpenSavedFileProvider value={openSavedFile}>
+          <OpenChangedFileProvider value={openChangedFile}>
           <MessagesList
             messages={windowedMessages}
             transcript={messages}
@@ -77,6 +81,7 @@ export function renderChatViewTranscript(s: ChatViewController) {
             onRegenerate={regenerate}
             onReply={selectReply}
           />
+          </OpenChangedFileProvider>
           </OpenSavedFileProvider>
           </ToolEventsProvider>
         </ChatRowsContext.Provider>

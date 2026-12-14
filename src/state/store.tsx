@@ -48,7 +48,7 @@ import { useChatErrorClear } from "./chat-error";
 import { createAppStore, fixedSource, StateSourceContext, StoreActionsContext, type StoreActions } from "./app-store";
 import { createGapRefetch } from "./gap-refetch";
 import { createServerCache, ServerCacheContext } from "./server-cache";
-import { presenceFromList, withPresence, withToolEvent } from "./live-v2";
+import { presenceFromList, withPresence, withToolEvent, withTurnChanges, type PanelFileFocus, type TurnChangesFrame } from "./live-v2";
 import { api, ApiError, ContractError, request } from "@/lib/api";
 import { botRoutes, type MessagePage } from "../../shared/api/bots";
 import { configRoutes } from "../../shared/api/config";
@@ -363,6 +363,13 @@ export interface AppState {
   /** Structured tool events per thread (SV-02), newest last, bounded
    * (live-v2.ts). Display-only; the transcript keeps the rows. */
   toolEvents: Record<string, ToolEvent[]>;
+  /** The file a chat card asked the Library tab to show, highlighted (UI-18). */
+  libraryFocus: PanelFileFocus | null;
+  /** The file an edit line asked the Changes tab to show (SV-04). */
+  changesFocus: PanelFileFocus | null;
+  /** turn.changes frames per thread, newest last, bounded (live-v2.ts):
+   * the Changes tab reads its list again when one arrives. */
+  turnChanges: Record<string, TurnChangesFrame[]>;
   /** What only the owner can do now (UI-07), newest first, from
    * GET /api/needs-you; null until it has answered (needs-you.ts). */
   needsYou: NeedsYouList;
@@ -573,6 +580,9 @@ export type Action =
   | { type: "needsYouHydrated"; items: NeedsYouItem[] }
   | { type: "needsYouClosed"; itemId: string }
   | { type: "toolEvent"; threadId: string; event: ToolEvent }
+  | { type: "turnChanges"; frame: TurnChangesFrame }
+  /** Open the right panel on one file: Library or Changes. */
+  | { type: "focusPanelFile"; tab: "library" | "changes"; threadId: string; path: string; snapshotId?: string }
   | {
       type: "hydrate";
       bots: Bot[];
@@ -1237,6 +1247,13 @@ export function reducer(state: AppState, action: Action): AppState {
     }
     case "toolEvent":
       return { ...state, toolEvents: withToolEvent(state.toolEvents, action.threadId, action.event) };
+    case "turnChanges":
+      return { ...state, turnChanges: withTurnChanges(state.turnChanges, action.frame) };
+    case "focusPanelFile": {
+      const focus: PanelFileFocus = { threadId: action.threadId, path: action.path, at: Date.now(), ...(action.snapshotId ? { snapshotId: action.snapshotId } : {}) };
+      const opened = reducer(state, { type: "togglePanel", open: true, tab: action.tab });
+      return action.tab === "library" ? { ...opened, libraryFocus: focus } : { ...opened, changesFocus: focus };
+    }
     case "needsYouHydrated": {
       const needsYou = needsYouFromList(state.needsYou, action.items);
       return needsYou === state.needsYou ? state : { ...state, needsYou };
@@ -2145,6 +2162,9 @@ export const initialState: AppState = {
   thoughts: {},
   presence: {},
   toolEvents: {},
+  libraryFocus: null,
+  changesFocus: null,
+  turnChanges: {},
   needsYou: null,
   backgroundThreadEvents: {},
   loadingOlder: {},
@@ -3640,9 +3660,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (!frame.open) rawDispatch({ type: "needsYouClosed", itemId: frame.itemId });
           void needsYouList();
           break;
-        // No view reads these yet: each lands with the resource it names
-        // (SV-04 turn changes, runs after P2-07 and P2-11).
         case "turn.changes":
+          rawDispatch({ type: "turnChanges", frame });
+          break;
+        // No view reads these yet: each lands with the resource it names
+        // (runs after P2-07 and P2-11).
         case "run.changed":
         case "thread.changed":
         case "card.changed":
