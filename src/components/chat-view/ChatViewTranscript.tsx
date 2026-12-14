@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, useCallback } from "react";
 import { WorkingDots } from "@/components/WorkingIndicator";
 import { TurnPresence } from "../TurnPresence";
 import { LiveTurn } from "../LiveTurn";
@@ -8,7 +8,7 @@ import { localDay } from "@/lib/transcript-derivations";
 import { MessagesList } from "./MessagesList";
 import { EmptyChat } from "./TranscriptRows";
 import { ChatRowsContext } from "./rows";
-import { ToolEventsProvider } from "../ToolEvents";
+import { OpenSavedFileProvider, ToolEventsProvider } from "../ToolEvents";
 import { useThreadToolEvents } from "@/state/resources";
 import type { ChatViewController } from "./useChatViewController";
 
@@ -18,10 +18,12 @@ export function renderChatViewTranscript(s: ChatViewController) {
     live, resolveThoughtAnchorFor, thoughtAnchors, growToEnd, mentionPeers, rows, place, editingId, startEdit,
     cancelEdit, submitEdit, lastUserMessage, toolInFlight, popping, focusAcrossRegroup, presenceVisible,
     busySince, regenerate, scrollRef, transcriptRef, topSentinelRef, windowedMessages, hiddenCount,
-    laterCount, olderPending, showLater, scrollHandlers,
+    laterCount, olderPending, showLater, scrollHandlers, dispatch,
   } = s;
   // Typed tool events (SV-02) turn this thread's tool rows into event lines (UI-13).
   const toolEvents = useThreadToolEvents(bot.threadId);
+  // A saved file's card opens the right panel's Library tab (UI-18).
+  const openSavedFile = useCallback(() => dispatch({ type: "togglePanel", open: true, tab: "library" }), [dispatch]);
   return (
     <div
       ref={scrollRef}
@@ -52,6 +54,7 @@ export function renderChatViewTranscript(s: ChatViewController) {
         {windowedMessages.length === 0 && !bot.busy && <EmptyChat bot={bot} />}
         <ChatRowsContext.Provider value={rows}>
           <ToolEventsProvider events={toolEvents}>
+          <OpenSavedFileProvider value={openSavedFile}>
           <MessagesList
             messages={windowedMessages}
             transcript={messages}
@@ -74,6 +77,7 @@ export function renderChatViewTranscript(s: ChatViewController) {
             onRegenerate={regenerate}
             onReply={selectReply}
           />
+          </OpenSavedFileProvider>
           </ToolEventsProvider>
         </ChatRowsContext.Provider>
         {laterCount > 0 && (

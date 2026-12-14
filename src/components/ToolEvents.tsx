@@ -44,3 +44,11 @@ function pick(index: Index, itemId: string | undefined, turnId: string | undefin
   const matching = turnId ? candidates.filter((event) => !event.turnId || event.turnId === turnId) : candidates;
   return matching.length === 1 ? matching[0] : undefined;
 }
+
+/** Where a saved file's card leads: the right panel's Library tab, in a
+ * bot's conversation (UI-18). Absent in a room, whose cards stay cards. */
+const OpenSavedFileContext = createContext<((path: string) => void) | null>(null);
+export const OpenSavedFileProvider = OpenSavedFileContext.Provider;
+export function useOpenSavedFile(): ((path: string) => void) | null {
+  return useContext(OpenSavedFileContext);
+}

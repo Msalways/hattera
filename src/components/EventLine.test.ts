@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolEvent } from "../../shared/tool-events";
 import type { Message } from "@/state/store";
 import { ToolActivity } from "./ToolActivity";
-import { ToolEventsProvider } from "./ToolEvents";
+import { OpenSavedFileProvider, ToolEventsProvider } from "./ToolEvents";
 import { StatusActivityRow } from "./StatusActivityRow";
 import { CompactionChip } from "./DigestChip";
 
@@ -91,6 +91,19 @@ describe("event lines", () => {
     const card = host.querySelector<HTMLElement>("[data-file-card]")!;
     expect(card.textContent).toContain("boiler-email-draft.txt");
     expect(card.textContent).toContain("12 lines");
+    // In a room there is no Library to open: the card stays a card.
+    expect(card.tagName).toBe("DIV");
+  });
+
+  it("opens a saved file in the Library from a bot's conversation (UI-18)", () => {
+    const saved: ToolEvent = { ...at, id: "f1", type: "file_saved", path: "library/boiler-email-draft.txt", lines: 12, status: "done" };
+    const open = vi.fn();
+    act(() => root.render(createElement(OpenSavedFileProvider, { value: open },
+      createElement(ToolEventsProvider, { events: [saved] }, rowFor(saved, "Write")))));
+    const card = host.querySelector<HTMLButtonElement>("button[data-file-card]")!;
+    expect(card.getAttribute("aria-label")).toBe("Open boiler-email-draft.txt in the Library");
+    act(() => card.click());
+    expect(open).toHaveBeenCalledWith("library/boiler-email-draft.txt");
   });
 });
 

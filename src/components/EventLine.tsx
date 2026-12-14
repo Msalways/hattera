@@ -9,6 +9,7 @@ import { allowedLabel, eventLine } from "@/lib/event-lines";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { DiffPreview } from "./ToolActivity";
+import { useOpenSavedFile } from "./ToolEvents";
 
 const ICONS: Record<ToolEventType, LucideIcon> = {
   read: FileText,
@@ -77,13 +78,22 @@ function Details({ event }: { event: ToolEvent }) {
   }
 }
 
-/** A saved file: a small card with its name, folder and size. */
+/** A saved file: a small card with its name, folder and size. In a bot's
+ * conversation it opens the file in the right panel's Library tab. */
 function FileCard({ event }: { event: ToolEvent & { type: "file_saved" } }) {
+  const openSaved = useOpenSavedFile();
   const parts = event.path.split(/[\\/]/);
   const name = parts.pop() || event.path;
   const folder = parts.join("/");
+  const Card = openSaved ? "button" : "div";
   return (
-    <div data-file-card data-tool-row data-status={event.status} className="flex w-fit max-w-full items-center gap-2.5 rounded-lg border border-hairline/40 bg-panel px-3 py-2 text-[13px]">
+    <Card
+      data-file-card
+      data-tool-row
+      data-status={event.status}
+      {...(openSaved ? { type: "button" as const, onClick: () => openSaved(event.path), "aria-label": t("eventLine.openInLibrary", { name }) } : {})}
+      className={cn("flex w-fit max-w-full items-center gap-2.5 rounded-lg border border-hairline/40 bg-panel px-3 py-2 text-left text-[13px]", openSaved && "hover:bg-raised")}
+    >
       <FileText size={16} aria-hidden="true" className="shrink-0 text-ink-secondary" />
       <span className="flex min-w-0 flex-col">
         <span className="truncate font-medium text-ink" title={event.path}>{t("eventLine.saved", { name })}</span>
@@ -91,7 +101,7 @@ function FileCard({ event }: { event: ToolEvent & { type: "file_saved" } }) {
           {[folder, t(event.lines === 1 ? "eventLine.fileLinesOne" : "eventLine.fileLines", { count: String(event.lines) })].filter(Boolean).join(" · ")}
         </span>
       </span>
-    </div>
+    </Card>
   );
 }
 

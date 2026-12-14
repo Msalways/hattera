@@ -4785,5 +4785,10 @@
   "details.notifications.hint": "Tell me when {name} finishes or needs me.",
   "details.folder": "Folder",
   "details.advanced": "Advanced",
-  "details.advanced.route": "Where the next request goes."
+  "details.advanced.route": "Where the next request goes.",
+  "library.saved": "Saved by {name}",
+  "library.empty": "Files {name} saves in this chat show up here, newest first.",
+  "library.notShared": "Not shared yet",
+  "library.notSharedHint": "{name} saved this file but has not linked it in a reply. Ask {name} to share it to open it here.",
+  "eventLine.openInLibrary": "Open {name} in the Library"
 }
