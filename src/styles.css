@@ -164,6 +164,18 @@
   .mention-editor-mirror { display: none; }
   .mention-editor textarea { color: CanvasText; caret-color: CanvasText; }
 }
+/* C9 touch text fields: iOS Safari zooms the page when a field under 16px
+   takes focus, so on touch screens every text field is at least 16px.
+   Unlayered, so it outranks the text-[13px]-style utilities. The mention
+   mirror follows, or the caret drifts from the painted text. */
+@media (pointer: coarse) {
+  textarea,
+  select,
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"]) {
+    font-size: max(16px, 1em);
+  }
+  .mention-editor-mirror { font-size: 16px; }
+}
 
 /* ─────────────────────────────────────────────────────────────────────────
    SKINS
