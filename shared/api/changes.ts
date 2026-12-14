@@ -1,0 +1,62 @@
+// The Changes tab (SV-04): per turn, the files a turn changed in the
+// thread's project folder, each file's diff, and Undo. Read from the
+// folder's shadow snapshot repo (server/checkpoints.ts), so a change a shell
+// command made is listed when the snapshot saw it; ignored files
+// (dependencies, build output, secrets, media) never are.
+import { z } from "zod";
+import type { TurnFileChange } from "../wire.ts";
+import { turnFileChangeSchema } from "./frames.ts";
+import { route } from "./contract.ts";
+
+/** Why a thread has no Changes: no project folder (it works in its own
+ * private folder), a folder snapshots never cover (home, Desktop, Documents,
+ * Downloads, a filesystem root), or a room. */
+export const CHANGES_UNTRACKED = ["no_project_folder", "protected_folder", "room"] as const;
+export type ChangesUntracked = (typeof CHANGES_UNTRACKED)[number];
+
+export interface ChangesTurn {
+  turnId: string;
+  /** Epoch ms the turn settled. */
+  at: number;
+  files: TurnFileChange[];
+}
+
+export interface ChangesResponse {
+  tracked: boolean;
+  reason?: ChangesUntracked;
+  /** The project folder the paths are relative to. */
+  folder?: string;
+  /** Newest first. */
+  turns: ChangesTurn[];
+}
+
+export interface FileDiffResponse {
+  path: string;
+  diff: string;
+  truncated: boolean;
+  binary: boolean;
+}
+
+export interface UndoRequest {
+  /** One file; leave out to undo the whole turn. */
+  path?: string;
+}
+
+export interface UndoResponse {
+  restored: string[];
+}
+
+const turn: z.ZodType<ChangesTurn> = z.object({ turnId: z.string(), at: z.number(), files: z.array(turnFileChangeSchema) });
+
+export const changesRoutes = {
+  list: route()("GET", "/api/threads/:threadId/changes", z.object({
+    tracked: z.boolean(),
+    reason: z.enum(CHANGES_UNTRACKED).optional(),
+    folder: z.string().optional(),
+    turns: z.array(turn),
+  })),
+  diff: route<undefined, { path: string }>()("GET", "/api/threads/:threadId/changes/:turnId/diff", z.object({
+    path: z.string(), diff: z.string(), truncated: z.boolean(), binary: z.boolean(),
+  })),
+  undo: route<UndoRequest>()("POST", "/api/threads/:threadId/changes/:turnId/undo", z.object({ restored: z.array(z.string()) })),
+} as const;

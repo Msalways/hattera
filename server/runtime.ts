@@ -109,6 +109,8 @@ import { messageFileRoots } from "./message-file.ts";
 import { createFileSnapshotStore } from "./file-snapshots.ts";
 import { createFileShares, readSavedFileEvents, type SavedFileEvent } from "./file-shares.ts";
 import { createMessageFileRoutes } from "./routes/message-files.ts";
+import { createTurnChangesRoutes, turnFileChanges } from "./routes/turn-changes.ts";
+import { createTurnChanges, turnKey } from "./turn-changes.ts";
 import {
   avatarGenerationRequestSchema,
   avatarGenerationStateMatches,
@@ -7740,21 +7742,27 @@ async function scheduleTurnDigest(input: {
     if (!checkpoint) return;
     // A folder-level diff: when a sibling thread of this bot works in the
     // same folder, its edits since this turn's snapshot are listed here too.
+    // The turn's two ends are kept for the Changes tab (server/turn-changes.ts).
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
-    const capture = async () => {
-      return checkpoints.diffWorkingTree(input.botId, checkpoint.cwd, checkpoint.hash, controller.signal);
-    };
-    let files: Awaited<ReturnType<typeof capture>>;
+    let kept: Awaited<ReturnType<typeof checkpoints.captureTurn>>;
     try {
-      files = await Promise.race([
-        capture(),
+      kept = await Promise.race([
+        checkpoints.captureTurn(input.botId, checkpoint.cwd, checkpoint.hash, turnKey(input.threadId, input.turnId), controller.signal),
         new Promise<null>(resolve => { timer = setTimeout(() => { controller.abort(); resolve(null); }, 3_000); }),
       ]);
     } finally {
       clearTimeout(timer!);
     }
-    if (!files || !input.isCurrent() || !store.activePath(input.threadId).some(row => row.id === message.id)) return;
+    if (!kept) return;
+    await turnChanges.record(input.threadId, { turnId: input.turnId, botId: input.botId, cwd: checkpoint.cwd, before: kept.before, after: kept.after, at, files: kept.files });
+    if (kept.files.length) liveFrames.turnChanges({ kind: "turn.changes", threadId: input.threadId, turnId: input.turnId, files: turnFileChanges(kept.files) });
+    const files = {
+      changed: kept.files.filter(file => file.status === "changed").map(file => file.path),
+      added: kept.files.filter(file => file.status === "added").map(file => file.path),
+      deleted: kept.files.filter(file => file.status === "deleted").map(file => file.path),
+    };
+    if (!input.isCurrent() || !store.activePath(input.threadId).some(row => row.id === message.id)) return;
     const withFiles = buildTurnDigest({ ...digest, activities, memory, files });
     store.patchMessage(input.threadId, message.id, { digest: withFiles, text: renderDigest(withFiles) }, { kind: "digest.files", key: `${input.threadId}:${input.turnId}` });
   } catch (error) {
@@ -8794,6 +8802,34 @@ async function localVmInventoryPayload() {
   });
   return { instances, maxInstances: localVmMaxInstances(cfg), available: true, problem: null };
 }
+
+// The Changes tab (SV-04): turns kept in a project folder's shadow repo.
+const turnChanges = createTurnChanges({ dir: join(DATA_DIR, "turn-changes"), dropTurn: checkpoints.dropTurn });
+store.onChange((change) => {
+  if (change.type === "thread.deleted") void turnChanges.dropThread(change.threadId);
+});
+ROUTES.push(createTurnChangesRoutes({
+  folderStatus: (threadId) => {
+    const bot = store.botByThread(threadId);
+    if (!bot) return store.groupByThread(threadId) ? { tracked: false, reason: "room" } : null;
+    // The folder the next turn works in, as the dispatch decides it.
+    const pinned = store.taskByThread(bot.id, threadId)?.cwd;
+    const folder = pinned !== undefined ? pinned : bot.cwd;
+    if (!folder || folder === taskWorkspacePath(bot.id, threadId)) return { tracked: false, reason: "no_project_folder" };
+    if (checkpoints.refusalReason(folder) !== null) return { tracked: false, reason: "protected_folder" };
+    return { tracked: true, folder };
+  },
+  turns: turnChanges,
+  diff: (turn, path) => checkpoints.turnFileDiff(turn.botId, turn.cwd, turn, path),
+  check: (turn, paths) => checkpoints.checkTurnFiles(turn.botId, turn.cwd, turn, paths),
+  restore: (turn, path) => checkpoints.restoreTurnFile(turn.botId, turn.cwd, turn, path),
+  logUndo: (threadId, turn, paths) => {
+    const bot = store.bot(turn.botId);
+    const what = paths.length === 1 ? paths[0]! : `${paths.length} files`;
+    store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `Undid the changes to ${what} from an earlier turn`, ok: true },
+      ...(bot ? { from: { botId: bot.id, name: bot.name, color: bot.color } } : {}) });
+  },
+}));
 
 // Files a conversation shared: copies kept when a reply links a file or a
 // step saves one, so the link keeps opening (server/file-shares.ts).
