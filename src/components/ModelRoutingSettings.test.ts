@@ -48,7 +48,7 @@ const { ModelRoutingSettings } = await import("./ModelRoutingSettings");
 
 const entry = (overrides: Partial<PoolEntry> & Pick<PoolEntry, "instanceId" | "model">): PoolEntry => ({
   variant: "", vendor: "vendor-x", vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "price", check: false, status: "in_pool", place: "host",
-  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, ...overrides,
+  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, ...overrides,
 });
 const role = (overrides: Partial<RolePolicy> & Pick<RolePolicy, "roleId" | "defaultTier">): RolePolicy => ({
   writerClass: "none", allowedTiers: [overrides.defaultTier], highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...overrides,

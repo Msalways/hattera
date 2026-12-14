@@ -21,7 +21,7 @@
 // the same on headroom.
 import type { SelectableInstance } from "../default-model-selection.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
-import { modelPriceOf, type EngineCapability, type ModelPrice, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
+import { modelAuthOf, modelPriceOf, type EngineCapability, type ModelAuth, type ModelPrice, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 
 // ── Inputs ──────────────────────────────────────────────────────────────
 
@@ -65,6 +65,9 @@ export interface ModelFacts {
   contextWindow: number | null;
   /** A run has acknowledged this model (P1-06's engine-reported actual). */
   verified: boolean;
+  /** Whether the model needs a key or sign-in (ModelAuth); null when the
+   * engine's own sign-in covers it. */
+  auth?: ModelAuth | null;
 }
 
 /** Model facts read from the engines' catalogs. `verified` says which
@@ -74,7 +77,7 @@ export function catalogModelFacts(engines: readonly SelectableInstance[], verifi
   return (key) => {
     const option = byId.get(key.instanceId)?.models.options.find((candidate) => candidate.id === key.model);
     if (!option) return null;
-    return { price: modelPriceOf(option.price), contextWindow: option.contextWindow ?? null, verified: verified(key) };
+    return { price: modelPriceOf(option.price), contextWindow: option.contextWindow ?? null, verified: verified(key), auth: modelAuthOf(option.auth) };
   };
 }
 
@@ -116,13 +119,15 @@ export interface RouteConstraints {
    * vendor neutrality. Null or absent when unknown. */
   requesterVendor?: string | null;
   /** What earlier attempts of the same work failed on (P1-16): accounts
-   * that failed on sign-in or startup, entries an account did not know. */
-  avoid?: { accounts?: readonly string[]; entries?: readonly PoolKey[] };
+   * whose engine could not start, accounts that failed on sign-in (only
+   * their models that need a key are ruled out; free ones stay), entries an
+   * account did not know. */
+  avoid?: { accounts?: readonly string[]; keyedAccounts?: readonly string[]; entries?: readonly PoolKey[] };
 }
 
 // ── Outputs ─────────────────────────────────────────────────────────────
 
-export const EXCLUSION_CODES = ["removed", "not-ready", "no-models", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before"] as const;
+export const EXCLUSION_CODES = ["removed", "not-ready", "no-models", "needs-auth", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before"] as const;
 export type ExclusionCode = (typeof EXCLUSION_CODES)[number];
 
 export type HeadroomClass = "ample" | "some" | "unknown" | "low";
@@ -262,6 +267,11 @@ function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, fac
   if (!engine || engine.state !== "ready") return { code: "not-ready", detail: entry.unavailableReason ?? engine?.reason ?? `engine ${entry.instanceId} is not ready` };
   if (engine.catalog?.models === 0) return { code: "no-models", detail: noModelsDetail(engine) };
   if (!entry.available) return { code: "no-models", detail: entry.unavailableReason ?? `engine ${entry.instanceId} does not offer ${entry.model}` };
+  // The engine runs its free models, but this one needs a key or sign-in it
+  // does not have. A run the engine acknowledged on it proves otherwise.
+  if (facts?.auth === "missing" && !facts.verified) {
+    return { code: "needs-auth", detail: "the model needs a key or sign-in the engine does not have; a run that succeeds on it clears this" };
+  }
   const { required } = role;
   if (required.images && engine.images !== true) return { code: "capability", detail: engine.images === null ? "image input is not declared" : "no image input" };
   if (required.minContext !== undefined) {
@@ -287,6 +297,9 @@ function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, fac
     return { code: "approval-incompatible", detail: `the engine has no ${constraints.approvalMode} approval mode` };
   }
   if (constraints.avoid?.accounts?.includes(entry.instanceId)) return { code: "failed-before", detail: "an earlier attempt of this work failed on this account" };
+  if (constraints.avoid?.keyedAccounts?.includes(entry.instanceId) && facts?.auth !== "none") {
+    return { code: "failed-before", detail: "an earlier attempt of this work failed to sign in on this account; only its models that need no key are left" };
+  }
   if (constraints.avoid?.entries?.some((avoided) => sameKey(avoided, entry))) return { code: "failed-before", detail: "an earlier attempt of this work found the account does not know this model" };
   const { refusal } = headroom;
   if (refusal && (refusal.until === null || refusal.until > now)) return { code: "quota-limited", detail: refusalDetail(refusal, headroom.usedPercent) };

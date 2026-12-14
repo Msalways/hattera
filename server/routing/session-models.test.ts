@@ -29,7 +29,7 @@ function open(): { hdb: Hdb; ledger: ModelChangeLedger; sessions: SessionModels 
 
 const entry = (instanceId: string, model: string, tier: string, overrides: Partial<PoolEntry> = {}): PoolEntry => ({
   instanceId, model, variant: "", vendor: `${instanceId}-vendor`, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
-  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, ...overrides,
+  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, ...overrides,
 });
 const capability = (instanceId: string): EngineCapability => ({
   instanceId, driverKind: `${instanceId}-driver`, vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null,

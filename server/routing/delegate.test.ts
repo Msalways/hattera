@@ -29,7 +29,7 @@ function stores(signedOut: string[] = []) {
 
 const entry = (instanceId: string, model: string, overrides: Partial<PoolEntry> = {}): PoolEntry => ({
   instanceId, model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "no_price", check: true,
-  status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, ...overrides,
+  status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, ...overrides,
 });
 const pool = (entries: PoolEntry[]): PoolResponse => ({ version: 1, tiers: ["economy", "standard", "premium"], entries });
 const facts = () => ({ effortLevels: ["low", "high"], variants: ["fast"] });
@@ -79,6 +79,12 @@ describe("selection against the pool (P1-08)", () => {
       expect(lines[0]).toBe("- engine-a · model-1 (standard)");
       expect(lines.some((line) => line.includes("model-gone") || line.includes("model-removed"))).toBe(false);
     }
+  });
+
+  it("refuses a model that needs a key or sign-in its engine does not have (S1 routing)", () => {
+    const checked = checkSelection({ instanceId: "engine-a", model: "keyed" }, undefined, pool([...entries, entry("engine-a", "keyed", { auth: "missing" })]), facts);
+    expect(checked).toMatchObject({ ok: false, error: expect.stringContaining("needs a key or sign-in") });
+    expect(checkSelection({ instanceId: "engine-a", model: "keyed" }, undefined, pool([...entries, entry("engine-a", "keyed", { auth: "present" })]), facts).ok).toBe(true);
   });
 
   it("refuses an effort or variant the engine lacks", () => {

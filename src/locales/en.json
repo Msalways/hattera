@@ -883,6 +883,8 @@
   "settings.routing.pool.unavailable": "Unavailable: {reason}",
   "settings.routing.pool.unavailableNoReason": "Unavailable",
   "settings.routing.pool.thisComputer": "This computer",
+  "settings.routing.pool.needsAuth": "Needs a key or sign-in",
+  "settings.routing.pool.needsAuthHint": "This engine runs some models without a sign-in, but this one needs a key or sign-in it does not have. The lead skips it until you add one, or until a run on it works.",
   "settings.routing.pool.vendorUnknown": "Vendor unknown",
   "settings.routing.pool.vendorByOwner": "{vendor} (set by you)",
   "settings.routing.pool.vendorFromEngine": "The engine reports this vendor.",

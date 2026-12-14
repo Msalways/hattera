@@ -23,6 +23,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { readyToRun, type DefaultSelectionContext, type SelectableInstance } from "../default-model-selection.ts";
+import { modelAuthOf } from "../../shared/routing.ts";
 import type {
   PoolAddedReason,
   PoolEntry,
@@ -66,7 +67,7 @@ export interface PoolStore {
   /** Every entry, with whether it can run now on `engines`. */
   list(engines: readonly SelectableInstance[], context?: PoolContext): PoolResponse;
   /** The stored entry for a key, or null. */
-  get(key: PoolKey): Omit<PoolEntry, "available" | "unavailableReason"> | null;
+  get(key: PoolKey): Omit<PoolEntry, "available" | "unavailableReason" | "auth"> | null;
   /** A selection v1 already used (P1-09's import): added with
    * `added_reason = migration` and the unchecked middle tier when the pool
    * has no entry for it. Returns whether it was added. */
@@ -109,7 +110,7 @@ interface Suggestion {
 
 const keyOf = (instanceId: string, model: string, variant = ""): string => `${instanceId}\u0000${model}\u0000${variant}`;
 
-function toEntry(row: EntryRow): Omit<PoolEntry, "available" | "unavailableReason"> {
+function toEntry(row: EntryRow): Omit<PoolEntry, "available" | "unavailableReason" | "auth"> {
   return {
     instanceId: row.instance_id,
     model: row.model,
@@ -198,6 +199,11 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         .map((option) => ({ key: keyOf(engine.instanceId, option.id), instanceId: engine.instanceId, option })));
   }
 
+  /** The model's sign-in need, as its engine's catalog lists it now. */
+  function authOf(entry: EntryRow, engines: ReadonlyMap<string, SelectableInstance>): PoolEntry["auth"] {
+    return modelAuthOf(engines.get(entry.instance_id)?.models.options.find((option) => option.id === entry.model)?.auth);
+  }
+
   function availability(entry: EntryRow, engines: ReadonlyMap<string, SelectableInstance>, context: PoolContext): { available: boolean; unavailableReason: string | null } {
     const engine = engines.get(entry.instance_id);
     if (!engine) return { available: false, unavailableReason: `engine ${entry.instance_id} is no longer configured` };
@@ -262,7 +268,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
       return {
         version: version(),
         tiers: tiers(),
-        entries: rows().map((entry) => ({ ...toEntry(entry), ...availability(entry, byId, context) })),
+        entries: rows().map((entry) => ({ ...toEntry(entry), ...availability(entry, byId, context), auth: authOf(entry, byId) })),
       };
     },
     get(key) {

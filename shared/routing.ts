@@ -92,6 +92,19 @@ export function modelPriceOf(value: unknown): ModelPrice | null {
     : { basis };
 }
 
+/** Whether one model of an engine can run without a sign-in (per model, for
+ * engines whose catalog mixes free and keyed models): `none` runs with no key
+ * or sign-in at all (a free or local model); `present` needs one and the
+ * engine has it; `missing` needs one the engine does not have, so it waits
+ * as `needs-auth` until a run proves otherwise. Absent (null) when the
+ * engine's own sign-in covers every model, as the engine's state says. */
+export type ModelAuth = "none" | "present" | "missing";
+export const MODEL_AUTH: readonly ModelAuth[] = ["none", "present", "missing"];
+
+export function modelAuthOf(value: unknown): ModelAuth | null {
+  return MODEL_AUTH.includes(value as ModelAuth) ? value as ModelAuth : null;
+}
+
 // ── Model pool (P1-05) ─────────────────────────────────────────────────
 
 /** Why a suggested tier is what it is: a free model, a reported price, or no
@@ -133,6 +146,9 @@ export interface PoolEntry extends PoolKey {
   available: boolean;
   /** Why not, when it is not available. */
   unavailableReason: string | null;
+  /** Whether this model needs a key or sign-in (ModelAuth); null when the
+   * engine's own sign-in covers it or the catalog no longer lists it. */
+  auth: ModelAuth | null;
 }
 
 /** GET /api/routing/pool */

@@ -93,6 +93,7 @@ const poolEntry: z.ZodType<PoolEntry> = z.object({
   updatedAt: z.number(),
   available: z.boolean(),
   unavailableReason: nullable(z.string()),
+  auth: nullable(z.enum(["none", "present", "missing"])),
 });
 const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), tiers: z.array(z.string()), entries: z.array(poolEntry) });
 

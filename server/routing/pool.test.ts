@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { SelectableInstance } from "../default-model-selection.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
-import type { ModelPrice } from "../../shared/routing.ts";
+import type { ModelAuth, ModelPrice } from "../../shared/routing.ts";
 import { createPoolStore, PoolEditError, suggestTiers, type PoolStore } from "./pool.ts";
 
 const opened: Hdb[] = [];
@@ -24,7 +24,7 @@ function openPool(): { hdb: Hdb; pool: PoolStore } {
   return { hdb, pool: createPoolStore(hdb) };
 }
 
-type Model = string | { id: string; price?: ModelPrice; provider?: string; vendor?: string };
+type Model = string | { id: string; price?: ModelPrice; provider?: string; vendor?: string; auth?: ModelAuth };
 
 function engine(instanceId: string, models: Model[], overrides: Partial<SelectableInstance> = {}): SelectableInstance {
   const options = models.map((model) => (typeof model === "string" ? { id: model, label: model } : { label: model.id, ...model }));
@@ -67,6 +67,16 @@ describe("model pool (P1-05)", () => {
     for (const entry of entries.filter((candidate) => candidate.instanceId !== "no-login")) {
       expect(entry).toMatchObject({ tier: "standard", tierSource: "suggested", tierBasis: "no_price", check: true });
     }
+  });
+
+  it("says per entry whether its model needs a key or sign-in, as the engine's catalog does (S1 routing)", () => {
+    const { pool } = openPool();
+    const engines = [engine("mixed", [{ id: "m-free", price: free, auth: "none" }, { id: "m-keyed", auth: "missing" }]), engine("covered", ["c-one"])];
+    pool.sync(engines);
+    const auth = Object.fromEntries(pool.list(engines).entries.map((entry) => [entry.model, entry.auth]));
+    expect(auth).toEqual({ "m-free": "none", "m-keyed": "missing", "c-one": null });
+    // A model the catalog no longer lists says nothing about its sign-in.
+    expect(pool.list([engine("mixed", [{ id: "m-free", price: free, auth: "none" }]), engine("covered", ["c-one"])]).entries.find((entry) => entry.model === "m-keyed")?.auth).toBeNull();
   });
 
   it("does not seed an engine that is not ready, and seeds it once it is", () => {

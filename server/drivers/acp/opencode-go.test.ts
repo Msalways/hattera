@@ -14,6 +14,8 @@ import {
   createOpenCodeDriver,
   describeOpenCodeAccountError,
   discoverOpenCodeModels,
+  openCodeCredentials,
+  openCodeModelAuth,
   openCodeOwnedDirectories,
   openCodeProviderKeysAllowed,
   openMausOwnsWorkingFolder,
@@ -506,6 +508,64 @@ describe("OpenCode catalog", () => {
       vi.unstubAllEnvs();
       setOpenCodeProviderKeyPolicy(() => !cloudHomeConfigured() && !hostedWorkspaceConfigured());
       await removeTempDir(scratch);
+    }
+  });
+});
+
+describe("OpenCode sign-in per model (S1 routing)", () => {
+  const keyEnv = (provider: string) => ({ zen: ["ZEN_KEY"], router: ["ROUTER_KEY"], other: ["OTHER_KEY"], plain: ["PLAIN_KEY"] } as Record<string, string[]>)[provider] ?? [];
+  let scratch = "";
+  afterEach(async () => {
+    if (scratch) await removeTempDir(scratch);
+    scratch = "";
+  });
+  const homeWith = (auth: Record<string, unknown> | null, config: Record<string, unknown> | null) => {
+    scratch = mkdtempSync(join(tmpdir(), "omb-opencode-model-auth-"));
+    if (auth) {
+      mkdirSync(join(scratch, "data", "opencode"), { recursive: true });
+      writeFileSync(join(scratch, "data", "opencode", "auth.json"), JSON.stringify(auth));
+    }
+    if (config) {
+      mkdirSync(join(scratch, "config", "opencode"), { recursive: true });
+      writeFileSync(join(scratch, "config", "opencode", "opencode.json"), JSON.stringify(config));
+    }
+    return { HOME: scratch, USERPROFILE: scratch, XDG_DATA_HOME: join(scratch, "data"), XDG_CONFIG_HOME: join(scratch, "config") };
+  };
+
+  it("finds a provider's credential where OpenCode does: a login, a config apiKey (or the variable it names), or the provider's key variable", () => {
+    const env = { ...homeWith({ zen: { type: "api", key: "k" } }, { provider: { router: { options: { apiKey: "{env:MY_ROUTER}" } }, other: { options: { apiKey: "literal" } }, plain: { options: {} } } }), MY_ROUTER: "set" };
+    const has = openCodeCredentials(env, keyEnv);
+    expect(["zen", "router", "other", "plain", "nobody"].map(has)).toEqual([true, true, true, false, false]);
+    expect(openCodeCredentials({ ...env, MY_ROUTER: "" }, keyEnv)("router")).toBe(false);
+    expect(openCodeCredentials({ ...env, PLAIN_KEY: "x" }, keyEnv)("plain")).toBe(true);
+  });
+
+  it("marks free and local models as needing nothing, keyed ones present or missing by that credential", () => {
+    const env = homeWith({ zen: { type: "oauth", access: "a" } }, null);
+    const options = [
+      { id: "zen/small-free", label: "a", price: { basis: "free" as const } },
+      { id: "zen/paid", label: "b", price: { basis: "metered" as const } },
+      { id: "router/vendor/paid", label: "c" },
+      { id: "local-host/model", label: "d", custom: true },
+    ];
+    expect(openCodeModelAuth(options, env, keyEnv).map((option) => [option.id, option.auth])).toEqual([
+      ["zen/small-free", "none"], ["zen/paid", "present"], ["router/vendor/paid", "missing"], ["local-host/model", "none"],
+    ]);
+  });
+
+  it("carries each model's sign-in need on the instance catalog", async () => {
+    const env = homeWith(null, null);
+    const driver = createOpenCodeDriver(async () => ({ default: "zen/small-free", options: [
+      { id: "zen/small-free", label: "a", price: { basis: "free" } },
+      { id: "zen/paid", label: "b" },
+    ] }));
+    const instance = await driver.create({ instanceId: "opencode-model-auth", displayName: "OpenCode", environment: { ...env, OPENCODE_API_KEY: "" }, enabled: true, config: { cli: FAKE_CLI, fullAuto: false } });
+    try {
+      expect(instance.models.options.map((option) => [option.id, option.auth])).toEqual([["zen/small-free", "none"], ["zen/paid", "missing"]]);
+      // The engine as a whole stays ready: its free models run anonymously.
+      expect((await instance.snapshot()).authenticated).toBe(true);
+    } finally {
+      await instance.dispose();
     }
   });
 });

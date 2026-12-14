@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
-import type { EngineCapability, ModelPrice, PoolEntry, PoolKey, RolePolicy } from "../../shared/routing.ts";
+import type { EngineCapability, ModelAuth, ModelPrice, PoolEntry, PoolKey, RolePolicy } from "../../shared/routing.ts";
 import { createRouteDecisionStore } from "./route-decisions.ts";
 import { candidates, catalogModelFacts, decide, decideAll, UNKNOWN_HEADROOM, type DecideRequest, type Headroom, type ModelFacts, type QuotaHeadroom, type RouterWorld } from "./router.ts";
 
@@ -20,7 +20,7 @@ const TIERS = ["economy", "standard", "premium"];
 function entry(instanceId: string, model: string, vendor: string | null, tier: string, overrides: Partial<PoolEntry> = {}): PoolEntry {
   return {
     instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
-    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, ...overrides,
+    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, ...overrides,
   };
 }
 
@@ -50,6 +50,7 @@ interface WorldSpec {
   verified?: string[];
   contextWindows?: Record<string, number>;
   headroom?: Record<string, Partial<Headroom>>;
+  auth?: Record<string, ModelAuth>;
 }
 
 function world(spec: WorldSpec): RouterWorld {
@@ -64,6 +65,7 @@ function world(spec: WorldSpec): RouterWorld {
       price: spec.prices?.[keyText(key)] ?? subscription,
       contextWindow: spec.contextWindows?.[keyText(key)] ?? null,
       verified: spec.verified?.includes(keyText(key)) ?? false,
+      auth: spec.auth?.[keyText(key)] ?? null,
     }),
     quota,
     now: NOW,
@@ -314,14 +316,48 @@ describe("routing by tier (P1-14)", () => {
   });
 });
 
+describe("sign-in per model (S1 routing)", () => {
+  // One engine whose catalog mixes free and keyed models, beside an engine
+  // whose own sign-in covers every model.
+  const mixed = (verified: string[] = []) => world({
+    entries: [
+      entry("mixed", "free-one", "vendor-a", "standard"),
+      entry("mixed", "keyed-with-key", "vendor-b", "standard"),
+      entry("mixed", "keyed-no-key", "vendor-c", "standard"),
+      entry("signed-in", "covered", "vendor-d", "standard"),
+    ],
+    auth: { "mixed/free-one": "none", "mixed/keyed-with-key": "present", "mixed/keyed-no-key": "missing" },
+    verified,
+  });
+
+  it("a model that needs a key the engine lacks is excluded with needs-auth; the engine's free and keyed-present models stay", () => {
+    const list = candidates(mixed(), role("builder"));
+    expect(list.excluded.map((excluded) => [keyText(excluded.key), excluded.code])).toEqual([["mixed/keyed-no-key", "needs-auth"]]);
+    expect(list.excluded[0]!.detail).toContain("key or sign-in");
+    expect(list.candidates.map((candidate) => keyText(candidate.key)).sort()).toEqual(["mixed/free-one", "mixed/keyed-with-key", "signed-in/covered"]);
+  });
+
+  it("a run that the engine acknowledged on the model proves it can run: it is a candidate again", () => {
+    expect(candidates(mixed(["mixed/keyed-no-key"]), role("builder")).excluded).toEqual([]);
+  });
+
+  it("after a sign-in failure, the account's keyed models are ruled out for the work, never its free ones", () => {
+    const list = candidates(mixed(), role("builder"), {}, { avoid: { keyedAccounts: ["mixed", "signed-in"] } });
+    expect(Object.fromEntries(list.excluded.map((excluded) => [keyText(excluded.key), excluded.code]))).toEqual({
+      "mixed/keyed-with-key": "failed-before", "mixed/keyed-no-key": "needs-auth", "signed-in/covered": "failed-before",
+    });
+    expect(list.candidates.map((candidate) => keyText(candidate.key))).toEqual(["mixed/free-one"]);
+  });
+});
+
 describe("catalog model facts (P1-13)", () => {
   it("reads price and context window from the catalog, unknown when it says nothing", () => {
     const facts = catalogModelFacts([{
       instanceId: "acct-a", driverKind: "acct-a-driver", snapshot: { state: "available", authenticated: true },
-      models: { default: "one", options: [{ id: "one", label: "one", price: metered(1, 2), contextWindow: 64_000 }, { id: "two", label: "two" }] },
+      models: { default: "one", options: [{ id: "one", label: "one", price: metered(1, 2), contextWindow: 64_000, auth: "missing" }, { id: "two", label: "two" }] },
     }], (key) => key.model === "one");
-    expect(facts({ instanceId: "acct-a", model: "one", variant: "" })).toEqual({ price: metered(1, 2), contextWindow: 64_000, verified: true });
-    expect(facts({ instanceId: "acct-a", model: "two", variant: "" })).toEqual({ price: null, contextWindow: null, verified: false });
+    expect(facts({ instanceId: "acct-a", model: "one", variant: "" })).toEqual({ price: metered(1, 2), contextWindow: 64_000, verified: true, auth: "missing" });
+    expect(facts({ instanceId: "acct-a", model: "two", variant: "" })).toEqual({ price: null, contextWindow: null, verified: false, auth: null });
     expect(facts({ instanceId: "acct-b", model: "one", variant: "" })).toBeNull();
   });
 });

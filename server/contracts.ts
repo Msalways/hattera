@@ -542,6 +542,10 @@ export interface ModelCatalog {
     /** What running the model costs, when the engine's catalog says (P1-05
      * suggests a pool tier from it). Absent when the catalog does not say. */
     price?: import("../shared/routing.ts").ModelPrice;
+    /** Whether this model needs a key or sign-in the engine has (per
+     * model, for engines whose catalog mixes free and keyed models). Absent
+     * when the engine's own sign-in covers every model. */
+    auth?: import("../shared/routing.ts").ModelAuth;
   }>;
 }
 

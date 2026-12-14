@@ -144,6 +144,11 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
                           <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-ink-secondary">
                             <VendorField entry={entry} busy={busy} onSave={(vendor) => edit(entry, { vendor })} />
                             <span>{t("settings.routing.pool.thisComputer")}</span>
+                            {entry.auth === "missing" && (
+                              <span data-pool-needs-auth title={t("settings.routing.pool.needsAuthHint")} className="rounded bg-warning/15 px-1.5 text-warning">
+                                {t("settings.routing.pool.needsAuth")}
+                              </span>
+                            )}
                             {entry.tierSource === "suggested" && entry.status === "in_pool" && (
                               <span title={entry.tierBasis === "owner" ? undefined : t(BASIS_KEYS[entry.tierBasis])}
                                 className={cn("rounded px-1.5", entry.check ? "bg-warning/15 text-warning" : "bg-control text-ink-secondary")}>
