@@ -443,6 +443,17 @@ describe("thread control placement", () => {
     fixture.advanced = true;
   });
 
+  it("offers Show tool steps in More, saying whether they are shown (UI-13)", () => {
+    for (const shown of [false, true]) {
+      fixture.showToolCalls = shown;
+      fixture.menus = [];
+      renderToStaticMarkup(createElement(ChatView, { bot }));
+      const item = fixture.menus.find((menu) => menu.ariaLabel === "More")!.items.find((entry) => entry.key === "toolSteps")!;
+      expect(item).toMatchObject({ active: shown, disabled: false });
+    }
+    fixture.showToolCalls = false;
+  });
+
   it("pins the Full access banner only while the conversation runs in Full access", () => {
     const full = { ...bot, busy: false, tasks: [{ ...bot.tasks![0]!, approvalMode: "full" as const }] };
     const markup = renderToStaticMarkup(createElement(ChatView, { bot: full }));

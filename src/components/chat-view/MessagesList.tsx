@@ -247,7 +247,7 @@ export const MessagesList = memo(function MessagesList({
               // the summary of the turn's tool chips: shown under the same setting
               return showToolCalls && !coveredDigests.has(m.id) ? <DigestChip message={m} /> : null;
             case "compaction":
-              return <CompactionChip message={m} />;
+              return <CompactionChip message={m} botName={botName} />;
             case "screen":
               return <ScreenFrame threadId={threadId} message={m} />;
             default: {

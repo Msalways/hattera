@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { useAdvancedMode } from "@/lib/interface-mode";
-import { Bug, Copy, Crown, Download, Gauge, ListChecks, MoreHorizontal, Pin, Route, Search, X } from "lucide-react";
+import { Bug, Copy, Crown, Download, Gauge, ListChecks, MoreHorizontal, Pin, Route, Search, Wrench, X } from "lucide-react";
 import { contextChip, contextDetail, contextShare, costCaption, formatUsd, hasFiniteCost, lastTurnDetail, usageChip, usageDetail } from "@/lib/usage";
-import { type Bot, type Message, type AppState } from "@/state/store";
+import { api, type Bot, type Message, type AppState, type ConfigStatus } from "@/state/store";
+import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { peerLine } from "@/lib/peer-message";
 import { SidebarPopoverMenu, type SidebarMenuItem } from "../SidebarPopoverMenu";
 import { ShortcutHint } from "../ShortcutHint";
@@ -118,8 +119,20 @@ export function ChatHeaderMenu({ bot, messages, findOpen, onFind, routeOpen = fa
   /** Show or hide the request route strip (Advanced, this computer only). */
   onRoute?: () => void;
 }) {
-  const state = useAppSelector((store) => ({ activityOpen: store.activityOpen, inspectorOpen: store.inspectorOpen, instances: store.instances }), shallowEqual);
+  const state = useAppSelector((store) => ({ activityOpen: store.activityOpen, inspectorOpen: store.inspectorOpen, instances: store.instances, config: store.config }), shallowEqual);
   const { dispatch } = useStoreActions();
+  // Tool steps: shown as event lines, or hidden (UI-13 moved the switch here
+  // from Settings). The server keeps the choice for every chat and room.
+  const toolSteps = showToolCallsEnabled(state.config);
+  const [savingToolSteps, setSavingToolSteps] = useState(false);
+  const toggleToolSteps = () => {
+    if (savingToolSteps) return;
+    setSavingToolSteps(true);
+    void api<ConfigStatus>("/api/config", { method: "PATCH", body: JSON.stringify({ features: { showToolCalls: !toolSteps } }) })
+      .then((config) => dispatch({ type: "configStatus", config }))
+      .catch((cause) => dispatch({ type: "error", message: cause instanceof Error ? cause.message : t("settings.toolCalls.error") }))
+      .finally(() => setSavingToolSteps(false));
+  };
   const remoteClient = window.ogb?.remoteClient?.active === true;
   // Simple mode keeps the inspector in sight but locked, so people know where it
   // lives without being handed builder tools by default. Plain Usage stays open.
@@ -155,6 +168,17 @@ export function ChatHeaderMenu({ bot, messages, findOpen, onFind, routeOpen = fa
       icon: <Download size={16} />,
       disabled: !hasMessages,
       onSelect: () => downloadMarkdownTranscript(slugifyTranscriptFilename(bot.name), transcript()),
+    },
+    {
+      key: "toolSteps",
+      label: t("chat.showToolSteps"),
+      icon: <Wrench size={16} />,
+      separatorBefore: true,
+      active: toolSteps,
+      disabled: savingToolSteps,
+      keepOpen: true,
+      trailing: <span className="text-[12px] text-ink-secondary">{t(toolSteps ? "chat.showToolSteps.on" : "chat.showToolSteps.off")}</span>,
+      onSelect: toggleToolSteps,
     },
     ...(usage ? [{
       key: "usage",

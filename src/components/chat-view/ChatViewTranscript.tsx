@@ -7,6 +7,8 @@ import { localDay } from "@/lib/transcript-derivations";
 import { MessagesList } from "./MessagesList";
 import { EmptyChat } from "./TranscriptRows";
 import { ChatRowsContext } from "./rows";
+import { ToolEventsProvider } from "../ToolEvents";
+import { useThreadToolEvents } from "@/state/resources";
 import type { ChatViewController } from "./useChatViewController";
 
 export function renderChatViewTranscript(s: ChatViewController) {
@@ -17,6 +19,8 @@ export function renderChatViewTranscript(s: ChatViewController) {
     busySince, regenerate, scrollRef, transcriptRef, topSentinelRef, windowedMessages, hiddenCount,
     laterCount, olderPending, showLater, scrollHandlers,
   } = s;
+  // Typed tool events (SV-02) turn this thread's tool rows into event lines (UI-13).
+  const toolEvents = useThreadToolEvents(bot.threadId);
   return (
     <div
       ref={scrollRef}
@@ -46,6 +50,7 @@ export function renderChatViewTranscript(s: ChatViewController) {
         ) : null}
         {windowedMessages.length === 0 && !bot.busy && <EmptyChat bot={bot} />}
         <ChatRowsContext.Provider value={rows}>
+          <ToolEventsProvider events={toolEvents}>
           <MessagesList
             messages={windowedMessages}
             transcript={messages}
@@ -68,6 +73,7 @@ export function renderChatViewTranscript(s: ChatViewController) {
             onRegenerate={regenerate}
             onReply={selectReply}
           />
+          </ToolEventsProvider>
         </ChatRowsContext.Provider>
         {laterCount > 0 && (
           <div className="flex justify-center">

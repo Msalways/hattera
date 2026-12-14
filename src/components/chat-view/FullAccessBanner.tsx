@@ -23,10 +23,12 @@ export function FullAccessBanner({ botName, previous, onSwitchBack, disabledReas
   const label = approvalModeOptions().find((option) => option.mode === previous)?.label ?? previous;
   return (
     <div className="w-full px-3 sm:px-5">
+      {/* An opaque ground under the tint: the transcript scrolls under the header. */}
+      <div className="mb-2 rounded-lg bg-panel">
       <div
         role="status"
         data-full-access-banner
-        className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-warning/35 bg-warning/10 px-3 py-2 text-[12.5px] text-ink"
+        className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg border border-warning/35 bg-warning/10 px-3 py-2 text-[12.5px] text-ink"
       >
         <ShieldAlert size={14} aria-hidden="true" className="shrink-0 text-warning" />
         <span className="min-w-0 flex-1">{t("chat.fullAccess.banner", { name: botName })}</span>
@@ -41,6 +43,7 @@ export function FullAccessBanner({ botName, previous, onSwitchBack, disabledReas
             {t("chat.fullAccess.switchBack", { mode: label })}
           </button>
         )}
+      </div>
       </div>
     </div>
   );

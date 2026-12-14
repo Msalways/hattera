@@ -1,6 +1,7 @@
 import { t } from "@/lib/i18n";
 import { ChevronRight } from "lucide-react";
-import { useStore, type Message } from "@/state/store";
+import { type Message } from "@/state/store";
+import { shallowEqual, useAppSelector, useStoreActions } from "@/state/app-store";
 import { BotAvatar } from "../Avatar";
 import { ThreadChip } from "../ThreadChip";
 import { ToolActivity } from "../ToolActivity";
@@ -20,7 +21,8 @@ import { mausColor } from "@/lib/mascot";
  * 1:1 chat shows for the same failure, sign-in card and all, for the engine
  * that member ran on. */
 export function RoomToolChip({ message, roomId }: { message: Message; roomId?: string }) {
-  const { state, dispatch } = useStore();
+  const state = useAppSelector((store) => ({ bots: store.bots, groups: store.groups, instances: store.instances }), shallowEqual);
+  const { dispatch } = useStoreActions();
   const tool = message.tool;
   if (!tool) return null;
   if (message.runCard) return <RoomRunCard message={message} />;
@@ -52,7 +54,7 @@ export function RoomToolChip({ message, roomId }: { message: Message; roomId?: s
       </div>
     );
   }
-  if (!comm) return <ToolActivity tool={tool} />;
+  if (!comm) return <ToolActivity tool={tool} turnId={message.turnId} />;
   return (
     <div className="flex justify-start">
       <div
