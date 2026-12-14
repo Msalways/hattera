@@ -23,7 +23,7 @@ import { LegacyProviderWindows } from "./PlanUsageWindows";
 import { planProviderForInstance } from "./planUsageReport";
 import { usePlanUsageReport } from "./usePlanUsageReport";
 
-function taskUsageForThread(bot: Bot): TaskUsage | undefined {
+export function taskUsageForThread(bot: Bot): TaskUsage | undefined {
   return bot.tasks?.find((task) => task.threadId === bot.threadId)?.usage;
 }
 
@@ -72,7 +72,7 @@ function ContextRing({ share }: { share: ContextShare }) {
   );
 }
 
-function ContextOccupancy({ usage, numbers }: { usage: TaskUsage | undefined; numbers: boolean }) {
+export function ContextOccupancy({ usage, numbers }: { usage: TaskUsage | undefined; numbers: boolean }) {
   const share = usage ? contextShare(usage) : null;
   if (!usage || usage.turns === 0 && usage.input + usage.output === 0) {
     return <p className="text-[13px] leading-relaxed text-ink-secondary">{t("chat.usage.details.noTelemetry")}</p>;
@@ -97,7 +97,7 @@ function ContextOccupancy({ usage, numbers }: { usage: TaskUsage | undefined; nu
   );
 }
 
-function Ledger({ usage, instances, bot }: { usage: TaskUsage | undefined; instances: AppState["instances"]; bot: Bot }) {
+export function Ledger({ usage, instances, bot }: { usage: TaskUsage | undefined; instances: AppState["instances"]; bot: Bot }) {
   if (!usage || usage.turns === 0 && usage.input + usage.output === 0) {
     return <p className="text-[13px] leading-relaxed text-ink-secondary">{t("chat.usage.details.noLedger")}</p>;
   }
@@ -114,7 +114,7 @@ function Ledger({ usage, instances, bot }: { usage: TaskUsage | undefined; insta
   );
 }
 
-function AccountAllowance({ instanceId, instanceName, open }: { instanceId: string | undefined; instanceName: string; open: boolean }) {
+export function AccountAllowance({ instanceId, instanceName, open }: { instanceId: string | undefined; instanceName: string; open: boolean }) {
   const { report, loading, error, now, load } = usePlanUsageReport({ enabled: open });
   const provider = planProviderForInstance(report, instanceId);
   return (
@@ -138,6 +138,35 @@ function AccountAllowance({ instanceId, instanceName, open }: { instanceId: stri
   );
 }
 
+/** The conversation's context, its ledger and the account's allowance: the
+ * usage dialog's body, and the right panel's Details tab reads it too. */
+export function ChatUsageSections({ bot, instances, open = true }: {
+  bot: Bot;
+  instances: AppState["instances"];
+  /** The allowance loads only while shown. */
+  open?: boolean;
+}) {
+  const advanced = useAdvancedMode();
+  const usage = taskUsageForThread(bot);
+  const instanceId = bot.modelSelection.instanceId;
+  const instanceName = instances.find((instance) => instance.instanceId === instanceId)?.displayName ?? instanceId;
+  return (
+    <div className="flex flex-col gap-5">
+      {/* The context meter shows in both modes; its numbers and the token
+          ledger are diagnostics, Advanced only. */}
+      <Section title={t("chat.usage.details.contextOccupancy")}>
+        <ContextOccupancy usage={usage} numbers={advanced} />
+      </Section>
+      {advanced && <Section title={t("chat.usage.details.ledger")}>
+        <Ledger usage={usage} instances={instances} bot={bot} />
+      </Section>}
+      <Section title={t("chat.usage.details.allowance")}>
+        <AccountAllowance instanceId={instanceId} instanceName={instanceName} open={open} />
+      </Section>
+    </div>
+  );
+}
+
 export function ChatUsageDetailsDialog({
   open,
   bot,
@@ -152,9 +181,6 @@ export function ChatUsageDetailsDialog({
   const dialogRef = useRef<HTMLDivElement>(null);
   useModalDialog(dialogRef, onClose);
   const advanced = useAdvancedMode();
-  const usage = taskUsageForThread(bot);
-  const instanceId = bot.modelSelection.instanceId;
-  const instanceName = instances.find((instance) => instance.instanceId === instanceId)?.displayName ?? instanceId;
 
   if (!open || typeof document === "undefined") return null;
 
@@ -177,26 +203,22 @@ export function ChatUsageDetailsDialog({
             <X size={16} />
           </button>
         </div>
-        <div className="flex flex-col gap-5">
-          {/* The context meter shows in both modes; its numbers and the token
-              ledger are diagnostics, Advanced only. */}
-          <Section title={t("chat.usage.details.contextOccupancy")}>
-            <ContextOccupancy usage={usage} numbers={advanced} />
-          </Section>
-          {advanced && <Section title={t("chat.usage.details.ledger")}>
-            <Ledger usage={usage} instances={instances} bot={bot} />
-          </Section>}
-          <Section title={t("chat.usage.details.allowance")}>
-            <AccountAllowance instanceId={instanceId} instanceName={instanceName} open={open} />
-          </Section>
-        </div>
+        <ChatUsageSections bot={bot} instances={instances} open={open} />
       </div>
     </div>,
     document.body,
   );
 }
 
-export function ChatUsageEntry({ bot, instances }: { bot: Bot; instances: AppState["instances"] }) {
+export function ChatUsageEntry({ bot, instances, compact: ring = false, onOpenDetails }: {
+  bot: Bot;
+  instances: AppState["instances"];
+  /** Where the ring leads instead of the usage dialog: the Details tab. */
+  onOpenDetails?: () => void;
+  /** Only the context ring, as a round chip by the message box (UI-12); the
+   * level and figures ride the tooltip and the details it opens. */
+  compact?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const advanced = useAdvancedMode();
   const usage = taskUsageForThread(bot);
@@ -213,6 +235,27 @@ export function ChatUsageEntry({ bot, instances }: { bot: Bot; instances: AppSta
   const labelText = advanced && share ? compact : t("chat.usage.menu");
   const level = contextLevel(share);
 
+  if (ring) {
+    const figure = advanced && share?.percent !== undefined ? t("chat.usage.contextUsed", { percent: String(share.percent) }) : level;
+    // The ring opens the right panel's Details tab, where the context sits
+    // with its actions and the usage (UI-16).
+    return (
+      <>
+        <button
+          type="button"
+          data-testid="chat-usage-entry"
+          data-context-chip
+          onClick={() => (onOpenDetails ? onOpenDetails() : setOpen(true))}
+          className="flex size-8 shrink-0 items-center justify-center rounded-full text-ink-secondary hover:bg-control hover:text-ink"
+          title={figure}
+          aria-label={t("chat.composer.context", { level: figure })}
+        >
+          <ContextRing share={share} />
+        </button>
+        {open && <ChatUsageDetailsDialog open={open} bot={bot} instances={instances} onClose={() => setOpen(false)} />}
+      </>
+    );
+  }
   return (
     <>
       <button

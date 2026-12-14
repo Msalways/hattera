@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Webhook } from "lucide-react";
-import { MESSAGE_ROW, MessageActions, messageActionClass } from "@/components/MessageActions";
+import { ChevronLeft, ChevronRight, Pencil, RefreshCw, Webhook } from "lucide-react";
+import { ACTION_ICON, MESSAGE_ROW, MessageActions, messageActionClass } from "@/components/MessageActions";
 import { useBotMessageMenu, userMessageMenu } from "@/components/message-menu";
 import { useSpeech } from "@/lib/tts/useSpeech";
 import { formatTime, type Message } from "@/state/store";
@@ -16,6 +16,7 @@ import { AttachmentGallery, collectMessageFiles, replyAttachmentGroup, splitMess
 import { SentCitations } from "../CitationUI";
 import { SpeakButton } from "../SpeakButton";
 import { cn } from "@/lib/cn";
+import { focusMessageBox } from "@/lib/message-box-focus";
 import { t } from "@/lib/i18n";
 import { webhookMessageView } from "@/lib/webhook-message";
 import { splitTranscriptAttachments } from "@/lib/composer-attachments";
@@ -26,8 +27,10 @@ import { PeerLabel } from "./TranscriptRows";
 import { USER_COLLAPSE_CHARS, USER_COLLAPSE_LINES, useChatRows } from "./rows";
 
 /** Inline editor a user bubble turns into: the send key sends (forking the
- * conversation), Esc cancels. Any other Enter is a newline, like the composer. */
-function BubbleEditor({
+ * conversation), Esc cancels. Any other Enter is a newline, like the composer.
+ * It scrolls itself into view when it opens (Up arrow can open it far above
+ * the fold), and closing it hands the caret back to the message box. */
+export function BubbleEditor({
   initial,
   onCancel,
   onSubmit,
@@ -39,17 +42,28 @@ function BubbleEditor({
   const [draft, setDraft] = useState(initial);
   const sendKey = useSendKey();
   const ref = useRef<HTMLTextAreaElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    el.focus();
+    el.focus({ preventScroll: true });
     el.setSelectionRange(el.value.length, el.value.length);
+    // the whole box, buttons included, and only as far as needed
+    boxRef.current?.scrollIntoView({ block: "nearest" });
   }, []);
+  // Before the editor unmounts, so focus never falls to the page and on to
+  // the message's Reply button.
+  const cancel = () => {
+    focusMessageBox();
+    onCancel();
+  };
   const submit = () => {
-    if (draft.trim()) onSubmit(draft.trim());
+    if (!draft.trim()) return;
+    focusMessageBox();
+    onSubmit(draft.trim());
   };
   return (
-    <div className="w-full max-w-[min(42rem,78%)] rounded-2xl border border-hairline/40 bg-bubble-user px-4 py-3">
+    <div ref={boxRef} className="w-full max-w-[min(42rem,78%)] rounded-2xl border border-hairline/40 bg-bubble-user px-4 py-3">
       <textarea
         ref={ref}
         dir="auto"
@@ -60,14 +74,14 @@ function BubbleEditor({
             e.preventDefault();
             submit();
           }
-          if (e.key === "Escape") onCancel();
+          if (e.key === "Escape") cancel();
         }}
         rows={Math.min(10, Math.max(2, draft.split("\n").length))}
         className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-ink focus:outline-none"
       />
       <div className="mt-2 flex items-center justify-end gap-2">
         <button
-          onClick={onCancel}
+          onClick={cancel}
           className="rounded-full px-3 py-1 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink"
         >
           {t("common.cancel")}
@@ -144,7 +158,6 @@ export const Bubble = memo(function Bubble({
     canSpeak: message.kind === "text" && !peer,
     viewRaw,
     onToggleRaw: () => setViewRaw((raw) => !raw),
-    onRegenerate: !busy ? onRegenerate : undefined,
     pin: remoteClient ? undefined : {
       pinned,
       onToggle: () => dispatch({ type: "updateTask", botId, threadId, patch: { pinnedMessageId: pinned ? "" : message.id } }),
@@ -206,14 +219,17 @@ export const Bubble = memo(function Bubble({
             side="user"
             menu={userMessageMenu({
               messageId: message.id,
-              // editing rewinds the thread, so it waits for the turn to end,
-              // same rule as the version switcher below
-              onEdit: message.kind === "text" && !webhookView && !hasAttachments && !busy && !message.id.startsWith("optimistic-")
-                ? () => onStartEdit(message.id) : undefined,
               pin: remoteClient ? undefined : { pinned, onToggle: togglePin },
             })}
           >
             <ReplyAction onReply={() => onReply(message)} />
+            {/* editing rewinds the thread, so it waits for the turn to end,
+                same rule as the version switcher below */}
+            {message.kind === "text" && !webhookView && !hasAttachments && !busy && !message.id.startsWith("optimistic-") && (
+              <button type="button" onClick={() => onStartEdit(message.id)} aria-label={t("chat.editMessage")} title={t("chat.editMessage")} className={messageActionClass}>
+                <Pencil {...ACTION_ICON} aria-hidden="true" />
+              </button>
+            )}
             {Boolean(visibleText.trim()) && <CopyButton text={visibleText} className={messageActionClass} />}
           </MessageActions>
         )}
@@ -324,6 +340,12 @@ export const Bubble = memo(function Bubble({
           <MessageActions side="bot" forceOpen={viewRaw || speaking} menu={botMenu}>
             <ReplyAction onReply={() => onReply(message)} />
             {text && <CopyButton text={text} className={messageActionClass} />}
+            {/* the last answer only, and not while a turn runs */}
+            {onRegenerate && !busy && (
+              <button type="button" onClick={onRegenerate} aria-label={t("chat.retry")} title={t("chat.regenerate")} className={messageActionClass}>
+                <RefreshCw {...ACTION_ICON} aria-hidden="true" />
+              </button>
+            )}
             {/* a state the person turned on keeps its switch in view */}
             {text && viewRaw && <RawToggleAction active onToggle={() => setViewRaw(false)} className={messageActionClass} />}
             {text && speaking && (

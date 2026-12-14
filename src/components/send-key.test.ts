@@ -154,9 +154,8 @@ describe.each(SEND_KEYS)("in %s mode", (mode) => {
 
   it("editing a sent message submits on the same key", () => {
     render(createElement(ChatView, { bot: { ...bot, messages: [{ id: "ask", role: "user", kind: "text", at: 1, text: "Try the new model" }] } }));
-    // Edit lives in the row's more menu (#2574).
-    flushSync(() => host.querySelector<HTMLButtonElement>('[data-mid="ask"] button[aria-haspopup="menu"]')!.click());
-    const edit = [...host.querySelectorAll<HTMLButtonElement>('[data-mid="ask"] [role=menuitem]')].find((item) => (item.textContent ?? "").startsWith("Edit"))!;
+    // Edit is the pencil in the row's hover actions (M4; it was in the more menu, #2574).
+    const edit = host.querySelector<HTMLButtonElement>('[data-mid="ask"] [data-testid="message-actions"] > button[aria-label="Edit message"]')!;
     flushSync(() => edit.click());
     const editor = () => host.querySelector<HTMLTextAreaElement>("textarea:not([aria-label])")!;
     expect(editor().value).toBe("Try the new model");
@@ -233,9 +232,12 @@ describe("the send key in hints", () => {
 
     type(textarea(), "");
     render(createElement(Composer, { bot: { ...bot, busy: true, tasks: [{ ...bot.tasks![0]!, busy: true }] } }));
-    expect(textarea().placeholder).toBe("Pepper is working — Ctrl+Enter sends this into the running turn");
+    // the key moves from the short placeholder to its tooltip (C6)
+    expect(textarea().placeholder).toBe("Add to Pepper's current task…");
+    expect(textarea().title).toBe("Pepper is working. Ctrl+Enter sends this into the running turn.");
     render(createElement(Composer, { group: { ...room, busyBotId: "bot" }, members: [{ ...bot, modelSelection: { instanceId: "none", model: "x" } }] }));
-    expect(textarea().placeholder).toBe("Pepper is working — Ctrl+Enter queues your message");
+    expect(textarea().placeholder).toBe("Queue a message for Pepper…");
+    expect(textarea().title).toBe("Pepper is working. Ctrl+Enter queues your message.");
   });
 
   it("names the key in Japanese hints too", () => {
@@ -244,7 +246,9 @@ describe("the send key in hints", () => {
     setLocale("ja");
     try {
       render(createElement(Composer, { bot: { ...bot, busy: true, tasks: [{ ...bot.tasks![0]!, busy: true }] } }));
-      expect(textarea().placeholder).toBe("Pepper が作業中です — Ctrl+Enter で実行中のターンに送ります");
+      // the key is named in the busy tooltip (C6); until it is translated
+      // the tooltip falls back to English
+      expect(textarea().title).toContain("Ctrl+Enter");
     } finally {
       setLocale("en");
     }

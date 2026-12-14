@@ -31,16 +31,18 @@ export function useComputerPanelState(panel: { profileBot: Bot } & ComputerSelec
   const [viewerOpen, setViewerOpen] = useState(false);
   const [error, setError] = useState<Error | string | null>(null);
   const errorText = panelErrorText(error);
-  // Simple mode shows Computer | Browser | Files; Advanced keeps Computer |
-  // Routines | Android | Browser. A view stored by the other mode reads as
-  // the Computer tab instead of an empty pane.
+  // Simple mode shows Computer | Browser | Data; Advanced adds Routines and
+  // Android. A view stored by the other mode reads as the Computer tab
+  // instead of an empty pane.
   const advanced = useAdvancedMode();
   const [storedPanelView, setPanelView] = useState<ComputerPanelView>(() => readComputerPanelView(bot.id));
   const requestedDataResult = state.dataResultFocus?.botId === bot.id ? state.dataResultFocus : undefined;
   const [dataRequest, setDataRequest] = useState<{ id: string; requestId: number }>();
-  const panelView: ComputerPanelView = advanced
-    ? storedPanelView === "files" ? "computer" : storedPanelView
-    : storedPanelView === "routines" || storedPanelView === "android" ? "computer" : storedPanelView;
+  // Files is the right panel's Library tab now (UI-18): a stored Files view
+  // reads as the Computer view in both modes.
+  const panelView: ComputerPanelView = storedPanelView === "files"
+    ? "computer"
+    : !advanced && (storedPanelView === "routines" || storedPanelView === "android") ? "computer" : storedPanelView;
   const androidStatus = useAndroidUsbDevices();
   const androidConnected = androidStatus.devices.length > 0;
   // The server decides what this bot's turns get; this panel only shows it.

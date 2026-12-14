@@ -11,6 +11,8 @@ import { useShowThreads } from "@/lib/thread-preferences";
 import { cn } from "@/lib/cn";
 import type { SearchHit } from "@/lib/search-hit";
 import { landOnSearchHit } from "@/lib/focus-message";
+import { useReturnFocusToMessageBox } from "@/lib/message-box-focus";
+import { SearchHitName, SearchHitSnippet } from "./SearchHitParts";
 
 type PaletteEntry =
   | { kind: "bot"; bot: Bot }
@@ -63,6 +65,8 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   useEffect(() => {
     onOpenChange?.(open);
   }, [onOpenChange, open]);
+  // closing (Esc, a pick, a press outside) hands focus back to the message box
+  useReturnFocusToMessageBox(open);
 
   const q = query.trim().toLowerCase();
 
@@ -238,21 +242,17 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
           )}
           {q &&
             messageHits.map((hit, i) => {
-              const before = hit.snippet.slice(0, hit.matchStart);
-              const match = hit.snippet.slice(hit.matchStart, hit.matchStart + hit.matchLength);
-              const after = hit.snippet.slice(hit.matchStart + hit.matchLength);
               return row(
                 `msg:${hit.threadId}:${hit.messageId}`,
                 messageOffset + i,
                 () => void activate({ kind: "message", hit }),
                 <>
-                  <span className="flex items-center gap-2 truncate text-[13px] font-medium text-ink">
+                  <span className="flex min-w-0 items-center gap-1.5 text-[13px]">
                     <MessageSquare size={13} className="shrink-0 text-ink-secondary" />
-                    {hit.name}
-                    {hit.task ? <span className="font-normal text-ink-secondary"> · {hit.task}</span> : null}
+                    <SearchHitName name={hit.name} task={hit.task} />
                   </span>
                   <span className="line-clamp-2 text-[12.5px] text-ink-secondary">
-                    {before}<mark className="rounded-sm bg-accent/25 px-0.5 text-ink">{match}</mark>{after}
+                    <SearchHitSnippet hit={hit} />
                   </span>
                 </>,
                 true,

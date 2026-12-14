@@ -17,6 +17,7 @@ import { MausAvatar } from "@/components/Avatar";
 import { cn } from "@/lib/cn";
 import type { MausState } from "@/lib/mascot";
 import { reducedMotion } from "@/lib/onboarding";
+import { useReturnFocusToMessageBox } from "@/lib/message-box-focus";
 
 const PAD = 8;
 const RADIUS = 14;
@@ -81,6 +82,8 @@ export function Spotlight({
   onDone: () => void;
 }) {
   const [rect, setRect] = useState<Rect | null>(null);
+  // the tour ends with focus in the message box, not on the page
+  useReturnFocusToMessageBox();
   const [settled, setSettled] = useState(false);
 
   // Follow the anchor: layout, scroll, resize, and the anchor's own size.

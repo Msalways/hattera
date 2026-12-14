@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { initialState, reducer, type AppState, type Bot, type Group } from "@/state/store";
-import { routeForNotification, routeOfState } from "./app-routes";
+import { openRoute, routeForNotification, routeOfState } from "./app-routes";
 
 const scout: Bot = { avatarUrl: null, createdAt: 0,
   id: "scout", threadId: "s1", name: "Scout", title: "", description: "", notifications: true, color: "green", unread: false,
@@ -24,6 +24,23 @@ describe("routeOfState", () => {
     expect(routeOfState({ ...ready, selectedId: "" })).toEqual({ view: { kind: "home" } });
     expect(routeOfState({ ...ready, appSettingsOpen: true, appSettingsSection: "skills" }))
       .toEqual({ view: { kind: "bot", botId: "scout", threadId: "s1" }, settings: "skills" });
+  });
+
+  it("names the right panel's tab while it is open beside a bot", () => {
+    const open = reducer(ready, { type: "togglePanel", open: true, tab: "library" });
+    expect(routeOfState(open)).toEqual({ view: { kind: "bot", botId: "scout", threadId: "s1" }, panel: "library" });
+    expect(routeOfState(reducer(open, { type: "togglePanel", open: false }))).toEqual({ view: { kind: "bot", botId: "scout", threadId: "s1" } });
+    expect(routeOfState({ ...open, selectedId: "standup" })).toEqual({ view: { kind: "room", roomId: "standup", threadId: "r1" } });
+  });
+
+  it("opens the right panel from a route, and leaves it open for a route without one", () => {
+    const dispatched: unknown[] = [];
+    openRoute((action) => dispatched.push(action), ready, { view: { kind: "bot", botId: "scout", threadId: "s1" }, panel: "computer" }, false);
+    expect(dispatched).toContainEqual({ type: "togglePanel", open: true, tab: "computer" });
+    const shown = reducer(ready, { type: "togglePanel", open: true, tab: "details" });
+    dispatched.length = 0;
+    openRoute((action) => dispatched.push(action), shown, { view: { kind: "bot", botId: "scout", threadId: "s2" } }, false);
+    expect(dispatched.some((action) => (action as { type: string }).type === "togglePanel")).toBe(false);
   });
 
   it("waits while a bot's switch is under way", () => {

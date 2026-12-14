@@ -29,3 +29,7 @@ export const SIDEBAR_AND_PANEL_FIT = "(min-width: 1280px)";
 /** Tailwind's md: from here the sidebar sits beside the content instead of
  * waiting behind the menu button as a drawer. */
 export const SIDEBAR_INLINE = "(min-width: 768px)";
+
+/** Tailwind's lg: from here the right panel is a column beside the chat;
+ * narrower, it is a drawer (tablet) or a bottom sheet (phone) over it. */
+export const RIGHT_PANEL_INLINE = "(min-width: 1024px)";

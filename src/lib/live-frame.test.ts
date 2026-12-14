@@ -61,7 +61,7 @@ describe("readServerFrame", () => {
       { kind: "presence.changed", presence: { botId: "bot", state: "idle", since: 1, where: null, last: { ok: true, at: 2 } } },
       { kind: "tool.event", botId: "bot", threadId: "thread", event: edit },
       { kind: "tool.event", botId: "bot", threadId: "thread", event: { id: "tu-2", status: "failed", startedAt: 1, type: "command", command: "pnpm test", exitCode: 1, tail: "1 failed", failureLines: ["FAIL cart"] } },
-      { kind: "turn.changes", threadId: "thread", turnId: "turn", files: [{ path: "a.ts", added: 1, removed: 0, undoable: true }] },
+      { kind: "turn.changes", threadId: "thread", turnId: "turn", files: [{ path: "a.ts", status: "changed", added: 1, removed: 0, binary: false, undoable: true }] },
       { kind: "needs_you.changed", itemId: "i", botId: "bot", open: true },
       { kind: "run.changed", runId: "r", status: "running" },
       { kind: "thread.changed", threadId: "thread" },

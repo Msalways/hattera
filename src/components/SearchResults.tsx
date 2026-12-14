@@ -8,6 +8,7 @@ import { useStore, formatTime } from "@/state/store";
 import { request } from "@/lib/api";
 import { searchRoutes } from "../../shared/api/search";
 import { BotAvatar } from "./Avatar";
+import { SearchHitName, SearchHitSnippet } from "./SearchHitParts";
 import { cn } from "@/lib/cn";
 import type { SearchHit } from "@/lib/search-hit";
 import { landOnSearchHit } from "@/lib/focus-message";
@@ -65,9 +66,6 @@ export function SearchResults({ query, onLanded }: { query: string; onLanded: ()
       {hits && hits.length === 0 && !error && <div className="px-3 py-3 text-[13px] text-ink-secondary">No messages match “{q}”</div>}
       {hits?.map((hit) => {
         const bot = hit.botId ? state.bots.find((b) => b.id === hit.botId) : undefined;
-        const before = hit.snippet.slice(0, hit.matchStart);
-        const match = hit.snippet.slice(hit.matchStart, hit.matchStart + hit.matchLength);
-        const after = hit.snippet.slice(hit.matchStart + hit.matchLength);
         return (
           <button
             key={`${hit.threadId}:${hit.messageId}`}
@@ -81,15 +79,12 @@ export function SearchResults({ query, onLanded }: { query: string; onLanded: ()
             )}
             <span className="min-w-0 flex-1">
               <span className="flex items-baseline gap-1.5 text-[12px] text-ink-secondary">
-                <span className="truncate font-medium text-ink">{hit.from ?? hit.name}</span>
-                {hit.task ? <span className="truncate">· {hit.task}</span> : null}
+                <SearchHitName name={hit.from ?? hit.name} task={hit.task} />
                 <span className="ml-auto shrink-0 tabular-nums">{formatTime(hit.at)}</span>
               </span>
               <span dir="auto" className={cn("mt-0.5 line-clamp-2 text-[12.5px] leading-snug", hit.role === "user" ? "text-ink" : "text-ink-secondary")}>
                 {hit.kind === "activity" && <Wrench size={11} className="mr-1 inline text-ink-secondary" />}
-                {before}
-                <mark className="rounded-sm bg-accent/25 px-0.5 text-ink">{match}</mark>
-                {after}
+                <SearchHitSnippet hit={hit} />
               </span>
               {!hit.onActivePath && (
                 <span className="mt-0.5 flex items-center gap-1 text-[11px] text-ink-secondary">

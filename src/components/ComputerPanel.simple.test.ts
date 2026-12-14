@@ -165,6 +165,9 @@ function render(forBot: Bot, props: { onOpenVmWorkspace?: (botId: string) => voi
   return { html, nodes: all, buttons, button };
 }
 
+/** The Files pane, now the right panel's Library tab (UI-18). */
+const renderFiles = (forBot: Bot) => ({ html: renderToStaticMarkup(createElement(ComputerFilesPane, { bot: forBot })) });
+
 const tabs = (rendered: ReturnType<typeof render>) => {
   const bar = rendered.nodes.find((node) => node.props["data-testid"] === "computer-tabs")!;
   return nodes(bar.props.children).filter((node) => node.type === "button").map((node) => text(node.props.children));
@@ -197,7 +200,7 @@ beforeEach(() => {
 });
 
 describe("Computer panel tabs", () => {
-  it("centres the tabs as a pill with close pinned right, in both modes", () => {
+  it("centres the tabs as a pill, in both modes; the right panel owns the close button", () => {
     for (const advanced of [false, true]) {
       fixture.advanced = advanced;
       fixture.values = [];
@@ -207,14 +210,24 @@ describe("Computer panel tabs", () => {
       const row = rendered.nodes.find((node) => Children.toArray(node.props.children)
         .some((child) => isValidElement(child) && (child as Node).props["data-testid"] === "computer-tabs"))!;
       expect(String(row.props.className).split(" ")).toEqual(expect.arrayContaining(["relative", "flex", "justify-center"]));
-      const close = rendered.nodes.find((node) => node.props["aria-label"] === "Close computer panel")!;
-      expect(String(close.props.className).split(" ")).toEqual(expect.arrayContaining(["absolute", "right-0"]));
+      expect(rendered.nodes.find((node) => node.props["aria-label"] === "Close computer panel")).toBeUndefined();
     }
   });
 
-  it("shows Computer, Browser, Data and Files in Simple mode", () => {
+  it("shows Computer, Browser and Data in Simple mode; Files is the right panel's Library tab", () => {
     fixture.android = true;
-    expect(tabs(render(makeBot()))).toEqual(["Computer", "Browser", "Data", "Files"]);
+    expect(tabs(render(makeBot()))).toEqual(["Computer", "Browser", "Data"]);
+  });
+
+  it("reads a stored Files view as the Computer tab", () => {
+    fixture.view.current = "files";
+    for (const advanced of [false, true]) {
+      fixture.advanced = advanced;
+      fixture.values = [];
+      const rendered = render(makeBot());
+      expect(rendered.html).toContain('data-testid="place-line"');
+      expect(rendered.html).not.toContain('data-testid="computer-files"');
+    }
   });
 
   it("keeps the Advanced tabs unchanged", () => {
@@ -234,17 +247,15 @@ describe("Computer panel tabs", () => {
     expect(rendered.nodes.find((node) => node.props["data-testid"] === "where-works")).toBeDefined();
   });
 
-  it("lists the files this chat changed in the Files tab", () => {
-    fixture.view.current = "files";
+  it("lists the files this chat changed in the Files pane", () => {
     const digest = (files: { added?: string[]; changed?: string[]; deleted?: string[] }) => ({
       id: Math.random().toString(36), role: "assistant", kind: "digest", text: "",
       digest: { files: { added: [], changed: [], deleted: [], ...files } },
     }) as unknown as Message;
-    const rendered = render(makeBot({ messages: [
+    const rendered = renderFiles(makeBot({ messages: [
       digest({ added: ["/Users/me/work/report.md", "/Users/me/work/old.txt"] }),
       digest({ changed: ["/Users/me/work/notes.md"], deleted: ["/Users/me/work/old.txt"] }),
     ] }));
-    expect(rendered.nodes.some((node) => node.type === ComputerFilesPane)).toBe(true);
     expect(rendered.html).toContain("notes.md");
     expect(rendered.html).toContain("report.md");
     expect(rendered.html).not.toContain("old.txt");
@@ -252,14 +263,12 @@ describe("Computer panel tabs", () => {
     expect(rendered.html).toContain("Scout&#x27;s private folder");
   });
 
-  it("explains an empty Files tab", () => {
-    fixture.view.current = "files";
-    expect(render(makeBot()).html).toContain("Files Scout makes or changes in this chat will show up here.");
+  it("explains an empty Files pane", () => {
+    expect(renderFiles(makeBot()).html).toContain("Files Scout makes or changes in this chat will show up here.");
   });
 
   it("shows the selected chat's pinned folder after the bot default changes", () => {
-    fixture.view.current = "files";
-    const rendered = render(makeBot({
+    const rendered = renderFiles(makeBot({
       cwd: "/workspace/new-project",
       tasks: [
         { threadId: "other-thread", title: "Other chat", createdAt: 1, cwd: "/workspace/other-project" },
@@ -275,8 +284,7 @@ describe("Computer panel tabs", () => {
   });
 
   it("keeps showing the pinned private folder after the bot default is cleared", () => {
-    fixture.view.current = "files";
-    const rendered = render(makeBot({ tasks: [
+    const rendered = renderFiles(makeBot({ tasks: [
       { threadId: "thread-scout", title: "Existing chat", createdAt: 1, cwd: "/Users/me/.openmausbot/task-workspaces/scout/thread-scout" },
     ] }));
     expect(rendered.html).toContain('title="/Users/me/.openmausbot/task-workspaces/scout/thread-scout"');
@@ -288,8 +296,7 @@ describe("Computer panel tabs", () => {
   });
 
   it("shows a legacy home-folder pin instead of the new bot default", () => {
-    fixture.view.current = "files";
-    const rendered = render(makeBot({
+    const rendered = renderFiles(makeBot({
       cwd: "/workspace/new-project",
       tasks: [{ threadId: "thread-scout", title: "Legacy chat", createdAt: 1, cwd: null }],
     }));
@@ -300,9 +307,8 @@ describe("Computer panel tabs", () => {
   });
 
   it("uses the bot default until the selected chat has a folder pin", () => {
-    fixture.view.current = "files";
     for (const tasks of [undefined, [{ threadId: "thread-scout", title: "New chat", createdAt: 1 }]]) {
-      const rendered = render(makeBot({ cwd: "/Users/me/new-project", tasks }));
+      const rendered = renderFiles(makeBot({ cwd: "/Users/me/new-project", tasks }));
       expect(rendered.html).toContain('title="/Users/me/new-project"');
       expect(rendered.html).toContain("~/new-project");
       expect(rendered.html).not.toContain("This chat keeps its current folder.");

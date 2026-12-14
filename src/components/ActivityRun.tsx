@@ -5,7 +5,9 @@
 // collapse into one "Read N files" disclosure, which reveals each row. A
 // search hit inside a group opens it.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Check, ChevronRight } from "lucide-react";
+import { Check, ChevronRight, FileText } from "lucide-react";
+import { eventLine } from "@/lib/event-lines";
+import { useToolEventLookup } from "./ToolEvents";
 import type { Message } from "@/state/store";
 import { segmentToolRun } from "@/lib/tool-rows";
 import { t } from "@/lib/i18n";
@@ -13,6 +15,9 @@ import { cn } from "@/lib/cn";
 
 export function ReadGroup({ id, messages, forceOpen = false, renderStep }: { id?: string; messages: Message[]; forceOpen?: boolean; renderStep: (message: Message) => React.ReactNode }) {
   const [open, setOpen] = useState(forceOpen);
+  // With typed events the group names its files ("Read total.ts and
+  // total.test.ts", UI-13); without them it counts the calls.
+  const paths = useReadPaths(messages);
   useEffect(() => {
     if (forceOpen) setOpen(true);
   }, [forceOpen]);
@@ -23,14 +28,13 @@ export function ReadGroup({ id, messages, forceOpen = false, renderStep }: { id?
         data-group-toggle
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
-        className="flex min-h-11 w-full items-center gap-2 rounded-xl border border-hairline/40 bg-panel px-3 py-1.5 text-left text-[13px] text-ink-secondary hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        className="flex min-h-8 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] text-ink-secondary hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
       >
-        <ChevronRight size={13} className={cn("shrink-0 rtl:rotate-180", open && "rotate-90")} aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate">{t("toolRow.readFiles", { count: messages.length })}</span>
-        <span className="flex shrink-0 items-center gap-1.5 text-[12px]">
-          <Check size={13} className="text-success" aria-hidden="true" />
-          <span>{t("toolRow.done")}</span>
-        </span>
+        <FileText size={14} className="shrink-0 opacity-70" aria-hidden="true" />
+        <span className="min-w-0 truncate">{paths ? eventLine({ id: "", startedAt: 0, status: "done", type: "read", paths }).text : t("toolRow.readFiles", { count: messages.length })}</span>
+        <Check size={13} className="shrink-0 text-success" aria-hidden="true" />
+        <span className="sr-only">{t("toolRow.done")}</span>
+        <ChevronRight size={12} className={cn("ml-auto shrink-0 opacity-50 rtl:rotate-180", open && "rotate-90")} aria-hidden="true" />
       </button>
       {open && (
         <div className="flex flex-col gap-1 ps-4">
@@ -41,6 +45,18 @@ export function ReadGroup({ id, messages, forceOpen = false, renderStep }: { id?
       )}
     </div>
   );
+}
+
+/** Every file the group's calls read, when each call has a typed read event. */
+function useReadPaths(messages: readonly Message[]): string[] | null {
+  const lookup = useToolEventLookup();
+  const paths: string[] = [];
+  for (const message of messages) {
+    const event = lookup(message.tool?.itemId, message.turnId);
+    if (event?.type !== "read") return null;
+    paths.push(...event.paths);
+  }
+  return paths.length ? [...new Set(paths)] : null;
 }
 
 export function ActivityRun({

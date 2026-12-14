@@ -72,7 +72,7 @@ export const ActivityChip = memo(function ActivityChip({ message, place = "auto"
       </div>
     );
   }
-  return <ToolActivity tool={tool} place={toolPlace(tool.name, place)} turnState={turnState} />;
+  return <ToolActivity tool={tool} turnId={message.turnId} place={toolPlace(tool.name, place)} turnState={turnState} />;
 });
 
 /** A routine run's receipt. It opens the run's own thread, so it follows

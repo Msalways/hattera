@@ -74,10 +74,9 @@ if (!enabled) console.log("skipping usage details UI: set OMB_UI_E2E=1 to instal
       expect(layout.menu.right).toBeLessThanOrEqual(width);
       expect(layout.threads).toBe(true);
       expect(layout.controls.width).toBeGreaterThan(0);
-      if (layout.row.width < 480) {
-        expect(layout.editor.width).toBeGreaterThanOrEqual(layout.row.width - 1);
-        expect(layout.editor.bottom).toBeLessThanOrEqual(layout.controls.top);
-      }
+      // the editor has its own full row above the chips at every width
+      expect(layout.editor.width).toBeGreaterThanOrEqual(layout.row.width - 1);
+      expect(layout.editor.bottom).toBeLessThanOrEqual(layout.controls.top);
       geometry.push(layout);
       await ui("screenshot", "--out", `${handle.logPath}.header-${width}.png`);
       await ui("press", "--keys", "Escape");

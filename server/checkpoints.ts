@@ -25,10 +25,10 @@
 // snapshot-before-every-turn cadence follows Cline.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, parse, resolve } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 
 import { DATA_DIR } from "./config.ts";
 
@@ -684,5 +684,243 @@ export async function diffWorkingTree(botId: string, cwd: string, fromHash: stri
   } catch (e) {
     if (e instanceof GitTimeoutError && !signal?.aborted) disableFolder(shadow, botId, worktree, e.message);
     return null;
+  }
+}
+
+// ── Kept turns (SV-04: the Changes tab) ──────────────────────────────────
+// A settled turn's folder, as the turn left it, is committed like a
+// snapshot (parented only by the empty base) and kept with its pre-turn
+// commit under refs/omb-turns/<key>/{before,after}. Those refs keep both
+// trees reachable through every later snapshot's collection until
+// dropTurn(), so the Changes tab can show a turn's diff and Undo can put a
+// file back long after the turn's own pin was released. Which turns stay
+// kept, and for how long, is server/turn-changes.ts's policy. These refs
+// are never swept at boot like live pins: a kept turn outlives a restart.
+const TURN_REFS = "refs/omb-turns/";
+function turnRef(key: string, side: "before" | "after"): string {
+  return `${TURN_REFS}${createHash("sha256").update(key).digest("hex").slice(0, 24)}/${side}`;
+}
+
+export interface TurnFileStat {
+  path: string;
+  status: "added" | "changed" | "deleted";
+  added: number;
+  removed: number;
+  binary: boolean;
+}
+
+export interface TurnCapture {
+  before: string;
+  after: string;
+  files: TurnFileStat[];
+}
+
+/** Bytes, not text: a restored file must come back exactly. */
+function runGitBytes(args: string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<Buffer> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    signal?.throwIfAborted();
+    execFile(
+      "git",
+      args,
+      { cwd, env, signal, windowsHide: true, encoding: "buffer", timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        if (err) rejectPromise(gitFailure(args[0]!, err, stderr.toString("utf8"), signal));
+        else resolvePromise(stdout);
+      },
+    );
+  });
+}
+
+/** The work tree's shadow and env for a kept-turn operation, or null when
+ * checkpoints are off for it (the same conditions snapshot() checks). */
+async function keptFolder(botId: string, cwd: string): Promise<{ worktree: string; shadow: string; env: NodeJS.ProcessEnv } | null> {
+  if (disabledBots.has(botId) || !(await gitAvailable()) || refusalReason(cwd) !== null) return null;
+  const folder = folderShadow(botId, cwd);
+  if (folder === null || disabledFolders.has(folder.shadow) || !existsSync(join(folder.shadow, ".git", "HEAD"))) return null;
+  return { ...folder, env: gitEnv(folder.shadow, folder.worktree) };
+}
+
+function parseTurnFiles(nameStatus: string, numstat: string): TurnFileStat[] {
+  const counts = new Map<string, { added: number; removed: number; binary: boolean }>();
+  // -z numstat: "added\tremoved\tpath\0"; binary files count as "-\t-".
+  for (const record of numstat.split("\0")) {
+    const match = /^(\d+|-)\t(\d+|-)\t(.*)$/s.exec(record);
+    if (!match) continue;
+    const binary = match[1] === "-";
+    counts.set(match[3]!, { added: binary ? 0 : Number(match[1]), removed: binary ? 0 : Number(match[2]), binary });
+  }
+  const files: TurnFileStat[] = [];
+  const fields = nameStatus.split("\0").filter((field) => field.length > 0);
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const code = fields[i]!;
+    const path = fields[i + 1]!;
+    const count = counts.get(path) ?? { added: 0, removed: 0, binary: false };
+    files.push({ path, status: code.startsWith("A") ? "added" : code.startsWith("D") ? "deleted" : "changed", ...count });
+  }
+  return files;
+}
+
+/** Commit the folder as the settled turn left it and keep both ends of the
+ * turn under `key`. Null when checkpoints are off for it or git failed; a
+ * failure is handled as diffWorkingTree's is. */
+export async function captureTurn(botId: string, cwd: string, fromHash: string, key: string, signal?: AbortSignal): Promise<TurnCapture | null> {
+  if (signal?.aborted || !COMMIT_HASH.test(fromHash)) return null;
+  if (disabledBots.has(botId) || !(await gitAvailable()) || refusalReason(cwd) !== null) return null;
+  const folder = folderShadow(botId, cwd);
+  if (folder === null || disabledFolders.has(folder.shadow)) return null;
+  const { worktree, shadow } = folder;
+  try {
+    const env = gitEnv(shadow, worktree);
+    const run = serialize(shadow, async () => {
+      const head = await ensureShadow(worktree, env, shadow, signal);
+      await stageWorkTree(worktree, env, signal);
+      const tree = (await runGit(["write-tree"], worktree, env, signal)).trim();
+      const base = head.base ?? (await runGit(["rev-list", "--max-parents=0", "HEAD"], worktree, env, signal)).trim();
+      const after = (await runGit(["commit-tree", tree, "-p", base, "-m", `turn end ${key}`], worktree, env, signal)).trim();
+      await runGit(["update-ref", "--stdin"], worktree, env, signal,
+        `update ${turnRef(key, "before")} ${fromHash}\nupdate ${turnRef(key, "after")} ${after}\n`);
+      const nameStatus = await runGit(["diff", "--name-status", "--no-renames", "-z", fromHash, after], worktree, env, signal);
+      const numstat = await runGit(["diff", "--numstat", "--no-renames", "-z", fromHash, after], worktree, env, signal);
+      return { before: fromHash, after, files: parseTurnFiles(nameStatus, numstat) };
+    });
+    releaseCollection(shadow);
+    return await run;
+  } catch (e) {
+    if (e instanceof GitTimeoutError && !signal?.aborted) disableFolder(shadow, botId, worktree, e.message);
+    return null;
+  }
+}
+
+/** Let a kept turn go: the next collection may reclaim what only it held. */
+export async function dropTurn(botId: string, cwd: string, key: string): Promise<void> {
+  const folder = await keptFolder(botId, cwd);
+  if (!folder) return;
+  try {
+    await serialize(folder.shadow, () => runGit(["update-ref", "--stdin"], folder.worktree, folder.env, undefined,
+      `delete ${turnRef(key, "before")}\ndelete ${turnRef(key, "after")}\n`));
+  } catch (e) {
+    console.warn(`kept turn not released for bot ${botId}: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+/** A diff past this is cut, with `truncated` set. */
+export const TURN_DIFF_MAX_BYTES = 256 * 1024;
+
+/** One file's unified diff between a kept turn's two ends. */
+export async function turnFileDiff(botId: string, cwd: string, turn: { before: string; after: string }, path: string): Promise<{ diff: string; truncated: boolean; binary: boolean } | null> {
+  if (!COMMIT_HASH.test(turn.before) || !COMMIT_HASH.test(turn.after)) return null;
+  const folder = await keptFolder(botId, cwd);
+  if (!folder) return null;
+  try {
+    return await serialize(folder.shadow, async () => {
+      // :(literal) so a file named like a pathspec magic word is just a name.
+      const spec = `:(literal)${path}`;
+      const numstat = await runGit(["diff", "--numstat", "--no-renames", turn.before, turn.after, "--", spec], folder.worktree, folder.env);
+      const binary = numstat.startsWith("-\t-\t");
+      if (binary) return { diff: "", truncated: false, binary: true };
+      const raw = await runGitBytes(["diff", "--no-color", "--no-ext-diff", "--no-renames", "-U3", turn.before, turn.after, "--", spec], folder.worktree, folder.env);
+      const truncated = raw.length > TURN_DIFF_MAX_BYTES;
+      return { diff: raw.subarray(0, TURN_DIFF_MAX_BYTES).toString("utf8"), truncated, binary: false };
+    });
+  } catch {
+    return null;
+  }
+}
+
+export type RestoreOutcome =
+  | { status: "restored" }
+  /** The file is not what the turn left: someone or something changed it since. */
+  | { status: "changed" }
+  | { status: "unavailable"; reason: string };
+
+/** The blob a commit holds at `path`: its mode and id, or null when absent. */
+async function entryAt(folder: { worktree: string; env: NodeJS.ProcessEnv }, commit: string, path: string): Promise<{ mode: string; oid: string } | null> {
+  // ls-tree matches its paths as literal names; keep only the exact entry.
+  const out = await runGit(["ls-tree", "-z", "--full-tree", commit, "--", path], folder.worktree, folder.env);
+  for (const record of out.split("\0")) {
+    const match = /^(\d+) blob ([0-9a-f]{40})\t(.*)$/s.exec(record);
+    if (match && match[3] === path) return { mode: match[1]!, oid: match[2]! };
+  }
+  return null;
+}
+
+/** The work tree's file at `path` as a blob id, or null when there is none.
+ * A link or a folder where the turn left a file never matches. */
+async function currentBlob(folder: { worktree: string; env: NodeJS.ProcessEnv }, path: string): Promise<string | null | "other"> {
+  const absolute = join(folder.worktree, path);
+  let stat;
+  try {
+    stat = lstatSync(absolute);
+  } catch {
+    return null;
+  }
+  if (!stat.isFile()) return "other";
+  return (await runGit(["hash-object", "--", absolute], folder.worktree, folder.env)).trim();
+}
+
+/** A turn-relative path that stays inside the work tree, through no link. */
+function insideWorktree(worktree: string, path: string): boolean {
+  if (!path || isAbsolute(path) || path.split(/[\\/]/).some((part) => part === ".." || part === ".git")) return false;
+  const target = resolve(worktree, path);
+  let parent = resolve(target, "..");
+  while (!existsSync(parent)) parent = resolve(parent, "..");
+  try {
+    const real = realpathSync(parent);
+    const suffix = relative(worktree, real);
+    return suffix === "" || (!suffix.startsWith("..") && !isAbsolute(suffix));
+  } catch {
+    return false;
+  }
+}
+
+/** Is each file still what the turn left? Checked for all before any is
+ * restored, so a whole-turn undo never stops half way. */
+export async function checkTurnFiles(botId: string, cwd: string, turn: { before: string; after: string }, paths: readonly string[]): Promise<Map<string, "same" | "changed"> | null> {
+  if (!COMMIT_HASH.test(turn.before) || !COMMIT_HASH.test(turn.after)) return null;
+  const folder = await keptFolder(botId, cwd);
+  if (!folder) return null;
+  return serialize(folder.shadow, async () => {
+    const out = new Map<string, "same" | "changed">();
+    for (const path of paths) {
+      if (!insideWorktree(folder.worktree, path)) {
+        out.set(path, "changed");
+        continue;
+      }
+      const left = await entryAt(folder, turn.after, path);
+      const now = await currentBlob(folder, path);
+      out.set(path, (left === null ? now === null : now === left.oid) ? "same" : "changed");
+    }
+    return out;
+  });
+}
+
+/** Put one file back as it was before the turn: its bytes and mode, or no
+ * file when the turn added it. Only when the file is still exactly what the
+ * turn left; otherwise "changed", and nothing is touched. */
+export async function restoreTurnFile(botId: string, cwd: string, turn: { before: string; after: string }, path: string): Promise<RestoreOutcome> {
+  if (!COMMIT_HASH.test(turn.before) || !COMMIT_HASH.test(turn.after)) return { status: "unavailable", reason: "not a kept turn" };
+  const folder = await keptFolder(botId, cwd);
+  if (!folder) return { status: "unavailable", reason: "checkpoints are off for this folder" };
+  if (!insideWorktree(folder.worktree, path)) return { status: "unavailable", reason: "the path is outside the folder" };
+  try {
+    return await serialize(folder.shadow, async (): Promise<RestoreOutcome> => {
+      const left = await entryAt(folder, turn.after, path);
+      const now = await currentBlob(folder, path);
+      if (left === null ? now !== null : now !== left.oid) return { status: "changed" };
+      const absolute = join(folder.worktree, path);
+      const was = await entryAt(folder, turn.before, path);
+      if (!was) {
+        rmSync(absolute, { force: true });
+        return { status: "restored" };
+      }
+      const bytes = await runGitBytes(["cat-file", "blob", was.oid], folder.worktree, folder.env);
+      mkdirSync(dirname(absolute), { recursive: true });
+      const temp = `${absolute}.${process.pid}.undo.tmp`;
+      writeFileSync(temp, bytes, { mode: was.mode === "100755" ? 0o755 : 0o644 });
+      renameSync(temp, absolute);
+      return { status: "restored" };
+    });
+  } catch (e) {
+    return { status: "unavailable", reason: e instanceof Error ? e.message : String(e) };
   }
 }

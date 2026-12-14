@@ -40,7 +40,7 @@ function Receipt({ name, running, tone }: { name: string; running: boolean; tone
         "animate-rise flex w-[232px] items-center gap-2.5 rounded-2xl border bg-card px-3 py-2.5 transition-[border-color,box-shadow] duration-500",
         running
           ? "border-hairline/50 shadow-[0_10px_30px_-12px_rgba(0,0,0,0.55)]"
-          : "border-success/35 shadow-[0_14px_36px_-14px_rgba(56,213,145,0.35)]",
+          : "border-success/35 shadow-[0_10px_30px_-12px_rgba(0,0,0,0.55)]",
       )}
     >
       <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-inset">
@@ -117,7 +117,7 @@ export function Automations({ playing, onCue, onEnded, label }: SceneProps) {
               style={{ "--i": i + 1 } as React.CSSProperties}
             >
               <div className={cn("text-[8.5px] font-medium uppercase tracking-[0.14em]", i === 0 ? "text-accent" : "text-ink-secondary")}>{day}</div>
-              <div className={cn("mx-auto mt-0.5 flex size-5 items-center justify-center rounded-full text-[10.5px] font-medium tabular-nums", i === 0 ? "bg-accent text-white shadow-[0_4px_12px_-4px_var(--color-accent)]" : "text-ink")}>
+              <div className={cn("mx-auto mt-0.5 flex size-5 items-center justify-center rounded-full text-[10.5px] font-medium tabular-nums", i === 0 ? "bg-accent text-white" : "text-ink")}>
                 {14 + i}
               </div>
             </div>
@@ -138,7 +138,7 @@ export function Automations({ playing, onCue, onEnded, label }: SceneProps) {
               ))}
               {i === 0 && (
                 <>
-                  {/* the drop target glows while the pointer hovers it */}
+                  {/* the drop target is tinted while the pointer hovers it */}
                   <div
                     className={cn("absolute inset-x-0.5 rounded-md transition-opacity duration-300", pointer ? "opacity-100" : "opacity-0")}
                     style={{ top: ROW + 1, height: ROW - 2, background: "color-mix(in oklab, var(--color-accent) 12%, transparent)", outline: "1px dashed color-mix(in oklab, var(--color-accent) 45%, transparent)", outlineOffset: -1 }}
@@ -163,12 +163,12 @@ export function Automations({ playing, onCue, onEnded, label }: SceneProps) {
               )}
             </div>
           ))}
-          {/* the clock line: eases to 9:00, glowing where it meets the gutter */}
+          {/* the clock line: eases to 9:00, a dot where it meets the gutter */}
           <div
             className="pointer-events-none absolute left-[34px] right-0 z-10 h-px bg-gradient-to-r from-danger via-danger/70 to-danger/20 transition-transform duration-[1100ms] ease-[cubic-bezier(0.77,0,0.175,1)]"
             style={{ top: 6, transform: `translateY(${firing ? ROW - 6 : 0}px)` }}
           >
-            <span className="absolute -left-1 -top-[3px] size-1.5 rounded-full bg-danger shadow-[0_0_8px_2px_rgba(255,86,103,0.45)]" />
+            <span className="absolute -left-1 -top-[3px] size-1.5 rounded-full bg-danger" />
           </div>
         </div>
       </div>
@@ -200,7 +200,7 @@ export function Automations({ playing, onCue, onEnded, label }: SceneProps) {
           <Zap
             size={15}
             fill="currentColor"
-            className={cn("text-warning drop-shadow-[0_0_6px_rgba(255,152,0,0.55)]", hookDone ? "opacity-0 transition-opacity duration-300" : "animate-bolt")}
+            className={cn("text-warning", hookDone ? "opacity-0 transition-opacity duration-300" : "animate-bolt")}
           />
         </div>
       )}

@@ -39,6 +39,7 @@ import { PhoneBeat } from "./beats/PhoneBeat";
 import { QuietButton } from "./beats/shared";
 import { withViewTransition } from "./view-transition";
 import { ProgressDots } from "./ProgressDots";
+import { useReturnFocusToMessageBox } from "@/lib/message-box-focus";
 import { FeatureReel } from "./reel/FeatureReel";
 
 /** The guide's resting face per beat; beats may override it as they learn
@@ -120,6 +121,8 @@ export function WelcomeFlow({
   const [motion, setMotion] = useState<{ kind: Motion; key: number }>({ kind: "blink", key: 0 });
   const cardRef = useRef<HTMLDivElement>(null);
   const finishing = useRef(false);
+  // finishing or skipping the welcome leaves the caret in the message box
+  useReturnFocusToMessageBox(!embedded);
 
   const bump = useCallback((kind: Motion) => setMotion((m) => ({ kind, key: m.key + 1 })), []);
 

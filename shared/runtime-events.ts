@@ -40,6 +40,12 @@ export interface RuntimeEventBase {
   synthetic?: boolean;
 }
 
+/** Text the provider's own client wrote instead of the model (an API error
+ * it reports as a reply): RuntimeEventBase.synthetic. */
+export function fromProviderClient(event: Pick<RuntimeEventBase, "synthetic">): boolean {
+  return event.synthetic === true;
+}
+
 /** `engine`: the engine's own message named the model. `switch_ack`: the
  * engine accepted an explicit model switch without echoing the model, which
  * is then the id that was sent. `requested`: no engine answer; `model` is a

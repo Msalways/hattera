@@ -227,9 +227,15 @@ describe("v2 live frames (UI-06)", () => {
     expect(seen.toolEvents.thread!.map((event) => [event.id, event.status])).toEqual([["tu-1", "failed"], ["tu-2", "running"]]);
   });
 
+  it("keep a thread's turn changes for the Changes tab, a turn's later frame replacing its earlier one", async () => {
+    const file = { path: "a.ts", status: "changed" as const, added: 1, removed: 0, binary: false, undoable: true };
+    await send({ kind: "turn.changes", threadId: "thread", turnId: "turn", files: [file] });
+    await send({ kind: "turn.changes", threadId: "thread", turnId: "turn", files: [file, { ...file, path: "b.ts" }] });
+    expect(seen.turnChanges.thread!.map((frame) => [frame.turnId, frame.files.length])).toEqual([["turn", 2]]);
+  });
+
   it("accept the frames no view reads yet without changing the state", async () => {
     const before = seen;
-    await send({ kind: "turn.changes", threadId: "thread", turnId: "turn", files: [] });
     await send({ kind: "run.changed", runId: "run", status: "running" });
     await send({ kind: "health.changed", component: "spine", status: "ok" });
     expect(seen).toBe(before);

@@ -159,6 +159,11 @@ posixOnly("work digest e2e (every fake engine)", () => {
     await waitFor(async () => (await getBot(created.id)).messages.some((m: Msg) => m.kind === "digest"), "digest with files");
     const digest: Msg = (await getBot(created.id)).messages.find((m: Msg) => m.kind === "digest");
     expect(digest.digest?.files?.added).toEqual(["retry.ts"]);
+    // The Changes tab keeps the turn: its file, and its diff (SV-04).
+    const changes = (await api("GET", `/api/threads/${created.threadId}/changes`)).body;
+    expect(changes).toMatchObject({ tracked: true, turns: [{ turnId: digest.digest!.turnId, files: [{ path: "retry.ts", status: "added", added: 1, undoable: true }] }] });
+    const diff = (await api("GET", `/api/threads/${created.threadId}/changes/${digest.digest!.turnId}/diff?path=retry.ts`)).body;
+    expect(diff.diff).toContain("+export const RETRY_LIMIT = 5;");
 
     // switch engines: the echoing instance replays the thread, digest included
     expect((await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "echo", model: "fake-model" } })).status).toBe(200);

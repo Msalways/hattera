@@ -1,0 +1,145 @@
+// The Changes tab's routes (SV-04) over a real shadow repo: a fixture turn's
+// edit with its diff, Undo that restores and Undo that refuses, and the
+// retention that lets old turns go.
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
+
+import type { ChangesResponse, FileDiffResponse } from "../../shared/api/changes.ts";
+import * as checkpoints from "../checkpoints.ts";
+import { json, readBody } from "../harness/http.ts";
+import { requiredScope, type RequestAuth } from "../request-auth.ts";
+import { removeTempDir } from "../testing/cleanup.ts";
+import { createTurnChanges, turnKey, type KeptTurn } from "../turn-changes.ts";
+import { createTurnChangesRoutes } from "./turn-changes.ts";
+import { dispatchRoutes } from "./table.ts";
+
+const scratch: string[] = [];
+const servers: Server[] = [];
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((server) => new Promise((done) => server.close(done))));
+});
+afterAll(async () => {
+  for (const dir of scratch) await removeTempDir(dir);
+});
+const temp = (prefix: string) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  scratch.push(dir);
+  return dir;
+};
+let seq = 0;
+
+async function fixture(keep?: number) {
+  const cwd = temp("omb-changes-ws-");
+  const bot = `changes-bot-${++seq}`;
+  const turns = createTurnChanges({ dir: temp("omb-changes-data-"), dropTurn: checkpoints.dropTurn, ...(keep ? { keep } : {}) });
+  const undone: string[][] = [];
+  const routes = [createTurnChangesRoutes({
+    folderStatus: (threadId) => threadId === "thread" ? { tracked: true, folder: cwd } : threadId === "private" ? { tracked: false, reason: "no_project_folder" } : null,
+    turns,
+    diff: (turn, path) => checkpoints.turnFileDiff(turn.botId, turn.cwd, turn, path),
+    check: (turn, paths) => checkpoints.checkTurnFiles(turn.botId, turn.cwd, turn, paths),
+    restore: (turn, path) => checkpoints.restoreTurnFile(turn.botId, turn.cwd, turn, path),
+    logUndo: (_threadId, _turn, paths) => undone.push([...paths]),
+  })];
+  const auth = { kind: "loopback", scopes: ["admin"] } as unknown as RequestAuth;
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const handled = await dispatchRoutes(routes, { req, res, url, path: url.pathname, method: req.method ?? "GET", auth, json, readBody });
+    if (!handled) json(res, 404, { from: "inline routes" });
+  });
+  servers.push(server);
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  /** One settled turn, recorded as the digest does. */
+  const runTurn = async (turnId: string, edit: () => void, at = Date.now()) => {
+    const before = await checkpoints.snapshot(bot, cwd, `turn ${turnId}`, undefined, { pin: turnId });
+    edit();
+    const kept = await checkpoints.captureTurn(bot, cwd, before!, turnKey("thread", turnId));
+    await checkpoints.release(bot, cwd, turnId);
+    const turn: KeptTurn = { turnId, botId: bot, cwd, before: kept!.before, after: kept!.after, at, files: kept!.files };
+    await turns.record("thread", turn);
+    return turn;
+  };
+  const get = async <T>(path: string) => { const r = await fetch(base + path); return { status: r.status, body: await r.json() as T }; };
+  const undo = async (turnId: string, body: unknown = {}) => {
+    const r = await fetch(`${base}/api/threads/thread/changes/${turnId}/undo`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    return { status: r.status, body: await r.json() as Record<string, unknown> };
+  };
+  return { cwd, bot, turns, runTurn, get, undo, undone };
+}
+
+describe("Changes routes", () => {
+  it("are admin scope: a diff shows contents and Undo writes files", () => {
+    expect(requiredScope("GET", "/api/threads/t/changes")).toBe("admin");
+    expect(requiredScope("GET", "/api/threads/t/changes/turn/diff")).toBe("admin");
+    expect(requiredScope("POST", "/api/threads/t/changes/turn/undo")).toBe("admin");
+  });
+
+  it("show a fixture turn's edit with the right diff", async () => {
+    const f = await fixture();
+    writeFileSync(join(f.cwd, "app.ts"), "export const a = 1;\nexport const b = 2;\n");
+    await f.runTurn("turn-1", () => writeFileSync(join(f.cwd, "app.ts"), "export const a = 1;\nexport const b = 20;\n"));
+    const list = await f.get<ChangesResponse>("/api/threads/thread/changes");
+    expect(list.body).toMatchObject({ tracked: true, folder: f.cwd, turns: [{ turnId: "turn-1", files: [{ path: "app.ts", status: "changed", added: 1, removed: 1, binary: false, undoable: true }] }] });
+    const diff = await f.get<FileDiffResponse>("/api/threads/thread/changes/turn-1/diff?path=app.ts");
+    expect(diff.status).toBe(200);
+    expect(diff.body.diff).toContain("-export const b = 2;\n+export const b = 20;");
+    expect((await f.get("/api/threads/thread/changes/turn-1/diff?path=other.ts")).status).toBe(404);
+  });
+
+  it("say why a thread without a project folder has no changes", async () => {
+    const f = await fixture();
+    expect((await f.get<ChangesResponse>("/api/threads/private/changes")).body).toEqual({ tracked: false, reason: "no_project_folder", turns: [] });
+    expect((await f.get("/api/threads/nobody/changes")).status).toBe(404);
+  });
+
+  it("undo restores one file, and the whole turn, and log it", async () => {
+    const f = await fixture();
+    writeFileSync(join(f.cwd, "a.txt"), "a1\n");
+    writeFileSync(join(f.cwd, "b.txt"), "b1\n");
+    await f.runTurn("turn-1", () => {
+      writeFileSync(join(f.cwd, "a.txt"), "a2\n");
+      writeFileSync(join(f.cwd, "b.txt"), "b2\n");
+      writeFileSync(join(f.cwd, "c.txt"), "new\n");
+    });
+    expect(await f.undo("turn-1", { path: "a.txt" })).toEqual({ status: 200, body: { restored: ["a.txt"] } });
+    expect(readFileSync(join(f.cwd, "a.txt"), "utf8")).toBe("a1\n");
+    // a.txt is no longer what the turn left: the whole turn now refuses.
+    const refused = await f.undo("turn-1");
+    expect(refused).toMatchObject({ status: 409, body: { code: "changed_since", error: "changed since; open in Changes", changed: ["a.txt"] } });
+    expect(readFileSync(join(f.cwd, "b.txt"), "utf8")).toBe("b2\n");
+    expect(f.undone).toEqual([["a.txt"]]);
+  });
+
+  it("undo refuses a file changed after the turn, and touches nothing", async () => {
+    const f = await fixture();
+    writeFileSync(join(f.cwd, "a.txt"), "before\n");
+    writeFileSync(join(f.cwd, "b.txt"), "before\n");
+    await f.runTurn("turn-1", () => {
+      writeFileSync(join(f.cwd, "a.txt"), "turn\n");
+      writeFileSync(join(f.cwd, "b.txt"), "turn\n");
+    });
+    writeFileSync(join(f.cwd, "b.txt"), "person\n");
+    expect((await f.undo("turn-1", { path: "b.txt" })).status).toBe(409);
+    const whole = await f.undo("turn-1");
+    expect(whole).toMatchObject({ status: 409, body: { changed: ["b.txt"] } });
+    expect(readFileSync(join(f.cwd, "a.txt"), "utf8")).toBe("turn\n");
+    expect(readFileSync(join(f.cwd, "b.txt"), "utf8")).toBe("person\n");
+    expect(f.undone).toEqual([]);
+    expect((await f.undo("turn-1", { path: "../outside" })).status).toBe(404);
+  });
+
+  it("keep the newest turns and let older ones go, with their diff", async () => {
+    const f = await fixture(2);
+    writeFileSync(join(f.cwd, "a.txt"), "0\n");
+    for (let turn = 1; turn <= 3; turn += 1) await f.runTurn(`turn-${turn}`, () => writeFileSync(join(f.cwd, "a.txt"), `${turn}\n`), turn);
+    await f.runTurn("turn-quiet", () => {}, 4);
+    const list = await f.get<ChangesResponse>("/api/threads/thread/changes");
+    expect(list.body.turns.map((turn) => turn.turnId)).toEqual(["turn-3", "turn-2"]);
+    expect(await f.get("/api/threads/thread/changes/turn-1/diff?path=a.txt")).toMatchObject({ status: 404, body: { code: "turn_gone" } });
+  });
+});

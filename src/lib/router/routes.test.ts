@@ -14,6 +14,8 @@ describe("route table", () => {
     ["/team-map", { view: { kind: "team-map" } }],
     ["/bot/scout/thread/qa-245?settings=engines", { view: { kind: "bot", botId: "scout", threadId: "qa-245" }, settings: "engines" }],
     ["/routines?settings=routing", { view: { kind: "routines" }, settings: "routing" }],
+    ["/bot/scout/thread/qa-245?panel=library", { view: { kind: "bot", botId: "scout", threadId: "qa-245" }, panel: "library" }],
+    ["/bot/scout?settings=engines&panel=computer", { view: { kind: "bot", botId: "scout" }, settings: "engines", panel: "computer" }],
   ];
 
   it.each(cases)("reads %s and writes it back the same", (url, route) => {
@@ -43,6 +45,14 @@ describe("route table", () => {
   it("drops a Settings section it does not know, keeping the view", () => {
     expect(parseRoute("/team-map", "?settings=nope")).toEqual({ view: { kind: "team-map" } });
     expect(parseRoute("/team-map", "?settings=")).toEqual({ view: { kind: "team-map" } });
+  });
+
+  it("opens the right panel on a tab only beside a bot's conversation", () => {
+    expect(parseRoute("/bot/scout", "?panel=details")).toEqual({ view: { kind: "bot", botId: "scout" }, panel: "details" });
+    expect(parseRoute("/bot/scout", "?panel=nope")).toEqual({ view: { kind: "bot", botId: "scout" } });
+    expect(parseRoute("/team-map", "?panel=details")).toEqual({ view: { kind: "team-map" } });
+    expect(parseRoute("/room/standup", "?panel=library")).toEqual({ view: { kind: "room", roomId: "standup" } });
+    expect(sameRoute({ view: { kind: "bot", botId: "a" }, panel: "details" }, { view: { kind: "bot", botId: "a" } })).toBe(false);
   });
 
   it("ignores other query parameters: one-shot desktop requests are not routes", () => {

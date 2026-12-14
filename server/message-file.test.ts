@@ -65,6 +65,43 @@ describe("message-linked files", () => {
     })[0]).toBe("/current/project");
   });
 
+  it("opens a file another conversation of the same bot saved, through the bot's thread folders", async () => {
+    const threads = join(workspace, "task-workspaces", "bot");
+    mkdirSync(join(threads, "thread-a"), { recursive: true });
+    mkdirSync(join(threads, "thread-b"), { recursive: true });
+    writeFileSync(join(threads, "thread-a", "plan.md"), "# plan");
+    const rootsForB = messageFileRoots({
+      senderWorkspace: join(workspace, "workspaces", "bot"),
+      attachments: join(workspace, "attachments"),
+      pinnedCwd: join(threads, "thread-b"),
+      threadFolders: threads,
+    });
+    const opened = await openMessageFile(join(threads, "thread-a", "plan.md"), rootsForB);
+    expect(opened.name).toBe("plan.md");
+    await opened.handle.close();
+    // A conversation kept to its own folder (a Cloud guest's) does not reach it.
+    const guestRoots = messageFileRoots({
+      senderWorkspace: join(workspace, "workspaces", "bot"),
+      attachments: join(workspace, "attachments"),
+      pinnedCwd: join(threads, "thread-b"),
+      threadFolders: join(threads, "thread-b"),
+    });
+    await expect(openMessageFile(join(threads, "thread-a", "plan.md"), guestRoots)).rejects.toMatchObject({ code: "outside_workspace" });
+    // Thread folders never widen to what lies beside them.
+    writeFileSync(join(workspace, "task-workspaces", "secret.txt"), "no");
+    await expect(openMessageFile(join(workspace, "task-workspaces", "secret.txt"), rootsForB)).rejects.toMatchObject({ code: "outside_workspace" });
+  });
+
+  it("gives a legacy conversation pinned to no folder its thread folders, never the home folder", () => {
+    expect(messageFileRoots({
+      senderWorkspace: "/app/workspace",
+      attachments: "/app/attachments",
+      pinnedCwd: null,
+      configuredCwd: "/later/project",
+      threadFolders: "/app/task-workspaces/bot",
+    })).toEqual(["/app/workspace", "/app/task-workspaces/bot", "/app/attachments"]);
+  });
+
   it("matches Unix, Windows, and UNC links independently of the server OS", () => {
     expect(messageReferencesFile(
       "[Open the notes](file:///Users/milind/Project/release%20notes.md)",

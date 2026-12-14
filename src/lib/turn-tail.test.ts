@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Message } from "@/state/store";
-import { awaitedMemberId, showWorkingDots } from "./turn-tail";
+import { awaitedMemberId, sendAwaitingTurn, showWorkingDots } from "./turn-tail";
 
 const msg = (m: Partial<Message>): Message => ({ id: "m1", role: "bot", kind: "text", at: 1, ...m });
 
@@ -57,5 +57,20 @@ describe("awaitedMemberId", () => {
     expect(awaitedMemberId(true, null, msg({ from: { botId: "b", name: "B", color: "blue" } }))).toBeUndefined();
     expect(awaitedMemberId(true, null, msg({ kind: "goal.run" }))).toBeUndefined();
     expect(awaitedMemberId(true, null, undefined)).toBeUndefined();
+  });
+});
+
+describe("sendAwaitingTurn", () => {
+  it("is true while the newest user message is still the optimistic row", () => {
+    expect(sendAwaitingTurn([msg({}), msg({ id: "optimistic-a", role: "user" })])).toBe(true);
+    // a tool row or notice after it does not hide it
+    expect(sendAwaitingTurn([msg({ id: "optimistic-a", role: "user" }), msg({ id: "n", kind: "activity" })])).toBe(true);
+  });
+
+  it("is false once the server has the message, or with nothing sent", () => {
+    expect(sendAwaitingTurn([msg({ id: "u1", role: "user" })])).toBe(false);
+    expect(sendAwaitingTurn([msg({ id: "optimistic-a", role: "user" }), msg({ id: "u2", role: "user" })])).toBe(false);
+    expect(sendAwaitingTurn([msg({})])).toBe(false);
+    expect(sendAwaitingTurn([])).toBe(false);
   });
 });

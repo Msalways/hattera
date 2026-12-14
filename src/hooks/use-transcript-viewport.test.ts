@@ -217,6 +217,19 @@ describe("transcript viewport", () => {
     expect(scroller.scrollTop).toBe(reading);
   });
 
+  it("stops following while the person edits a message, so the edit box is not pulled back to the end", () => {
+    // C15: opening the edit box changes the rows' height; a following pane
+    // re-pinned to the bottom and scrolled the box away again.
+    const view = mount({ messages: rows(30), holdStill: false });
+    expect(view.current.following).toBe(true);
+    view.rerender({ holdStill: true });
+    expect(view.current.following).toBe(false);
+    scroller.scrollTop = 100;
+    scroller.extra = 120;
+    view.rerender({ pinOn: [true] });
+    expect(scroller.scrollTop).toBe(100);
+  });
+
   it("treats scrollbar grabs, scroll keys and a dragging finger as leaving the bottom", () => {
     const view = mount({ messages: rows(30) });
     view.act(() =>
