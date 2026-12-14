@@ -2,7 +2,8 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import {
-  BROWSER_SIGN_IN_FAILED, previewBrowserSignIn, readSessionState, SERVICE_TRUST_REASON, takeBrowserSignInFromLocation, takePairingCodeFromLocation, takeInvitedEmailFromLocation,
+  newAttemptId, previewBrowserSignIn, readSessionState, SERVICE_TRUST_REASON, signInWithBrowserGrant,
+  takeBrowserSignInFromLocation, takePairingCodeFromLocation, takeInvitedEmailFromLocation,
 } from "./lib/session";
 import { bootstrapBrand } from "./lib/brand";
 import { applySkin, readSkin } from "./lib/skins";
@@ -42,7 +43,16 @@ async function chooseRoot(): Promise<React.ReactNode> {
     const signIn = takeBrowserSignInFromLocation();
     if (signIn) {
       const preview = await previewBrowserSignIn(signIn);
-      return preview ? <BrowserSignInPage credential={signIn} owner={preview.owner} /> : <PairPage initialCode={null} reason={BROWSER_SIGN_IN_FAILED} />;
+      if (!preview) return <PairPage initialCode={null} signInFailed />;
+      if (preview.owner !== null) return <BrowserSignInPage credential={signIn} owner={preview.owner} />;
+      // This computer's own link, made by the terminal that runs Hattera:
+      // there is no one else's account to confirm, so it signs in at once.
+      const signedIn = await signInWithBrowserGrant(signIn, newAttemptId());
+      if (signedIn.ok) {
+        location.replace("/");
+        return null;
+      }
+      return <PairPage initialCode={null} signInFailed />;
     }
     return <PairPage initialCode={takePairingCodeFromLocation()} initialEmail={takeInvitedEmailFromLocation()} />;
   }

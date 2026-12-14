@@ -29,7 +29,7 @@ import { freePortBlock, withFreeSignInPort } from "./testing/ports.ts";
 import { openSse } from "./testing/sse.ts";
 import { FILE_MAX_BYTES, IMAGE_MAX_BYTES } from "./attachments.ts";
 import { computerPrompt, SIGN_IN_PROMPT } from "./system-prompt.ts";
-import { WIDEN_NEEDS_PERSON } from "./request-auth.ts";
+import { WIDEN_NEEDS_PERSON_CODE } from "./request-auth.ts";
 import {
   PHONE_SECRET_INFO,
   phoneSecretAAD,
@@ -7435,7 +7435,10 @@ describe("harness HTTP API", () => {
       // sends) proves nothing (fbe5fbb9).
       const unproven = await api("PATCH", `/api/bots/${bot.id}`, { approvalMode: "auto" });
       expect(unproven.status).toBe(409);
-      expect(unproven.body.error).toBe(WIDEN_NEEDS_PERSON);
+      // The refusal names the bot at work and says how to sign this browser in.
+      expect(unproven.body).toMatchObject({ code: WIDEN_NEEDS_PERSON_CODE, workingBots: [bot.name] });
+      expect(unproven.body.error).toContain(`${bot.name} is working`);
+      expect(unproven.body.error).toContain("hattera open");
       const stored = (await api("GET", "/api/bots?messages=0")).body.bots.find(
         (candidate: { id: string }) => candidate.id === bot.id,
       );

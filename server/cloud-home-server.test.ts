@@ -196,8 +196,10 @@ async function mintBrowserSignIn(owner = "ada@example.test"): Promise<string> {
   return granted.body.credential as string;
 }
 /** The web page's own requests (src/lib/session.ts): what it shows first, then Continue. */
-const browserRequest = (body: Record<string, unknown>, cookie?: string) => fetch(`${base}/api/auth/pair`, { method: "POST", headers: {
-  host: HOST, "x-forwarded-for": "203.0.113.9", "x-forwarded-proto": "https", "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body) });
+// As a browser sends it from the Cloud's own page: with that page's Origin.
+// (fetch sends its own Host, so the page's origin is the edge's scheme and that host.)
+const browserRequest = (body: Record<string, unknown>, cookie?: string, origin: string | null = `https://${new URL(base).host}`) => fetch(`${base}/api/auth/pair`, { method: "POST", headers: {
+  host: HOST, "x-forwarded-for": "203.0.113.9", "x-forwarded-proto": "https", "content-type": "application/json", ...(origin ? { origin } : {}), ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body) });
 
 it("signs a browser in from the Cloud page's \"Use in your browser\" into an owner's session, once, and never logs it", async () => {
   const credential = await mintBrowserSignIn();
@@ -205,6 +207,10 @@ it("signs a browser in from the Cloud page's \"Use in your browser\" into an own
   expect((await api("POST", "/api/auth/pair", { remote: true, body: { code: credential } })).status).toBe(401);
   expect((await api("POST", "/api/pair", { remote: true, body: { credential } })).status).toBe(401);
   expect((await api("POST", "/api/auth/pair", { remote: true, body: { code: credential, browser: true } })).status).toBe(400);
+  // Redeemed only from the Cloud's own page: another site's, or a client that says neither, gets nothing and leaves it open.
+  const attemptId = randomBytes(12).toString("base64url");
+  expect((await browserRequest({ code: credential, label: "x", cookie: true, browser: true, attemptId }, undefined, null)).status).toBe(403);
+  expect((await browserRequest({ code: credential, label: "x", cookie: true, browser: true, attemptId }, undefined, "https://evil.example")).status).toBe(403);
   // Before anything is redeemed the page shows whose Cloud this is; looking redeems nothing.
   for (let i = 0; i < 2; i++) {
     const preview = await browserRequest({ code: credential, browser: true, preview: true });

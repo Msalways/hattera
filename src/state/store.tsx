@@ -42,6 +42,7 @@ import { useShowThreads } from "@/lib/thread-preferences";
 import { speaker } from "@/lib/tts";
 import { roleProfilePatch, type BotRole } from "@/lib/bot-roles";
 import { t } from "@/lib/i18n";
+import { errorText } from "@/lib/widen-refusal";
 import { botStatePatch, createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
 import { useChatErrorClear } from "./chat-error";
 import { createAppStore, fixedSource, StateSourceContext, StoreActionsContext, type StoreActions } from "./app-store";
@@ -2551,7 +2552,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           rawDispatch({ type: "botPatched", bot: withTaskWrites({ ...bot, ...optimisticOverlay }) });
         },
         onError: (error) => {
-          rawDispatch({ type: "error", message: error.message });
+          rawDispatch({ type: "error", message: errorText(error) });
         },
       }),
     [],
@@ -2570,7 +2571,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const olderPagesInFlight = new Set<string>();
     let creatingBot = false;
     const showError = (e: unknown) => {
-      rawDispatch({ type: "error", message: e instanceof Error ? e.message : String(e) });
+      rawDispatch({ type: "error", message: errorText(e) });
     };
     /** Where a card action's message lives, and the card on it. A card asked
      * inside a room belongs to the room's list, never to one member's. */
@@ -2640,7 +2641,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             });
           } catch (error) {
             if (mode !== undefined && live) {
-              setLevelChangeNotice(threadId, { status: "failed", requested: mode, error: error instanceof Error ? error.message : String(error), at: Date.now() });
+              setLevelChangeNotice(threadId, { status: "failed", requested: mode, error: errorText(error), at: Date.now() });
             }
             throw error;
           }

@@ -8,7 +8,7 @@
 import type { RequestAuth } from "../request-auth.ts";
 import type { BotRecord, GroupRecord } from "../store.ts";
 import type { WireBot, WireGroup } from "../../shared/wire.ts";
-import { WIDEN_NEEDS_PERSON } from "../request-auth.ts";
+import { widenNeedsPerson } from "../request-auth.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface LeadReviewRouteDeps {
@@ -19,6 +19,8 @@ export interface LeadReviewRouteDeps {
   publicGroup(group: GroupRecord): WireGroup;
   publicBot(bot: BotRecord): WireBot;
   widenRefused(auth: RequestAuth): boolean;
+  /** Who is working, named when a widening is refused. */
+  workingBots(): string[];
   /** On a Cloud home, the refusal for anyone but its owner; null elsewhere. */
   cloudRefusal(auth: RequestAuth): string | null;
 }
@@ -43,7 +45,7 @@ export function createLeadReviewRoutes(deps: LeadReviewRouteDeps): RouteHandler 
     if (typeof on !== "boolean") return json(res, 400, { error: "on must be true or false" });
     const cloud = deps.cloudRefusal(auth);
     if (cloud) return json(res, 403, { error: cloud });
-    if (on && target.leadReview === false && deps.widenRefused(auth)) return json(res, 409, { error: WIDEN_NEEDS_PERSON });
+    if (on && target.leadReview === false && deps.widenRefused(auth)) return json(res, 409, widenNeedsPerson(deps.workingBots()));
     if (kind === "groups") {
       const group = deps.setGroup(id, on);
       return group ? json(res, 200, { group: deps.publicGroup(group) }) : json(res, 404, { error: "no such room" });

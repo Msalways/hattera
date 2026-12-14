@@ -91,7 +91,8 @@ describe("the switch", () => {
     expect(refused).toMatchObject({ ok: false, status: 400 });
     expect(h.raisedBots).toEqual([]);
     expect(h.settings().on).toBe(false);
-    expect(h.service.set({ on: true, acknowledgeLocalAuto: true, widenRefused: true })).toMatchObject({ ok: false, status: 409 });
+    expect(h.service.set({ on: true, acknowledgeLocalAuto: true, widenRefused: true, workingBots: ["Pip"] }))
+      .toMatchObject({ ok: false, status: 409, code: "widen_needs_person", workingBots: ["Pip"], error: expect.stringMatching(/^Pip is working/) });
     expect(h.raisedBots).toEqual([]);
 
     expect(h.service.set({ on: true, acknowledgeLocalAuto: true, widenRefused: false }).ok).toBe(true);

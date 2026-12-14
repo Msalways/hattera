@@ -61,6 +61,9 @@ describe("the OMB Cloud page's \"Use in your browser\" link", () => {
     expect(await previewBrowserSignIn(credential, server(200, { owner: "ada@example.test", expiresAt: 1 }))).toEqual({ owner: "ada@example.test" });
     expect(requests).toEqual([{ path: "/api/auth/pair", body: { code: credential, browser: true, preview: true } }]);
     expect(await previewBrowserSignIn(credential, server(401, { error: "expired" }))).toBeNull();
+    // This computer's own link (hattera serve, hattera open) names no account.
+    expect(await previewBrowserSignIn(credential, server(200, { owner: null, expiresAt: 1 }))).toEqual({ owner: null });
+    expect(await previewBrowserSignIn(credential, server(401, { owner: null }))).toBeNull();
     expect(await previewBrowserSignIn(credential, server(200, { owner: "" }))).toBeNull();
     expect(await previewBrowserSignIn(credential, server(200, { owner: 7 }))).toBeNull();
     expect(await previewBrowserSignIn(credential, (async () => { throw new Error("offline"); }) as unknown as typeof fetch)).toBeNull();
