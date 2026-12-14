@@ -13,6 +13,15 @@ function touchScreen(win: Window): boolean {
   return Boolean(win.matchMedia?.("(hover: none) and (pointer: coarse)").matches);
 }
 
+/** Focus the open chat's message box now, caret at the end (not on touch screens). */
+export function focusMessageBox(win: Window = window): void {
+  if (touchScreen(win)) return;
+  const box = win.document.querySelector<HTMLTextAreaElement>(`textarea[${MESSAGE_BOX_ATTRIBUTE}]:not(:disabled)`);
+  if (!box) return;
+  box.focus();
+  box.setSelectionRange(box.value.length, box.value.length);
+}
+
 /**
  * Focus the open chat's message box, caret at the end, when focus has
  * fallen to the page. Anything that already holds focus (another dialog that
@@ -24,11 +33,7 @@ export function returnFocusToMessageBox(win: Window = window): void {
     const doc = win.document;
     const active = doc.activeElement;
     if (active && active !== doc.body && active !== doc.documentElement) return;
-    if (touchScreen(win)) return;
-    const box = doc.querySelector<HTMLTextAreaElement>(`textarea[${MESSAGE_BOX_ATTRIBUTE}]:not(:disabled)`);
-    if (!box) return;
-    box.focus();
-    box.setSelectionRange(box.value.length, box.value.length);
+    focusMessageBox(win);
   });
 }
 

@@ -91,6 +91,8 @@ export function useChatViewController(profile: Bot) {
   const lastRunStep = recordedRun.at(-1);
   const showRunCard = useShowRunCard();
 
+  // one message at a time may be in edit mode
+  const [editingId, setEditingId] = useState<string | null>(null);
   // Only a tail of the thread mounts; everything derived below (lastBotTextId,
   // lastUserMessage, working dots) stays computed from the FULL list.
   const {
@@ -112,6 +114,7 @@ export function useChatViewController(profile: Bot) {
     messages,
     pinOn: [bot.busy, composerDock.pad],
     hasMore: bot.hasMore,
+    holdStill: editingId !== null,
   });
 
   const lastBotTextId = useMemo(
@@ -176,8 +179,6 @@ export function useChatViewController(profile: Bot) {
   // Where this conversation works, for the place icon on screen and page tools.
   const place = effectivePlace(bot, bot.tasks?.find((task) => task.threadId === bot.threadId));
 
-  // one message at a time may be in edit mode
-  const [editingId, setEditingId] = useState<string | null>(null);
   useEffect(() => setEditingId(null), [bot.id, bot.threadId]);
   // stable handler identities — MessagesList is memo'd on them
   const startEdit = useCallback((id: string) => setEditingId(id), []);

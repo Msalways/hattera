@@ -35,6 +35,7 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
   pinOn,
   transcriptShown = true,
   hasMore = false,
+  holdStill = false,
 }: {
   /** The bot or room. Opening another conversation — another owner, or
    * another thread of this owner — re-arms bottom-follow. */
@@ -49,6 +50,10 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
   transcriptShown?: boolean;
   /** True when older messages remain on the server before messages[0]. */
   hasMore?: boolean;
+  /** True while the person works inside the transcript (editing a message):
+   * the pane stops following the bottom, so a row growing or a new row does
+   * not scroll their place away. Scrolling back to the end re-arms it. */
+  holdStill?: boolean;
 }) {
   const state = useAppSelector((store) => ({ focusMessage: store.focusMessage, loadingOlder: store.loadingOlder }), shallowEqual);
   const { dispatch } = useStoreActions();
@@ -115,6 +120,12 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
     setFollow(next);
   }, []);
   useBottomFollowResize(scrollRef, transcriptRef, followRef, transcriptShown ? transcriptKey : null);
+
+  // Before the browser reports the edit box's new size, so the resize
+  // observer above does not pin the pane back to the end.
+  useLayoutEffect(() => {
+    if (holdStill) setBottomFollow(false);
+  }, [holdStill, setBottomFollow]);
 
   // A thread switch keeps the same owner, so the key is the transcript.
   // The search-focus effect below still turns follow off for a jump.
