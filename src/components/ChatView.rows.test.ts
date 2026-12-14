@@ -202,6 +202,17 @@ describe("chat transcript rows", () => {
     expect(await regenerate()).toEqual(["m5"]);
   });
 
+  it("offers no Retry on a greeting, where there is nothing to ask again", async () => {
+    const saved = state;
+    const greeting = message("g0", undefined, { text: "Hi, I'm Pepper." });
+    state = { ...state, bots: state.bots.map((bot) => bot.id === "pepper" ? { ...bot, messages: [greeting], activeLeafId: greeting.id } : bot) };
+    await draw();
+    expect(document.querySelector('[data-mid="g0"]')).not.toBeNull();
+    expect(rowButtons(t("chat.retry"))).toEqual([]);
+    state = saved;
+    await draw();
+  });
+
   it("offers Edit in the hover row of the person's messages, not in the menu", async () => {
     expect(rowButtons(t("chat.editMessage"))).toEqual(["m0", "m3", "m6"]);
     expect(await menusWith(t("chat.editMessage"))).toEqual([]);

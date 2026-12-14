@@ -267,9 +267,10 @@ export const MessagesList = memo(function MessagesList({
                   onStartEdit={onStartEdit}
                   onCancelEdit={onCancelEdit}
                   onSubmitEdit={onSubmitEdit}
-                  // only the last answer offers Regenerate; the others keep
-                  // their props when this callback changes
-                  onRegenerate={m.id === lastBotTextId ? onRegenerate : undefined}
+                  // only the last answer offers Retry, and only when there is
+                  // a question of yours to ask again (a greeting has none);
+                  // the others keep their props when this callback changes
+                  onRegenerate={m.id === lastBotTextId && canRetryLast ? onRegenerate : undefined}
                   replyTarget={lookups.replyTarget(m)}
                   onReply={onReply}
                 />
