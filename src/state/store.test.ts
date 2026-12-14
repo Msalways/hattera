@@ -2511,6 +2511,11 @@ describe("conversation model variant discoveries", () => {
     return next;
   };
 
+  it("never streams an engine's own API-error text as a live reply (M6)", () => {
+    const delta: RuntimeEvent = { ...base(), eventId: "first-error", type: "content.delta", streamKind: "assistant_text", delta: "API Error: 529 Overloaded.", synthetic: true };
+    expect(liveTurnFrameAction(delta)).toBeNull();
+  });
+
   it("routes deltas to the live turn only, and still folds model-variant frames", () => {
     let state = applyFrame(start(), { ...base(), type: "turn.started" });
     for (const streamKind of ["assistant_text", "reasoning_text"] as const) {

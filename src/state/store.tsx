@@ -2489,6 +2489,9 @@ export function liveTurnFrameActionFor(event: RuntimeEvent, lastEventId: string 
 }
 
 export function liveTurnFrameAction(event: RuntimeEvent, cursor?: LiveCursor): Action | null {
+  // An engine's own API-error text is stored as a failed-turn row, never
+  // drawn as a reply, so it does not stream as one either.
+  if (event.type === "content.delta" && event.synthetic) return null;
   return event.type === "content.delta" ||
     event.type === "turn.started" ||
     event.type === "turn.completed" ||

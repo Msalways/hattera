@@ -12,7 +12,10 @@ describe("plainErrorLine", () => {
     ["413 Payload Too Large", "That's too large to send."],
     ["429 Too Many Requests", "Too many requests right now. Wait a moment, then try again."],
     ['API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}', "The service is busy right now. Try again in a moment."],
-    ["API Error: 529 Overloaded. This is a server-side issue, usually temporary.", "Overloaded. This is a server-side issue, usually temporary."],
+    // an overload says only "busy, try again": the engine's own words name
+    // nothing a person can act on, and stay under Details
+    ["API Error: 529 Overloaded. This is a server-side issue, usually temporary.", "The service is busy right now. Try again in a moment."],
+    ["API Error: 503 Service Unavailable. Please retry later.", "The service is busy right now. Try again in a moment."],
     ["API Error: 400 Claude Code 2.1.268 does not support this model; version 2.1.280 or newer is required.", "Claude Code 2.1.268 does not support this model; version 2.1.280 or newer is required."],
     ["OpenRouter HTTP 404: model qwen-9 not found", "model qwen-9 not found"],
     ["HTTP 503", "The service is busy right now. Try again in a moment."],

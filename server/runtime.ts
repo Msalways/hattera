@@ -9091,6 +9091,12 @@ bus.subscribe((event: RuntimeEvent) => {
       break;
     case "item.completed":
       if (event.itemType === "assistant_text") {
+        // An engine's own report of an API error ("API Error: 529 …") is a
+        // failed turn, not the model's reply: the same row as runtime.error.
+        if (event.synthetic && errorTranscript(event.text).kind === "error") {
+          pushMessage({ role: "bot", kind: "activity", tool: failedTurnTool(event.text), turnId: event.turnId });
+          break;
+        }
         // kept so "finished" can say what it finished with, rather than
         // just that something ended. A client abort stores no reply text.
         pushAssistantText(event.text, event.turnId);
