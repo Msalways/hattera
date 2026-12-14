@@ -1597,6 +1597,8 @@
   "chat.spoiler.show": "Show hidden text",
   "chat.spoiler.hide": "Hide this text again",
   "chat.spoiler.hideShort": "Hide",
+  "chat.footnotes": "Notes",
+  "chat.footnoteBack": "Back to reference {n}",
   "chat.turnStopped": "Stopped",
   "chat.error.signedOut": "{name} isn't signed in yet. Sign in below, then send your message again.",
   "chat.error.details": "Details",

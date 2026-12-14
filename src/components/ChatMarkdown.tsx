@@ -12,7 +12,7 @@
 // exception: fenced blocks and inline spans pin dir="ltr" and isolate
 // themselves, so a snippet never reorders and never scrambles the RTL
 // sentence holding it.
-import { createContext, memo, use, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { createContext, memo, use, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { HighlighterCore } from "shiki/core";
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -1053,6 +1053,26 @@ function MarkdownLink({ href, children, ...rest }: { href?: string; children?: R
     const copy = delivered && Object.hasOwn(delivered, fileName(localPath)) ? delivered[fileName(localPath)] : undefined;
     return <LocalFileLink filePath={copy ?? localPath} name={copy ? fileName(localPath) : undefined} message={message}>{children}</LocalFileLink>;
   }
+  // a footnote reference or its back link: stay on the page, scroll the
+  // target into view without touching the address (the app routes on it)
+  if (href?.startsWith("#")) {
+    return (
+      <a
+        href={href}
+        dir="auto"
+        aria-label={typeof props["aria-label"] === "string" ? props["aria-label"] : undefined}
+        aria-describedby={typeof props["aria-describedby"] === "string" ? props["aria-describedby"] : undefined}
+        id={typeof props.id === "string" ? props.id : undefined}
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById(decodeURIComponent(href.slice(1)))?.scrollIntoView({ block: "nearest" });
+        }}
+        className={LINK_CLASS}
+      >
+        {children}
+      </a>
+    );
+  }
   if (!href || !/^https?:\/\//i.test(href)) {
     return (
       <a href={href} target="_blank" rel="noreferrer" dir="auto" className={LINK_CLASS}>
@@ -1158,6 +1178,12 @@ const MARKDOWN_COMPONENTS: Components = {
   hr() {
     return <hr className="border-hairline/40" />;
   },
+  // GFM footnotes: a quiet list under the reply, not a second heading
+  section({ node: _node, children, ...rest }) {
+    const props = rest as Record<string, unknown>;
+    if (props["data-footnotes"] === undefined) return <section>{children}</section>;
+    return <section data-footnotes className="mt-3 border-t border-hairline/30 pt-2 text-[13px] text-ink-secondary">{children}</section>;
+  },
 };
 
 // A thread link only ever comes from a "#Title" run or a canonical
@@ -1206,12 +1232,23 @@ function ChatMarkdownComponent({ text, message, mentionPeers = NO_MENTION_PEERS,
     };
   }, [needsMath]);
   const mathPlugin = needsMath && katexReady ? katexPlugin : null;
+  // Footnote ids are per message: two replies with a [^1] each must not
+  // share an id, or a reference would jump to the other reply's note.
+  const noteScope = useId().replace(/[^\w-]/g, "");
+  const remarkRehypeOptions = useMemo(() => ({
+    clobberPrefix: `note-${noteScope}-`,
+    footnoteLabel: t("chat.footnotes"),
+    footnoteLabelTagName: "span",
+    footnoteLabelProperties: { className: ["sr-only"] },
+    footnoteBackLabel: (index: number) => t("chat.footnoteBack", { n: index + 1 }),
+  }), [noteScope]);
   return (
     <MessageScopeContext.Provider value={{ message, imageOffsets, threads, currentBotId, delivered }}>
       <div className="chat-md min-w-0 [&>*+*]:mt-2">
         <Markdown
           remarkPlugins={[remarkGfm, remarkMath, remarkWindowsPathDestinations, unwrapLinkedImages, remarkGithubRefs, remarkSpoilers, [remarkMentions, { peers: mentionPeers, everyone }], remarkThreadRefs(threads, currentBotId)]}
           rehypePlugins={mathPlugin ? [mathPlugin] : []}
+          remarkRehypeOptions={remarkRehypeOptions}
           urlTransform={chatUrlTransform}
           components={portable ? PORTABLE_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS}
         >

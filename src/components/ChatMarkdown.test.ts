@@ -70,6 +70,41 @@ describe("strikethrough and spoilers", () => {
   });
 });
 
+describe("footnotes", () => {
+  const html = (text: string) => renderToStaticMarkup(createElement(ChatMarkdown, { text }));
+  const note = "The parser handles it[^1].\n\n[^1]: Since version 2.";
+
+  it("links a reference to its note inside the page, never a new tab", () => {
+    const out = html(note);
+    const ref = /<sup><a ([^>]*)>1<\/a><\/sup>/.exec(out);
+    expect(ref).not.toBeNull();
+    expect(ref![1]).toMatch(/href="#[^"]*fn-1"/);
+    expect(ref![1]).not.toContain("target=");
+    const back = /<a ([^>]*)>↩<\/a>/.exec(out);
+    expect(back![1]).not.toContain("target=");
+    expect(back![1]).toContain('aria-label="Back to reference 1"');
+  });
+
+  it("lists the notes quietly under the reply, with a label for screen readers only", () => {
+    const out = html(note);
+    expect(out).toMatch(/<section data-footnotes="true" class="[^"]*border-t[^"]*"/);
+    expect(out).toMatch(/<span[^>]*class="sr-only"[^>]*>Notes<\/span>/);
+    expect(out).not.toContain(">Footnotes<");
+  });
+
+  it("gives each message's notes their own ids", () => {
+    const out = renderToStaticMarkup(createElement("div", null,
+      createElement(ChatMarkdown, { text: note }), createElement(ChatMarkdown, { text: note })));
+    const ids = [...out.matchAll(/<li id="([^"]+)"/g)].map((match) => match[1]);
+    expect(ids).toHaveLength(2);
+    expect(new Set(ids).size).toBe(2);
+  });
+
+  it("leaves a reference with no note as the text it is, as GitHub does", () => {
+    expect(html("ref[^1] with no note")).toContain("ref[^1] with no note");
+  });
+});
+
 describe("mention highlighting", () => {
   it("renders peer text without local file authority or automatic image loads", () => {
     const html = renderToStaticMarkup(createElement(ChatMarkdown, { portable: true,
