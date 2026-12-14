@@ -1177,6 +1177,16 @@ export function Composer({
                       })
                   : t("composer.placeholder.bot", { name: bot?.name ?? "" })
           }
+          // the placeholder stays short; what Enter does now is the tooltip (C6)
+          title={busy && !approval && !locked
+            ? canSteer
+              ? pendingCount > 0
+                ? t("composer.busyHint.steerQueued", { name: busyName, key: sendLabel })
+                : t("composer.busyHint.steer", { name: busyName, key: sendLabel })
+              : group
+                ? t("composer.busyHint.queueGroup", { name: busyName, key: sendLabel })
+                : t("composer.busyHint.queue", { name: busyName })
+            : undefined}
           aria-label={t("composer.placeholder.bot", { name: group ? group.name : (bot?.name ?? "") })}
             className="block max-h-[max(9rem,40vh)] min-h-6 w-full resize-none overflow-y-auto bg-transparent px-1 py-1 text-[15px] leading-6 placeholder:text-ink-secondary focus:outline-none"
           />

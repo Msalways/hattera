@@ -104,4 +104,13 @@ describe("Stop in the send slot", () => {
     mount(idle);
     expect(stop()).toBeNull();
   });
+  it("says briefly what typing now does, and keeps the detail for the tooltip (C6)", async () => {
+    const input = mount(busy);
+    expect(input.placeholder).toBe("Queue a message for Atlas…");
+    expect(input.title).toBe("Atlas is working. What you send now goes in when this turn finishes.");
+    const { default: en } = await import("@/locales/en.json");
+    for (const [key, value] of Object.entries(en)) {
+      if (key.startsWith("composer.placeholder.") || key.startsWith("composer.busyHint.")) expect(value, key).not.toContain("\u2014");
+    }
+  });
 });

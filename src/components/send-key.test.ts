@@ -232,9 +232,12 @@ describe("the send key in hints", () => {
 
     type(textarea(), "");
     render(createElement(Composer, { bot: { ...bot, busy: true, tasks: [{ ...bot.tasks![0]!, busy: true }] } }));
-    expect(textarea().placeholder).toBe("Pepper is working — Ctrl+Enter sends this into the running turn");
+    // the key moves from the short placeholder to its tooltip (C6)
+    expect(textarea().placeholder).toBe("Add to Pepper's current task…");
+    expect(textarea().title).toBe("Pepper is working. Ctrl+Enter sends this into the running turn.");
     render(createElement(Composer, { group: { ...room, busyBotId: "bot" }, members: [{ ...bot, modelSelection: { instanceId: "none", model: "x" } }] }));
-    expect(textarea().placeholder).toBe("Pepper is working — Ctrl+Enter queues your message");
+    expect(textarea().placeholder).toBe("Queue a message for Pepper…");
+    expect(textarea().title).toBe("Pepper is working. Ctrl+Enter queues your message.");
   });
 
   it("names the key in Japanese hints too", () => {
@@ -243,7 +246,9 @@ describe("the send key in hints", () => {
     setLocale("ja");
     try {
       render(createElement(Composer, { bot: { ...bot, busy: true, tasks: [{ ...bot.tasks![0]!, busy: true }] } }));
-      expect(textarea().placeholder).toBe("Pepper が作業中です — Ctrl+Enter で実行中のターンに送ります");
+      // the key is named in the busy tooltip (C6); until it is translated
+      // the tooltip falls back to English
+      expect(textarea().title).toContain("Ctrl+Enter");
     } finally {
       setLocale("en");
     }
