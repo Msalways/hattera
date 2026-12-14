@@ -54,7 +54,7 @@ vi.mock("./ModelPicker", () => ({ ModelPicker: (props: ComponentProps<typeof Mod
   fixture.model = props;
   return createElement("span", { "data-test-model-control": true });
 } }));
-vi.mock("./ApprovalModeSelector", () => ({ ApprovalModeSelector: (props: ComponentProps<typeof ApprovalModeSelector>) => {
+vi.mock("./ApprovalModeSelector", async (importOriginal) => ({ ...await importOriginal<typeof import("./ApprovalModeSelector")>(), ApprovalModeSelector: (props: ComponentProps<typeof ApprovalModeSelector>) => {
   fixture.approval = props;
   return createElement("span", { "data-test-approval-control": true });
 } }));
@@ -406,25 +406,50 @@ describe("thread control placement", () => {
     expect(controls[1].split(" ")).toEqual(expect.arrayContaining(["shrink-0", "@max-[30rem]/chathead:ml-auto", "@max-[30rem]/chathead:flex-wrap"]));
   });
 
-  // QW-4: at phone width (below md) the header is one row: the menu button,
-  // the bot's face and name, then two buttons. The model and usage chips
-  // (and the computer) wait behind one overflow toggle instead of crowding
-  // the row, and no brand logo sits under them.
-  it("puts the header's chips behind one overflow toggle on a phone, keeping the bot's name", () => {
+  // UI-12: the header holds the bot's face, name and badge, the panel
+  // button and More. Model, mode and context sit by the message box at
+  // every width, so the phone needs no overflow toggle for them.
+  it("keeps only the bot, the panel button and More in the header; the chips sit by the message box", () => {
     const markup = renderToStaticMarkup(createElement(ChatView, { bot: { ...bot, busy: false } }));
     expect(markup).not.toContain("hattera-mobile-brand");
-    const identity = markup.slice(markup.indexOf("data-chathead-identity"), markup.indexOf("data-chathead-controls"));
+    const header = markup.slice(markup.indexOf("data-hattera-chat-header"), markup.indexOf('role="log"'));
+    const identity = header.slice(header.indexOf("data-chathead-identity"), header.indexOf("data-chathead-controls"));
     expect(identity).toContain(">Pepper<");
-    const toggle = /<button[^>]*data-chathead-overflow[^>]*>/.exec(markup)?.[0] ?? "";
-    expect(toggle).toContain('aria-expanded="false"');
-    expect(toggle).toContain('aria-label="Model, usage and computer"');
-    expect(toggle).toMatch(/class="[^"]*\bmd:hidden\b/);
-    const chips = /<div[^>]*data-chathead-chips[^>]*class="([^"]*)"/.exec(markup)!;
-    expect(chips[1].split(" ")).toContain("max-md:hidden");
-    const chipsAt = markup.indexOf("data-chathead-chips");
-    expect(markup.indexOf("data-test-model-control")).toBeGreaterThan(chipsAt);
-    expect(markup.indexOf('data-testid="chat-usage-entry"')).toBeGreaterThan(chipsAt);
-    expect(markup.indexOf('data-testid="chat-more"')).toBeGreaterThan(-1);
+    const controls = header.slice(header.indexOf("data-chathead-controls"));
+    expect(controls).toContain("data-chathead-panel");
+    expect(controls).toContain('data-testid="chat-more"');
+    for (const gone of ["data-chathead-overflow", "data-chathead-chips", "data-test-model-control", 'data-testid="chat-usage-entry"', "data-test-approval-control", "data-chat-route"]) {
+      expect(header).not.toContain(gone);
+    }
+    const pill = markup.slice(markup.indexOf("rounded-3xl bg-composer"), markup.indexOf("<textarea"));
+    expect(pill).toContain("data-test-approval-control");
+    expect(pill).toContain("data-test-model-control");
+    expect(pill).toContain("data-context-chip");
+    // mode, then model, then context: two clicks or fewer to change either
+    expect(pill.indexOf("data-test-approval-control")).toBeLessThan(pill.indexOf("data-test-model-control"));
+    expect(pill.indexOf("data-test-model-control")).toBeLessThan(pill.indexOf("data-context-chip"));
+  });
+
+  it("moves the request route out of the main view into More, Advanced only", () => {
+    fixture.menus = [];
+    const markup = renderToStaticMarkup(createElement(ChatView, { bot }));
+    expect(markup).not.toContain("data-chat-route");
+    const more = fixture.menus.find((menu) => menu.ariaLabel === "More")!;
+    expect(more.items.map((item) => item.key)).toContain("route");
+    fixture.advanced = false;
+    fixture.menus = [];
+    renderToStaticMarkup(createElement(ChatView, { bot }));
+    expect(fixture.menus.find((menu) => menu.ariaLabel === "More")!.items.map((item) => item.key)).not.toContain("route");
+    fixture.advanced = true;
+  });
+
+  it("pins the Full access banner only while the conversation runs in Full access", () => {
+    const full = { ...bot, busy: false, tasks: [{ ...bot.tasks![0]!, approvalMode: "full" as const }] };
+    const markup = renderToStaticMarkup(createElement(ChatView, { bot: full }));
+    expect(markup).toContain("data-full-access-banner");
+    expect(markup).toContain("Full access is on. Pepper will not ask before commands, edits, pushes or emails.");
+    expect(markup).toContain("Switch back to Ask for approval");
+    expect(renderToStaticMarkup(createElement(ChatView, { bot: { ...bot, busy: false } }))).not.toContain("data-full-access-banner");
   });
 
   it("keeps the Chief of Staff badge on one line instead of stacking a word per line", () => {
@@ -438,15 +463,16 @@ describe("thread control placement", () => {
     expect(badge[2].split(" ")).toContain("@max-4xl/chathead:sr-only");
   });
 
-  it("keeps the selected thread's model in the header and permissions inside the composer pill", () => {
+  it("keeps the selected thread's model and permissions inside the composer pill", () => {
     const markup = renderToStaticMarkup(createElement(ChatView, { bot }));
     expect(markup.match(/data-test-model-control/g)).toHaveLength(1);
-    expect(markup.indexOf("data-test-model-control")).toBeLessThan(markup.indexOf('role="log"'));
+    expect(markup.indexOf("data-test-model-control")).toBeGreaterThan(markup.indexOf("rounded-3xl bg-composer"));
+    expect(markup.indexOf("data-test-model-control")).toBeLessThan(markup.indexOf("<textarea"));
     expect(markup.indexOf("rounded-3xl bg-composer")).toBeGreaterThan(-1);
     expect(markup.indexOf("data-test-approval-control")).toBeGreaterThan(markup.indexOf("rounded-3xl bg-composer"));
     expect(markup.indexOf("data-test-approval-control")).toBeLessThan(markup.indexOf("<textarea"));
     expect(markup).not.toContain('aria-label="Thread settings"');
-    expect(fixture.model).toMatchObject({ threadId: "selected", bot: { busy: false, modelSelection: { model: "thread-model" } } });
+    expect(fixture.model).toMatchObject({ threadId: "selected", menuDirection: "up", bot: { modelSelection: { model: "thread-model" } } });
     // the level stays changeable while a bot works; only busy is passed (5c9c9c7c)
     expect(fixture.approval).toMatchObject({ approvalMode: "ask", busy: false, trustedModesAvailable: false });
     fixture.approval!.onSelect("auto");

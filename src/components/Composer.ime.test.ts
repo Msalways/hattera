@@ -20,6 +20,9 @@ vi.mock("@/state/store", async (importOriginal) => {
 vi.mock("@/lib/analytics", () => ({ track: vi.fn() }));
 vi.mock("@/lib/use-owner-or-admin", () => ({ useOwnerOrAdmin: () => false }));
 vi.mock("./CallView", () => ({ CallButton: () => null }));
+// The model chip by the message box (UI-12) has its own tests; this fixture's
+// engine is a stub without a snapshot.
+vi.mock("./ModelPicker", () => ({ ModelPicker: () => null }));
 
 import { Composer } from "./Composer";
 

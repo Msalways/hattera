@@ -38,6 +38,9 @@ import { FullAccessWarning } from "./FullAccessWarning";
 import { ApprovalModeSelector } from "./ApprovalModeSelector";
 import { RoomApprovalControl } from "./group-view/RoomApproval";
 import { ApprovalLevelNotice } from "./ApprovalLevelNotice";
+import { ModelPicker } from "./ModelPicker";
+import { ChatUsageEntry } from "./ChatUsageDetails";
+import { rememberModeBeforeFull } from "@/lib/previous-mode";
 import { CommandAllowlistDialog } from "./CommandAllowlistDialog";
 import { approvalModeFor, type ApprovalMode } from "../../shared/approval-mode";
 import {
@@ -602,6 +605,8 @@ export function Composer({
     if (modeBot.busy && (mode === "full" || mode === "custom")) return;
     if ((mode === "full" || mode === "custom") && !trustedThreadAccess) return;
     if (mode === "full") {
+      // Full access offers "Switch back to <this mode>" in its banner (UI-12).
+      rememberModeBeforeFull(modeBot.threadId, approvalModeFor(modeBot));
       setApprovalWarning({ mode, botId: modeBot.id, threadId: modeBot.threadId });
       return;
     }
@@ -1095,6 +1100,12 @@ export function Composer({
                   onManageCommandAllowlist={ownerOrAdmin === true ? () => setCommandAllowlistTarget({ botId: modeBot.id, botName: modeBot.name, threadId: modeBot.threadId }) : undefined}
                 />
               )}
+              {/* Model and context sit with the mode, by the message box
+                  (UI-12). A room's members each run their own model. */}
+              {modeBot && !remoteClient && (
+                <ModelPicker key={modeBot.threadId} bot={modeBot} threadId={modeBot.threadId} menuDirection="up" />
+              )}
+              {modeBot && <ChatUsageEntry bot={modeBot} instances={state.instances} compact />}
               {/* A room's own level (SV-08): one chip for every member. */}
               {group && !group.dm && <RoomApprovalControl group={group} />}
               {modeBot && !remoteClient && advanced && (

@@ -397,12 +397,11 @@
   }
   [data-skin="hattera"] [data-chathead-row] { flex-wrap: nowrap; gap: 6px; min-height: 42px; }
   /* One row in every skin: the menu button, the bot's face and name, then
-     the chips' toggle and More (QW-4). With the chips folded away nothing
-     needs the narrow column's second line. */
+     the panel button and More (QW-4, UI-12). The chips sit by the message
+     box, so nothing needs the narrow column's second line. */
   [data-chathead-row] { flex-wrap: nowrap; }
   [data-chathead-identity] { min-width: 0; flex: 1 1 auto; }
   [data-skin="hattera"] [data-chathead-controls] { flex-wrap: nowrap; gap: 4px; }
-  [data-skin="hattera"] [data-chathead-chips][data-open] { background: #152633; }
   /* White only over the dark chat header: over the light team map or room
      header it would vanish and leave no way back to the menu. */
   [data-skin="hattera"] [data-mobile-menu]:has(~ * [data-hattera-chat-header]) { color: #fff; }

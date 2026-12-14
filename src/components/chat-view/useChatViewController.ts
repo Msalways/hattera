@@ -48,6 +48,8 @@ export function useChatViewController(profile: Bot) {
   const computerStarting = computerStartLine(state.computerStarts[bot.id], bot.name);
   const mascotMotion = state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
   const [findOpen, setFindOpen] = useState(false);
+  // The request route strip ("Next request: ..."), opened from More (UI-12).
+  const [routeOpen, setRouteOpen] = useState(false);
   const { replyTo, selectReply, clearReply, consumeReply, restoreReply } = useReplyDraft(
     bot.threadId,
     `bot:${bot.id}:${bot.threadId}`,
@@ -273,7 +275,7 @@ export function useChatViewController(profile: Bot) {
   return {
     bot, state, dispatch, showThreads, remoteClient, headerDragProps, headerNoDragStyle, controlsShiftStyle,
     composerDockRef, composerDock, advanced, canWrite, computerStarting, mascotMotion, findOpen, setFindOpen,
-    replyTo, selectReply, clearReply, consumeReply, restoreReply, messages, lookups, recordedRun, canSaveRun,
+    routeOpen, setRouteOpen, replyTo, selectReply, clearReply, consumeReply, restoreReply, messages, lookups, recordedRun, canSaveRun,
     runDismissed, setRunDismissed, lastRunStep, showRunCard, lastBotTextId, unreadDivider, live,
     resolveThoughtAnchorFor, thoughtAnchors, growToEnd, mentionPeers, headerAnimated, rows, place, editingId,
     setEditingId, startEdit, cancelEdit, submitEdit, lastUserMessage, lastUserMessageHasAttachments,

@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useState } from "react";
 import { useAdvancedMode } from "@/lib/interface-mode";
-import { Bug, Copy, Crown, Download, Gauge, ListChecks, MoreHorizontal, Pin, Search, SlidersHorizontal, X } from "lucide-react";
+import { Bug, Copy, Crown, Download, Gauge, ListChecks, MoreHorizontal, Pin, Route, Search, X } from "lucide-react";
 import { contextChip, contextDetail, contextShare, costCaption, formatUsd, hasFiniteCost, lastTurnDetail, usageChip, usageDetail } from "@/lib/usage";
 import { type Bot, type Message, type AppState } from "@/state/store";
 import { peerLine } from "@/lib/peer-message";
@@ -108,11 +108,15 @@ function usageSummary(bot: Bot, instances: AppState["instances"], advanced: bool
 
 /** The header's "more" menu: find, export, usage and the inspector, behind
  * one button that opens on hover. */
-export function ChatHeaderMenu({ bot, messages, findOpen, onFind }: {
+export function ChatHeaderMenu({ bot, messages, findOpen, onFind, routeOpen = false, onRoute }: {
   bot: Bot;
   messages: readonly Message[];
   findOpen: boolean;
   onFind: () => void;
+  /** The request route strip is open under the header. */
+  routeOpen?: boolean;
+  /** Show or hide the request route strip (Advanced, this computer only). */
+  onRoute?: () => void;
 }) {
   const state = useAppSelector((store) => ({ activityOpen: store.activityOpen, inspectorOpen: store.inspectorOpen, instances: store.instances }), shallowEqual);
   const { dispatch } = useStoreActions();
@@ -167,7 +171,13 @@ export function ChatHeaderMenu({ bot, messages, findOpen, onFind }: {
       active: state.activityOpen,
       separatorBefore: !usage,
       onSelect: () => dispatch({ type: "toggleActivity" }),
-    } satisfies SidebarMenuItem, {
+    } satisfies SidebarMenuItem, ...(onRoute ? [{
+      key: "route",
+      label: t("chat.requestRoute"),
+      icon: <Route size={16} />,
+      active: routeOpen,
+      onSelect: onRoute,
+    } satisfies SidebarMenuItem] : []), {
       key: "inspector",
       label: t("chat.inspector"),
       icon: <Bug size={16} />,
@@ -189,7 +199,7 @@ export function ChatHeaderMenu({ bot, messages, findOpen, onFind }: {
           data-testid="chat-more"
           className={cn(
             "flex rounded-md p-1.5 hover:bg-raised",
-            open || findOpen || state.inspectorOpen || state.activityOpen ? "text-accent" : "text-ink-secondary hover:text-ink",
+            open || findOpen || routeOpen || state.inspectorOpen || state.activityOpen ? "text-accent" : "text-ink-secondary hover:text-ink",
           )}
           title={t("chat.more")}
         >
@@ -197,55 +207,5 @@ export function ChatHeaderMenu({ bot, messages, findOpen, onFind }: {
         </span>
       )}
     />
-  );
-}
-
-/** The header's chips (model, usage, live call, computer). From md up they
- * sit in the row. On a phone the row keeps only the bot's face and name and
- * two buttons (QW-4): the chips wait behind this toggle and open as a small
- * panel under it, closed by a click outside or Escape. */
-export function HeaderChips({ children }: { children: ReactNode }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  const id = useId();
-  useEffect(() => {
-    if (!open) return;
-    const outside = (event: MouseEvent) => { if (!ref.current?.contains(event.target as Node)) setOpen(false); };
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
-    document.addEventListener("mousedown", outside);
-    document.addEventListener("keydown", escape);
-    return () => {
-      document.removeEventListener("mousedown", outside);
-      document.removeEventListener("keydown", escape);
-    };
-  }, [open]);
-  return (
-    <div ref={ref} className="relative flex items-center">
-      <button
-        type="button"
-        data-chathead-overflow
-        aria-expanded={open}
-        aria-controls={id}
-        aria-label={t("chat.header.moreControls")}
-        title={t("chat.header.moreControls")}
-        onClick={() => setOpen((value) => !value)}
-        className={cn("rounded-md p-1.5 hover:bg-raised md:hidden", open ? "text-accent" : "text-ink-secondary hover:text-ink")}
-      >
-        <SlidersHorizontal size={18} />
-      </button>
-      <div
-        id={id}
-        data-chathead-chips
-        data-open={open ? "" : undefined}
-        className={cn(
-          "flex items-center gap-2",
-          open
-            ? "max-md:absolute max-md:right-0 max-md:top-full max-md:z-40 max-md:mt-2 max-md:flex-col max-md:items-stretch max-md:rounded-xl max-md:border max-md:border-hairline/40 max-md:bg-panel max-md:p-2 max-md:shadow-xl"
-            : "max-md:hidden",
-        )}
-      >
-        {children}
-      </div>
-    </div>
   );
 }

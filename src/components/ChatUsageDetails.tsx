@@ -196,7 +196,13 @@ export function ChatUsageDetailsDialog({
   );
 }
 
-export function ChatUsageEntry({ bot, instances }: { bot: Bot; instances: AppState["instances"] }) {
+export function ChatUsageEntry({ bot, instances, compact: ring = false }: {
+  bot: Bot;
+  instances: AppState["instances"];
+  /** Only the context ring, as a round chip by the message box (UI-12); the
+   * level and figures ride the tooltip and the details it opens. */
+  compact?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const advanced = useAdvancedMode();
   const usage = taskUsageForThread(bot);
@@ -213,6 +219,25 @@ export function ChatUsageEntry({ bot, instances }: { bot: Bot; instances: AppSta
   const labelText = advanced && share ? compact : t("chat.usage.menu");
   const level = contextLevel(share);
 
+  if (ring) {
+    const figure = advanced && share?.percent !== undefined ? t("chat.usage.contextUsed", { percent: String(share.percent) }) : level;
+    return (
+      <>
+        <button
+          type="button"
+          data-testid="chat-usage-entry"
+          data-context-chip
+          onClick={() => setOpen(true)}
+          className="flex size-8 shrink-0 items-center justify-center rounded-full text-ink-secondary hover:bg-control hover:text-ink"
+          title={figure}
+          aria-label={t("chat.composer.context", { level: figure })}
+        >
+          <ContextRing share={share} />
+        </button>
+        {open && <ChatUsageDetailsDialog open={open} bot={bot} instances={instances} onClose={() => setOpen(false)} />}
+      </>
+    );
+  }
   return (
     <>
       <button
