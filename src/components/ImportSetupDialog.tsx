@@ -4,8 +4,9 @@
 // the import made it. The rules are the server's (server/import-setup.ts).
 import { useState } from "react";
 
-import { api } from "@/lib/api";
+import { request } from "@/lib/api";
 import { t } from "@/lib/i18n";
+import { teamRoutes } from "../../shared/api/teams";
 import type { ImportSetupChoices, ImportSetupPlan } from "../../shared/import-setup";
 import { LocalComputerAutoWarning } from "./LocalComputerAutoWarning";
 
@@ -28,8 +29,7 @@ export function ImportSetupDialog({ plan, teamName, onDone }: { plan: ImportSetu
       ...(acknowledgeLocalAuto ? { acknowledgeLocalAuto: true } : {}),
     };
     try {
-      // SAFETY: this endpoint is owned by the app and returns ImportSetupResult.
-      await api(`/api/teams/imports/${encodeURIComponent(plan.installId)}/setup`, { method: "POST", body: JSON.stringify(choices) });
+      await request(teamRoutes.confirmImportSetup, { params: { installId: plan.installId }, body: choices });
       onDone();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));

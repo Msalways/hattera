@@ -70,6 +70,8 @@ const rows: Row[] = [
   { name: "auth session", call: () => request(settingsRoutes.session), good: { kind: "loopback", scopes: ["admin"], environmentId: "env" }, bad: { kind: "guest", scopes: [] } },
   { name: "custom domain", call: () => request(settingsRoutes.customDomain), good: { publicUrl: null, customDomain: null, fallbackUrl: null, supported: false, appPort: 1, webhookPort: 2, serverIpv4: null }, bad: { publicUrl: null } },
   { name: "team export", call: () => request(teamRoutes.exportTeam, { body: { format: "package", version: 2, team: "room-1", skills: "all", includeMemory: false } }), good: { ...SHARE, choices: { skills: [] } }, bad: SHARE },
+  { name: "confirm import setup", call: () => request(teamRoutes.confirmImportSetup, { params: { installId: "i-1" }, body: {} }),
+    good: { bound: [{ botId: "b", roleId: "builder", replaced: [] }], skillsOn: [], folders: [], leadRaised: false }, bad: { bound: [], skillsOn: [], folders: [] } },
   { name: "preset export", call: () => request(teamRoutes.exportPreset, { body: { format: "package", version: 2, kind: "library" } }), good: SHARE, bad: { ...SHARE, filename: null } },
   { name: "search", call: () => request(searchRoutes.search, { query: { q: "hi" } }), good: { hits: [HIT] }, bad: { hits: [{ ...HIT, at: "now" }] } },
   { name: "patch group", call: () => request(roomRoutes.patchGroup, { params: { groupId: "room-1" }, body: { name: "R" } }), good: { group: GROUP }, bad: { group: { id: "room-1" } } },

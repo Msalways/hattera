@@ -9,8 +9,8 @@ import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ImportSetupPlan } from "../../shared/import-setup";
 
-const fixture = vi.hoisted(() => ({ api: vi.fn() }));
-vi.mock("@/lib/api", async (importOriginal) => ({ ...await importOriginal<typeof import("@/lib/api")>(), api: fixture.api }));
+const fixture = vi.hoisted(() => ({ request: vi.fn() }));
+vi.mock("@/lib/api", async (importOriginal) => ({ ...await importOriginal<typeof import("@/lib/api")>(), request: fixture.request }));
 
 const { ImportSetupDialog } = await import("./ImportSetupDialog");
 
@@ -37,7 +37,7 @@ const button = (text: string) => [...document.querySelectorAll("button")].find((
 const checkbox = (label: string) => [...document.querySelectorAll("label")].find((candidate) => candidate.textContent?.includes(label))!.querySelector("input")!;
 
 beforeEach(() => {
-  fixture.api.mockReset();
+  fixture.request.mockReset();
   document.body.innerHTML = "";
 });
 
@@ -50,12 +50,12 @@ describe("the import's setup confirmation", () => {
     expect(checkbox("Take over from Otto").checked).toBe(false);
     expect(checkbox("Put the lead, Atlas, on Approve for me").checked).toBe(false);
     await act(async () => button("Skip").click());
-    expect(fixture.api).not.toHaveBeenCalled();
+    expect(fixture.request).not.toHaveBeenCalled();
     expect(onDone).toHaveBeenCalledTimes(1);
   });
 
   it("Apply all sends one confirmation with what the person chose; a local lead needs the warning first", async () => {
-    fixture.api.mockResolvedValue({});
+    fixture.request.mockResolvedValue({});
     const { onDone } = await mount(plan());
     await act(async () => checkbox("Take over from Otto").click());
     await act(async () => checkbox("Put the lead, Atlas, on Approve for me").click());
@@ -67,19 +67,20 @@ describe("the import's setup confirmation", () => {
     });
     await act(async () => button("Apply all").click());
     // The local warning is open; nothing was sent yet.
-    expect(fixture.api).not.toHaveBeenCalled();
+    expect(fixture.request).not.toHaveBeenCalled();
     await act(async () => button("OK").click());
-    expect(fixture.api).toHaveBeenCalledTimes(1);
-    expect(fixture.api.mock.calls[0][0]).toBe("/api/teams/imports/install-1/setup");
-    expect(JSON.parse(fixture.api.mock.calls[0][1].body)).toEqual({ replaceRoles: ["builder"], folder: "/work", leadApproveForMe: true, acknowledgeLocalAuto: true });
+    expect(fixture.request).toHaveBeenCalledTimes(1);
+    expect(fixture.request.mock.calls[0][0]).toMatchObject({ method: "POST", path: "/api/teams/imports/:installId/setup" });
+    expect(fixture.request.mock.calls[0][1]).toEqual({ params: { installId: "install-1" },
+      body: { replaceRoles: ["builder"], folder: "/work", leadApproveForMe: true, acknowledgeLocalAuto: true } });
     expect(onDone).toHaveBeenCalledTimes(1);
   });
 
   it("does not offer Approve for me where the lead's model has no reviewer", async () => {
     await mount(plan({ lead: { botId: "atlas", botName: "Atlas", engineOffers: false, alreadyAtLeast: false, local: false } }));
     expect(checkbox("Put the lead, Atlas, on Approve for me").disabled).toBe(true);
-    fixture.api.mockResolvedValue({});
+    fixture.request.mockResolvedValue({});
     await act(async () => button("Apply all").click());
-    expect(JSON.parse(fixture.api.mock.calls[0][1].body)).toEqual({});
+    expect(fixture.request.mock.calls[0][1]).toEqual({ params: { installId: "install-1" }, body: {} });
   });
 });
