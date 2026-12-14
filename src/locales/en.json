@@ -1368,6 +1368,7 @@
   "sidebar.noMatch": "Nothing matches “{query}”",
   "sidebar.preview.waiting": "Waiting for you…",
   "sidebar.preview.waitingOnTeammate": "Waiting on a teammate…",
+  "sidebar.preview.failed": "Last turn failed: {reason}",
   "sidebar.preview.working": "Working…",
   "sidebar.preview.screenFrame": "Screen frame",
   "sidebar.preview.botWorking": "{name} is working…",

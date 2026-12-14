@@ -42,7 +42,9 @@ export function preview(bot: Bot, visible: Message[], instances: InstanceInfo[])
   // entry can belong to a version the user switched away from — read past
   // the harness's receipts (digest, compaction) and the turn's plain tool
   // steps and notices to the reply a person reads (QW-7)
-  const last = lastNonReceipt(visible.filter((message) => !plainStep(message)));
+  // a failed turn is not what the conversation says: the row keeps the last
+  // real message and marks the failure with its warning dot (M7)
+  const last = lastNonReceipt(visible.filter((message) => !plainStep(message) && !failedTurnRow(message)));
   if (!last) return "";
   // a settled approval card says what happened, as the card itself does;
   // its title is the question it asked, which nobody is waiting on now
@@ -59,6 +61,21 @@ export function preview(bot: Bot, visible: Message[], instances: InstanceInfo[])
   if (peer) return `${peer.name}: ${plainPreviewText(peer.body)}`;
   if (last.role !== "user" && isClientCancellation(last.text ?? "")) return t("chat.turnStopped");
   return plainPreviewText(citationPreviewText(last.text ?? ""));
+}
+
+/** A failed turn's row ("error: …"), a client abort excepted: that is a stop. */
+function failedTurnRow(message: Message): boolean {
+  if (message.kind !== "activity" || !message.tool) return false;
+  const cause = failedTurnCause(message.tool.name);
+  return cause !== null && !isClientCancellation(cause);
+}
+
+/** What the warning dot says when the conversation last ended on a failed
+ * turn (the chat row's plain line), or null when it did not. */
+export function lastTurnFailure(bot: Bot, visible: Message[], instances: InstanceInfo[]): string | null {
+  const last = lastNonReceipt(visible.filter((message) => !plainStep(message)));
+  if (!last || !failedTurnRow(last) || !last.tool) return null;
+  return t("sidebar.preview.failed", { reason: activityPreview(last.tool, botEngine(bot, instances)) });
 }
 
 /** A tool step that went through, or a notice: the chat's working detail,
