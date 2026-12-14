@@ -9,10 +9,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 
-// An API error the Claude CLI reports as assistant text ("API Error: 529
+// How a turn that did not finish is stored, end to end with the fake claude
+// CLI. M6: an API error the CLI reports as assistant text ("API Error: 529
 // Overloaded…", flagged is_api_error_message) is a failed turn, not a reply:
-// it is stored as the same "error: …" row every other failed turn is, so the
-// chat draws it as an error with Retry and the sidebar does not quote it.
+// the same "error: …" row every other failed turn is. M14: a turn the person
+// stops leaves a Stopped row, whatever the engine said on its way out.
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(SERVER_DIR, "..");
@@ -34,18 +35,22 @@ const api = async (method: string, path: string, body?: unknown): Promise<{ stat
 };
 
 beforeAll(async () => {
-  home = mkdtempSync(join(tmpdir(), "omb-api-error-row-"));
+  home = mkdtempSync(join(tmpdir(), "omb-turn-end-rows-"));
   const data = join(home, ".openmausbot");
   const staticDir = join(home, "static");
   mkdirSync(data, { recursive: true });
   mkdirSync(join(staticDir, "assets"), { recursive: true });
-  writeFileSync(join(staticDir, "index.html"), "<!doctype html><title>API error row test</title>");
+  writeFileSync(join(staticDir, "index.html"), "<!doctype html><title>Turn end rows test</title>");
   writeFileSync(join(staticDir, "assets", "smoke.css"), "body{}");
   writeFileSync(join(data, "config.json"), JSON.stringify({
     instances: {
       failing: {
         driver: "claudeAgent", displayName: "Failing fixture", config: { cli: FAKE_CLAUDE },
         environment: { FAKE_CLAUDE_MODE: "api-error" },
+      },
+      hanging: {
+        driver: "claudeAgent", displayName: "Hanging fixture", config: { cli: FAKE_CLAUDE },
+        environment: { FAKE_CLAUDE_MODE: "hang" },
       },
     },
   }));
@@ -85,6 +90,28 @@ afterAll(async () => {
   if (home) await removeTempDir(home);
 });
 
+type Row = { role: string; kind: string; text?: string; tool?: { name: string; ok?: boolean } };
+const rowsOf = async (threadId: string): Promise<Row[]> => (await api("GET", `/api/threads/${threadId}/messages?limit=50`)).body?.messages ?? [];
+const idle = async (botId: string): Promise<boolean> =>
+  !(await api("GET", "/api/bots?messages=0")).body.bots.find((candidate: { id: string }) => candidate.id === botId)?.busy;
+
+describe("a turn the person stops", { timeout: 60_000 }, () => {
+  it("leaves one Stopped row", async () => {
+    const bot = (await api("POST", "/api/bots", {
+      modelSelection: { instanceId: "hanging", model: "claude-sonnet-5" }, requireAvailableModel: true,
+    })).body.bot;
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { memoryUpkeep: false })).status).toBe(200);
+    const sent = await api("POST", `/api/bots/${bot.id}/messages`, { text: "Run a long job" });
+    expect(sent.status).toBe(202);
+    const threadId = sent.body.threadId;
+    await expect.poll(async () => !(await idle(bot.id)), { timeout: 20_000, interval: 100 }).toBe(true);
+    expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId })).status).toBe(200);
+    await expect.poll(async () => await idle(bot.id) && (await rowsOf(threadId)).some((row) => row.tool?.name === "stopped: Stopped"),
+      { timeout: 20_000, interval: 150 }).toBe(true);
+    expect((await rowsOf(threadId)).filter((row) => row.tool?.name === "stopped: Stopped")).toHaveLength(1);
+  });
+});
+
 describe("an API error the engine reports as text", { timeout: 60_000 }, () => {
   it("is stored as a failed-turn row, never as the bot's reply", async () => {
     const bot = (await api("POST", "/api/bots", {
@@ -94,12 +121,10 @@ describe("an API error the engine reports as text", { timeout: 60_000 }, () => {
     const sent = await api("POST", `/api/bots/${bot.id}/messages`, { text: "Try something that fails" });
     expect(sent.status).toBe(202);
     const threadId = sent.body.threadId;
-    type Row = { role: string; kind: string; text?: string; tool?: { name: string; ok?: boolean } };
     let rows: Row[] = [];
     await expect.poll(async () => {
-      rows = (await api("GET", `/api/threads/${threadId}/messages?limit=50`)).body?.messages ?? [];
-      const current = (await api("GET", "/api/bots?messages=0")).body.bots.find((candidate: { id: string }) => candidate.id === bot.id);
-      return !current?.busy && rows.some((row) => row.kind === "activity" && row.tool?.name.startsWith("error:"));
+      rows = await rowsOf(threadId);
+      return await idle(bot.id) && rows.some((row) => row.kind === "activity" && row.tool?.name.startsWith("error:"));
     }, { timeout: 20_000, interval: 150 }).toBe(true);
     const failed = rows.filter((row) => row.kind === "activity" && row.tool?.name.startsWith("error:"));
     expect(failed).toHaveLength(1);

@@ -9537,6 +9537,10 @@ bus.subscribe((event: RuntimeEvent) => {
         const terminal = store.markTerminalAssistantMessage(event.threadId, completedTurnId);
         if (terminal) store.patchMessage(event.threadId, terminal.id, { turnSucceeded: event.ok });
       }
+      // A turn its engine says was interrupted (the person's Stop, or the
+      // harness stopping it) ends on the Stopped row, as a client abort's
+      // words already do; it was left with no mark at all.
+      if (event.stopReason === "interrupted" && !stoppedTurns.has(event.threadId)) pushStoppedTurn(completedTurnId);
       const reply = lastReply.get(event.threadId) ?? "";
       lastReply.delete(event.threadId);
       const stoppedTurnId = stoppedTurns.get(event.threadId);
