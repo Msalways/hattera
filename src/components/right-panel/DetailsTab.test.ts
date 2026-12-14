@@ -61,6 +61,12 @@ describe("Details tab", () => {
     expect(node.querySelector("[data-working-folder]")).not.toBeNull();
   });
 
+  it("reads the open thread's own settings, not only the bot's defaults", async () => {
+    const thread = { ...bot, tasks: [{ ...bot.tasks![0]!, alwaysAllow: ["WebFetch"] }, bot.tasks![1]!] } as Bot;
+    const node = await render({}, thread);
+    expect(node.querySelector("[data-always-allowed]")!.textContent).toBe("WebFetch");
+  });
+
   it("adds the request route under Advanced, in Advanced mode only", async () => {
     fixture.advanced = true;
     const node = await render();

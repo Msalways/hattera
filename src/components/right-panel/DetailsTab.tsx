@@ -3,9 +3,9 @@
 // order people reach for them. Every control is the one used elsewhere (the
 // composer's mode and model chips, the usage figures of Settings, the
 // working folder card), so a change here is the same change there.
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Bell, ChevronDown, Loader2, Minimize2, Plus } from "lucide-react";
-import { visibleMessages, type Bot } from "@/state/store";
+import { currentTaskBot, visibleMessages, type Bot } from "@/state/store";
 import { shallowEqual, useAppSelector, useStoreActions } from "@/state/app-store";
 import { useThreadToolEvents } from "@/state/resources";
 import { useAdvancedMode } from "@/lib/interface-mode";
@@ -67,7 +67,10 @@ function contextParts(bot: Bot): string[] {
   ];
 }
 
-export function DetailsTab({ bot }: { bot: Bot }) {
+export function DetailsTab({ bot: profile }: { bot: Bot }) {
+  // The open thread's own model, mode and allowances, as the composer reads
+  // them: a thread may differ from the bot's defaults.
+  const bot = useMemo(() => currentTaskBot(profile), [profile]);
   const { dispatch } = useStoreActions();
   const state = useAppSelector((store) => ({ instances: store.instances, routines: store.routines }), shallowEqual);
   const events = useThreadToolEvents(bot.threadId);
