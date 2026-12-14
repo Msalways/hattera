@@ -87,8 +87,9 @@ function ToolCallRow({
         <ChevronRight size={13} className="shrink-0 group-open/tool:rotate-90 rtl:rotate-180" aria-hidden="true" />
         {place && <PlaceIcon place={place} size={13} className="shrink-0 opacity-70" role="img" aria-label={t(placeLabelKey(place))} data-testid="tool-place" />}
         <span className="min-w-0 max-w-[30rem] font-mono [overflow-wrap:anywhere]">{tool.name}</span>
-        {target && <span className="min-w-0 flex-1 font-mono text-ink-tertiary [overflow-wrap:anywhere]" data-testid="tool-target">{target}</span>}
-        <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[12px]" data-testid="tool-status">
+        {target && <span className="min-w-0 font-mono text-ink-tertiary [overflow-wrap:anywhere]" data-testid="tool-target">{target}</span>}
+        {/* how it went sits with the step it belongs to, not at the far edge */}
+        <span className="flex shrink-0 items-center gap-1.5 text-[12px]" data-testid="tool-status">
           <StatusGlyph status={status} />
           <span>{statusText}</span>
           {duration && <span className="text-ink-tertiary" data-testid="tool-duration">· {duration}</span>}
@@ -101,7 +102,7 @@ function ToolCallRow({
         </div>
         <div>
           <div className="mb-1 text-[11px] font-medium">{t("toolDetail.output")}</div>
-          {outputIsDiff && diff ? <DiffPreview lines={diff} /> : tool.output ? <pre dir="ltr" className="max-h-64 overflow-auto rounded-lg bg-inset p-2.5 font-mono text-xs whitespace-pre-wrap break-words text-ink">{tool.output}</pre> : <p className="text-xs">{status === "running" ? t("toolDetail.waiting") : status === "cancelled" ? t("toolRow.noResultCancelled") : status === "incomplete" ? t("toolRow.noResultIncomplete") : t("toolDetail.noOutput")}</p>}
+          {outputIsDiff && diff ? <DiffPreview lines={diff} /> : tool.output ? <pre dir="ltr" className="max-h-64 overflow-auto rounded-lg bg-inset p-2.5 font-mono text-xs whitespace-pre-wrap break-words text-ink">{tool.output}</pre> : <p className="text-xs">{status === "running" ? t("toolDetail.waiting") : status === "cancelled" ? t("toolRow.noResultCancelled") : status === "incomplete" ? t("toolRow.noResultIncomplete") : status === "failed" ? t("toolDetail.failedNoOutput") : t("toolDetail.noOutput")}</p>}
         </div>
         {kind === "edit" && !outputIsDiff && (
           <div>

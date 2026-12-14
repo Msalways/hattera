@@ -50,7 +50,7 @@ function Details({ event, openChanged }: { event: ToolEvent; openChanged: ((path
             <div><Label>{t("eventLine.failureLines")}</Label><Pre tone="danger">{event.failureLines.join("\n")}</Pre></div>
           ) : event.tail ? (
             <div><Label>{t("eventLine.output")}</Label><Pre>{event.tail}</Pre></div>
-          ) : event.status !== "running" ? <p>{t("eventLine.noOutput")}</p> : null}
+          ) : event.status === "failed" ? <p>{t("toolDetail.failedNoOutput")}</p> : event.status !== "running" ? <p>{t("eventLine.noOutput")}</p> : null}
           {typeof event.exitCode === "number" && <p>{t("eventLine.exitCode", { code: String(event.exitCode) })}</p>}
         </>
       );

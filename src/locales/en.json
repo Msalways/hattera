@@ -318,6 +318,7 @@
   "toolDetail.completed": "Completed",
   "toolDetail.waiting": "Waiting for the tool to finish…",
   "toolDetail.noOutput": "No output was recorded for this call.",
+  "toolDetail.failedNoOutput": "It failed without a message.",
   "toolDetail.previewHint": "Shortened, automatically redacted preview. Review before sharing.",
   "attach.gallery": "Attachments",
   "attach.gallerySingle": "1 attachment",

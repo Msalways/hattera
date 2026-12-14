@@ -9,6 +9,7 @@ import type { Message } from "@/state/store";
 import { ToolActivity } from "./ToolActivity";
 import { OpenChangedFileProvider, OpenSavedFileProvider, ToolEventsProvider } from "./ToolEvents";
 import { StatusActivityRow } from "./StatusActivityRow";
+import { EventLine } from "./EventLine";
 import { CompactionChip } from "./DigestChip";
 
 let root: Root;
@@ -136,6 +137,14 @@ describe("system notes and compaction in plain words", () => {
     const row = host.querySelector<HTMLElement>("[data-system-note]")!;
     expect(row.textContent).toBe("This chat now runs on another account.");
     expect(row.className).not.toMatch(/\bborder\b/);
+  });
+
+  it("says a command that failed with no output failed without a message (S3)", () => {
+    const event: ToolEvent = { ...at, id: "c2", type: "command", command: "make", status: "failed" };
+    act(() => root.render(createElement(EventLine, { event })));
+    const details = host.querySelector<HTMLElement>("[data-event-details]")!;
+    expect(details.textContent).toContain("It failed without a message.");
+    expect(details.textContent).not.toContain("No output was recorded");
   });
 
   it("leaves out the routed-model note: the model chip says it (M11)", () => {
