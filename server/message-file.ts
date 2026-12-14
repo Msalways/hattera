@@ -26,11 +26,16 @@ export function messageFileRoots(options: {
   /** undefined = not pinned yet; null = explicitly pinned to no host root. */
   pinnedCwd: string | null | undefined;
   configuredCwd?: string;
+  /** The sender's own thread folders (task-workspaces/<bot>), where its
+   * other conversations of this bot keep their output; or only this
+   * conversation's folder when it must not reach its siblings. */
+  threadFolders?: string;
 }): string[] {
   const conversationRoot = options.pinnedCwd === undefined ? options.configuredCwd : options.pinnedCwd;
   return [...new Set([
     ...(typeof conversationRoot === "string" ? [conversationRoot] : []),
     options.senderWorkspace,
+    ...(options.threadFolders ? [options.threadFolders] : []),
     options.attachments,
   ])];
 }

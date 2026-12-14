@@ -30,12 +30,17 @@ export function supportsWorkspaceFiles(driverKind: string): boolean {
 /** Default task files are private to the thread, outside the bot's shared
  * memory folder. This is directory organization, not a shell sandbox. */
 export function ensureTaskWorkspace(botId: string, threadId: string): string {
+  const dir = taskWorkspacePath(botId, threadId);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
+/** Where ensureTaskWorkspace puts a thread's folder, without creating it. */
+export function taskWorkspacePath(botId: string, threadId: string): string {
   if (![botId, threadId].every((id) => /^[A-Za-z0-9_-]{1,128}$/.test(id))) {
     throw new Error("Invalid bot or thread id for a task workspace.");
   }
-  const dir = join(TASK_WORKSPACES_DIR, botId, threadId);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return dir;
+  return join(TASK_WORKSPACES_DIR, botId, threadId);
 }
 
 /** The load budget: only this much of MEMORY.md rides into the system
@@ -125,19 +130,26 @@ function memoryEntryStat(path: string) {
 /** File locations, not file contents or wider tool permissions. Threads keep
  * independent working directories; the same bot can find its earlier output
  * without assuming that a file absent from the current directory was lost. */
-export function workspaceLocationsPrompt(botId: string, cwd: string | undefined, botCwd?: string, opts: { attachFile?: boolean } = {}): string {
+export function workspaceLocationsPrompt(botId: string, cwd: string | undefined, botCwd?: string, opts: { attachFile?: boolean; threadFolder?: string } = {}): string {
+  // A conversation that works in the provider's default folder (a legacy
+  // session pinned before folders existed: the home folder) has no folder a
+  // chat link may open, so what it shares goes to its own thread folder.
+  const outputFolder = cwd === undefined ? opts.threadFolder : undefined;
   return "\n\nFile locations for this bot (absolute paths): " + JSON.stringify({
     currentWorkingFolder: cwd ?? "Provider default; inspect the working directory before using relative paths",
+    ...(outputFolder ? { outputFolder } : {}),
     sharedBotFolder: workspaceDir(botId),
     otherThreadFiles: join(TASK_WORKSPACES_DIR, botId),
     ...(botCwd ? { configuredProjectFolder: botCwd } : {}),
   }) + ". Different conversations can have different working folders. For an existing file, use the exact path from the conversation; if missing here, check this bot's listed folders before saying it is gone or recreating it." +
-    " Follow an explicitly requested destination. Otherwise put new task output in the current working folder and report its absolute path so another thread or room can use it." +
+    ` Follow an explicitly requested destination. Otherwise put new task output in the ${outputFolder ? "outputFolder" : "current working folder"} and report its absolute path so another thread or room can use it.` +
     " Do not move old files, edit another active thread's work, or read another bot's private folders without authorization. These paths do not grant additional access." +
     // Chat links and inline images open only inside the conversation's
     // folders; attach_file copies one file the turn saved elsewhere
     // (server/message-file.ts), and the reply's image of it shows that copy.
-    " Chat links and inline images open only files in currentWorkingFolder and sharedBotFolder." +
+    (outputFolder
+      ? " Chat links and inline images open only files in outputFolder, otherThreadFiles and sharedBotFolder."
+      : " Chat links and inline images open only files in currentWorkingFolder and sharedBotFolder.") +
     (opts.attachFile
       ? " When you save a file or picture for the person somewhere else, also attach it with attach_file in the same turn so it opens from chat. For many files, attach the few that matter most, such as a preview."
       : " Save a file or picture you want to show in chat there.");

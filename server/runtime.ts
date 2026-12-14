@@ -413,6 +413,7 @@ import { TurnResources, type TurnOwner } from "./turn-resources.ts";
 import {
   ensureWorkspace,
   ensureTaskWorkspace,
+  taskWorkspacePath,
   workspaceLocationsPrompt,
   supportsWorkspaceFiles,
   updateMemory,
@@ -12888,7 +12889,7 @@ async function startTurn(
         // to a turn whose engine actually mounted them (setupMode is already
         // false when they are not — see agentsMounted above)
         { id: "setup", label: "Setup", text: setupSystemPrompt(setupMode, { skills: skillAuthoring, cwd: liveBot?.cwd ?? bot.cwd }) },
-        { id: "files", label: "File locations", text: worksInWorkspace ? workspaceLocationsPrompt(bot.id, cwd, liveBot?.cwd ?? bot.cwd, { attachFile: agentsToolsMounted && !CLOUD_HOME && !HOSTED_WORKSPACE }) : "" },
+        { id: "files", label: "File locations", text: worksInWorkspace ? workspaceLocationsPrompt(bot.id, cwd, liveBot?.cwd ?? bot.cwd, { attachFile: agentsToolsMounted && !CLOUD_HOME && !HOSTED_WORKSPACE, threadFolder: privateWorkspace }) : "" },
         { id: "computer", label: "Computer", text: computerPrompt(computerPromptKind) },
         { id: "team-computer", label: "Team computer", text: teamComputerPrompt(teamComputer) },
         { id: "plan", label: "Surface", text: surfacePrompt({ computer: mountedComputer, browser: Boolean(integrations.browser) }, { pinned: plan.pinned, note: plan.note + vpsUnavailableNote + (computerSkipped && plan.computer !== "off" ? computerSkippedNote(redactSecretsInText(computerSkipped)) : ""), canSelect: computerSelectionTurns.has(threadId), cloudHome: Boolean(CLOUD_HOME) }) },
@@ -16793,11 +16794,17 @@ const pendingConnectorResumes = new Map<
 function messageFileRootsForThread(senderId: string, threadId: string): string[] {
   const directBot = store.botByThread(threadId);
   const group = directBot ? undefined : store.groupByThread(threadId);
+  // A conversation a Cloud home's guest opened works in a folder of its own
+  // and must not reach the owner's conversations of the same bot.
+  const guest = cloudGuestOpened(threadId);
   let pinnedCwd: string | null | undefined;
   let configuredCwd: string | undefined;
   if (directBot) {
     pinnedCwd = store.taskByThread(directBot.id, threadId)?.cwd;
     configuredCwd = directBot.cwd;
+  } else if (group && guest) {
+    // Where the guest room's member turn ran (see the room dispatch).
+    pinnedCwd = taskWorkspacePath(senderId, threadId);
   } else if (group) {
     const task = store.groupTaskByThread(group.id, threadId);
     pinnedCwd = task ? task.pinnedCwd : roomOwnsThread(group, threadId) ? group.pinnedCwd : undefined;
@@ -16808,6 +16815,7 @@ function messageFileRootsForThread(senderId: string, threadId: string): string[]
     attachments: ATTACHMENTS_DIR,
     pinnedCwd,
     configuredCwd,
+    threadFolders: guest ? taskWorkspacePath(senderId, threadId) : join(TASK_WORKSPACES_DIR, senderId),
   });
 }
 
