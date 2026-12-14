@@ -92,6 +92,12 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
         winKeys: ["↑"],
       },
       {
+        id: "stop-turn",
+        description: "Stop the bot while it works (in the message box)",
+        macKeys: ["Esc"],
+        winKeys: ["Esc"],
+      },
+      {
         id: "close-panel",
         description: "Close active drawer, modal, or find bar",
         macKeys: ["Esc"],

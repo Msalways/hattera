@@ -1096,7 +1096,17 @@ export function Composer({
               }
               send();
             }
-            if (e.key === "Escape" && recording) setRecording(false);
+            if (e.key === "Escape" && recording) {
+              setRecording(false);
+              return;
+            }
+            // Esc stops a running turn, once the box's own uses of Esc above
+            // (pickers, reply target, dictation) have had their turn. The
+            // draft stays. Claimed, so a window-level Esc does not also act.
+            if (e.key === "Escape" && stoppable && !locked && !e.defaultPrevented) {
+              e.preventDefault();
+              interruptTurn();
+            }
           }}
           // an upload in flight must not disable the box: a disabled element
           // drops keyboard focus and never gets it back, so the writer had to
