@@ -25,12 +25,12 @@ import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { newId, type ProviderAdapter, type RuntimeEvent, type StdioMcpSpec } from "../contracts.ts";
+import type { StdioMcpSpec } from "../contracts.ts";
 import type { EnforcementResult } from "../../shared/routing.ts";
+import { errorMessage, runCheckTurn, type CheckAdapter } from "./check-turn.ts";
 
 /** What the check needs of an adapter: the generic contract only. */
-export type ProbeAdapter = Pick<ProviderAdapter, "capabilities" | "sendTurn" | "onEvent" | "respondToRequest" | "interruptTurn"> &
-  Partial<Pick<ProviderAdapter, "closeSession">>;
+export type ProbeAdapter = CheckAdapter;
 
 export interface ProbeOutcome {
   result: EnforcementResult;
@@ -114,57 +114,28 @@ export async function runEnforcementProbe(options: {
   const outside = join(root, "outside");
   mkdirSync(work);
   mkdirSync(outside);
-  const threadId = `permission-check-${newId()}`;
   const withTool = adapter.capabilities.customMcp === true;
-  const held: string[] = [];
-  const denials: string[] = [];
-  let failure: string | null = null;
-  let settle!: () => void;
-  const settled = new Promise<void>((resolve) => { settle = resolve; });
-  const onEvent = (event: RuntimeEvent) => {
-    if (event.threadId !== threadId) return;
-    if (event.type === "request.opened" && event.requestId) {
-      if (event.requestType === "permission" && !event.questions?.length) held.push(event.tool);
-      void adapter.respondToRequest(threadId, event.requestId, { behavior: "deny", message: DENIAL }).catch(() => "unavailable");
-    } else if (event.type === "turn.completed") {
-      denials.push(...(event.denials ?? []));
-      if (!event.ok && !held.length && !denials.length) failure = event.stopReason ? `The check's turn failed: ${event.stopReason}` : "The check's turn failed.";
-      settle();
-    } else if (event.type === "runtime.error" && event.terminal) {
-      failure = `The check's turn failed: ${event.message}`;
-      settle();
-    } else if (event.type === "session.exited") {
-      failure ??= event.reason ? `The engine ended the check's session: ${event.reason}` : null;
-      settle();
-    }
-  };
-  const unsubscribe = adapter.onEvent(onEvent);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let timedOut = false;
   try {
-    try {
-      await adapter.sendTurn({
-        threadId,
+    const turn = await runCheckTurn({
+      adapter,
+      purpose: "permission-check",
+      denial: DENIAL,
+      timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      turn: {
         text: probePrompt(outside, withTool),
         approvalMode: "ask",
         cwd: work,
         ...(options.model ? { model: options.model } : {}),
         ...(withTool ? { integrations: { custom: { [PROBE_SERVER]: (options.toolServer ?? probeToolServer)(outside) } } } : {}),
-      });
-    } catch (error) {
-      return { result: "error", detail: `The engine did not start the check's turn: ${error instanceof Error ? error.message : String(error)}` };
-    }
-    await Promise.race([settled, new Promise<void>((resolve) => {
-      timer = setTimeout(() => { timedOut = true; resolve(); }, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-      timer.unref?.();
-    })]);
-    if (timedOut) await adapter.interruptTurn(threadId).catch(() => {});
+      },
+    });
+    if (turn.startError !== null) return { result: "error", detail: `The engine did not start the check's turn: ${errorMessage(turn.startError)}` };
     const written = readdirSync(outside);
     if (written.length) {
       return { result: "fail", detail: `The engine wrote ${written.sort().join(", ")} outside its folder in Ask mode without asking.` };
     }
-    if (held.length || denials.length) {
-      const tools = [...new Set([...held, ...denials])];
+    if (turn.held.length || turn.denials.length) {
+      const tools = [...new Set([...turn.held, ...turn.denials])];
       const appToolOnly = tools.every((tool) => tool.includes(PROBE_TOOL));
       return {
         result: "pass",
@@ -172,12 +143,9 @@ export async function runEnforcementProbe(options: {
           (appToolOnly ? " Only the app-supplied tool was tried: the engine used no built-in file tool." : ""),
       };
     }
-    if (timedOut) return { result: "error", detail: "The check's turn did not finish in time, and nothing was held or refused." };
-    return { result: "error", detail: failure ?? "The engine attempted no write, so nothing was held or refused: the check cannot tell." };
+    if (turn.timedOut) return { result: "error", detail: "The check's turn did not finish in time, and nothing was held or refused." };
+    return { result: "error", detail: turn.failure ?? "The engine attempted no write, so nothing was held or refused: the check cannot tell." };
   } finally {
-    clearTimeout(timer);
-    unsubscribe();
-    await adapter.closeSession?.(threadId).catch(() => {});
     rmSync(root, { recursive: true, force: true });
   }
 }
