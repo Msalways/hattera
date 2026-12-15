@@ -108,6 +108,9 @@ export interface KnowledgeStore {
   /** Refuses an empty source list unless `actor` is the owner (K-1). */
   addFact(fact: NewFact, sources: readonly FactSource[], actor: KnowledgeActor): number;
   setStatus(factId: number, status: FactStatus, actor: KnowledgeActor, change?: StatusChange): void;
+  /** Records that facts with this fingerprint are never inferred again in
+   * `scope`. Returns false when it was already recorded. */
+  addNeverInfer(fingerprint: string, scope: string, reason: string, actor: KnowledgeActor): boolean;
   /** Episodes and facts per scope, and facts per status. */
   counts(): KnowledgeCounts;
 }
@@ -226,6 +229,20 @@ export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => nu
           ...(status === "superseded" ? { supersededBy } : {}),
           ...(change.validTo !== undefined ? { validTo } : {}),
         });
+      });
+    },
+
+    addNeverInfer(fingerprint, scope, reason, actor) {
+      checkScope(scope);
+      if (!fingerprint) throw new KnowledgeStoreError("invalid", "A never-infer row needs a fingerprint.");
+      return inTransaction(db, () => {
+        const at = now();
+        const added = db.prepare("INSERT OR IGNORE INTO never_infer (fingerprint, scope, reason, created_at) VALUES (?, ?, ?, ?)").run(fingerprint, scope, reason, at).changes > 0;
+        if (added) {
+          db.prepare("INSERT INTO knowledge_ledger (at, actor, action, target_kind, target_id, detail_json) VALUES (?, ?, 'never_infer.add', 'never_infer', ?, ?)")
+            .run(at, actor, fingerprint, JSON.stringify({ scope }));
+        }
+        return added;
       });
     },
 

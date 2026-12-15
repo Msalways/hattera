@@ -58,7 +58,8 @@ export const MEMORY_ENTRY_MAX_LINES = 20;
  * size cap, and session_search still finds what is in it. */
 export const ARCHIVE_TOPIC = "archive.md";
 
-const MEMORY_SEED = `# Memory
+/** What a new MEMORY.md holds: instructions, not memory. */
+export const MEMORY_SEED = `# Memory
 
 Durable notes this bot keeps between tasks. The first ${MEMORY_MAX_LINES} lines
 load at the start of every session — keep this file short and curated.

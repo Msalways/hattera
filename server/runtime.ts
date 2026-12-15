@@ -155,7 +155,7 @@ import { buildRecall } from "./recall.ts";
 import { hostTimeZone, takesTurnClock, turnClockLine, withTurnClock } from "./turn-clock.ts";
 import { createMemoryUpkeep, upkeepEnabled } from "./memory-upkeep.ts";
 import type { CaptureTurn } from "./memory-capture.ts";
-import { appendAboutMe, commitLearned, planLearned } from "./profile-learned.ts";
+import { appendAboutMe, commitLearned, listLearnedFacts, planLearned, removedLearnedIdentities } from "./profile-learned.ts";
 import { canAccessTeam, canReachPeer, coordinatorSupervises, livePeerRoster, livePeerRosterBlock, peerAllowed, peerName, peerRosterSystemPrompt, peerStatus, peerStatusWords, reachablePeers, resolveTeammate, roomPeerRosterSystemPrompt, roomRosterLine, PEER_ACCESS_HELP } from "./peer-roster.ts";
 import {
   containerComputerAction,
@@ -751,6 +751,7 @@ import {
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { createRoutingHealthRoutes } from "./routes/routing-health.ts";
 import { createKnowledgeStatusRoutes } from "./routes/knowledge-status.ts";
+import { importLegacyMemory, importLegacyMemoryOnce, type LegacyImportReport, type LegacySources } from "./knowledge/import-legacy.ts";
 import { recordSpineFailure, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
 import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts";
@@ -19099,8 +19100,30 @@ ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage:
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createRoutingHealthRoutes({ health: spineHealthIfOn,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
-ROUTES.push(createKnowledgeStatusRoutes({ store: () => (knowledgeEnabled(cfg) ? currentRoutingSpine()?.knowledge ?? null : null),
+// Knowledge (features.knowledge, K-01/K-02): the v1 memory import reads
+// v1's files only, once when knowledge is first on, then on the owner's
+// re-import action.
+const knowledgeStore = () => (knowledgeEnabled(cfg) ? currentRoutingSpine()?.knowledge ?? null : null);
+const legacyMemorySources = (): LegacySources => ({ botIds: store.bots.map((bot) => bot.id), aboutMe: cfg.profile?.aboutMe ?? "", team: teamMemory,
+  removed: removedLearnedIdentities(), learned: listLearnedFacts() });
+const legacyImport = (): LegacyImportReport | null => {
+  const spine = currentRoutingSpine();
+  const knowledge = knowledgeStore();
+  return spine && knowledge ? importLegacyMemory(spine.hdb.db, knowledge, legacyMemorySources()) : null;
+};
+ROUTES.push(createKnowledgeStatusRoutes({ store: knowledgeStore, reimport: legacyImport,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+setImmediate(() => {
+  const spine = currentRoutingSpine();
+  const knowledge = knowledgeStore();
+  if (!spine || !knowledge) return;
+  try {
+    const report = importLegacyMemoryOnce(spine.hdb.db, knowledge, legacyMemorySources);
+    if (report) console.log(`[knowledge] imported v1 memory as ${Object.values(report.added).reduce((sum, n) => sum + n, 0)} legacy episode(s)`);
+  } catch (error) {
+    console.error(`[knowledge] could not import v1 memory (the re-import action retries): ${error instanceof Error ? error.message : String(error)}`);
+  }
+});
 ROUTES.push(createRoutingReportRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range), chiefBotIds,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createTokenLedgerRoutes({ dataDir: DATA_DIR }));
