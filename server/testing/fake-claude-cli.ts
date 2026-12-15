@@ -861,7 +861,11 @@ const playTurn = (prompt: JsonValue, late = false) => {
       }
       const sock = connect(socketPath);
       let acc = "";
-      sock.on("connect", () => sock.write(`${JSON.stringify({ t: "ask", id: askId, tool, input })}\n`));
+      // AskUserQuestion goes to the broker as a question, the way
+      // server/permission-proxy.ts sends it for the real CLI: answered with
+      // the person's words, never allowed or denied.
+      const kind = tool === "AskUserQuestion" ? { kind: "question" } : {};
+      sock.on("connect", () => sock.write(`${JSON.stringify({ t: "ask", id: askId, ...kind, tool, input })}\n`));
       sock.on("data", (c) => {
         acc += c;
         const nl = acc.indexOf("\n");
@@ -869,13 +873,18 @@ const playTurn = (prompt: JsonValue, late = false) => {
         let answer: { behavior?: string; message?: string } = {};
         try { answer = JSON.parse(acc.slice(0, nl)); } catch {}
         sock.destroy();
-        const allowed = answer.behavior === "allow";
+        const allowed = answer.behavior === "allow" || (tool === "AskUserQuestion" && answer.behavior === "answer");
         if (allowed) runProbeWrite();
         out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: askId, is_error: !allowed,
           content: allowed ? "tool ran" : "denied" }] } });
         // The single-tool wording earlier tests read; a scripted call also
         // repeats what the denial told it.
         const said = scripted && !allowed && answer.message ? ` (${answer.message})` : "";
+        if (tool === "AskUserQuestion") {
+          outcomes.push(allowed ? "question answered" : `question not answered${said}`);
+          next();
+          return;
+        }
         outcomes.push(tools.length || outcomes.length ? `${tool} ask ${allowed ? "allowed" : "denied"} in ${permissionMode} mode${said}`
           : `ask ${allowed ? "allowed" : "denied"} in ${permissionMode} mode${said}`);
         next();

@@ -25,6 +25,7 @@ import { highlightCitationSource } from "@/lib/citations-dom";
 import { CopyButton, MessageBoundary, ReplyAction } from "./MessageParts";
 import { PeerLabel } from "./TranscriptRows";
 import { USER_COLLAPSE_CHARS, USER_COLLAPSE_LINES, useChatRows } from "./rows";
+import { answerWithoutPreamble } from "../../../shared/ask-question";
 
 /** Inline editor a user bubble turns into: the send key sends (forking the
  * conversation), Esc cancels. Any other Enter is a newline, like the composer.
@@ -146,7 +147,9 @@ export const Bubble = memo(function Bubble({
   const speech = useSpeech();
   const speaking = speech.messageId === message.id && speech.status !== "idle";
   const rawText = peer ? peer.body : (message.text ?? "");
-  const text = user ? rawText : stripLeakedSystemHarnessMessages(rawText);
+  // A question answered after its run ended reaches the bot as a message
+  // with a lead-in for the model; the person sees what they answered (M13).
+  const text = user ? answerWithoutPreamble(rawText) : stripLeakedSystemHarnessMessages(rawText);
   // built before any early return so the hook order never changes
   const botMenu = useBotMessageMenu({
     text,
