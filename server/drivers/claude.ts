@@ -798,13 +798,22 @@ export function permissionSocketPath(threadId: string, botId?: string) {
   return brokerSocketPath(DATA_DIR, `${prefix}${digest}`);
 }
 
+/** The longest Unix socket path `listen` accepts, in bytes: `sun_path` holds
+ * 108 bytes on Linux and 104 on macOS and the BSDs, the terminating NUL
+ * included. A longer path fails with EINVAL. */
+const UNIX_SOCKET_PATH_MAX = process.platform === "linux" ? 107 : 103;
+
 /** Paths the broker may bind, tried in order. Windows named pipes are never
  * unlinkable, and a hung CLI child from an earlier server process can hold a
  * name for minutes, so fresh suffixes let the new broker bind immediately.
  * POSIX gets a short temp fallback because macOS rejects Unix socket paths
  * longer than its small `sun_path` limit; a deep test HOME or long username
- * can otherwise make every approval silently unavailable. The proxy learns
- * the actual bound path from its argv, so either fallback is transparent. */
+ * can otherwise make every approval silently unavailable. The OS temp folder
+ * is itself only short by default: a deep TMPDIR (a disposable fixture home,
+ * an app container) would put the fallback past the limit too, so the
+ * fallback moves to /tmp when the temp folder's path would not fit. The
+ * broker chmods the socket to 0600 either way. The proxy learns the actual
+ * bound path from its argv, so either fallback is transparent. */
 export function brokerSocketCandidates(threadId: string, botId?: string): string[] {
   const base = permissionSocketPath(threadId, botId);
   if (process.platform !== "win32") {
@@ -812,7 +821,9 @@ export function brokerSocketCandidates(threadId: string, botId?: string): string
       .update(`${DATA_DIR}\0${process.pid}\0${botId ?? ""}\0${threadId}`)
       .digest("hex")
       .slice(0, 16);
-    return [base, join(tmpdir(), `omb-perm-${scope}.sock`)];
+    const name = `omb-perm-${scope}.sock`;
+    const inTemp = join(tmpdir(), name);
+    return [base, Buffer.byteLength(inTemp) <= UNIX_SOCKET_PATH_MAX ? inTemp : join("/tmp", name)];
   }
   return [
     base,
