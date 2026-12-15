@@ -368,7 +368,7 @@ async function api(port: number, path: string, init: { method?: string; body?: s
 
 /** What to do when a server treats this command as a local service rather
  * than its owner (OMB_LOOPBACK_TRUST=service, or a hosted workspace). */
-export const SERVICE_TRUST_HELP = "This server does not treat commands on this computer as its owner, so it will not pair devices or list sessions for them. Sign in as an admin and use Settings → Remote access, or use the configured GitHub or email sign-in. For a local CLI workspace, start hattera web; self-hosting keeps its sign-in requirement.";
+export const SERVICE_TRUST_HELP = "This server does not treat commands on this computer as its owner, so it will not pair devices or list sessions for them. To pair the first device, read the one-time setup code from the server's log (with Docker: docker compose logs omb) and enter it at /pair on the server's address; a restart prints a new one while no device is paired. After that, sign in as an admin and use Settings → Remote access, or use the configured GitHub or email sign-in. For a local CLI workspace, start hattera web.";
 
 function refusedAsService(status: number, body: any): boolean {
   return status === 403 && typeof body?.error === "string" && /shared server|Sign in through the workspace portal/.test(body.error);

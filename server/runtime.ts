@@ -641,6 +641,7 @@ import {
   sessionCookieName,
 } from "./request-auth.ts";
 import { cookieMaxAgeSeconds, formatPairingCode, SessionRegistry, type Scope, type SessionRecord } from "./sessions.ts";
+import { announceSetupCode } from "./setup-code.ts";
 import { createGithubIdentity, githubIdentityConfig } from "./github-identity.ts";
 import { ThreadStarters } from "./thread-starters.ts";
 import {
@@ -28734,6 +28735,16 @@ console.log(LOOPBACK.trust === "service"
   ? `local requests: service trust (${LOOPBACK.reason}); without a session, loopback may use only health, the Slack worker's guarded routes and bot capability routes`
   : `local requests: owner trust (${LOOPBACK.reason})`);
 if (LOOPBACK.warning) console.warn(`local requests: ${LOOPBACK.warning}`);
+// The first device of a self-hosted server pairs with a one-time setup code
+// written here, to the server's own log, and nowhere else (server/setup-code.ts).
+announceSetupCode({
+  sessions,
+  context: {
+    desktopManaged: DESKTOP_MANAGED, hostedWorkspace: HOSTED_WORKSPACE, cloudHome: Boolean(CLOUD_HOME), localCli: LOCAL_CLI,
+    loopbackTrust: LOOPBACK.trust, githubSignIn: Boolean(GITHUB_IDENTITY), adminEmailSignIn: signInAllowList().admins.length > 0,
+  },
+  log: (line) => console.log(line),
+});
 // The decision log also prunes as it writes; this covers a quiet server.
 // Every room's floor, once, before any request: a room that was already
 // mixed when this server started keeps its narrowest audience from here on.
