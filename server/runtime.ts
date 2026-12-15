@@ -756,7 +756,7 @@ import { createKnowledgeStatusRoutes } from "./routes/knowledge-status.ts";
 import { createKnowledgeIntake, type KnowledgeTurn } from "./knowledge/episodes.ts";
 import { createKnowledgeJobs } from "./knowledge/jobs.ts";
 import { turnAudience } from "./knowledge/audience.ts";
-import { conversationRole, createPinnedMemory, withPinnedCore, type PinnedCore } from "./knowledge/pinned.ts";
+import { conversationRole, createPinnedMemory, withPinnedCore, type PinnedChange, type PinnedCore } from "./knowledge/pinned.ts";
 import { importLegacyMemory, importLegacyMemoryOnce, type LegacyImportReport, type LegacySources } from "./knowledge/import-legacy.ts";
 import { recordSpineFailure, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
@@ -7693,8 +7693,12 @@ function pinnedCoreFor(botId: string, threadId: string | undefined, instanceId: 
   const session = { key: `${botId}/${threadId}/${instanceId}`, fresh: options.fresh, role: conversationRole(knowledgeSpine.hdb.db, botId), audience };
   return options.peek ? pinnedMemory.peek(session) : pinnedMemory.sessionCore(session);
 }
-/** The one `memory_changed` line a session is owed, "" when none (KS8). */
-const pinnedDelta = (core: PinnedCore | null) => (core && pinnedMemory ? pinnedMemory.delta(core.sessionId) : "");
+/** The `memory_changed` line a session is owed, if any (KS8). It counts as
+ * reported only once the turn carrying it was sent (announcePinnedChange). */
+const pendingPinnedChange = (core: PinnedCore | null): PinnedChange | null => (core && pinnedMemory ? pinnedMemory.pendingChange(core.sessionId) : null);
+const announcePinnedChange = (change: PinnedChange | null) => {
+  if (change) pinnedMemory?.announce(change);
+};
 
 /** A finished turn as knowledge reads it: the person's message and the
  * bot's reply with their ids, times and sender, or null when the reply is
@@ -13188,7 +13192,7 @@ async function startTurn(
       ], pinnedCore));
       // A pinned change mid-session rides in front of this turn's message,
       // never in the frozen prefix (K-11, KS8).
-      const memoryChanged = pinnedDelta(pinnedCore);
+      const memoryChange = pendingPinnedChange(pinnedCore);
       turnPromptBytes.set(threadId, { stable: Buffer.byteLength(prompt.stable), volatile: Buffer.byteLength(prompt.volatile) });
       // Automatic recall rides in front of THIS turn's message, never in the
       // system prompt: the volatile half is re-sent whole whenever any part of
@@ -13228,7 +13232,7 @@ async function startTurn(
         botId: bot.id,
         startupRecovery: cfg.automaticRecovery?.enabled === true && !spineSelectsTurn(bot.id, threadId) &&
           (opts?.automaticRecoveryIndex ?? 0) < ((liveBot ?? bot).fallback?.length || (cfg.automaticRecovery.backup ? 1 : 0)),
-        text: withTurnClock(clock, withRecalled(memoryChanged, withRecalled(recalled, dispatchContext.turnText))),
+        text: withTurnClock(clock, withRecalled(memoryChange?.line ?? "", withRecalled(recalled, dispatchContext.turnText))),
         ...(recalled ? { recalled } : {}),
         images: turnImages,
         approvalMode: approvalModeForTurn(bot, commsDepth > 0, threadId),
@@ -13262,6 +13266,8 @@ async function startTurn(
         retireProviderTurn(dispatch.value.turnId);
         throw new DirectTurnSetupCancelled("turn stopped during provider setup");
       }
+      // Sent: the memory_changed line it carried is now the session's.
+      announcePinnedChange(memoryChange);
       const requestOwner = directRequestOwners.get(threadId);
       if (requestOwner?.generation === dispatchClaimId && dispatch.value.turnId) {
         if (requestOwner.turnId && requestOwner.turnId !== dispatch.value.turnId) {
@@ -15950,7 +15956,7 @@ async function runGroupMemberTurn(
     // notes only in a room: a private chat reaches a room through the
     // explicit, disclosed session_search, never automatically
     const roomRecalled = cardContinuation ? "" : autoRecallPrompt(bot, threadId, resolvedLatestImages.text, { conversations: false, userName });
-    const roomMemoryChanged = pinnedDelta(roomPinnedCore);
+    const roomMemoryChange = pendingPinnedChange(roomPinnedCore);
     // The permission requests this turn raises are judged at the level it
     // was sent with, a Chief's delegated level included (request.opened).
     const turnApprovalMode = roomTurnApprovalMode(readyBot, threadId, orchestration, preparedSelection);
@@ -15959,7 +15965,7 @@ async function runGroupMemberTurn(
         threadId,
         ...(roomSessionKey ? { sessionKey: roomSessionKey } : {}),
         botId: readyBot.id,
-        text: withTurnClock(turnClockLine(Date.now(), hostTimeZone()), withRecalled(roomMemoryChanged, withRecalled(roomRecalled, text))),
+        text: withTurnClock(turnClockLine(Date.now(), hostTimeZone()), withRecalled(roomMemoryChange?.line ?? "", withRecalled(roomRecalled, text))),
         ...(roomRecalled ? { recalled: roomRecalled } : {}),
         images: turnImages,
         approvalMode: turnApprovalMode,
@@ -15996,6 +16002,7 @@ async function runGroupMemberTurn(
           finish("cancelled");
           return;
         }
+        if (!abandoned) announcePinnedChange(roomMemoryChange);
         onProviderHandshakeSettled?.();
       })
       .catch((err) => {

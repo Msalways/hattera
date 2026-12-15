@@ -73,22 +73,46 @@ describe("pinned core (K-11)", () => {
     expect(next.text).toContain("The owner noted thing 4.");
   });
 
-  it("reports a pinned change once, as one line, naming a health fact in full", () => {
-    const { pinned, fact, store } = open();
+  it("reports a pinned change once it was sent, as one line, naming a health fact in full", () => {
+    const { hdb, pinned, fact, store } = open();
     const old = fact("The owner lives in Lisbon.");
     const core = pinned.sessionCore(LEAD);
-    expect(pinned.delta(core.sessionId)).toBe("");
+    expect(pinned.pendingChange(core.sessionId)).toBeNull();
 
-    fact("The owner is allergic to penicillin.", { sensitivity: "health" });
+    const allergy = fact("The owner is allergic to penicillin.", { sensitivity: "health" });
     fact("The owner likes jazz.");
     store.setStatus(old, "retracted", "owner");
-    const line = pinned.delta(core.sessionId);
-    expect(line.split("\n")).toHaveLength(1);
-    expect(line).toMatch(/^memory_changed: 3 pinned facts \(2 new, 1 no longer current\) since this session started; call knowledge_get pinned to see them\./);
-    expect(line).toContain("Health and safety, in full: [f2] 2026-12-14 personal:owner: The owner is allergic to penicillin.");
-    expect(line).not.toContain("jazz");
-    expect(pinned.delta(core.sessionId)).toBe("");
+    const change = pinned.pendingChange(core.sessionId)!;
+    expect(change.line.split("\n")).toHaveLength(1);
+    expect(change.line).toMatch(/^memory_changed: 3 pinned facts \(2 new, 1 no longer current\) since this session started; call knowledge_get pinned to see them\./);
+    expect(change.line).toContain("Health and safety, in full: [f2] 2026-12-14 personal:owner: The owner is allergic to penicillin.");
+    expect(change.line).not.toContain("jazz");
+    expect(change.named).toEqual([{ factId: allergy, shortId: 2 }]);
+
+    pinned.announce(change);
+    expect(pinned.pendingChange(core.sessionId)).toBeNull();
+    expect(hdb.db.prepare("SELECT fact_id, moment, short_id FROM session_served WHERE session_id = ? AND moment = 'delta'").all(core.sessionId))
+      .toEqual([{ fact_id: allergy, moment: "delta", short_id: 2 }]);
     expect(pinned.sessionCore(LEAD).text).toBe(core.text);
+  });
+
+  it("owes the change to the next turn when the turn that carried it was never sent", () => {
+    const { hdb, pinned, fact } = open();
+    fact("The owner lives in Lisbon.");
+    const core = pinned.sessionCore(LEAD);
+    fact("The owner is allergic to penicillin.", { sensitivity: "health" });
+
+    // The first turn computed the line but failed before it was sent.
+    const failed = pinned.pendingChange(core.sessionId)!;
+    expect(hdb.db.prepare("SELECT count(*) AS n FROM session_served WHERE moment = 'delta'").get()).toEqual({ n: 0 });
+    // The next turn is owed the same line, with the same short id.
+    const retried = pinned.pendingChange(core.sessionId)!;
+    expect(retried).toEqual(failed);
+    pinned.announce(retried);
+    expect(pinned.pendingChange(core.sessionId)).toBeNull();
+    // Announcing the same change again (two turns raced) changes nothing.
+    pinned.announce(failed);
+    expect(hdb.db.prepare("SELECT count(*) AS n FROM session_served WHERE moment = 'delta'").get()).toEqual({ n: 1 });
   });
 
   it("gives a peer's lead no personal pin, only work preferences shared with the peer", () => {

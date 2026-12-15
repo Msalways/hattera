@@ -6,11 +6,14 @@
 // refuses SQL on the knowledge tables outside the store, retrieve() and the
 // import and extraction writers, so a new reader has to come through here.
 //
-// A slice that adds a read path adds it here (K-11 pinned core, K-12 run
-// envelope, K-13 tools, K-19 vectors).
+// A slice that adds a read path adds it here (K-11 pinned core: added, K-12
+// run envelope, K-13 tools, K-19 vectors).
 import type { DatabaseSync } from "node:sqlite";
 
-import { knowledgeGet, retrieve, type RetrievalBudget, type RetrievalMoment, type RetrievalRun } from "./retrieve.ts";
+import { roleScopes } from "./audience.ts";
+import { renderFact } from "./pack.ts";
+import { createPinnedMemory } from "./pinned.ts";
+import { knowledgeGet, pinnedFacts, retrieve, type RetrievalBudget, type RetrievalMoment, type RetrievalRun } from "./retrieve.ts";
 import { createKnowledgeStore } from "./store.ts";
 
 /** What a path is read with: the run (its audience and role), the queries
@@ -43,6 +46,9 @@ export interface ReadPath {
 }
 
 const MOMENTS: readonly RetrievalMoment[] = ["pin", "envelope", "tool"];
+/** Every scope kind: a caller that asks pinnedFacts() for more than its
+ * role's pinned scopes still gets only what the run may search. */
+const ALL_SCOPES = ["personal:*", "work_prefs:*", "project:*", "role:*", "run:*", "peer:*", "legacy:*"];
 const REFS = /\b(?:f|ep):\d+\b/g;
 const refsIn = (text: string) => [...new Set(text.match(REFS) ?? [])];
 
@@ -101,6 +107,34 @@ export const KNOWLEDGE_READ_PATHS: readonly ReadPath[] = [
       const rows = probe.db.prepare("SELECT * FROM retrieval_receipt WHERE subject_kind = ? AND subject_id = ? ORDER BY id")
         .all(probe.run.kind, probe.run.id) as { lists_json: string; served_json: string; decisions_json: string }[];
       return { text: JSON.stringify(rows), refs: [...new Set(rows.flatMap(receiptRefs))] };
+    },
+  },
+  {
+    id: "pinned-facts",
+    where: "server/knowledge/retrieve.ts pinnedFacts(), the pinned core's candidates (K-11)",
+    showsText: true,
+    read: (probe) => {
+      const asked = [roleScopes(probe.db, probe.run).pinned, ALL_SCOPES];
+      const facts = asked.flatMap((patterns) => (patterns.length ? pinnedFacts(probe.db, probe.run, patterns) : []));
+      const text = facts.map((entry) => renderFact(entry.fact)).join("\n");
+      return { text, refs: [...new Set([...refsIn(text), ...facts.map((entry) => `f:${entry.fact.id}`)])] };
+    },
+  },
+  {
+    id: "pinned-core",
+    where: "server/knowledge/pinned.ts sessionCore(), peek() (the prompt inspector) and pendingChange() (K-11)",
+    showsText: true,
+    read: (probe) => {
+      const pinned = createPinnedMemory(probe.db, { now: probe.now });
+      const session = { key: `canary/${probe.run.kind}/${probe.run.id}`, role: probe.run.role, audience: probe.run.audience, ...(probe.run.project ? { project: probe.run.project } : {}) };
+      const preview = pinned.peek({ ...session, fresh: true });
+      const core = pinned.sessionCore({ ...session, fresh: true });
+      const change = pinned.pendingChange(core.sessionId);
+      const text = [preview.text, core.text, change?.line ?? ""].join("\n");
+      // Lines carry session short ids ([f1]); the served set names the facts.
+      const served = (probe.db.prepare("SELECT fact_id FROM session_served WHERE session_id = ?").all(core.sessionId) as { fact_id: number }[])
+        .map((row) => `f:${row.fact_id}`);
+      return { text, refs: [...new Set([...refsIn(text), ...served, ...(change?.changed ?? []).map((id) => `f:${id}`)])] };
     },
   },
   {

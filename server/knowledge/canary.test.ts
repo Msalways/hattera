@@ -178,7 +178,7 @@ describe("canary leak suite (K-10)", () => {
     // Exports that never return fact or episode text: helpers and the scope
     // lookup (it returns scope patterns, not knowledge).
     const notReadPaths = new Set(["tokenize", "queryTerms", "searchableScopes", "RetrievalError"]);
-    const registered = new Set(["retrieve", "knowledgeGet"]);
+    const registered = new Set(["retrieve", "knowledgeGet", "pinnedFacts"]);
     const functions = Object.entries(retrieveModule).filter(([, value]) => typeof value === "function").map(([name]) => name);
     expect(functions.filter((name) => !notReadPaths.has(name) && !registered.has(name))).toEqual([]);
     for (const name of registered) expect(KNOWLEDGE_READ_PATHS.some((path) => path.where.includes(`${name}()`)), name).toBe(true);

@@ -7,8 +7,10 @@
 // that session sends the same bytes, whatever is written meanwhile (K-4):
 // nothing retrieved enters a running session's prefix. A pinned fact that
 // appears or stops being current mid-session reaches the session as one
-// `memory_changed: ...` line in front of the person's next message, once,
-// and takes full effect at the next session. A health or safety fact is
+// `memory_changed: ...` line in front of the person's next message, and
+// takes full effect at the next session. The change counts as reported only
+// once the turn carrying the line was sent (announce); a turn that failed
+// before that leaves it owed to the next one. A health or safety fact is
 // named in full in that line (KS8), because one line costs less than the
 // risk of the bot not knowing it.
 //
@@ -112,10 +114,25 @@ export interface PinnedMemory {
   /** What the prompt inspector shows: the conversation's current core, or
    * the core a session starting now would get (nothing is stored). */
   peek(session: PinSession): PinnedCore;
-  /** One `memory_changed` line for pinned facts that appeared or stopped
-   * being current since the session froze its core and that no earlier line
-   * reported; "" when there are none. */
-  delta(sessionId: string): string;
+  /** The `memory_changed` line the session is owed: pinned facts that
+   * appeared or stopped being current since it froze its core and that no
+   * line sent so far reported; null when there are none. Reads only, so a
+   * turn that is never sent leaves the change owed. */
+  pendingChange(sessionId: string): PinnedChange | null;
+  /** Record a change as reported, once the turn that carried its line was
+   * sent: its facts are not reported again, and the health facts it named
+   * are served to the session under their short ids. */
+  announce(change: PinnedChange): void;
+}
+
+export interface PinnedChange {
+  sessionId: string;
+  /** One line, for the front of the person's next message. */
+  line: string;
+  /** Fact ids the line reports. */
+  changed: number[];
+  /** Health facts named in full, with the short ids the line gives them. */
+  named: { factId: number; shortId: number }[];
 }
 
 export function createPinnedMemory(db: DatabaseSync, options: { now?: () => number } = {}): PinnedMemory {
@@ -173,39 +190,55 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
       return { sessionId: "", text: built.text, tokens: built.core.tokens, budget: built.budget, served: built.core.served.length, cut: built.core.cut };
     },
 
-    delta(sessionId) {
-      return inTransaction(db, () => {
-        const row = db.prepare("SELECT * FROM knowledge_session WHERE id = ?").get(sessionId) as SessionRow | undefined;
-        if (!row || row.budget_tokens === 0) return "";
+    pendingChange(sessionId) {
+      const row = db.prepare("SELECT * FROM knowledge_session WHERE id = ?").get(sessionId) as SessionRow | undefined;
+      if (!row || row.budget_tokens === 0) return null;
+      const run = runOf(row.id, row.role_id, JSON.parse(row.audience_json) as string[], row.project, now());
+      const facts = candidates(run);
+      const visible = new Set(facts.map((entry) => entry.fact.id));
+      const snapshot = new Set(JSON.parse(row.snapshot_json) as number[]);
+      const announced = new Set(JSON.parse(row.announced_json) as number[]);
+      const pinnedServed = (db.prepare("SELECT fact_id FROM session_served WHERE session_id = ? AND moment = 'pin' ORDER BY short_id").all(row.id) as { fact_id: number }[])
+        .map((entry) => entry.fact_id);
+      const added = facts.filter((entry) => !snapshot.has(entry.fact.id) && !announced.has(entry.fact.id));
+      const gone = pinnedServed.filter((id) => !visible.has(id) && !announced.has(id));
+      if (added.length === 0 && gone.length === 0) return null;
+
+      // Health facts get the session's next short ids now; announce() serves
+      // them under exactly these ids once the line has been sent.
+      const already = new Set((db.prepare("SELECT fact_id FROM session_served WHERE session_id = ?").all(row.id) as { fact_id: number }[]).map((entry) => entry.fact_id));
+      let next = (db.prepare("SELECT coalesce(max(short_id), 0) AS n FROM session_served WHERE session_id = ?").get(row.id) as { n: number }).n;
+      const named: { factId: number; shortId: number }[] = [];
+      const namedLines: string[] = [];
+      for (const entry of added.filter((candidate) => candidate.sensitivity === "health" && !already.has(candidate.fact.id))) {
+        next += 1;
+        named.push({ factId: entry.fact.id, shortId: next });
+        namedLines.push(renderFact(entry.fact, `f${next}`));
+      }
+      const total = added.length + gone.length;
+      const parts = [added.length ? `${added.length} new` : "", gone.length ? `${gone.length} no longer current` : ""].filter(Boolean).join(", ");
+      const line = `memory_changed: ${total} pinned ${total === 1 ? "fact" : "facts"} (${parts}) since this session started; call knowledge_get pinned to see them.`;
+      return {
+        sessionId: row.id, line: namedLines.length ? `${line} Health and safety, in full: ${namedLines.join(" ")}` : line,
+        changed: [...added.map((entry) => entry.fact.id), ...gone], named,
+      };
+    },
+
+    announce(change) {
+      inTransaction(db, () => {
+        const row = db.prepare("SELECT announced_json FROM knowledge_session WHERE id = ?").get(change.sessionId) as { announced_json: string } | undefined;
+        if (!row) throw new Error(`knowledge session ${change.sessionId} does not exist`);
         const at = now();
-        const run = runOf(row.id, row.role_id, JSON.parse(row.audience_json) as string[], row.project, at);
-        const facts = candidates(run);
-        const visible = new Set(facts.map((entry) => entry.fact.id));
-        const snapshot = new Set(JSON.parse(row.snapshot_json) as number[]);
-        const announced = new Set(JSON.parse(row.announced_json) as number[]);
-        const pinnedServed = (db.prepare("SELECT fact_id FROM session_served WHERE session_id = ? AND moment = 'pin' ORDER BY short_id").all(row.id) as { fact_id: number }[])
-          .map((entry) => entry.fact_id);
-        const added = facts.filter((entry) => !snapshot.has(entry.fact.id) && !announced.has(entry.fact.id));
-        const gone = pinnedServed.filter((id) => !visible.has(id) && !announced.has(id));
-        if (added.length === 0 && gone.length === 0) return "";
-
-        const named: string[] = [];
-        const already = new Set((db.prepare("SELECT fact_id FROM session_served WHERE session_id = ?").all(row.id) as { fact_id: number }[]).map((entry) => entry.fact_id));
-        let next = (db.prepare("SELECT coalesce(max(short_id), 0) AS n FROM session_served WHERE session_id = ?").get(row.id) as { n: number }).n;
-        const serve = db.prepare("INSERT INTO session_served (session_id, fact_id, moment, short_id, served_at) VALUES (?, ?, 'delta', ?, ?)");
-        for (const entry of added.filter((candidate) => candidate.sensitivity === "health")) {
-          if (already.has(entry.fact.id)) continue;
-          next += 1;
-          serve.run(row.id, entry.fact.id, next, at);
-          named.push(renderFact(entry.fact, `f${next}`));
+        const served = db.prepare("SELECT fact_id, short_id FROM session_served WHERE session_id = ?").all(change.sessionId) as { fact_id: number; short_id: number }[];
+        const byFact = new Map(served.map((entry) => [entry.fact_id, entry.short_id]));
+        const insert = db.prepare("INSERT INTO session_served (session_id, fact_id, moment, short_id, served_at) VALUES (?, ?, 'delta', ?, ?)");
+        for (const entry of change.named) {
+          // Two turns of one session carried the same change: served once.
+          if (byFact.has(entry.factId)) continue;
+          insert.run(change.sessionId, entry.factId, entry.shortId, at);
         }
-        db.prepare("UPDATE knowledge_session SET announced_json = ? WHERE id = ?")
-          .run(JSON.stringify([...announced, ...added.map((entry) => entry.fact.id), ...gone].sort((a, b) => a - b)), row.id);
-
-        const total = added.length + gone.length;
-        const parts = [added.length ? `${added.length} new` : "", gone.length ? `${gone.length} no longer current` : ""].filter(Boolean).join(", ");
-        const line = `memory_changed: ${total} pinned ${total === 1 ? "fact" : "facts"} (${parts}) since this session started; call knowledge_get pinned to see them.`;
-        return named.length ? `${line} Health and safety, in full: ${named.join(" ")}` : line;
+        const announced = new Set([...(JSON.parse(row.announced_json) as number[]), ...change.changed]);
+        db.prepare("UPDATE knowledge_session SET announced_json = ? WHERE id = ?").run(JSON.stringify([...announced].sort((a, b) => a - b)), change.sessionId);
       });
     },
   };
