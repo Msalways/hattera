@@ -51,6 +51,13 @@ const MAIN_LABEL: Record<MainAction["kind"], Parameters<typeof t>[0]> = {
 
 const MODE_LABEL = { personal: "needsYou.mode.personal", code: "needsYou.mode.code" } as const;
 
+const OPEN_EVENT = "hattera:open-needs-you";
+
+/** Open the tray from elsewhere (the command palette). */
+export function openNeedsYouTray(): void {
+  window.dispatchEvent(new Event(OPEN_EVENT));
+}
+
 /** The badge count, for the row and anything else that shows it. */
 export function useNeedsYouCount(): number {
   return trayGroups(useNeedsYou()).count;
@@ -67,6 +74,12 @@ export function NeedsYouRow({ icon = false }: { icon?: boolean }) {
   const close = useCallback((refocus: boolean) => {
     setOpen(false);
     if (refocus) rowRef.current?.focus();
+  }, []);
+  // One tray: the sidebar mounts one row, so the first listener opens it.
+  useEffect(() => {
+    const onOpen = () => setOpen(true);
+    window.addEventListener(OPEN_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_EVENT, onOpen);
   }, []);
   const label = groups.count ? t("needsYou.rowAria", { count: groups.count }) : t("needsYou.rowAriaNone");
   const badge = groups.count > 0 && (

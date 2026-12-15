@@ -1,0 +1,33 @@
+// The command palette's Actions (F1): the app's common commands, found by
+// typing part of their name, shown first. An empty query lists them all; a
+// command that needs a bot on screen is left out without one.
+import { t } from "@/lib/i18n";
+import type { LocaleKey } from "@/locales";
+
+export interface PaletteAction {
+  id: "new-conversation" | "new-bot" | "needs-you" | "routines" | "team-map" | "settings" | "appearance" | "shortcuts";
+  label: string;
+  /** A shortcut-sheet id whose keys the row shows. */
+  shortcut?: string;
+}
+
+const ACTIONS: ReadonlyArray<{ id: PaletteAction["id"]; label: LocaleKey; shortcut?: string; needsBot?: true }> = [
+  { id: "new-conversation", label: "palette.action.newConversation", shortcut: "new-conversation", needsBot: true },
+  { id: "new-bot", label: "palette.action.newBot", shortcut: "new-bot" },
+  { id: "needs-you", label: "palette.action.needsYou" },
+  { id: "routines", label: "palette.action.routines" },
+  { id: "team-map", label: "palette.action.teamMap" },
+  { id: "settings", label: "palette.action.settings" },
+  { id: "appearance", label: "palette.action.appearance" },
+  { id: "shortcuts", label: "palette.action.shortcuts", shortcut: "shortcuts-cheat-sheet" },
+];
+
+export function paletteActions(query: string, context: { botOpen: boolean }): PaletteAction[] {
+  const q = query.trim().toLowerCase();
+  return ACTIONS.flatMap((action) => {
+    if (action.needsBot && !context.botOpen) return [];
+    const label = t(action.label);
+    if (q && !label.toLowerCase().includes(q)) return [];
+    return [{ id: action.id, label, ...(action.shortcut ? { shortcut: action.shortcut } : {}) }];
+  });
+}

@@ -2,7 +2,7 @@
 // /api/search. Self-contained — owns its open state and its global chord,
 // so App.tsx only mounts it.
 import { useEffect, useRef, useState } from "react";
-import { Bot as BotIcon, MessageSquare, Search, Users } from "lucide-react";
+import { Bot as BotIcon, CalendarDays, Inbox, Keyboard, MessageSquarePlus, MessageSquare, Network, Search, Settings, Users, Zap } from "lucide-react";
 import { openBot, useStore, type Bot, type Group } from "@/state/store";
 import { request } from "@/lib/api";
 import { searchRoutes } from "../../shared/api/search";
@@ -13,8 +13,24 @@ import type { SearchHit } from "@/lib/search-hit";
 import { landOnSearchHit } from "@/lib/focus-message";
 import { useReturnFocusToMessageBox } from "@/lib/message-box-focus";
 import { SearchHitName, SearchHitSnippet } from "./SearchHitParts";
+import { t } from "@/lib/i18n";
+import { paletteActions, type PaletteAction } from "@/lib/palette-actions";
+import { openNeedsYouTray } from "./needs-you/NeedsYouTray";
+import { ShortcutHint } from "./ShortcutHint";
+
+const ACTION_ICON: Record<PaletteAction["id"], React.ReactNode> = {
+  "new-conversation": <MessageSquarePlus size={16} className="shrink-0 text-ink-secondary" />,
+  "new-bot": <BotIcon size={16} className="shrink-0 text-ink-secondary" />,
+  "needs-you": <Inbox size={16} className="shrink-0 text-ink-secondary" />,
+  routines: <CalendarDays size={16} className="shrink-0 text-ink-secondary" />,
+  "team-map": <Network size={16} className="shrink-0 text-ink-secondary" />,
+  settings: <Settings size={16} className="shrink-0 text-ink-secondary" />,
+  appearance: <Zap size={16} className="shrink-0 text-ink-secondary" />,
+  shortcuts: <Keyboard size={16} className="shrink-0 text-ink-secondary" />,
+};
 
 type PaletteEntry =
+  | { kind: "action"; action: PaletteAction }
   | { kind: "bot"; bot: Bot }
   | { kind: "room"; group: Group }
   | { kind: "message"; hit: SearchHit };
@@ -101,9 +117,12 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
 
   if (!open) return null;
 
+  const openBotId = state.activeView === "chat" && state.bots.some((b) => b.id === state.selectedId) ? state.selectedId : null;
+  const actions = paletteActions(q, { botOpen: Boolean(openBotId) });
   const bots = rankByName(state.bots.filter((b) => !b.hidden), q);
   const rooms = rankByName(state.groups, q);
   const entries: PaletteEntry[] = [
+    ...actions.map((action): PaletteEntry => ({ kind: "action", action })),
     ...bots.map((bot): PaletteEntry => ({ kind: "bot", bot })),
     ...rooms.map((group): PaletteEntry => ({ kind: "room", group })),
     // message hits only make sense for a typed query; empty = switcher mode
@@ -119,6 +138,19 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
         await landOnSearchHit(hit, state, dispatch, showThreads);
       } catch (error) {
         dispatch({ type: "error", message: error instanceof Error ? error.message : String(error) });
+      }
+    } else if (entry.kind === "action") {
+      switch (entry.action.id) {
+        case "new-conversation":
+          if (openBotId) dispatch({ type: "newTask", botId: openBotId });
+          break;
+        case "new-bot": dispatch({ type: "toggleNewBot", open: true }); break;
+        case "needs-you": openNeedsYouTray(); break;
+        case "routines": dispatch({ type: "showRoutines" }); break;
+        case "team-map": dispatch({ type: "showTeamMap" }); break;
+        case "settings": dispatch({ type: "toggleAppSettings", open: true }); break;
+        case "appearance": dispatch({ type: "toggleAppSettings", open: true, section: "appearance" }); break;
+        case "shortcuts": dispatch({ type: "toggleShortcuts", open: true }); break;
       }
     } else if (entry.kind === "bot") {
       openBot(dispatch, entry.bot, showThreads);
@@ -148,8 +180,9 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   };
 
   // flat cursor across sections; each row needs its absolute index
-  const roomOffset = bots.length;
-  const messageOffset = bots.length + rooms.length;
+  const botOffset = actions.length;
+  const roomOffset = botOffset + bots.length;
+  const messageOffset = roomOffset + rooms.length;
 
   const row = (key: string, index: number, onPick: () => void, children: React.ReactNode, twoLine = false) => (
     <button
@@ -200,6 +233,23 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
               {q ? `Nothing matches “${query}”` : "Nothing to switch to yet"}
             </div>
           )}
+          {actions.length > 0 && (
+            <div className="px-3 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
+              {t("palette.actions")}
+            </div>
+          )}
+          {actions.map((action, i) =>
+            row(
+              `action:${action.id}`,
+              i,
+              () => void activate({ kind: "action", action }),
+              <>
+                {ACTION_ICON[action.id]}
+                <span className="min-w-0 flex-1 truncate text-[14px] text-ink">{action.label}</span>
+                {action.shortcut && <ShortcutHint id={action.shortcut} />}
+              </>,
+            ),
+          )}
           {bots.length > 0 && (
             <div className="px-3 pb-1 pt-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
               Bots
@@ -208,7 +258,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
           {bots.map((bot, i) =>
             row(
               `bot:${bot.id}`,
-              i,
+              botOffset + i,
               () => void activate({ kind: "bot", bot }),
               <>
                 <BotIcon size={16} className="shrink-0 text-ink-secondary" />
