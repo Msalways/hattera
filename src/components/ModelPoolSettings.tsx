@@ -9,13 +9,13 @@
 // models, and the rules are listed with Remove. Every name shown (engine, model, vendor) comes from the
 // routing and engine APIs; vendor suggestions are the vendors already in the
 // pool.
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { request } from "@/lib/api";
 import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { cn } from "@/lib/cn";
-import type { PoolAdmissionRule, PoolEntry, PoolEntryStatus, PoolPatch, PoolResponse, PoolTierBasis } from "../../shared/routing";
+import type { AuthCheckOutcome, PoolAdmissionRule, PoolEntry, PoolEntryStatus, PoolPatch, PoolResponse, PoolTierBasis } from "../../shared/routing";
 import { Card } from "./SettingsPrimitives";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useAppSelector, shallowEqual } from "@/state/app-store";
@@ -85,6 +85,39 @@ function ruleFacts(rule: PoolAdmissionRule): string {
     rule.auth === null ? null : t(RULE_AUTH_KEYS[rule.auth]),
   ].filter((fact): fact is string => fact !== null);
   return facts.length ? t("settings.routing.pool.rules.matching", { facts: facts.join(", ") }) : t("settings.routing.pool.rules.any");
+}
+
+const when = (at: number) => new Date(at).toLocaleString();
+
+const LAST_CHECK_KEYS: Record<AuthCheckOutcome, LocaleKey> = {
+  "signed-in": "settings.routing.pool.authCheck.signedIn",
+  refused: "settings.routing.pool.authCheck.refused",
+  error: "settings.routing.pool.authCheck.error",
+};
+
+/** A model that needs a key or sign-in: when it was refused, its last
+ * sign-in check, and "Check sign-in" to ask again now (model facts, rule 3). */
+function SignInCheck({ entry, checking, onCheck }: { entry: PoolEntry; checking: boolean; onCheck: () => void }) {
+  const evidence = entry.authEvidence;
+  const last = evidence?.lastCheck ?? null;
+  const running = checking || evidence?.checking === true;
+  return (
+    <div data-pool-auth-check={`${entry.instanceId}/${entry.model}`} className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-ink-secondary">
+      {evidence?.refusedAt != null && <span>{t("settings.routing.pool.authCheck.refusedAt", { time: when(evidence.refusedAt) })}</span>}
+      <span title={last?.detail}>
+        {last
+          ? t(LAST_CHECK_KEYS[last.outcome], { time: when(last.checkedAt) }) + (last.automatic ? ` ${t("settings.routing.pool.authCheck.automatic")}` : "")
+          : t("settings.routing.pool.authCheck.never")}
+      </span>
+      {running
+        ? <span>{t("settings.routing.pool.authCheck.checking")}</span>
+        : (
+          <button type="button" onClick={onCheck} className="underline decoration-dotted underline-offset-2 hover:text-ink">
+            {t("settings.routing.pool.authCheck.action")}
+          </button>
+        )}
+    </div>
+  );
 }
 
 const REMOVED = "removed";
@@ -173,7 +206,9 @@ function TierAdmit({ entry, tiers, busy, action, onAdmit }: { entry: PoolEntry; 
 }
 
 /** One offered model: its price as far as known, a tier and Admit. */
-function OfferedEntry({ entry, tiers, busy, label, onAdmit }: { entry: PoolEntry; tiers: string[]; busy: boolean; label: string; onAdmit: (tier: string) => void }) {
+function OfferedEntry({ entry, tiers, busy, label, onAdmit, signIn }: {
+  entry: PoolEntry; tiers: string[]; busy: boolean; label: string; onAdmit: (tier: string) => void; signIn: (entry: PoolEntry) => ReactNode;
+}) {
   return (
     <li data-pool-offered={`${entry.instanceId}/${entry.model}`} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-inset px-3 py-2">
       <div className="min-w-0 flex-1">
@@ -182,6 +217,7 @@ function OfferedEntry({ entry, tiers, busy, label, onAdmit }: { entry: PoolEntry
           <span>{entry.tier === null ? t("settings.routing.pool.priceUnknown") : t("settings.routing.pool.priceTier", { tier: entry.tier })}</span>
           {entry.auth?.value === "missing" && <span className="rounded bg-warning/15 px-1.5 text-warning">{t("settings.routing.pool.needsAuth")}</span>}
         </div>
+        {signIn(entry)}
       </div>
       <TierAdmit entry={entry} tiers={tiers} busy={busy} action={t("settings.routing.pool.admit")} onAdmit={onAdmit} />
     </li>
@@ -189,9 +225,10 @@ function OfferedEntry({ entry, tiers, busy, label, onAdmit }: { entry: PoolEntry
 }
 
 /** The models an engine offers that are not in the pool yet. */
-function OfferedSection({ pool, busy, label, engineName, onAdmit, onAdmitAll }: {
+function OfferedSection({ pool, busy, label, engineName, onAdmit, onAdmitAll, signIn }: {
   pool: PoolResponse;
   busy: boolean;
+  signIn: (entry: PoolEntry) => ReactNode;
   label: (entry: PoolEntry) => string;
   engineName: (instanceId: string) => string;
   onAdmit: (entry: PoolEntry, tier: string) => void;
@@ -246,7 +283,7 @@ function OfferedSection({ pool, busy, label, engineName, onAdmit, onAdmitAll }: 
             </div>
             <ul className="mt-2 space-y-2">
               {group.entries.map((entry) => (
-                <OfferedEntry key={selectionKey(entry)} entry={entry} tiers={pool.tiers} busy={busy} label={label(entry)} onAdmit={(chosen) => onAdmit(entry, chosen)} />
+                <OfferedEntry key={selectionKey(entry)} entry={entry} tiers={pool.tiers} busy={busy} label={label(entry)} onAdmit={(chosen) => onAdmit(entry, chosen)} signIn={signIn} />
               ))}
             </ul>
           </div>
@@ -368,12 +405,39 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
     }
   };
   const edit = (entry: PoolEntry, change: EntryChange) => save({ entries: [{ instanceId: entry.instanceId, model: entry.model, variant: entry.variant, ...change }] });
+  // A sign-in check is one short model turn: it runs beside the pool's own
+  // edits, and each model shows its own.
+  const [checking, setChecking] = useState<ReadonlySet<string>>(new Set());
+  const checkSignIn = async (entry: PoolEntry) => {
+    const key = selectionKey(entry);
+    if (checking.has(key)) return;
+    setChecking((current) => new Set(current).add(key));
+    setError("");
+    try {
+      onChange((await request(routingRoutes.checkPoolAuth, { body: { instanceId: entry.instanceId, model: entry.model, variant: entry.variant } })).pool);
+    } catch (cause) {
+      setError(errorText(cause));
+    } finally {
+      setChecking((current) => {
+        const next = new Set(current);
+        next.delete(key);
+        return next;
+      });
+    }
+  };
+  const signIn = (entry: PoolEntry) => entry.auth?.value === "missing"
+    ? <SignInCheck entry={entry} checking={checking.has(selectionKey(entry))} onCheck={() => void checkSignIn(entry)} />
+    : null;
+  const anyMissing = pool.entries.some((entry) => entry.auth?.value === "missing");
   const anyUnknown = pool.entries.some((entry) => entry.status === "in_pool" && entry.vendor === null);
   return (
     <Card title={t("settings.routing.pool.title")} subtitle={t("settings.routing.pool.subtitle")}>
       {error && <p role="alert" className="mb-3 text-[12px] text-danger">{error}</p>}
       <PremiumTarget value={pool.premiumTargetShare ?? null} busy={busy} onSave={(share) => save({ premiumTargetShare: share })} />
       {pool.leadListCap !== undefined && <LeadListCap value={pool.leadListCap} busy={busy} onSave={(cap) => save({ leadListCap: cap })} />}
+      {anyMissing && pool.authAutoCheck === false && (
+        <p data-pool-auth-auto-off className="mb-3 rounded-lg bg-inset px-3 py-2 text-[12px] text-ink-secondary">{t("settings.routing.pool.authCheck.autoOff")}</p>
+      )}
       {anyUnknown && <p data-pool-unknown-note className="mb-3 rounded-lg bg-warning/10 px-3 py-2 text-[12px] text-ink-secondary">{t("settings.routing.pool.unknownNote")}</p>}
       <datalist id={VENDOR_SUGGESTIONS}>{vendorsOf(pool).map((vendor) => <option key={vendor} value={vendor} />)}</datalist>
       <div className="space-y-4">
@@ -410,6 +474,7 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
                               </span>
                             )}
                           </div>
+                          {signIn(entry)}
                         </div>
                         {entry.status === "in_pool" ? (
                           <div className="flex shrink-0 items-center gap-2">
@@ -440,7 +505,7 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
               )}
           </section>
         ))}
-        <OfferedSection pool={pool} busy={busy} label={label} engineName={engineName}
+        <OfferedSection pool={pool} busy={busy} label={label} engineName={engineName} signIn={signIn}
           onAdmit={(entry, tier) => void edit(entry, { status: "in_pool", tier })}
           onAdmitAll={(instanceId, tier, remember) => save({ admitAll: { instanceId, ...(tier ? { tier } : {}), ...(remember ? { remember: REMEMBER[remember] } : {}) } })} />
         {pool.rules !== undefined && (

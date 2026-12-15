@@ -291,6 +291,43 @@ describe("Model routing settings", () => {
     expect(poolRow("model-unpriced").querySelector("[data-pool-needs-auth]")).toBeNull();
   });
 
+  it("shows when a blocked model was refused and its last check, and Check sign-in asks again and shows the answer (model facts, rule 3)", async () => {
+    const refusedAt = Date.UTC(2026, 11, 14, 9, 30);
+    pool.entries[0] = { ...pool.entries[0]!, auth: { value: "missing", source: "observed" }, authEvidence: { refusedAt, lastCheck: null, checking: false } };
+    pool.authAutoCheck = false;
+    const checks: unknown[] = [];
+    server.handle = (path, method, body) => {
+      if (path !== "/api/routing/pool/auth-check" || method !== "POST") return fakeServer(path, method, body);
+      checks.push(body);
+      const check = { outcome: "signed-in" as const, detail: "The engine answered.", checkedAt: refusedAt + 60_000, automatic: false };
+      pool = { ...pool, entries: pool.entries.map((item, index) => index === 0 ? { ...item, auth: { value: "unknown", source: "unknown" }, authEvidence: { refusedAt: null, lastCheck: check, checking: false } } : item) };
+      return { check, pool };
+    };
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    expect(q("[data-pool-auth-auto-off]")?.textContent).toContain("Automatic sign-in checks are off");
+    const line = q('[data-pool-auth-check="engine-1/model-priced"]')!;
+    expect(line.textContent).toContain(`Refused ${new Date(refusedAt).toLocaleString()}`);
+    expect(line.textContent).toContain("Not checked yet");
+    // Only a model that needs a key or sign-in offers the check.
+    expect(q('[data-pool-auth-check="engine-1/model-unpriced"]')).toBeNull();
+    await click(button(line, "Check sign-in"));
+    expect(checks).toEqual([{ instanceId: "engine-1", model: "model-priced", variant: "" }]);
+    // Signed in: the model no longer reads blocked.
+    expect(poolRow("model-priced").querySelector("[data-pool-needs-auth]")).toBeNull();
+    expect(q('[data-pool-auth-check="engine-1/model-priced"]')).toBeNull();
+    expect(q("[data-pool-auth-auto-off]")).toBeNull();
+  });
+
+  it("says a check that is still refused, with when it ran and its words", async () => {
+    const at = Date.UTC(2026, 11, 14, 10, 0);
+    pool.entries[0] = { ...pool.entries[0]!, auth: { value: "missing", source: "probed" },
+      authEvidence: { refusedAt: at, lastCheck: { outcome: "refused", detail: "Invalid API key", checkedAt: at, automatic: true }, checking: false } };
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    const last = q('[data-pool-auth-check="engine-1/model-priced"]')!;
+    expect(last.textContent).toContain(`Last check ${new Date(at).toLocaleString()}: still refused (automatic)`);
+    expect(last.querySelector('[title="Invalid API key"]')).not.toBeNull();
+  });
+
   it("groups the pool by tier in the pool's order, with the suggestions to check first and marked", () => {
     expect(qa("[data-pool-tier]").map((group) => group.dataset.poolTier)).toEqual(["economy", "standard", "premium", "removed"]);
     const models = (tier: string) => [...q(`[data-pool-tier="${tier}"]`)!.querySelectorAll<HTMLElement>("[data-pool-entry]")].map((row) => row.dataset.poolEntry);
