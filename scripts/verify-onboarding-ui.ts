@@ -77,23 +77,10 @@ await click("Continue");
 await textVisible("Couldn't save your details");
 assert.equal(await evaluate("document.querySelector('input[type=email]').value"), "onboarding@example.test");
 await click("Continue");
-await textVisible("What your bots can do");
+await textVisible("Check again");
 assert.equal((await config()).profile.email, "onboarding@example.test");
 console.log("PASS profile failure preserves input; retry persists before advancing");
 
-// Reduced motion must hold every scene, particularly the timed /setup
-// scene. Scene navigation is driven by the real Next button.
-await click("Next");
-await click("Next");
-await textVisible("Start a message with /setup and describe the job");
-await screenshot("reel");
-await delay(5500);
-await textVisible("Start a message with /setup and describe the job");
-await click("Next");
-await click("Next");
-await click("Next");
-await click("Continue");
-await textVisible("Check again");
 await screenshot("engines");
 const inventoryBefore = await evaluate("[...document.querySelectorAll('.welcome-card [aria-expanded]')].map(e => e.textContent)");
 await evaluate(`(() => {
@@ -120,13 +107,12 @@ assert.equal(selected?.snapshot.state, "available", "starter uses an available p
 assert.notEqual(selected?.snapshot.authenticated, false, "starter uses a connected account");
 assert.equal(starter.modelSelection.model, selected.models.default);
 await click("Continue");
-await textVisible("Your phone");
-await click("Not now");
-await textVisible("Start chatting");
+await textVisible("Start chatting with Pepper");
 await screenshot("meet-bot");
-await click("Start chatting");
+// The tour is offered, not started (F13): this recipe asks for it.
+await click("Show me around first");
 await textVisible("This is where you talk to your bots");
-console.log("PASS reel, engine failure/retry, phone skip and welcome completion");
+console.log("PASS engine failure/retry, welcome completion and the tour on request");
 
 // Complete every live-interface step and verify its server record. A missing
 // optional browser tab may skip itself, but every required anchor must work.

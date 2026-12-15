@@ -4,7 +4,7 @@
 // /onboarding-preview.html; not part of the packaged app.
 //
 // The flow talks to whatever harness the dev proxy points at, so the engines
-// and phone beats show real data when `pnpm dev:server` is running and their
+// beat shows real data when `pnpm dev:server` is running and its
 // empty or error states when it is not. Saving the preview bot fails on
 // purpose (there is no such bot), which exercises the exit beat's error path.
 import { StrictMode, useEffect, useState } from "react";
@@ -23,7 +23,7 @@ const PREVIEW_BOT: Bot = {
   modelSelection: { instanceId: "", model: "" },
 };
 
-const BEATS = beatsFor({ dictation: true, reel: true });
+const BEATS = beatsFor({ dictation: true });
 
 /** ?beat=engines&skin=linen&reduced=1&all=1 — so a screenshot script can
  * open any state directly. Unknown values fall back to the defaults. */

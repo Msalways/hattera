@@ -306,13 +306,6 @@
       "why": "Not a vendor: the catalog lists a provider whose id is also this ordinary word, here used as a placement (above)."
     },
     {
-      "file": "src/components/onboarding/reel/scenes/Terminal.tsx",
-      "literals": {
-        "claude-sonnet": 1
-      },
-      "why": "The onboarding reel's scripted terminal: a demo transcript drawn on screen, not a model choice."
-    },
-    {
       "file": "src/lib/browser-control.ts",
       "literals": {
         "Meta": 1

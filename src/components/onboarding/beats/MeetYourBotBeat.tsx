@@ -2,6 +2,14 @@
 // instruction. This is the first touch of bot settings, so every field is
 // optional with a sensible default and Finish always works, even when the
 // save fails (the bot can be edited later from its settings).
+//
+// F15: the fields show the bot as it is (they follow it when the roster
+// arrives after the beat opened, instead of staying empty), and the button
+// names the bot the person will chat with, so an untouched beat says what
+// it does. With no bot at all the beat makes one, and needs its name.
+//
+// F13: the guided tour is offered here, not started: "Start chatting"
+// finishes, "Show me around first" finishes and starts the tour.
 import { useEffect, useState } from "react";
 import { MausAvatar } from "@/components/Avatar";
 import { cn } from "@/lib/cn";
@@ -28,13 +36,20 @@ export function MeetYourBotBeat({
   bump,
 }: Pick<BeatProps, "setMascot" | "bump"> & {
   bot: Bot | null;
-  onFinish: () => void;
+  onFinish: (options: { tour: boolean }) => void;
 }) {
-  const [name, setName] = useState(bot?.name ?? "");
-  const [color, setColor] = useState<MausColor>(bot?.color ?? "green");
+  // null until the person edits a field: until then it shows the bot's own
+  // value, whenever that arrives
+  const [typedName, setName] = useState<string | null>(null);
+  const [chosenColor, setColor] = useState<MausColor | null>(null);
+  const name = typedName ?? bot?.name ?? "";
+  const color = chosenColor ?? bot?.color ?? "green";
   const [line, setLine] = useState("");
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [tour, setTour] = useState(false);
+  // the name the person will chat with: what they typed, else the bot's own
+  const chatName = name.trim() || bot?.name || "";
 
   useEffect(() => {
     setMascot("celebrate");
@@ -44,26 +59,32 @@ export function MeetYourBotBeat({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const save = async () => {
-    if (!bot) {
-      onFinish();
-      return;
-    }
-    const patch: Record<string, unknown> = {};
+  const save = async (withTour: boolean) => {
+    if (saving || !chatName) return;
+    setTour(withTour);
+    const finish = () => onFinish({ tour: withTour });
     const trimmedName = name.trim();
-    if (trimmedName && trimmedName !== bot.name) patch.name = trimmedName;
-    if (color !== bot.color) patch.color = color;
-    const soul = soulWithLine(bot.soul, line);
-    if (soul !== undefined) patch.soul = soul;
-    if (!Object.keys(patch).length) {
-      onFinish();
+    let request: { path: string; method: "POST" | "PATCH"; body: Record<string, unknown> } | null;
+    if (!bot) {
+      const soul = soulWithLine(undefined, line);
+      request = { path: "/api/bots", method: "POST", body: { name: trimmedName, color, ...(soul ? { soul } : {}) } };
+    } else {
+      const patch: Record<string, unknown> = {};
+      if (trimmedName && trimmedName !== bot.name) patch.name = trimmedName;
+      if (color !== bot.color) patch.color = color;
+      const soul = soulWithLine(bot.soul, line);
+      if (soul !== undefined) patch.soul = soul;
+      request = Object.keys(patch).length ? { path: `/api/bots/${encodeURIComponent(bot.id)}`, method: "PATCH", body: patch } : null;
+    }
+    if (!request) {
+      finish();
       return;
     }
     setSaving(true);
     setFailed(false);
     try {
-      await api(`/api/bots/${encodeURIComponent(bot.id)}`, { method: "PATCH", body: JSON.stringify(patch) });
-      onFinish();
+      await api(request.path, { method: request.method, body: JSON.stringify(request.body) });
+      finish();
     } catch {
       setFailed(true);
     } finally {
@@ -74,7 +95,7 @@ export function MeetYourBotBeat({
   return (
     <div className="stagger flex flex-col">
       <p className="animate-rise mt-1 text-[13.5px] leading-relaxed text-ink-secondary" style={staggerIndex(0)}>
-        {t("onboarding.bot.intro")}
+        {bot ? t("onboarding.bot.introExisting", { name: bot.name }) : t("onboarding.bot.introNew")}
       </p>
 
       <div className="animate-rise mt-5 flex items-center gap-4" style={staggerIndex(1)}>
@@ -91,8 +112,9 @@ export function MeetYourBotBeat({
             value={name}
             maxLength={100}
             onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && void save()}
-            placeholder={bot?.name}
+            onKeyDown={(e) => e.key === "Enter" && void save(false)}
+            placeholder={bot?.name ?? t("onboarding.bot.namePlaceholder")}
+            aria-required={bot ? undefined : true}
             className={`mt-1 ${inputClass}`}
           />
         </div>
@@ -132,7 +154,7 @@ export function MeetYourBotBeat({
           value={line}
           maxLength={SOUL_LINE_LIMIT}
           onChange={(e) => setLine(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && void save()}
+          onKeyDown={(e) => e.key === "Enter" && void save(false)}
           placeholder={t("onboarding.bot.soulPlaceholder")}
           className={`mt-1 ${inputClass}`}
         />
@@ -144,12 +166,16 @@ export function MeetYourBotBeat({
         </div>
       )}
 
-      <PrimaryButton onClick={() => void save()} disabled={saving} className="animate-rise mt-5" style={staggerIndex(4)}>
-        {saving ? t("onboarding.bot.saving") : t("onboarding.bot.finish")}
+      <PrimaryButton onClick={() => void save(false)} disabled={saving || !chatName} className="animate-rise mt-5" style={staggerIndex(4)}>
+        {saving && !tour ? t("onboarding.bot.saving") : chatName ? t("onboarding.bot.chatWith", { name: chatName }) : t("onboarding.bot.nameFirst")}
       </PrimaryButton>
-      {failed && (
-        <QuietButton onClick={onFinish} className="mt-3 self-center">
+      {failed ? (
+        <QuietButton onClick={() => onFinish({ tour })} className="mt-3 self-center">
           {t("onboarding.bot.finishAnyway")}
+        </QuietButton>
+      ) : (
+        <QuietButton onClick={() => void save(true)} disabled={saving || !chatName} className="animate-rise mt-3 self-center" style={staggerIndex(5)}>
+          {saving && tour ? t("onboarding.bot.saving") : t("onboarding.bot.showAround")}
         </QuietButton>
       )}
     </div>

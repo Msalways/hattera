@@ -2,12 +2,11 @@ import { describe, expect, it } from "vitest";
 import { SPOTLIGHTS } from "./first-conversation";
 import { currentStep, TOUR_STEPS } from "./guided-tour";
 import {
-  beatWidth,
   beatsFor,
   cloudSignInDue,
-  flowDotsShown,
   companyModelCount,
   completionPatch,
+  finishPatch,
   EMPTY_ONBOARDING,
   engineSummary,
   hintSeen,
@@ -24,6 +23,7 @@ import {
   previousBeat,
   welcomeDue,
   welcomeViewer,
+  WELCOME_CARD_WIDTH,
   WELCOME_VERSION,
 } from "./onboarding";
 
@@ -245,50 +245,59 @@ describe("persistence patches", () => {
 });
 
 describe("beat machine", () => {
-  it("lists beats for the desktop app with the reel off", () => {
-    expect(beatsFor({ dictation: true, reel: false })).toEqual(["hello", "engines", "permissions", "phone", "bot"]);
-  });
-
-  it("drops the permissions beat where there is no microphone to ask for", () => {
-    expect(beatsFor({ dictation: false, reel: false })).toEqual(["hello", "engines", "phone", "bot"]);
-  });
-
-  it("slots the reel after hello when enabled", () => {
-    expect(beatsFor({ dictation: false, reel: true })).toEqual(["hello", "reel", "engines", "phone", "bot"]);
+  // F13: first run is the greeting, the model providers and the first bot.
+  it("lists three beats, plus the microphone on a desktop that can dictate", () => {
+    expect(beatsFor({ dictation: false })).toEqual(["hello", "engines", "bot"]);
+    expect(beatsFor({ dictation: true })).toEqual(["hello", "engines", "permissions", "bot"]);
   });
 
   it("always ends on the bot beat", () => {
     for (const dictation of [true, false]) {
-      for (const reel of [true, false]) {
-        expect(beatsFor({ dictation, reel }).at(-1)).toBe("bot");
-        expect(beatsFor({ dictation, reel, hosted: true }).at(-1)).toBe("bot");
-      }
+      expect(beatsFor({ dictation }).at(-1)).toBe("bot");
+      expect(beatsFor({ dictation, hosted: true }).at(-1)).toBe("bot");
     }
   });
 
   it("gives a hosted workspace a greeting and the bot, nothing about this computer", () => {
-    expect(beatsFor({ dictation: true, reel: true, hosted: true })).toEqual(["hello", "bot"]);
-    expect(beatsFor({ dictation: true, reel: true, hosted: false })).toEqual(["hello", "reel", "engines", "permissions", "phone", "bot"]);
+    expect(beatsFor({ dictation: true, hosted: true })).toEqual(["hello", "bot"]);
   });
 
   it("walks forward and back and stops at the ends", () => {
-    const beats = beatsFor({ dictation: true, reel: false });
+    const beats = beatsFor({ dictation: true });
     expect(nextBeat(beats, "hello")).toBe("engines");
+    expect(nextBeat(beats, "permissions")).toBe("bot");
     expect(nextBeat(beats, "bot")).toBeNull();
     expect(previousBeat(beats, "engines")).toBe("hello");
     expect(previousBeat(beats, "hello")).toBeNull();
-    expect(nextBeat(beats, "reel")).toBeNull();
+    expect(nextBeat(beatsFor({ dictation: false }), "permissions")).toBeNull();
   });
 
-  it("gives the engines beat the widest card", () => {
-    expect(beatWidth("engines")).toBeGreaterThan(beatWidth("hello"));
-    expect(beatWidth("bot")).toBeGreaterThan(beatWidth("hello"));
+  it("keeps one card width for every beat", () => {
+    expect(WELCOME_CARD_WIDTH).toBe(540);
+  });
+});
+
+describe("finishing the welcome flow (F13)", () => {
+  const at = new Date("2026-09-09T12:34:56.000Z");
+  const record = { ...EMPTY_ONBOARDING, hintsSeen: ["spot.approval", "tour.composer"] };
+  const tourIds = TOUR_STEPS.map((step) => step.id);
+
+  it("offers the tour instead of starting it: Start chatting marks it seen", () => {
+    const patch = finishPatch(record, { replay: false, tour: false }, at);
+    expect(patch.onboarding).toMatchObject({ completedAt: at.toISOString(), version: WELCOME_VERSION, outcome: "finished" });
+    for (const id of [...tourIds, "spot.approval"]) expect(patch.onboarding.hintsSeen).toContain(id);
+    expect(currentStep({ ...record, ...patch.onboarding } as typeof record)).toBeNull();
   });
 
-  it("shows one row of dots at a time: the reel's own scene dots replace the flow's", () => {
-    expect(flowDotsShown("reel")).toBe(false);
-    for (const beat of beatsFor({ dictation: true, reel: true }).filter((id) => id !== "reel")) {
-      expect(flowDotsShown(beat)).toBe(true);
-    }
+  it("starts the tour from its first step when the person asks to be shown around", () => {
+    const patch = finishPatch(record, { replay: false, tour: true }, at);
+    expect(patch.onboarding.hintsSeen).toEqual(["spot.approval"]);
+    expect(currentStep({ ...record, ...patch.onboarding } as typeof record)?.id).toBe("tour.composer");
+  });
+
+  it("leaves a replay's outcome and tour alone unless the tour is asked for", () => {
+    expect(finishPatch(record, { replay: true, tour: false }, at)).toEqual({ onboarding: { completedAt: at.toISOString(), version: WELCOME_VERSION } });
+    const shown = finishPatch({ ...record, outcome: "skipped" }, { replay: true, tour: true }, at);
+    expect(shown.onboarding).toMatchObject({ outcome: "finished", hintsSeen: ["spot.approval"] });
   });
 });

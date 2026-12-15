@@ -5,7 +5,7 @@
 // second profile must not replay the tour, and a phone paired later should
 // see the same hints as already dismissed.
 
-import { withTourFinished } from "@/lib/guided-tour";
+import { withTourFinished, withTourReset } from "@/lib/guided-tour";
 import { SPOTLIGHTS } from "@/lib/first-conversation";
 
 import type { OnboardingOutcome, OnboardingStatus } from "../../shared/api/config";
@@ -144,32 +144,28 @@ export function hintSeenPatch(
 
 // ── beats ──────────────────────────────────────────────────────────────
 
-export type BeatId = "hello" | "reel" | "engines" | "permissions" | "phone" | "bot";
+export type BeatId = "hello" | "engines" | "permissions" | "bot";
 
 export interface BeatOptions {
   /** The desktop app can ask for the microphone; a browser cannot. */
   dictation: boolean;
-  /** The feature reel ships in a later phase; it is a beat the machine
-   * already knows so that turning it on is one flag. */
-  reel: boolean;
   /** A hosted team workspace: nothing is installed or granted on this
-   * computer, and there is no phone to pair to it. */
+   * computer. */
   hosted?: boolean;
 }
 
-/** Beats in order for this session. The exit beat is always last so the
- * seeded bot is named even when everything else was skipped. A hosted
- * workspace gets a greeting and the bot: its organisation assigns the models,
- * and the reel, engines, microphone and phone beats all describe this
+/** Beats in order for this session (F13): a greeting, the model providers,
+ * and the first bot, plus the microphone on a desktop that can dictate
+ * (the one place it can be granted ahead of use). The feature reel and the
+ * phone moved out of first run: the phone is paired from Settings, and the
+ * tour is offered at the end instead of starting by itself. The exit beat
+ * is always last so the seeded bot is named even when everything else was
+ * skipped. A hosted workspace gets the greeting and the bot: its
+ * organisation assigns the models, and the other beats describe this
  * computer, which a hosted workspace is not. */
 export function beatsFor(options: BeatOptions): BeatId[] {
   if (options.hosted) return ["hello", "bot"];
-  const beats: BeatId[] = ["hello"];
-  if (options.reel) beats.push("reel");
-  beats.push("engines");
-  if (options.dictation) beats.push("permissions");
-  beats.push("phone", "bot");
-  return beats;
+  return ["hello", "engines", ...(options.dictation ? ["permissions" as const] : []), "bot"];
 }
 
 export function nextBeat(beats: readonly BeatId[], current: BeatId): BeatId | null {
@@ -184,30 +180,27 @@ export function previousBeat(beats: readonly BeatId[], current: BeatId): BeatId 
   return beats[index - 1]!;
 }
 
-/** The card is one element for the whole flow; its width is the one thing
- * that morphs between beats. Engines lays tiles out two across and needs
- * the room; the rest read best narrow. */
-export function beatWidth(beat: BeatId): number {
-  switch (beat) {
-    case "engines":
-      return 680;
-    case "phone":
-      return 620;
-    case "reel":
-      return 720;
-    case "bot":
-      return 520;
-    default:
-      return 460;
-  }
-}
+/** The welcome card keeps one width for every beat (F13): a card that
+ * resized between steps read as a different dialog each time. */
+export const WELCOME_CARD_WIDTH = 540;
 
-/** The footer's step dots. The reel beat draws its own scene dots (six,
- * clickable) just above the footer, and two rows of dots with different
- * counts read as one broken progress bar, so the reel keeps only its own;
- * the footer still says "Step 2 of 5". */
-export function flowDotsShown(beat: BeatId): boolean {
-  return beat !== "reel";
+/** The config patch that ends the welcome flow with a finish (F13). The
+ * guided tour is offered, not started: "Start chatting" marks its steps
+ * seen so it stays away, "Show me around" clears them so it runs now. A
+ * replay keeps its earlier outcome unless the tour was asked for, which
+ * lifts an earlier skip as Settings' Replay app tour does. */
+export function finishPatch(
+  record: OnboardingStatus | undefined,
+  options: { replay: boolean; tour: boolean },
+  now: Date = new Date(),
+): { onboarding: Partial<OnboardingStatus> } {
+  const { completedAt, version, outcome } = completionPatch(now).onboarding;
+  if (options.replay) {
+    return options.tour
+      ? { onboarding: { completedAt, version, outcome, hintsSeen: withTourReset(record) } }
+      : { onboarding: { completedAt, version } };
+  }
+  return { onboarding: { completedAt, version, outcome, hintsSeen: options.tour ? withTourReset(record) : withTourFinished(record) } };
 }
 
 // ── engines and organisation sign-in ───────────────────────────────────

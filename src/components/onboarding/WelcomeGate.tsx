@@ -99,12 +99,12 @@ export function WelcomeGate({ viewer }: { viewer: WelcomeViewer | null }) {
         setResumeAt("engines");
         dispatch({ type: "toggleAppSettings", open: true, section: "organization" });
       }}
-      onDone={(reason) => {
+      onDone={(reason, options) => {
         setDismissed(true);
         setResumeAt(undefined);
         dispatch({ type: "toggleWelcome", open: false });
-        // the first real finish hands over to the guided tour; a replay and a skip do not
-        if (!replay && reason === "completed") dispatch({ type: "toggleTour", open: true });
+        // the guided tour runs only when the person asked to be shown around (F13)
+        if (reason === "completed" && options?.tour) dispatch({ type: "toggleTour", open: true });
       }}
     />
   );

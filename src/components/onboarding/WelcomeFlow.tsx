@@ -1,7 +1,9 @@
-// The welcome flow: one card, one guide, a handful of beats. The card is the
-// same element for the whole flow and morphs between beats with the View
-// Transitions API (the card, the mascot and the title keep their names, so
-// the browser moves and resizes them instead of cross-fading two cards).
+// The welcome flow: one card, one guide, three beats (a greeting, the model
+// providers, the first bot; a desktop that can dictate adds the microphone).
+// The card is the same element, at one width, for the whole flow and moves
+// between beats with the View Transitions API (the card, the mascot and the
+// title keep their names, so the browser moves them instead of cross-fading
+// two cards). The guided tour is offered at the end, not started (F13).
 // The guide mascot is mounted once so its face engine carries over; beats
 // borrow it through setMascot/bump rather than rendering their own.
 //
@@ -21,13 +23,12 @@ import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import type { MausMotion, MausState } from "@/lib/mascot";
 import {
-  beatWidth,
   beatsFor,
-  completionPatch,
+  finishPatch,
   skipPatch,
-  flowDotsShown,
   nextBeat,
   previousBeat,
+  WELCOME_CARD_WIDTH,
   type BeatId,
 } from "@/lib/onboarding";
 import { api, useStore, type Bot } from "@/state/store";
@@ -35,21 +36,17 @@ import { EnginesBeat } from "./beats/EnginesBeat";
 import { HelloBeat } from "./beats/HelloBeat";
 import { MeetYourBotBeat } from "./beats/MeetYourBotBeat";
 import { PermissionsBeat } from "./beats/PermissionsBeat";
-import { PhoneBeat } from "./beats/PhoneBeat";
 import { QuietButton } from "./beats/shared";
 import { withViewTransition } from "./view-transition";
 import { ProgressDots } from "./ProgressDots";
 import { useReturnFocusToMessageBox } from "@/lib/message-box-focus";
-import { FeatureReel } from "./reel/FeatureReel";
 
 /** The guide's resting face per beat; beats may override it as they learn
  * more (the engines beat looks proud or curious once the harness answers). */
 const MASCOT_FOR_BEAT: Record<BeatId, MausState> = {
   hello: "happy",
-  reel: "curious",
   engines: "searching",
   permissions: "listening",
-  phone: "sending",
   bot: "celebrate",
 };
 
@@ -63,21 +60,10 @@ function beatTitle(beat: BeatId): string | null {
       return t("onboarding.perms.title");
     case "bot":
       return t("onboarding.bot.title");
-    case "reel":
-      return t("onboarding.reel.title");
-    case "phone":
-      return t("onboarding.phone.title");
   }
 }
 
 type Motion = Exclude<MausMotion, "none">;
-
-// A replay re-saves the completion time only: it must not turn an earlier skip
-// into a finish, or the other way round.
-const replayPatch = () => {
-  const { completedAt, version } = completionPatch().onboarding;
-  return { onboarding: { completedAt, version } };
-};
 
 export function WelcomeFlow({
   bot,
@@ -85,7 +71,6 @@ export function WelcomeFlow({
   replay = false,
   initialBeat,
   embedded = false,
-  reel = true,
   dictation,
   entrance = "arrive",
   hosted = false,
@@ -93,8 +78,9 @@ export function WelcomeFlow({
 }: {
   /** The seeded bot the exit beat names; null when the roster is empty. */
   bot: Bot | null;
-  /** How the flow ended: a skip ends every tour, a finish hands over to the guided tour. */
-  onDone: (reason: "completed" | "skipped") => void;
+  /** How the flow ended: a skip ends every tour; a finish starts the guided
+   * tour only when the person asked to be shown around. */
+  onDone: (reason: "completed" | "skipped", options?: { tour: boolean }) => void;
   /** Replays skip nothing but are tracked separately. */
   replay?: boolean;
   /** Open on a given beat: the preview, and resuming after the engines beat
@@ -102,8 +88,6 @@ export function WelcomeFlow({
   initialBeat?: BeatId;
   /** Preview only: fill the parent instead of the viewport. */
   embedded?: boolean;
-  /** The feature reel beat; the preview gallery turns it off. */
-  reel?: boolean;
   /** Preview only: pretend the microphone can be asked for (or not). */
   dictation?: boolean;
   /** The guide's first motion beat on mount. */
@@ -115,7 +99,7 @@ export function WelcomeFlow({
 }) {
   const { state, dispatch } = useStore();
   const { capabilities } = useDesktopCapabilities();
-  const beats = beatsFor({ dictation: dictation ?? capabilities.dictation.available, reel, hosted });
+  const beats = beatsFor({ dictation: dictation ?? capabilities.dictation.available, hosted });
   const [beat, setBeat] = useState<BeatId>(() => (initialBeat && beats.includes(initialBeat) ? initialBeat : "hello"));
   const [mascot, setMascot] = useState<MausState>(MASCOT_FOR_BEAT[beat]);
   const [motion, setMotion] = useState<{ kind: Motion; key: number }>({ kind: "blink", key: 0 });
@@ -155,16 +139,19 @@ export function WelcomeFlow({
   );
 
   const finish = useCallback(
-    async (reason: "completed" | "skipped") => {
+    async (reason: "completed" | "skipped", tour = false) => {
       if (finishing.current) return;
       finishing.current = true;
-      track("onboarding_completed", { reason, at: beat, replay });
+      track("onboarding_completed", { reason, at: beat, replay, tour });
       // one release of the old browser-side gate, so a downgrade stays quiet
       setEmailGateDone("submitted");
       // A slow/offline server must not trap the user behind the welcome card.
-      onDone(reason);
+      onDone(reason, { tour });
+      const record = state.config?.onboarding;
+      // a skip during a replay keeps the earlier outcome, as it always did
+      const patch = reason === "skipped" ? (replay ? finishPatch(record, { replay, tour: false }) : skipPatch(record)) : finishPatch(record, { replay, tour });
       try {
-        const config = await api("/api/config", { method: "PUT", body: JSON.stringify(replay ? replayPatch() : reason === "skipped" ? skipPatch(state.config?.onboarding) : completionPatch()), signal: AbortSignal.timeout(10_000) });
+        const config = await api("/api/config", { method: "PUT", body: JSON.stringify(patch), signal: AbortSignal.timeout(10_000) });
         dispatch({ type: "configStatus", config });
       } catch {
         // offline or a paired client without admin scope: the caller still
@@ -241,7 +228,7 @@ export function WelcomeFlow({
         tabIndex={-1}
         onKeyDown={onKeyDown}
         className="welcome-card relative flex max-h-full w-full flex-col overflow-y-auto rounded-2xl border border-hairline/40 bg-panel p-5 sm:p-8 shadow-[0_30px_80px_-28px_rgba(0,0,0,0.45),0_8px_24px_-12px_rgba(0,0,0,0.25)] outline-none"
-        style={{ maxWidth: beatWidth(beat) }}
+        style={{ maxWidth: WELCOME_CARD_WIDTH }}
       >
         <QuietButton onClick={() => void finish("skipped")} className="absolute right-4 top-4">
           {t("onboarding.skipTour")}
@@ -275,14 +262,12 @@ export function WelcomeFlow({
             beats keep their height and the card scrolls instead. */}
         <div key={beat} className={cn("flex flex-col", beat === "engines" ? "min-h-0" : "shrink-0")}>
           {beat === "hello" && <HelloBeat {...beatProps} hosted={hosted} />}
-          {beat === "reel" && <FeatureReel {...beatProps} />}
           {beat === "engines" && <EnginesBeat {...beatProps} hosted={hosted} onOpenOrganisation={onOpenOrganisation} />}
           {beat === "permissions" && <PermissionsBeat {...beatProps} />}
-          {beat === "phone" && <PhoneBeat {...beatProps} />}
           {beat === "bot" && (
             <MeetYourBotBeat
               bot={bot}
-              onFinish={() => void finish("completed")}
+              onFinish={(options) => void finish("completed", options.tour)}
               setMascot={setMascot}
               bump={bump}
             />
@@ -295,7 +280,7 @@ export function WelcomeFlow({
           ) : (
             <span />
           )}
-          {flowDotsShown(beat) ? <ProgressDots items={beats.map((id) => ({ id }))} index={current - 1} /> : <span />}
+          <ProgressDots items={beats.map((id) => ({ id }))} index={current - 1} />
           <span className="text-[11px] text-ink-secondary" aria-live="polite">
             {t("onboarding.progress", { current, total: beats.length })}
           </span>

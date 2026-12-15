@@ -17,10 +17,10 @@ first-run onboarding through the fixture-only `?onboarding=1` entry. It uses
 the real renderer and fake-engine server. No provider login, real phone
 pairing, native permissions or user workspace is involved.
 
-Assertions cover profile-save failure and retry, reduced-motion reel playback,
-engine refresh failure without losing inventory, phone skip, welcome completion,
-automatic starter-model selection and a successful first composer message without
-opening the model picker,
+Assertions cover profile-save failure and retry, engine refresh failure without
+losing inventory, welcome completion with the tour asked for ("Show me around
+first"; the tour no longer starts by itself), automatic starter-model selection
+and a successful first composer message without opening the model picker,
 every guided tour step, persistence after reload, Settings replay, skipping
 while Next is saving, closing welcome while its save is pending, and replay on
 legacy installs with a failed-save retry. Screenshots
