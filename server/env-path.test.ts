@@ -4,7 +4,7 @@
 import { execFile } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -17,6 +17,7 @@ import {
   unregisterPathDir,
   resetPathCache,
   resetPathCacheForTests,
+  SEALED_PATH_MARKER,
   splitCliString,
   userHome,
 } from "./env-path.ts";
@@ -24,6 +25,22 @@ import { resolveCli } from "./procs.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 
 const posixIt = it.skipIf(process.platform === "win32");
+
+// These tests are of discovery itself, as the product runs it: the seal every
+// test run gets (testing/setup.ts) is lifted here, and a test of the sealed
+// case seals on its own. Nothing here runs a CLI it discovers.
+const runSeal = { PATH: process.env.PATH, sealed: process.env.OMB_TEST_SEALED_PATH };
+beforeEach(() => {
+  delete process.env.OMB_TEST_SEALED_PATH;
+  process.env.PATH = (runSeal.PATH ?? "").split(delimiter).filter((dir) => basename(dir) !== SEALED_PATH_MARKER).join(delimiter);
+  resetPathCacheForTests();
+});
+afterEach(() => {
+  process.env.PATH = runSeal.PATH;
+  if (runSeal.sealed === undefined) delete process.env.OMB_TEST_SEALED_PATH;
+  else process.env.OMB_TEST_SEALED_PATH = runSeal.sealed;
+  resetPathCacheForTests();
+});
 
 describe("augmentedPath", () => {
   afterEach(() => {

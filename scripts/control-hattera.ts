@@ -14,6 +14,7 @@ import { removeTempDir, waitForExit } from "../server/testing/cleanup.ts";
 import { freePortBlock } from "../server/testing/ports.ts";
 import { waitForServerReady } from "../server/testing/server-ready.ts";
 import { STATIC_CLAUDE_MODELS } from "../server/drivers/claude.ts";
+import { sealedNodePath } from "../server/testing/sealed-path.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 /** Deterministic name for the seeded starter bot of a verification fixture,
@@ -405,7 +406,10 @@ export function verificationServerEnvironment(parentEnv: NodeJS.ProcessEnv, data
     // Keep the environment hermetic while allowing POSIX to resolve the
     // fake CLI's `#!/usr/bin/env node` shebang. Windows resolves that same
     // fixture through spawnCli without a shell.
-    PATH: dirname(process.execPath),
+    // node's folder without any engine CLI installed beside it
+    // (sealed-path.ts), kept in the fixture's own folder: the server can
+    // outlive this launcher.
+    PATH: sealedNodePath(join(dataDir, ".sealed-path")),
     // ...and keep engine discovery to that PATH and this home. Without it the
     // server also scans /opt/homebrew/bin, /usr/local/bin and the login
     // shell's PATH, so a developer's own `codex` (or any engine CLI) becomes

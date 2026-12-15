@@ -13,14 +13,17 @@ afterEach(async () => {
 });
 
 it("only offers built-in official installers on supported systems and never in a sealed fixture", () => {
-  expect(officialEngineFor("cursorAgent", "win32")).toEqual({ vendor: "cursor" });
-  expect(officialEngineFor("hermesAgent", "linux")).toEqual({ vendor: "hermes" });
-  expect(officialEngineFor("fake", "win32")).toBeNull();
-  expect(officialEngineFor("cursorAgent", "freebsd")).toBeNull();
   const old = process.env.OMB_TEST_SEALED_PATH;
-  process.env.OMB_TEST_SEALED_PATH = "1";
-  try { expect(officialEngineFor("cursorAgent")).toBeNull(); }
-  finally {
+  try {
+    // Outside a sealed run (every test run is sealed: testing/setup.ts).
+    delete process.env.OMB_TEST_SEALED_PATH;
+    expect(officialEngineFor("cursorAgent", "win32")).toEqual({ vendor: "cursor" });
+    expect(officialEngineFor("hermesAgent", "linux")).toEqual({ vendor: "hermes" });
+    expect(officialEngineFor("fake", "win32")).toBeNull();
+    expect(officialEngineFor("cursorAgent", "freebsd")).toBeNull();
+    process.env.OMB_TEST_SEALED_PATH = "1";
+    expect(officialEngineFor("cursorAgent")).toBeNull();
+  } finally {
     if (old === undefined) delete process.env.OMB_TEST_SEALED_PATH;
     else process.env.OMB_TEST_SEALED_PATH = old;
   }

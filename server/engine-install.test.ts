@@ -7,6 +7,7 @@ import { BUILT_IN_DRIVERS } from "./drivers/builtIn.ts";
 import { appCopyChoice, chooseEngineCopy } from "./engine-copies.ts";
 import { augmentedPath, findCliCandidates, resetPathCacheForTests } from "./env-path.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
+import { nodeOnlyDir } from "./testing/sealed-path.ts";
 import * as procs from "./procs.ts";
 import { officialEngineFor } from "./official-engine-install.ts";
 
@@ -68,7 +69,8 @@ function useFakeNpm() {
     mkdirSync(ctx.binDir);
     writeFakeNpm(ctx.binDir);
     originalPath = process.env.PATH;
-    process.env.PATH = ctx.binDir;
+    // The stand-in npm, and node for its shebang: nothing else.
+    process.env.PATH = [ctx.binDir, nodeOnlyDir()].join(delimiter);
     process.env.FAKE_NPM_LOG = join(ctx.scratch, "calls.jsonl");
     delete process.env.FAKE_NPM_MODE;
     resetPathCacheForTests();
@@ -123,14 +125,23 @@ describe("npm package detection", () => {
   });
 
   it("has a server installer for every built-in CLI provider", () => {
-    const missing = BUILT_IN_DRIVERS.filter((driver) => {
-      const cli = (driver.defaultConfig() as { cli?: unknown }).cli;
-      if (typeof cli !== "string" || !cli) return false;
-      return !driver.install?.managed
-        && !serverInstallFor(driver.install, cli, true)
-        && !officialEngineFor(driver.driverKind);
-    }).map((driver) => driver.driverKind);
-    expect(missing).toEqual([]);
+    // As the product offers them: a sealed test run offers no official
+    // installer (official-engine-install.ts), so the run's seal is lifted
+    // for this pure check.
+    const sealed = process.env.OMB_TEST_SEALED_PATH;
+    delete process.env.OMB_TEST_SEALED_PATH;
+    try {
+      const missing = BUILT_IN_DRIVERS.filter((driver) => {
+        const cli = (driver.defaultConfig() as { cli?: unknown }).cli;
+        if (typeof cli !== "string" || !cli) return false;
+        return !driver.install?.managed
+          && !serverInstallFor(driver.install, cli, true)
+          && !officialEngineFor(driver.driverKind);
+      }).map((driver) => driver.driverKind);
+      expect(missing).toEqual([]);
+    } finally {
+      if (sealed !== undefined) process.env.OMB_TEST_SEALED_PATH = sealed;
+    }
   });
 
   it("lays the prefix out per platform", () => {

@@ -1,11 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname, isAbsolute, join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb } from "../scripts/control-hattera.ts";
 import { waitForExit } from "./testing/cleanup.ts";
+import { sealedNodePath } from "./testing/sealed-path.ts";
 
 // Deliberate opt-in: never discover the user's CLI or install a dependency.
 // The supplied binary runs against synthetic config and an owned loopback API.
@@ -80,7 +81,7 @@ test("persists per-conversation OpenCode efforts and sends them through ACP afte
     TEMP: join(dataDir, "tmp"), TMP: join(dataDir, "tmp"), TMPDIR: join(dataDir, "tmp"),
     OMB_LOOPBACK_TRUST: "owner", // test harness opt-in: loopback requests act as the owner
     OMB_PORT: new URL(url).port, OMB_WEBHOOK_PORT: String(Number(new URL(url).port) + 1),
-    PATH: dirname(process.execPath), FAKE_CLAUDE_MODE: "happy",
+    PATH: sealedNodePath(), FAKE_CLAUDE_MODE: "happy",
   };
   for (const key of ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LANG", "LC_ALL", "TZ"]) {
     if (process.env[key]) isolatedEnv[key] = process.env[key];

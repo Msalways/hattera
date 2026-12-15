@@ -75,14 +75,21 @@ function pnpmPlace(home: string): KnownPlace {
   return { dir, label: "pnpm global", searchable: true };
 }
 
+/** The name of the empty folder a test's sealed PATH starts with
+ * (server/testing/sealed-path.ts). A server a test starts carries the PATH
+ * it was given even when it was handed a fresh environment, so the PATH
+ * itself says the process is a sealed test fixture. */
+export const SEALED_PATH_MARKER = ".omb-sealed-path";
+
 /** A sealed test fixture finds CLIs only where it was granted them: its own
  * PATH, OMB_EXTRA_PATH, app-managed dirs, and install dirs under its own
  * temporary home. The machine-wide install dirs and the login shell's PATH
  * would hand it this computer's real CLIs — a Homebrew `codex` made the
  * fixture's ChatGPT plan engine "available" on a developer Mac (#2035).
- * Only the verification launcher (scripts/control-hattera.ts) sets it. */
+ * Set by OMB_TEST_SEALED_PATH, or by a PATH the test sealed. */
 function sealedFixture(): boolean {
-  return process.env.OMB_TEST_SEALED_PATH === "1";
+  return process.env.OMB_TEST_SEALED_PATH === "1"
+    || (process.env.PATH ?? "").split(delimiter).some((dir) => basename(dir) === SEALED_PATH_MARKER);
 }
 
 function knownPlaces(): KnownPlace[] {

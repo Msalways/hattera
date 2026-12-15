@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { afterAll, afterEach } from "vitest";
 
 import { removeTempDir } from "./cleanup.ts";
+import { sealedPath } from "./sealed-path.ts";
 
 const home = mkdtempSync(join(tmpdir(), "omb-test-home-"));
 process.env.HOME = home;
@@ -39,6 +40,15 @@ process.env.OMB_DISABLE_MODEL_CATALOG_FETCH = "1";
 // wholesale, and "it is safe because of a line in another file" is not the
 // footing that delete should stand on.
 process.env.OMB_COMPANION_DIR = join(home, ".openmausbot-companion");
+
+// No test runs an engine CLI installed on this computer, whatever engine an
+// instance's default config names: the PATH this run and every server it
+// starts inherit holds none (sealed-path.ts), and engine discovery keeps to
+// that PATH and the throwaway home instead of also scanning the machine-wide
+// install folders. Engines run only as the fakes in server/testing.
+process.env.PATH = sealedPath(process.env.PATH);
+process.env.OMB_TEST_SEALED_PATH = "1";
+delete process.env.OMB_EXTRA_PATH;
 
 // Product code follows navigator.language, which makes English assertions
 // depend on the developer or CI host locale. Keep the shared default stable;

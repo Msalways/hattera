@@ -16,6 +16,7 @@ import {
   hermesModelVendor,
   hermesConfiguredModel,
 } from "./hermes.ts";
+import { sealedNodePath } from "../../testing/sealed-path.ts";
 
 describe("Hermes OpenMaus screenshot compatibility binding", () => {
   it("binds the exact leaf model for an injected local picker model", () => {
@@ -301,7 +302,7 @@ process.stdin.on("data", (chunk) => {
     }
     await expect(fetchHermesAcpModels(command, {
       ...env,
-      PATH: [root, dirname(process.execPath)].join(delimiter),
+      PATH: [root, sealedNodePath()].join(delimiter),
       PATHEXT: ".CMD;.EXE",
     })).resolves.toEqual(CATALOG);
   });
