@@ -717,6 +717,12 @@ import { createDeciderRoutes } from "./routes/decider.ts";
 import { createThreadModelRoutes } from "./routes/thread-models.ts";
 import { createUndoRoutes } from "./routes/undo.ts";
 import { createDesktopViewer, desktopViewerUrl } from "./routes/desktop-viewer.ts";
+import { createTerminalRoutes } from "./routes/terminal.ts";
+import { attachUpgrades } from "./upgrade-routes.ts";
+import { terminalShell } from "./terminal/env.ts";
+import { checkTerminalFolder } from "./terminal/folder.ts";
+import { loadPty } from "./terminal/pty.ts";
+import { createTerminalSessions } from "./terminal/sessions.ts";
 import { localDesktopTarget, localVmViewerStatus, viewerTargetId } from "./desktop-viewer-targets.ts";
 import { createAntigravityLeftoverRoutes } from "./routes/antigravity-leftovers.ts";
 import { createAntigravityAccountRoutes } from "./routes/antigravity-accounts.ts";
@@ -8905,16 +8911,26 @@ ROUTES.push(createEngineCopyRoutes({
   choose: (instanceId, copy) => registry.chooseCopy(instanceId, copy),
   describe: () => describeInstances(),
 }));
+/** The project folder a bot's thread works in: the folder its next turn
+ * works in, as the dispatch decides it. "room" for a room's thread,
+ * "private" for a thread working in its own private folder, null when no
+ * bot or room owns the thread. Changes and the Terminal tab read it. */
+function threadProjectFolder(threadId: string): { botId: string; folder: string } | "room" | "private" | null {
+  const bot = store.botByThread(threadId);
+  if (!bot) return store.groupByThread(threadId) ? "room" : null;
+  const pinned = store.taskByThread(bot.id, threadId)?.cwd;
+  const folder = pinned !== undefined ? pinned : bot.cwd;
+  if (!folder || folder === taskWorkspacePath(bot.id, threadId)) return "private";
+  return { botId: bot.id, folder };
+}
 ROUTES.push(createTurnChangesRoutes({
   folderStatus: (threadId) => {
-    const bot = store.botByThread(threadId);
-    if (!bot) return store.groupByThread(threadId) ? { tracked: false, reason: "room" } : null;
-    // The folder the next turn works in, as the dispatch decides it.
-    const pinned = store.taskByThread(bot.id, threadId)?.cwd;
-    const folder = pinned !== undefined ? pinned : bot.cwd;
-    if (!folder || folder === taskWorkspacePath(bot.id, threadId)) return { tracked: false, reason: "no_project_folder" };
-    if (checkpoints.refusalReason(folder) !== null) return { tracked: false, reason: "protected_folder" };
-    return { tracked: true, folder };
+    const project = threadProjectFolder(threadId);
+    if (project === null) return null;
+    if (project === "room") return { tracked: false, reason: "room" };
+    if (project === "private") return { tracked: false, reason: "no_project_folder" };
+    if (checkpoints.refusalReason(project.folder) !== null) return { tracked: false, reason: "protected_folder" };
+    return { tracked: true, folder: project.folder };
   },
   turns: turnChanges,
   diff: (turn, path) => checkpoints.turnFileDiff(turn.botId, turn.cwd, turn, path),
@@ -8927,6 +8943,54 @@ ROUTES.push(createTurnChangesRoutes({
       ...(bot ? { from: { botId: bot.id, name: bot.name, color: bot.color } } : {}) });
   },
 }));
+
+// The Terminal tab (K4): a shell in a thread's project folder for the owner
+// on this machine (server/routes/terminal.ts). Off wherever a local request
+// is not the owner: a hosted or shared workspace, an OMB Cloud home, a
+// self-hosted server on service trust. Its start and end go to the admin
+// activity log, never what it printed.
+let terminalPty: ReturnType<typeof loadPty> | null = null;
+const terminalPtyModule = () => {
+  if (!terminalPty?.ok) terminalPty = loadPty();
+  return terminalPty;
+};
+const terminalSessions = createTerminalSessions<AdminActor>({
+  spawn: (shell, cwd, cols, rows) => {
+    const loaded = terminalPtyModule();
+    if (!loaded.ok) throw new Error(loaded.reason);
+    return loaded.pty.spawn(shell.file, shell.args, { name: "xterm-256color", cwd, env: shell.env, cols, rows });
+  },
+  audit: (event, actor) => {
+    const bot = store.bot(event.botId);
+    appendAdminAction(DATA_DIR, {
+      category: "terminal",
+      action: event.kind === "start" ? "terminal.open" : "terminal.close",
+      target: { kind: "thread", id: event.threadId, ...(bot ? { name: bot.name } : {}) },
+      after: event.kind === "start"
+        ? { folder: event.folder, shell: event.shell }
+        : { folder: event.folder, reason: event.reason, durationMs: event.durationMs, bytesIn: event.bytesIn, bytesOut: event.bytesOut,
+          ...(event.exitCode !== undefined ? { exitCode: event.exitCode } : {}) },
+      actor,
+    });
+  },
+});
+const terminal = createTerminalRoutes<AdminActor>({
+  enabled: () => !HOSTED_WORKSPACE && !CLOUD_HOME && LOOPBACK.trust === "owner",
+  desktopManaged: DESKTOP_MANAGED,
+  threadFolder: (threadId) => {
+    const project = threadProjectFolder(threadId);
+    return project === "room" || project === "private" ? "no_folder" : project;
+  },
+  checkFolder: (folder) => checkTerminalFolder(folder),
+  pty: terminalPtyModule,
+  shell: () => terminalShell(process.env, process.platform),
+  sessions: terminalSessions,
+  actor: (auth, req) => adminActorFor(auth, req),
+  log: (line) => console.warn(line),
+});
+ROUTES.push(terminal.route);
+// A signed-out or revoked sign-in ends the shells it opened at once.
+sessions.onSessionRevoked((sessionId) => terminalSessions.closeForOwner(sessionId));
 
 // Files a conversation shared: copies kept when a reply links a file or a
 // step saves one, so the link keeps opening (server/file-shares.ts).
@@ -28983,7 +29047,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
 };
 
 const server = createServer(handleRequest);
-desktopViewer.attach(server, handleRequest);
+attachUpgrades(server, handleRequest, [desktopViewer.upgrade, terminal.upgrade]);
 
 calendarCalls.start();
 
@@ -29191,7 +29255,7 @@ let tunnelListener: ReturnType<typeof createServer> | null = null;
 if (TUNNEL_SOCKET) {
   if (process.platform !== "win32") rmSync(TUNNEL_SOCKET, { force: true });
   tunnelListener = createServer(handleRequest);
-  desktopViewer.attach(tunnelListener, handleRequest);
+  attachUpgrades(tunnelListener, handleRequest, [desktopViewer.upgrade, terminal.upgrade]);
   tunnelListener.listen(TUNNEL_SOCKET, () => {
     console.log(`openmausbot tunnel listener on ${TUNNEL_SOCKET}`);
   });
@@ -29232,6 +29296,7 @@ const gracefulShutdown = createGracefulShutdown({
       sharedComputerControl.close();
       browserLive.closeAll();
       desktopViewer.closeAll();
+      terminal.close();
       for (const idle of localVmIdles.values()) idle.cancel();
       vps.closeAllVpsDesktopTunnels();
       watchdog.stop();
