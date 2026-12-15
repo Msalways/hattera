@@ -17,13 +17,13 @@ import { useEffect, useId, useRef, type KeyboardEvent } from "react";
 import type { Bot } from "@/state/store";
 import { useAppSelector, useStoreActions } from "@/state/app-store";
 import { useCaptionChrome } from "@/components/DesktopCapabilities";
-import { ComputerPanel, RemoteDesktopPanel } from "@/components/lazy-screens";
+import { ComputerPanel, RemoteDesktopPanel, TerminalTab } from "@/components/lazy-screens";
 import { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from "@/components/computer-panel/panel-types";
 import { usePanelResize } from "@/components/computer-panel/usePanelResize";
 import { closesOverlayPanel, isPanelToggleShortcut, panelTabsFor, type PanelTab } from "@/lib/right-panel";
-import { RIGHT_PANEL_INLINE, useMediaQuery } from "@/lib/use-media-query";
+import { PHONE_SCREEN, RIGHT_PANEL_INLINE, useMediaQuery } from "@/lib/use-media-query";
 import { useReturnFocusToMessageBox } from "@/lib/message-box-focus";
-import { useThreadChanges } from "@/state/changes";
+import type { ChangesState } from "@/state/changes";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
@@ -43,20 +43,24 @@ const TAB_META: Record<PanelTab, { icon: LucideIcon; label: LocaleKey }> = {
 // Written out in full in every class: Tailwind finds classes in the source
 // text, so an interpolated prefix would never be generated.
 
-export function RightPanel({ bot, remoteClient, onOpenVmWorkspace }: {
+export function RightPanel({ bot, remoteClient, onOpenVmWorkspace, changes, mode }: {
   bot: Bot;
   remoteClient: boolean;
   onOpenVmWorkspace?: (botId: string) => void;
+  /** The chat's Changes (App reads them: they also decide the mode). */
+  changes: { state: ChangesState; reload: () => void };
+  /** Code mode (a chat in a project folder) adds Terminal; in a Personal
+   * chat a URL naming it opens Details. Changes is always there (P4):
+   * without a project folder it says why it is empty and what to do. */
+  mode: "personal" | "code";
 }) {
   const { dispatch } = useStoreActions();
   const storedTab = useAppSelector((state) => state.panelTab);
-  // Code mode (UI-21) adds Terminal; until then every panel is a Personal
-  // one, and a URL naming it opens Details. Changes is always there (P4):
-  // without a project folder it says why it is empty and what to do.
-  const personal = panelTabsFor("personal");
-  const tab = personal.includes(storedTab) ? storedTab : personal[0]!;
-  const changes = useThreadChanges(bot.threadId);
-  const tabs = personal;
+  const tabs = panelTabsFor(mode);
+  const tab = tabs.includes(storedTab) ? storedTab : tabs[0]!;
+  // The terminal is desktop-only: on a phone the tab says so instead of
+  // opening a shell (no typing into a computer's shell from a phone).
+  const phone = useMediaQuery(PHONE_SCREEN, false);
   const { padClass, dragProps } = useCaptionChrome();
   const { panelWidth, onResizeStart, onResizeMove, onResizeEnd, separatorRef, separatorWidth, onSeparatorKeyDown } = usePanelResize();
   const id = useId();
@@ -210,6 +214,8 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace }: {
             <ChangesTab key={`changes:${bot.threadId}`} bot={bot} state={changes.state} reload={changes.reload} />
           ) : tab === "library" ? (
             <LibraryTab key={`library:${bot.id}`} bot={bot} />
+          ) : tab === "terminal" ? (
+            phone ? <TerminalDesktopOnly /> : <TerminalTab key={`terminal:${bot.threadId}`} bot={bot} />
           ) : remoteClient ? (
             <RemoteDesktopPanel key={`computer:${bot.id}`} bot={bot} />
           ) : (
@@ -218,6 +224,19 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace }: {
         </div>
       </aside>
     </>
+  );
+}
+
+/** The Terminal tab on a phone-sized screen. The tab stays in the strip, so
+ * the tab order, Cmd Shift 5 and a ?panel=terminal link mean the same on
+ * every screen; it says why there is no shell here instead of vanishing. */
+function TerminalDesktopOnly() {
+  return (
+    <div data-terminal-desktop-only className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+      <SquareTerminal size={22} aria-hidden className="text-ink-tertiary" />
+      <p className="text-[13.5px] font-medium text-ink">{t("terminal.desktopOnly.title")}</p>
+      <p className="max-w-[34ch] text-[12.5px] text-ink-secondary">{t("terminal.desktopOnly.body")}</p>
+    </div>
   );
 }
 

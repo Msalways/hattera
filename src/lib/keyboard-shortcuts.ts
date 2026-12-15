@@ -61,14 +61,21 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       {
         id: "panel-tab",
         labelKey: "shortcuts.item.panelTab",
-        macKeys: ["⌘", "⇧", "1–4"],
-        winKeys: ["Ctrl", "Shift", "1–4"],
+        macKeys: ["⌘", "⇧", "1–5"],
+        winKeys: ["Ctrl", "Shift", "1–5"],
       },
       {
         id: "toggle-panel",
         labelKey: "shortcuts.item.togglePanel",
         macKeys: ["⌘", "\\"],
         winKeys: ["Ctrl", "\\"],
+      },
+      {
+        // Control, not Command, on a Mac too: ⌘` already cycles windows.
+        id: "toggle-terminal",
+        labelKey: "shortcuts.item.toggleTerminal",
+        macKeys: ["⌃", "`"],
+        winKeys: ["Ctrl", "`"],
       },
       {
         id: "switch-bot",

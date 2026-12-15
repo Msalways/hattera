@@ -15,11 +15,11 @@ vi.mock("@/components/DesktopCapabilities", async (importOriginal) => ({
 vi.mock("./DetailsTab", () => ({ DetailsTab: () => createElement("input", { "aria-label": "field in details" }) }));
 vi.mock("./LibraryTab", () => ({ LibraryTab: () => null }));
 vi.mock("./ChangesTab", () => ({ ChangesTab: () => null }));
-vi.mock("@/state/changes", () => ({ useThreadChanges: () => ({ state: { status: "loading" }, reload: () => {} }) }));
-vi.mock("@/components/lazy-screens", () => ({ ComputerPanel: () => null, RemoteDesktopPanel: () => null }));
+vi.mock("@/components/lazy-screens", () => ({ ComputerPanel: () => null, RemoteDesktopPanel: () => null, TerminalTab: () => createElement("p", null, "terminal body") }));
 
 const { RightPanel, usePanelToggleShortcut } = await import("./RightPanel");
 
+const changes = { state: { status: "loading" as const }, reload: () => {} };
 const bot = { id: "pepper", threadId: "t1", name: "Pepper", messages: [], modelSelection: { instanceId: "x", model: "m" } } as unknown as Bot;
 let root: Root;
 let host: HTMLDivElement;
@@ -33,9 +33,9 @@ function stubWidth(inline: boolean) {
   }));
 }
 
-function mount(children: ReturnType<typeof createElement>) {
+function mount(children: ReturnType<typeof createElement>, panelTab = "details") {
   dispatch = vi.fn();
-  const value = { state: { ...initialState, computerOpen: true, panelTab: "details" }, dispatch } as unknown as ReturnType<typeof useStore>;
+  const value = { state: { ...initialState, computerOpen: true, panelTab }, dispatch } as unknown as ReturnType<typeof useStore>;
   act(() => root.render(createElement(BotEditorStore, { value, children })));
 }
 
@@ -53,19 +53,19 @@ afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(
 describe("Esc on the right panel", () => {
   it("closes the panel where it covers the chat", () => {
     stubWidth(false);
-    mount(createElement(RightPanel, { bot, remoteClient: false }));
+    mount(createElement(RightPanel, { bot, remoteClient: false, changes, mode: "personal" }));
     press({ key: "Escape" }, host.querySelector("input")!);
     expect(dispatch).toHaveBeenCalledWith({ type: "togglePanel", open: false });
   });
 
   it("leaves Esc alone beside the chat, and when something inside already used it", () => {
     stubWidth(true);
-    mount(createElement(RightPanel, { bot, remoteClient: false }));
+    mount(createElement(RightPanel, { bot, remoteClient: false, changes, mode: "personal" }));
     press({ key: "Escape" });
     expect(dispatch).not.toHaveBeenCalled();
 
     stubWidth(false);
-    mount(createElement(RightPanel, { bot, remoteClient: false }));
+    mount(createElement(RightPanel, { bot, remoteClient: false, changes, mode: "personal" }));
     const input = host.querySelector("input")!;
     input.addEventListener("keydown", (event) => event.preventDefault());
     press({ key: "Escape" }, input);
@@ -108,5 +108,27 @@ describe("⌘\\ toggles the panel", () => {
     expect(isPanelToggleShortcut(key({ metaKey: false }))).toBe(false);
     expect(isPanelToggleShortcut(key({ shiftKey: true }))).toBe(false);
     expect(isPanelToggleShortcut(key({ altKey: true }))).toBe(false);
+  });
+});
+
+describe("the Terminal tab on a phone (K4)", () => {
+  it("keeps its place in the strip and says the terminal is desktop-only instead of opening a shell", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 767.98px)",
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    mount(createElement(RightPanel, { bot, remoteClient: false, changes, mode: "code" }), "terminal");
+    expect([...host.querySelectorAll("[data-panel-tab]")].map((tab) => tab.getAttribute("data-panel-tab")))
+      .toEqual(["details", "library", "computer", "changes", "terminal"]);
+    expect(host.querySelector("[data-terminal-desktop-only]")?.textContent).toContain("The terminal is desktop-only");
+    expect(host.textContent).not.toContain("terminal body");
+  });
+
+  it("opens the terminal itself on a larger screen", () => {
+    stubWidth(true);
+    mount(createElement(RightPanel, { bot, remoteClient: false, changes, mode: "code" }), "terminal");
+    expect(host.querySelector("[data-terminal-desktop-only]")).toBeNull();
+    expect(host.textContent).toContain("terminal body");
   });
 });

@@ -33,3 +33,7 @@ export const SIDEBAR_INLINE = "(min-width: 768px)";
 /** Tailwind's lg: from here the right panel is a column beside the chat;
  * narrower, it is a drawer (tablet) or a bottom sheet (phone) over it. */
 export const RIGHT_PANEL_INLINE = "(min-width: 1024px)";
+
+/** Below Tailwind's md: a phone-sized screen, where the right panel is a
+ * bottom sheet and the Terminal tab says it is desktop-only. */
+export const PHONE_SCREEN = "(max-width: 767.98px)";
