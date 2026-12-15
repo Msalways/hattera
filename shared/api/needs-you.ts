@@ -51,11 +51,25 @@ export type NeedsYouBotKind = (typeof NEEDS_YOU_BOT_KINDS)[number];
 export const NEEDS_YOU_SETUP_KINDS = ["price_change", "permission_check", "sign_in_blocked", "model_change"] as const;
 export type NeedsYouSetupKind = (typeof NEEDS_YOU_SETUP_KINDS)[number];
 
-export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS] as const;
+/** Memory kinds (knowledge K-15), about what the owner's knowledge store
+ * holds, not a bot or the setup:
+ * - `memory_review`: once a day while proposed facts, entity merges or
+ *   conflicts wait for the owner's review, "n memory items to review",
+ *   linking to the review in Settings. None when nothing waits. */
+export const NEEDS_YOU_MEMORY_KINDS = ["memory_review"] as const;
+export type NeedsYouMemoryKind = (typeof NEEDS_YOU_MEMORY_KINDS)[number];
+
+export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS, ...NEEDS_YOU_MEMORY_KINDS] as const;
 export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number];
 
 export const isNeedsYouSetupKind = (kind: NeedsYouKind): kind is NeedsYouSetupKind =>
   (NEEDS_YOU_SETUP_KINDS as readonly string[]).includes(kind);
+
+export const isNeedsYouMemoryKind = (kind: NeedsYouKind): kind is NeedsYouMemoryKind =>
+  (NEEDS_YOU_MEMORY_KINDS as readonly string[]).includes(kind);
+
+/** Kinds that name no bot: the owner's own, never shown to a teammate. */
+export const isNeedsYouOwnerKind = (kind: NeedsYouKind): boolean => isNeedsYouSetupKind(kind) || isNeedsYouMemoryKind(kind);
 
 /** Kinds whose sources wait for phase 2, each added to NEEDS_YOU_KINDS when
  * its source lands in server/needs-you: results ready (P2-11), failed runs
@@ -144,7 +158,19 @@ export interface NeedsYouSetupItem extends NeedsYouItemBase {
   routine?: undefined;
 }
 
-export type NeedsYouItem = NeedsYouBotItem | NeedsYouSetupItem;
+/** Owner-only, whole: about the owner's own memory, never a bot. Its count
+ * is all it says; the review itself is in Settings. */
+export interface NeedsYouMemoryItem extends NeedsYouItemBase {
+  kind: NeedsYouMemoryKind;
+  botId?: undefined;
+  where: null;
+  subject?: undefined;
+  memory: { count: number };
+  requestId?: undefined;
+  routine?: undefined;
+}
+
+export type NeedsYouItem = NeedsYouBotItem | NeedsYouSetupItem | NeedsYouMemoryItem;
 
 /** What a teammate may see of a bot item. */
 export function needsYouForPeer(item: NeedsYouBotItem): NeedsYouBotItem {
@@ -186,6 +212,12 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
       check: z.enum(["fail", "error"]).optional(),
       recheck: z.string().optional(),
     }),
+  }),
+  z.object({
+    ...itemBase,
+    kind: z.enum(NEEDS_YOU_MEMORY_KINDS),
+    where: z.null(),
+    memory: z.object({ count: z.number() }),
   }),
 ]);
 

@@ -29,7 +29,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { FactStatus, KnowledgeReviewResponse, KnowledgeTrust, ReviewConflict, ReviewFact, ReviewMerge, ReviewSource } from "../../shared/knowledge.ts";
 import { inTransaction } from "../routing/transaction.ts";
 import { isPeer } from "./audience.ts";
-import { factFingerprint } from "./predicates.ts";
+import { retractForGood } from "./corrections.ts";
 import type { KnowledgeActor, KnowledgeStore } from "./store.ts";
 
 const OWNER: KnowledgeActor = "owner";
@@ -100,6 +100,14 @@ const SENSITIVE_FIRST = (a: ReviewFact, b: ReviewFact) => Number(a.sensitivity =
  * personal facts and peers' words, and no role's recipe reaches all of them. */
 export type ReviewViewer = "owner" | { kind: "run" | "session"; role: string; audience: readonly string[] };
 
+/** How many items wait for the owner's review (the badge and the Needs you
+ * notice): a count only, no words. */
+export function reviewCount(db: DatabaseSync): number {
+  const facts = (db.prepare("SELECT count(*) AS n FROM fact WHERE status = 'proposed'").get() as { n: number }).n;
+  const items = (db.prepare("SELECT count(*) AS n FROM memory_review WHERE status = 'open' AND kind IN ('merge_entities', 'conflict')").get() as { n: number }).n;
+  return Number(facts) + Number(items);
+}
+
 /** What waits for the owner. Refused to anyone but the owner in person. */
 export function reviewList(db: DatabaseSync, viewer: ReviewViewer): KnowledgeReviewResponse {
   if (viewer !== "owner") throw new KnowledgeReviewError("owner_only", "Only the owner reviews what knowledge proposes, from Settings.");
@@ -129,7 +137,7 @@ export function reviewList(db: DatabaseSync, viewer: ReviewViewer): KnowledgeRev
       conflicts.push({ reviewId: Number(item.id), facts: (payload.factIds ?? []).map((id) => reviewFact(db, factRow(db, id))) });
     }
   }
-  return { count: proposed.length + merges.length + conflicts.length, scopes, merges, conflicts };
+  return { count: reviewCount(db), scopes, merges, conflicts };
 }
 
 export interface KnowledgeReview {
@@ -158,12 +166,7 @@ export function createKnowledgeReview(db: DatabaseSync, store: KnowledgeStore): 
   };
 
   /** Retract `row` and never infer it again under any name it goes by. */
-  function reject(row: FactRow, why: string): void {
-    store.setStatus(row.id, "retracted", OWNER);
-    const subjects = namesOf(db, row.subject_entity_id);
-    const objects = row.object_literal !== null ? [row.object_literal] : namesOf(db, row.object_entity_id!);
-    for (const subject of subjects) for (const object of objects) store.addNeverInfer(factFingerprint(subject, row.predicate, object), row.scope, why, OWNER);
-  }
+  const reject = (row: FactRow, why: string) => retractForGood(db, store, row.id, why);
 
   return {
     acceptFact(factId) {

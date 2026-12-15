@@ -23,11 +23,13 @@ export function settingsPath(section: string, spot?: string): string {
   return `/?settings=${segment(section)}${spot === undefined ? "" : `#${segment(spot)}`}`;
 }
 
-/** Spots in Settings, Model routing, that setup items link to. */
+/** Spots in Settings that Needs you items link to. */
 export const settingsSpot = {
   /** One engine's row in Permission checks. */
   enforcement: (instanceId: string) => `routing-enforcement-${instanceId}`,
   /** A model's first entry in the model pool (sign-in and price are per
    * model, whatever the variant). */
   poolModel: (instanceId: string, model: string) => `routing-pool-${instanceId}/${model}`,
+  /** Memory to review, under About me in Settings, General (knowledge K-14). */
+  knowledgeReview: "knowledge-review",
 } as const;

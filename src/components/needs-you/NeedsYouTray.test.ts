@@ -239,6 +239,17 @@ describe("the tray", () => {
     expect(routes).toEqual([{ view: { kind: "bot", botId: "pepper", threadId: "t-pepper" } }]);
   });
 
+  it("a memory notice says how many items wait and opens the review in Settings, General", async () => {
+    const memory: NeedsYouItem = { id: "memory:memory_review:2026-12-15", kind: "memory_review", where: null, memory: { count: 3 },
+      link: "/?settings=general#knowledge-review", createdAt: Date.now() - 60_000, mode: "personal", blocking: false, durable: true, read: "new" };
+    await render([memory]);
+    await openTray();
+    expect(itemOf("memory_review").textContent).toContain("3 memory items to review");
+    await click(main(itemOf("memory_review")));
+    expect(spot.asked).toEqual(["knowledge-review"]);
+    expect(routes).toEqual([{ view: { kind: "home" }, settings: "general" }]);
+  });
+
   it("a setup notice opens Settings, Model routing, on its spot", async () => {
     await render([price, check]);
     await openTray();

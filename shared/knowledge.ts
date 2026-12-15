@@ -93,3 +93,28 @@ export interface KnowledgeReviewResponse {
   merges: ReviewMerge[];
   conflicts: ReviewConflict[];
 }
+
+/** K-15: GET /api/knowledge/search, the owner's own search. */
+export interface KnowledgeSearchResponse {
+  abstained: boolean;
+  /** Each packed line, with the fact (`f:<id>`) or old note (`ep:<id>`) it names. */
+  lines: { ref: string | null; text: string }[];
+}
+
+/** K-15: GET /api/knowledge/facts/:id/why. */
+export interface KnowledgeWhyResponse {
+  statement: string;
+  /** The owner's own fact: no episode behind it. */
+  ownerEdit: boolean;
+  sources: ReviewSource[];
+}
+
+/** K-15: POST /api/knowledge/privacy-delete. Without `confirm`, what would
+ * go and the notice to confirm; with it, what went. */
+export interface PrivacyDeleteResponse {
+  deleted: boolean;
+  facts: number;
+  episodes: number;
+  /** Says that backups taken earlier still hold the words. */
+  notice: string;
+}

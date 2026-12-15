@@ -34,6 +34,7 @@ import { migration0050KnowledgeRole } from "./0050_knowledge_role.ts";
 import { migration0051Predicates } from "./0051_predicates.ts";
 import { migration0052RetrievalReceipts } from "./0052_retrieval_receipts.ts";
 import { migration0053ScopeRecipes } from "./0053_scope_recipes.ts";
+import { migration0057PrivacyDelete } from "./0057_privacy_delete.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -68,4 +69,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0051Predicates,
   migration0052RetrievalReceipts,
   migration0053ScopeRecipes,
+  migration0057PrivacyDelete,
 ];

@@ -11,6 +11,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { knowledgeGet, retrieve, type RetrievalBudget, type RetrievalMoment, type RetrievalRun } from "./retrieve.ts";
+import { whyFact } from "./corrections.ts";
 import { KnowledgeReviewError, reviewList } from "./review.ts";
 import { createKnowledgeStore } from "./store.ts";
 
@@ -118,6 +119,23 @@ export const KNOWLEDGE_READ_PATHS: readonly ReadPath[] = [
         if (error instanceof KnowledgeReviewError && error.code === "owner_only") return { text: "", refs: [] };
         throw error;
       }
+    },
+  },
+  {
+    id: "why",
+    where: "server/knowledge/corrections.ts whyFact() (GET /api/knowledge/facts/:id/why): the owner in person only, refused to every run",
+    showsText: false,
+    read: (probe) => {
+      const facts = probe.refs.filter((ref) => ref.startsWith("f:")).map((ref) => Number(ref.slice(2)));
+      const answers = facts.flatMap((id) => {
+        try {
+          return [{ id, ...whyFact(probe.db, probe.run, id) }];
+        } catch (error) {
+          if (error instanceof KnowledgeReviewError && error.code === "owner_only") return [];
+          throw error;
+        }
+      });
+      return { text: JSON.stringify(answers), refs: answers.flatMap((answer) => [`f:${answer.id}`, ...answer.sources.map((source) => `ep:${source.episodeId}`)]) };
     },
   },
   {

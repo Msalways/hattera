@@ -753,6 +753,7 @@ import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { createRoutingHealthRoutes } from "./routes/routing-health.ts";
 import { createKnowledgeStatusRoutes } from "./routes/knowledge-status.ts";
 import { createKnowledgeReviewRoutes } from "./routes/knowledge-review.ts";
+import { reviewCount } from "./knowledge/review.ts";
 import { createKnowledgeIntake, type KnowledgeTurn } from "./knowledge/episodes.ts";
 import { createKnowledgeJobs, type ExtractContext } from "./knowledge/jobs.ts";
 import { extractEpisodes, queueImportedEpisodes } from "./knowledge/extract.ts";
@@ -9171,7 +9172,12 @@ ROUTES.push(createBrowserSignInRoutes({
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.json"), openCardsAtStart: openRequestCardMessages, broadcast, routineRuns: () => routines?.listRuns() ?? null,
   routineReportsTo: (run) => routineSourceOwner(run)?.threadId, waitingOwner: () => discussionHost.discussions()?.waitingOwner() ?? null,
-  setupFacts, onSetupFactsChanged: onRoutingFactsChanged });
+  setupFacts, onSetupFactsChanged: onRoutingFactsChanged,
+  memoryReviewCount: () => (knowledgeSpine?.knowledge ? reviewCount(knowledgeSpine.hdb.db) : null) });
+// The memory notice is a daily one: read again every few minutes, so a new
+// day or a finished extraction job reaches the list without a hook of its own.
+const MEMORY_NOTICE_REFRESH_MS = 5 * 60_000;
+if (knowledgeSpine?.knowledge) setInterval(() => needsYou.memoryChanged(), MEMORY_NOTICE_REFRESH_MS).unref();
 ROUTES.push(createNeedsYouRoutes({ needsYou, visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 bus.subscribe((event: RuntimeEvent) => {
   if (shouldIgnoreProviderEvent(event)) return;
@@ -19221,7 +19227,8 @@ ROUTES.push(createKnowledgeReviewRoutes({
     const knowledge = knowledgeStore();
     return spine && knowledge ? { db: spine.hdb.db, store: knowledge } : null;
   },
-  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
+  changed: () => needsYou.memoryChanged() }));
 setImmediate(() => {
   const spine = currentRoutingSpine();
   const knowledge = knowledgeStore();

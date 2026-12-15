@@ -15,6 +15,7 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 
 import { FACT_STATUSES, isKnowledgeScope, KNOWLEDGE_TRUST, type FactStatus, type KnowledgeScopeCounts, type KnowledgeTrust } from "../../shared/knowledge.ts";
+import { DELETED_TEXT } from "../hdb/migrations/0057_privacy_delete.ts";
 import { inTransaction } from "../routing/transaction.ts";
 
 /** Who made a change: the owner, a part of Hattera, a bot or a peer. */
@@ -92,6 +93,23 @@ export interface KnowledgeCounts {
   scopes: KnowledgeScopeCounts[];
 }
 
+export interface PrivacyDeletePlan {
+  factIds: readonly number[];
+  episodeIds: readonly number[];
+  /** Entities to check: named by a deleted fact. */
+  entityIds: readonly number[];
+  neverInfer: readonly { fingerprint: string; scope: string }[];
+}
+
+export interface PrivacyDeleteReport {
+  facts: number[];
+  episodes: number[];
+  /** Entities whose names went with the facts. */
+  entities: number[];
+  /** Frozen session cores cleared (K-11). */
+  sessions: number;
+}
+
 export type KnowledgeStoreErrorCode = "invalid" | "no_source" | "span_mismatch" | "not_found";
 
 export class KnowledgeStoreError extends Error {
@@ -135,6 +153,16 @@ export interface KnowledgeStore {
   mergeEntities(fromIds: readonly number[], into: number, actor: KnowledgeActor): void;
   /** Undoes a merge: the entity stands alone again. */
   unmergeEntity(entityId: number, actor: KnowledgeActor): void;
+  /** K-15: the owner's privacy delete, as corrections.ts planned it. The
+   * facts become tombstones (retracted, words `[deleted]`, deleted_at), the
+   * episodes lose their text and kind data, every quoted span that names
+   * either goes, and so do the facts' enrichment terms (and with them their
+   * FTS rows); entities left with no live fact lose their names and
+   * aliases; open review items naming any of them are settled; a frozen
+   * session core that served a deleted fact (K-11's knowledge_session,
+   * where that table exists) is cleared; `neverInfer` rows are written.
+   * One ledger row records the ids, never the words. */
+  privacyDelete(plan: PrivacyDeletePlan, actor: "owner"): PrivacyDeleteReport;
   /** Settles an open review item. */
   resolveReview(reviewId: number, status: "accepted" | "rejected", actor: KnowledgeActor, detail?: Record<string, unknown>): void;
   /** Episodes and facts per scope, and facts per status. */
@@ -376,6 +404,58 @@ export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => nu
         if (row.merged_into === null) throw new KnowledgeStoreError("invalid", `Entity ${entityId} is not merged.`);
         db.prepare("UPDATE entity SET merged_into = NULL WHERE id = ?").run(entityId);
         ledger(now(), actor, "entity.unmerge", "entity", entityId, { from: row.merged_into });
+      });
+    },
+
+    privacyDelete(plan, actor) {
+      if (actor !== "owner") throw new KnowledgeStoreError("invalid", "Only the owner deletes for privacy.");
+      const facts = [...new Set(plan.factIds)].sort((a, b) => a - b);
+      const episodes = [...new Set(plan.episodeIds)].sort((a, b) => a - b);
+      if (facts.length === 0 && episodes.length === 0) throw new KnowledgeStoreError("invalid", "A privacy delete names a fact or an episode.");
+      return inTransaction(db, () => {
+        const at = now();
+        const factList = JSON.stringify(facts);
+        const episodeList = JSON.stringify(episodes);
+        const inFacts = (column: string) => `${column} IN (SELECT value FROM json_each(?))`;
+        for (const row of plan.neverInfer) {
+          checkScope(row.scope);
+          db.prepare("INSERT OR IGNORE INTO never_infer (fingerprint, scope, reason, created_at) VALUES (?, ?, 'Deleted by the owner for privacy', ?)").run(row.fingerprint, row.scope, at);
+        }
+        db.prepare(`DELETE FROM fact_terms WHERE ${inFacts("fact_id")}`).run(factList);
+        db.prepare(`DELETE FROM fact_source WHERE ${inFacts("fact_id")} OR ${inFacts("episode_id")}`).run(factList, episodeList);
+        // A live fact waiting on a deleted successor keeps serving, unlinked.
+        db.prepare(`UPDATE fact SET superseded_by = NULL WHERE ${inFacts("superseded_by")} AND status = 'active' AND valid_to IS NULL`).run(factList);
+        db.prepare(`UPDATE fact SET status = 'retracted', retired_at = coalesce(retired_at, ?), pinned = 0, statement = '${DELETED_TEXT}',
+            object_literal = '${DELETED_TEXT}', object_entity_id = NULL, deleted_at = ? WHERE ${inFacts("id")} AND deleted_at IS NULL`).run(at, at, factList);
+        db.prepare(`UPDATE episode SET text = '', kind_data_json = '{}', deleted_at = ? WHERE ${inFacts("id")} AND deleted_at IS NULL`).run(at, episodeList);
+
+        // Names a deleted fact carried, when no live fact still needs them.
+        const orphaned = (db.prepare(`SELECT e.id FROM entity e WHERE ${inFacts("e.id")} AND e.kind <> 'principal' AND e.canonical_name <> '${DELETED_TEXT}'
+            AND NOT EXISTS (SELECT 1 FROM fact f WHERE f.deleted_at IS NULL AND (f.subject_entity_id = e.id OR f.object_entity_id = e.id)) ORDER BY e.id`)
+          .all(JSON.stringify([...new Set(plan.entityIds)])) as { id: number }[]).map((row) => Number(row.id));
+        const entityList = JSON.stringify(orphaned);
+        db.prepare(`DELETE FROM entity_alias WHERE ${inFacts("entity_id")}`).run(entityList);
+        db.prepare(`UPDATE entity SET canonical_name = '${DELETED_TEXT}', normalised_name = '${DELETED_TEXT}' WHERE ${inFacts("id")}`).run(entityList);
+
+        // Review items that name a deleted fact or a nameless entity.
+        db.prepare(`UPDATE memory_review SET status = 'rejected', resolved_at = ? WHERE status = 'open' AND (
+            EXISTS (SELECT 1 FROM json_each(memory_review.payload_json, '$.factIds') x WHERE x.value IN (SELECT value FROM json_each(?)))
+            OR EXISTS (SELECT 1 FROM json_each(memory_review.payload_json, '$.entityIds') x WHERE x.value IN (SELECT value FROM json_each(?))))`)
+          .run(at, factList, entityList);
+
+        // K-11 keeps a frozen copy of a session's pinned core: clear every
+        // one whose served set names a deleted fact (the table exists once
+        // that slice has landed).
+        const hasSessions = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'knowledge_session'").get()
+          && db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_served'").get();
+        const sessions = hasSessions
+          ? Number(db.prepare(`UPDATE knowledge_session SET core_text = '' WHERE core_text <> '' AND id IN (SELECT session_id FROM session_served WHERE ${inFacts("fact_id")})`)
+            .run(factList).changes)
+          : 0;
+
+        const report: PrivacyDeleteReport = { facts, episodes, entities: orphaned, sessions };
+        ledger(at, actor, "privacy.delete", facts.length ? "fact" : "episode", facts[0] ?? episodes[0]!, { ...report, neverInfer: plan.neverInfer.length });
+        return report;
       });
     },
 

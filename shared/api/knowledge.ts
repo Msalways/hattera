@@ -3,7 +3,7 @@
 // Every POST answers the list as it is after the change.
 import { z } from "zod";
 
-import { FACT_STATUSES, KNOWLEDGE_TRUST, type KnowledgeReviewResponse } from "../knowledge.ts";
+import { FACT_STATUSES, KNOWLEDGE_TRUST, type KnowledgeReviewResponse, type KnowledgeSearchResponse, type KnowledgeWhyResponse, type PrivacyDeleteResponse } from "../knowledge.ts";
 import { route } from "./contract.ts";
 
 const fact = z.object({
@@ -31,7 +31,20 @@ export const knowledgeReviewSchema: z.ZodType<KnowledgeReviewResponse> = z.objec
   conflicts: z.array(z.object({ reviewId: z.number(), facts: z.array(fact) })),
 });
 
+const source = z.object({ episodeId: z.number(), at: z.number(), principal: z.string(), span: z.string() });
+const searchSchema: z.ZodType<KnowledgeSearchResponse> = z.object({ abstained: z.boolean(), lines: z.array(z.object({ ref: z.string().nullable(), text: z.string() })) });
+const whySchema: z.ZodType<KnowledgeWhyResponse> = z.object({ statement: z.string(), ownerEdit: z.boolean(), sources: z.array(source) });
+const deleteSchema: z.ZodType<PrivacyDeleteResponse> = z.object({ deleted: z.boolean(), facts: z.number(), episodes: z.number(), notice: z.string() });
+const ok = z.object({ ok: z.literal(true) });
+
 export const knowledgeRoutes = {
+  // K-15: corrections on active knowledge.
+  search: route<undefined, { q: string }>()("GET", "/api/knowledge/search", searchSchema),
+  why: route()("GET", "/api/knowledge/facts/:id/why", whySchema),
+  editActive: route<{ statement: string; object?: string }>()("POST", "/api/knowledge/facts/:id/edit", whySchema.and(z.object({ id: z.number() }))),
+  retract: route()("POST", "/api/knowledge/facts/:id/retract", ok),
+  unmerge: route()("POST", "/api/knowledge/entities/:id/unmerge", ok),
+  privacyDelete: route<{ factIds?: number[]; episodeIds?: number[]; confirm?: boolean }>()("POST", "/api/knowledge/privacy-delete", deleteSchema),
   review: route()("GET", "/api/knowledge/review", knowledgeReviewSchema),
   acceptFact: route()("POST", "/api/knowledge/review/facts/:id/accept", knowledgeReviewSchema),
   rejectFact: route()("POST", "/api/knowledge/review/facts/:id/reject", knowledgeReviewSchema),
