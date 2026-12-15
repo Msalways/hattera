@@ -23,6 +23,9 @@ const PAD = 8;
 const CARD_W = 320;
 const GAP = 12;
 
+/** Where the tip card goes relative to its anchor. */
+export type Placement = "above" | "below" | "right";
+
 /** The lit area around the anchor, and the radius of its corners. */
 export type Rect = { x: number; y: number; w: number; h: number; r: number };
 
@@ -73,7 +76,7 @@ function seed(r: Rect): Rect {
  * Exported for tests. */
 export function cardPlacement(
   rect: Rect | null,
-  placement: "above" | "below" | "right",
+  placement: Placement,
   viewportW: number,
   viewportH: number,
   cardWidth: number,
@@ -121,7 +124,7 @@ export function Spotlight({
   onDone,
 }: {
   anchor: string | null;
-  placement: "above" | "below" | "right";
+  placement: Placement;
   mascot?: MausState;
   children: ReactNode;
   /** "Step 2 of 6", shown small under the text. */
