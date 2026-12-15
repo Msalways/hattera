@@ -263,40 +263,107 @@ export function chatStreamFromMessages(body: ReadableStream<Uint8Array>): Readab
 
 const KEPT_HEADERS = (key: string) => key.startsWith("x-ratelimit-") || key.startsWith("anthropic-ratelimit-") || key === "retry-after";
 
+/** What a refusal of the output limit says about the model's own cap.
+ * `limit`: the cap the provider stated. `unstated`: the provider refused
+ * the limit without stating one. null: the refusal is about something
+ * else. A number is taken only where the sentence ties it to the limit,
+ * and only when it is below what was asked: nothing is guessed. */
+export function refusedOutputLimit(message: string, requested: number): { limit: number } | "unstated" | null {
+  const text = message.replace(/(\d),(?=\d{3}\b)/g, "$1");
+  if (!/max_tokens|max[ _-]?output[ _-]?tokens|maximum (?:allowed )?(?:number of )?output tokens|output tokens/i.test(text)) return null;
+  if (!/exceed|greater than|too (?:large|high|many)|maximum|at most|less than or equal|<=|>|limit|allowed/i.test(text)) return null;
+  const stated = [
+    // Anthropic's own wording: "max_tokens: 64000 > 8192, which is the maximum allowed ..."
+    /max_tokens\b\D{0,4}(\d+)\s*>\s*(\d+)/i,
+  ];
+  for (const pattern of stated) {
+    const match = pattern.exec(text);
+    if (match && Number(match[1]) === requested) return usable(Number(match[2]), requested);
+  }
+  const bounded = [
+    /(?:max_tokens|output tokens)\b[^.;]{0,80}?(?:less than or equal to|at most|no more than|up to|<=)\s*[`'"]?(\d+)/i,
+    /(?:maximum|max)(?: allowed)?(?: number of)? (?:output tokens|max_tokens)(?: for [^.;,]{1,80})? (?:is|of|=|:)\s*[`'"]?(\d+)/i,
+    /(?:max_tokens|output tokens)\b[^.;]{0,80}?(?:exceeds?|greater than)[^.;]{0,40}?(?:limit|maximum)(?: of| is|:)?\s*[`'"]?(\d+)/i,
+  ];
+  for (const pattern of bounded) {
+    const match = pattern.exec(text);
+    if (match) return usable(Number(match[1]), requested);
+  }
+  return "unstated";
+}
+
+const usable = (limit: number, requested: number) => (Number.isSafeInteger(limit) && limit > 0 && limit < requested ? { limit } : "unstated" as const);
+
+/** How a transport learns a model's output cap from the provider. */
+export interface OutputCapFacts {
+  /** The owner's own limit for the model, which nothing learned replaces. */
+  owner(model: string): number | undefined;
+  /** The provider stated the model's cap: keep it as an observed fact. */
+  learned(model: string, limit: number): void;
+}
+
+/** The answer the runtime sees for a refusal: the provider's own words,
+ * then what to do about it. */
+function limitError(status: number, headers: Headers, words: string, advice: string): Response {
+  return Response.json({ error: { message: `${advice} The provider said: ${words.slice(0, 300)}` } }, { status, headers });
+}
+
 /** The runtime's `fetch` for an Anthropic-compatible instance: one
  * chat-completions request becomes one Messages API request to the same
  * base address, with the instance's own headers, sent through `transport`
  * (the instance's own connection rules). Redirects never carry them
- * anywhere else. */
-export function anthropicMessagesFetch(transport: typeof fetch = fetch): typeof fetch {
+ * anywhere else.
+ *
+ * The API needs an output limit on every request, and a model may allow
+ * less than the one sent when nobody said its cap. When the provider
+ * refuses the limit and states the model's cap, the cap is kept as an
+ * observed fact (`caps.learned`) and the same request is sent once more
+ * with it. An owner's own limit is never replaced: a refusal of it, and a
+ * refusal that states no cap, fail with what to set instead. */
+export function anthropicMessagesFetch(transport: typeof fetch = fetch, caps?: OutputCapFacts): typeof fetch {
   return async (address, options) => {
     const target = new URL(String(address).replace(/\/chat\/completions$/, "/v1/messages"));
-    const body = JSON.parse(String(options?.body));
+    const messagesBody = anthropicMessagesBody(JSON.parse(String(options?.body)));
     const headers = new Headers(options?.headers);
     headers.set("anthropic-version", ANTHROPIC_VERSION);
     headers.set("content-type", "application/json");
-    const response = await transport(target, {
-      method: "POST", headers, body: JSON.stringify(anthropicMessagesBody(body)), redirect: "error",
+    const send = (body: Record<string, unknown>) => transport(target, {
+      method: "POST", headers, body: JSON.stringify(body), redirect: "error",
       ...(options?.signal ? { signal: options.signal } : {}),
     });
-    const kept = new Headers();
-    for (const [key, value] of response.headers) if (KEPT_HEADERS(key)) kept.set(key, value);
-    if (response.ok && response.body && response.headers.get("content-type")?.includes("text/event-stream")) {
-      kept.set("content-type", "text/event-stream");
-      return new Response(chatStreamFromMessages(response.body), { headers: kept });
-    }
-    const text = await response.text();
-    let json: MessagesAnswer;
-    try {
-      json = JSON.parse(text) as MessagesAnswer;
-    } catch {
-      if (!response.ok) return Response.json({ error: { message: text.slice(0, 500) || response.statusText } }, { status: response.status, headers: kept });
-      throw new Error("The Anthropic-compatible API answered with something other than JSON.");
-    }
-    if (!response.ok) {
+    let response = await send(messagesBody);
+    let retried = false;
+    for (;;) {
+      const kept = new Headers();
+      for (const [key, value] of response.headers) if (KEPT_HEADERS(key)) kept.set(key, value);
+      if (response.ok && response.body && response.headers.get("content-type")?.includes("text/event-stream")) {
+        kept.set("content-type", "text/event-stream");
+        return new Response(chatStreamFromMessages(response.body), { headers: kept });
+      }
+      const text = await response.text();
+      let json: MessagesAnswer;
+      try {
+        json = JSON.parse(text) as MessagesAnswer;
+      } catch {
+        if (!response.ok) return Response.json({ error: { message: text.slice(0, 500) || response.statusText } }, { status: response.status, headers: kept });
+        throw new Error("The Anthropic-compatible API answered with something other than JSON.");
+      }
+      if (response.ok) return Response.json(chatCompletionFromMessages(json), { headers: kept });
       const message = typeof json.error?.message === "string" ? json.error.message : "The Anthropic-compatible API rejected the request.";
-      return Response.json({ error: { message } }, { status: response.status, headers: kept });
+      const model = String(messagesBody.model);
+      const requested = Number(messagesBody.max_tokens);
+      const refusal = response.status === 400 || response.status === 422 ? refusedOutputLimit(message, requested) : null;
+      if (!refusal || retried) return Response.json({ error: { message } }, { status: response.status, headers: kept });
+      const owner = caps?.owner(model);
+      if (owner !== undefined) {
+        return limitError(response.status, kept, message, `The provider refused ${model}'s longest answer of ${owner} tokens${refusal === "unstated" ? "" : `: its limit is ${refusal.limit}`}. Lower "Longest answer" for ${model} in this provider's settings.`);
+      }
+      if (refusal === "unstated") {
+        return limitError(response.status, kept, message, `The provider refused an answer of up to ${requested} tokens from ${model} without saying its limit. Set "Longest answer" for ${model} in this provider's settings.`);
+      }
+      caps?.learned(model, refusal.limit);
+      retried = true;
+      response = await send({ ...messagesBody, max_tokens: refusal.limit });
     }
-    return Response.json(chatCompletionFromMessages(json), { headers: kept });
   };
 }

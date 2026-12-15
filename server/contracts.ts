@@ -597,12 +597,23 @@ export function qualifiedModelLabel(
   return `${id}${decorate(qualifier)}`;
 }
 
+/** A fact about one model an instance learned from its provider while it
+ * ran (source `observed`): kept with the instance's settings, so it holds
+ * after a restart. */
+export interface ObservedModelFact {
+  /** The most tokens one answer may have, as the provider stated it. */
+  maxOutputTokens: number;
+}
+
 export interface DriverCreateInput<Config> {
   instanceId: InstanceId;
   displayName: string | undefined;
   environment: Record<string, string>;
   enabled: boolean;
   config: Config;
+  /** Keep a fact the instance learned about one of its models. Absent where
+   * nothing is kept (a temporary instance, a test). */
+  observeModelFact?: (model: string, fact: ObservedModelFact) => void;
 }
 
 export interface TextGenerationUsage {

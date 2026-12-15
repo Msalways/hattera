@@ -607,6 +607,23 @@ describe("Add provider", () => {
     expect(inputOf({ ...saved, icon: "" })).toMatchObject({ icon: null });
   });
 
+  it("shows an output limit learned from the provider on its model, and one for a model with no row of its own", async () => {
+    vi.stubGlobal("window", {});
+    const { ProviderForm } = await import("./AddProvider");
+    const instance = {
+      instanceId: "custom-g", driverKind: "openai-compat", displayName: "Gateway", access: "api",
+      customProvider: { kind: "messages", displayName: "Gateway", url: "https://gw.example.test", insecure: false, hasKey: false,
+        auth: { scheme: "none" }, headers: [], listModels: true, models: [{ id: "small" }],
+        learned: [{ id: "small", maxOutputTokens: 4096, observedAt: 1 }, { id: "listed", maxOutputTokens: 8192, observedAt: 1 }] },
+      snapshot: { state: "available" }, models: { default: "small", options: [] },
+    } as unknown as InstanceInfo;
+    const html = renderToStaticMarkup(createElement(ProviderForm, { kind: "messages", instance, onDone: () => {} }));
+    expect(html).toContain('data-learned-output="small"');
+    expect(html).toContain("Longest answer 4096 tokens, learned from the provider");
+    expect(html).toContain('data-learned-output="listed"');
+    expect(html).toContain("Longest answer 8192 tokens, learned from the provider");
+  });
+
   it("keeps a saved secret when an edit leaves it empty, and removes the key only when asked", async () => {
     const { initialState, inputOf } = await import("./AddProvider");
     const saved = initialState("chat-completions", { kind: "chat-completions", displayName: "Gateway", url: "https://gw.example.test/v1", insecure: false, hasKey: true,

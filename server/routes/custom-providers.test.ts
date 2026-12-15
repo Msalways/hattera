@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { instanceRoutes } from "../../shared/api/instances.ts";
 import type { InstanceConfigMap } from "../contracts.ts";
-import { customProviderSettings, PROVIDER_KEY_ENV } from "../custom-providers.ts";
+import { customProviderSettings, PROVIDER_KEY_ENV, withObservedModelFact } from "../custom-providers.ts";
 import { OpenAICompatDriver } from "../drivers/openai-compat.ts";
 import type { HostResolver } from "../provider-transport.ts";
 import { json, readBody } from "../harness/http.ts";
@@ -79,7 +79,9 @@ async function serve(options: { scopes?: string[]; blocked?: string | null } = {
   };
   /** What the icon route (PATCH /api/instances/:id/icon) does to an instance. */
   const setIcon = (id: string, icon: NonNullable<InstanceConfigMap[string]["icon"]>) => { entries[id] = { ...entries[id]!, icon }; };
-  return { call, entries: () => entries, saved, dataDir, setIcon };
+  /** What the server keeps when a running provider states a model's output cap. */
+  const learn = (id: string, model: string, maxOutputTokens: number) => { entries[id] = withObservedModelFact(entries[id]!, model, { maxOutputTokens }, 1000); };
+  return { call, entries: () => entries, saved, dataDir, setIcon, learn };
 }
 
 const openai = (extra: Record<string, unknown> = {}) => ({
@@ -135,6 +137,23 @@ describe("Add provider routes", () => {
     expect(api.entries()[id]!.icon).toEqual({ kind: "preset", preset: "azure" });
     expect((await api.call("PATCH", `/api/custom-providers/${id}`, openai({ icon: null }))).status).toBe(200);
     expect(api.entries()[id]!.icon).toBeUndefined();
+  });
+
+  it("keeps output limits learned from the provider, shows them as learned, and drops them when the address changes", async () => {
+    const api = await serve();
+    const id = (await api.call("POST", "/api/custom-providers", openai({ kind: "messages", auth: { scheme: "header", header: "x-api-key" } }))).body.instanceId as string;
+    api.learn(id, "small", 8192);
+    api.learn(id, "small", 4096);
+    api.learn(id, "other", 16000);
+    expect(api.entries()[id]!.config).toMatchObject({ observedModels: [{ id: "small", maxOutputTokens: 4096, observedAt: 1000 }, { id: "other", maxOutputTokens: 16000, observedAt: 1000 }] });
+    expect(customProviderSettings(api.entries()[id]!)).toMatchObject({ learned: [{ id: "small", maxOutputTokens: 4096 }, { id: "other", maxOutputTokens: 16000 }] });
+    // An edit at the same address keeps them; the owner's own limit is a separate fact.
+    await api.call("PATCH", `/api/custom-providers/${id}`, openai({ kind: "messages", auth: { scheme: "header", header: "x-api-key" }, models: [{ id: "small", maxOutputTokens: 2000 }] }));
+    expect(api.entries()[id]!.config).toMatchObject({ ownerModels: [{ id: "small", maxOutputTokens: 2000 }], observedModels: [{ id: "small" }, { id: "other" }] });
+    // Another address may serve other limits.
+    await api.call("PATCH", `/api/custom-providers/${id}`, openai({ kind: "messages", url: "https://other.example.test", auth: { scheme: "header", header: "x-api-key" } }));
+    expect(api.entries()[id]!.config).not.toHaveProperty("observedModels");
+    expect(customProviderSettings(api.entries()[id]!)).not.toHaveProperty("learned");
   });
 
   it("refuses removal while the provider is in use, and anyone but the administrator", async () => {

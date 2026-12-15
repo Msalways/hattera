@@ -723,7 +723,7 @@ import { createAntigravityAccountRoutes } from "./routes/antigravity-accounts.ts
 import { createProviderProfileRoutes } from "./routes/provider-profiles.ts";
 import { createEngineCopyRoutes } from "./routes/engine-copy.ts";
 import { createCustomProviderRoutes } from "./routes/custom-providers.ts";
-import { customProviderSettings } from "./custom-providers.ts";
+import { customProviderSettings, withObservedModelFact } from "./custom-providers.ts";
 import { publishLocalRuntime } from "./local-runtime.ts";
 import { PROFILE_DRIVERS, profileConfig, publicAccountSetup } from "./provider-profiles.ts";
 import { findAntigravityLeftovers, removeAntigravityLeftovers } from "./drivers/antigravity-temp.ts";
@@ -1033,6 +1033,21 @@ const registry = new ProviderRegistry(BUILT_IN_DRIVERS, {
     // Whether an engine can run decides which permission checks the owner
     // is told about (needs-you/setup-notices.ts).
     noteRoutingFactsChanged();
+  },
+  // A fact an own provider stated about one of its models (its output cap)
+  // is kept with the provider's settings. Only the file changes: the live
+  // instance already uses it, and a turn in flight keeps running.
+  observeModelFact: (instanceId, model, fact) => {
+    const instances = persistableInstanceConfigs(cfg);
+    const entry = instances[instanceId];
+    if (!entry?.customProvider) return;
+    instances[instanceId] = withObservedModelFact(entry, model, fact);
+    try {
+      saveConfig({ instances }, { replaceInstances: true });
+      cfg.instances = instances;
+    } catch (error) {
+      console.warn(`[engines] could not keep the output limit ${instanceId} learned for ${model}: ${error instanceof Error ? error.message : String(error)}`);
+    }
   },
 });
 // The approval gates below hand this their model selection — or a driver

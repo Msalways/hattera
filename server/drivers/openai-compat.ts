@@ -1,7 +1,7 @@
 // Transcript-replay driver for OpenRouter, Groq, Together, llama.cpp, and
 // other endpoints that speak the OpenAI chat-completions contract.
 import type { ModelCatalog, ProviderDriver } from "../contracts.ts";
-import { ownerModelSchema, providerAuthSchema, type OwnerModel, type ProviderAuth } from "../../shared/custom-provider.ts";
+import { observedModelSchema, ownerModelSchema, providerAuthSchema, type ObservedModel, type OwnerModel, type ProviderAuth } from "../../shared/custom-provider.ts";
 import { anthropicBaseUrl, anthropicMaxTokens, anthropicMessagesFetch, ANTHROPIC_VERSION } from "./anthropic-messages.ts";
 import { bedrockConverseFetch } from "./bedrock-converse.ts";
 import { assertImageTransport } from "./chat-images.ts";
@@ -72,6 +72,9 @@ export interface OpenAICompatConfig {
   ownerModels?: OwnerModel[];
   /** Ask the endpoint for its model list too (default true). */
   listModels?: boolean;
+  /** Facts the provider stated about its models while they ran (source
+   * `observed`); the owner's own facts win over them. */
+  observedModels?: ObservedModel[];
   /** The owner confirmed plain HTTP on their own network; without it, a
    * plain-HTTP address may lead to this computer only. */
   insecureHttp?: boolean;
@@ -166,7 +169,7 @@ function decodeConfig(raw: unknown): OpenAICompatConfig {
   };
 }
 
-function decodeOwnProvider(config: Record<string, unknown>): Pick<OpenAICompatConfig, "protocol" | "auth" | "headers" | "ownerModels" | "listModels" | "insecureHttp"> {
+function decodeOwnProvider(config: Record<string, unknown>): Pick<OpenAICompatConfig, "protocol" | "auth" | "headers" | "ownerModels" | "observedModels" | "listModels" | "insecureHttp"> {
   if (config.protocol !== undefined && config.protocol !== "chat-completions" && config.protocol !== "messages") throw new Error("protocol must be chat-completions or messages");
   const auth = providerAuthSchema.safeParse(config.auth);
   if (!auth.success) throw new Error("Invalid provider authentication settings.");
@@ -174,6 +177,8 @@ function decodeOwnProvider(config: Record<string, unknown>): Pick<OpenAICompatCo
   if (!Array.isArray(headers) || headers.some((header) => !header || typeof header.name !== "string" || typeof header.env !== "string" || !header.env)) throw new Error("Invalid provider headers.");
   const models = ownerModelSchema.array().safeParse(config.ownerModels ?? []);
   if (!models.success) throw new Error("Invalid provider models.");
+  const observed = observedModelSchema.array().safeParse(config.observedModels ?? []);
+  if (!observed.success) throw new Error("Invalid provider model facts.");
   if (config.listModels !== undefined && typeof config.listModels !== "boolean") throw new Error("listModels must be a boolean");
   if (config.insecureHttp !== undefined && typeof config.insecureHttp !== "boolean") throw new Error("insecureHttp must be a boolean");
   return {
@@ -182,6 +187,7 @@ function decodeOwnProvider(config: Record<string, unknown>): Pick<OpenAICompatCo
     auth: auth.data,
     headers: headers.map((header: { name: string; env: string }) => ({ name: header.name, env: header.env })),
     ownerModels: models.data,
+    ...(observed.data.length ? { observedModels: observed.data } : {}),
     listModels: config.listModels !== false,
   };
 }
@@ -249,9 +255,19 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
     const ownerOptions = (config.ownerModels ?? []).map(ownerModelOption);
     const ownerFacts = new Map((config.ownerModels ?? []).map((model) => [model.id, model]));
     /** Output caps the provider's own model list gives (an Anthropic-compatible
-     * list says `max_tokens`); the owner's fact wins over it. */
+     * list says `max_tokens`), and the ones it stated when it refused a longer
+     * answer (kept, so they hold after a restart). The owner's fact wins over
+     * both, and what the provider stated wins over its list. */
     const listedOutput = new Map<string, number>();
-    const outputLimit = (model: string) => ownerFacts.get(model)?.maxOutputTokens ?? listedOutput.get(model);
+    const learnedOutput = new Map((config.observedModels ?? []).map((fact) => [fact.id, fact.maxOutputTokens]));
+    const outputLimit = (model: string) => ownerFacts.get(model)?.maxOutputTokens ?? learnedOutput.get(model) ?? listedOutput.get(model);
+    const outputCaps = {
+      owner: (model: string) => ownerFacts.get(model)?.maxOutputTokens,
+      learned: (model: string, limit: number) => {
+        learnedOutput.set(model, limit);
+        input.observeModelFact?.(model, { maxOutputTokens: limit });
+      },
+    };
     const seeded = own ? { default: ownerOptions[0]?.id ?? "", options: ownerOptions } : seededModels(config);
     let catalog: ModelCatalog = withCatalogVendor(config.managedModels
       ? { default: config.managedModels[0], options: config.managedModels.map(id => ({ id, label: id })) }
@@ -324,7 +340,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       driverKind: DRIVER_KIND,
       apiKey: config.catalog === "bedrock" && !config.model ? "" : apiKey,
       apiUrl,
-      ...(config.catalog === "bedrock" ? { fetch: bedrockConverseFetch } : anthropic ? { fetch: anthropicMessagesFetch(transport) } : own ? { fetch: transport } : {}),
+      ...(config.catalog === "bedrock" ? { fetch: bedrockConverseFetch } : anthropic ? { fetch: anthropicMessagesFetch(transport, outputCaps) } : own ? { fetch: transport } : {}),
       ...(own ? {
         headers: requestHeaders,
         keyless: true,

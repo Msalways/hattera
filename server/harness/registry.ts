@@ -18,6 +18,7 @@ import type {
   EngineAccess,
   InstanceConfigMap,
   InstanceId,
+  ObservedModelFact,
   ProviderAuthenticationStart,
   ProviderAuthenticationStatus,
   ProviderInstance,
@@ -113,6 +114,7 @@ export class ProviderRegistry {
   private readonly sessions: SessionResolver | undefined;
   /** Told each time a live instance's state is read anew. */
   private readonly onSnapshot: ((instanceId: InstanceId, snapshot: ProviderSnapshot) => void) | undefined;
+  private readonly observeModelFact: ((instanceId: InstanceId, model: string, fact: ObservedModelFact) => void) | undefined;
 
   constructor(drivers: readonly AnyProviderDriver[], options: {
     enginesBaseDir?: string;
@@ -121,7 +123,10 @@ export class ProviderRegistry {
     /** Each fresh read of a live instance's state, after it is kept: how the
      * runtime learns an engine was set up or changed version. */
     onSnapshot?: (instanceId: InstanceId, snapshot: ProviderSnapshot) => void;
+    /** Keeps a fact a live instance learned about one of its models. */
+    observeModelFact?: (instanceId: InstanceId, model: string, fact: ObservedModelFact) => void;
   } = {}) {
+    this.observeModelFact = options.observeModelFact;
     this.enginesBaseDir = options.enginesBaseDir;
     this.onSnapshot = options.onSnapshot;
     this.npmPresent = options.npmAvailable ?? npmAvailable;
@@ -194,12 +199,14 @@ export class ProviderRegistry {
       // so reading `cli` there would flag every instance as overridden.
       const rawCli = cliOfRaw(entry.config);
       if (rawCli) this.cliByInstance.set(instanceId, rawCli);
+      const observe = this.observeModelFact;
       const live = await driver.create({
         instanceId,
         displayName: entry.displayName ?? driver.metadata.displayName,
         environment: entry.environment ?? {},
         enabled: entry.enabled ?? true,
         config,
+        ...(observe ? { observeModelFact: (model: string, fact: ObservedModelFact) => observe(instanceId, model, fact) } : {}),
       });
       const ready = decorate ? decorate(live) : live;
       // In place: an instance's getters (its live catalog) must stay live.

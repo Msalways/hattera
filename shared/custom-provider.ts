@@ -170,6 +170,16 @@ export const ownerModelSchema = z.object({
 }).strict();
 export type OwnerModel = z.infer<typeof ownerModelSchema>;
 
+/** A fact a provider stated about one of its models while Hattera used
+ * it (source `observed`): today the model's output cap, which the provider
+ * named when it refused a longer one. The owner's own fact wins over it. */
+export const observedModelSchema = z.object({
+  id: modelId,
+  maxOutputTokens: z.number().int().min(1).max(10_000_000),
+  observedAt: z.number().int().min(0),
+}).strict();
+export type ObservedModel = z.infer<typeof observedModelSchema>;
+
 const MAX_MODELS = 200;
 const ownerModels = z.array(ownerModelSchema).max(MAX_MODELS)
   .refine((models) => new Set(models.map((model) => model.id)).size === models.length, { message: "Each model ID appears once." });
@@ -238,7 +248,9 @@ export type CustomProviderInput = z.infer<typeof customProviderInputSchema>;
 /** What a saved provider shows back for editing: every setting, and for
  * each secret only whether one is stored. */
 export type CustomProviderSettings =
-  | (Omit<ApiProviderInput, "key" | "headers"> & { hasKey: boolean; headers: Array<{ name: string; stored: boolean }>; insecure: boolean })
+  | (Omit<ApiProviderInput, "key" | "headers"> & { hasKey: boolean; headers: Array<{ name: string; stored: boolean }>; insecure: boolean;
+    /** Output caps learned from the provider, shown beside the models. */
+    learned?: ObservedModel[] })
   | (Omit<AcpProviderInput, "env"> & { env: Array<{ name: string; stored: boolean }> });
 
 /** POST /api/custom-providers/test: what a check found. */

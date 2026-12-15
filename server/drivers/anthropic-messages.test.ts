@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ensureDirs } from "../config.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { recordEvents } from "../testing/events.ts";
-import { anthropicBaseUrl, anthropicMaxTokens, anthropicMessagesBody, chatCompletionFromMessages, chatStreamFromMessages, STREAMED_OUTPUT_TOKENS, WHOLE_OUTPUT_TOKENS } from "./anthropic-messages.ts";
+import { anthropicBaseUrl, anthropicMaxTokens, anthropicMessagesBody, anthropicMessagesFetch, refusedOutputLimit, chatCompletionFromMessages, chatStreamFromMessages, STREAMED_OUTPUT_TOKENS, WHOLE_OUTPUT_TOKENS } from "./anthropic-messages.ts";
 import { OpenAICompatDriver } from "./openai-compat.ts";
 
 const MCP_SCRIPT = `
@@ -187,6 +187,61 @@ describe("Messages API streaming", () => {
   });
 });
 
+describe("a refused output limit", () => {
+  it("takes the model's cap only where the provider states it, and never guesses", () => {
+    expect(refusedOutputLimit("max_tokens: 64000 > 8192, which is the maximum allowed number of output tokens for claude-3-5-haiku", 64000)).toEqual({ limit: 8192 });
+    expect(refusedOutputLimit("max_tokens: 64,000 > 4,096, which is the maximum allowed number of output tokens", 64000)).toEqual({ limit: 4096 });
+    expect(refusedOutputLimit("max_tokens must be less than or equal to `8192`", 64000)).toEqual({ limit: 8192 });
+    expect(refusedOutputLimit("The maximum number of output tokens for this model is 16384.", 64000)).toEqual({ limit: 16384 });
+    expect(refusedOutputLimit("max_tokens exceeds the model limit of 32000", 64000)).toEqual({ limit: 32000 });
+    // A refusal of the limit with no number, or a number that cannot be the cap.
+    expect(refusedOutputLimit("max_tokens is too large for this model", 64000)).toBe("unstated");
+    expect(refusedOutputLimit("max_tokens: 64000 > 128000, which is the maximum allowed", 64000)).toBe("unstated");
+    expect(refusedOutputLimit("max_tokens must be at most 0", 64000)).toBe("unstated");
+    // Not about the output limit at all.
+    expect(refusedOutputLimit("prompt is too long: 250000 tokens > 200000 maximum", 64000)).toBeNull();
+    expect(refusedOutputLimit("messages: roles must alternate", 64000)).toBeNull();
+  });
+
+  const refusal = (message: string) => Response.json({ type: "error", error: { type: "invalid_request_error", message } }, { status: 400 });
+  const answer = () => Response.json({ model: "m", stop_reason: "end_turn", content: [{ type: "text", text: "ok" }], usage: { input_tokens: 1, output_tokens: 1 } });
+  const request = { method: "POST", body: JSON.stringify({ model: "m", stream: false, max_tokens: 64000, messages: [{ role: "user", content: "Hi" }] }) };
+
+  it("learns a stated cap and sends the same request once more with it", async () => {
+    const sent: any[] = [];
+    const learned: Array<[string, number]> = [];
+    const transport = (async (_url: unknown, init?: RequestInit) => {
+      sent.push(JSON.parse(String(init?.body)));
+      return sent.length === 1 ? refusal("max_tokens: 64000 > 8192, which is the maximum allowed number of output tokens for m") : answer();
+    }) as typeof fetch;
+    const response = await anthropicMessagesFetch(transport, { owner: () => undefined, learned: (model, limit) => learned.push([model, limit]) })("https://gw.test/chat/completions", request);
+    expect(response.status).toBe(200);
+    expect(sent.map((body) => body.max_tokens)).toEqual([64000, 8192]);
+    expect(sent[1]).toEqual({ ...sent[0], max_tokens: 8192 });
+    expect(learned).toEqual([["m", 8192]]);
+  });
+
+  it("retries only once, never past the owner's own limit, and never without a stated cap", async () => {
+    const run = async (message: string, owner?: number) => {
+      let calls = 0;
+      const learned: number[] = [];
+      const transport = (async () => { calls += 1; return refusal(message); }) as typeof fetch;
+      const response = await anthropicMessagesFetch(transport, { owner: () => owner, learned: (_model, limit) => learned.push(limit) })("https://gw.test/chat/completions", request);
+      return { calls, learned, status: response.status, message: ((await response.json()) as any).error.message as string };
+    };
+    // The provider refuses the learned cap too: its answer stands, no loop.
+    expect(await run("max_tokens: 64000 > 8192, which is the maximum allowed")).toMatchObject({ calls: 2, learned: [8192], status: 400 });
+    const unstated = await run("max_tokens is too large for this model");
+    expect(unstated).toMatchObject({ calls: 1, learned: [], status: 400 });
+    expect(unstated.message).toMatch(/without saying its limit\. Set "Longest answer" for m in this provider's settings\. The provider said: max_tokens is too large/);
+    const owned = await run("max_tokens: 64000 > 8192, which is the maximum allowed", 64000);
+    expect(owned).toMatchObject({ calls: 1, learned: [], status: 400 });
+    expect(owned.message).toMatch(/its limit is 8192\. Lower "Longest answer" for m/);
+    // Any other refusal passes through as it came.
+    expect(await run("messages: roles must alternate")).toEqual({ calls: 1, learned: [], status: 400, message: "messages: roles must alternate" });
+  });
+});
+
 describe("a turn through a fake Anthropic-compatible gateway", () => {
   it("lists the gateway's models, streams each round, and runs a tool only after Hattera's permission card", async () => {
     ensureDirs();
@@ -272,5 +327,88 @@ describe("a turn through a fake Anthropic-compatible gateway", () => {
     // Streamed, with the owner's output cap for the model.
     expect(turns.map((turn) => [turn.body.stream, turn.body.max_tokens])).toEqual([[true, 32000], [true, 32000]]);
     expect(turns[1]!.body.messages.at(-1).content[0]).toMatchObject({ type: "tool_result", tool_use_id: "toolu_1" });
+  }, 20_000);
+
+  it("takes an output limit from the provider's model list, and keeps one the provider states for later turns and restarts", async () => {
+    ensureDirs();
+    const bodies: any[] = [];
+    const server = createServer(async (request, response) => {
+      let data = "";
+      for await (const part of request) data += part.toString();
+      response.setHeader("content-type", "application/json");
+      if (request.url?.startsWith("/v1/models")) {
+        // The list states one model's cap; the other model's it leaves out.
+        response.end(JSON.stringify({ data: [{ type: "model", id: "listed-cap", max_tokens: 9000 }, { type: "model", id: "small" }], has_more: false }));
+        return;
+      }
+      const body = JSON.parse(data);
+      bodies.push(body);
+      if (body.model === "small" && body.max_tokens > 4096) {
+        response.statusCode = 400;
+        response.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: `max_tokens: ${body.max_tokens} > 4096, which is the maximum allowed number of output tokens for small` } }));
+        return;
+      }
+      response.setHeader("content-type", "text/event-stream");
+      response.end(sse([
+        { type: "message_start", message: { model: body.model, usage: { input_tokens: 3 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+        { type: "message_stop" },
+      ]));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("fixture did not bind TCP");
+    const observed: Array<[string, unknown]> = [];
+    const start = (extra: Record<string, unknown> = {}) => OpenAICompatDriver.create({
+      instanceId: `custom-${randomUUID()}`, displayName: "Gateway", enabled: true, environment: {},
+      observeModelFact: (model, fact) => observed.push([model, fact]),
+      config: OpenAICompatDriver.decodeConfig({
+        url: `http://127.0.0.1:${address.port}`, apiKeyEnv: "HATTERA_PROVIDER_KEY", provider: "",
+        protocol: "messages", auth: { scheme: "none" }, headers: [], listModels: true, ownerModels: [], ...extra,
+      }),
+    });
+    const turn = async (instance: Awaited<ReturnType<typeof start>>, model: string) => {
+      const recorder = recordEvents(instance.adapter);
+      await instance.adapter.sendTurn({ threadId: randomUUID(), text: "Hi", model });
+      const done = await recorder.until((event) => event.type === "turn.completed");
+      recorder.stop();
+      return done;
+    };
+    const first = await start();
+    cleanups.push(async () => {
+      await first.dispose();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    await first.refreshModels?.();
+
+    // Only the list says this model's cap.
+    expect(await turn(first, "listed-cap")).toMatchObject({ ok: true });
+    expect(bodies.at(-1)).toMatchObject({ model: "listed-cap", max_tokens: 9000, stream: true });
+
+    // Nobody said this one's: the provider refuses the default and states its cap,
+    // which is kept and used for the same request, then for every later one.
+    bodies.length = 0;
+    expect(await turn(first, "small")).toMatchObject({ ok: true });
+    expect(bodies.map((body) => body.max_tokens)).toEqual([64000, 4096]);
+    expect(observed).toEqual([["small", { maxOutputTokens: 4096 }]]);
+    bodies.length = 0;
+    expect(await turn(first, "small")).toMatchObject({ ok: true });
+    expect(bodies.map((body) => body.max_tokens)).toEqual([4096]);
+
+    // After a restart the kept fact is in the settings it starts from.
+    const restarted = await start({ observedModels: [{ id: "small", maxOutputTokens: 4096, observedAt: 1 }] });
+    cleanups.push(() => restarted.dispose());
+    bodies.length = 0;
+    expect(await turn(restarted, "small")).toMatchObject({ ok: true });
+    expect(bodies.map((body) => body.max_tokens)).toEqual([4096]);
+    // The owner's own limit still wins over what was learned.
+    const owned = await start({ observedModels: [{ id: "small", maxOutputTokens: 4096, observedAt: 1 }], ownerModels: [{ id: "small", maxOutputTokens: 2000 }] });
+    cleanups.push(() => owned.dispose());
+    bodies.length = 0;
+    expect(await turn(owned, "small")).toMatchObject({ ok: true });
+    expect(bodies.map((body) => body.max_tokens)).toEqual([2000]);
   }, 20_000);
 });

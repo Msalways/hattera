@@ -14,13 +14,15 @@ import { isAbsolute } from "node:path";
 
 import {
   checkProviderUrl,
+  observedModelSchema,
+  type ObservedModel,
   type AcpProviderInput,
   type ApiProviderInput,
   type CustomProviderInput,
   type CustomProviderSettings,
   type CustomProviderTestResult,
 } from "../shared/custom-provider.ts";
-import type { InstanceConfig } from "./contracts.ts";
+import type { InstanceConfig, ObservedModelFact } from "./contracts.ts";
 import { anthropicBaseUrl, ANTHROPIC_VERSION } from "./drivers/anthropic-messages.ts";
 import { checkAcpLaunch } from "./drivers/acp/custom.ts";
 import { plainHttpScope, ProviderAddressError, providerFetch, systemResolver, type HostResolver } from "./provider-transport.ts";
@@ -89,10 +91,19 @@ function storedHeader(previous: InstanceConfig | undefined) {
   };
 }
 
+/** The model facts a saved provider learned, when it still points at `url`. */
+function learnedAt(previous: InstanceConfig | undefined, url: string): ObservedModel[] {
+  const config = record(previous?.config);
+  if (config.url !== url) return [];
+  const parsed = observedModelSchema.array().safeParse(config.observedModels ?? []);
+  return parsed.success ? parsed.data : [];
+}
+
 async function apiEntry(input: ApiProviderInput, previous: InstanceConfig | undefined, resolve: HostResolver): Promise<InstanceConfig> {
   const { url, insecure } = await checkedUrl(input, resolve);
   const headers = keptSecrets(input.headers, storedHeader(previous), "header");
   const key = input.key ?? previous?.environment?.[PROVIDER_KEY_ENV] ?? "";
+  const learned = learnedAt(previous, url);
   return {
     driver: "openai-compat",
     customProvider: input.kind,
@@ -108,6 +119,9 @@ async function apiEntry(input: ApiProviderInput, previous: InstanceConfig | unde
       headers: headers.map((header, index) => ({ name: header.name, env: headerEnv(index) })),
       ownerModels: input.models,
       listModels: input.listModels,
+      // What the provider stated about its models stays while the address
+      // does: another address may serve other limits.
+      ...(learned.length ? { observedModels: learned } : {}),
       ...(insecure ? { insecureHttp: true } : {}),
     },
   };
@@ -163,6 +177,7 @@ export function customProviderSettings(entry: InstanceConfig): CustomProviderSet
   }
   if (entry.customProvider !== "chat-completions" && entry.customProvider !== "messages") return undefined;
   const headers: Array<{ name: string; env: string }> = Array.isArray(config.headers) ? config.headers : [];
+  const learned = learnedAt(entry, String(config.url ?? ""));
   return {
     kind: entry.customProvider, displayName: entry.displayName ?? "", ...icon,
     url: String(config.url ?? ""), insecure: config.insecureHttp === true,
@@ -170,7 +185,17 @@ export function customProviderSettings(entry: InstanceConfig): CustomProviderSet
     auth: config.auth, listModels: config.listModels !== false,
     headers: headers.map((header) => ({ name: header.name, stored: Boolean(entry.environment?.[header.env]) })),
     models: Array.isArray(config.ownerModels) ? config.ownerModels : [],
+    ...(learned.length ? { learned } : {}),
   };
+}
+
+/** A saved provider with one more fact its provider stated about a model
+ * (source `observed`), replacing an earlier one for the same model. */
+export function withObservedModelFact(entry: InstanceConfig, model: string, fact: ObservedModelFact, now: number = Date.now()): InstanceConfig {
+  const config = record(entry.config);
+  const kept = learnedAt(entry, String(config.url ?? "")).filter((one) => one.id !== model);
+  const next = observedModelSchema.parse({ id: model, maxOutputTokens: fact.maxOutputTokens, observedAt: now });
+  return { ...entry, config: { ...config, observedModels: [...kept, next].slice(-200) } };
 }
 
 const TEST_TIMEOUT_MS = 10_000;

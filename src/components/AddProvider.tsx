@@ -185,7 +185,7 @@ function TestResult({ result }: { result: CustomProviderTestResult }) {
 }
 
 /** The form for a new provider (no `instance`) or a saved one. */
-function ProviderForm({ kind, instance, onDone }: { kind: CustomProviderKind; instance?: InstanceInfo; onDone: () => void }) {
+export function ProviderForm({ kind, instance, onDone }: { kind: CustomProviderKind; instance?: InstanceInfo; onDone: () => void }) {
   const { dispatch } = useStoreActions();
   const [form, setForm] = useState(() => initialState(kind, instance?.customProvider, instance?.icon));
   /** The provider this form created, when its icon upload then failed: a
@@ -209,6 +209,10 @@ function ProviderForm({ kind, instance, onDone }: { kind: CustomProviderKind; in
       .then((icon) => { if (icon.kind === "custom") set({ icon: "custom", upload: icon.dataUrl }); }, failure)
       .finally(() => { input.value = ""; });
   };
+  /** Output caps the provider stated, by model ("learned from the provider"). */
+  const saved = instance?.customProvider;
+  const learned = new Map(saved && saved.kind !== "acp" ? (saved.learned ?? []).map((fact) => [fact.id, fact.maxOutputTokens]) : []);
+  const unlisted = [...learned].filter(([id]) => !form.models.some((model) => model.id.trim() === id));
   const preview = form.icon === "custom" ? form.upload ?? (instance?.icon?.kind === "custom" ? instance.icon.dataUrl : null) : null;
 
   const save = async () => {
@@ -291,6 +295,8 @@ function ProviderForm({ kind, instance, onDone }: { kind: CustomProviderKind; in
       <fieldset className="space-y-2"><legend className="text-[12px] text-ink-secondary">{t("customProvider.models")}</legend>
         <label className="flex items-center gap-2 text-[12px] text-ink-secondary"><input type="checkbox" checked={form.listModels} disabled={disabled} onChange={(event) => set({ listModels: event.target.checked })} />{t("customProvider.listModels")}</label>
         <p className="text-[12px] leading-relaxed text-ink-secondary">{t("customProvider.modelsHint")}</p>
+        {unlisted.map(([id, tokens]) => <p key={id} data-learned-output={id} className="text-[12px] text-ink-secondary">
+          <span className="font-mono">{id}</span>: {t("customProvider.model.learned", { tokens })}</p>)}
         {form.models.map((model, index) => {
           const update = (patch: Partial<ModelRow>) => set({ models: form.models.map((one, at) => (at === index ? { ...one, ...patch } : one)) });
           const triSelect = (value: Tri, name: LocaleKey, onChange: (value: Tri) => void) => <label className={label}>{t(name)}<select value={value} disabled={disabled} onChange={(event) => onChange(event.target.value as Tri)} className={field}>
@@ -299,7 +305,9 @@ function ProviderForm({ kind, instance, onDone }: { kind: CustomProviderKind; in
           return <div key={index} data-owner-model className="grid gap-2 rounded-lg border border-hairline/40 p-2 sm:grid-cols-3">
             <label className={label + " sm:col-span-2"}>{t("customProvider.model.id")}<input required value={model.id} disabled={disabled} onChange={(event) => update({ id: event.target.value })} className={field + " font-mono"} /></label>
             <label className={label}>{t("customProvider.model.context")}<input inputMode="numeric" pattern="[0-9]*" value={model.context} disabled={disabled} onChange={(event) => update({ context: event.target.value })} className={field} /></label>
-            <label className={label}>{t("customProvider.model.maxOutput")}<input inputMode="numeric" pattern="[0-9]*" value={model.maxOutput} disabled={disabled} onChange={(event) => update({ maxOutput: event.target.value })} className={field} /></label>
+            <label className={label}>{t("customProvider.model.maxOutput")}<input inputMode="numeric" pattern="[0-9]*" value={model.maxOutput} disabled={disabled}
+              placeholder={learned.has(model.id.trim()) ? String(learned.get(model.id.trim())) : undefined} onChange={(event) => update({ maxOutput: event.target.value })} className={field} />
+              {learned.has(model.id.trim()) && <span data-learned-output={model.id.trim()} className="mt-0.5 block text-[11px]">{t("customProvider.model.learned", { tokens: learned.get(model.id.trim())! })}</span>}</label>
             {triSelect(model.tools, "customProvider.model.tools", (tools) => update({ tools }))}
             {triSelect(model.images, "customProvider.model.images", (images) => update({ images }))}
             <label className={label}>{t("customProvider.model.input")}<input inputMode="decimal" value={model.input} disabled={disabled} onChange={(event) => update({ input: event.target.value })} className={field} /></label>

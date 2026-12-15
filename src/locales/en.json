@@ -114,6 +114,7 @@
   "customProvider.model.id": "Model ID",
   "customProvider.model.context": "Context window (tokens)",
   "customProvider.model.maxOutput": "Longest answer (tokens)",
+  "customProvider.model.learned": "Longest answer {tokens} tokens, learned from the provider",
   "customProvider.model.tools": "Calls tools",
   "customProvider.model.images": "Reads images",
   "customProvider.model.unknown": "Not stated",
