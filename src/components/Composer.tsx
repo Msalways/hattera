@@ -91,6 +91,9 @@ import {
 import { useSlashSkills } from "@/lib/use-slash-skills";
 import { fileQueryOf, useWorkingFiles } from "@/lib/use-working-files";
 import { WORKING_FILES_QUERY_MAX, type WorkingFileEntry } from "../../shared/api/working-files";
+import { nextPromptSuggestion } from "@/lib/next-prompt";
+import { lastNonReceipt } from "@/lib/receipts";
+import { takeSuggestion } from "@/lib/empty-chat";
 
 /** The active @mention query at the caret: the text between an `@` that
  * starts a word and the caret. null = no mention being typed. */
@@ -711,6 +714,18 @@ export function Composer({
     refocusInput();
   };
   const hasContent = Boolean(effectiveText.trim()) || attachments.length > 0;
+  // K2: after a reply that ends on an offer, the offer as a request is a
+  // ghost in the empty box (the placeholder): Tab or Right arrow puts it in
+  // the box, typing anything hides it, nothing sends it. Worked out from the
+  // reply on screen (lib/next-prompt.ts), so it costs no model call. 1:1
+  // chats only: in a room the words would go to whoever answers next.
+  // The reply, past the turn's receipts (its work digest, a compaction),
+  // which are the last rows of an idle chat.
+  const newestMessage = !group && bot ? lastNonReceipt(visibleMessages(bot)) : undefined;
+  const nextPrompt = useMemo(() => nextPromptSuggestion(newestMessage), [newestMessage]);
+  const ghost = nextPrompt && !text && attachments.length === 0 && !busy && !starting && !approval && !locked
+    && !recording && !replyTo && !attachmentPending ? nextPrompt : null;
+  const ghostHintId = useId();
   // In the send slot Stop is the accent button Send is; beside Send it is quiet.
   const stopButton = (slot: boolean) => (
     <button
@@ -1184,7 +1199,17 @@ export function Composer({
             onPendingChange={(pending) => changeDraftAttachmentPending(draftId, pending)}
             uploadImage={uploadImage}
           />
-        <div data-composer-row className="flex flex-col gap-1">
+        <div data-composer-row className="relative flex flex-col gap-1">
+          {/* The ghost's key, at the end of its line; the full hint is the
+              box's description for screen readers. */}
+          {ghost && (
+            <>
+              <kbd aria-hidden="true" className="pointer-events-none absolute end-1 top-1.5 rounded-md border border-hairline/40 px-1.5 font-sans text-[11px] leading-5 text-ink-secondary">
+                {t("composer.suggestion.key")}
+              </kbd>
+              <span id={ghostHintId} className="sr-only">{t("composer.suggestion.hint")}</span>
+            </>
+          )}
           <input
             ref={fileInput}
             type="file"
@@ -1263,6 +1288,14 @@ export function Composer({
               onClearReply();
               return;
             }
+            // Tab or Right arrow takes the suggested next prompt (K2) into
+            // the box; only while it shows, so Tab moves focus otherwise
+            if (ghost && (e.key === "Tab" || e.key === "ArrowRight") && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+              e.preventDefault();
+              takeSuggestion(draftId, ghost);
+              setCaret(ghost.text.length);
+              return;
+            }
             // an empty composer + ArrowUp = edit your last message (like a chat app)
             if (e.key === "ArrowUp" && !hasContent && onEditLast) {
               e.preventDefault();
@@ -1316,8 +1349,11 @@ export function Composer({
           // already refuses while an attachment is pending.
           disabled={(Boolean(approval) && !noteApproval) || locked}
           aria-busy={bot?.awaitingThreadSnapshot || undefined}
+          aria-describedby={ghost ? ghostHintId : undefined}
           placeholder={
-            setupLocked
+            ghost
+              ? ghost.label
+              : setupLocked
               ? t("composer.placeholder.locked")
               : noteApproval
               ? t("composer.placeholder.approvalNote")
@@ -1357,7 +1393,7 @@ export function Composer({
                 : t("composer.busyHint.queue", { name: busyName })
             : undefined}
           aria-label={t("composer.placeholder.bot", { name: group ? group.name : (bot?.name ?? "") })}
-            className="block max-h-[max(9rem,40vh)] min-h-6 w-full resize-none overflow-y-auto bg-transparent px-1 py-1 text-[15px] leading-6 placeholder:text-ink-secondary focus:outline-none"
+            className={cn("block max-h-[max(9rem,40vh)] min-h-6 w-full resize-none overflow-y-auto bg-transparent px-1 py-1 text-[15px] leading-6 placeholder:text-ink-secondary focus:outline-none", ghost && "pe-12")}
           />
           <div data-composer-footer className="flex items-end gap-1">
           {!locked && (

@@ -2098,6 +2098,8 @@
   "composer.mention.bots": "Bots",
   "composer.mention.files": "Files",
   "composer.mention.file": "File",
+  "composer.suggestion.key": "Tab",
+  "composer.suggestion.hint": "Suggested next message. Press Tab or the right arrow to put it in the box.",
   "composer.mention.everyoneOne": "1 bot in this chat",
   "composer.mention.everyoneMany": "{count} bots in this chat",
   "composer.attach": "Attach a file",
