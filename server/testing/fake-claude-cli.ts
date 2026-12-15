@@ -109,6 +109,13 @@
 //                      starts: an account that signs out while Hattera runs.
 //                      A turn started while it says out answers as
 //                      not-logged-in does.
+//   FAKE_CLAUDE_REFUSED_MODELS_FILE path, read at each turn when it exists:
+//                      comma-separated --model values the account's key does
+//                      not cover. A turn on one is refused the way the CLI
+//                      relays an API key refusal (an authentication_failed
+//                      frame, then an error result), while the account stays
+//                      signed in and its other models run. Emptying the file
+//                      is the owner fixing the key.
 //   FAKE_CLAUDE_AUTO_UNAVAILABLE_MODELS comma-separated --model values for
 //                      which `--permission-mode auto` starts in "default",
 //                      the way the real CLI (2.1.266) does for Haiku 4.5 and
@@ -726,6 +733,15 @@ const playTurn = (prompt: JsonValue, late = false) => {
 
   const resumedError = process.env.FAKE_CLAUDE_RESUMED_API_ERROR === "1" && argv.includes("--resume") && !resumedErrorPlayed;
   if (resumedError) resumedErrorPlayed = true;
+  const refusedModels = (fileSwitch(process.env.FAKE_CLAUDE_REFUSED_MODELS_FILE) ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+  if (refusedModels.includes(model)) {
+    const text = "Invalid API key \u00b7 Fix external API key";
+    out({ type: "assistant", message: { model: "<synthetic>", content: [{ type: "text", text }] }, error: "authentication_failed", is_api_error_message: true });
+    out({ type: "result", is_error: true, stop_reason: "stop_sequence", terminal_reason: "api_error", result: text });
+    turnRunning = false;
+    finishIfDone();
+    return;
+  }
   if (currentMode === "usage-limit") {
     // captured from 2.1.295 for an account past its weekly limit
     const text = fileSwitch(process.env.FAKE_CLAUDE_API_ERROR_FILE) ?? process.env.FAKE_CLAUDE_API_ERROR ?? "You've hit your weekly limit \u00b7 resets Oct 12 at 2:30pm (Asia/Calcutta)";

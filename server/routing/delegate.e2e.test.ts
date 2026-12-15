@@ -221,7 +221,7 @@ beforeAll(async () => {
   ].join("\n"), { mode: 0o700 });
   writeFileSync(join(data, "config.json"), JSON.stringify({
     threads: { maxConcurrentPerBot: 2 },
-    features: { routingSpine: true, enforcementAutoCheck: false },
+    features: { routingSpine: true, enforcementAutoCheck: false, authAutoCheck: false },
     instances: {
       gated: { driver: "claudeAgent", displayName: "Gated fixture", config: { cli: gated } },
       opencode: { driver: "opencodeGo", displayName: "No-login fixture", environment: { FAKE_ACP_MODELS: OPENCODE_MODELS.join(","), FAKE_ACP_DUMP: acpDump }, config: { cli: FAKE_ACP } },

@@ -4,9 +4,15 @@
 // the last read is there and one that left reads as unavailable. The same
 // PATCH edits the owner's admission rules (`rules`, or `admitAll.remember`);
 // the sync after an edit admits what a new rule matches.
+//
+// POST /api/routing/pool/auth-check runs Hattera's sign-in check on one
+// model now (auth-check.ts) and answers with its result and the pool after
+// it. Every answer shows each model's sign-in fact as runs and sign-in
+// checks observed it, the same fact the router reads.
 import type { SelectableInstance } from "../default-model-selection.ts";
+import { AuthCheckRefused, type AuthChecks } from "../routing/auth-check.ts";
 import { PoolEditError, type PoolContext, type PoolStore } from "../routing/pool.ts";
-import type { PoolPatch, PoolResponse } from "../../shared/routing.ts";
+import type { AuthCheckRequest, PoolPatch, PoolResponse } from "../../shared/routing.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface RoutingPoolDeps extends PoolContext {
@@ -14,7 +20,14 @@ export interface RoutingPoolDeps extends PoolContext {
   pool(): PoolStore | null;
   /** The registry's describe(), with the person's enabled setting applied. */
   describe(): Promise<readonly SelectableInstance[]>;
+  /** The listed pool as the page shows it: each model's sign-in fact as
+   * runs and checks observed it, and the evidence behind it. */
+  present?(pool: PoolResponse): PoolResponse;
+  /** The sign-in checks, or null while the spine is off. */
+  authChecks?(): AuthChecks | null;
 }
+
+const AUTH_CHECK = "/api/routing/pool/auth-check";
 
 const SPINE_OFF = "The routing spine is off. Turn on features.routingSpine in config.json and restart Hattera to use the model pool.";
 
@@ -23,6 +36,18 @@ export async function syncedPool(deps: Omit<RoutingPoolDeps, "pool">, pool: Pool
   const engines = await deps.describe();
   pool.sync(engines, deps);
   return pool.list(engines, deps);
+}
+
+const shown = async (deps: RoutingPoolDeps, pool: PoolStore) => {
+  const listed = await syncedPool(deps, pool);
+  return deps.present ? deps.present(listed) : listed;
+};
+
+function isAuthCheck(value: unknown): value is AuthCheckRequest {
+  if (!isRecord(value)) return false;
+  const { instanceId, model, variant, ...rest } = value;
+  return !Object.keys(rest).length && typeof instanceId === "string" && !!instanceId && typeof model === "string" && !!model
+    && (variant === undefined || typeof variant === "string");
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
@@ -54,11 +79,31 @@ function isPatch(value: unknown): value is PoolPatch {
 
 export function createRoutingPoolRoutes(deps: RoutingPoolDeps): RouteHandler {
   return async ({ req, res, path, method, auth, json, readBody }) => {
-    if (path !== "/api/routing/pool" || (method !== "GET" && method !== "PATCH")) return PASS;
+    const authCheck = path === AUTH_CHECK && method === "POST";
+    if (!authCheck && (path !== "/api/routing/pool" || (method !== "GET" && method !== "PATCH"))) return PASS;
     res.setHeader("cache-control", "no-store");
     const pool = deps.pool();
     if (!pool) return json(res, 409, { error: SPINE_OFF });
-    if (method === "GET") return json(res, 200, await syncedPool(deps, pool));
+    if (method === "GET") return json(res, 200, await shown(deps, pool));
+    if (authCheck) {
+      if (!auth.scopes.includes("admin")) return json(res, 403, { error: "Only this installation's administrator can check a model's sign-in." });
+      const checks = deps.authChecks?.() ?? null;
+      if (!checks) return json(res, 409, { error: SPINE_OFF });
+      const body: unknown = await readBody(req, 4 * 1024).catch(() => undefined);
+      if (!isAuthCheck(body)) return json(res, 400, { error: "Send { instanceId, model, variant? }." });
+      const listed = await shown(deps, pool);
+      if (!listed.entries.some((entry) => entry.instanceId === body.instanceId && entry.model === body.model)) {
+        return json(res, 404, { error: `${body.instanceId} · ${body.model} is not in the model pool's list.` });
+      }
+      try {
+        const check = await checks.check(body);
+        if (!check) return json(res, 409, { error: SPINE_OFF });
+        return json(res, 200, { check, pool: await shown(deps, pool) });
+      } catch (error) {
+        if (error instanceof AuthCheckRefused) return json(res, 409, { error: error.message });
+        throw error;
+      }
+    }
     if (!auth.scopes.includes("admin")) return json(res, 403, { error: "Only this installation's administrator can edit the model pool." });
     const body: unknown = await readBody(req, 256 * 1024).catch(() => undefined);
     if (!isPatch(body)) return json(res, 400, { error: "Send { tiers?: string[], entries?: [{ instanceId, model, variant?, tier?, status?, vendor? }], admitAll?: { instanceId, tier?, remember?: { priceBasis?, priceSource?, auth? } }, rules?: { add?: [{ instanceId, tier, priceBasis?, priceSource?, auth? }], remove?: [id] }, premiumTargetShare?: number | null, leadListCap?: number }." });
@@ -70,6 +115,6 @@ export function createRoutingPoolRoutes(deps: RoutingPoolDeps): RouteHandler {
       if (error instanceof PoolEditError) return json(res, error.status, { error: error.message });
       throw error;
     }
-    return json(res, 200, await syncedPool(deps, pool));
+    return json(res, 200, await shown(deps, pool));
   };
 }

@@ -4,6 +4,7 @@
 import { z } from "zod";
 import { APPROVAL_MODES } from "../approval-mode.ts";
 import {
+  AUTH_CHECK_OUTCOMES,
   FACT_SOURCES,
   ENFORCEMENT_RESULTS,
   ROOM_THREAD_KINDS,
@@ -24,7 +25,11 @@ import {
   type EnforcementResponse,
   type LeadSelection,
   type LeadSelectionView,
+  type AuthCheckRequest,
+  type AuthCheckResponse,
   type ModelAuth,
+  type ModelAuthCheck,
+  type ModelAuthEvidence,
   type PoolEntry,
   type PoolPatch,
   type PoolResponse,
@@ -108,6 +113,12 @@ const modelAuth: z.ZodType<ModelAuth> = z.union([
   z.object({ value: z.enum(["none", "present", "missing"]), source: factSource }),
   z.object({ value: z.literal("unknown"), source: z.literal("unknown") }),
 ]);
+const modelAuthCheck: z.ZodType<ModelAuthCheck> = z.object({
+  outcome: z.enum(AUTH_CHECK_OUTCOMES), detail: z.string(), checkedAt: z.number(), automatic: z.boolean(),
+});
+const modelAuthEvidence: z.ZodType<ModelAuthEvidence> = z.object({
+  refusedAt: nullable(z.number()), lastCheck: nullable(modelAuthCheck), checking: z.boolean(),
+});
 const poolEntry: z.ZodType<PoolEntry> = z.object({
   instanceId: z.string(),
   model: z.string(),
@@ -126,6 +137,7 @@ const poolEntry: z.ZodType<PoolEntry> = z.object({
   available: z.boolean(),
   unavailableReason: nullable(z.string()),
   auth: nullable(modelAuth),
+  authEvidence: modelAuthEvidence.optional(),
 });
 const poolAdmissionRule: z.ZodType<PoolAdmissionRule> = z.object({
   id: z.string(),
@@ -136,7 +148,8 @@ const poolAdmissionRule: z.ZodType<PoolAdmissionRule> = z.object({
   tier: z.string(),
   createdAt: z.number(),
 });
-const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), tiers: z.array(z.string()), entries: z.array(poolEntry), premiumTargetShare: nullable(z.number()).optional(), leadListCap: z.number().optional(), rules: z.array(poolAdmissionRule).optional() });
+const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), tiers: z.array(z.string()), entries: z.array(poolEntry), premiumTargetShare: nullable(z.number()).optional(), leadListCap: z.number().optional(), rules: z.array(poolAdmissionRule).optional(), authAutoCheck: z.boolean().optional() });
+const authCheck: z.ZodType<AuthCheckResponse> = z.object({ check: modelAuthCheck, pool });
 
 // ── roles and the lead ──
 const leadSelection: z.ZodType<LeadSelection> = z.object({ instanceId: z.string(), model: z.string(), variant: z.string().optional(), effort: z.enum(EFFORT_LEVELS).optional() });
@@ -331,6 +344,7 @@ export const routingRoutes = {
   setEnforcementOverride: route<EnforcementOverrideRequest>()("PUT", "/api/routing/enforcement/:instanceId/override", oneEnforcement),
   pool: route()("GET", "/api/routing/pool", pool),
   patchPool: route<PoolPatch>()("PATCH", "/api/routing/pool", pool),
+  checkPoolAuth: route<AuthCheckRequest>()("POST", "/api/routing/pool/auth-check", authCheck),
   roles: route()("GET", "/api/routing/roles", roles),
   patchRoles: route<RolesPatch>()("PATCH", "/api/routing/roles", roles),
   runs: route<undefined, RunsQuery>()("GET", "/api/routing/runs", runs),

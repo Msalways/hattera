@@ -358,6 +358,12 @@ const featureConfigSchema = z.object({
    * unless set to false; off, engines are checked only from Settings. See
    * enforcementAutoCheckEnabled. */
   enforcementAutoCheck: z.boolean().optional(),
+  /** Model facts rule 3: the routing spine checks the sign-in of a model a
+   * refusal blocks by itself, when the engine's credentials may have
+   * changed (one short model turn per blocked model, rate-limited). On
+   * unless set to false; off, blocked models are checked only from the
+   * pool page. See authAutoCheckEnabled. */
+  authAutoCheck: z.boolean().optional(),
   /** P1-22 fallback, for one release: restores the one-turn-per-bot guard
    * (a room turn holds the bot, a busy bot waits in rooms) and room turns in
    * the thread's session. Off by default; see legacyBotLockEnabled. */
@@ -688,7 +694,7 @@ export interface AppConfig {
    * seats shared by all conversations, with per-thread affinity (#1654). */
   localVm?: { mode?: "shared" | "per-bot" | "pool"; maxInstances?: number; idleTimeoutMinutes?: number };
   /** Opt-in product experiments. Every flag defaults to disabled. */
-  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; taskThreads?: boolean; enforcementAutoCheck?: boolean; legacyBotLock?: boolean };
+  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; taskThreads?: boolean; enforcementAutoCheck?: boolean; authAutoCheck?: boolean; legacyBotLock?: boolean };
   /** First-run progress; see onboardingConfigSchema. */
   onboarding?: { completedAt?: string; version?: number; outcome?: "finished" | "skipped"; reelSeen?: boolean; hintsSeen?: string[]; firstTurnAt?: string };
   /** Named browser sessions any bot can be pointed at. */
@@ -978,6 +984,13 @@ export function routingSpineEnabled(cfg: AppConfig): boolean {
  * own (`{"features": {"enforcementAutoCheck": false}}` turns it off). */
 export function enforcementAutoCheckEnabled(cfg: AppConfig): boolean {
   return cfg.features?.enforcementAutoCheck !== false;
+}
+
+/** Whether the routing spine checks blocked models' sign-in on its own when
+ * an engine's credentials may have changed
+ * (`{"features": {"authAutoCheck": false}}` turns it off). */
+export function authAutoCheckEnabled(cfg: AppConfig): boolean {
+  return cfg.features?.authAutoCheck !== false;
 }
 
 /** Phase 1b task threads (`{"features": {"routingSpine": true, "taskThreads":

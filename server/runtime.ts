@@ -218,6 +218,7 @@ import {
   skillsLibraryEnabled,
   routingSpineEnabled,
   enforcementAutoCheckEnabled,
+  authAutoCheckEnabled,
   taskThreadsEnabled,
   legacyBotLockEnabled,
   EVENTS_DIR,
@@ -581,6 +582,7 @@ import type { EngineFacts, Recovery } from "./routing/delegate.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
 import { createEnforcementChecks, type EnforcementChecks } from "./routing/enforcement-checks.ts";
+import { createAuthChecks, type AuthChecks } from "./routing/auth-check.ts";
 import type { EngineIdentity } from "./routing/enforcement.ts";
 import { createRoutingEnforcementRoutes } from "./routes/routing-enforcement.ts";
 import { catalogModelLookup, ModelCatalogStore } from "./model-catalog/catalog.ts";
@@ -1008,13 +1010,18 @@ const roomClaims = new RoomClaims();
  * routing context exists below; an engine's state read before then is seen
  * again by the startup sweep. */
 let enforcementChecks: EnforcementChecks | null = null;
+/** The sign-in checks of models a refusal blocks (model facts, rule 3),
+ * made with the enforcement checks below. */
+let authChecks: AuthChecks | null = null;
 const registry = new ProviderRegistry(BUILT_IN_DRIVERS, {
   sessions: (key) => turnSessions.resolve(key),
   // An engine set up, or now on another version, has no check result for
-  // the engine it runs: queue its check.
+  // the engine it runs: queue its check. An engine whose credentials may
+  // have changed gets its blocked models' sign-in checked.
   onSnapshot: (instanceId) => {
     const engine = enforcementChecks ? threadEngine(instanceId) : undefined;
     if (engine) enforcementChecks!.noted(selectableInstances([engine])[0]!);
+    authChecks?.noted(instanceId);
   },
 });
 // The approval gates below hand this their model selection — or a driver
@@ -4400,9 +4407,11 @@ function discussionResumeLine(node: RoomHandoff): string {
 {
   const engines = registryCatalogSource(registry);
   createCatalogRefresher({ ...engines, engines: async () => (currentRoutingSpine() ? engines.engines() : []) }, {
-    onProbed: () => {
+    onProbed: (instanceId) => {
       const spine = currentRoutingSpine();
       if (spine) syncedSpinePool(spine);
+      // A refresh that reports different sign-in facts may follow a key change.
+      authChecks?.noted(instanceId);
       broadcast({ kind: "config", ...configStatus() });
     },
   }).start();
@@ -18689,6 +18698,44 @@ enforcementChecks = createEnforcementChecks({
   context: selectionContext,
   automatic: () => enforcementAutoCheckEnabled(cfg),
 });
+/** Each live instance object's load, counted: the registry makes a new one
+ * whenever the engine is (re)loaded, so its settings, keys or environment
+ * were set again. */
+const engineLoads = new WeakMap<object, number>();
+let engineLoadCount = 0;
+/** What an engine's credentials look like now, for the sign-in checks: its
+ * load, its signed-in state and account, and the sign-in facts its catalog
+ * reports. Never a credential itself. */
+function engineCredentialReading(instanceId: string): string | null {
+  const live = registry.get(instanceId);
+  if (!live) return null;
+  if (!engineLoads.has(live)) engineLoads.set(live, ++engineLoadCount);
+  const snapshot = registry.lastSnapshot(instanceId);
+  return JSON.stringify({
+    load: engineLoads.get(live),
+    state: snapshot?.state ?? null,
+    authenticated: snapshot?.authenticated ?? null,
+    account: snapshot?.account ?? null,
+    catalog: live.models.options.map((option) => [option.id, option.auth ?? null]),
+  });
+}
+/** Each model's sign-in as runs of every kind and sign-in checks observed it. */
+const observedSpineAuth = (spine: RoutingSpine) => observedAuth(spine.runs.list({}), spine.authChecks.list());
+authChecks = createAuthChecks({
+  store: () => currentRoutingSpine()?.authChecks ?? null,
+  seen: () => {
+    const spine = currentRoutingSpine();
+    return spine ? observedSpineAuth(spine) : () => null;
+  },
+  engine: (instanceId) => {
+    const engine = threadEngine(instanceId);
+    return engine ? selectableInstances([engine])[0]! : null;
+  },
+  adapter: (instanceId) => registry.get(instanceId)?.adapter ?? null,
+  credentials: engineCredentialReading,
+  context: selectionContext,
+  automatic: () => authAutoCheckEnabled(cfg),
+});
 /** What the capability registry reads: the organisation's refusal and each
  * engine's stored per-call enforcement fact. */
 const capabilityContext = { ...selectionContext, enforcement: (engine: SelectableInstance) => enforcementChecks?.fact(engine) ?? null };
@@ -18701,7 +18748,13 @@ ROUTES.push(createRoutingEnforcementRoutes({ checks: () => (currentRoutingSpine(
 ROUTES.push(createRoutingEngineRoutes({ describe: async () => selectableInstances(await registry.describe()),
   declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, ...capabilityContext }));
 ROUTES.push(createRoutingPoolRoutes({ pool: () => currentRoutingSpine()?.pool ?? null,
-  describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal }));
+  describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal,
+  present: (pool) => {
+    const spine = currentRoutingSpine();
+    if (!spine || !authChecks) return pool;
+    return { ...withObservedAuth(pool, observedSpineAuth(spine), authChecks.state), authAutoCheck: authChecks.automatic() };
+  },
+  authChecks: () => (currentRoutingSpine() ? authChecks : null) }));
 /** What a pool selection check needs to know about an engine: the effort
  * levels its driver takes and the variants its catalog offers for a model. */
 function engineFactsOf(instanceId: string, model: string): EngineFacts | null {
@@ -18714,10 +18767,10 @@ function engineFactsOf(instanceId: string, model: string): EngineFacts | null {
 }
 /** The pool synced with the engines as they stand (P1-14 gates). `engines`
  * defaults to every live instance's last-known state. Each entry's sign-in
- * fact is as runs of every kind observed it (model-auth.ts). */
+ * fact is as runs of every kind and sign-in checks observed it (model-auth.ts). */
 function syncedSpinePool(spine: RoutingSpine, engines: readonly SelectableInstance[] = selectableInstances(registry.instances().flatMap((instance) => threadEngine(instance.instanceId) ?? []))) {
   spine.pool.sync(engines, selectionContext);
-  return withObservedAuth(spine.pool.list(engines, selectionContext), observedAuth(spine.runs.list({})));
+  return withObservedAuth(spine.pool.list(engines, selectionContext), observedSpineAuth(spine));
 }
 /** Per-model facts for the lead's list (S1): the catalog Hattera ships or
  * cached, read only, never fetched here. */
@@ -18726,7 +18779,7 @@ const routingCatalog = catalogModelLookup(new ModelCatalogStore({ dataDir: DATA_
 async function spineRouterWorld(spine: RoutingSpine): Promise<RouterWorld> {
   const engines = selectableInstances(await registry.describe());
   return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: capabilityContext,
-    pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
+    pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), authChecks: spine.authChecks.list(), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
 }
 const spineRoles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id) });
 function chiefBotIds(): string[] {
@@ -18740,7 +18793,7 @@ const sessionRoute: SessionRoute = {
   world: (spine) => {
     const engines = selectableInstances(registry.instances().flatMap((instance) => threadEngine(instance.instanceId) ?? []));
     return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: capabilityContext,
-      pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
+      pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), authChecks: spine.authChecks.list(), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
   },
   roles: (spine) => spineRoles(spine),
   get chiefBotIds() {

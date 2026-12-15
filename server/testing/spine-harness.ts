@@ -67,7 +67,9 @@ export async function startSpineHarness(options: {
   prepare?: (data: string) => void;
   /** Instances the per-call enforcement check runs on once the pool is
    * seeded, each expected to pass; default every Claude instance, `gated`
-   * included. Automatic checks are off, so nothing else is checked. */
+   * included. Automatic checks are off, so nothing else is checked. So are
+   * automatic sign-in checks (features.authAutoCheck), unless `features`
+   * turns them on: no check turn lands on a fake engine a test drives. */
   enforcementChecks?: readonly string[];
 }): Promise<SpineHarness> {
   chmodSync(FAKE_CLAUDE, 0o755);
@@ -125,7 +127,7 @@ export async function startSpineHarness(options: {
   const instances: Record<string, { driver?: string }> = { gated: { driver: "claudeAgent", displayName: "Gated fixture", config: { cli: gated } }, ...options.instances(home) } as Record<string, { driver?: string }>;
   writeFileSync(join(data, "config.json"), JSON.stringify({
     threads: { maxConcurrentPerBot: 2, ...options.threads },
-    features: { routingSpine: true, enforcementAutoCheck: false, ...options.features },
+    features: { routingSpine: true, enforcementAutoCheck: false, authAutoCheck: false, ...options.features },
     instances,
   }));
   const port = await freePortBlock([0, 1]);
