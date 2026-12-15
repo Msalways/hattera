@@ -67,7 +67,17 @@ export async function launchCdpBrowser(executable: string, directory: string) {
       };
       const hit = async (expression: string, label: string) => {
         await send("Page.bringToFront");
-        const point = await wait(() => evaluate(`(() => { const item = ${expression}; if (!item || item.disabled || !item.getClientRects().length) return null; item.scrollIntoView({block:'center',inline:'center'}); const box = item.getBoundingClientRect(); const x = box.left + box.width/2, y = box.top + box.height/2; if (x < 0 || x >= innerWidth || y < 0 || y >= innerHeight || !item.contains(document.elementFromPoint(x,y))) return null; return {x,y}; })()`), label);
+        // Press only where the element has stopped moving: the same point on
+        // two consecutive reads. Content that loads in above it (a sheet's
+        // sections) can shift it between the read and the press, and the
+        // press then lands on its neighbour.
+        let last: { x: number; y: number } | null = null;
+        const point = await wait(async () => {
+          const next = await evaluate(`(() => { const item = ${expression}; if (!item || item.disabled || !item.getClientRects().length) return null; item.scrollIntoView({block:'center',inline:'center'}); const box = item.getBoundingClientRect(); const x = box.left + box.width/2, y = box.top + box.height/2; if (x < 0 || x >= innerWidth || y < 0 || y >= innerHeight || !item.contains(document.elementFromPoint(x,y))) return null; return {x,y}; })()`) as { x: number; y: number } | null;
+          const settled = next && last && next.x === last.x && next.y === last.y ? next : null;
+          last = next;
+          return settled;
+        }, label);
         await send("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", clickCount: 1 });
         await send("Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", clickCount: 1 });
       };
