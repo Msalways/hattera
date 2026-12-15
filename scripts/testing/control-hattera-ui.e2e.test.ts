@@ -325,18 +325,11 @@ describe("control-hattera ui drives the real renderer", () => {
     expect(transcript).toContain('StaticText "hello"'); // the sent turn
     // (a) the fake engine's reply text, as a transcript row
     expect(transcript).toContain(`StaticText "${REPLY}"`);
-    // (b) the scripted calls fold into one "3 tools" group on the turn (chat
-    // screen M1); opening it shows each Bash call by what it ran.
+    // (b) the turn header counts the scripted calls ("3 tools", a link that
+    // jumps to the first one), and each Bash call shows as its own row, named
+    // by what it ran.
     expect(transcript).toContain('button "3 tools"');
-    await ui("click", info.ui, "--name", "3 tools");
-    await expect.poll(async () => {
-      const opened = (await ui("snapshot", info.ui)).snapshot as string;
-      return opened.slice(opened.indexOf('log "Conversation with Pepper"'));
-    }, { timeout: 10_000 }).toContain('button "Ran pnpm control:hattera doctor"');
-    // Fold the group again: the layout checks below are about the turn as the
-    // owner first sees it, not with every call opened.
-    await ui("click", info.ui, "--name", "3 tools");
-    await expect.poll(async () => (await ui("snapshot", info.ui)).snapshot as string, { timeout: 10_000 }).not.toContain('button "Ran pnpm control:hattera doctor"');
+    expect(transcript).toContain('button "Ran pnpm control:hattera doctor"');
     expect(tree).not.toContain("Not logged in");
     expect(tree).not.toContain("Execution timeline");
     // The run card: the three scripted commands all go through the control
