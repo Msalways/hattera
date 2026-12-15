@@ -504,6 +504,25 @@ describe("Settings → Engines → detection report", () => {
     expect(html).toContain("version check timed out after 30 seconds");
   });
 
+  it("lists every copy found with its version, says why the chosen one runs, and offers the other copy", () => {
+    const own = "/fixture/terminal-bin/opencode";
+    const app = "/fixture/data/tools/engines/opencode/uuid/bin/opencode";
+    const html = renderRow({ snapshot: { state: "available", version: "2.0.0" }, detection: { cli: "opencode", setByYou: false, chosen: own, why: "first-found", checkedAt: 1, places: [
+      { kind: "path", place: "/fixture/terminal-bin", label: "the app's PATH", result: "found", path: own, reason: null, version: "2.0.0" },
+      { kind: "app", place: "/fixture/data/tools/engines/opencode/uuid/bin", label: "installed by Hattera", result: "found", path: app, reason: `Found, but ${own} comes first.`, version: "0.9.0" },
+    ] } });
+    expect(html).toContain("· 2.0.0");
+    expect(html).toContain("· 0.9.0");
+    expect(html).toContain("Your own copy runs: it is the first one found.");
+    expect(html).toMatch(/data-detection-choose="app"[^>]*>Use Hattera's copy</);
+    const chosenApp = renderRow({ snapshot: { state: "available", version: "0.9.0" }, detection: { cli: "opencode", setByYou: false, chosen: app, why: "only-copy", checkedAt: 1, places: [
+      { kind: "app", place: "/fixture/data/tools/engines/opencode/uuid/bin", label: "installed by Hattera, chosen to run", result: "found", path: app, reason: null, version: "0.9.0" },
+      { kind: "path", place: "/fixture/terminal-bin", label: "the app's PATH", result: "found", path: own, reason: `Found, but ${app} comes first.` },
+    ] } });
+    expect(chosenApp).toContain("Hattera installed it because no other copy was found.");
+    expect(chosenApp).toMatch(/data-detection-choose="own"[^>]*>Use your own copy</);
+  });
+
   it("keeps the report folded away for an engine that works", () => {
     const html = renderRow({ snapshot: { state: "available", version: "1.0.0" }, detection: { ...report, chosen: "/fixture/opencode" } });
     expect(html).toContain("Where Hattera looked for opencode");

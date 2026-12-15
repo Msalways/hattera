@@ -235,7 +235,7 @@ import {
 import { sweepThreadEventLogs, type ThreadLogRetentionCandidate } from "./thread-retention.ts";
 import { ComputerControl } from "./computer-control.ts";
 import { augmentedPath, findCliCandidates, resetPathCache } from "./env-path.ts";
-import { registerEnginesBinDir } from "./engine-install.ts";
+import { keepEnginePaths, registerEnginesBinDir } from "./engine-install.ts";
 import { appendUsage, parseUsageRange, flushUsageLedger, readUsage, type PromptBytes, type UsageRow, type UsageTrigger } from "./usage-ledger.ts";
 import { AccountUsageCollector } from "./account-usage.ts";
 import { PrivateNetwork } from "./private-network.ts";
@@ -721,6 +721,7 @@ import { localDesktopTarget, localVmViewerStatus, viewerTargetId } from "./deskt
 import { createAntigravityLeftoverRoutes } from "./routes/antigravity-leftovers.ts";
 import { createAntigravityAccountRoutes } from "./routes/antigravity-accounts.ts";
 import { createProviderProfileRoutes } from "./routes/provider-profiles.ts";
+import { createEngineCopyRoutes } from "./routes/engine-copy.ts";
 import { publishLocalRuntime } from "./local-runtime.ts";
 import { PROFILE_DRIVERS, profileConfig, publicAccountSetup } from "./provider-profiles.ts";
 import { findAntigravityLeftovers, removeAntigravityLeftovers } from "./drivers/antigravity-temp.ts";
@@ -1032,9 +1033,15 @@ const registry = new ProviderRegistry(BUILT_IN_DRIVERS, {
 // view they already hold — and let the registry resolve the driver, instead
 // of each site unwrapping registry.cliTarget(...)?.driverKind itself.
 const supportsApprovalMode = createApprovalModeSupport(registry);
-// Engines installed from Settings live under the data directory and win over
-// any other copy on PATH.
-registerEnginesBinDir();
+// Engines installed from Settings live under the data directory. Each goes
+// on PATH where the recorded choice of which copy runs puts it
+// (engine-copies.ts); slots an instance is set to run are never pruned.
+const configuredEngineFiles = (): string[] => Object.values(cfg.instances ?? {}).flatMap((entry) => {
+  const cli = (entry?.config as { cli?: unknown } | undefined)?.cli;
+  return typeof cli === "string" && cli ? [cli] : [];
+});
+keepEnginePaths(configuredEngineFiles);
+registerEnginesBinDir(DATA_DIR, { keep: configuredEngineFiles() });
 
 // Who asked for the turn running (or last run) on each thread, read by the
 // usage ledger when it settles. It is set when a turn is ADMITTED, from the
@@ -1920,7 +1927,7 @@ function adminAuditPlan(method: string, path: string): AuditPlan | null {
   if (m && method === "DELETE") plan.sessionId = m[1];
   m = /^\/api\/groups\/([\w-]+)$/.exec(path);
   if (m && method === "PATCH") plan.roomId = m[1];
-  m = /^\/api\/instances\/([\w.-]+)\/(install|auth\/complete|auth\/sign-out|claude-update|leftover-files\/remove)$/.exec(path);
+  m = /^\/api\/instances\/([\w.-]+)\/(install|auth\/complete|auth\/sign-out|claude-update|engine-copy|leftover-files\/remove)$/.exec(path);
   if (m && method === "POST") plan.engineAction = { id: m[1]!, action: m[2]!.replace("/", "-") };
   const accountAdd = method === "POST" ? ACCOUNT_ADD_ENGINES.get(path) : undefined;
   if (accountAdd) plan.engineAction = { id: accountAdd, action: "account-add" };
@@ -8859,6 +8866,11 @@ const turnChanges = createTurnChanges({ dir: join(DATA_DIR, "turn-changes"), dro
 store.onChange((change) => {
   if (change.type === "thread.deleted") void turnChanges.dropThread(change.threadId);
 });
+ROUTES.push(createEngineCopyRoutes({
+  known: (instanceId) => registry.cliTarget(instanceId) !== null,
+  choose: (instanceId, copy) => registry.chooseCopy(instanceId, copy),
+  describe: () => describeInstances(),
+}));
 ROUTES.push(createTurnChangesRoutes({
   folderStatus: (threadId) => {
     const bot = store.botByThread(threadId);
@@ -27393,12 +27405,21 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           if (providerConfigBusy) return json(res, 409, { error: "Provider settings are already being updated. Try again shortly." });
           const pendingJob = related.map(id => engineInstallJobs.get(id)).find(job => job?.state === "running");
           if (pendingJob) { engineInstallJobs.set(instanceId, pendingJob); return json(res, 202, { install: pendingJob }); }
+          const ownCopy = instance?.install?.managed ? null : registry.ownCopyRefusal(instanceId);
+          if (ownCopy) return json(res, 409, { error: ownCopy });
           if (!instance?.install?.server && !instance?.install?.managed) return json(res, 404, { error: "Hattera cannot install this provider on this server. Check the server runtime and try again." });
+          // An update replaces the binary turns run; let running work finish first.
+          if (instance.snapshot.state === "available" && busyProviderSelections().some((selection) => related.includes(selection.instanceId))) {
+            return json(res, 409, { error: "Wait for running tasks on this engine to finish before updating it." });
+          }
           const job: EngineInstallJob = { state: "running" };
           engineInstallJobs.set(instanceId, job);
           void (async () => {
             try {
               if (!(await registry.installRuntime(instanceId))) throw new Error("This provider has no server installer.");
+              // The next read of each account on this engine is a new one: it
+              // sees the new version, renews models and retires old processes.
+              registry.engineChanged(related.length ? related : [instanceId]);
               if (instance.runtimeRemoval?.removed) for (const id of related) {
                 bus.detach(id); const live = registry.get(id); if (live) bus.attach([live]);
               }
@@ -27526,6 +27547,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       try {
         const result = await updateClaudeCli(target.cli, cliProbeEnvironment());
         resetPathCache();
+        registry.engineChanged(registry.instances().map((instance) => instance.instanceId).filter((id) => registry.cliTarget(id)?.cli === target.cli));
         return json(res, 200, { ok: true, version: result.version });
       } catch (error) {
         return json(res, 500, { error: error instanceof Error ? error.message : String(error) });

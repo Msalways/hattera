@@ -2575,7 +2575,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           },
         },
         retireSessions: () => {
-          for (const [key, session] of [...sessions]) {
+          for (const [key, session] of sessions) {
             if (session.closing || session.dead) continue;
             if (session.current) session.retireAfterTurn = true;
             else closeSession(key, "engine changed");

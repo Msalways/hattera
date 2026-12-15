@@ -23,6 +23,8 @@ import { ProviderAccountSetup } from "./ProviderAccountSetup";
 import { EngineRuntimeRemoval } from "./EngineRuntimeRemoval";
 import { ApiKeyRow, OpenCodeProviderKeys } from "./ApiKeys";
 import type { DetectionPlace, DetectionReport } from "../../shared/routing";
+import { instanceRoutes } from "../../shared/api/instances";
+import { request } from "@/lib/api";
 import { useStoreActions } from "@/state/app-store";
 
 interface ProbeResult {
@@ -215,9 +217,38 @@ const PLACE_RESULT = {
   "skipped": "engines.detection.skipped",
 } as const satisfies Record<DetectionPlace["result"], string>;
 
+const DETECTION_WHY = {
+  "set-by-you": "engines.detection.why.setByYou",
+  "only-copy": "engines.detection.why.onlyCopy",
+  "owner-chose-app": "engines.detection.why.ownerChoseApp",
+  "app-fallback": "engines.detection.why.appFallback",
+  "first-found": "engines.detection.why.firstFound",
+  "none": null,
+} as const satisfies Record<NonNullable<DetectionReport["why"]>, string | null>;
+
 /** Every place the engine's binary was looked for, what each gave and why
- * (P1-18). Set CLI, beside it, points Hattera at a binary. */
-function DetectionReportView({ report }: { report: DetectionReport }) {
+ * (P1-18), with each copy's version and why the chosen one runs. Where
+ * Hattera has its own copy beside the owner's, the owner picks which runs.
+ * Set CLI, beside it, points Hattera at a binary. */
+function DetectionReportView({ report, instanceId }: { report: DetectionReport; instanceId: string }) {
+  const { refreshInstances } = useStoreActions();
+  const [choosing, setChoosing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const found = report.places.filter((place) => place.path && place.kind !== "login-shell" && place.kind !== "set-by-you");
+  const appFound = found.some((place) => place.kind === "app");
+  const ownFound = found.some((place) => place.kind !== "app");
+  const offer = report.setByYou || !appFound || !ownFound ? null
+    : report.why === "first-found" ? "app" as const
+    : report.why === "only-copy" || report.why === "owner-chose-app" ? "own" as const : null;
+  const why = report.why ? DETECTION_WHY[report.why] : null;
+  const choose = (copy: "app" | "own") => {
+    setChoosing(true);
+    setError(null);
+    request(instanceRoutes.chooseCopy, { params: { instanceId }, body: { copy } })
+      .then(() => Promise.resolve(refreshInstances()).catch(() => {}))
+      .catch((e) => setError(e.message))
+      .finally(() => setChoosing(false));
+  };
   return (
     <div data-detection-report className="mt-3">
       <p className="text-[12px] font-medium text-ink">{t("engines.detection.title", { cli: report.cli })}</p>
@@ -225,11 +256,22 @@ function DetectionReportView({ report }: { report: DetectionReport }) {
       <p className="mt-1 break-all text-[12px] text-ink-secondary">
         {report.chosen ? t("engines.detection.runs", { path: report.chosen }) : t("engines.detection.none")}
       </p>
+      {why && <p data-detection-why={report.why} className="mt-1 text-[12px] text-ink-secondary">{t(why)}</p>}
+      {offer && (
+        <button type="button" data-detection-choose={offer} disabled={choosing} onClick={() => choose(offer)}
+          className="mt-2 rounded-lg bg-raised px-2.5 py-1 text-[12px] text-ink hover:bg-raised-hover disabled:opacity-50">
+          {t(offer === "app" ? "engines.detection.useApp" : "engines.detection.useOwn")}
+        </button>
+      )}
+      {error && <p role="alert" className="mt-1 text-[12px] text-danger">{error}</p>}
       <ul className="mt-2 flex flex-col gap-1.5">
         {report.places.map((place, index) => (
           <li key={`${place.kind}:${place.place}:${index}`} data-place-result={place.result} className="text-[11.5px] leading-relaxed">
             <span className={cn("font-medium", place.result === "found" ? "text-success" : "text-ink-secondary")}>{t(PLACE_RESULT[place.result])}</span>
             <span className="text-ink-secondary"> · {place.label}</span>
+            {place.path && place.version !== undefined && (
+              <span data-place-version className="text-ink-secondary"> · {place.version ?? t("engines.detection.noVersion")}</span>
+            )}
             <span className="block break-all font-mono text-[11px] text-ink-secondary">{place.path ?? place.place}</span>
             {place.reason && <span className="block text-ink-secondary">{place.reason}</span>}
           </li>
@@ -355,7 +397,7 @@ function EngineRow({ instance }: { instance: InstanceInfo }) {
         {instance.snapshot.state === "available" && instance.install?.server && instance.driverKind !== "claudeAgent" && !instance.cli && !instance.snapshot.update && (
           <ServerEngineInstall instance={instance} mode="update" />
         )}
-        {instance.detection && <DetectionReportView report={instance.detection} />}
+        {instance.detection && <DetectionReportView report={instance.detection} instanceId={instance.instanceId} />}
         <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{t("engines.footer")}</p>
         <div className="mt-3 flex flex-wrap items-center gap-2 text-[13px]">
           {instance.cli ? (

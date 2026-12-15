@@ -124,4 +124,6 @@ const instanceInfo: z.ZodType<InstanceInfo> = z.object({
 
 export const instanceRoutes = {
   list: route()("GET", "/api/instances", z.object({ instances: z.array(instanceInfo) })),
+  /** Run Hattera's own copy of this engine's CLI ("app") or the owner's ("own"). */
+  chooseCopy: route<{ copy: "app" | "own" }>()("POST", "/api/instances/:instanceId/engine-copy", z.object({ instances: z.array(instanceInfo) })),
 } as const;
