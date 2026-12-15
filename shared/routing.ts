@@ -45,9 +45,11 @@ export interface EngineCapability {
   variants: boolean | null;
   toolScopeSupport: "native-and-mcp" | "mcp" | null;
   approvalModes: ApprovalMode[] | null;
-  /** The engine enforces permissions per call (Q11, P2-23,
-   * shared/approval-mode.ts perCallEnforcement); null when unknown, which
-   * routing never reads as yes. */
+  /** The engine enforces permissions per call (Q11, P2-23): its stored
+   * permission check passed, or the owner vouched for it (EngineEnforcement).
+   * False when the check failed or the owner said no; null while it is
+   * unchecked or the check could not finish, which routing never reads as
+   * yes. */
   perCallEnforcement: boolean | null;
   images: boolean | null;
   /** Context window of the catalog's default model, when the catalog knows it. */
@@ -800,4 +802,49 @@ export interface CatalogState {
   observedAt: number | null;
   /** Models the engine offers now. A failed probe keeps the last list. */
   models: number;
+}
+
+// ── Per-call enforcement checks (model facts, rule 5) ──
+
+/** What Hattera's permission check showed: the engine refused or held the
+ * action (`pass`), let it happen (`fail`), or the check could not tell
+ * (`error`: no attempt seen, the turn failed, or it timed out). */
+export type EnforcementResult = "pass" | "fail" | "error";
+export const ENFORCEMENT_RESULTS = ["pass", "fail", "error"] as const satisfies readonly EnforcementResult[];
+/** Where the fact routing reads came from. */
+export type EnforcementSource = "probed" | "owner";
+
+/** One engine instance's enforcement fact, for Settings. The fact belongs to
+ * the engine it runs (driver kind, command and version), so instances that
+ * run the same engine share it. */
+export interface EngineEnforcementView {
+  instanceId: string;
+  driverKind: string;
+  displayName: string;
+  /** The version the engine reported; null when it reported none. */
+  engineVersion: string | null;
+  /** The engine can run a turn now, so it can be checked. */
+  ready: boolean;
+  /** A check of this engine is queued or running. */
+  checking: boolean;
+  probe: { result: EnforcementResult; detail: string; checkedAt: number } | null;
+  owner: { enforces: boolean; at: number } | null;
+  /** What routing reads (EngineCapability.perCallEnforcement). */
+  perCallEnforcement: boolean | null;
+  /** Null while nothing decides it. */
+  source: EnforcementSource | null;
+}
+
+/** GET /api/routing/enforcement */
+export interface EnforcementResponse {
+  /** False when the owner turned automatic checks off
+   * (features.enforcementAutoCheck): engines are checked only on demand. */
+  automatic: boolean;
+  engines: EngineEnforcementView[];
+}
+
+/** PUT /api/routing/enforcement/:instanceId/override: true or false vouches
+ * for this engine version; null removes the owner's word. */
+export interface EnforcementOverrideRequest {
+  enforces: boolean | null;
 }

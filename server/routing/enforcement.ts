@@ -1,0 +1,107 @@
+// Per-call enforcement facts (model facts, rule 5): whether an engine stops
+// before each action its own boundary does not contain is probed, not
+// assumed. This store keeps, per engine identity (driver kind, command and
+// version), what Hattera's permission check showed and what the owner said.
+//
+// Routing reads `enforces`: the owner's word when there is one (source
+// `owner`), else the check's (source `probed`): a pass is true, a fail is
+// false, and a check that could not tell is null. With neither the engine is
+// unchecked and the fact is null, which the router's `no-enforcement` rule
+// never reads as yes.
+import type { DatabaseSync } from "node:sqlite";
+
+import type { EnforcementResult, EnforcementSource } from "../../shared/routing.ts";
+import { inTransaction } from "./transaction.ts";
+
+/** The engine a fact belongs to. A different command or version is a
+ * different engine, checked on its own. */
+export interface EngineIdentity {
+  driverKind: string;
+  /** The command the engine runs; empty when the harness runs the tools. */
+  cli: string;
+  /** The version the engine reported; empty when it reported none. */
+  version: string;
+}
+
+export interface ProbeRecord {
+  result: EnforcementResult;
+  detail: string;
+  checkedAt: number;
+  /** The instance the check ran on. */
+  instanceId: string;
+}
+
+export interface EnforcementRecord {
+  probe: ProbeRecord | null;
+  owner: { enforces: boolean; at: number } | null;
+}
+
+export interface EnforcementFact {
+  enforces: boolean | null;
+  source: EnforcementSource | null;
+}
+
+export interface EnforcementStore {
+  get(identity: EngineIdentity): EnforcementRecord | null;
+  recordProbe(identity: EngineIdentity, probe: ProbeRecord): void;
+  /** `null` removes the owner's word; the probe's result stays. */
+  setOwner(identity: EngineIdentity, enforces: boolean | null, at?: number): void;
+}
+
+/** The fact routing reads from a record. */
+export function enforcementFact(record: EnforcementRecord | null): EnforcementFact {
+  if (record?.owner) return { enforces: record.owner.enforces, source: "owner" };
+  if (record?.probe) return { enforces: record.probe.result === "pass" ? true : record.probe.result === "fail" ? false : null, source: "probed" };
+  return { enforces: null, source: null };
+}
+
+interface Row {
+  probe_result: EnforcementResult | null;
+  probe_detail: string | null;
+  probed_at: number | null;
+  probed_instance: string | null;
+  owner_enforces: number | null;
+  owner_at: number | null;
+}
+
+const KEY = "engine_kind = ? AND engine_cli = ? AND engine_version = ?";
+const keyOf = (identity: EngineIdentity) => [identity.driverKind, identity.cli, identity.version] as const;
+
+export function createEnforcementStore(db: DatabaseSync, now: () => number = Date.now): EnforcementStore {
+  const get = (identity: EngineIdentity): EnforcementRecord | null => {
+    const row = db.prepare(`SELECT probe_result, probe_detail, probed_at, probed_instance, owner_enforces, owner_at FROM engine_enforcement WHERE ${KEY}`)
+      .get(...keyOf(identity)) as Row | undefined;
+    if (!row) return null;
+    return {
+      probe: row.probe_result !== null && row.probed_at !== null
+        ? { result: row.probe_result, detail: row.probe_detail ?? "", checkedAt: row.probed_at, instanceId: row.probed_instance ?? "" }
+        : null,
+      owner: row.owner_enforces !== null && row.owner_at !== null ? { enforces: row.owner_enforces === 1, at: row.owner_at } : null,
+    };
+  };
+  return {
+    get,
+    recordProbe(identity, probe) {
+      db.prepare(`INSERT INTO engine_enforcement (engine_kind, engine_cli, engine_version, probe_result, probe_detail, probed_at, probed_instance)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (engine_kind, engine_cli, engine_version) DO UPDATE SET
+          probe_result = excluded.probe_result, probe_detail = excluded.probe_detail,
+          probed_at = excluded.probed_at, probed_instance = excluded.probed_instance`)
+        .run(...keyOf(identity), probe.result, probe.detail, probe.checkedAt, probe.instanceId);
+    },
+    setOwner(identity, enforces, at = now()) {
+      inTransaction(db, () => {
+        if (enforces === null) {
+          db.prepare(`UPDATE engine_enforcement SET owner_enforces = NULL, owner_at = NULL WHERE ${KEY}`).run(...keyOf(identity));
+          // A row that held only the owner's word goes with it.
+          db.prepare(`DELETE FROM engine_enforcement WHERE ${KEY} AND probe_result IS NULL`).run(...keyOf(identity));
+          return;
+        }
+        db.prepare(`INSERT INTO engine_enforcement (engine_kind, engine_cli, engine_version, owner_enforces, owner_at)
+          VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT (engine_kind, engine_cli, engine_version) DO UPDATE SET owner_enforces = excluded.owner_enforces, owner_at = excluded.owner_at`)
+          .run(...keyOf(identity), enforces ? 1 : 0, at);
+      });
+    },
+  };
+}

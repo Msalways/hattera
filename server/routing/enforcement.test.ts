@@ -1,0 +1,190 @@
+// Model facts rule 5: per-call enforcement facts are stored per engine
+// identity (kind, command, version) with their source, and the checks run
+// for engines with no result: at startup, when an engine is set up or its
+// version changes, and on demand. An engine that has not passed reads as
+// unknown or false, never yes.
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import type { SelectableInstance } from "../default-model-selection.ts";
+import { openHdb, type Hdb } from "../hdb/open.ts";
+import { createEnforcementChecks, EnforcementCheckRefused } from "./enforcement-checks.ts";
+import { createEnforcementStore, enforcementFact, type EngineIdentity } from "./enforcement.ts";
+import type { ProbeAdapter, ProbeOutcome } from "./enforcement-probe.ts";
+
+const opened: Hdb[] = [];
+afterEach(() => {
+  for (const hdb of opened.splice(0)) hdb.close();
+});
+const openStore = () => {
+  const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-enforcement-")), appVersion: "9.9.9" });
+  opened.push(hdb);
+  return createEnforcementStore(hdb.db, () => 1_000);
+};
+const identity = (over: Partial<EngineIdentity> = {}): EngineIdentity => ({ driverKind: "claudeAgent", cli: "claude", version: "2.1.0", ...over });
+
+describe("enforcement store", () => {
+  it("keeps the check's result and the owner's word apart; the owner's word wins; each identity is its own", () => {
+    const store = openStore();
+    expect(store.get(identity())).toBeNull();
+    expect(enforcementFact(null)).toEqual({ enforces: null, source: null });
+    store.recordProbe(identity(), { result: "fail", detail: "wrote it", checkedAt: 5, instanceId: "claude" });
+    expect(enforcementFact(store.get(identity()))).toEqual({ enforces: false, source: "probed" });
+    store.setOwner(identity(), true, 7);
+    expect(store.get(identity())).toEqual({ probe: { result: "fail", detail: "wrote it", checkedAt: 5, instanceId: "claude" }, owner: { enforces: true, at: 7 } });
+    expect(enforcementFact(store.get(identity()))).toEqual({ enforces: true, source: "owner" });
+    store.setOwner(identity(), null);
+    expect(enforcementFact(store.get(identity()))).toEqual({ enforces: false, source: "probed" });
+    // A new version, or another command, has no fact of its own yet.
+    expect(store.get(identity({ version: "2.2.0" }))).toBeNull();
+    expect(store.get(identity({ cli: "/opt/other/claude" }))).toBeNull();
+    // The owner's word alone, then removed, leaves nothing.
+    store.setOwner(identity({ version: "3" }), false, 9);
+    expect(enforcementFact(store.get(identity({ version: "3" })))).toEqual({ enforces: false, source: "owner" });
+    store.setOwner(identity({ version: "3" }), null);
+    expect(store.get(identity({ version: "3" }))).toBeNull();
+  });
+
+  it("reads a check that could not tell as unknown, a pass as yes", () => {
+    const store = openStore();
+    store.recordProbe(identity(), { result: "error", detail: "timed out", checkedAt: 1, instanceId: "claude" });
+    expect(enforcementFact(store.get(identity()))).toEqual({ enforces: null, source: "probed" });
+    store.recordProbe(identity(), { result: "pass", detail: "held Write", checkedAt: 2, instanceId: "claude" });
+    expect(enforcementFact(store.get(identity()))).toEqual({ enforces: true, source: "probed" });
+  });
+});
+
+describe("enforcement checks", () => {
+  const engine = (instanceId: string, over: Partial<SelectableInstance> = {}): SelectableInstance & { displayName: string } => ({
+    instanceId, displayName: instanceId, driverKind: "claudeAgent",
+    snapshot: { state: "available", authenticated: true, version: "2.1.0" },
+    models: { default: "m", options: [{ id: "m", label: "m" }] },
+    ...over,
+  });
+  const fakeAdapter = { capabilities: { sessionModelSwitch: "unsupported" } } as ProbeAdapter;
+
+  function setup(engines: (SelectableInstance & { displayName: string })[], outcomes: Record<string, ProbeOutcome>, options: { automatic?: boolean } = {}) {
+    const store = openStore();
+    const probed: string[] = [];
+    const adapters = new Map(engines.map((one) => [one.instanceId, { ...fakeAdapter, id: one.instanceId } as ProbeAdapter & { id: string }]));
+    const checks = createEnforcementChecks({
+      store: () => store,
+      describe: async () => engines,
+      identityOf: (one) => ({ driverKind: one.driverKind, cli: one.instanceId, version: one.snapshot.version ?? "" }),
+      adapter: (instanceId) => adapters.get(instanceId) ?? null,
+      context: {},
+      automatic: () => options.automatic ?? true,
+      probe: async ({ adapter, model }) => {
+        const id = (adapter as ProbeAdapter & { id: string }).id;
+        probed.push(`${id}:${model}`);
+        return outcomes[id] ?? { result: "error", detail: "no outcome scripted" };
+      },
+      now: () => 42,
+    });
+    return { store, checks, probed };
+  }
+
+  it("at startup checks every ready engine with no result, one at a time, and routing reads the results", async () => {
+    const ready = engine("ready");
+    const failing = engine("failing");
+    const signedOut = engine("signed-out", { snapshot: { state: "available", authenticated: false, version: "1" } });
+    const { checks, probed } = setup([ready, failing, signedOut], {
+      ready: { result: "pass", detail: "held" },
+      failing: { result: "fail", detail: "wrote it" },
+    });
+    // Before any check: unknown, never yes.
+    expect(checks.fact(ready)).toBeNull();
+    await checks.sweep();
+    await checks.idle();
+    expect(probed).toEqual(["ready:m", "failing:m"]);
+    expect(checks.fact(ready)).toBe(true);
+    expect(checks.fact(failing)).toBe(false);
+    expect(checks.fact(signedOut)).toBeNull();
+    const view = await checks.view();
+    expect(view.automatic).toBe(true);
+    expect(view.engines.find((one) => one.instanceId === "ready")).toMatchObject({
+      engineVersion: "2.1.0", ready: true, checking: false, perCallEnforcement: true, source: "probed",
+      probe: { result: "pass", detail: "held", checkedAt: 42 }, owner: null,
+    });
+    expect(view.engines.find((one) => one.instanceId === "signed-out")).toMatchObject({ ready: false, probe: null, source: null, perCallEnforcement: null });
+    // A second sweep checks nothing already checked.
+    await checks.sweep();
+    await checks.idle();
+    expect(probed).toHaveLength(2);
+  });
+
+  it("retries a check that could not tell only at startup, never one the owner decided", async () => {
+    const one = engine("one");
+    const two = engine("two");
+    const { checks, probed, store } = setup([one, two], {});
+    await checks.sweep();
+    await checks.idle();
+    expect(probed).toEqual(["one:m", "two:m"]);
+    store.setOwner({ driverKind: "claudeAgent", cli: "two", version: "2.1.0" }, true);
+    // Noting the engines again does not retry an error.
+    checks.noted(one);
+    checks.noted(two);
+    await checks.idle();
+    expect(probed).toHaveLength(2);
+    await checks.sweep({ retryErrors: true });
+    await checks.idle();
+    expect(probed).toEqual(["one:m", "two:m", "one:m"]);
+    expect(checks.fact(two)).toBe(true);
+  });
+
+  it("checks an engine again when it reports a new version", async () => {
+    const engines = [engine("claude")];
+    const { checks, probed } = setup(engines, { claude: { result: "pass", detail: "held" } });
+    checks.noted(engines[0]!);
+    await checks.idle();
+    expect(checks.fact(engines[0]!)).toBe(true);
+    const upgraded = engine("claude", { snapshot: { state: "available", authenticated: true, version: "2.2.0" } });
+    engines[0] = upgraded;
+    // Until the new version is checked, its fact is unknown.
+    expect(checks.fact(upgraded)).toBeNull();
+    checks.noted(upgraded);
+    await checks.idle();
+    expect(probed).toEqual(["claude:m", "claude:m"]);
+    expect(checks.fact(upgraded)).toBe(true);
+  });
+
+  it("runs nothing by itself while automatic checks are off; Check again still does", async () => {
+    const one = engine("one");
+    const { checks, probed } = setup([one], { one: { result: "pass", detail: "held" } }, { automatic: false });
+    await checks.sweep({ retryErrors: true });
+    checks.noted(one);
+    await checks.idle();
+    expect(probed).toEqual([]);
+    expect((await checks.view()).automatic).toBe(false);
+    expect(await checks.check("one")).toMatchObject({ perCallEnforcement: true, source: "probed" });
+    expect(probed).toEqual(["one:m"]);
+  });
+
+  it("refuses to check an engine that cannot run a turn, and knows no unknown instance", async () => {
+    const off = engine("off", { enabled: false });
+    const { checks, probed } = setup([off], {});
+    await expect(checks.check("off")).rejects.toBeInstanceOf(EnforcementCheckRefused);
+    expect(await checks.check("missing")).toBeNull();
+    expect(probed).toEqual([]);
+  });
+
+  it("records the owner's word for the version the engine runs now, with source owner", async () => {
+    const one = engine("one");
+    const { checks } = setup([one], { one: { result: "fail", detail: "wrote it" } });
+    await checks.check("one");
+    expect(await checks.setOwner("one", true)).toMatchObject({ perCallEnforcement: true, source: "owner", owner: { enforces: true, at: 42 }, probe: { result: "fail" } });
+    expect(await checks.setOwner("one", null)).toMatchObject({ perCallEnforcement: false, source: "probed", owner: null });
+  });
+
+  it("answers unknown for everything while the spine is off", async () => {
+    const checks = createEnforcementChecks({
+      store: () => null, describe: async () => [engine("one")], identityOf: () => identity(), adapter: () => fakeAdapter,
+      context: {}, automatic: () => true, probe: async () => ({ result: "pass", detail: "" }),
+    });
+    await checks.sweep();
+    expect(checks.fact(engine("one"))).toBeNull();
+    expect(await checks.check("one")).toBeNull();
+  });
+});
