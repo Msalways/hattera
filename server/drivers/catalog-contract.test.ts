@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FACT_SOURCES, modelAuthOf, modelPriceOf } from "../../shared/routing.ts";
 import { ensureDirs } from "../config.ts";
 import type { ModelCatalog, ProviderInstance } from "../contracts.ts";
-import { openCodeModelAuth, parseOpenCodeModelsOutput, resetOpenCodeModelCache } from "./acp/opencode-go.ts";
+import { discoverOpenCodeModels, openCodeModelAuth, parseOpenCodeModelsOutput, resetOpenCodeModelCache } from "./acp/opencode-go.ts";
 import { BUILT_IN_DRIVERS } from "./builtIn.ts";
 
 type Option = ModelCatalog["options"][number];
@@ -133,6 +133,65 @@ describe("OpenCode's catalog facts follow what OpenCode listed, never the id", (
       { value: "unknown", source: "unknown" },
     ]);
     expect(signIn(hintedIds)).toEqual(plain);
+  });
+});
+
+// OpenCode 2's ACP list carries no prices: they come from OpenCode's own
+// models catalog file (models.dev's shape, under its XDG cache), keyed by the
+// same providerID/modelID the list uses. The contract holds there too.
+describe("OpenCode 2's price facts come from its catalog file, never the id", () => {
+  const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-acp-cli.ts");
+  let scratch = "";
+  beforeEach(() => {
+    resetOpenCodeModelCache();
+    scratch = mkdtempSync(join(tmpdir(), "omb-catalog-contract-opencode2-"));
+  });
+  afterEach(() => {
+    resetOpenCodeModelCache();
+    rmSync(scratch, { recursive: true, force: true });
+  });
+
+  const costs = [{ input: 0, output: 0 }, { input: 3, output: 15 }, undefined];
+  /** The ACP list offers every id; the file lists all but the last, whose
+   * provider it lacks, with the costs above (the third with none). */
+  const discover = async (ids: readonly string[], catalogFile = true) => {
+    resetOpenCodeModelCache();
+    const cache = join(scratch, ids.join(",").replace(/[^a-z0-9]+/giu, "_"));
+    if (catalogFile) {
+      const catalog: Record<string, { id: string; models: Record<string, unknown> }> = {};
+      ids.slice(0, -1).forEach((id, index) => {
+        const provider = id.slice(0, id.indexOf("/"));
+        catalog[provider] ??= { id: provider, models: {} };
+        catalog[provider].models[id.slice(id.indexOf("/") + 1)] = { name: id, ...(costs[index] ? { cost: costs[index] } : {}) };
+      });
+      mkdirSync(join(cache, "opencode"), { recursive: true });
+      writeFileSync(join(cache, "opencode", "models.json"), JSON.stringify(catalog));
+    }
+    const catalog = await discoverOpenCodeModels({
+      ...process.env, HOME: scratch, XDG_CACHE_HOME: cache, FAKE_ACP_MODELS_LIST: "v2", FAKE_ACP_MODELS: ids.join(","),
+    }, FAKE_CLI);
+    for (const option of catalog.options) expectSourcedFacts(option, `opencode ${option.id}`);
+    return catalog.options.map((option) => option.price && { basis: option.price.basis, source: option.price.source, usdPerMTok: "usdPerMTok" in option.price ? option.price.usdPerMTok : undefined });
+  };
+  const plainIds = ["zen/alpha", "zen/beta", "zen/gamma", "lab/delta"];
+  const hintedIds = ["zen/alpha-paid", "zen/beta-free", "zen/gamma-free", "lab/delta-free"];
+
+  it("prices what the file lists, provider-listed, and leaves the rest unknown", async () => {
+    expect(await discover(plainIds)).toEqual([
+      { basis: "free", source: "provider-listed", usdPerMTok: undefined },
+      { basis: "metered", source: "provider-listed", usdPerMTok: { input: 3, output: 15 } },
+      // Listed without a cost, and not listed at all.
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("gives the same facts under renamed ids", async () => {
+    expect(await discover(hintedIds)).toEqual(await discover(plainIds));
+  });
+
+  it("knows no price without the file, whatever the ids say", async () => {
+    expect(await discover(hintedIds, false)).toEqual([undefined, undefined, undefined, undefined]);
   });
 });
 

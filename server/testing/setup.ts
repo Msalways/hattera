@@ -19,6 +19,10 @@ delete process.env.HATTERA_DATA_DIR;
 delete process.env.HATTERA_COMPANION_DIR;
 // Do not let a developer's Hermes global config path leak into per-test homes.
 delete process.env.HERMES_HOME;
+// OpenCode's models catalog file (its prices) resolves from these: without
+// them it sits in the throwaway home, never the developer's own cache.
+delete process.env.XDG_CACHE_HOME;
+delete process.env.OPENCODE_MODELS_PATH;
 // The companion keeps its paired devices in its own directory, and resolves
 // it from homedir() the same way — so the redirect above already covers it.
 // Named explicitly all the same: the device tests delete this directory

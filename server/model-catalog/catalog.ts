@@ -102,9 +102,11 @@ export function modelCatalogCachePath(dataDir: string): string {
   return join(dataDir, "providers", "model-providers", "models-dev.json");
 }
 
-/** Where OpenCode keeps models.dev (xdg-basedir's cache dir, on every OS). */
-export function openCodeCatalogCachePath(env: NodeJS.ProcessEnv = process.env): string {
-  return join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "opencode", "models.json");
+/** Where OpenCode keeps models.dev (xdg-basedir's cache dir, on every OS),
+ * for an OpenCode process run with `env`: its home is that environment's
+ * HOME (USERPROFILE on Windows), as os.homedir() reads it there. */
+export function openCodeCatalogCachePath(env: Record<string, string | undefined> = process.env): string {
+  return join(env.XDG_CACHE_HOME || join(env.HOME || env.USERPROFILE || homedir(), ".cache"), "opencode", "models.json");
 }
 
 /** The snapshot sits beside this module in a checkout, and under

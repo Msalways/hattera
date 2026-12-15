@@ -108,8 +108,8 @@ const PRICE_BASES: readonly ModelPriceBasis[] = ["free", "subscription", "metere
 /** How long a dated `free` stays free: 24 hours. Providers offer a model
  * free for a while (a beta) and then charge for it or drop it, and their
  * catalogs say so on their next refresh. OpenCode refreshes its catalog
- * file when it starts and hourly while it runs, and Hattera starts it on
- * every catalog refresh, so a healthy install's data is about an hour old;
+ * file when it starts and periodically while it runs, and Hattera starts it
+ * on every catalog refresh, so a healthy install's data is hours old at most;
  * 24 hours (Hattera's own models.dev window, CATALOG_MAX_AGE_MS) allows for
  * a day offline while an expired beta cannot keep counting as free on old
  * data. Only `free` expires: it is the one basis that admits a model to

@@ -325,8 +325,10 @@ export interface AcpSupport {
    * one this live session does not offer (a retired id saved on an old bot).
    * Receives the session's config snapshot and the instance catalog default;
    * returns an offered model, or null to keep today's strict behaviour. A
-   * replaced, non-empty request is reported to the person as a notice. */
-  fallbackModel?(sessionConfig: unknown, catalogDefault: string): string | null;
+   * replaced, non-empty request is reported to the person as a notice.
+   * `environment` is the one the session's process runs with, so a support
+   * can read what the runtime itself reads (OpenCode's models catalog). */
+  fallbackModel?(sessionConfig: unknown, catalogDefault: string, environment: Record<string, string | undefined>): string | null;
   /** The environment variable this runtime reads its new-session default
    * model from. Set at spawn to the turn's model so session/new already runs
    * it and the separate model switch is skipped. It is not part of the spawn
@@ -2086,7 +2088,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 // process started earlier may not list it yet: never replace it.
                 if (support.fallbackModel && offered.length && !skipSubscriptionAuthForLocalInject(turn.model)
                     && !staleProcess && (!wanted || !offered.includes(wanted))) {
-                  const fallback = support.fallbackModel(session.sessionConfigResult, models.default);
+                  const fallback = support.fallbackModel(session.sessionConfigResult, models.default, spawnEnv);
                   if (fallback && fallback !== wanted && offered.includes(fallback)) {
                     const notice = wanted ? `${wanted}\n${fallback}` : null;
                     if (notice && session.fallbackNotice !== notice) {

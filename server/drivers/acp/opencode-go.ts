@@ -13,6 +13,8 @@ import { hostedWorkspaceConfigured } from "../../enterprise.ts";
 import { decodeInjectId, hostApiKey, localHost, mergeLocalInject } from "../local-inject.ts";
 import { ModelCatalogStore } from "../../model-catalog/catalog.ts";
 import { createAcpDriver, offeredModels, type AccountErrorCode, type AcpSupport } from "./core.ts";
+import { openCodeListedPrices, resetOpenCodeListedPrices, type OpenCodeListedPrice } from "./opencode-listed-prices.ts";
+import { modelPriceOf } from "../../../shared/routing.ts";
 import type { ModelCatalog, ProviderErrorCode } from "../../contracts.ts";
 import { titleCaseModelId } from "../../contracts.ts";
 import { execCli, killCliTree, spawnCli } from "../../procs.ts";
@@ -22,7 +24,9 @@ import { execCli, killCliTree, spawnCli } from "../../procs.ts";
 const NO_MODELS: ModelCatalog = { default: "", options: [] };
 
 /** Zen prices from `models --verbose` (V1): cost 0 means free. V2 prints no
- * metadata, so its models' prices are unknown; nothing is read from ids. */
+ * metadata: its models' prices come from OpenCode's own catalog file
+ * (opencode-listed-prices.ts), and are unknown when that file does not list
+ * them. Nothing is read from ids. */
 const freeModels = new Set<string>();
 const paidModels = new Set<string>();
 /** Zen's per-million-token prices for paid models, when V1 printed them. */
@@ -73,21 +77,38 @@ export function isFreeOpenCodeModel(id: string): boolean {
   return freeModels.has(id);
 }
 
+/** Whether a model is free as OpenCode lists it, from either listing: its
+ * V1 `models --verbose` record, or its catalog file (`listed`), whose free
+ * price expires with the file's age (modelPriceOf). */
+function freeCheck(listed: OpenCodeListedPrice): (id: string) => boolean {
+  return (id) => isFreeOpenCodeModel(id) || (!paidModels.has(id) && modelPriceOf(listed(id)).basis === "free");
+}
+
+/** A model OpenCode listed free among `offered`, OpenCode's own pick
+ * (`current`) first; undefined when none is known free. */
+function freeOpenCodeModel(offered: readonly string[], current: string | null | undefined, isFree: (id: string) => boolean): string | undefined {
+  // OpenCode 2 still advertises exo-free, but its prompt endpoint rejects it
+  // as deprecated. Prefer the free model verified through the current ACP route.
+  if (current && current !== "opencode/exo-free" && offered.includes(current) && isFree(current)) return current;
+  const free = offered.filter((id) => id !== "opencode/exo-free" && isFree(id));
+  return free.find((id) => id === "opencode/space-bunny-free")
+    ?? free.find((id) => id.startsWith("opencode/"))
+    ?? free[0];
+}
+
 /** The model OpenMaus runs when nobody chose one, or when the chosen one is
  * gone. OpenCode's own pick (`current`) wins when it is free. Otherwise a
  * free model does: OpenCode 2 with a key picks a paid model on its own, and
  * a silent switch to per-token billing is not ours to make. Free means
- * OpenCode listed it free (isFreeOpenCodeModel). A catalog with no model
- * listed free (all paid, or prices not listed at all, as on OpenCode 2's
- * ACP list) falls back to OpenCode's pick. */
-export function preferredOpenCodeModel(offered: readonly string[], current?: string | null): string {
-  // OpenCode 2 still advertises exo-free, but its prompt endpoint rejects it
-  // as deprecated. Prefer the free model verified through the current ACP route.
-  if (current && current !== "opencode/exo-free" && offered.includes(current) && isFreeOpenCodeModel(current)) return current;
-  const free = offered.filter((id) => id !== "opencode/exo-free" && isFreeOpenCodeModel(id));
-  return free.find((id) => id === "opencode/space-bunny-free")
-    ?? free.find((id) => id.startsWith("opencode/"))
-    ?? free[0]
+ * OpenCode listed it free (`isFree`: its V1 listing by default; discovery
+ * and turns add its catalog file). A catalog with no model known free (all
+ * paid, or no price listed at all) falls back to OpenCode's pick. */
+export function preferredOpenCodeModel(
+  offered: readonly string[],
+  current?: string | null,
+  isFree: (id: string) => boolean = isFreeOpenCodeModel,
+): string {
+  return freeOpenCodeModel(offered, current, isFree)
     ?? (current && offered.includes(current) ? current : offered[0] ?? "");
 }
 
@@ -198,13 +219,17 @@ function rememberPrices(parsed: Pick<ParsedModels, "free" | "paid" | "prices">) 
   }
 }
 
-/** What each model costs, as OpenCode listed it (provider-listed): free, or
- * metered with Zen's price when V1 printed one. A model it said nothing
- * about carries no price, so its price is unknown. */
-function withPrices(options: ModelCatalog["options"]): ModelCatalog["options"] {
+/** What each model costs, as OpenCode listed it (provider-listed): its V1
+ * `models --verbose` record (free, or metered with Zen's price when it
+ * printed one), else its catalog file (`listed`, dated). A model neither
+ * says anything about carries no price, so its price is unknown. */
+function withPrices(options: ModelCatalog["options"], listed: OpenCodeListedPrice = () => undefined): ModelCatalog["options"] {
   return options.map((option) => {
     if (freeModels.has(option.id)) return { ...option, price: { basis: "free" as const, source: "provider-listed" as const } };
-    if (!paidModels.has(option.id)) return option;
+    if (!paidModels.has(option.id)) {
+      const price = listed(option.id);
+      return price ? { ...option, price } : option;
+    }
     const usdPerMTok = paidPrices.get(option.id);
     return { ...option, price: { basis: "metered" as const, ...(usdPerMTok ? { usdPerMTok } : {}), source: "provider-listed" as const } };
   });
@@ -428,9 +453,12 @@ export async function discoverOpenCodeModels(
   } catch (error) {
     timedOut = (error as { timedOut?: boolean } | null)?.timedOut === true;
   }
+  // The ACP list has no prices: OpenCode's catalog file, read again on
+  // every refresh, says them.
+  const listed = live ? openCodeListedPrices(environment) : () => undefined;
   let catalog: ModelCatalog | null = live && {
-    default: preferredOpenCodeModel(live.options.map((option) => option.id), live.current),
-    options: withPrices(live.options),
+    default: preferredOpenCodeModel(live.options.map((option) => option.id), live.current, freeCheck(listed)),
+    options: withPrices(live.options, listed),
   };
   if (!catalog && !timedOut) {
     try { catalog = parseOpenCodeModelsOutput(await runOpenCodeModelsVerbose(cli, environment)); } catch { /* reported below */ }
@@ -448,6 +476,7 @@ export async function discoverOpenCodeModels(
 
 export function resetOpenCodeModelCache() {
   discoveryFolder = null;
+  resetOpenCodeListedPrices();
   freeModels.clear();
   paidModels.clear();
   paidPrices.clear();
@@ -894,12 +923,17 @@ const support = (loadCatalog: OpenCodeCatalogLoader): AcpSupport => ({
   spawnArgs: () => ["acp"],
   credentialEnv: ["OPENCODE_API_KEY", ...OPENCODE_PROVIDER_ENV],
   selectModel: { configId: "model" },
-  // A retired id (x-preview-f-free, the Ox Alpha preview) or none at all:
-  // the catalog default when this session offers it, else the session's own.
-  fallbackModel: (sessionConfig, catalogDefault) => {
+  // A retired id (x-preview-f-free, the Ox Alpha preview) or none at all: a
+  // model OpenCode lists free now (its catalog file as this process reads
+  // it), else the catalog default when this session offers it, else the
+  // session's own. The catalog default may be older than the prices.
+  fallbackModel: (sessionConfig, catalogDefault, environment) => {
     const offered = offeredModels(sessionConfig, "model");
+    const current = catalogFromOpenCodeSession(sessionConfig)?.current;
+    const free = freeOpenCodeModel(offered, current, freeCheck(openCodeListedPrices(environment)));
+    if (free) return free;
     if (catalogDefault && offered.includes(catalogDefault)) return catalogDefault;
-    return preferredOpenCodeModel(offered, catalogFromOpenCodeSession(sessionConfig)?.current) || null;
+    return preferredOpenCodeModel(offered, current) || null;
   },
   modelVariants: true,
   resolveTurnModel: (model, env) => model ? ensureOpenCodeInjectModel(model, env) : model,
