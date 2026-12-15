@@ -73,6 +73,8 @@ export async function startSpineHarness(options: {
    * (features.authAutoCheck), unless `features` turns them on: no check
    * turn lands on a fake engine a test drives. */
   enforcementChecks?: readonly string[];
+  /** More top-level config.json sections, such as `memory`. */
+  config?: Record<string, unknown>;
 }): Promise<SpineHarness> {
   chmodSync(FAKE_CLAUDE, 0o755);
   chmodSync(FAKE_ACP, 0o755);
@@ -128,6 +130,7 @@ export async function startSpineHarness(options: {
   ].join("\n"), { mode: 0o700 });
   const instances: Record<string, { driver?: string }> = { gated: { driver: "claudeAgent", displayName: "Gated fixture", config: { cli: gated } }, ...options.instances(home) } as Record<string, { driver?: string }>;
   writeFileSync(join(data, "config.json"), JSON.stringify({
+    ...options.config,
     threads: { maxConcurrentPerBot: 2, ...options.threads },
     features: { routingSpine: true, enforcementAutoCheck: false, authAutoCheck: false, ...options.features },
     instances,

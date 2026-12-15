@@ -222,6 +222,7 @@ import {
   modelCatalogRefreshSetting,
   taskThreadsEnabled,
   knowledgeEnabled,
+  knowledgeDailyTokens,
   legacyBotLockEnabled,
   EVENTS_DIR,
   NATIVE_DIR,
@@ -751,6 +752,8 @@ import {
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { createRoutingHealthRoutes } from "./routes/routing-health.ts";
 import { createKnowledgeStatusRoutes } from "./routes/knowledge-status.ts";
+import { createKnowledgeIntake, type KnowledgeTurn } from "./knowledge/episodes.ts";
+import { createKnowledgeJobs } from "./knowledge/jobs.ts";
 import { recordSpineFailure, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
 import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts";
@@ -7650,6 +7653,54 @@ bus.subscribe((event: RuntimeEvent) => {
     if (turn) memoryUpkeep.noteTurn(bot.id, event.threadId, turn);
   } catch (error) {
     console.warn(`memory upkeep: could not queue a turn for capture: ${(error as Error).message}`);
+  }
+});
+
+// Knowledge (K-03; features.knowledge with the routing spine): a finished
+// turn of the owner's 1:1 lane, or a tailnet peer's turn on the owner's
+// bot, becomes episodes in hattera.db, and a lane that goes quiet (the
+// same quiet spell as upkeep) is queued as one knowledge job
+// (server/knowledge/episodes.ts, jobs.ts). The same turns as capture, but
+// not gated on the bot's v1 upkeep switch: only its memory switch. Rooms,
+// harness turns, unattended work and routine runs are left out, and on a
+// Cloud home so is any conversation someone else wrote in.
+const knowledgeSpine = knowledgeEnabled(cfg) ? currentRoutingSpine() : null;
+const knowledgeJobs = knowledgeSpine?.knowledge
+  ? createKnowledgeJobs({ db: knowledgeSpine.hdb.db, dailyTokenCap: () => knowledgeDailyTokens(cfg), schedule: true, log: (line) => console.log(line) })
+  : null;
+const knowledgeIntake = knowledgeJobs && knowledgeSpine?.knowledge
+  ? createKnowledgeIntake({ db: knowledgeSpine.hdb.db, store: knowledgeSpine.knowledge, jobs: knowledgeJobs, quietMs: () => captureQuietMs(cfg), log: (line) => console.log(line) })
+  : null;
+
+/** A finished turn as knowledge reads it: the person's message and the
+ * bot's reply with their ids, times and sender, or null when the reply is
+ * not on the active path or the message was another bot's ask. */
+function knowledgeTurnFor(botId: string, threadId: string, turnId: string): KnowledgeTurn | null {
+  const path = store.activePath(threadId);
+  const replyAt = path.findLastIndex((message) => message.role === "bot" && message.kind === "text" && message.turnId === turnId);
+  if (replyAt < 0) return null;
+  const asked = path.slice(0, replyAt).findLast((message) => message.role === "user" && message.kind === "text");
+  if (!asked || asked.peerAsk) return null;
+  const reply = path[replyAt]!;
+  return {
+    botId, threadId, turnId,
+    person: { messageId: asked.id, text: extractTurnImages(asked.text ?? "").text, at: asked.at, senderId: asked.sender ? asked.sender.id ?? "" : null },
+    bot: { messageId: reply.id, text: reply.text ?? "", at: reply.at },
+  };
+}
+
+bus.subscribe((event: RuntimeEvent) => {
+  if (!knowledgeIntake || shouldIgnoreProviderEvent(event)) return;
+  if (event.type !== "turn.completed" || !event.turnId || !event.ok) return;
+  try {
+    const bot = store.botByThread(event.threadId);
+    if (!bot || bot.memoryEnabled === false || store.groupByThread(event.threadId) || isInternalTurn(event.threadId)
+      || isUnattended(bot.id, event.threadId) || routines?.runForThread(event.threadId)) return;
+    if (CLOUD_HOME && !cloudOwnerOnlyThread(event.threadId)) return;
+    const turn = knowledgeTurnFor(bot.id, event.threadId, event.turnId);
+    if (turn) knowledgeIntake.noteTurn(turn);
+  } catch (error) {
+    console.warn(`knowledge: could not keep a turn as episodes: ${(error as Error).message}`);
   }
 });
 
@@ -19100,6 +19151,7 @@ ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage:
 ROUTES.push(createRoutingHealthRoutes({ health: spineHealthIfOn,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createKnowledgeStatusRoutes({ store: () => (knowledgeEnabled(cfg) ? currentRoutingSpine()?.knowledge ?? null : null),
+  jobs: () => knowledgeJobs?.status() ?? null,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createRoutingReportRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range), chiefBotIds,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
@@ -29169,6 +29221,10 @@ server.listen(PORT, "127.0.0.1", async () => {
   // endpoint is listening; earlier dispatch can hit uninitialized bindings.
   routines!.start();
   memoryUpkeep.start();
+  // Knowledge jobs a stopped server left running run again; lanes that went
+  // quiet while it was down are queued (K-03).
+  knowledgeJobs?.start();
+  knowledgeIntake?.queueBacklog();
   const leftover = pendingThreads();
   if (leftover.length) console.log(`delegations: ${leftover.length} thread(s) with queued handoffs from a previous run — draining`);
   for (const threadId of leftover) {
@@ -29243,6 +29299,8 @@ const gracefulShutdown = createGracefulShutdown({
       routines?.stop();
       calendarCalls?.stop();
       memoryUpkeep.stop();
+      knowledgeIntake?.stop();
+      knowledgeJobs?.stop();
       webhookIngress?.server.close();
       tunnelListener?.close();
     },

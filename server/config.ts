@@ -616,6 +616,10 @@ const appConfigSchema = z.object({
     captureQuietMs: z.number().int().min(1_000).max(24 * 60 * 60_000).optional(),
     /** Local hour (0-23) after which the nightly tidy-up runs. */
     tidyHour: z.number().int().min(0).max(23).optional(),
+    /** Knowledge (features.knowledge): paid model tokens, input plus
+     * output, its background jobs may spend per local day. Free models are
+     * not counted. 0 never pays. */
+    knowledgeDailyTokens: z.number().int().min(0).max(100_000_000).optional(),
   }).strict().optional(),
   threads: threadsConfigSchema.optional(),
   /** The authorization decision log (server/decision-log.ts): days of month
@@ -700,7 +704,7 @@ export interface AppConfig {
   mcp?: { callTimeoutMinutes?: number };
   threads?: { maxConcurrentPerBot: number; eventLogMaxBytes?: number; eventLogRetentionDays?: number };
   context?: { rebuildBytes?: number; compactAt?: number; autoCompact?: boolean };
-  memory?: { captureQuietMs?: number; tidyHour?: number };
+  memory?: { captureQuietMs?: number; tidyHour?: number; knowledgeDailyTokens?: number };
   /** Shared preserves the historical singleton. Per-bot gives every bot a
    * separate container, durable workspace, viewer and lease. Pool runs N
    * seats shared by all conversations, with per-thread affinity (#1654). */
@@ -921,6 +925,14 @@ export const DEFAULT_TIDY_HOUR = 3;
 
 export function captureQuietMs(cfg: AppConfig): number {
   return cfg.memory?.captureQuietMs ?? DEFAULT_CAPTURE_QUIET_MS;
+}
+
+/** Paid tokens knowledge jobs may spend per local day unless the owner
+ * sets memory.knowledgeDailyTokens (K-03). */
+export const DEFAULT_KNOWLEDGE_DAILY_TOKENS = 200_000;
+
+export function knowledgeDailyTokens(cfg: AppConfig): number {
+  return cfg.memory?.knowledgeDailyTokens ?? DEFAULT_KNOWLEDGE_DAILY_TOKENS;
 }
 
 export function tidyHour(cfg: AppConfig): number {

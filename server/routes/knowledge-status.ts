@@ -5,13 +5,15 @@
 // and a request that carries a bot's turn capability is refused with 403.
 import type { IncomingMessage } from "node:http";
 
-import type { KnowledgeStatusResponse } from "../../shared/knowledge.ts";
+import type { KnowledgeJobsStatus, KnowledgeStatusResponse } from "../../shared/knowledge.ts";
 import type { KnowledgeStore } from "../knowledge/store.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface KnowledgeStatusDeps {
   /** The knowledge store, or null while knowledge or the spine is off. */
   store(): KnowledgeStore | null;
+  /** The job queue's status (K-03), or null while it does not run. */
+  jobs?(): KnowledgeJobsStatus | null;
   /** The request carries a bot's turn capability. */
   fromBot(req: IncomingMessage): boolean;
 }
@@ -27,7 +29,8 @@ export function createKnowledgeStatusRoutes(deps: KnowledgeStatusDeps): RouteHan
       return json(res, 403, { error: "Only the owner can read the knowledge status, with an administrator session." });
     }
     const store = deps.store();
-    const body: KnowledgeStatusResponse = store ? { state: "on", ...store.counts() } : { state: "off", reason: KNOWLEDGE_OFF };
+    const queue = store ? deps.jobs?.() ?? null : null;
+    const body: KnowledgeStatusResponse = store ? { state: "on", ...store.counts(), ...(queue ? { queue } : {}) } : { state: "off", reason: KNOWLEDGE_OFF };
     return json(res, 200, body);
   };
 }

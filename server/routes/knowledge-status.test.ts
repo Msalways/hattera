@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { constants } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { KnowledgeStatusResponse } from "../../shared/knowledge.ts";
+import type { KnowledgeJobsStatus, KnowledgeStatusResponse } from "../../shared/knowledge.ts";
+import { createKnowledgeJobs } from "../knowledge/jobs.ts";
 import { knowledgeEnabled, type AppConfig } from "../config.ts";
 import { json, readBody } from "../harness/http.ts";
 import type { RequestAuth } from "../request-auth.ts";
@@ -25,12 +26,13 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => new Promise((done) => server.close(done))));
 });
 
-const KNOWLEDGE_TABLES = ["episode", "episode_audience", "episode_fts", "entity", "entity_alias", "fact", "fact_audience", "fact_source", "fact_terms", "fact_fts", "fact_fts_source", "memory_review", "never_infer", "knowledge_ledger"];
+const KNOWLEDGE_TABLES = ["episode", "episode_audience", "episode_fts", "entity", "entity_alias", "fact", "fact_audience", "fact_source", "fact_terms", "fact_fts", "fact_fts_source", "memory_review", "never_infer", "knowledge_ledger", "knowledge_job", "extraction_watermark"];
 
 /** The route wired as runtime.ts wires it, reading the flag from `cfg`. */
-async function serve(cfg: AppConfig, auth: RequestAuth = { kind: "loopback", scopes: ["admin"] } as RequestAuth): Promise<string> {
+async function serve(cfg: AppConfig, auth: RequestAuth = { kind: "loopback", scopes: ["admin"] } as RequestAuth, jobs?: () => KnowledgeJobsStatus | null): Promise<string> {
   const routes = [createKnowledgeStatusRoutes({
     store: () => (knowledgeEnabled(cfg) ? currentRoutingSpine()?.knowledge ?? null : null),
+    ...(jobs ? { jobs } : {}),
     fromBot: (req) => req.headers.authorization === "Bearer bot-capability",
   })];
   const server = createServer(async (req, res) => {
@@ -100,6 +102,18 @@ describe("GET /api/knowledge/status", () => {
     spine.knowledge!.addEpisode({ kind: "message", principal: "owner", trust: "owner", scope: "personal:owner", occurredAt: 1, text: "hello", audience: ["owner"] }, "system:test");
     const body = (await get(base)).body;
     expect(body.state === "on" && body.scopes).toEqual([{ scope: "personal:owner", episodes: 1, facts: { proposed: 0, active: 0, superseded: 0, retracted: 0, stale: 0, orphaned: 0 } }]);
+  });
+
+  it("says how the job queue stands: jobs per status, and the daily cap (K-03)", async () => {
+    const spine = start(true);
+    const jobs = createKnowledgeJobs({ db: spine.hdb.db, dailyTokenCap: () => 5_000 });
+    const episode = spine.knowledge!.addEpisode({ kind: "message", kindData: { source: "chat:bot:thread" }, principal: "owner", trust: "owner", scope: "personal:owner",
+      occurredAt: 1, text: "My accountant is Sam Okafor.", audience: ["owner"] }, "system:test");
+    jobs.queue({ sourceId: "chat:bot:thread", episodeIds: [episode] });
+    const base = await serve(config({ routingSpine: true, knowledge: true }), undefined, () => jobs.status());
+    expect((await get(base)).body).toMatchObject({ state: "on", queue: {
+      jobs: { queued: 1, running: 0, done: 0, skipped: 0, failed: 0 }, dailyTokenCap: 5_000, paidTokensToday: 0, capReached: false, waiting: 0, nextRunAt: null, extracting: false,
+    } });
   });
 
   it("with features.knowledge off, says off and reads no knowledge table", async () => {
