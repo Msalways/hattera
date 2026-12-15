@@ -2239,6 +2239,8 @@
   "model.localSoon": "Local models will appear as soon as the agent is installed.",
   "model.results": "{count} results",
   "model.allModels": "All models · {count}",
+  "model.savedUnlisted": "Saved, not in the current list",
+  "model.savedUnlistedHint": "Chosen earlier. This engine does not list it now, so it is shown here, apart from the models it lists.",
   "model.suggested": "Suggested",
   "model.useLocalCount": "Use a local model ({count} available)",
   "model.useLocal": "Use a local model",

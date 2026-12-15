@@ -88,6 +88,19 @@ describe("new bot default model selection", () => {
       .toEqual({ instanceId: "", model: "" });
   });
 
+  it("keeps a saved model the engine no longer lists when the engine runs unlisted ids as asked", () => {
+    // The engine's list changed under the saved default (it now lists its
+    // own models, not the ones shipped before): the choice still runs.
+    const relisted = { ...codex, models: { default: "new-model", source: "provider-listed" as const, options: [{ id: "new-model", label: "New" }] } };
+    const preferred = { instanceId: "codex", model: "selected-model" };
+    expect(selectDefaultModelSelection([claude, { ...relisted, capabilities: { ...relisted.capabilities, runsUnlistedModels: true } }], preferred)).toEqual(preferred);
+    // Not on an engine that would run something else instead.
+    expect(selectDefaultModelSelection([claude, relisted], preferred)).toEqual({ instanceId: "", model: "" });
+    // Nor when the engine cannot run a turn now.
+    expect(selectDefaultModelSelection([claude, { ...relisted, capabilities: { runsUnlistedModels: true }, snapshot: { state: "unavailable" as const } }], preferred))
+      .toEqual({ instanceId: "", model: "" });
+  });
+
   it("picks the one ready engine when no default was saved, and asks when several could run", () => {
     expect(selectDefaultModelSelection([codex])).toEqual({ instanceId: "codex", model: "codex-default" });
     expect(selectDefaultModelSelection([])).toEqual({ instanceId: "", model: "" });

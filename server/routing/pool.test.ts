@@ -537,6 +537,29 @@ describe("pool entries follow price changes (model facts)", () => {
     expect(pool.get(key("api", "by-hand"))).toMatchObject({ status: "in_pool", priceChange: { from: "free", to: "unknown", at: clock } });
   });
 
+  it("treats ids a shipped fallback list had, and the engine's own list does not, as models that left the catalog", () => {
+    // An engine first served the list Hattera ships (source fallback), then
+    // listed its own models with other ids: the shipped ids leave the
+    // catalog the usual way, never kept as if listed.
+    const pool = openPoolAt();
+    pool.patch({ rules: { add: [freeRule] } });
+    const fallback = engine("api", [{ id: "shipped-a", price: listedFree() }, { id: "shipped-b", price: listedFree() }]);
+    pool.sync([{ ...fallback, models: { ...fallback.models, source: "fallback" } }]);
+    pool.patch({ entries: [{ instanceId: "api", model: "shipped-b", status: "in_pool" }] });
+    pool.sync([{ ...fallback, models: { ...fallback.models, source: "fallback" } }]);
+    expect(pool.get(key("api", "shipped-a"))).toMatchObject({ status: "in_pool", admittedByRule: expect.any(String) });
+
+    const listed = engine("api", [{ id: "listed-one", price: listedFree() }]);
+    const result = pool.sync([{ ...listed, models: { ...listed.models, source: "provider-listed" } }]);
+    expect(result.demoted).toEqual([key("api", "shipped-a")]);
+    expect(pool.get(key("api", "shipped-a"))).toMatchObject({ status: "offered", admittedByRule: null });
+    expect(pool.get(key("api", "shipped-b"))).toMatchObject({ status: "in_pool", priceChange: { from: "free", to: "gone" } });
+    // Kept, visible, and not offered by the engine as if listed.
+    const entries = pool.list([listed]).entries;
+    expect(entries.find((entry) => entry.model === "shipped-b")).toMatchObject({ status: "in_pool", available: false });
+    expect(entries.find((entry) => entry.model === "listed-one")).toMatchObject({ available: true });
+  });
+
   it("sends a rule's entry back to offered when its catalog drops the model, marks a hand-admitted one gone, and leaves both alone while the engine lists nothing", () => {
     const pool = openPoolAt();
     pool.patch({ rules: { add: [freeRule] } });

@@ -82,6 +82,8 @@ export interface InstanceInfo {
     images?: boolean;
     effortLevels?: readonly EffortLevel[];
     modelVariants?: boolean;
+    /** a saved model the engine no longer lists still runs as saved */
+    runsUnlistedModels?: boolean;
     /** the engine keeps a live session and takes a message mid-turn */
     queueing?: boolean;
     localComputerMcp?: boolean;

@@ -43,6 +43,7 @@ export function SimpleModelPane({
   signIn,
   onSetUp,
   models,
+  saved = [],
   repeatedLabels,
   query,
   showAll,
@@ -70,6 +71,9 @@ export function SimpleModelPane({
   onSetUp: () => void;
   /** The rows to show now: suggested, every model, or search results. */
   models: ModelOption[];
+  /** Saved choices on this provider that it does not list now: shown apart,
+   * never among the listed rows (lib/saved-models.ts). */
+  saved?: ModelOption[];
   /** Names more than one of the provider's models carry. */
   repeatedLabels?: ReadonlySet<string>;
   /** The search the rows are filtered by, if any. */
@@ -92,6 +96,34 @@ export function SimpleModelPane({
   onManage: () => void;
 }) {
   const row = "flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus";
+  const modelButton = (option: ModelOption) => {
+    const current = option.id === currentModelId;
+    // Names only; a blurb is a hover hint, never a second
+    // line. A name the list repeats shows its route too, and
+    // the hint and spoken name always carry it.
+    const blurb = modelBlurb(option);
+    const route = option.provider && repeatedLabels?.has(option.label) ? option.provider : undefined;
+    return (
+      <button
+        key={option.id}
+        type="button"
+        aria-pressed={current}
+        aria-label={option.provider ? `${option.label} · ${option.provider}` : undefined}
+        title={[option.label, option.provider, blurb].filter(Boolean).join(" · ")}
+        onClick={() => onPick(option.id)}
+        className={cn(row, "font-medium text-ink", current ? "bg-raised-hover" : "hover:bg-control/60")}
+      >
+        <span className="min-w-0 flex-1 truncate">{option.label}</span>
+        {route && (
+          <span data-simple-route className="max-w-[45%] shrink-0 truncate text-[11.5px] font-normal text-ink-secondary">{route}</span>
+        )}
+        {option.id === botModelId && (
+          <span data-bot-model className="shrink-0 text-[11.5px] font-normal text-ink-secondary">{t("model.botModelTag")}</span>
+        )}
+        {current && <Check size={14} className="shrink-0 text-accent-text" aria-hidden="true" />}
+      </button>
+    );
+  };
   const note = "px-2 py-1.5 text-[12.5px] text-ink-secondary";
   return (
     <div data-simple-model-pane className="flex min-h-0 w-full flex-col">
@@ -185,35 +217,14 @@ export function SimpleModelPane({
             ) : (
               <>
                 <div className="flex flex-col gap-0.5" role="group" aria-label={t("model.simple.model")}>
-                  {models.map((option) => {
-                    const current = option.id === currentModelId;
-                    // Names only; a blurb is a hover hint, never a second
-                    // line. A name the list repeats shows its route too, and
-                    // the hint and spoken name always carry it.
-                    const blurb = modelBlurb(option);
-                    const route = option.provider && repeatedLabels?.has(option.label) ? option.provider : undefined;
-                    return (
-                      <button
-                        key={option.id}
-                        type="button"
-                        aria-pressed={current}
-                        aria-label={option.provider ? `${option.label} · ${option.provider}` : undefined}
-                        title={[option.label, option.provider, blurb].filter(Boolean).join(" · ")}
-                        onClick={() => onPick(option.id)}
-                        className={cn(row, "font-medium text-ink", current ? "bg-raised-hover" : "hover:bg-control/60")}
-                      >
-                        <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                        {route && (
-                          <span data-simple-route className="max-w-[45%] shrink-0 truncate text-[11.5px] font-normal text-ink-secondary">{route}</span>
-                        )}
-                        {option.id === botModelId && (
-                          <span data-bot-model className="shrink-0 text-[11.5px] font-normal text-ink-secondary">{t("model.botModelTag")}</span>
-                        )}
-                        {current && <Check size={14} className="shrink-0 text-accent-text" aria-hidden="true" />}
-                      </button>
-                    );
-                  })}
+                  {models.map(modelButton)}
                 </div>
+                {saved.length > 0 && (
+                  <div data-saved-unlisted className="mt-1.5 flex flex-col gap-0.5 border-t border-hairline/40 pt-1.5" role="group" aria-label={t("model.savedUnlisted")}>
+                    <span className="px-2 pb-0.5 text-[11.5px] text-ink-secondary" title={t("model.savedUnlistedHint")}>{t("model.savedUnlisted")}</span>
+                    {saved.map(modelButton)}
+                  </div>
+                )}
                 {showAll && (
                   <button
                     type="button"

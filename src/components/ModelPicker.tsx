@@ -8,6 +8,7 @@
 // same row and write through the same action.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, KeyRound, Loader2, Plus, RefreshCw, Search, X } from "lucide-react";
+import { savedUnlistedModels } from "@/lib/saved-models";
 import { useStore, currentTaskBot, type Bot, type InstanceInfo, type ModelSelection } from "@/state/store";
 import type { EffortLevel } from "../../shared/wire";
 import type { ModelVariantOption } from "../../shared/runtime-events";
@@ -840,6 +841,9 @@ export function ModelPicker({
   // In a thread's picker the bot's model says so, beside the thread's own.
   const botModelId = follows !== undefined && profile.modelSelection.instanceId === railInstance?.instanceId
     ? profile.modelSelection.model : undefined;
+  // A choice saved on this bot or thread that the engine does not list now:
+  // shown apart from the listed rows, never dropped from view.
+  const savedRows = railInstance ? savedUnlistedModels(railInstance.models, [currentModel, botModelId]) : [];
   const renderRow = (option: ModelOption) => (
     <ModelRow
       key={option.id}
@@ -1012,6 +1016,7 @@ export function ModelPicker({
               ) : undefined}
               currentModelId={currentModel}
               botModelId={botModelId}
+              saved={simpleSetup || simpleQuery ? [] : savedRows}
               onPick={(model) => railInstance && pick(railInstance, model)}
               variantsRow={active?.capabilities?.modelVariants ? (
                 // A closed select shows only its choice, so it keeps a short name.
@@ -1173,6 +1178,14 @@ export function ModelPicker({
                           {shownOfficial.length === 0 && (
                             <div className="px-2 py-5 text-center text-[12.5px] text-ink-secondary">
                               {t("model.noMatch", { query: query.trim() })}
+                            </div>
+                          )}
+                          {!query && savedRows.length > 0 && (
+                            <div data-saved-unlisted>
+                              <EngineGroupLabel className="px-2 pb-1 pt-2.5">
+                                <span title={t("model.savedUnlistedHint")}>{t("model.savedUnlisted")}</span>
+                              </EngineGroupLabel>
+                              {savedRows.map(renderRow)}
                             </div>
                           )}
                           {!query && !showAll && official.length > compactOfficial.length && (

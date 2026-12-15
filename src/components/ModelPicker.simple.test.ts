@@ -265,6 +265,30 @@ describe("the model picker in Simple mode", () => {
     expect(nodes(opus!.props.children).map((node) => node.props.children)).toContain("Opus 5.5");
   });
 
+  it("shows a saved model the engine no longer lists apart, as saved, never among the listed rows", () => {
+    const opened = open(bot(undefined, "claude", "an-older-saved-model"));
+    expect(labels(opened)).not.toContain("an-older-saved-model");
+    expect(pane(opened)!.props.saved).toEqual([{ id: "an-older-saved-model", label: "an-older-saved-model" }]);
+    const group = inside(opened).find((node) => node.props["data-saved-unlisted"] !== undefined)!;
+    expect(group.props["aria-label"]).toBe("Saved, not in the current list");
+    const row = nodes(group.props.children).find((node) => node.type === "button")!;
+    expect(row.props["aria-pressed"]).toBe(true);
+  });
+
+  it("shows the same saved model apart in the full picker, after the listed rows", () => {
+    fixture.advanced = true;
+    const html = menu(open(bot(undefined, "claude", "an-older-saved-model")).html);
+    const saved = html.indexOf("data-saved-unlisted");
+    expect(saved).toBeGreaterThan(html.indexOf("Opus 5.5"));
+    expect(html.slice(saved)).toContain("Saved, not in the current list");
+    expect(html.slice(saved)).toContain("an-older-saved-model");
+    expect(html.slice(0, saved)).not.toContain("an-older-saved-model</span>");
+  });
+
+  it("has nothing saved apart for a bot on a listed model", () => {
+    expect(pane(open(bot()))!.props.saved).toEqual([]);
+  });
+
   it("marks the browsed provider and switches provider from its row", () => {
     const opened = open(bot());
     const rows = inside(opened).filter((node) => node.type === "button" && node.props["aria-pressed"] !== undefined);

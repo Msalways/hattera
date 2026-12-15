@@ -198,6 +198,20 @@ describe("ClaudeDriver model list (fake CLI)", () => {
     expect(argv[argv.indexOf("--model") + 1]).toBe("fixture-big");
   });
 
+  it("runs a saved model the CLI no longer lists exactly as saved", async () => {
+    const dump = join(scratch, "saved.json");
+    await create({ FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_MODELS: cliModels(["fixture-big", "Big"]) });
+    const saved = STATIC_CLAUDE_MODELS.default;
+    expect(ids()).not.toContain(saved);
+    expect(instance!.adapter.capabilities.runsUnlistedModels).toBe(true);
+    const turn = await instance!.adapter.sendTurn({ threadId: "t-saved-model", text: "hi", model: saved });
+    await recorder!.until((event) => event.type === "turn.completed" && event.turnId === turn.turnId);
+    const argv: string[] = JSON.parse(readFileSync(dump, "utf8")).argv;
+    expect(argv[argv.indexOf("--model") + 1]).toBe(saved);
+    // Still not listed: the catalog does not take it in as if it were.
+    expect(ids()).not.toContain(saved);
+  });
+
   /** A local stand-in for the Models API at the base URL the CLI is given. */
   const modelsApi = async (answer: (headers: IncomingHttpHeaders) => { status: number; body: unknown }) => {
     const seen: IncomingHttpHeaders[] = [];

@@ -336,6 +336,11 @@ export interface ProviderAdapter {
     effortLevels?: readonly EffortLevel[];
     /** The driver validates and applies model-specific variant IDs per session. */
     modelVariants?: boolean;
+    /** True when the driver runs a model id its catalog does not list exactly
+     * as asked (Claude Code takes any --model). A saved choice of a model the
+     * engine no longer lists then keeps running as saved, instead of being
+     * dropped for another one. */
+    runsUnlistedModels?: boolean;
     /** True when the driver keeps a live session across turns and can take
      * a user message MID-TURN (delivered before the model's next call —
      * "steer"). The composer stays open during a turn on such an engine;
