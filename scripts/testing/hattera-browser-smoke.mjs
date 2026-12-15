@@ -110,6 +110,9 @@ try {
     return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
   };
   if (contrastOf(modelColors) < 4.5) throw new Error(`OpenCode model text is unreadable: ${JSON.stringify(modelColors)}`);
+  // The colours below are the selected row's: measure once the row says it
+  // is the one being browsed, not while the click is still being applied.
+  await until(() => evaluate('document.querySelector("[data-simple-provider=opencodeGo]")?.getAttribute("aria-pressed") === "true"'), 10_000, 'OpenCode provider selection');
   const providerColors = await evaluate('(() => { const button = document.querySelector("[data-simple-provider=opencodeGo]"); return { text: getComputedStyle(button).color, background: getComputedStyle(button).backgroundColor }; })()');
   if (contrastOf(providerColors) < 4.5) throw new Error(`Selected OpenCode provider is unreadable: ${JSON.stringify(providerColors)}`);
   await mkdir(screenshotRoot, { recursive: true });
@@ -226,7 +229,14 @@ try {
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   await evaluate(`document.querySelector(${JSON.stringify('button[aria-label="Close settings"]')}).click()`);
   await until(() => evaluate('!document.querySelector("[role=dialog] [data-settings-page=ai]")'), 10_000, 'Settings closure');
+  // The header button opens the right panel on the tab it last showed
+  // (Details, Library, Computer; UI-11). The browser is the Computer tab's
+  // Browser view.
   await evaluate('document.querySelector("button[data-tour=computer]").click()');
+  await until(() => evaluate('!!document.querySelector("[data-panel-tab=computer]")'), 10_000, 'right panel');
+  await evaluate('document.querySelector("[data-panel-tab=computer]").click()');
+  await until(() => evaluate('!!document.querySelector("[data-tour=computer-browser]")'), 10_000, 'Computer tab');
+  await evaluate('document.querySelector("[data-tour=computer-browser]").click()');
   await until(() => evaluate('!!document.querySelector("input[aria-label^=Browser]") || document.body.innerText.includes("Browser engine not installed")'), 20_000, 'browser panel');
   const installedError = await evaluate('document.body.innerText.includes("Browser engine not installed")');
   if (installedError) throw new Error('Browser panel still reports that the engine is not installed');
