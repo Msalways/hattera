@@ -8,8 +8,9 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync
 import { createServer as createHttpServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { sealedNodePath } from "../server/testing/sealed-path.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const flag = "--omb-company-backup-fixture";
@@ -421,7 +422,7 @@ if (process.versions.electron && process.argv.includes(flag)) {
     assert.equal(resolve(config.instances.claude.config.cli), join(root, "server/testing/fake-claude-cli.ts"));
     const home = join(fixture.info.dataDir, "providers", "fixture-home"), temporary = join(fixture.info.dataDir, "tmp");
     mkdirSync(home, { recursive: true }); mkdirSync(temporary, { recursive: true });
-    const env = { PATH: dirname(process.execPath), HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, ".config"),
+    const env = { PATH: sealedNodePath(), HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, ".config"),
       XDG_CACHE_HOME: join(home, ".cache"), XDG_DATA_HOME: join(home, ".local/share"), APPDATA: join(home, "AppData/Roaming"), LOCALAPPDATA: join(home, "AppData/Local"),
       TEMP: temporary, TMP: temporary, TMPDIR: temporary, HERMES_HOME: join(home, ".hermes"), OMB_DATA_DIR: fixture.info.dataDir,
       OMB_PORT: new URL(fixture.info.url).port, OMB_WEBHOOK_PORT: String(Number(new URL(fixture.info.url).port) + 1),

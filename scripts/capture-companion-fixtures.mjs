@@ -24,6 +24,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { sealedNodePath } from "../server/testing/sealed-path.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 // `--out <dir>`: the fixtures directory to write.
@@ -72,7 +73,7 @@ const write = (name, value) => {
 const start = (label, args, env) => {
   const child = spawn(process.execPath, args, {
     cwd: ROOT,
-    env: { PATH: dirname(process.execPath), TZ: "UTC", ...env },
+    env: { PATH: sealedNodePath(), TZ: "UTC", ...env },
     stdio: ["ignore", "ignore", "pipe"],
   });
   child.stderr.on("data", (c) => (child.err = (child.err ?? "") + c));

@@ -9,6 +9,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { sealedNodePath } from "../server/testing/sealed-path.ts";
 import { createServerSupervisor } from "../electron/server-supervisor.mjs";
 import { pollServerIdentity } from "../electron/server-boot-probe.mjs";
 import { acquireDataDirLease } from "../electron/data-dir-lease.mjs";
@@ -233,7 +234,7 @@ if (process.versions.electron && process.argv.includes(flag)) {
     const home = join(output, scenario, "home");
     mkdirSync(home, { recursive: true });
     const child = spawn(electron, [fileURLToPath(import.meta.url), flag, scenario, output, process.execPath], {
-      cwd: home, env: { HOME: home, USERPROFILE: home, PATH: dirname(process.execPath), TMPDIR: home, TEMP: home, TMP: home,
+      cwd: home, env: { HOME: home, USERPROFILE: home, PATH: sealedNodePath(), TMPDIR: home, TEMP: home, TMP: home,
         XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, XDG_DATA_HOME: home, DISPLAY: process.env.DISPLAY },
       stdio: ["ignore", "pipe", "pipe"],
     });
