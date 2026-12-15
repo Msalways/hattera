@@ -165,6 +165,15 @@
 //   FAKE_CLAUDE_EXIT_DELAY_MS ms this process keeps running after SIGTERM
 //                      before it exits: a CLI that is slow to stop, as one
 //                      can be on Windows, where taskkill is asynchronous.
+//   FAKE_CLAUDE_MODELS JSON array of {value, displayName, description}: the
+//                      models an `initialize` control request lists, the
+//                      answer the real CLI's control channel gives (what its
+//                      /model picker offers). FAKE_CLAUDE_MODELS_FILE: the
+//                      same, read at each request when the file exists.
+//                      Neither set: `initialize` is refused like any control
+//                      request the fake does not know (an older CLI).
+//   FAKE_CLAUDE_LIST_LOG path: each `initialize` that lists models appends
+//                      one line, so a test can count the listings.
 //   FAKE_CLAUDE_PROBE_LOG path: each snapshot probe appends one line,
 //                      `<version|help|auth> <pid>`, as it starts, so a test
 //                      can count the probes and find one it is holding.
@@ -1085,6 +1094,20 @@ const playTurn = (prompt: JsonValue, late = false) => {
   }
 };
 
+/** The models `initialize` lists (FAKE_CLAUDE_MODELS / _FILE), or null when
+ * neither is set: the request is then refused like any other it does not
+ * know, as by a CLI that predates it. */
+const initializeModels = (): unknown[] | null => {
+  const raw = fileSwitch(process.env.FAKE_CLAUDE_MODELS_FILE) ?? process.env.FAKE_CLAUDE_MODELS;
+  if (raw === undefined) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
 let buf = "";
 process.stdin.on("data", (c) => {
   buf += c;
@@ -1102,7 +1125,13 @@ process.stdin.on("data", (c) => {
     if (prompt && typeof prompt === "object" && !Array.isArray(prompt) && prompt.type === "control_request") {
       const req = prompt.request as { subtype?: string; mode?: string } | undefined;
       const rid = String(prompt.request_id ?? "");
-      if (req?.subtype === "set_permission_mode" && typeof req.mode === "string") {
+      const listedModels = req?.subtype === "initialize" ? initializeModels() : null;
+      if (listedModels) {
+        if (process.env.FAKE_CLAUDE_LIST_LOG) appendFileSync(process.env.FAKE_CLAUDE_LIST_LOG, `initialize ${process.pid}\n`);
+        out({ type: "control_response", response: { subtype: "success", request_id: rid, response: {
+          commands: [], output_style: "default", available_output_styles: ["default"], models: listedModels, account: {},
+        } } });
+      } else if (req?.subtype === "set_permission_mode" && typeof req.mode === "string") {
         permissionMode = req.mode;
         out({ type: "control_response", response: { subtype: "success", request_id: rid, response: { mode: permissionMode } } });
         out({ type: "system", subtype: "status", status: null, permissionMode, session_id: sessionId });

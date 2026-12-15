@@ -2,6 +2,8 @@
 // can work on it is one rule over one fact (shared/cloud-computer.ts): it has
 // computer tools (computerMcp). Every turn runs on the bot's own engine; the
 // fleet check at the bottom keeps any driver from running a turn elsewhere.
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { canWorkOnCloud } from "../../shared/cloud-computer.ts";
@@ -14,6 +16,7 @@ import { CodexDriver } from "./codex.ts";
 import { OpenAICompatDriver } from "./openai-compat.ts";
 import { PiDriver } from "./pi.ts";
 
+const FAKE_CLAUDE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-claude-cli.ts");
 const created: ProviderInstance[] = [];
 const onBoat = (instance: ProviderInstance) =>
   canWorkOnCloud({ computerMcp: instance.adapter.capabilities.computerMcp });
@@ -59,9 +62,11 @@ describe("typed capability fields for the cloud computer", () => {
   it("lets host-harness drivers with computer tools use the cloud computer on their own engine", async () => {
     // These once ran on a swapped-in engine on Boat's own runner, which could
     // not sign in on a Cloud (provider_not_configured).
+    // The fake CLI, not the one installed here: creating the instance asks
+    // its CLI for the models it lists.
     const claude = await keep(ClaudeDriver.create({
       instanceId: "caps-claude", displayName: "Caps Claude", environment: {}, enabled: true,
-      config: ClaudeDriver.defaultConfig(),
+      config: { ...ClaudeDriver.defaultConfig(), cli: FAKE_CLAUDE_CLI },
     }));
     expect(onBoat(claude)).toBe(true);
     const codex = await keep(CodexDriver.create({
