@@ -15,3 +15,19 @@ export function roomPath(roomId: string, threadId?: string): string {
 }
 
 export const ROUTINES_PATH = "/routines";
+
+/** Settings over whatever view is open, on one section, and on one spot in
+ * it when `spot` names one: /?settings=<section>#<spot>. The spot is an
+ * element id the section renders (settingsSpot below). */
+export function settingsPath(section: string, spot?: string): string {
+  return `/?settings=${segment(section)}${spot === undefined ? "" : `#${segment(spot)}`}`;
+}
+
+/** Spots in Settings, Model routing, that setup items link to. */
+export const settingsSpot = {
+  /** One engine's row in Permission checks. */
+  enforcement: (instanceId: string) => `routing-enforcement-${instanceId}`,
+  /** A model's first entry in the model pool (sign-in and price are per
+   * model, whatever the variant). */
+  poolModel: (instanceId: string, model: string) => `routing-pool-${instanceId}/${model}`,
+} as const;

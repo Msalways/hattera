@@ -13,7 +13,7 @@
 // left out, except a routine run, which links to the routines calendar.
 import { isPersistentQuestionCard } from "../../shared/ask-question.ts";
 import { botPath, roomPath, ROUTINES_PATH } from "../../shared/app-paths.ts";
-import type { NeedsYouKind, NeedsYouMode, NeedsYouWhere } from "../../shared/api/needs-you.ts";
+import type { NeedsYouBotKind, NeedsYouMode, NeedsYouWhere } from "../../shared/api/needs-you.ts";
 import { isRoutineProblemRun, type RoutineRun } from "../../shared/routines.ts";
 import type { OptionCardData, WireMessage } from "../../shared/wire.ts";
 import { boundText } from "../live/tool-events.ts";
@@ -71,13 +71,13 @@ interface OpenCard {
   messageId: string;
   at: number;
   fromBotId?: string;
-  kind: NeedsYouKind;
+  kind: NeedsYouBotKind;
   text?: string;
 }
 
 /** What an open card is, or null for a settled card or one that is not a
  * provider's ask (a routine, skill or profile proposal is the harness's). */
-export function cardKind(card: OptionCardData | undefined, fromBeforeStart: boolean): NeedsYouKind | null {
+export function cardKind(card: OptionCardData | undefined, fromBeforeStart: boolean): NeedsYouBotKind | null {
   if (!card?.requestId || card.answered || card.dismissed || card.expired) return null;
   if (isPersistentQuestionCard(card)) return "question";
   if (card.requestType === "permission" && fromBeforeStart) return "closed_by_restart";

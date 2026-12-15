@@ -1,7 +1,8 @@
 // Needs you as the server runs it (UI-07): the sources over the store, the
-// routine scheduler, the room discussions and the approvals a lead was unsure
-// about (server/lead-review/needs-you.ts), the owner's read state in the
-// data folder, and the store's changes marking which source to read again.
+// routine scheduler, the room discussions, the approvals a lead was unsure
+// about (server/lead-review/needs-you.ts) and the owner's setup (engines and
+// models, ./setup-notices.ts), the owner's read state in the data folder,
+// and the changes marking which source to read again.
 // server/runtime.ts builds it once and tells it when a routine run changes.
 import type { RoutineRun } from "../../shared/routines.ts";
 import type { V2Frame, WireMessage } from "../../shared/wire.ts";
@@ -10,6 +11,7 @@ import { createNeedsYou } from "./index.ts";
 import { createNeedsYouReadState } from "./read-state.ts";
 import { createCardSource, createDiscussionSource, createPlaces, createRoutineSource, type PlaceStore, type WaitingDiscussion } from "./sources.ts";
 import { createLeadReviewSource } from "../lead-review/needs-you.ts";
+import { createSetupSource, SETUP_SOURCE, type SetupFacts } from "./setup-notices.ts";
 
 export { createNeedsYouRoutes } from "../routes/needs-you.ts";
 
@@ -22,6 +24,11 @@ export interface ServerNeedsYouDeps {
   routineRuns(): readonly RoutineRun[] | null;
   routineReportsTo(run: RoutineRun): string | undefined;
   waitingOwner(): readonly WaitingDiscussion[] | null;
+  /** The pool's and the permission checks' facts, or null while they cannot
+   * be read (setup-notices.ts). */
+  setupFacts(): SetupFacts | null;
+  /** Calls the listener whenever those facts may have changed. */
+  onSetupFactsChanged(listener: () => void): unknown;
   broadcast(frame: V2Frame): void;
   intervalMs?: number;
 }
@@ -36,11 +43,13 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
       leadReviews,
       createRoutineSource({ places, runs: deps.routineRuns, reportsTo: deps.routineReportsTo }),
       createDiscussionSource({ places, waitingOwner: deps.waitingOwner }),
+      createSetupSource({ facts: deps.setupFacts }),
     ],
     readState: createNeedsYouReadState(deps.file),
     emit: deps.broadcast,
     ...(deps.intervalMs === undefined ? {} : { intervalMs: deps.intervalMs }),
   });
+  deps.onSetupFactsChanged(() => needsYou.changed(SETUP_SOURCE));
   deps.store.onChange((change) => {
     switch (change.type) {
       case "message":

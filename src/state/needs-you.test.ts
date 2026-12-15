@@ -7,14 +7,14 @@ import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { NeedsYouItem } from "../../shared/api/needs-you";
+import type { NeedsYouBotItem, NeedsYouItem } from "../../shared/api/needs-you";
 import type { ServerFrame, WireBot } from "../../shared/wire";
 import { botPath, roomPath, ROUTINES_PATH } from "../../shared/app-paths";
 import { viewExists } from "@/lib/router/app-routes";
 import { parseRoute } from "@/lib/router/routes";
 import { createCoalescedRefetch, needsYouFromList, withoutNeedsYouItem, type NeedsYouList } from "./needs-you";
 
-const item = (id: string, extra: Partial<NeedsYouItem> = {}): NeedsYouItem => ({
+const item = (id: string, extra: Partial<NeedsYouBotItem> = {}): NeedsYouBotItem => ({
   id, kind: "approval", botId: "bot", where: { threadId: "thread" }, link: "/bot/bot/thread/thread", createdAt: 1,
   mode: "both", blocking: true, durable: false, read: "new", ...extra,
 });

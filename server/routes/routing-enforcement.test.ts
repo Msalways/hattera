@@ -29,6 +29,7 @@ function fakeChecks(calls: string[]): EnforcementChecks {
     noted: () => {},
     idle: async () => {},
     view: async () => ({ automatic: true, engines: [view] }),
+    views: () => [view],
     async check(instanceId) {
       calls.push(`check ${instanceId}`);
       if (instanceId === "off") throw new EnforcementCheckRefused("off cannot run a turn now");

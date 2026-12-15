@@ -50,6 +50,8 @@ export interface EnforcementChecks {
   check(instanceId: string): Promise<EngineEnforcementView | null>;
   setOwner(instanceId: string, enforces: boolean | null): Promise<EngineEnforcementView | null>;
   view(): Promise<EnforcementResponse>;
+  /** Each engine's view, from engines the caller already holds. */
+  views(engines: readonly (SelectableInstance & { displayName?: string })[]): EngineEnforcementView[];
   /** Resolves when nothing is queued or running. */
   idle(): Promise<void>;
 }
@@ -174,6 +176,7 @@ export function createEnforcementChecks(deps: EnforcementCheckDeps): Enforcement
     async view() {
       return { automatic: deps.automatic(), engines: (await deps.describe()).map(viewOf) };
     },
+    views: (engines) => engines.map(viewOf),
     async idle() {
       let last: Promise<void>;
       do {

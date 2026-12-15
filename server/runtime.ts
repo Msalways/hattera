@@ -571,7 +571,7 @@ import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
   currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, stopRoutingSpine, type RoutingSpine,
-  endRoomRun, onHandoffRunEnded, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText,
+  endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText,
   chooseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute,
 } from "./routing/spine.ts";
 import { checkOverride, endWhenStopped, RoomOverrideError, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurnPlan } from "./routing/room-turns.ts";
@@ -728,6 +728,7 @@ import { findAntigravityLeftovers, removeAntigravityLeftovers } from "./drivers/
 import { createLiveRoutes } from "./routes/live.ts";
 import { clientPayload, createLiveFrames, createPresenceRoutes, publicRuntimeEvent } from "./live/index.ts";
 import { createNeedsYouRoutes, createServerNeedsYou } from "./needs-you/server.ts";
+import type { SetupFacts } from "./needs-you/setup-notices.ts";
 import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
@@ -1027,6 +1028,9 @@ const registry = new ProviderRegistry(BUILT_IN_DRIVERS, {
     const engine = enforcementChecks ? threadEngine(instanceId) : undefined;
     if (engine) enforcementChecks!.noted(selectableInstances([engine])[0]!);
     authChecks?.noted(instanceId);
+    // Whether an engine can run decides which permission checks the owner
+    // is told about (needs-you/setup-notices.ts).
+    noteRoutingFactsChanged();
   },
 });
 // The approval gates below hand this their model selection — or a driver
@@ -9035,7 +9039,8 @@ ROUTES.push(createBrowserSignInRoutes({
 }));
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.json"), openCardsAtStart: openRequestCardMessages, broadcast, routineRuns: () => routines?.listRuns() ?? null,
-  routineReportsTo: (run) => routineSourceOwner(run)?.threadId, waitingOwner: () => discussionHost.discussions()?.waitingOwner() ?? null });
+  routineReportsTo: (run) => routineSourceOwner(run)?.threadId, waitingOwner: () => discussionHost.discussions()?.waitingOwner() ?? null,
+  setupFacts, onSetupFactsChanged: onRoutingFactsChanged });
 ROUTES.push(createNeedsYouRoutes({ needsYou, visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 bus.subscribe((event: RuntimeEvent) => {
   if (shouldIgnoreProviderEvent(event)) return;
@@ -18714,6 +18719,7 @@ enforcementChecks = createEnforcementChecks({
   adapter: (instanceId) => registry.get(instanceId)?.adapter ?? null,
   context: selectionContext,
   automatic: () => enforcementAutoCheckEnabled(cfg),
+  changed: noteRoutingFactsChanged,
 });
 /** Each live instance object's load, counted: the registry makes a new one
  * whenever the engine is (re)loaded, so its settings, keys or environment
@@ -18753,6 +18759,32 @@ authChecks = createAuthChecks({
   context: selectionContext,
   automatic: () => authAutoCheckEnabled(cfg),
 });
+// The setup notices could not be read before the checks existed: read them now.
+noteRoutingFactsChanged();
+/** What the owner's setup notices read (needs-you/setup-notices.ts): every
+ * pool entry with its sign-in fact and evidence as the pool page shows it,
+ * and every live engine's permission check, as Settings shows them. Null
+ * while the spine is off or the checks are not built yet, or when the
+ * spine's records cannot be read now (said in the log): the notices are then
+ * left out, and read again on the next change. Lists the pool without a
+ * sync: a sync writes, and every write marks the notices to read again. */
+function setupFacts(): SetupFacts | null {
+  const spine = currentRoutingSpine();
+  if (!spine || !enforcementChecks || !authChecks) return null;
+  const live = registry.instances();
+  const engines = selectableInstances(live.flatMap((instance) => {
+    const engine = threadEngine(instance.instanceId);
+    return engine ? [{ ...engine, displayName: instance.displayName ?? instance.driverKind }] : [];
+  }));
+  try {
+    const pool = withObservedAuth(spine.pool.list(engines, selectionContext), observedSpineAuth(spine), authChecks.state);
+    const names = new Map(engines.map((engine) => [engine.instanceId, engine.displayName]));
+    return { pool: pool.entries, engines: enforcementChecks.views(engines), engineName: (instanceId) => names.get(instanceId) ?? instanceId };
+  } catch (error) {
+    console.error(`[needs-you] could not read the model pool and permission checks: ${error instanceof Error ? error.message : String(error)}`);
+    return null;
+  }
+}
 /** What the capability registry reads: the organisation's refusal and each
  * engine's stored per-call enforcement fact. */
 const capabilityContext = { ...selectionContext, enforcement: (engine: SelectableInstance) => enforcementChecks?.fact(engine) ?? null };

@@ -909,7 +909,8 @@ export type V2Frame =
   | { kind: "presence.changed"; presence: Presence }
   | { kind: "tool.event"; botId: string; threadId: string; event: ToolEvent }
   | { kind: "turn.changes"; threadId: string; turnId: string; files: TurnFileChange[] }
-  | { kind: "needs_you.changed"; itemId: string; botId: string; threadId?: string; open: boolean }
+  /** No `botId` for a setup item (an engine or a model): owner-only. */
+  | { kind: "needs_you.changed"; itemId: string; botId?: string; threadId?: string; open: boolean }
   | { kind: "run.changed"; runId: string; threadId?: string; status: RunStatusView }
   | { kind: "thread.changed"; threadId: string; botId?: string; roomId?: string }
   | { kind: "card.changed"; threadId: string; messageId: string; open: boolean }

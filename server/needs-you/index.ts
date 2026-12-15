@@ -4,7 +4,8 @@
 //
 // Sources today (./sources.ts): open v1 approval and question cards, the
 // approvals a restart dropped, failed routine runs, and room discussions
-// waiting for the owner. The sources phase 2 brings (results ready P2-11,
+// waiting for the owner; and setup items about engines and models
+// (./setup-notices.ts), which belong to no bot. The sources phase 2 brings (results ready P2-11,
 // failed runs P2-07, spine health P2-01: NeedsYouLaterKind in
 // shared/api/needs-you.ts) plug in the same way, one NeedsYouSource each,
 // with their kind moved into NEEDS_YOU_KINDS.
@@ -14,14 +15,14 @@
 // the one last announced. One frame goes out per item that opened, changed
 // or closed, however many changes led there; an item that opened and closed
 // inside the window sends nothing.
-import { NEEDS_YOU_KINDS, type NeedsYouItem, type NeedsYouRead } from "../../shared/api/needs-you.ts";
+import { isNeedsYouSetupKind, NEEDS_YOU_KINDS, type NeedsYouItem, type NeedsYouRead } from "../../shared/api/needs-you.ts";
 import type { V2Frame } from "../../shared/wire.ts";
 import type { NeedsYouReadState } from "./read-state.ts";
 
 export const NEEDS_YOU_INTERVAL_MS = 250;
 
 /** An item as its source sees it: everything but the owner's read state. */
-export type NeedsYouOpen = Omit<NeedsYouItem, "read">;
+export type NeedsYouOpen = NeedsYouItem extends infer Item ? Item extends NeedsYouItem ? Omit<Item, "read"> : never : never;
 
 export interface NeedsYouSource {
   /** Every item id this source makes starts with `${name}:`. */
@@ -39,6 +40,16 @@ export interface NeedsYouDeps {
 }
 
 const KINDS: ReadonlySet<string> = new Set(NEEDS_YOU_KINDS);
+
+/** The frame for an item that opened or changed, or closed. A setup item's
+ * names no bot: the stream sends it to the owner only (bot-visibility.ts). */
+const frame = (item: NeedsYouItem, open: boolean): Extract<V2Frame, { kind: "needs_you.changed" }> => ({
+  kind: "needs_you.changed",
+  itemId: item.id,
+  ...(item.botId !== undefined ? { botId: item.botId } : {}),
+  ...(item.where ? { threadId: item.where.threadId } : {}),
+  open,
+});
 
 /** A restart notice informs once: seen, it leaves the list. */
 const listed = (item: NeedsYouItem) => !(item.kind === "closed_by_restart" && item.read === "seen");
@@ -74,6 +85,12 @@ export function createNeedsYou(deps: NeedsYouDeps) {
       for (const item of items ?? []) {
         if (!item.id.startsWith(`${source.name}:`)) throw new Error(`needs-you source ${source.name} made item ${item.id}`);
         if (!KINDS.has(item.kind)) throw new Error(`needs-you source ${source.name} made kind ${item.kind}`);
+        // A setup item is about an engine or a model, never a bot: the
+        // teammate filters read a bot to decide who sees an item.
+        const setup = isNeedsYouSetupKind(item.kind);
+        if (setup !== (item.botId === undefined) || setup !== (item.subject !== undefined)) {
+          throw new Error(`needs-you source ${source.name} made ${item.kind} item ${item.id} ${setup ? "with a bot or no subject" : "with a subject or no bot"}`);
+        }
       }
       bySource.set(source.name, items);
       if (items && !pruned.has(source.name)) prune(source.name, items);
@@ -100,12 +117,12 @@ export function createNeedsYou(deps: NeedsYouDeps) {
     if (announce) {
       for (const [id, entry] of next) {
         if (announced.get(id)?.json !== entry.json) {
-          deps.emit({ kind: "needs_you.changed", itemId: id, botId: entry.item.botId, ...(entry.item.where ? { threadId: entry.item.where.threadId } : {}), open: true });
+          deps.emit(frame(entry.item, true));
         }
       }
       for (const [id, entry] of announced) {
         if (!next.has(id)) {
-          deps.emit({ kind: "needs_you.changed", itemId: id, botId: entry.item.botId, ...(entry.item.where ? { threadId: entry.item.where.threadId } : {}), open: false });
+          deps.emit(frame(entry.item, false));
         }
       }
     }
