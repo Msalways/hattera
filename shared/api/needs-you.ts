@@ -102,6 +102,15 @@ export interface NeedsYouBotItem extends NeedsYouItemBase {
   /** null when the item has no conversation (a routine run that never ran). */
   where: NeedsYouWhere | null;
   subject?: undefined;
+  /** An open card's live request (`approval`, `lead_review`, `question`):
+   * the tray answers through it on the card's own thread
+   * (POST /api/threads/:threadId/respond), the same answer the thread's
+   * card sends, so either place settles both. Absent on a restart notice:
+   * its request is gone. */
+  requestId?: string;
+  /** `routine_failed`: the routine the tray runs again, and the failed or
+   * missed run that answers. */
+  routine?: { routineId: string; runId: string };
 }
 
 /** The engine or model a setup item is about. */
@@ -131,6 +140,8 @@ export interface NeedsYouSetupItem extends NeedsYouItemBase {
   botId?: undefined;
   where: null;
   subject: NeedsYouSubject;
+  requestId?: undefined;
+  routine?: undefined;
 }
 
 export type NeedsYouItem = NeedsYouBotItem | NeedsYouSetupItem;
@@ -158,6 +169,8 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     kind: z.enum(NEEDS_YOU_BOT_KINDS),
     botId: z.string(),
     where: z.object({ threadId: z.string(), roomId: z.string().optional() }).nullable(),
+    requestId: z.string().optional(),
+    routine: z.object({ routineId: z.string(), runId: z.string() }).optional(),
   }),
   z.object({
     ...itemBase,

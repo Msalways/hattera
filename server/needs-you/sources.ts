@@ -69,6 +69,7 @@ const text = (value: string | undefined) => (value?.trim() ? boundText(value.tri
 interface OpenCard {
   threadId: string;
   messageId: string;
+  requestId: string;
   at: number;
   fromBotId?: string;
   kind: NeedsYouBotKind;
@@ -112,6 +113,7 @@ export function createCardSource(deps: {
     cards.set(id, {
       threadId,
       messageId: message.id,
+      requestId: card.requestId!,
       at: message.at,
       fromBotId: message.from?.botId,
       kind,
@@ -138,6 +140,7 @@ export function createCardSource(deps: {
           mode: deps.places.mode(botId, place.where.roomId),
           blocking: card.kind !== "closed_by_restart",
           durable: false,
+          ...(card.kind !== "closed_by_restart" ? { requestId: card.requestId } : {}),
           ...(card.text ? { text: card.text } : {}),
         });
       }
@@ -186,6 +189,7 @@ export function createRoutineSource(deps: {
           mode: deps.places.mode(run.botId, place?.where.roomId ?? run.groupId),
           blocking: false,
           durable: true,
+          routine: { routineId: run.routineId, runId: run.id },
           ...(detail ? { text: detail } : {}),
         }];
       });

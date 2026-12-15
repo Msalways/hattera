@@ -125,6 +125,16 @@ describe("needs-you sources", () => {
     expect(items.every((item) => item.read === "new" && item.mode === "both")).toBe(true);
     expect(items.find((item) => item.id === "card:t-pepper-2:approve")?.text).toBe("pnpm test cart");
     expect(items.find((item) => item.id === "routine:failed")?.text).not.toContain("sk-fixturefixturefixture1234");
+    // What the tray answers through: the card's own request, and the routine
+    // to run again with the run that answers.
+    expect(items.map((item) => [item.id, item.requestId, item.routine])).toEqual([
+      ["discussion:d1", undefined, undefined],
+      ["routine:failed", undefined, { routineId: "routine-failed", runId: "failed" }],
+      ["routine:missed", undefined, { routineId: "routine-missed", runId: "missed" }],
+      ["card:t-cart-task:room-approve", "r2", undefined],
+      ["card:t-pepper-2:approve", "r1", undefined],
+      ["card:t-pepper:q-old", "q0", undefined],
+    ]);
   });
 
   it("leaves out a harness proposal, a settled card and a card whose bot is gone", () => {
@@ -152,7 +162,7 @@ describe("lead review (SV-12)", () => {
       ["lead_review:t-cart-task:lodash", "lead_review"],
     ].sort((a, b) => a[0].localeCompare(b[0])));
     const item = items.find((entry) => entry.kind === "lead_review")!;
-    expect(item).toMatchObject({ botId: "scout", blocking: true, link: "/room/room-cart/thread/t-cart-task",
+    expect(item).toMatchObject({ botId: "scout", blocking: true, link: "/room/room-cart/thread/t-cart-task", requestId: "r1",
       text: "Pepper is unsure and recommends denying it: a large new dependency" });
     expect(needsYouFor(PEER, items, new VisibleSet(bots, groups, { kind: "member", email: "ada@example.test" })).find((entry) => entry.id === item.id)).not.toHaveProperty("text");
 
@@ -230,6 +240,8 @@ describe("approvals a restart dropped", () => {
     const [item] = first.needsYou.list();
     expect(item).toMatchObject({ id: "card:t-pepper:lost", kind: "closed_by_restart", blocking: false, durable: false, read: "new", link: "/bot/pepper/thread/t-pepper" });
     expect(held(item!)).toBe(true);
+    // Its request did not survive: nothing to answer through.
+    expect(item).not.toHaveProperty("requestId");
 
     first.needsYou.setRead([item!.id], "seen");
     expect(first.needsYou.list()).toEqual([]);
