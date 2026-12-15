@@ -37,7 +37,7 @@ describe("headers", () => {
     expect(headerNameError("")).toBe("invalid");
   });
 
-  const base = { kind: "openai", displayName: "Mine", url: "https://x.test", auth: { scheme: "bearer" }, headers: [], listModels: true, models: [] };
+  const base = { kind: "chat-completions", displayName: "Mine", url: "https://x.test", auth: { scheme: "bearer" }, headers: [], listModels: true, models: [] };
 
   it("refuses a header value on two lines, a header given twice, or one that repeats the key's header", () => {
     expect(apiProviderInputSchema.safeParse({ ...base, headers: [{ name: "x-a", value: "one\r\nInjected: yes" }] }).success).toBe(false);

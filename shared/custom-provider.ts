@@ -7,7 +7,10 @@
 import { z } from "zod";
 import { PROVIDER_ICON_PRESETS } from "./provider-icon.ts";
 
-export const CUSTOM_PROVIDER_KINDS = ["openai", "anthropic", "acp"] as const;
+/** Named by the protocol each speaks, never by a vendor: `chat-completions`
+ * (the OpenAI-compatible chat completions API), `messages` (the
+ * Anthropic-compatible Messages API) and `acp` (the Agent Client Protocol). */
+export const CUSTOM_PROVIDER_KINDS = ["chat-completions", "messages", "acp"] as const;
 export type CustomProviderKind = (typeof CUSTOM_PROVIDER_KINDS)[number];
 export type CustomApiKind = Exclude<CustomProviderKind, "acp">;
 
@@ -126,7 +129,7 @@ const icon = z.object({ kind: z.literal("preset"), preset: z.enum(PROVIDER_ICON_
 const secret = z.string().max(8192).refine((value) => !/[\r\n]/.test(value), { message: "A key is one line." });
 
 export const apiProviderInputSchema = z.object({
-  kind: z.enum(["openai", "anthropic"]),
+  kind: z.enum(["chat-completions", "messages"]),
   displayName,
   icon: icon.optional(),
   url: z.string().trim().min(1).max(2048),

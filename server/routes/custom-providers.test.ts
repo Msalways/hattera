@@ -64,7 +64,7 @@ async function serve(options: { scopes?: string[]; blocked?: string | null } = {
 }
 
 const openai = (extra: Record<string, unknown> = {}) => ({
-  kind: "openai", displayName: "LAN llama", url: "https://llm.example.test/v1", key: "sk-one",
+  kind: "chat-completions", displayName: "LAN llama", url: "https://llm.example.test/v1", key: "sk-one",
   auth: { scheme: "bearer" }, headers: [{ name: "x-tenant", value: "team-a" }], listModels: false,
   models: [{ id: "llama-local", contextWindow: 131072, tools: true, images: false, price: { input: 0.2, output: 0.6 } }], ...extra,
 });
@@ -77,13 +77,13 @@ describe("Add provider routes", () => {
     expect(instanceRoutes.createCustomProvider.response.parse(created.body).instanceId).toMatch(/^custom-/);
     const id = created.body.instanceId as string;
     const entry = api.entries()[id]!;
-    expect(entry).toMatchObject({ driver: "openai-compat", customProvider: "openai", accountProfile: "isolated", access: "api", displayName: "LAN llama",
+    expect(entry).toMatchObject({ driver: "openai-compat", customProvider: "chat-completions", accountProfile: "isolated", access: "api", displayName: "LAN llama",
       environment: { [PROVIDER_KEY_ENV]: "sk-one", HATTERA_PROVIDER_HEADER_0: "team-a" } });
     // No secret in the settings, and none shown back.
     expect(JSON.stringify(entry.config)).not.toContain("sk-one");
     expect(JSON.stringify(entry.config)).not.toContain("team-a");
     const settings = customProviderSettings(entry)!;
-    expect(settings).toMatchObject({ kind: "openai", hasKey: true, headers: [{ name: "x-tenant", stored: true }], insecure: false });
+    expect(settings).toMatchObject({ kind: "chat-completions", hasKey: true, headers: [{ name: "x-tenant", stored: true }], insecure: false });
     expect(JSON.stringify(settings)).not.toContain("sk-one");
     expect(api.saved).toEqual([id]);
     // A second provider is a second instance.
@@ -98,7 +98,7 @@ describe("Add provider routes", () => {
     expect(edited.status).toBe(200);
     expect(api.entries()[id]).toMatchObject({ displayName: "Renamed", environment: { [PROVIDER_KEY_ENV]: "sk-one", HATTERA_PROVIDER_HEADER_0: "team-a", HATTERA_PROVIDER_HEADER_1: "2" } });
     expect((await api.call("PATCH", `/api/custom-providers/${id}`, openai({ headers: [{ name: "x-new" }] }))).body.error).toMatch(/Enter a value for header x-new/);
-    expect((await api.call("PATCH", `/api/custom-providers/${id}`, { ...openai(), kind: "anthropic" })).body.error).toMatch(/kind cannot change/);
+    expect((await api.call("PATCH", `/api/custom-providers/${id}`, { ...openai(), kind: "messages" })).body.error).toMatch(/kind cannot change/);
     expect((await api.call("PATCH", "/api/custom-providers/claude", openai())).status).toBe(404);
     const removed = await api.call("DELETE", `/api/custom-providers/${id}`);
     expect(removed.status).toBe(200);
@@ -137,12 +137,12 @@ describe("Add provider routes", () => {
     }));
     const api = await serve();
     const tested = await api.call("POST", "/api/custom-providers/test", { provider: openai({ allowInsecureHttp: true, url: `${upstream}/v1`, auth: { scheme: "header", header: "api-key" } }) });
-    expect(instanceRoutes.testCustomProvider.response.parse(tested.body)).toEqual({ result: { ok: true, kind: "openai", models: ["m-1", "m-2"], insecure: true } });
+    expect(instanceRoutes.testCustomProvider.response.parse(tested.body)).toEqual({ result: { ok: true, kind: "chat-completions", models: ["m-1", "m-2"], insecure: true } });
     expect(seen[0]!.headers).toMatchObject({ "api-key": "sk-one", "x-tenant": "team-a" });
     expect(seen[0]!.headers.authorization).toBeUndefined();
 
-    const gateway = { ...openai({ allowInsecureHttp: true, kind: "anthropic", url: `${upstream}/anthropic`, auth: { scheme: "header", header: "x-api-key" } }) };
-    expect((await api.call("POST", "/api/custom-providers/test", { provider: gateway })).body.result).toEqual({ ok: true, kind: "anthropic", models: ["claude-gw"], insecure: true });
+    const gateway = { ...openai({ allowInsecureHttp: true, kind: "messages", url: `${upstream}/anthropic`, auth: { scheme: "header", header: "x-api-key" } }) };
+    expect((await api.call("POST", "/api/custom-providers/test", { provider: gateway })).body.result).toEqual({ ok: true, kind: "messages", models: ["claude-gw"], insecure: true });
     expect(seen[1]!.headers).toMatchObject({ "x-api-key": "sk-one", "anthropic-version": "2023-06-01" });
 
     // A saved provider is tested with its stored key when the form leaves it out.

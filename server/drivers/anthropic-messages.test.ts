@@ -117,7 +117,7 @@ describe("a turn through a fake Anthropic-compatible gateway", () => {
       environment: { HATTERA_PROVIDER_KEY: "gateway-secret", HATTERA_PROVIDER_HEADER_0: "team-a" },
       config: OpenAICompatDriver.decodeConfig({
         url: `http://127.0.0.1:${address.port}/gw/v1`, apiKeyEnv: "HATTERA_PROVIDER_KEY", provider: "",
-        protocol: "anthropic", auth: { scheme: "header", header: "x-api-key" },
+        protocol: "messages", auth: { scheme: "header", header: "x-api-key" },
         headers: [{ name: "x-team", env: "HATTERA_PROVIDER_HEADER_0" }], listModels: true,
         ownerModels: [{ id: "claude-gateway", contextWindow: 200000, price: { input: 3, output: 15 } }],
       }),

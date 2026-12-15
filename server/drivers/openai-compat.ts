@@ -60,7 +60,7 @@ export interface OpenAICompatConfig {
   provider?: string;
   managedModels?: string[];
   /** An owner's own provider ("Add provider"): the API it speaks. */
-  protocol?: "openai" | "anthropic";
+  protocol?: "chat-completions" | "messages";
   /** How the key is sent; set only on an owner's own provider, which then
    * may run with no key at all. */
   auth?: ProviderAuth;
@@ -163,7 +163,7 @@ function decodeConfig(raw: unknown): OpenAICompatConfig {
 }
 
 function decodeOwnProvider(config: Record<string, unknown>): Pick<OpenAICompatConfig, "protocol" | "auth" | "headers" | "ownerModels" | "listModels"> {
-  if (config.protocol !== undefined && config.protocol !== "openai" && config.protocol !== "anthropic") throw new Error("protocol must be openai or anthropic");
+  if (config.protocol !== undefined && config.protocol !== "chat-completions" && config.protocol !== "messages") throw new Error("protocol must be chat-completions or messages");
   const auth = providerAuthSchema.safeParse(config.auth);
   if (!auth.success) throw new Error("Invalid provider authentication settings.");
   const headers = config.headers ?? [];
@@ -172,7 +172,7 @@ function decodeOwnProvider(config: Record<string, unknown>): Pick<OpenAICompatCo
   if (!models.success) throw new Error("Invalid provider models.");
   if (config.listModels !== undefined && typeof config.listModels !== "boolean") throw new Error("listModels must be a boolean");
   return {
-    protocol: config.protocol === "anthropic" ? "anthropic" : "openai",
+    protocol: config.protocol === "messages" ? "messages" : "chat-completions",
     auth: auth.data,
     headers: headers.map((header: { name: string; env: string }) => ({ name: header.name, env: header.env })),
     ownerModels: models.data,
@@ -229,7 +229,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       : undefined;
     // An owner's own provider: its headers, its models, no seeded rows.
     const own = config.auth !== undefined;
-    const anthropic = config.protocol === "anthropic";
+    const anthropic = config.protocol === "messages";
     const apiUrl = anthropic ? anthropicBaseUrl(config.url) : config.url;
     const headerSecrets = (config.headers ?? []).map((header) => ({ name: header.name, value: input.environment[header.env] ?? "" }));
     const requestHeaders: Record<string, string> | undefined = own ? {

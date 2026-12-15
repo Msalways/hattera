@@ -128,7 +128,7 @@ const instanceInfo: z.ZodType<InstanceInfo> = z.object({
 
 const savedProvider = z.object({ instanceId: z.string(), instances: z.array(instanceInfo) });
 const testResult: z.ZodType<CustomProviderTestResult> = z.union([
-  z.object({ ok: z.literal(true), kind: z.enum(["openai", "anthropic"]), models: z.array(z.string()), insecure: z.boolean() }),
+  z.object({ ok: z.literal(true), kind: z.enum(["chat-completions", "messages"]), models: z.array(z.string()), insecure: z.boolean() }),
   z.object({ ok: z.literal(true), kind: z.literal("acp"), agent: z.object({ name: z.string().nullable(), version: z.string().nullable() }),
     protocolVersion: z.number().nullable(), authMethods: z.array(z.string()) }),
   z.object({ ok: z.literal(false), error: z.string(), status: z.number().optional() }),

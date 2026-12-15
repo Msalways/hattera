@@ -22,13 +22,13 @@ it("creates own providers that are engines of their own, checked after saving, w
   const fixture = await launchVerificationServer(process.env, undefined, undefined, undefined, undefined, undefined, [], undefined, { routingSpine: true, enforcementAutoCheck: false });
   const api = fixtureApi(fixture.info.url);
   try {
-    const provider = (displayName: string) => ({ kind: "openai", displayName, url, allowInsecureHttp: true, key: "own-provider-secret",
+    const provider = (displayName: string) => ({ kind: "chat-completions", displayName, url, allowInsecureHttp: true, key: "own-provider-secret",
       auth: { scheme: "bearer" }, headers: [], listModels: true, models: [{ id: "lan-model", contextWindow: 8192, price: { input: 1, output: 2 } }] });
     const a = await api("POST", "/api/custom-providers", provider("Box A"));
     const b = await api("POST", "/api/custom-providers", provider("Box B"));
     const listed = (await api("GET", "/api/instances")).instances.find((entry: { instanceId: string }) => entry.instanceId === a.instanceId);
     expect(listed).toMatchObject({ displayName: "Box A", driverKind: "openai-compat", snapshot: { state: "available" },
-      accountProfile: { canAdd: false, removable: false }, customProvider: { kind: "openai", hasKey: true, insecure: true } });
+      accountProfile: { canAdd: false, removable: false }, customProvider: { kind: "chat-completions", hasKey: true, insecure: true } });
     expect(listed.models.options.map((option: { id: string }) => option.id)).toEqual(["lan-model"]);
     expect(JSON.stringify(await api("GET", "/api/instances"))).not.toContain("own-provider-secret");
     expect(JSON.parse(readFileSync(join(fixture.info.dataDir, "config.json"), "utf8")).instances[a.instanceId].environment.HATTERA_PROVIDER_KEY).toBe("own-provider-secret");

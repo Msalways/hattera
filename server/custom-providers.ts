@@ -147,7 +147,7 @@ export function customProviderSettings(entry: InstanceConfig): CustomProviderSet
       ...(config.version ? { version: config.version } : {}),
     };
   }
-  if (entry.customProvider !== "openai" && entry.customProvider !== "anthropic") return undefined;
+  if (entry.customProvider !== "chat-completions" && entry.customProvider !== "messages") return undefined;
   const headers: Array<{ name: string; env: string }> = Array.isArray(config.headers) ? config.headers : [];
   return {
     kind: entry.customProvider, displayName: entry.displayName ?? "", ...icon,
@@ -178,7 +178,7 @@ export async function testCustomProvider(input: CustomProviderInput, previous?: 
     const launch = await checkAcpLaunch({ command: config.cli, args: config.args ?? [], environment, cwd: config.workspace ?? options.cwd });
     return launch.ok ? { ok: true, kind: "acp", agent: launch.agent, protocolVersion: launch.protocolVersion, authMethods: launch.authMethods } : launch;
   }
-  const anthropic = input.kind === "anthropic";
+  const anthropic = input.kind === "messages";
   const key = environment[PROVIDER_KEY_ENV] ?? "";
   const headers: Record<string, string> = {
     ...Object.fromEntries((config.headers as Array<{ name: string; env: string }>).flatMap((header) => environment[header.env] ? [[header.name, environment[header.env]!]] : [])),
