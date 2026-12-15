@@ -114,6 +114,11 @@ export function hasDraft(store: Store, id: string): boolean {
   return getDraft(store, id).trim() !== "" || getDraftAttachments(store, id).length > 0;
 }
 
+/** The draft's words on one line, for a preview; "" when only files wait. */
+export function draftPreview(id: string): string {
+  return getDraft(getStore(), id).replace(/\s+/g, " ").trim();
+}
+
 /** hasDraft, kept current. */
 export function useHasDraft(id: string): boolean {
   const subscribe = useCallback((listener: () => void) => {

@@ -44,7 +44,8 @@ describe("the Draft mark", () => {
     expect(mark()).toBeNull();
     await act(async () => setDraft(localStorage, ID, "half a thought"));
     expect(mark()).toBe("Draft: ");
-    expect(host.textContent).toContain("All done.");
+    // the unsent words stand in for the last reply
+    expect(host.querySelector("[data-sidebar-draft]")!.parentElement!.textContent).toBe("Draft: half a thought");
     await act(async () => setDraft(localStorage, ID, "   "));
     expect(mark()).toBeNull();
   });
@@ -54,6 +55,8 @@ describe("the Draft mark", () => {
     expect(hasDraft(localStorage, ID)).toBe(true);
     await render(false);
     expect(mark()).toBe("Draft: ");
+    // only a file waits: the last reply stays the preview
+    expect(host.querySelector("[data-sidebar-draft]")!.parentElement!.textContent).toBe("Draft: All done.");
     await render(true);
     expect(mark()).toBeNull();
   });

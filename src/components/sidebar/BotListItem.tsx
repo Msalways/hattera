@@ -18,14 +18,15 @@ import { useLiveMedia } from "@/lib/live-call-media";
 import { liveBadgeFor } from "../LiveCallPill";
 import { BotThreadList } from "./BotThreadList";
 import { RecentConversations } from "./RecentConversations";
-import { useHasDraft } from "@/lib/drafts";
+import { draftPreview, useHasDraft } from "@/lib/drafts";
 import { type BotRowProps, useVisibleMessages } from "./botRow";
 import { lastTurnFailure, openBotContextMenu, preview } from "./shared";
 
 export const BotListItem = memo(function BotListItem(props: BotRowProps) {
   const { bot, selected, deleting, mascotMotion, reveal, pendingQueued, instances, liveCall, density, quiet, query, dispatch, onMenu } = props;
   const showThreads = useShowThreads();
-  const draft = useHasDraft(`bot:${bot.id}:${bot.threadId}`);
+  const draftId = `bot:${bot.id}:${bot.threadId}`;
+  const draft = useHasDraft(draftId);
   const liveMedia = useLiveMedia();
   const remoteClient = typeof window !== "undefined" && window.ogb?.remoteClient?.active === true;
   const [renaming, setRenaming] = useState(false);
@@ -73,6 +74,7 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
   const working = !waiting && (Boolean(bot.busy) || activityTasks.some((task) => task.busy || task.activity === "working"));
   const teammateWait = !waiting && !working && (Boolean(bot.waitingForTeammates) || activityTasks.some((task) => Boolean(task.waitingForTeammates)));
   const queued = activityTasks.some((task) => task.queued);
+  const showDraft = draft && !selected && !waiting && !teammateWait && !queued;
   const unread = botShowsUnread(bot);
   // this window, a phone or another window is on a Live call with the bot
   const onLiveCall = liveBadgeFor(bot.id, liveMedia, liveCall);
@@ -197,8 +199,10 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
               ) : (
                 <span dir="auto" className="truncate">
                   {/* Unsent words wait in this chat (C8); not while it is on screen. */}
-                  {draft && !selected && !waiting && !teammateWait && !queued && <span data-sidebar-draft="" className="font-medium text-accent-text">{t("sidebar.preview.draft")} </span>}
-                  {waiting ? t("sidebar.preview.waiting") : teammateWait ? t("sidebar.preview.waitingOnTeammate") : queued ? t("task.queued") : preview(bot, visible, instances)}
+                  {showDraft && <span data-sidebar-draft="" className="font-medium text-accent-text">{t("sidebar.preview.draft")} </span>}
+                  {waiting ? t("sidebar.preview.waiting") : teammateWait ? t("sidebar.preview.waitingOnTeammate") : queued ? t("task.queued")
+                    // the unsent words stand in for the last message, as chat apps do
+                    : showDraft ? draftPreview(draftId) || preview(bot, visible, instances) : preview(bot, visible, instances)}
                 </span>
               )}
             </span>
