@@ -48,7 +48,7 @@ const { ModelRoutingSettings } = await import("./ModelRoutingSettings");
 
 const entry = (overrides: Partial<PoolEntry> & Pick<PoolEntry, "instanceId" | "model">): PoolEntry => ({
   variant: "", vendor: "vendor-x", vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "price", check: false, status: "in_pool", place: "host",
-  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, ...overrides,
+  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, ...overrides,
 });
 const role = (overrides: Partial<RolePolicy> & Pick<RolePolicy, "roleId" | "defaultTier">): RolePolicy => ({
   writerClass: "none", allowedTiers: [overrides.defaultTier], highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...overrides,
@@ -326,6 +326,16 @@ describe("Model routing settings", () => {
     const last = q('[data-pool-auth-check="engine-1/model-priced"]')!;
     expect(last.textContent).toContain(`Last check ${new Date(at).toLocaleString()}: still refused (automatic)`);
     expect(last.querySelector('[title="Invalid API key"]')).not.toBeNull();
+  });
+
+  it("marks a model the owner admitted whose price left free, and Keep says the owner has seen it (model facts)", async () => {
+    pool.entries[0] = { ...pool.entries[0]!, priceChange: { from: "free", to: "metered", at: 1 } };
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    expect(poolRow("model-priced").querySelector("[data-pool-price-change]")?.textContent).toBe("Was free, now paid per token");
+    expect(poolRow("model-unpriced").querySelector("[data-pool-price-change]")).toBeNull();
+    expect(button(poolRow("model-unpriced"), "Keep")).toBeUndefined();
+    await click(button(poolRow("model-priced"), "Keep"));
+    expect(patches("/api/routing/pool")).toEqual([{ entries: [{ instanceId: "engine-1", model: "model-priced", variant: "", status: "in_pool" }] }]);
   });
 
   it("groups the pool by tier in the pool's order, with the suggestions to check first and marked", () => {

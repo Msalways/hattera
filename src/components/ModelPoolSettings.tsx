@@ -6,7 +6,9 @@
 // time or every one of an engine at once (with a confirmation); one with no
 // known price needs the owner's tier. Price never admits a model: "Admit
 // all" can also remember the step as an admission rule for that engine's new
-// models, and the rules are listed with Remove. Every name shown (engine, model, vendor) comes from the
+// models, and the rules are listed with Remove. An entry the owner admitted
+// whose price left free is marked with what it became, with Keep and Remove;
+// one a rule admitted goes back to the offered list on its own. Every name shown (engine, model, vendor) comes from the
 // routing and engine APIs; vendor suggestions are the vendors already in the
 // pool.
 import { useState, type ReactNode } from "react";
@@ -15,7 +17,7 @@ import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { cn } from "@/lib/cn";
-import type { AuthCheckOutcome, PoolAdmissionRule, PoolEntry, PoolEntryStatus, PoolPatch, PoolResponse, PoolTierBasis } from "../../shared/routing";
+import type { AuthCheckOutcome, PoolAdmissionRule, PoolEntry, PoolEntryStatus, PoolPatch, PoolPriceChange, PoolResponse, PoolTierBasis } from "../../shared/routing";
 import { Card } from "./SettingsPrimitives";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useAppSelector, shallowEqual } from "@/state/app-store";
@@ -58,6 +60,13 @@ const REMEMBER_KEYS: Record<RememberScope, LocaleKey> = {
 const REMEMBER_BODY_KEYS: Record<RememberScope, LocaleKey> = {
   all: "settings.routing.pool.admitAllBodyRuleAll",
   "free-listed": "settings.routing.pool.admitAllBodyRuleFreeListed",
+};
+
+const PRICE_CHANGE_KEYS: Record<PoolPriceChange["to"], LocaleKey> = {
+  metered: "settings.routing.pool.priceChange.metered",
+  subscription: "settings.routing.pool.priceChange.subscription",
+  unknown: "settings.routing.pool.priceChange.unknown",
+  gone: "settings.routing.pool.priceChange.gone",
 };
 
 const RULE_BASIS_KEYS: Record<NonNullable<PoolAdmissionRule["priceBasis"]>, LocaleKey> = {
@@ -462,6 +471,11 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
                                 {t("settings.routing.pool.needsAuth")}
                               </span>
                             )}
+                            {entry.priceChange && entry.status === "in_pool" && (
+                              <span data-pool-price-change={entry.priceChange.to} title={t("settings.routing.pool.priceChangeHint")} className="rounded bg-warning/15 px-1.5 text-warning">
+                                {t(PRICE_CHANGE_KEYS[entry.priceChange.to])}
+                              </span>
+                            )}
                             {entry.tierSource === "suggested" && entry.status === "in_pool" && (
                               <span title={entry.tierBasis === "owner" ? undefined : t(BASIS_KEYS[entry.tierBasis])}
                                 className={cn("rounded px-1.5", entry.check ? "bg-warning/15 text-warning" : "bg-control text-ink-secondary")}>
@@ -486,6 +500,10 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
                             {entry.check && entry.tier !== null && (
                               <button type="button" disabled={busy} onClick={() => void edit(entry, { tier: entry.tier! })}
                                 className="ui-button ui-button-sm rounded-lg">{t("settings.routing.pool.keepTier")}</button>
+                            )}
+                            {entry.priceChange && (
+                              <button type="button" disabled={busy} onClick={() => void edit(entry, { status: "in_pool" })}
+                                className="ui-button ui-button-sm rounded-lg">{t("settings.routing.pool.keepAfterPriceChange")}</button>
                             )}
                             <button type="button" disabled={busy} onClick={() => void edit(entry, { status: "removed_by_owner" })}
                               className="ui-button ui-button-sm rounded-lg">{t("settings.routing.pool.remove")}</button>
