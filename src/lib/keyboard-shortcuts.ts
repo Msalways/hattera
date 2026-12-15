@@ -69,6 +69,12 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
         winKeys: ["Ctrl", "Shift", "[ / ]"],
       },
       {
+        id: "sidebar-rows",
+        description: "Move between bots, rooms and threads in the sidebar (a row focused)",
+        macKeys: ["↑ / ↓"],
+        winKeys: ["↑ / ↓"],
+      },
+      {
         id: "find-conversation",
         description: "Find in conversation",
         macKeys: ["⌘", "F"],
