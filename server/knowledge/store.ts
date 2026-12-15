@@ -23,6 +23,7 @@ export type KnowledgeActor = "owner" | `system:${string}` | `bot:${string}` | `p
 export type EpisodeKind = "message" | "run_result" | "document" | "owner_edit" | "import" | "code_scan";
 export type EntityKind = "person" | "principal" | "project" | "component" | "file" | "symbol" | "feature" | "requirement" | "decision" | "place" | "org" | "topic";
 export type FactSensitivity = "normal" | "personal" | "health" | "secret-ref";
+export type ReviewKind = "accept_fact" | "merge_entities" | "conflict" | "stale_decision";
 
 export interface NewEpisode {
   kind: EpisodeKind;
@@ -108,6 +109,9 @@ export interface KnowledgeStore {
   /** Refuses an empty source list unless `actor` is the owner (K-1). */
   addFact(fact: NewFact, sources: readonly FactSource[], actor: KnowledgeActor): number;
   setStatus(factId: number, status: FactStatus, actor: KnowledgeActor, change?: StatusChange): void;
+  /** An open review item for the owner (K-06: merge_entities, conflict).
+   * The payload names records by id, never by their text. */
+  addReview(kind: ReviewKind, payload: Record<string, unknown>, actor: KnowledgeActor): number;
   /** Episodes and facts per scope, and facts per status. */
   counts(): KnowledgeCounts;
 }
@@ -226,6 +230,15 @@ export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => nu
           ...(status === "superseded" ? { supersededBy } : {}),
           ...(change.validTo !== undefined ? { validTo } : {}),
         });
+      });
+    },
+
+    addReview(kind, payload, actor) {
+      return inTransaction(db, () => {
+        const at = now();
+        const id = insert("INSERT INTO memory_review (kind, payload_json, created_at) VALUES (?, ?, ?)", kind, JSON.stringify(payload), at);
+        ledger(at, actor, "review.add", "review", id, { kind });
+        return id;
       });
     },
 

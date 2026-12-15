@@ -30,7 +30,9 @@ import { inTransaction } from "../routing/transaction.ts";
 import type { KnowledgeTrust } from "../../shared/knowledge.ts";
 import { extractionHead, extractionPrompt, parseAnswer, type AnswerFact, type PromptEntity, type PromptFact } from "./extract-prompt.ts";
 import { EXTRACTOR_VERSION, type KnowledgeJobs } from "./jobs.ts";
+import { applyDecisions, conflictPairs, conflictPrompt, parseDecisions, type ConflictReport } from "./conflicts.ts";
 import { factFingerprint, readPredicates } from "./predicates.ts";
+import { findEntity, isPrincipalName, resolveEntity } from "./resolve.ts";
 import { normaliseName, type EntityKind, type KnowledgeActor, type KnowledgeStore } from "./store.ts";
 
 export const EXTRACT_ACTOR: KnowledgeActor = "system:knowledge-extract";
@@ -46,6 +48,9 @@ export type RejectReason = "invalid" | "quote" | "predicate" | "never_infer" | "
 export interface ExtractionReport {
   accepted: number;
   rejected: Record<RejectReason, number>;
+  /** K-06: the change-over-time check ran for this extraction's facts. */
+  conflictsChecked?: boolean;
+  conflicts?: ConflictReport;
 }
 
 export interface ExtractionResult {
@@ -64,8 +69,9 @@ export class ExtractionConflictError extends Error {
 
 export interface ExtractDeps {
   db: DatabaseSync;
-  store: Pick<KnowledgeStore, "addEntity" | "addFact">;
-  /** The one model call, on the router's pick; resolves with its reply. */
+  store: Pick<KnowledgeStore, "addEntity" | "addFact" | "addReview" | "setStatus">;
+  /** A model call on the router's pick; resolves with its reply. A job makes
+   * at most two: the extraction, and the conflict check when one is due. */
   call(prompt: string): Promise<string>;
   now?: () => number;
 }
@@ -148,7 +154,6 @@ function localDate(value: string): number | null {
 }
 
 const objectText = (object: Accepted["object"]) => ("literal" in object ? object.literal : object.name);
-const isPrincipalName = (name: string) => name === "owner" || /^peer:.+/.test(name);
 
 export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: readonly number[]; jobId?: number }): Promise<ExtractionResult> {
   const { db } = deps;
@@ -157,7 +162,13 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
   const recorded = () => db.prepare("SELECT payload_hash, fact_ids_json, report_json FROM extraction_result WHERE idempotency_key = ?").get(key) as
     { payload_hash: string; fact_ids_json: string; report_json: string } | undefined;
   const before = recorded();
-  if (before) return { factIds: JSON.parse(before.fact_ids_json) as number[], report: JSON.parse(before.report_json) as ExtractionReport, replayed: true };
+  if (before) {
+    const factIds = JSON.parse(before.fact_ids_json) as number[];
+    const report = JSON.parse(before.report_json) as ExtractionReport;
+    // Stopped between the facts and their conflict check: finish that.
+    if (!report.conflictsChecked) await checkConflicts(deps, key, factIds, report);
+    return { factIds, report, replayed: true };
+  }
 
   const episodes = input.episodeIds.map((id) => {
     const row = db.prepare("SELECT id, principal, trust, scope, occurred_at, text FROM episode WHERE id = ?").get(id) as EpisodeRow | undefined;
@@ -226,28 +237,21 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     };
   }
 
-  function entityId(kind: string, name: string): number | null {
-    const normalised = normaliseName(name);
-    const row = db.prepare(`SELECT id FROM entity WHERE scope = ? AND kind = ? AND merged_into IS NULL
-      AND (normalised_name = ? OR id IN (SELECT entity_id FROM entity_alias WHERE normalised_alias = ?)) ORDER BY id LIMIT 1`).get(scope, kind, normalised, normalised) as { id: number } | undefined;
-    return row ? Number(row.id) : null;
-  }
-
-  function existing(kind: string, name: string, predicate: string, statement: string): boolean {
-    const subject = entityId(kind, name);
+  function existing(kind: EntityKind, name: string, predicate: string, statement: string): boolean {
+    const subject = findEntity(db, { kind, name, scope });
     if (subject === null) return false;
     const statements = db.prepare("SELECT statement FROM fact WHERE subject_entity_id = ? AND predicate = ? AND status IN ('proposed', 'active')").all(subject, predicate) as { statement: string }[];
     return statements.some((row) => normaliseName(row.statement) === normaliseName(statement));
   }
 
   const payload = createHash("sha256").update(JSON.stringify(accepted)).digest("hex");
-  return inTransaction(db, () => {
+  const committed = inTransaction(db, (): ExtractionResult => {
     const raced = recorded();
     if (raced) {
       if (raced.payload_hash !== payload) throw new ExtractionConflictError(key);
       return { factIds: JSON.parse(raced.fact_ids_json) as number[], report: JSON.parse(raced.report_json) as ExtractionReport, replayed: true };
     }
-    const entity = (kind: EntityKind, name: string) => entityId(kind, name) ?? deps.store.addEntity({ kind, name, scope }, EXTRACT_ACTOR);
+    const entity = (kind: EntityKind, name: string) => resolveEntity(db, deps.store, { kind, name, scope }, EXTRACT_ACTOR).id;
     const factIds = accepted.map((fact) => deps.store.addFact({
       subjectEntityId: entity(fact.subject.kind, fact.subject.name),
       predicate: fact.predicate,
@@ -259,6 +263,23 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     db.prepare("INSERT INTO extraction_result (idempotency_key, payload_hash, fact_ids_json, report_json, job_id, created_at) VALUES (?, ?, ?, ?, ?, ?)")
       .run(key, payload, JSON.stringify(factIds), JSON.stringify(report), input.jobId ?? null, now());
     return { factIds, report, replayed: false };
+  });
+  if (!committed.replayed) await checkConflicts(deps, key, committed.factIds, committed.report);
+  return committed;
+}
+
+/** K-06: one batched call decides the pairs where a new fact may change an
+ * active one (conflicts.ts); none is made when there is no such pair. The
+ * report records that the check ran, so a replay does not ask again. */
+async function checkConflicts(deps: ExtractDeps, key: string, factIds: readonly number[], report: ExtractionReport): Promise<void> {
+  const { db } = deps;
+  const now = deps.now ?? Date.now;
+  const pairs = conflictPairs(db, factIds);
+  const decisions = pairs.length ? parseDecisions(await deps.call(conflictPrompt(db, pairs)), pairs.length) : [];
+  inTransaction(db, () => {
+    if (pairs.length) report.conflicts = applyDecisions(db, deps.store, pairs, decisions, EXTRACT_ACTOR, now());
+    report.conflictsChecked = true;
+    db.prepare("UPDATE extraction_result SET report_json = ? WHERE idempotency_key = ?").run(JSON.stringify(report), key);
   });
 }
 

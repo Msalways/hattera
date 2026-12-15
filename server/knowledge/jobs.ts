@@ -54,6 +54,9 @@ export interface JobSpend {
   /** The model was not free (a paid or unknown price). */
   paid: boolean;
   routeDecisionId: string;
+  /** The engine reported no count: these are an estimate (counted all the
+   * same, so the cap holds). */
+  estimated?: boolean;
 }
 
 /** Thrown by `admitPaid` when today's paid tokens are spent: the job waits
@@ -212,6 +215,7 @@ export function createKnowledgeJobs(deps: KnowledgeJobsDeps): KnowledgeJobs {
       },
       spent(spend) {
         const at = now();
+        if (spend.estimated) log(`knowledge: job ${job.id} booked an estimate of ${spend.input + spend.output} tokens; the engine reported none`);
         db.prepare(`UPDATE knowledge_job SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ?, paid = max(paid, ?),
           spend_day = CASE WHEN ? = 1 THEN coalesce(spend_day, ?) ELSE spend_day END, route_decision_id = ?, updated_at = ? WHERE id = ?`)
           .run(Math.max(0, Math.round(spend.input)), Math.max(0, Math.round(spend.output)), spend.paid ? 1 : 0, spend.paid ? 1 : 0, localDay(at), spend.routeDecisionId, at, job.id);

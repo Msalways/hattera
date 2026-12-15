@@ -7701,14 +7701,15 @@ async function runKnowledgeExtraction(spine: RoutingSpine, context: ExtractConte
       botId: owner.botId, botName: owner.botName, threadId, instanceId: usage.instanceId, driverKind: usage.driverKind, model: usage.model,
       input: usage.input ?? 0, output: usage.output ?? 0, ...(usage.cachedInput !== undefined ? { cachedInput: usage.cachedInput } : {}),
       costUsd: usage.costUsd ?? null, trigger: { kind: "bot", botId: owner.botId },
-    }, reportedTokens(usage)),
+    }, !usage.estimated && reportedTokens(usage)),
   };
   await extractEpisodes({
     db: spine.hdb.db, store: spine.knowledge,
     call: async (prompt) => (await knowledgeText(route, {
       jobId: String(job.id), prompt,
       admit: (paid) => { if (paid) context.admitPaid(); },
-      onUsage: (usage) => context.spent({ input: usage.input ?? 0, output: usage.output ?? 0, paid: usage.paid, routeDecisionId: usage.routeDecisionId }),
+      onUsage: (usage) => context.spent({ input: usage.input ?? 0, output: usage.output ?? 0, paid: usage.paid, routeDecisionId: usage.routeDecisionId,
+        ...(usage.estimated ? { estimated: true } : {}) }),
     })).text,
   }, { episodeIds: job.episodeIds, jobId: job.id });
 }
