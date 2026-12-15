@@ -222,6 +222,7 @@ import {
   modelCatalogRefreshSetting,
   taskThreadsEnabled,
   knowledgeEnabled,
+  knowledgeMemorySwitched,
   knowledgeDailyTokens,
   legacyBotLockEnabled,
   EVENTS_DIR,
@@ -754,6 +755,8 @@ import { createRoutingHealthRoutes } from "./routes/routing-health.ts";
 import { createKnowledgeStatusRoutes } from "./routes/knowledge-status.ts";
 import { createKnowledgeIntake, type KnowledgeTurn } from "./knowledge/episodes.ts";
 import { createKnowledgeJobs } from "./knowledge/jobs.ts";
+import { turnAudience } from "./knowledge/audience.ts";
+import { conversationRole, createPinnedMemory, withPinnedCore, type PinnedCore } from "./knowledge/pinned.ts";
 import { importLegacyMemory, importLegacyMemoryOnce, type LegacyImportReport, type LegacySources } from "./knowledge/import-legacy.ts";
 import { recordSpineFailure, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
@@ -4650,7 +4653,8 @@ function previewSystemPrompt(bot: BotRecord) {
     browserOn: browserOnFor(bot, caps),
   });
   const privateWorkspace = instance && supportsWorkspaceFiles(instance.driverKind);
-  const built = buildSystemPrompt(persona, bot.soul ?? "", [
+  const pinnedCore = pinnedCoreFor(bot.id, botMainThread(bot.id), bot.modelSelection.instanceId, { fresh: false, peek: true });
+  const built = buildSystemPrompt(persona, bot.soul ?? "", withPinnedCore([
     { id: "user-profile", label: "About the user", text: userProfileSystemPrompt(cfg.profile) },
     {
       id: "setup",
@@ -4681,7 +4685,7 @@ function previewSystemPrompt(bot: BotRecord) {
     teamAvailabilityPart(agentsMounted && coordination ? peers : []),
     { id: "memory", label: "Memory", text: memorySystemPrompt(bot.id, { managedWrites: agentsMounted, fileTools: Boolean(privateWorkspace), enabled: bot.memoryEnabled !== false }) },
     { id: "skills", label: "Skills index", text: privateWorkspace ? skillsSystemPrompt(bot.id, skillsLibraryEnabled(cfg) ? bot.assignedSkills : undefined) : "" },
-  ]);
+  ], pinnedCore));
   const totalBytes = built.sections.reduce((n, s) => n + s.bytes, 0);
   return {
     sections: built.sections,
@@ -7672,6 +7676,25 @@ const knowledgeJobs = knowledgeSpine?.knowledge
 const knowledgeIntake = knowledgeJobs && knowledgeSpine?.knowledge
   ? createKnowledgeIntake({ db: knowledgeSpine.hdb.db, store: knowledgeSpine.knowledge, jobs: knowledgeJobs, quietMs: () => captureQuietMs(cfg), log: (line) => console.log(line) })
   : null;
+
+// K-11: after the owner's switch (features.knowledgeMemory) the pinned core,
+// frozen per session, takes the place of "About the user" and MEMORY.md in
+// the three prompts that carried them (server/knowledge/pinned.ts). A
+// session is a bot in a thread on one engine; a rewind or a compaction
+// starts the next one. Before the switch this returns null and every prompt
+// is v1's, byte for byte.
+const pinnedMemory = knowledgeSpine?.knowledge ? createPinnedMemory(knowledgeSpine.hdb.db) : null;
+function pinnedCoreFor(botId: string, threadId: string | undefined, instanceId: string, options: { fresh: boolean; peek?: boolean }): PinnedCore | null {
+  if (!pinnedMemory || !knowledgeSpine || !knowledgeMemorySwitched(cfg)) return null;
+  // People's lines only, as for a delegation's audience (K-09). A bot with
+  // no conversation yet (the inspector's preview) is the owner's.
+  const audience = turnAudience(threadId === undefined ? [] : store.messagesFor(threadId).filter((message) => message.role === "user" && !message.peerAsk)
+    .map((message) => (message.sender ? message.sender.id ?? "" : null)));
+  const session = { key: `${botId}/${threadId}/${instanceId}`, fresh: options.fresh, role: conversationRole(knowledgeSpine.hdb.db, botId), audience };
+  return options.peek ? pinnedMemory.peek(session) : pinnedMemory.sessionCore(session);
+}
+/** The one `memory_changed` line a session is owed, "" when none (KS8). */
+const pinnedDelta = (core: PinnedCore | null) => (core && pinnedMemory ? pinnedMemory.delta(core.sessionId) : "");
 
 /** A finished turn as knowledge reads it: the person's message and the
  * bot's reply with their ids, times and sender, or null when the reply is
@@ -13119,7 +13142,8 @@ async function startTurn(
         coordinationNode.parentId ? roomHandoffs.nodes.get(coordinationNode.parentId) : undefined))) {
         throw new DirectTurnSetupCancelled("Coordination access changed before dispatch");
       }
-      const prompt = buildSystemPrompt(persona, liveBot?.soul ?? bot.soul ?? "", [
+      const pinnedCore = pinnedCoreFor(bot.id, threadId, instanceId, { fresh: rewound || contextReset });
+      const prompt = buildSystemPrompt(persona, liveBot?.soul ?? bot.soul ?? "", withPinnedCore([
         { id: "user-profile", label: "About the user", text: userProfileSystemPrompt(cfg.profile) },
         // first after the soul: the block names agent tools, so it only goes
         // to a turn whose engine actually mounted them (setupMode is already
@@ -13161,7 +13185,10 @@ async function startTurn(
         { id: "playbooks", label: "Playbooks", text: packagePlaybooks },
         { id: "webhook", label: "Webhook provenance", text: opts?.automationSource === "webhook" ? WEBHOOK_PROMPT : "" },
         { id: "mentions", label: "Mentions", text: boundedCoordination && tagged.length ? `The user named these existing teammates: ${tagged.map(b => `${peerName(b.name)} (${b.id})`).join(", ")}. Use coordinate_bots when their contribution is needed; do not substitute native helper agents for these bots.` : mentionPrompt(tagged) },
-      ]);
+      ], pinnedCore));
+      // A pinned change mid-session rides in front of this turn's message,
+      // never in the frozen prefix (K-11, KS8).
+      const memoryChanged = pinnedDelta(pinnedCore);
       turnPromptBytes.set(threadId, { stable: Buffer.byteLength(prompt.stable), volatile: Buffer.byteLength(prompt.volatile) });
       // Automatic recall rides in front of THIS turn's message, never in the
       // system prompt: the volatile half is re-sent whole whenever any part of
@@ -13201,7 +13228,7 @@ async function startTurn(
         botId: bot.id,
         startupRecovery: cfg.automaticRecovery?.enabled === true && !spineSelectsTurn(bot.id, threadId) &&
           (opts?.automaticRecoveryIndex ?? 0) < ((liveBot ?? bot).fallback?.length || (cfg.automaticRecovery.backup ? 1 : 0)),
-        text: withTurnClock(clock, withRecalled(recalled, dispatchContext.turnText)),
+        text: withTurnClock(clock, withRecalled(memoryChanged, withRecalled(recalled, dispatchContext.turnText))),
         ...(recalled ? { recalled } : {}),
         images: turnImages,
         approvalMode: approvalModeForTurn(bot, commsDepth > 0, threadId),
@@ -15739,7 +15766,9 @@ async function runGroupMemberTurn(
       });
     }
   }
-  const roomSystem = buildSystemPrompt(system, store.bot(bot.id)?.soul ?? bot.soul ?? "", [
+  // A room's session is its own: the room thread on this member's engine.
+  const roomPinnedCore = pinnedCoreFor(bot.id, threadId, instance.instanceId, { fresh: false });
+  const roomSystem = buildSystemPrompt(system, store.bot(bot.id)?.soul ?? bot.soul ?? "", withPinnedCore([
     { id: "user-profile", label: "About the user", text: userProfileSystemPrompt(cfg.profile) },
     { id: "files", label: "File locations", text: workspace ? workspaceLocationsPrompt(bot.id, cwd, readyBot.cwd, { attachFile: Boolean(integrations.agents) && !CLOUD_HOME && !HOSTED_WORKSPACE }) : "" },
     { id: "mcp", label: "MCP servers", text: customMcpPrompt(Object.keys(integrations.custom ?? {})) },
@@ -15765,7 +15794,7 @@ async function runGroupMemberTurn(
     { id: "skills", label: "Skills index", text: workspace ? skillsSystemPrompt(bot.id, skillsLibraryEnabled(cfg) ? (store.bot(bot.id)?.assignedSkills ?? bot.assignedSkills) : undefined) : "" },
     { id: "skill-instructions", label: "Skill instructions", text: renderSkillInstructions(selectedSkills, { includeRoot: Boolean(workspace) }) },
     { id: "playbooks", label: "Playbooks", text: installedPlaybookInstructions(turnContext.skillInput ?? text, bot.playbooks) },
-  ]);
+  ], roomPinnedCore));
 
   // The engines read at start is part of setup (it learns what this engine
   // supports): wait for it before the claim below.
@@ -15921,6 +15950,7 @@ async function runGroupMemberTurn(
     // notes only in a room: a private chat reaches a room through the
     // explicit, disclosed session_search, never automatically
     const roomRecalled = cardContinuation ? "" : autoRecallPrompt(bot, threadId, resolvedLatestImages.text, { conversations: false, userName });
+    const roomMemoryChanged = pinnedDelta(roomPinnedCore);
     // The permission requests this turn raises are judged at the level it
     // was sent with, a Chief's delegated level included (request.opened).
     const turnApprovalMode = roomTurnApprovalMode(readyBot, threadId, orchestration, preparedSelection);
@@ -15929,7 +15959,7 @@ async function runGroupMemberTurn(
         threadId,
         ...(roomSessionKey ? { sessionKey: roomSessionKey } : {}),
         botId: readyBot.id,
-        text: withTurnClock(turnClockLine(Date.now(), hostTimeZone()), withRecalled(roomRecalled, text)),
+        text: withTurnClock(turnClockLine(Date.now(), hostTimeZone()), withRecalled(roomMemoryChanged, withRecalled(roomRecalled, text))),
         ...(roomRecalled ? { recalled: roomRecalled } : {}),
         images: turnImages,
         approvalMode: turnApprovalMode,

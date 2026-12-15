@@ -103,6 +103,8 @@ export const CUT_MIN_GAP = 0.5;
 export const CHANGE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 /** Rows the entity walk may visit; it stops early on a hub. */
 const WALK_ROW_CAP = 2000;
+/** Facts the pinned core considers at most (K-11). */
+const PINNED_CANDIDATE_LIMIT = 500;
 /** Merge chains longer than this are not followed. */
 const MERGE_DEPTH_CAP = 8;
 const MAX_QUERY_TERMS = 32;
@@ -400,6 +402,30 @@ function toPackFact(db: DatabaseSync, visible: Visibility, row: FactRow): PackFa
     unconfirmed: row.status === "proposed", was: wasValue(db, visible, row), conflict: inConflict(db, visible, row.id),
     entity: rootEntity(db, row.subject_entity_id),
   };
+}
+
+export interface PinnedFact {
+  fact: PackFact;
+  pinned: boolean;
+  sensitivity: string;
+}
+
+/** The pinned core's candidates (K-11): active facts visible to the run in
+ * the given scope patterns (a role's pinned scopes, inside its searchable
+ * ones), best first: facts pinned by the owner, then health and safety,
+ * then confirmed, then newer, then by id. Proposed facts never enter a
+ * frozen prefix. Same visibility filter as retrieve(), inside the query. */
+export function pinnedFacts(db: DatabaseSync, run: RetrievalRun, patterns: readonly string[]): PinnedFact[] {
+  const searchable = visibilityOf(db, run);
+  const visible = { ...searchable, scopes: searchable.scopes.filter((scope) => patterns.some((pattern) => matchesPattern(scope, pattern))) };
+  if (visible.scopes.length === 0) return [];
+  const rows = visibleQuery(db, visible, `
+    SELECT f.id, f.subject_entity_id, f.object_entity_id, f.statement, f.scope, f.valid_from, f.recorded_at, f.status, f.pinned, f.trust,
+      f.sensitivity, 1 AS confirmed, NULL AS indexed
+    FROM fact f WHERE f.status = 'active' AND ${visibleFact("f")}
+    ORDER BY f.pinned DESC, (f.sensitivity = 'health') DESC, (f.trust = 'owner') DESC, coalesce(f.valid_from, f.recorded_at) DESC, f.id
+    LIMIT ${PINNED_CANDIDATE_LIMIT}`).all() as unknown as (FactRow & { sensitivity: string })[];
+  return rows.map((row) => ({ fact: toPackFact(db, visible, row), pinned: row.pinned === 1, sensitivity: row.sensitivity }));
 }
 
 /** Share of the query's content words a candidate covers: its indexed text

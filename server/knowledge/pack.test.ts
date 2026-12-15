@@ -1,7 +1,7 @@
 // K-07: packing a slice under the token budget (pure, no database).
 import { describe, expect, it } from "vitest";
 
-import { estimateTokens, OLD_NOTE_MAX_CHARS, packItems, renderEpisode, roundRobin, type PackFact } from "./pack.ts";
+import { estimateTokens, OLD_NOTE_MAX_CHARS, packItems, renderEpisode, renderFact, roundRobin, type PackFact } from "./pack.ts";
 
 const fact = (id: number, entity: number, statement = `Fact number ${id} about entity ${entity} with a few more words.`): PackFact => ({
   kind: "fact", id, date: Date.UTC(2026, 10, 2), scope: "project:p1", statement, unconfirmed: false, was: null, conflict: false,
@@ -29,6 +29,11 @@ describe("packItems (K-07)", () => {
   it("renders marks for an unconfirmed fact, a change and a conflict on the one line", () => {
     const packed = packItems([{ ...fact(3, 7, "The owner lives in Porto."), unconfirmed: true, was: { value: "Lisbon", until: Date.UTC(2026, 11, 1) }, conflict: true }], { maxFacts: 1, maxTokens: 100 });
     expect(packed.lines).toEqual(["[f:3] 2026-11-02 project:p1: The owner lives in Porto. (unconfirmed) (was: Lisbon until 2026-12-01) (conflict)"]);
+  });
+
+  it("labels a peer's fact as the peer's, and takes a session short id", () => {
+    const line = renderFact({ ...fact(5, 7, "Kim prefers async reviews."), scope: "peer:p1" }, "f2");
+    expect(line).toBe("[f2] 2026-11-02 peer:p1 (the peer's, not the owner's): Kim prefers async reviews.");
   });
 
   it("cuts a long old note and marks the cut", () => {

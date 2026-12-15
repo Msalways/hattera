@@ -357,6 +357,11 @@ const featureConfigSchema = z.object({
    * Off by default; effective only while routingSpine is on. See
    * knowledgeEnabled. */
   knowledge: z.boolean().optional(),
+  /** The owner's one switch from v1 memory (knowledge-slices owner question
+   * 2): on, every bot's "About the user" and MEMORY.md give way to the
+   * pinned core (K-11). Off by default; effective only with knowledge on.
+   * See knowledgeMemorySwitched. */
+  knowledgeMemory: z.boolean().optional(),
   /** Model facts rule 5: the routing spine checks each engine's per-call
    * permission enforcement by itself, at startup and when an engine is set
    * up or changes version (one short model turn per engine version). On
@@ -710,7 +715,7 @@ export interface AppConfig {
    * seats shared by all conversations, with per-thread affinity (#1654). */
   localVm?: { mode?: "shared" | "per-bot" | "pool"; maxInstances?: number; idleTimeoutMinutes?: number };
   /** Opt-in product experiments. Every flag defaults to disabled. */
-  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; taskThreads?: boolean; knowledge?: boolean; enforcementAutoCheck?: boolean; authAutoCheck?: boolean; modelCatalogRefresh?: boolean; legacyBotLock?: boolean };
+  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; taskThreads?: boolean; knowledge?: boolean; knowledgeMemory?: boolean; enforcementAutoCheck?: boolean; authAutoCheck?: boolean; modelCatalogRefresh?: boolean; legacyBotLock?: boolean };
   /** First-run progress; see onboardingConfigSchema. */
   onboarding?: { completedAt?: string; version?: number; outcome?: "finished" | "skipped"; reelSeen?: boolean; hintsSeen?: string[]; firstTurnAt?: string };
   /** Named browser sessions any bot can be pointed at. */
@@ -1041,6 +1046,13 @@ export function taskThreadsEnabled(cfg: AppConfig): boolean {
  * nothing reads the knowledge tables and v1 memory works as before. */
 export function knowledgeEnabled(cfg: AppConfig): boolean {
   return routingSpineEnabled(cfg) && cfg.features?.knowledge === true;
+}
+
+/** The owner's switch from v1 memory (`features.knowledgeMemory`, owner
+ * question 2): the pinned core replaces "About the user" and MEMORY.md in
+ * every bot's prompt. Only with knowledge on; off, v1's prompt is unchanged. */
+export function knowledgeMemorySwitched(cfg: AppConfig): boolean {
+  return knowledgeEnabled(cfg) && cfg.features?.knowledgeMemory === true;
 }
 
 /** The P1-22 fallback flag (`{"features": {"legacyBotLock": true}}`), kept
