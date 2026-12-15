@@ -20,7 +20,7 @@ import { useCaptionChrome } from "@/components/DesktopCapabilities";
 import { ComputerPanel, RemoteDesktopPanel } from "@/components/lazy-screens";
 import { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from "@/components/computer-panel/panel-types";
 import { usePanelResize } from "@/components/computer-panel/usePanelResize";
-import { panelStripTabs, panelTabsFor, type PanelTab } from "@/lib/right-panel";
+import { panelTabsFor, type PanelTab } from "@/lib/right-panel";
 import { useThreadChanges } from "@/state/changes";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
@@ -49,13 +49,12 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace }: {
   const { dispatch } = useStoreActions();
   const storedTab = useAppSelector((state) => state.panelTab);
   // Code mode (UI-21) adds Terminal; until then every panel is a Personal
-  // one, and a URL naming it opens Details. Changes shows in the strip for
-  // a project folder, or while it is open (it then says why it is empty).
+  // one, and a URL naming it opens Details. Changes is always there (P4):
+  // without a project folder it says why it is empty and what to do.
   const personal = panelTabsFor("personal");
   const tab = personal.includes(storedTab) ? storedTab : personal[0]!;
   const changes = useThreadChanges(bot.threadId);
-  const tracked = changes.state.status === "ready" && changes.state.changes.tracked;
-  const tabs = panelStripTabs("personal", tab, tracked);
+  const tabs = personal;
   const { padClass, dragProps } = useCaptionChrome();
   const { panelWidth, onResizeStart, onResizeMove, onResizeEnd, separatorRef, separatorWidth, onSeparatorKeyDown } = usePanelResize();
   const id = useId();

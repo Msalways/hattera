@@ -40,9 +40,9 @@ function render(state: Partial<AppState>, remoteClient = false) {
 const tabsIn = (html: string) => [...html.matchAll(/data-panel-tab="(\w+)"/g)].map(([, tab]) => tab);
 
 describe("right panel", () => {
-  it("shows Details, Library and Computer, Details first", () => {
+  it("shows Details, Library, Computer and Changes, Details first", () => {
     const { html } = render({ panelTab: "details" });
-    expect(tabsIn(html)).toEqual(["details", "library", "computer"]);
+    expect(tabsIn(html)).toEqual(["details", "library", "computer", "changes"]);
     expect(html).toContain('role="tablist"');
     expect(html).toMatch(/aria-selected="true"[^>]*data-panel-tab="details"/);
     expect(html).toContain("details body");
@@ -54,15 +54,12 @@ describe("right panel", () => {
     expect(render({ panelTab: "computer" }, true).html).toContain("remote computer body");
   });
 
-  it("shows Changes fourth for a thread in a project folder, and hides it otherwise unless it is open", () => {
-    changes.tracked = true;
-    expect(tabsIn(render({ panelTab: "details" }).html)).toEqual(["details", "library", "computer", "changes"]);
-    changes.tracked = false;
-    expect(tabsIn(render({ panelTab: "details" }).html)).toEqual(["details", "library", "computer"]);
-    // Cmd 4 or an edit's View opened it: it shows, and its body says why it is empty.
-    const opened = render({ panelTab: "changes" }).html;
-    expect(tabsIn(opened)).toEqual(["details", "library", "computer", "changes"]);
-    expect(opened).toContain("changes body");
+  it("always shows Changes fourth; without a project folder its body says why it is empty (P4)", () => {
+    for (const tracked of [true, false]) {
+      changes.tracked = tracked;
+      expect(tabsIn(render({ panelTab: "details" }).html)).toEqual(["details", "library", "computer", "changes"]);
+    }
+    expect(render({ panelTab: "changes" }).html).toContain("changes body");
   });
 
   it("opens Details for a Code mode tab while every panel is a Personal one", () => {
