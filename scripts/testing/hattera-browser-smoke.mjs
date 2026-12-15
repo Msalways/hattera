@@ -476,12 +476,13 @@ try {
     const feedback = await evaluate('document.querySelector("[data-engine-card=cline] [data-engine-runtime-removal]")?.innerText');
     throw new Error(`Uninstall did not remove software and preserve the account: ${JSON.stringify(afterRemoval)}; feedback: ${feedback}`);
   }
+  // Settings is a route (?settings=<section>, src/lib/router/routes.ts), so
+  // the reload reopens it where it was. Opening it again from the menu would
+  // toggle it closed.
+  if (!(await evaluate('new URLSearchParams(location.search).has("settings")'))) throw new Error('Open Settings is missing from the address bar');
   await send('Page.reload');
   await until(() => evaluate('!!document.querySelector("[data-sidebar] button[aria-haspopup=menu]")'), 15_000, 'chat after reload');
-  await evaluate('Array.from(document.querySelectorAll("[data-sidebar] button[aria-haspopup=menu]")).at(-1).click()');
-  await until(() => evaluate('!!document.querySelector("[data-menu-key=settings]")'), 10_000, 'Settings menu after reload');
-  await evaluate('document.querySelector("[data-menu-key=settings]").click()');
-  await until(() => evaluate('!!document.querySelector("[data-settings-page=ai]")'), 10_000, 'Settings after reload');
+  await until(() => evaluate('!!document.querySelector("[role=dialog] [data-settings-page=ai]")'), 10_000, 'Settings after reload');
   await evaluate('document.querySelector("[data-settings-page=ai]").click()');
   await until(() => evaluate('!!document.querySelector("[data-engine-card=cline]")'), 15_000, 'provider card after reload');
   if (!await evaluate('document.querySelector("[data-engine-card=cline]").innerText.includes("Removed")')) throw new Error('Removed state was lost on reload');
