@@ -17,6 +17,7 @@ import { SidebarBotActivity, sidebarBotActivityTasks } from "../SidebarBotActivi
 import { useLiveMedia } from "@/lib/live-call-media";
 import { liveBadgeFor } from "../LiveCallPill";
 import { BotThreadList } from "./BotThreadList";
+import { RecentConversations } from "./RecentConversations";
 import { type BotRowProps, useVisibleMessages } from "./botRow";
 import { lastTurnFailure, openBotContextMenu, preview } from "./shared";
 
@@ -279,6 +280,7 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
       // ("Reading a file"), for the open thread's row while it works
       activityLabel={liveActivityLabel(last)}
       query={bot.name.toLowerCase().includes(query.toLowerCase()) || bot.title.toLowerCase().includes(query.toLowerCase()) ? "" : query} />}
+    {!showThreads && selected && !iconOnly && !renaming && <RecentConversations bot={bot} dispatch={dispatch} />}
     {!expanded && <SidebarBotActivity bot={bot} rowThreadId={selected ? bot.threadId : botOpensTo(bot, showThreads)} density={density} pendingQueued={pendingQueued} dispatch={dispatch} />}
     {showThreads && creatingProject && <BotProjectDialog bot={bot} onClose={() => setCreatingProject(false)} />}
     </>

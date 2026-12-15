@@ -4,9 +4,8 @@
 // new (a bot, a group chat) sit on top, so the panel is never a dead end.
 import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { Plus, Users, X } from "lucide-react";
-import { openBot, useStore, type Bot } from "@/state/store";
+import { useStore, type Bot } from "@/state/store";
 import { rankByName } from "@/lib/palette-rank";
-import { useShowThreads } from "@/lib/thread-preferences";
 import { usePopoverDismiss } from "@/hooks/use-popover-dismiss";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
@@ -69,7 +68,6 @@ export function SidebarNewChatPanel({
   style?: CSSProperties;
 }) {
   const { state, dispatch } = useStore();
-  const showThreads = useShowThreads();
   const [query, setQuery] = useState("");
   // the first bot, not "Create new bot": Enter right away should start a chat
   const [cursor, setCursor] = useState(ACTION_COUNT);
@@ -113,12 +111,12 @@ export function SidebarNewChatPanel({
   // A filter that matches no bot leaves nothing selected, so Enter on a typo
   // never falls through to one of the create actions.
   const selected = cursor < actions.length ? cursor : bots.length ? Math.min(cursor, count - 1) : -1;
-  const rowLabel = showThreads ? t("sidebar.newChat.start") : t("sidebar.newChat.open");
+  const rowLabel = t("sidebar.newChat.start");
 
+  // New chat is a new conversation with that bot, threads shown or not
+  // (SB1): the earlier ones stay a click away under the bot's row.
   const start = (bot: Bot) => {
-    // With threads hidden a bot is one conversation, so it opens that one.
-    if (showThreads) dispatch({ type: "newTask", botId: bot.id });
-    else openBot(dispatch, bot, false);
+    dispatch({ type: "newTask", botId: bot.id });
     onClose();
   };
   const activate = (index: number) => {
