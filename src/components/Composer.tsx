@@ -1019,18 +1019,6 @@ export function Composer({
             />
           </div>
         )}
-        <ComposerAttachments
-          items={attachments}
-          onAdd={addAttachments}
-          onRemove={removeAttachment}
-          onChangeCitation={(citation: CitationAttachment) => editAttachments((current) => current.map((attachment) => attachment.id === citation.id ? citation : attachment))}
-          onDisplayInChatBox={displayPasteInChatBox}
-          allowImages={engineSupportsImages}
-          notice={attachmentNotice}
-          onNotice={setAttachmentNotice}
-          onPendingChange={(pending) => changeDraftAttachmentPending(draftId, pending)}
-          uploadImage={uploadImage}
-        />
         <QueuedComposerMessages
           items={queuedMessages}
           onSteer={canSteerQueued ? steerQueued : undefined}
@@ -1064,6 +1052,18 @@ export function Composer({
         {modeBot && approvalEngine && !remoteClient && (
           <ApprovalLevelNotice threadId={modeBot.threadId} busy={Boolean(modeBot.busy)} savedMode={approvalModeFor(modeBot)} />
         )}
+          <ComposerAttachments
+            items={attachments}
+            onAdd={addAttachments}
+            onRemove={removeAttachment}
+            onChangeCitation={(citation: CitationAttachment) => editAttachments((current) => current.map((attachment) => attachment.id === citation.id ? citation : attachment))}
+            onDisplayInChatBox={displayPasteInChatBox}
+            allowImages={engineSupportsImages}
+            notice={attachmentNotice}
+            onNotice={setAttachmentNotice}
+            onPendingChange={(pending) => changeDraftAttachmentPending(draftId, pending)}
+            uploadImage={uploadImage}
+          />
         <div data-composer-row className="flex flex-col gap-1">
           <input
             ref={fileInput}
