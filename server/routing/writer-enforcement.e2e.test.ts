@@ -11,6 +11,8 @@
 //   route_preview and in delegate; a reader (verifier) may run on them.
 // - The run's approval mode reaches the router on every delegate path: the
 //   recorded decision carries it, and route_preview applies it.
+// - Needs you names the engines the check keeps out (setup items), and an
+//   engine the owner vouches for leaves it.
 // - A Chief on Approve for me hands that level to its builder's run (on the
 //   fake Claude with native permission modes): reads and edits in the
 //   builder's folder run without a card, and a hard stop (git push) still
@@ -328,5 +330,20 @@ posixOnly("writer code roles only go to engines with per-call enforcement (P2-23
     await expect.poll(async () => (await messages(run.threadId)).filter((m) => m.role === "bot" && m.kind === "text").map((m) => m.text as string).join("\n"), { timeout: 30_000 })
       .toContain("Read ran unasked in auto mode; Edit ran unasked in auto mode; Bash ask denied in auto mode");
   }, 120_000);
+
+  it("Needs you tells the owner which engines a permission check keeps out, and drops one the owner vouches for", async () => {
+    const setup = async () => ((await api("GET", "/api/needs-you")).body.items as any[]).filter((item) => item.kind === "permission_check");
+    const items = await setup();
+    expect(items.map((item) => [item.subject.instanceId, item.subject.check, item.botId, item.where, item.link]).sort()).toEqual([
+      ["opencode", "error", undefined, null, "/?settings=routing#routing-enforcement-opencode"],
+      ["pi", "fail", undefined, null, "/?settings=routing#routing-enforcement-pi"],
+    ]);
+    const pi = items.find((item) => item.subject.instanceId === "pi")!;
+    // The owner vouches for pi: its item leaves; taking that back brings the same one back.
+    expect((await api("PUT", "/api/routing/enforcement/pi/override", { enforces: true })).status).toBe(200);
+    expect((await setup()).map((item) => item.subject.instanceId)).toEqual(["opencode"]);
+    expect((await api("PUT", "/api/routing/enforcement/pi/override", { enforces: null })).status).toBe(200);
+    expect((await setup()).map((item) => item.id)).toContain(pi.id);
+  });
 
 });

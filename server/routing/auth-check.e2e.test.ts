@@ -2,6 +2,8 @@
 // on sign-in is blocked; after the owner fixes the key, Hattera's sign-in
 // check (POST /api/routing/pool/auth-check, or the automatic check when the
 // engine's credentials change) unblocks it, and the router takes it again.
+// While it is blocked, Needs you tells the owner (a setup item), and the
+// item leaves once a check gets through.
 //
 // The keyed fixture is a fake Claude account that stays signed in while its
 // key does not cover the models listed in a file (FAKE_CLAUDE_REFUSED_MODELS_FILE):
@@ -78,6 +80,8 @@ posixOnly("sign-in checks unblock a model whose key was fixed (model facts, rule
     return { preview: preview.text, sent };
   };
   const keyedCandidate = () => candidateId({ instanceId: "keyed", model, variant: "" });
+  const signInNotices = async () => ((await h.api("GET", "/api/needs-you")).body.items as Array<{ kind: string; subject?: { instanceId: string; model?: string }; link: string }>)
+    .filter((item) => item.kind === "sign_in_blocked" && item.subject?.instanceId === "keyed" && item.subject.model === model);
 
   it("blocks the model a run failed to sign in on; a check still refused keeps it blocked; once the key is fixed the check clears it and the router takes it again", async () => {
     expect((await entryOf()).auth?.value).not.toBe("missing");
@@ -95,6 +99,9 @@ posixOnly("sign-in checks unblock a model whose key was fixed (model facts, rule
     const blocked = await entryOf();
     expect(blocked.auth).toEqual({ value: "missing", source: "observed" });
     expect(blocked.authEvidence).toMatchObject({ refusedAt: expect.any(Number), lastCheck: null, checking: false });
+    const notices = await signInNotices();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.link).toBe(`/?settings=routing#${encodeURIComponent(`routing-pool-keyed/${model}`)}`);
     const refusedPick = await delegateToKeyed("still blocked");
     expect(refusedPick.preview).not.toContain(keyedCandidate());
     expect(refusedPick.preview).toMatch(/Excluded: .*\bneeds-auth\b/);
@@ -117,6 +124,7 @@ posixOnly("sign-in checks unblock a model whose key was fixed (model facts, rule
     const after = await entryOf();
     expect(after.auth?.value).not.toBe("missing");
     expect(after.authEvidence).toMatchObject({ refusedAt: null, lastCheck: { outcome: "signed-in", automatic: false }, checking: false });
+    expect(await signInNotices()).toEqual([]);
 
     // The router takes it again: route_preview lists it, and the explicit
     // pick is accepted and runs.
