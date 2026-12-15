@@ -1326,6 +1326,17 @@ body {
   outline-offset: 2px;
 }
 
+/* F7: a button that only wraps the shape it shows (a popover trigger whose
+   rounded row or pill is its child) would get a square ring around a round
+   control. The ring moves to the shape, so it follows its corners. */
+[data-shaped-trigger]:focus-visible {
+  outline: none;
+}
+[data-shaped-trigger]:focus-visible > :first-child {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
 /* Text fields already sit in a bordered card (the composer pill especially).
    Chromium treats a pointer click as :focus-visible on inputs, so the
    global ring above becomes a sharp blue rectangle inside the rounded

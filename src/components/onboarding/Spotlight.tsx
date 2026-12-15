@@ -20,11 +20,22 @@ import { reducedMotion } from "@/lib/onboarding";
 import { useReturnFocusToMessageBox } from "@/lib/message-box-focus";
 
 const PAD = 8;
-const RADIUS = 14;
 const CARD_W = 320;
 const GAP = 12;
 
-type Rect = { x: number; y: number; w: number; h: number };
+/** The lit area around the anchor, and the radius of its corners. */
+export type Rect = { x: number; y: number; w: number; h: number; r: number };
+
+/** The anchor's box grown by PAD, its corners rounded like the anchor's own
+ * plus PAD (F7): a square cutout and ring around the round message box
+ * read as a different, boxier control. A pill's 9999px clamps to half its
+ * height. Exported for tests. */
+export function litRect(box: { left: number; top: number; width: number; height: number }, cornerRadius: number): Rect {
+  const w = box.width + PAD * 2;
+  const h = box.height + PAD * 2;
+  const r = Math.min((Number.isFinite(cornerRadius) ? cornerRadius : 0) + PAD, w / 2, h / 2);
+  return { x: box.left - PAD, y: box.top - PAD, w, h, r };
+}
 
 function measure(anchor: string): Rect | null {
   const all = Array.from(
@@ -35,22 +46,25 @@ function measure(anchor: string): Rect | null {
   if (!el) return null;
   const r = el.getBoundingClientRect();
   if (r.width === 0 || r.height === 0 || r.right <= 0 || r.left >= window.innerWidth || r.bottom <= 0 || r.top >= window.innerHeight) return null;
-  return {
-    x: r.left - PAD,
-    y: r.top - PAD,
-    w: r.width + PAD * 2,
-    h: r.height + PAD * 2,
-  };
+  return litRect(r, parseFloat(getComputedStyle(el).borderTopLeftRadius));
 }
 
-/** An even-odd polygon: the whole viewport minus the anchor's rectangle. */
-function cutout(r: Rect | null): string {
-  if (!r) return "polygon(0 0, 100% 0, 100% 100%, 0 100%)";
-  const x1 = r.x,
-    y1 = r.y,
-    x2 = r.x + r.w,
-    y2 = r.y + r.h;
-  return `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${x1}px ${y1}px, ${x1}px ${y2}px, ${x2}px ${y2}px, ${x2}px ${y1}px, ${x1}px ${y1}px)`;
+/** The dim layer's clip: the whole viewport, less the lit area with its
+ * rounded corners (even-odd). Every hole has the same path commands, so the
+ * browser eases one into the next; a hole of no size at the anchor's centre
+ * is where the first one grows from. Exported for tests. */
+export function cutout(r: Rect | null, viewportW: number, viewportH: number): string {
+  const outer = `M0 0 H${viewportW} V${viewportH} H0 Z`;
+  if (!r) return `path("${outer}")`;
+  const { x, y, w, h } = r;
+  const c = Math.min(r.r, w / 2, h / 2);
+  const hole = `M${x + c} ${y} H${x + w - c} A${c} ${c} 0 0 1 ${x + w} ${y + c} V${y + h - c} A${c} ${c} 0 0 1 ${x + w - c} ${y + h} H${x + c} A${c} ${c} 0 0 1 ${x} ${y + h - c} V${y + c} A${c} ${c} 0 0 1 ${x + c} ${y} Z`;
+  return `path(evenodd, "${outer} ${hole}")`;
+}
+
+/** A hole of no size at the lit area's centre: where the cutout grows from. */
+function seed(r: Rect): Rect {
+  return { x: r.x + r.w / 2, y: r.y + r.h / 2, w: 0, h: 0, r: 0 };
 }
 
 interface Action {
@@ -191,7 +205,7 @@ export function Spotlight({
     >
       <div
         className="absolute inset-0 bg-black/55 transition-[clip-path] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
-        style={{ clipPath: cutout(settled ? rect : null) }}
+        style={{ clipPath: cutout(rect && !settled ? seed(rect) : rect, viewportW, viewportH) }}
         aria-hidden="true"
       />
       {rect && (
@@ -203,7 +217,7 @@ export function Spotlight({
             width: rect.w,
             height: rect.h,
             opacity: settled ? 1 : 0,
-            borderRadius: RADIUS,
+            borderRadius: rect.r,
             // a soft halo so the control reads as lit, not merely outlined
             boxShadow:
               "0 0 0 5px color-mix(in srgb, var(--color-accent) 28%, transparent), 0 0 36px 6px color-mix(in srgb, var(--color-accent) 30%, transparent)",
