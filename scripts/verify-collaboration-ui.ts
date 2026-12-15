@@ -46,7 +46,13 @@ try {
     if (!await page.evaluate(`!!document.querySelector(${JSON.stringify(sheet)})`)) await page.click("[data-roomhead-control=name]");
     await page.wait(() => page.evaluate(`!!document.querySelector(${JSON.stringify(shareTrigger)})`), "sharing control");
     if (!await page.evaluate(`!!document.querySelector(${JSON.stringify(panel)})`)) await page.click(shareTrigger);
-    await page.wait(() => page.evaluate(`!!document.querySelector(${JSON.stringify(panel)})`), "sharing panel");
+    try {
+      await page.wait(() => page.evaluate(`!!document.querySelector(${JSON.stringify(panel)})`), "sharing panel");
+    } catch (error) {
+      // Say where the press went, not only that the panel is missing.
+      const state = await page.evaluate(`(() => { const trigger = document.querySelector(${JSON.stringify(shareTrigger)}); const view = visualViewport; return { triggers: document.querySelectorAll(${JSON.stringify(shareTrigger)}).length, expanded: trigger?.getAttribute("aria-expanded"), openMenus: Array.from(document.querySelectorAll('[aria-expanded="true"]')).map(item => item.getAttribute("aria-label") || item.textContent?.trim()), viewport: { innerWidth, innerHeight, offsetLeft: view?.offsetLeft, offsetTop: view?.offsetTop, scale: view?.scale } }; })()`);
+      throw new Error(`${error instanceof Error ? error.message : String(error)}\nSharing state: ${JSON.stringify(state)}`, { cause: error });
+    }
   };
   // Close the sharing panel, then the setup sheet around it, so the room's
   // composer and execution panel are reachable again.
