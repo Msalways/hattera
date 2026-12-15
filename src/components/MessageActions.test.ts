@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { MessageActions, type MessageMenuItem } from "./MessageActions";
+import { MessageActions, messageActionClass, type MessageMenuItem } from "./MessageActions";
 
 type Props = Parameters<typeof MessageActions>[0];
 
@@ -20,6 +20,12 @@ const render = (props: Partial<Omit<Props, "children">> = {}) =>
   );
 
 describe("MessageActions", () => {
+  // F6: on a phone the row's buttons were 28px, well under a fingertip.
+  it("gives every action a 44px target on touch screens, 28px with a mouse", () => {
+    expect(messageActionClass.split(" ")).toEqual(expect.arrayContaining(["size-7", "touch:size-11"]));
+    expect(render({ menu: [pin] })).toMatch(/aria-label="Message actions"[^>]*class="[^"]*touch:size-11/);
+  });
+
   it("shows only reply and copy, hidden until the message is hovered or focused", () => {
     const html = render({ menu: [pin] });
     expect(html).toContain(">reply<");
