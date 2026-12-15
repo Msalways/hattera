@@ -37,7 +37,7 @@ import { assertRequestTarget, guardedRequestPath, requestConflict, requestNeedsI
 import { botAvatarUrlFromStoredPath } from "../shared/bot-avatar.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
 import { CLOUD_COMPUTER_BUSY_ERROR } from "../shared/computer-contention.ts";
-import { failedTurnTool } from "../shared/failed-turn.ts";
+import { failedTurnCause, failedTurnTool } from "../shared/failed-turn.ts";
 import { routedModelNoticeName } from "../shared/routed-model-notice.ts";
 import { STOPPED_TURN_NAME, assistantTranscript, errorTranscript } from "../shared/client-cancel.ts";
 import { phonePairingLink } from "../shared/pairing-link.ts";
@@ -9573,8 +9573,12 @@ bus.subscribe((event: RuntimeEvent) => {
       }
       // A turn its engine says was interrupted (the person's Stop, or the
       // harness stopping it) ends on the Stopped row, as a client abort's
-      // words already do; it was left with no mark at all.
-      if (event.stopReason === "interrupted" && !stoppedTurns.has(event.threadId)) pushStoppedTurn(completedTurnId);
+      // words already do; it was left with no mark at all. A turn the
+      // harness interrupted because it failed (a place that did not start)
+      // already ends on its error row: that is its mark, not a Stop.
+      const lastRow = store.messagesFor(event.threadId).at(-1);
+      const endedOnFailure = lastRow?.kind === "activity" && lastRow.tool?.ok === false && failedTurnCause(lastRow.tool.name) !== null;
+      if (event.stopReason === "interrupted" && !stoppedTurns.has(event.threadId) && !endedOnFailure) pushStoppedTurn(completedTurnId);
       const reply = lastReply.get(event.threadId) ?? "";
       lastReply.delete(event.threadId);
       const stoppedTurnId = stoppedTurns.get(event.threadId);
