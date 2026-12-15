@@ -83,7 +83,8 @@ describe("kept turns", () => {
     expect(kept.files.map((file) => file.path).sort()).toEqual(["made.txt", "run.sh"]);
     expect(await restoreTurnFile(bot, cwd, kept, "run.sh")).toEqual({ status: "restored" });
     expect(readFileSync(join(cwd, "run.sh"), "utf8")).toBe("echo one\n");
-    expect(statSync(join(cwd, "run.sh")).mode & 0o111).not.toBe(0);
+    // Windows has no execute bit to keep: stat reports 0o666 for every file.
+    if (process.platform !== "win32") expect(statSync(join(cwd, "run.sh")).mode & 0o111).not.toBe(0);
     expect(await restoreTurnFile(bot, cwd, kept, "made.txt")).toEqual({ status: "restored" });
     expect(existsSync(join(cwd, "made.txt"))).toBe(false);
   });

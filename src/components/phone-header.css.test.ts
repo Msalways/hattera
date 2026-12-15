@@ -6,7 +6,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+// A Windows checkout may hand the stylesheet over with CRLF line endings;
+// the rules below are matched by their LF line structure.
+const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const phone = css.slice(css.indexOf("@media (max-width: 767px) {\n  [data-skin=\"hattera\"] [data-hattera-chat-header]"));
 const block = phone.slice(0, phone.indexOf("\n}\n"));
 
