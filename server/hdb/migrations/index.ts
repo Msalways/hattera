@@ -30,6 +30,7 @@ import { migration0041PoolModelChanges } from "./0041_pool_model_changes.ts";
 import { migration0047KnowledgeCore } from "./0047_knowledge_core.ts";
 import { migration0049KnowledgeJobs } from "./0049_knowledge_jobs.ts";
 import { migration0050KnowledgeRole } from "./0050_knowledge_role.ts";
+import { migration0052RetrievalReceipts } from "./0052_retrieval_receipts.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -60,4 +61,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0047KnowledgeCore,
   migration0049KnowledgeJobs,
   migration0050KnowledgeRole,
+  migration0052RetrievalReceipts,
 ];

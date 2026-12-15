@@ -1,0 +1,39 @@
+// K-07: packing a slice under the token budget (pure, no database).
+import { describe, expect, it } from "vitest";
+
+import { estimateTokens, OLD_NOTE_MAX_CHARS, packItems, renderEpisode, roundRobin, type PackFact } from "./pack.ts";
+
+const fact = (id: number, entity: number, statement = `Fact number ${id} about entity ${entity} with a few more words.`): PackFact => ({
+  kind: "fact", id, date: Date.UTC(2026, 10, 2), scope: "project:p1", statement, unconfirmed: false, was: null, conflict: false,
+  entity: { id: entity, name: `Entity ${entity}` },
+});
+
+describe("packItems (K-07)", () => {
+  it("takes one fact per entity in turn", () => {
+    const ordered = roundRobin([fact(1, 7), fact(2, 7), fact(3, 7), fact(4, 8), fact(5, 9)]);
+    expect(ordered.map((item) => item.id)).toEqual([1, 4, 5, 2, 3]);
+  });
+
+  it("stays within the token budget, pointer lines included, and names what it left out", () => {
+    const items = [1, 2, 3, 4, 5, 6].map((id) => fact(id, id % 2 === 0 ? 7 : 8));
+    for (const maxTokens of [30, 45, 60, 90]) {
+      const packed = packItems(items, { maxFacts: 10, maxTokens });
+      expect(packed.tokens).toBe(estimateTokens(packed.lines.join("\n")));
+      if (packed.served.length > 0) expect(packed.tokens).toBeLessThanOrEqual(maxTokens);
+      expect(packed.served.length + packed.overflow.length).toBe(items.length);
+      const left = packed.overflow.length;
+      if (left > 0) expect(packed.lines.filter((line) => line.startsWith("[more]")).length).toBeGreaterThan(0);
+    }
+  });
+
+  it("renders marks for an unconfirmed fact, a change and a conflict on the one line", () => {
+    const packed = packItems([{ ...fact(3, 7, "The owner lives in Porto."), unconfirmed: true, was: { value: "Lisbon", until: Date.UTC(2026, 11, 1) }, conflict: true }], { maxFacts: 1, maxTokens: 100 });
+    expect(packed.lines).toEqual(["[f:3] 2026-11-02 project:p1: The owner lives in Porto. (unconfirmed) (was: Lisbon until 2026-12-01) (conflict)"]);
+  });
+
+  it("cuts a long old note and marks the cut", () => {
+    const line = renderEpisode({ kind: "episode", id: 4, date: Date.UTC(2026, 9, 1), text: "word ".repeat(200) });
+    expect(line).toMatch(/ \[cut: knowledge_get ep:4\]$/);
+    expect(line.length).toBeLessThan(OLD_NOTE_MAX_CHARS + 80);
+  });
+});
