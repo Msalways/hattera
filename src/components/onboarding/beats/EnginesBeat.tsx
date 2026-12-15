@@ -26,17 +26,17 @@ function version(instance: InstanceInfo): string | null {
   return instance.snapshot.version ? instance.snapshot.version.split(" ")[0]! : null;
 }
 
+/** Ready in green; anything else is simply not set up yet (F12). Before the
+ * person has tried anything, an engine that is not installed is a choice,
+ * not a problem, so it gets no warning colour. */
 function StatusPill({ ready }: { ready: boolean }) {
-  return (
-    <span
-      className={cn(
-        "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium",
-        ready ? "bg-success/15 text-success" : "bg-warning/15 text-warning",
-      )}
-    >
-      <span className={cn("size-1.5 rounded-full", ready ? "bg-success" : "bg-warning")} aria-hidden="true" />
-      {ready ? t("onboarding.engines.ready") : t("onboarding.engines.needsSetup")}
+  return ready ? (
+    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success">
+      <span className="size-1.5 rounded-full bg-success" aria-hidden="true" />
+      {t("onboarding.engines.ready")}
     </span>
+  ) : (
+    <span className="shrink-0 text-[11.5px] text-ink-secondary">{t("onboarding.engines.notSetUp")}</span>
   );
 }
 
@@ -74,6 +74,10 @@ export function EnginesBeat({
   // Every setup block starts closed; a row opens its own on click. The
   // list stays a scannable summary until the user chooses an engine.
   const [open, setOpen] = useState<string | null>(null);
+  // F12: with something ready, the providers not set up wait behind one
+  // "more" row instead of a wall of rows; with nothing ready they are the
+  // point of this beat and show at once.
+  const [showMore, setShowMore] = useState(false);
 
   const refresh = useCallback(async () => {
     const request = ++latestRequest.current;
@@ -102,6 +106,8 @@ export function EnginesBeat({
   const { ready, setup } = summary;
   const allReady = instances !== null && summary.allReady;
   const expanded = open;
+  const canStart = summary.company > 0 || ready.length > 0;
+  const setupShown = !canStart || showMore;
 
   // The guide searches while the harness answers, then looks proud or
   // curious depending on whether there is work left for the user.
@@ -141,12 +147,10 @@ export function EnginesBeat({
               <Check size={14} strokeWidth={2.5} />
               <span>{t("onboarding.engines.allReady")}</span>
             </>
+          ) : canStart ? (
+            <span>{t("onboarding.engines.readyToStart", { count: ready.length })}</span>
           ) : (
-            <span className="tabular-nums">
-              {t("onboarding.engines.readyCount", { count: ready.length })}
-              <span className="mx-1.5 text-hairline">·</span>
-              {t("onboarding.engines.setupCount", { count: setup.length })}
-            </span>
+            <span>{t("onboarding.engines.noneReady")}</span>
           )}
         </div>
         <button
@@ -170,7 +174,7 @@ export function EnginesBeat({
       >
         {instances === null
           ? !failed && [0, 1, 2].map((i) => <SkeletonRow key={i} index={i} />)
-          : [...ready, ...setup].map((instance, i) => {
+          : [...ready, ...(setupShown ? setup : [])].map((instance, i) => {
               const ok = engineReady(instance);
               const v = version(instance);
               return (
@@ -217,6 +221,18 @@ export function EnginesBeat({
                 </div>
               );
             })}
+        {instances !== null && canStart && setup.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowMore((shown) => !shown)}
+            aria-expanded={showMore}
+            data-engines-more
+            className="flex w-full items-center gap-3 px-3.5 py-3 text-left text-[13px] text-ink-secondary transition-colors hover:bg-raised/40 hover:text-ink"
+          >
+            <span className="min-w-0 flex-1">{showMore ? t("onboarding.engines.fewer") : t("onboarding.engines.more", { count: setup.length })}</span>
+            <ChevronDown size={14} className={cn("shrink-0 transition-transform duration-200", showMore && "rotate-180")} />
+          </button>
+        )}
       </div>
 
       <PrimaryButton onClick={onNext} className="mt-5">

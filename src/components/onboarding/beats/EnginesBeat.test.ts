@@ -84,8 +84,7 @@ describe("organisation sign-in in the engines beat", () => {
   it("is absent without the desktop bridge, and the counts are unchanged", () => {
     const { html, row } = render();
     expect(row).toBeUndefined();
-    expect(html).toContain("0 ready");
-    expect(html).toContain("2 to set up");
+    expect(html).toContain("Nothing is set up yet.");
     expect(html).not.toContain("Everything is ready");
   });
 
@@ -100,7 +99,7 @@ describe("organisation sign-in in the engines beat", () => {
     vi.stubGlobal("window", { ogb: { organization: bridge } });
     const { html, row } = render();
     expect(row?.props.bridge).toBe(bridge);
-    expect(html).toContain("2 to set up");
+    expect(html).toContain("Nothing is set up yet.");
     row!.props.onOpenSettings!();
     expect(store.dispatch).toHaveBeenCalledWith({ type: "toggleAppSettings", open: true, section: "organization" });
     const resume = vi.fn();
@@ -113,11 +112,10 @@ describe("organisation sign-in in the engines beat", () => {
     store.instances = [personal("claude", false), personal("codex", false), company(true)];
     const html = render().html;
     expect(html).toContain("Everything is ready");
-    expect(html).not.toContain("to set up");
-    // personal engines stay listed, below, as optional
+    expect(html).not.toContain("Nothing is set up");
+    // personal engines wait below, as optional, behind one row that counts them
     expect(html).toContain("The model providers below are your own, and optional.");
-    expect(html).toContain("claude");
-    expect(html).toContain("codex");
+    expect(html).toContain("More model providers (2)");
     // the guide reacts as it does when everything personal is ready
     store.api.mockResolvedValue({ instances: store.instances });
     props.setMascot.mockClear();
@@ -129,7 +127,51 @@ describe("organisation sign-in in the engines beat", () => {
     vi.stubGlobal("window", { ogb: { organization: bridge } });
     store.instances = [personal("claude", false), company(false)];
     const html = render().html;
-    expect(html).toContain("1 to set up");
+    expect(html).toContain("Nothing is set up yet.");
     expect(html).not.toContain("Everything is ready");
+  });
+});
+
+// F12: before the person tried anything, sixteen amber "Needs setup" rows
+// and "16 to set up" read as sixteen problems.
+describe("providers not set up", () => {
+  it("wait behind one row when something is ready, in neutral words", () => {
+    store.instances = [personal("claude", true), personal("codex", false), personal("gemini", false)];
+    const html = render().html;
+    expect(html).toContain("1 ready. Your bots can start now; add more any time.");
+    expect(html).toContain(">claude<");
+    expect(html).not.toContain(">codex<");
+    expect(html).toMatch(/<button[^>]*aria-expanded="false"[^>]*data-engines-more="true"[^>]*>.*More model providers \(2\)/);
+    expect(html).not.toMatch(/warning/);
+    expect(html).not.toContain("Needs setup");
+    expect(html.match(/Check again/g)).toHaveLength(1);
+  });
+
+  it("show at once when nothing is ready, each simply not set up", () => {
+    const html = render().html;
+    expect(html).toContain(">claude<");
+    expect(html).toContain(">codex<");
+    expect(html.match(/Not set up/g)).toHaveLength(2);
+    expect(html).not.toContain("data-engines-more");
+    expect(html).not.toMatch(/text-danger|text-warning/);
+  });
+
+  it("open on the more row", () => {
+    store.instances = [personal("claude", true), personal("codex", false)];
+    fixture.index = 0;
+    fixture.effects = [];
+    let tree: ReactNode = null;
+    function Capture() {
+      tree = EnginesBeat(props);
+      return tree;
+    }
+    renderToStaticMarkup(createElement(Capture));
+    const more = nodes(tree).find((node) => (node.props as Record<string, unknown>)["data-engines-more"]);
+    (more!.props as { onClick: () => void }).onClick();
+    fixture.index = 0;
+    const html = renderToStaticMarkup(createElement(Capture));
+    expect(html).toContain(">codex<");
+    expect(html).toContain("Show fewer");
+    expect(html).toContain('aria-expanded="true"');
   });
 });

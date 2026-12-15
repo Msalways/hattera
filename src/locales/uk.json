@@ -863,8 +863,6 @@
   "onboarding.engines.intro": "Боти працюють на AI-інструментах, встановлених на цьому комп'ютері — ось що ми знайшли.",
   "onboarding.engines.ready": "Готово",
   "onboarding.engines.needsSetup": "Потребує налаштування",
-  "onboarding.engines.readyCount": "{count} готово",
-  "onboarding.engines.setupCount": "{count} до налаштування",
   "onboarding.perms.title": "Дозволи",
   "onboarding.perms.intro": "Необов'язково, і використовується лише тоді, коли ви самі просите цю функцію.",
   "onboarding.perms.mic": "Мікрофон і мовлення",

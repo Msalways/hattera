@@ -1704,8 +1704,6 @@
   "onboarding.engines.intro": "ボットはこのコンピューターにインストールされた AI ツールで動きます。見つかったものはこちらです。",
   "onboarding.engines.ready": "利用可能",
   "onboarding.engines.needsSetup": "セットアップが必要",
-  "onboarding.engines.readyCount": "{count} 件が準備完了",
-  "onboarding.engines.setupCount": "{count} 件のセットアップが必要",
   "onboarding.org.title": "{app} を仕事で使いますか？",
   "onboarding.org.body": "組織のアカウントでサインインしてください。",
   "onboarding.org.signIn": "サインイン",
