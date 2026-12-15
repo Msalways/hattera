@@ -7,6 +7,7 @@ import { ATTENTION_SECTION_ID, PINNED_THREADS_SECTION_ID } from "@/lib/sidebar-l
 import { DesktopWorkspaceSwitcher } from "../DesktopWorkspaceSwitcher";
 import { attentionJumpAction, attentionUnpinAction } from "../SidebarBotActivity";
 import { SidebarAttentionPanel } from "../SidebarAttentionPanel";
+import { NeedsYouSetupNotices } from "../NeedsYouSetupNotices";
 import { SidebarPinnedThreadsPanel } from "../SidebarPinnedThreadsPanel";
 import { PinnedBotRoster } from "./PinnedBots";
 import type { SidebarController } from "./useSidebarController";
@@ -35,6 +36,8 @@ export function renderSidebarHeadPanels(s: SidebarController) {
           />
         </div>
       </div>
+
+      {density !== "icons" && <NeedsYouSetupNotices />}
 
       {universalPins && pinnedBots.length > 0 && (
         <div
