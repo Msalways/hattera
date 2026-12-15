@@ -6,8 +6,8 @@
 // refuses SQL on the knowledge tables outside the store, retrieve() and the
 // import and extraction writers, so a new reader has to come through here.
 //
-// A slice that adds a read path adds it here (K-11 pinned core and K-12 run
-// envelope: added; K-13 tools, K-19 vectors).
+// A slice that adds a read path adds it here (K-11 pinned core, K-12 run
+// envelope and K-13 tools: added; K-19 vectors).
 import type { DatabaseSync } from "node:sqlite";
 
 import { roleScopes } from "./audience.ts";
@@ -16,6 +16,7 @@ import { buildEnvelope } from "./envelope.ts";
 import { createPinnedMemory } from "./pinned.ts";
 import { knowledgeGet, pinnedFacts, retrieve, type RetrievalBudget, type RetrievalMoment, type RetrievalRun } from "./retrieve.ts";
 import { createKnowledgeStore } from "./store.ts";
+import { createKnowledgeTools } from "./tools.ts";
 
 /** What a path is read with: the run (its audience and role), the queries
  * and refs a reader may try, and the clock. */
@@ -147,13 +148,37 @@ export const KNOWLEDGE_READ_PATHS: readonly ReadPath[] = [
     },
   },
   {
+    id: "knowledge-tools",
+    where: "server/knowledge/tools.ts knowledge_search and knowledge_get (f:<id>, ent:, ep:, short ids and pinned) in the run's session (K-13)",
+    showsText: true,
+    read: (probe) => {
+      const botId = `canary-${probe.run.kind}`;
+      const session = createPinnedMemory(probe.db, { now: probe.now }).sessionCore({
+        key: `${botId}/${probe.run.id}/engine`, fresh: true, role: probe.run.role, audience: probe.run.audience, ...(probe.run.project ? { project: probe.run.project } : {}),
+      });
+      const tools = createKnowledgeTools(probe.db, createKnowledgeStore(probe.db), { now: probe.now });
+      const shortRefs = Array.from({ length: 12 }, (_, index) => `f${index + 1}`);
+      const results = [
+        ...probe.queries.map((query) => tools.search(botId, probe.run.id, query)),
+        ...[...probe.refs, ...shortRefs, "pinned"].map((ref) => tools.get(botId, probe.run.id, ref)),
+      ];
+      const text = results.map((result) => (result.ok ? result.text : result.error)).join("\n");
+      // Lines carry short ids; the session's served set names the facts.
+      const served = (probe.db.prepare("SELECT fact_id FROM session_served WHERE session_id = ?").all(session.sessionId) as { fact_id: number }[])
+        .map((row) => `f:${row.fact_id}`);
+      return { text, refs: [...new Set([...refsIn(text.replace(/^not found: .*$/gm, "")), ...served])] };
+    },
+  },
+  {
     // After every path that writes receipts, so it reads all of them.
     id: "retrieval-receipts",
-    where: "retrieval_receipt rows written for the run (migration 0052)",
+    where: "retrieval_receipt rows written for the run, and for the session the knowledge-tools path opened for it (migration 0052)",
     showsText: false,
     read: (probe) => {
-      const rows = probe.db.prepare("SELECT * FROM retrieval_receipt WHERE subject_kind = ? AND subject_id = ? ORDER BY id")
-        .all(probe.run.kind, probe.run.id) as { lists_json: string; served_json: string; decisions_json: string }[];
+      const rows = probe.db.prepare(`SELECT * FROM retrieval_receipt
+        WHERE (subject_kind = ? AND subject_id = ?) OR (subject_kind = 'session' AND substr(subject_id, 1, length(?)) = ?) ORDER BY id`)
+        .all(probe.run.kind, probe.run.id, `canary-${probe.run.kind}/${probe.run.id}/`, `canary-${probe.run.kind}/${probe.run.id}/`) as
+        { lists_json: string; served_json: string; decisions_json: string }[];
       return { text: JSON.stringify(rows), refs: [...new Set(rows.flatMap(receiptRefs))] };
     },
   },

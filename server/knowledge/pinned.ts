@@ -23,7 +23,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { inTransaction } from "../routing/transaction.ts";
-import type { PromptPart } from "../system-prompt.ts";
+import { TEAM_MEMORY_PROMPT, type PromptPart } from "../system-prompt.ts";
 import { isOwnerOnly, roleScopes } from "./audience.ts";
 import { estimateTokens, renderFact } from "./pack.ts";
 import { pinnedFacts, type PinnedFact, type RetrievalRun } from "./retrieve.ts";
@@ -123,6 +123,10 @@ export interface PinnedMemory {
    * sent: its facts are not reported again, and the health facts it named
    * are served to the session under their short ids. */
   announce(change: PinnedChange): void;
+  /** The pinned facts as they are now, for `knowledge_get pinned` (K-13):
+   * every current one, which of them are new since the session froze its
+   * core, and the frozen ones that are no longer current. */
+  pinnedNow(sessionId: string): { facts: PinnedFact[]; added: Set<number>; gone: number[] } | null;
 }
 
 export interface PinnedChange {
@@ -190,6 +194,17 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
       return { sessionId: "", text: built.text, tokens: built.core.tokens, budget: built.budget, served: built.core.served.length, cut: built.core.cut };
     },
 
+    pinnedNow(sessionId) {
+      const row = db.prepare("SELECT * FROM knowledge_session WHERE id = ?").get(sessionId) as SessionRow | undefined;
+      if (!row) return null;
+      const facts = row.budget_tokens === 0 ? [] : candidates(runOf(row.id, row.role_id, JSON.parse(row.audience_json) as string[], row.project, now()));
+      const visible = new Set(facts.map((entry) => entry.fact.id));
+      const snapshot = new Set(JSON.parse(row.snapshot_json) as number[]);
+      const pinnedServed = (db.prepare("SELECT fact_id FROM session_served WHERE session_id = ? AND moment = 'pin' ORDER BY short_id").all(row.id) as { fact_id: number }[])
+        .map((entry) => entry.fact_id);
+      return { facts, added: new Set(facts.filter((entry) => !snapshot.has(entry.fact.id)).map((entry) => entry.fact.id)), gone: pinnedServed.filter((id) => !visible.has(id)) };
+    },
+
     pendingChange(sessionId) {
       const row = db.prepare("SELECT * FROM knowledge_session WHERE id = ?").get(sessionId) as SessionRow | undefined;
       if (!row || row.budget_tokens === 0) return null;
@@ -248,9 +263,7 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
  * latest session's served set; null for an id it never served. A brief may
  * name facts this way (K-12). */
 export function sessionShortIds(db: DatabaseSync, botId: string, threadId: string): (ref: string) => number | null {
-  const prefix = `${botId}/${threadId}/`.replace(/[\\%_]/g, (char) => `\\${char}`);
-  const session = db.prepare("SELECT id FROM knowledge_session WHERE session_key LIKE ? ESCAPE '\\' ORDER BY started_at DESC, epoch DESC, id DESC LIMIT 1")
-    .get(`${prefix}%`) as { id: string } | undefined;
+  const session = latestSession(db, botId, threadId);
   return (ref) => {
     const short = /^f([1-9]\d*)$/.exec(ref);
     if (!session || !short) return null;
@@ -268,6 +281,58 @@ export function withPinnedCore(parts: PromptPart[], core: PinnedCore | null): Pr
   return parts.map((part) => {
     if (part.id === "user-profile") return { id: "pinned-memory", label: `Pinned memory (${core.tokens} tokens${core.cut ? `, ${core.cut} left out` : ""})`, text: core.text };
     if (part.id === "memory") return { ...part, text: "" };
+    // K-13: the v1 memory tools are hidden after the switch, so the prompt
+    // stops naming them (session_search, propose_team_memory).
+    if (part.id === "recall") return { ...part, text: "" };
+    if (part.id === "team-memory" && part.text.endsWith(TEAM_MEMORY_PROMPT)) return { ...part, text: part.text.slice(0, -TEAM_MEMORY_PROMPT.length) };
     return part;
   });
+}
+
+/** A session of a conversation, as the knowledge tools read it (K-13). */
+export interface SessionContext {
+  id: string;
+  role: string;
+  audience: string[];
+  project: string | null;
+}
+
+/** The latest session of a bot's conversation, or null when it has none
+ * (before the owner's switch, nothing starts one). */
+export function latestSession(db: DatabaseSync, botId: string, threadId: string): SessionContext | null {
+  const prefix = `${botId}/${threadId}/`.replace(/[\\%_]/g, (char) => `\\${char}`);
+  const row = db.prepare("SELECT id, role_id, audience_json, project FROM knowledge_session WHERE session_key LIKE ? ESCAPE '\\' ORDER BY started_at DESC, epoch DESC, id DESC LIMIT 1")
+    .get(`${prefix}%`) as { id: string; role_id: string; audience_json: string; project: string | null } | undefined;
+  return row ? { id: row.id, role: row.role_id, audience: JSON.parse(row.audience_json) as string[], project: row.project } : null;
+}
+
+/** The session's served set (R4): fact id to short id (R5). */
+export function servedShortIds(db: DatabaseSync, sessionId: string): Map<number, number> {
+  const rows = db.prepare("SELECT fact_id, short_id FROM session_served WHERE session_id = ? ORDER BY short_id").all(sessionId) as { fact_id: number; short_id: number }[];
+  return new Map(rows.map((row) => [row.fact_id, row.short_id]));
+}
+
+/** Serve facts to a session: each new one gets the session's next short id,
+ * continuing the numbering the pinned core and earlier results started. */
+export function serveFacts(db: DatabaseSync, sessionId: string, factIds: readonly number[], moment: "tool" | "envelope", at: number): Map<number, number> {
+  return inTransaction(db, () => {
+    const map = servedShortIds(db, sessionId);
+    let next = Math.max(0, ...map.values());
+    const insert = db.prepare("INSERT INTO session_served (session_id, fact_id, moment, short_id, served_at) VALUES (?, ?, ?, ?, ?)");
+    for (const id of factIds) {
+      if (map.has(id)) continue;
+      next += 1;
+      insert.run(sessionId, id, moment, next, at);
+      map.set(id, next);
+    }
+    return map;
+  });
+}
+
+/** Lines with their `[f:<id>]` refs written as the session's short ids. */
+export function withShortIds(lines: readonly string[], shortIds: ReadonlyMap<number, number>): string[] {
+  return lines.map((line) => line.replace(/^\[f:(\d+)\]/, (whole, id: string) => {
+    const short = shortIds.get(Number(id));
+    return short === undefined ? whole : `[f${short}]`;
+  }));
 }

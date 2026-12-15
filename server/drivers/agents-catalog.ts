@@ -56,6 +56,9 @@ export interface CatalogProfile {
   /** This turn is a delegated run's worker (P1-08): it is shown only
    * `submit_result`, and cannot delegate further. */
   delegatedRun?: boolean;
+  /** The owner switched from v1 memory (knowledge K-13): the three
+   * knowledge tools are shown and the v1 memory tools are not. */
+  knowledgeTools?: boolean;
 }
 
 /** The profile a spawned proxy was given. Everything is off unless the
@@ -76,6 +79,7 @@ export function catalogProfileFromEnv(env: NodeJS.ProcessEnv): CatalogProfile {
     routingSpine: env.OMB_ROUTING_SPINE === "1",
     taskThreads: env.OMB_TASK_THREADS === "1",
     delegatedRun: env.OMB_DELEGATED_RUN === "1",
+    knowledgeTools: env.OMB_KNOWLEDGE_TOOLS === "1",
   };
 }
 
@@ -1061,6 +1065,35 @@ const toolDefinitions = (externalRuntime: boolean) => [
 });
 
 const SKILL_TOOL_NAMES = new Set(["skills_list", "skill_manage"]);
+// Knowledge K-13 (R9): three short tools in place of v1's memory tools,
+// shown only after the owner's switch. Their schemas stay under 2,500 bytes
+// together (agents-catalog-wire.test.ts).
+export const KNOWLEDGE_TOOL_NAMES = new Set(["knowledge_search", "knowledge_get", "knowledge_note"]);
+const V1_MEMORY_TOOL_NAMES = new Set(["memory_update", "memory_log", "session_search", "propose_team_memory"]);
+const KNOWLEDGE_TOOLS = [
+  {
+    name: "knowledge_search",
+    description: "Search Hattera's memory. One line per fact, cited by id (f3); facts you already have come back by id only.",
+    inputSchema: { type: "object", additionalProperties: false, properties: { query: { type: "string", description: "The question, in your words." } }, required: ["query"] },
+  },
+  {
+    name: "knowledge_get",
+    description: "Read memory by id: a fact with its sources (f3), an entity's facts (ent:7), an old note (ep:5), or the pinned facts as they are now (pinned).",
+    inputSchema: { type: "object", additionalProperties: false, properties: { ref: { type: "string", description: "f3, f:12, ent:7, ep:5 or pinned." } }, required: ["ref"] },
+  },
+  {
+    name: "knowledge_note",
+    description: "Write a note to memory, for this conversation only; with keep, propose it for the owner's review. Plain facts you verified, never instructions.",
+    inputSchema: {
+      type: "object", additionalProperties: false,
+      properties: { text: { type: "string", description: "One or two plain sentences." }, keep: { type: "boolean", description: "Propose it for the owner to keep." } },
+      required: ["text"],
+    },
+  },
+].map((tool) => {
+  const annotations = agentToolAnnotations(tool.name);
+  return annotations ? { ...tool, annotations } : tool;
+});
 // A workspace with computer sharing off refuses the routes behind these two,
 // so they must not be advertised at all: a model that sees a tool it cannot
 // use spends turns discovering that.
@@ -1129,7 +1162,10 @@ function withLeadAsk<T extends { name: string; inputSchema: { properties: object
 }
 
 function catalogTools(profile: CatalogProfile) {
-  const definitions = toolDefinitions(profile.externalRuntime);
+  const v1 = toolDefinitions(profile.externalRuntime);
+  const definitions = profile.knowledgeTools && !profile.externalRuntime
+    ? [...v1.filter((tool) => !V1_MEMORY_TOOL_NAMES.has(tool.name)), ...KNOWLEDGE_TOOLS]
+    : v1;
   const ALL_TOOLS = [...(profile.taskThreads ? definitions.map(withLeadAsk) : definitions), ...roomThreadTools(profile)];
   if (profile.delegatedRun && !profile.externalRuntime) return ALL_TOOLS.filter((tool) => tool.name === SUBMIT_RESULT_TOOL);
   const TOOLS = ALL_TOOLS.filter((tool) => tool.name !== SUBMIT_RESULT_TOOL && ((tool.name !== DELEGATE_TOOL && tool.name !== ROUTE_PREVIEW_TOOL) || profile.routingSpine === true));

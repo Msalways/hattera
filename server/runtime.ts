@@ -758,6 +758,7 @@ import { createKnowledgeJobs } from "./knowledge/jobs.ts";
 import { turnAudience } from "./knowledge/audience.ts";
 import { conversationRole, createPinnedMemory, sessionShortIds, withPinnedCore, type PinnedChange, type PinnedCore } from "./knowledge/pinned.ts";
 import { buildEnvelope } from "./knowledge/envelope.ts";
+import { createKnowledgeTools } from "./knowledge/tools.ts";
 import { importLegacyMemory, importLegacyMemoryOnce, type LegacyImportReport, type LegacySources } from "./knowledge/import-legacy.ts";
 import { recordSpineFailure, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
@@ -1809,7 +1810,9 @@ function recentWorkSources(bot: BotRecord) {
  * or a room must not be able to pull a private chat into its reply. The
  * conversations are the ones session_search would search, minus this one. */
 function autoRecallPrompt(bot: BotRecord, threadId: string, message: string, opts: { conversations: boolean; userName: string }): string {
-  if (bot.memoryEnabled === false || !autoRecallEnabled(cfg)) return "";
+  // After the owner's switch the bot asks knowledge_search instead (K-13,
+  // owner question 6): v1's automatic recall is off for every bot.
+  if (bot.memoryEnabled === false || !autoRecallEnabled(cfg) || knowledgeMemorySwitched(cfg)) return "";
   const roomByThread = new Map<string, GroupRecord>();
   if (opts.conversations) {
     for (const group of store.groups) {
@@ -2800,6 +2803,8 @@ function agentsIntegration(
       ...(currentRoutingSpine() ? { OMB_ROUTING_SPINE: "1" } : {}),
       // The lead's room thread tools (1b-02), only while task threads are on.
       ...(roomThreadToolsMounted(botId) ? { OMB_TASK_THREADS: "1" } : {}),
+      // After the owner's switch: the knowledge tools in place of v1's memory tools (K-13).
+      ...(knowledgeToolsOn() ? { OMB_KNOWLEDGE_TOOLS: "1" } : {}),
     },
   };
 }
@@ -7689,11 +7694,21 @@ function pinnedCoreFor(botId: string, threadId: string | undefined, instanceId: 
   if (!pinnedMemory || !knowledgeSpine || !knowledgeMemorySwitched(cfg)) return null;
   // People's lines only, as for a delegation's audience (K-09). A bot with
   // no conversation yet (the inspector's preview) is the owner's.
-  const audience = turnAudience(threadId === undefined ? [] : store.messagesFor(threadId).filter((message) => message.role === "user" && !message.peerAsk)
+  const threadAudience = turnAudience(threadId === undefined ? [] : store.messagesFor(threadId).filter((message) => message.role === "user" && !message.peerAsk)
     .map((message) => (message.sender ? message.sender.id ?? "" : null)));
-  const session = { key: `${botId}/${threadId}/${instanceId}`, fresh: options.fresh, role: conversationRole(knowledgeSpine.hdb.db, botId), audience };
+  // A delegated run's worker is that run: its role and the audience it
+  // inherited (K-09), never the bot's own conversation role or the lead's
+  // words in its thread.
+  const runId = threadId === undefined ? null : delegatedRunFor(threadId, botId);
+  const run = runId ? knowledgeSpine.runs.get(runId) : null;
+  const role = run ? run.roleId ?? "general" : conversationRole(knowledgeSpine.hdb.db, botId);
+  const audience = (run ? knowledgeSpine.runs.audience(run.id) : null) ?? threadAudience;
+  const session = { key: `${botId}/${threadId}/${instanceId}`, fresh: options.fresh, role, audience };
   return options.peek ? pinnedMemory.peek(session) : pinnedMemory.sessionCore(session);
 }
+// K-13: the three knowledge tools, in the conversation's session.
+const knowledgeTools = knowledgeSpine?.knowledge ? createKnowledgeTools(knowledgeSpine.hdb.db, knowledgeSpine.knowledge) : null;
+const knowledgeToolsOn = () => Boolean(knowledgeTools) && knowledgeMemorySwitched(cfg);
 /** The `memory_changed` line a session is owed, if any (KS8). It counts as
  * reported only once the turn carrying it was sent (announcePinnedChange). */
 const pendingPinnedChange = (core: PinnedCore | null): PinnedChange | null => (core && pinnedMemory ? pinnedMemory.pendingChange(core.sessionId) : null);
@@ -20142,6 +20157,19 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return result.ok
           ? json(res, 201, { messageId: result.messageId })
           : json(res, result.status, { error: result.error });
+      }
+      // Knowledge K-13: the tools answer in the calling conversation's
+      // session, under the audience it started with.
+      if (method === "POST" && path.startsWith("/api/internal/knowledge/")) {
+        if (!knowledgeTools || !knowledgeToolsOn()) return json(res, 409, { error: "Knowledge is off; use the memory tools you were given." });
+        const body = await readInternalBody();
+        const tool = path.slice("/api/internal/knowledge/".length);
+        const result = tool === "search" ? knowledgeTools.search(internalSender.id, internalCapability.threadId, body?.query)
+          : tool === "get" ? knowledgeTools.get(internalSender.id, internalCapability.threadId, body?.ref)
+          : tool === "note" ? knowledgeTools.note(internalSender.id, internalCapability.threadId, body?.text, body?.keep)
+          : null;
+        if (!result) return json(res, 404, { error: "no such knowledge tool" });
+        return result.ok ? json(res, 200, { text: result.text }) : json(res, result.status, { error: result.error });
       }
       // Notes written from a room fewer people can see than this bot would
       // carry that room's words to everyone who can see the bot.

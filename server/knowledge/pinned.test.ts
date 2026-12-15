@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
-import type { PromptPart } from "../system-prompt.ts";
+import { TEAM_MEMORY_PROMPT, type PromptPart } from "../system-prompt.ts";
 import { conversationRole, createPinnedMemory, pinnedBudget, withPinnedCore, type PinSession } from "./pinned.ts";
 import { createKnowledgeStore, type NewFact } from "./store.ts";
 
@@ -171,6 +171,17 @@ describe("pinned core (K-11)", () => {
     expect(conversationRole(hdb.db, "bot-1")).toBe("general");
     hdb.db.prepare("INSERT INTO bot_roles (role_id, bot_id, added_at) VALUES ('lead', 'bot-1', 1)").run();
     expect(conversationRole(hdb.db, "bot-1")).toBe("lead");
+  });
+});
+
+describe("withPinnedCore and the hidden v1 tools (K-13)", () => {
+  it("stops naming session_search and propose_team_memory once their tools are hidden", () => {
+    const core = { sessionId: "s#1", text: "", tokens: 0, budget: 0, served: 0, cut: 0 };
+    const next = withPinnedCore([
+      { id: "recall", label: "Recall", text: " Use session_search." },
+      { id: "team-memory", label: "Team memory", text: `Team notes.${TEAM_MEMORY_PROMPT}` },
+    ], core);
+    expect(next).toEqual([{ id: "recall", label: "Recall", text: "" }, { id: "team-memory", label: "Team memory", text: "Team notes." }]);
   });
 });
 

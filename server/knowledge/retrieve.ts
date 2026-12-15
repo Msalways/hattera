@@ -73,6 +73,9 @@ export interface KnowledgeSlice {
   /** Candidate ids per ranked list, best first (facts, or episodes for the
    * legacy list). */
   candidates: Record<RetrievalList, number[]>;
+  /** Facts the result would have served that the session already has
+   * (RetrieveOptions.served), in ranked order. */
+  repeated: number[];
 }
 
 export interface RetrieveOptions {
@@ -85,6 +88,9 @@ export interface RetrieveOptions {
   include?: readonly number[];
   /** Brief refs that named no fact at all; counted with the dropped ones. */
   unresolved?: number;
+  /** Facts the session already has (R4, K-13): ranked as usual, but not
+   * packed again; the slice lists them in `repeated` to name by id. */
+  served?: ReadonlySet<number>;
 }
 
 /** The principal id of the owner. */
@@ -551,26 +557,31 @@ export function retrieve(db: DatabaseSync, run: RetrievalRun, query: string, mom
     const line = abstainLine(visible.patterns);
     const tokens = estimateTokens(line);
     const receiptId = writeReceipt(db, now(), run, moment, query, { lists, served: [], decisions: { ...decisions, abstain: true, cut: null, overflow: [] }, tokens });
-    return { text: line, lines: [line], served: [], overflow: [], abstained: true, tokens, receiptId, candidates };
+    return { text: line, lines: [line], served: [], overflow: [], abstained: true, tokens, receiptId, candidates, repeated: [] };
   }
 
   // A weak search keeps only what the brief named.
   const cut = weak ? null : adaptiveCut(ranked.map((entry) => entry.score));
-  const kept = weak ? [] : cut ? ranked.slice(0, cut.at) : ranked;
-  const items: PackItem[] = [...brief.map((id) => toPackFact(db, visible, briefRows.get(id)!)), ...kept.map((entry) => {
+  const relevant = [...brief.map((id) => ({ kind: "fact" as const, id })), ...(weak ? [] : cut ? ranked.slice(0, cut.at) : ranked)];
+  const already = options.served ?? new Set<number>();
+  const repeated = relevant.filter((entry) => entry.kind === "fact" && already.has(entry.id)).map((entry) => entry.id);
+  const kept = relevant.filter((entry) => !(entry.kind === "fact" && already.has(entry.id)));
+  const items: PackItem[] = kept.map((entry) => {
+    if (entry.kind === "fact" && briefSet.has(entry.id)) return toPackFact(db, visible, briefRows.get(entry.id)!);
     if (entry.kind === "fact") return toPackFact(db, visible, facts.get(entry.id)!);
     const row = episodes.get(entry.id)!;
     return { kind: "episode", id: row.id, date: row.occurred_at, text: row.text } satisfies PackEpisode;
-  })];
+  });
   const packed = packItems(items, budget);
   const served = packed.served.map(itemRef);
   const overflow = packed.overflow.map(itemRef);
   const receiptId = writeReceipt(db, now(), run, moment, query, {
     lists, served,
-    decisions: { ...decisions, abstain: false, weak, cut: cut ? { ...cut, dropped: ranked.slice(cut.at).map((entry) => entry.ref) } : null, overflow },
+    decisions: { ...decisions, abstain: false, weak, cut: cut ? { ...cut, dropped: ranked.slice(cut.at).map((entry) => entry.ref) } : null, overflow,
+      ...(options.served ? { repeated: repeated.map(factRef) } : {}) },
     tokens: packed.tokens,
   });
-  return { text: packed.lines.join("\n"), lines: packed.lines, served, overflow, abstained: false, tokens: packed.tokens, receiptId, candidates };
+  return { text: packed.lines.join("\n"), lines: packed.lines, served, overflow, abstained: false, tokens: packed.tokens, receiptId, candidates, repeated };
 }
 
 export interface KnowledgeGetResult {

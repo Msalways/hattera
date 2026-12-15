@@ -1196,6 +1196,15 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     if (r.error) return { text: `Couldn't withdraw that request: ${String(r.error)}`, isError: true };
     return { text: typeof r.message === "string" ? r.message : "The request was withdrawn before it started." };
   }
+  // Knowledge K-13: search, get and note go to the harness, which answers
+  // under this conversation's session (server/knowledge/tools.ts).
+  if (name === "knowledge_search" || name === "knowledge_get" || name === "knowledge_note") {
+    const route = name.slice("knowledge_".length);
+    const body = name === "knowledge_search" ? { query: args.query } : name === "knowledge_get" ? { ref: args.ref } : { text: args.text, keep: args.keep };
+    const r = await api(`/api/internal/knowledge/${route}`, { method: "POST", body: JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, ...body }) });
+    if (r.error || typeof r.text !== "string") return { text: String(r.error ?? "Memory did not answer."), isError: true };
+    return { text: r.text };
+  }
   if (name === "memory_log") {
     if (typeof args.text !== "string" || !args.text.trim()) {
       return { text: "memory_log needs text: one line about what happened.", isError: true };

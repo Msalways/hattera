@@ -111,7 +111,9 @@ function fill(pattern: string, run: ScopeRun, peers: readonly string[]): string[
   const replace = (name: string, values: readonly string[]) => {
     patterns = patterns.flatMap((current) => (current.includes(name) ? values.map((value) => current.replaceAll(name, value)) : [current]));
   };
-  replace("{run}", run.kind === "run" && run.id ? [run.id] : []);
+  // A session's own notes (K-13's knowledge_note) live in run:<session id>,
+  // as a delegated run's do in run:<run id>.
+  replace("{run}", run.id ? [run.id] : []);
   replace("{role}", run.role ? [run.role] : []);
   replace("{project}", run.project ? [run.project] : []);
   replace("{peer}", peers);
