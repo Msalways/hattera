@@ -12,6 +12,7 @@ import { useCloudOwner } from "../CloudOwner";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { crossBotAttentionThreads, crossBotPinnedThreads } from "../SidebarBotActivity";
 import { usePopoverDismiss } from "@/hooks/use-popover-dismiss";
+import { isSidebarToggle } from "@/lib/keyboard-shortcuts";
 import { useAdvancedMode } from "@/lib/interface-mode";
 import { type BotConfirmKind, currentArchivableBot } from "./BotContextMenu";
 import { botRowProps } from "./botRow";
@@ -146,6 +147,21 @@ export function useSidebarController({ open, onClose, collapseToIcons }: { open:
   const toggleCollapsed = () => {
     setSidebarDensity(density === "icons" ? lastExpandedDensity : "icons");
   };
+  // ⌘B folds the sidebar to its avatars and opens it again (SB6), on a
+  // window wide enough to show it beside the chat; below that it is a
+  // drawer with its own button.
+  const toggleRef = useRef(toggleCollapsed);
+  toggleRef.current = toggleCollapsed;
+  useEffect(() => {
+    if (collapseToIcons) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!isSidebarToggle(event) || window.innerWidth < 768) return;
+      event.preventDefault();
+      toggleRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [collapseToIcons]);
 
   // Esc closes the drawer, mirroring ApiKeys.tsx:75-85. Bound only while the
   // drawer is open — on mobile, exactly when a bot/room context menu or the

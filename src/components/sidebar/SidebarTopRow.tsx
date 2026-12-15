@@ -62,8 +62,8 @@ export function renderSidebarTopRow(s: SidebarController) {
         className={cn("relative flex shrink-0 items-center", density === "icons" ? "flex-col gap-1" : "ml-0.5 gap-0.5")}
         style={windowNoDragStyle}
       >
-        {/* Simple mode keeps only "+". Expand stays so an icons rail is never a dead end. */}
-        {!collapseToIcons && (advanced || density === "icons") && <button
+        {/* Fold to avatars and back, in every mode (SB6), also with ⌘B. */}
+        {!collapseToIcons && <button
           type="button"
           onClick={toggleCollapsed}
           aria-label={density === "icons" ? t("sidebar.density.expand") : t("sidebar.density.collapseAria")}

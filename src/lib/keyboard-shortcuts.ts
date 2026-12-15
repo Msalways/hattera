@@ -69,6 +69,12 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
         winKeys: ["Ctrl", "Shift", "[ / ]"],
       },
       {
+        id: "toggle-sidebar",
+        description: "Fold the sidebar to its avatars, or open it again",
+        macKeys: ["⌘", "B"],
+        winKeys: ["Ctrl", "B"],
+      },
+      {
         id: "sidebar-rows",
         description: "Move between bots, rooms and threads in the sidebar (a row focused)",
         macKeys: ["↑ / ↓"],
@@ -180,6 +186,11 @@ export function shortcutGroupsFor(sendKey: SendKey): readonly ShortcutGroup[] {
         : item.id === "new-line" ? { ...item, ...newLine }
           : item),
   }));
+}
+
+/** ⌘B / Ctrl+B, alone: fold or open the sidebar (SB6). */
+export function isSidebarToggle(event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey" | "isComposing" | "defaultPrevented">): boolean {
+  return !event.defaultPrevented && !event.isComposing && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "b";
 }
 
 /** Help chords must not interrupt editing, composition, or another dialog. */
