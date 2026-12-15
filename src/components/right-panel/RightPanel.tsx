@@ -20,7 +20,9 @@ import { useCaptionChrome } from "@/components/DesktopCapabilities";
 import { ComputerPanel, RemoteDesktopPanel } from "@/components/lazy-screens";
 import { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from "@/components/computer-panel/panel-types";
 import { usePanelResize } from "@/components/computer-panel/usePanelResize";
-import { panelTabsFor, type PanelTab } from "@/lib/right-panel";
+import { closesOverlayPanel, isPanelToggleShortcut, panelTabsFor, type PanelTab } from "@/lib/right-panel";
+import { RIGHT_PANEL_INLINE, useMediaQuery } from "@/lib/use-media-query";
+import { useReturnFocusToMessageBox } from "@/lib/message-box-focus";
 import { useThreadChanges } from "@/state/changes";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
@@ -64,6 +66,21 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace }: {
     tabRefs.current.get(tab)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [tab]);
   const close = () => dispatch({ type: "togglePanel", open: false });
+  // P1: where the panel covers the chat (tablet drawer, phone sheet), Esc
+  // closes it like any other drawer; closing hands the caret back to the
+  // message box (C2).
+  const overlay = !useMediaQuery(RIGHT_PANEL_INLINE, true);
+  useEffect(() => {
+    if (!overlay) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (!closesOverlayPanel(event, overlay, event.target)) return;
+      event.preventDefault();
+      dispatch({ type: "togglePanel", open: false });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [overlay, dispatch]);
+  useReturnFocusToMessageBox();
   const select = (next: PanelTab) => dispatch({ type: "togglePanel", open: true, tab: next });
 
   // Arrow keys move between tabs (both orientations), Home and End jump.
@@ -196,4 +213,19 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace }: {
       </aside>
     </>
   );
+}
+
+/** P1: ⌘\ (Ctrl+\) shows or hides the panel beside the open chat. Mounted
+ * by the chat, so it works while the panel is closed too. */
+export function usePanelToggleShortcut(): void {
+  const { dispatch } = useStoreActions();
+  useEffect(() => {
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (!isPanelToggleShortcut(event)) return;
+      event.preventDefault();
+      dispatch({ type: "togglePanel" });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [dispatch]);
 }

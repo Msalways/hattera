@@ -63,6 +63,12 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
         winKeys: ["Ctrl", "Shift", "1–4"],
       },
       {
+        id: "toggle-panel",
+        description: "Show or hide the side panel",
+        macKeys: ["⌘", "\\"],
+        winKeys: ["Ctrl", "\\"],
+      },
+      {
         id: "switch-bot",
         description: "Switch to previous / next bot",
         macKeys: ["⌘", "⇧", "[ / ]"],
