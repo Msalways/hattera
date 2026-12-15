@@ -3,15 +3,20 @@
 // in the same scope does one batched model call per job decide, per pair,
 // `supersede` (a change), `coexist` (both hold) or `unsure`.
 //
-// - supersede closes the fact that started earlier: its validity ends where
-//   the later one starts (valid_to), its status becomes `superseded` with
-//   superseded_by, and nothing is deleted. A fact starts at its valid_from,
-//   else when it was said (its first source episode). So a late import of an
-//   older fact never closes a newer one: it is the one closed. Two facts
-//   that start at the same time close nothing: they become a conflict.
+// - supersede closes the fact that started earlier (store.supersede): its
+//   validity ends where the later one starts (valid_to), its status becomes
+//   `superseded` with superseded_by, and nothing is deleted. A fact starts at
+//   its valid_from, else when it was said (its first source episode). So a
+//   late import of an older fact never closes a newer one: it is the one
+//   closed. Two facts that start at the same time close nothing: they
+//   become a conflict.
 // - a later fact that starts in the future closes nothing yet: the earlier
 //   one stays active with valid_to at that date, so each is current in its
 //   own time (retrieve reads validity at run.asOf).
+// - while the later fact is only proposed (awaiting the owner's review) and
+//   the earlier one is active, the close is pending: the earlier fact keeps
+//   serving every audience, and the close happens when the later one becomes
+//   active. A proposed fact never hides an active one.
 // - unsure, or a pair the answer does not decide, keeps both active and
 //   adds one `conflict` review item, payload {"factIds": [older, newer]}
 //   (K-07 marks conflicts by it).
@@ -34,6 +39,8 @@ export interface ConflictReport {
   pairs: number;
   superseded: number;
   scheduled: number;
+  /** Supersedes waiting for their successor to become active. */
+  pending: number;
   coexist: number;
   reviews: number;
 }
@@ -109,9 +116,9 @@ export function parseDecisions(reply: string, count: number): ConflictDecision[]
 }
 
 /** Apply the decisions, in the caller's transaction. */
-export function applyDecisions(db: DatabaseSync, store: Pick<KnowledgeStore, "setStatus" | "addReview">, pairs: readonly ConflictPair[],
-  decisions: readonly ConflictDecision[], actor: KnowledgeActor, now: number): ConflictReport {
-  const report: ConflictReport = { pairs: pairs.length, superseded: 0, scheduled: 0, coexist: 0, reviews: 0 };
+export function applyDecisions(db: DatabaseSync, store: Pick<KnowledgeStore, "supersede" | "addReview">, pairs: readonly ConflictPair[],
+  decisions: readonly ConflictDecision[], actor: KnowledgeActor): ConflictReport {
+  const report: ConflictReport = { pairs: pairs.length, superseded: 0, scheduled: 0, pending: 0, coexist: 0, reviews: 0 };
   pairs.forEach((pair, index) => {
     const decision = decisions[index] ?? "unsure";
     if (decision === "coexist") {
@@ -125,14 +132,7 @@ export function applyDecisions(db: DatabaseSync, store: Pick<KnowledgeStore, "se
       report.reviews += 1;
       return;
     }
-    if (later.start > now) {
-      // Each holds in its own time: the earlier one until the later starts.
-      store.setStatus(earlier.id, earlier.status as "active" | "proposed", actor, { validTo: later.start });
-      report.scheduled += 1;
-      return;
-    }
-    store.setStatus(earlier.id, "superseded", actor, { supersededBy: later.id, validTo: later.start });
-    report.superseded += 1;
+    report[store.supersede(earlier.id, later.id, actor)] += 1;
   });
   return report;
 }

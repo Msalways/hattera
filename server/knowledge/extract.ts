@@ -69,7 +69,7 @@ export class ExtractionConflictError extends Error {
 
 export interface ExtractDeps {
   db: DatabaseSync;
-  store: Pick<KnowledgeStore, "addEntity" | "addFact" | "addReview" | "setStatus">;
+  store: Pick<KnowledgeStore, "addEntity" | "addFact" | "addReview" | "supersede">;
   /** A model call on the router's pick; resolves with its reply. A job makes
    * at most two: the extraction, and the conflict check when one is due. */
   call(prompt: string): Promise<string>;
@@ -273,11 +273,10 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
  * report records that the check ran, so a replay does not ask again. */
 async function checkConflicts(deps: ExtractDeps, key: string, factIds: readonly number[], report: ExtractionReport): Promise<void> {
   const { db } = deps;
-  const now = deps.now ?? Date.now;
   const pairs = conflictPairs(db, factIds);
   const decisions = pairs.length ? parseDecisions(await deps.call(conflictPrompt(db, pairs)), pairs.length) : [];
   inTransaction(db, () => {
-    if (pairs.length) report.conflicts = applyDecisions(db, deps.store, pairs, decisions, EXTRACT_ACTOR, now());
+    if (pairs.length) report.conflicts = applyDecisions(db, deps.store, pairs, decisions, EXTRACT_ACTOR);
     report.conflictsChecked = true;
     db.prepare("UPDATE extraction_result SET report_json = ? WHERE idempotency_key = ?").run(JSON.stringify(report), key);
   });

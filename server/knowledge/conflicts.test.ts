@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { extractEpisodes } from "./extract.ts";
+import { retrieve, type RetrievalRun } from "./retrieve.ts";
 import { createKnowledgeStore, type KnowledgeStore, type NewEpisode } from "./store.ts";
 
 const opened: Hdb[] = [];
@@ -23,7 +24,7 @@ const NOW = day("2026-12-15");
 function setup() {
   const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-knowledge-conflicts-")), appVersion: "9.9.9" });
   opened.push(hdb);
-  return { hdb, store: createKnowledgeStore(hdb.db) };
+  return { hdb, store: createKnowledgeStore(hdb.db, { now: () => NOW }) };
 }
 
 /** A model that answers in turn, counting its calls. */
@@ -71,11 +72,15 @@ describe("change over time: the KS2 golden sequences (K-06)", () => {
     const york = await learn(hdb, store, { predicate: "lives_in", object: "York", statement: "The owner lives in York.", quote: "I moved to York", validFrom: "2026-03-01", saidOn: "2026-03-02" }, "supersede");
     expect(york.calls).toBe(2);
     expect(york.prompts[1]).toContain("\"held\":{\"statement\":\"The owner lives in Leeds.\"");
+    // York is only proposed: the close waits, Leeds stays active and linked to it.
+    expect(york.report.conflicts).toEqual({ pairs: 1, superseded: 0, scheduled: 0, pending: 1, coexist: 0, reviews: 0 });
+    expect(hdb.db.prepare("SELECT status, superseded_by, valid_to FROM fact WHERE id = ?").get(leeds.factIds[0]!))
+      .toEqual({ status: "active", superseded_by: york.factIds[0], valid_to: null });
+    accept(store, york.factIds[0]!);
     expect(heldAt(hdb, "lives_in", "2026-02-01")).toEqual(["Leeds"]);
     expect(heldAt(hdb, "lives_in", "2026-04-01")).toEqual(["York"]);
     expect(hdb.db.prepare("SELECT status, superseded_by, valid_to FROM fact WHERE id = ?").get(leeds.factIds[0]!))
       .toEqual({ status: "superseded", superseded_by: york.factIds[0], valid_to: day("2026-03-01") });
-    expect(york.report.conflicts).toEqual({ pairs: 1, superseded: 1, scheduled: 0, coexist: 0, reviews: 0 });
   });
 
   it("coexistence: both hold, nothing is closed", async () => {
@@ -91,7 +96,8 @@ describe("change over time: the KS2 golden sequences (K-06)", () => {
     const acme = await learn(hdb, store, { predicate: "works_at", object: "Acme", statement: "The owner works at Acme.", quote: "I work at Acme", validFrom: "2025-01-01", saidOn: "2025-01-02" });
     accept(store, acme.factIds[0]!);
     const initech = await learn(hdb, store, { predicate: "works_at", object: "Initech", statement: "The owner works at Initech from 4 January 2027.", quote: "From 4 January I join Initech", validFrom: "2027-01-04", saidOn: "2026-12-10" }, "supersede");
-    expect(initech.report.conflicts).toMatchObject({ scheduled: 1, superseded: 0 });
+    expect(initech.report.conflicts).toMatchObject({ pending: 1, scheduled: 0, superseded: 0 });
+    accept(store, initech.factIds[0]!);
     expect(hdb.db.prepare("SELECT status, valid_to FROM fact WHERE id = ?").get(acme.factIds[0]!)).toEqual({ status: "active", valid_to: day("2027-01-04") });
     expect(heldAt(hdb, "works_at", "2026-12-20")).toEqual(["Acme"]);
     expect(heldAt(hdb, "works_at", "2027-02-01")).toEqual(["Initech"]);
@@ -114,8 +120,44 @@ describe("change over time: the KS2 golden sequences (K-06)", () => {
     const first = await learn(hdb, store, { predicate: "lives_in", object: "Leeds", statement: "The owner lives in Leeds.", quote: "I live in Leeds", validFrom: null, saidOn: "2026-01-10" });
     accept(store, first.factIds[0]!);
     const second = await learn(hdb, store, { predicate: "lives_in", object: "York", statement: "The owner lives in York.", quote: "I live in York now", validFrom: null, saidOn: "2026-05-01" }, "supersede");
+    accept(store, second.factIds[0]!);
     expect(hdb.db.prepare("SELECT status, superseded_by, valid_to FROM fact WHERE id = ?").get(first.factIds[0]!))
       .toEqual({ status: "superseded", superseded_by: second.factIds[0], valid_to: day("2026-05-01") });
+  });
+
+  it("a proposed successor never hides the active fact: a peer audience still sees it until the successor is activated, which closes it", async () => {
+    const { hdb, store } = setup();
+    // A peer's own lane: scope peer:p1, seen by the peer and the owner.
+    const said = (text: string, on: string) => store.addEpisode({ kind: "message", principal: "peer:p1", trust: "peer", scope: "peer:p1", audience: ["peer:p1", "owner"],
+      occurredAt: day(on), text }, "system:test");
+    const fact = (episode: number, object: string, quote: string, validFrom: string) => ({ facts: [{
+      subject: { kind: "principal", name: "peer:p1" }, predicate: "lives_in", object: { literal: object }, statement: `peer:p1 lives in ${object}.`,
+      quote: { episode, text: quote }, valid_from: validFrom, confidence: 0.9, terms: ["home", "address"],
+    }] });
+    const first = said("I live in Leeds.", "2026-01-10");
+    const leeds = await extractEpisodes({ db: hdb.db, store, call: model(fact(first, "Leeds", "I live in Leeds", "2026-01-10")).call, now: () => NOW }, { episodeIds: [first] });
+    store.setStatus(leeds.factIds[0]!, "active", "owner");
+    const second = said("I moved to York.", "2026-03-01");
+    const york = await extractEpisodes({ db: hdb.db, store, call: model(fact(second, "York", "I moved to York", "2026-03-01"), { decisions: [{ pair: 1, decision: "supersede" }] }).call, now: () => NOW },
+      { episodeIds: [second] });
+    const peerRun: RetrievalRun = { kind: "run", id: "r-1", role: "lead", audience: ["peer:p1", "owner"], asOf: NOW };
+    const served = () => retrieve(hdb.db, peerRun, "where does the peer live? home", "tool", { maxFacts: 8, maxTokens: 1000 }, { now: () => NOW }).served;
+    expect(served()).toEqual([`f:${leeds.factIds[0]}`]);
+    store.setStatus(york.factIds[0]!, "active", "owner");
+    expect(hdb.db.prepare("SELECT status, superseded_by, valid_to FROM fact WHERE id = ?").get(leeds.factIds[0]!))
+      .toEqual({ status: "superseded", superseded_by: york.factIds[0], valid_to: day("2026-03-01") });
+    expect(served()).toEqual([`f:${york.factIds[0]}`]);
+    expect(hdb.db.prepare("SELECT action FROM knowledge_ledger WHERE target_kind = 'fact' AND target_id = ? ORDER BY id").all(String(leeds.factIds[0])))
+      .toEqual([{ action: "fact.add" }, { action: "fact.status" }, { action: "fact.successor_pending" }, { action: "fact.status" }]);
+  });
+
+  it("a pending successor that is retracted drops the link, and the old fact stays as it was", async () => {
+    const { hdb, store } = setup();
+    const leeds = await learn(hdb, store, { predicate: "lives_in", object: "Leeds", statement: "The owner lives in Leeds.", quote: "I live in Leeds", validFrom: "2026-01-10", saidOn: "2026-01-10" });
+    accept(store, leeds.factIds[0]!);
+    const york = await learn(hdb, store, { predicate: "lives_in", object: "York", statement: "The owner lives in York.", quote: "I moved to York", validFrom: "2026-03-01", saidOn: "2026-03-02" }, "supersede");
+    store.setStatus(york.factIds[0]!, "retracted", "owner");
+    expect(hdb.db.prepare("SELECT status, superseded_by, valid_to FROM fact WHERE id = ?").get(leeds.factIds[0]!)).toEqual({ status: "active", superseded_by: null, valid_to: null });
   });
 
   it("unsure keeps both and raises one conflict review naming both facts", async () => {
@@ -142,7 +184,8 @@ describe("change over time: the KS2 golden sequences (K-06)", () => {
     const retry = model({ decisions: [{ pair: 1, decision: "supersede" }] });
     const resumed = await extractEpisodes({ db: hdb.db, store, call: retry.call, now: () => NOW }, { episodeIds: [york] });
     expect(retry.prompts).toHaveLength(1);
-    expect(resumed).toMatchObject({ replayed: true, report: { conflictsChecked: true, conflicts: { superseded: 1 } } });
+    expect(resumed).toMatchObject({ replayed: true, report: { conflictsChecked: true, conflicts: { pending: 1 } } });
+    accept(store, resumed.factIds[0]!);
     expect(heldAt(hdb, "lives_in", "2026-04-01")).toEqual(["York"]);
   });
 });

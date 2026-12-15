@@ -109,6 +109,17 @@ export interface KnowledgeStore {
   /** Refuses an empty source list unless `actor` is the owner (K-1). */
   addFact(fact: NewFact, sources: readonly FactSource[], actor: KnowledgeActor): number;
   setStatus(factId: number, status: FactStatus, actor: KnowledgeActor, change?: StatusChange): void;
+  /** K-06: `laterId` replaces `earlierId` (a supersede decision). Closes the
+   * earlier fact where the later starts (its valid_from, else when it was
+   * first said): `superseded` now, or, when the later starts in the future,
+   * left active with valid_to at that date. While the later fact is not
+   * active (proposed, awaiting review) and the earlier one is, nothing is
+   * closed: the earlier fact keeps serving every audience, linked to its
+   * pending successor (superseded_by, status still active), and the close
+   * is applied when the successor becomes active, by any path through
+   * setStatus. A pending successor that is retracted, goes stale or is
+   * orphaned drops the link. */
+  supersede(earlierId: number, laterId: number, actor: KnowledgeActor): "superseded" | "scheduled" | "pending";
   /** An open review item for the owner (K-06: merge_entities, conflict).
    * The payload names records by id, never by their text. */
   addReview(kind: ReviewKind, payload: Record<string, unknown>, actor: KnowledgeActor): number;
@@ -136,6 +147,49 @@ export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => nu
     const statement = db.prepare(`INSERT INTO ${table} (${column}, principal) VALUES (?, ?)`);
     for (const principal of new Set(audience)) statement.run(id, principal);
   };
+
+  function factState(id: number): { status: FactStatus } {
+    const row = db.prepare("SELECT status FROM fact WHERE id = ?").get(id) as { status: FactStatus } | undefined;
+    if (!row) throw new KnowledgeStoreError("not_found", `Fact ${id} does not exist.`);
+    return row;
+  }
+
+  /** When a fact starts holding: its valid_from, else when it was first said. */
+  function factStart(id: number): number {
+    const row = db.prepare(`SELECT coalesce(f.valid_from, (SELECT min(e.occurred_at) FROM fact_source s JOIN episode e ON e.id = s.episode_id WHERE s.fact_id = f.id), f.recorded_at) AS start
+      FROM fact f WHERE f.id = ?`).get(id) as { start: number } | undefined;
+    if (!row) throw new KnowledgeStoreError("not_found", `Fact ${id} does not exist.`);
+    return Number(row.start);
+  }
+
+  /** Close `earlierId` where `laterId` starts; see supersede(). */
+  function close(earlierId: number, laterId: number, actor: KnowledgeActor): "superseded" | "scheduled" {
+    const start = factStart(laterId);
+    const status = factState(earlierId).status;
+    if (start > now() && (status === "active" || status === "proposed")) {
+      db.prepare("UPDATE fact SET superseded_by = ?, valid_to = ? WHERE id = ?").run(laterId, start, earlierId);
+      ledger(now(), actor, "fact.successor_scheduled", "fact", earlierId, { successor: laterId, validTo: start });
+      return "scheduled";
+    }
+    setStatusNow(earlierId, "superseded", actor, { supersededBy: laterId, validTo: start });
+    return "superseded";
+  }
+
+  function setStatusNow(factId: number, status: FactStatus, actor: KnowledgeActor, change: StatusChange): void {
+    const current = db.prepare("SELECT status, retired_at, superseded_by, valid_to FROM fact WHERE id = ?").get(factId) as
+      { status: FactStatus; retired_at: number | null; superseded_by: number | null; valid_to: number | null } | undefined;
+    if (!current) throw new KnowledgeStoreError("not_found", `Fact ${factId} does not exist.`);
+    const at = now();
+    const retiredAt = RETIRED.has(status) ? (RETIRED.has(current.status) ? current.retired_at : at) : null;
+    const supersededBy = status === "superseded" ? change.supersededBy! : current.superseded_by;
+    const validTo = change.validTo ?? current.valid_to;
+    db.prepare("UPDATE fact SET status = ?, retired_at = ?, superseded_by = ?, valid_to = ? WHERE id = ?").run(status, retiredAt, supersededBy, validTo, factId);
+    ledger(at, actor, "fact.status", "fact", factId, {
+      from: current.status, to: status,
+      ...(status === "superseded" ? { supersededBy } : {}),
+      ...(change.validTo !== undefined ? { validTo } : {}),
+    });
+  }
 
   return {
     addEpisode(episode, actor) {
@@ -213,23 +267,33 @@ export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => nu
       });
     },
 
+    supersede(earlierId, laterId, actor) {
+      if (earlierId === laterId) throw new KnowledgeStoreError("invalid", "A fact cannot supersede itself.");
+      return inTransaction(db, () => {
+        const earlier = factState(earlierId), later = factState(laterId);
+        if (earlier.status === "active" && later.status !== "active") {
+          db.prepare("UPDATE fact SET superseded_by = ? WHERE id = ?").run(laterId, earlierId);
+          ledger(now(), actor, "fact.successor_pending", "fact", earlierId, { successor: laterId });
+          return "pending";
+        }
+        return close(earlierId, laterId, actor);
+      });
+    },
+
     setStatus(factId, status, actor, change = {}) {
       if (!(FACT_STATUSES as readonly string[]).includes(status)) throw new KnowledgeStoreError("invalid", `Unknown fact status ${status}.`);
       if (status === "superseded" && change.supersededBy === undefined) throw new KnowledgeStoreError("invalid", "A superseded fact names the fact that replaces it.");
       inTransaction(db, () => {
-        const current = db.prepare("SELECT status, retired_at, superseded_by, valid_to FROM fact WHERE id = ?").get(factId) as
-          { status: FactStatus; retired_at: number | null; superseded_by: number | null; valid_to: number | null } | undefined;
-        if (!current) throw new KnowledgeStoreError("not_found", `Fact ${factId} does not exist.`);
-        const at = now();
-        const retiredAt = RETIRED.has(status) ? (RETIRED.has(current.status) ? current.retired_at : at) : null;
-        const supersededBy = status === "superseded" ? change.supersededBy! : current.superseded_by;
-        const validTo = change.validTo ?? current.valid_to;
-        db.prepare("UPDATE fact SET status = ?, retired_at = ?, superseded_by = ?, valid_to = ? WHERE id = ?").run(status, retiredAt, supersededBy, validTo, factId);
-        ledger(at, actor, "fact.status", "fact", factId, {
-          from: current.status, to: status,
-          ...(status === "superseded" ? { supersededBy } : {}),
-          ...(change.validTo !== undefined ? { validTo } : {}),
-        });
+        setStatusNow(factId, status, actor, change);
+        // A pending supersede (see supersede()) follows its successor.
+        const pending = db.prepare("SELECT id FROM fact WHERE superseded_by = ? AND status = 'active' AND valid_to IS NULL ORDER BY id").all(factId) as { id: number }[];
+        for (const { id } of pending) {
+          if (status === "active") close(Number(id), factId, actor);
+          else if (status === "retracted" || status === "stale" || status === "orphaned") {
+            db.prepare("UPDATE fact SET superseded_by = NULL WHERE id = ?").run(id);
+            ledger(now(), actor, "fact.successor_dropped", "fact", Number(id), { successor: factId, because: status });
+          }
+        }
       });
     },
 
