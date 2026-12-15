@@ -157,7 +157,7 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   }), cloudIntent);
   const cloudJobWaiting = Boolean(viewer?.cloudHome && viewer.canSave && cloudIntent.pending);
 
-  // App-wide shortcuts: ⌘N new bot · ⌘1–9 jump to bot · ⌘⇧[ / ⌘⇧] prev/next · ⌘/ or ? shortcuts cheat sheet.
+  // App-wide shortcuts: ⌘N new thread with the open bot · ⌘⇧N new bot · ⌘1–9 jump to bot · ⌘⇧[ / ⌘⇧] prev/next · ⌘/ or ? shortcuts cheat sheet.
   // While the right panel is open beside a bot, ⌘1–5 pick its tab instead.
   // Kept deliberately small; every panel already closes on Esc.
   useEffect(() => {
@@ -176,9 +176,14 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
       if (panelTab) {
         e.preventDefault();
         dispatch({ type: "togglePanel", open: true, tab: panelTab });
-      } else if (e.key === "n" && !e.shiftKey) {
+      } else if (e.key.toLowerCase() === "n" && e.shiftKey) {
         e.preventDefault();
         dispatch({ type: "toggleNewBot", open: true });
+      } else if (e.key === "n") {
+        // A new thread with the bot on screen (SB2); a room keeps ⌘N free.
+        if (!bot || group || state.activeView !== "chat") return;
+        e.preventDefault();
+        dispatch({ type: "newTask", botId: bot.id });
       } else if (/^[1-9]$/.test(e.key)) {
         const target = bots[Number(e.key) - 1];
         if (target) {
@@ -196,7 +201,7 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [state.bots, state.selectedId, state.shortcutsOpen, showThreads, dispatch, panelShown]);
+  }, [state.bots, state.selectedId, state.shortcutsOpen, state.activeView, bot, group, showThreads, dispatch, panelShown]);
 
   useEffect(() => {
     window.ogb?.setUnreadCount?.(unreadCount);

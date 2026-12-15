@@ -39,10 +39,16 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
         winKeys: ["Ctrl", "K"],
       },
       {
-        id: "new-bot",
-        description: "Create a new bot",
+        id: "new-conversation",
+        description: "Start a new thread with the open bot",
         macKeys: ["⌘", "N"],
         winKeys: ["Ctrl", "N"],
+      },
+      {
+        id: "new-bot",
+        description: "Create a new bot",
+        macKeys: ["⌘", "⇧", "N"],
+        winKeys: ["Ctrl", "Shift", "N"],
       },
       {
         id: "jump-bot",
