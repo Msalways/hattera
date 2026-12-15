@@ -16,44 +16,91 @@ export type CustomApiKind = Exclude<CustomProviderKind, "acp">;
 
 // ── addresses ────────────────────────────────────────────────────────────
 
-/** Where an address points: `https` anywhere, plain HTTP only to this
+/** Where an address points: `https` anywhere; plain HTTP only to this
  * computer or a private network the owner runs (the LAN, a Tailscale
- * tailnet), never to a public host. */
+ * tailnet), never to a public host.
+ *
+ * Plain HTTP to this computer (a loopback address, or a `localhost` name)
+ * never leaves the machine, so it needs no warning. Plain HTTP to the LAN
+ * or a tailnet does: the owner confirms that the key and every message
+ * travel unencrypted on their network. Any other name is only as private as
+ * the addresses it resolves to, which the server checks when the provider
+ * is saved and again on every connection; the browser cannot, so for a name
+ * it asks for the confirmation unless the name is `localhost`.
+ *
+ * - `insecure`: the address uses plain HTTP.
+ * - `needsConsent`: what the browser can tell from the text alone, that
+ *   the warning applies (the server's check of the resolved addresses is
+ *   the one that counts).
+ */
 export type ProviderUrlCheck =
-  | { ok: true; url: string; insecure: boolean }
+  | { ok: true; url: string; insecure: boolean; needsConsent: boolean }
   | { ok: false; error: "invalid" | "credentials" | "scheme" | "public-http" };
+
+/** Where one IP address leads: this computer, a private network, or the
+ * internet. */
+export type AddressScope = "loopback" | "private" | "public";
 
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
-function privateIpv4(host: string): boolean {
-  const match = IPV4.exec(host);
-  if (!match) return false;
-  const [a, b] = [Number(match[1]), Number(match[2])];
-  if ([a, b, Number(match[3]), Number(match[4])].some((part) => part > 255)) return false;
-  return a === 127 // loopback
-    || a === 10 // RFC 1918
+function ipv4Scope(address: string): AddressScope | null {
+  const match = IPV4.exec(address);
+  if (!match) return null;
+  const [a, b, c, d] = [Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4])];
+  if ([a, b, c, d].some((part) => part > 255)) return null;
+  if (a === 127) return "loopback";
+  return a === 10 // RFC 1918
     || (a === 172 && b >= 16 && b <= 31) // RFC 1918
     || (a === 192 && b === 168) // RFC 1918
     || (a === 169 && b === 254) // link-local
-    || (a === 100 && b >= 64 && b <= 127); // RFC 6598, Tailscale's tailnet addresses
+    || (a === 100 && b >= 64 && b <= 127) // RFC 6598, Tailscale's tailnet addresses
+    ? "private" : "public";
 }
 
-function privateIpv6(host: string): boolean {
-  if (!host.startsWith("[") || !host.endsWith("]")) return false;
-  const address = host.slice(1, -1).toLowerCase();
-  if (address === "::1") return true;
+/** An IPv6 address as its eight 16-bit groups, or null. */
+function ipv6Groups(address: string): number[] | null {
+  if (!/^[0-9a-f:.]+$/.test(address) || (address.match(/::/g)?.length ?? 0) > 1) return null;
+  let text = address;
+  const tail: number[] = [];
+  const dotted = /^(.*:)(\d{1,3}(?:\.\d{1,3}){3})$/.exec(text);
+  if (dotted) {
+    const parts = dotted[2]!.split(".").map(Number);
+    if (parts.some((part) => part > 255)) return null;
+    tail.push((parts[0]! << 8) | parts[1]!, (parts[2]! << 8) | parts[3]!);
+    text = dotted[1]!.endsWith("::") ? dotted[1]! : dotted[1]!.slice(0, -1);
+  }
+  const [head, rest] = text.includes("::") ? text.split("::") as [string, string] : [text, null];
+  const group = (part: string) => (part === "" ? [] : part.split(":"));
+  const before = group(head), after = rest === null ? [] : group(rest);
+  if ([...before, ...after].some((part) => !/^[0-9a-f]{1,4}$/.test(part))) return null;
+  const missing = 8 - tail.length - before.length - after.length;
+  if (rest === null ? missing !== 0 : missing < 1) return null;
+  return [...before.map((part) => parseInt(part, 16)), ...Array<number>(rest === null ? 0 : missing).fill(0), ...after.map((part) => parseInt(part, 16)), ...tail];
+}
+
+function ipv6Scope(address: string): AddressScope | null {
+  if (!address.includes(":")) return null;
+  const groups = ipv6Groups(address);
+  if (!groups) return null;
+  if (groups.slice(0, 7).every((part) => part === 0) && groups[7] === 1) return "loopback";
+  // An IPv4 address written as IPv6 (::ffff:10.0.0.1) leads where the IPv4 one does.
+  if (groups.slice(0, 5).every((part) => part === 0) && groups[5] === 0xffff) {
+    return ipv4Scope(`${groups[6]! >> 8}.${groups[6]! & 255}.${groups[7]! >> 8}.${groups[7]! & 255}`);
+  }
   // Unique local (fc00::/7, Tailscale's fd7a:115c:a1e0::/48 among them) and link-local (fe80::/10).
-  return /^f[cd][0-9a-f]{0,2}:/.test(address) || /^fe[89ab][0-9a-f]?:/.test(address);
+  return (groups[0]! & 0xfe00) === 0xfc00 || (groups[0]! & 0xffc0) === 0xfe80 ? "private" : "public";
 }
 
-/** Names that only ever resolve inside the owner's own network: this
- * computer, mDNS, the home-network and internal special-use names, and
- * Tailscale's MagicDNS. */
-const PRIVATE_NAME = /(?:^|\.)(?:localhost|local|home\.arpa|internal|ts\.net)$/;
+/** The scope of an IP address (`10.0.0.1`, `::1`, `[::1]`), or null for
+ * anything that is not one. */
+export function addressScope(address: string): AddressScope | null {
+  const bare = address.toLowerCase().replace(/^\[(.*)\]$/, "$1");
+  return ipv4Scope(bare) ?? ipv6Scope(bare);
+}
 
-export function isPrivateHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/\.$/, "");
-  return privateIpv4(host) || privateIpv6(host) || PRIVATE_NAME.test(host);
+/** `localhost` and its subdomains always name this computer (RFC 6761). */
+export function isLocalhostName(hostname: string): boolean {
+  return /(?:^|\.)localhost$/.test(hostname.toLowerCase().replace(/\.$/, ""));
 }
 
 /** Check a base URL the owner typed. A trailing slash is dropped. */
@@ -65,10 +112,13 @@ export function checkProviderUrl(raw: string): ProviderUrlCheck {
     return { ok: false, error: "invalid" };
   }
   if (url.username || url.password || url.search || url.hash) return { ok: false, error: "credentials" };
-  if (url.protocol === "https:") return { ok: true, url: url.href.replace(/\/+$/, ""), insecure: false };
+  const href = url.href.replace(/\/+$/, "");
+  if (url.protocol === "https:") return { ok: true, url: href, insecure: false, needsConsent: false };
   if (url.protocol !== "http:") return { ok: false, error: "scheme" };
-  if (!isPrivateHost(url.hostname)) return { ok: false, error: "public-http" };
-  return { ok: true, url: url.href.replace(/\/+$/, ""), insecure: true };
+  const scope = addressScope(url.hostname);
+  if (scope === "public") return { ok: false, error: "public-http" };
+  const local = scope === "loopback" || (scope === null && isLocalhostName(url.hostname));
+  return { ok: true, url: href, insecure: true, needsConsent: !local };
 }
 
 // ── headers ──────────────────────────────────────────────────────────────

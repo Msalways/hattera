@@ -23,6 +23,7 @@ import {
 import type { InstanceConfig } from "./contracts.ts";
 import { anthropicBaseUrl, ANTHROPIC_VERSION } from "./drivers/anthropic-messages.ts";
 import { checkAcpLaunch } from "./drivers/acp/custom.ts";
+import { plainHttpScope, ProviderAddressError, providerFetch, systemResolver, type HostResolver } from "./provider-transport.ts";
 
 /** The instance environment variable that holds an API provider's key. */
 export const PROVIDER_KEY_ENV = "HATTERA_PROVIDER_KEY";
@@ -44,15 +45,27 @@ const URL_ERRORS = {
   "public-http": "Plain HTTP is allowed only for this computer and private networks (LAN, Tailscale). Use HTTPS for this host.",
 } as const;
 
-/** The checked base address: refused for a public `http:` host, and for a
- * private one until the owner has seen the warning. */
-function checkedUrl(input: ApiProviderInput): { url: string; insecure: boolean } {
+/** The checked base address. Plain HTTP is refused for a host with any
+ * public address; to this computer it needs nothing more, since nothing
+ * leaves the machine; to the owner's network it needs the warning
+ * confirmed. A name is judged by every address it resolves to now, and the
+ * connection checks them again each time (provider-transport.ts).
+ * `insecure`: the owner confirmed plain HTTP on their network. */
+async function checkedUrl(input: ApiProviderInput, resolve: HostResolver): Promise<{ url: string; insecure: boolean }> {
   const checked = checkProviderUrl(input.url);
   if (!checked.ok) throw new CustomProviderError(URL_ERRORS[checked.error]);
-  if (checked.insecure && input.allowInsecureHttp !== true) {
+  if (!checked.insecure) return { url: checked.url, insecure: false };
+  let reach;
+  try {
+    reach = await plainHttpScope(new URL(checked.url).hostname, resolve);
+  } catch (error) {
+    if (error instanceof ProviderAddressError) throw new CustomProviderError(error.message);
+    throw error;
+  }
+  if (reach === "private" && input.allowInsecureHttp !== true) {
     throw new CustomProviderError("This address uses plain HTTP: the key and every message travel unencrypted on your network. Confirm the warning to use it.");
   }
-  return checked;
+  return { url: checked.url, insecure: input.allowInsecureHttp === true };
 }
 
 const record = (value: unknown): Record<string, any> =>
@@ -76,8 +89,8 @@ function storedHeader(previous: InstanceConfig | undefined) {
   };
 }
 
-function apiEntry(input: ApiProviderInput, previous: InstanceConfig | undefined): InstanceConfig {
-  const { url, insecure } = checkedUrl(input);
+async function apiEntry(input: ApiProviderInput, previous: InstanceConfig | undefined, resolve: HostResolver): Promise<InstanceConfig> {
+  const { url, insecure } = await checkedUrl(input, resolve);
   const headers = keptSecrets(input.headers, storedHeader(previous), "header");
   const key = input.key ?? previous?.environment?.[PROVIDER_KEY_ENV] ?? "";
   return {
@@ -124,10 +137,11 @@ function acpEntry(input: AcpProviderInput, previous: InstanceConfig | undefined)
 
 /** The instance a provider's settings save as. `previous` is the stored
  * entry on an edit: its secrets are kept where the edit leaves them out,
- * and its kind cannot change. */
-export function customProviderEntry(input: CustomProviderInput, previous?: InstanceConfig): InstanceConfig {
+ * and its kind cannot change. `resolve` finds a plain-HTTP host's
+ * addresses. */
+export async function customProviderEntry(input: CustomProviderInput, previous?: InstanceConfig, resolve: HostResolver = systemResolver): Promise<InstanceConfig> {
   if (previous && previous.customProvider !== input.kind) throw new CustomProviderError("A provider's kind cannot change. Add a new provider instead.");
-  const entry = input.kind === "acp" ? acpEntry(input, previous) : apiEntry(input, previous);
+  const entry = input.kind === "acp" ? acpEntry(input, previous) : await apiEntry(input, previous, resolve);
   // An icon the owner uploaded through the icon route stays unless replaced.
   if (input.icon === undefined && previous?.icon) entry.icon = previous.icon;
   return entry;
@@ -164,10 +178,11 @@ const TEST_TIMEOUT_MS = 10_000;
 /** "Test connection" and "Test launch": what the provider answers, with the
  * settings as typed and any secret the edit leaves out taken from the saved
  * provider. Nothing is saved. */
-export async function testCustomProvider(input: CustomProviderInput, previous?: InstanceConfig, options: { cwd: string } = { cwd: process.cwd() }): Promise<CustomProviderTestResult> {
+export async function testCustomProvider(input: CustomProviderInput, previous?: InstanceConfig, options: { cwd: string; resolve?: HostResolver } = { cwd: process.cwd() }): Promise<CustomProviderTestResult> {
+  const resolve = options.resolve ?? systemResolver;
   let entry: InstanceConfig;
   try {
-    entry = customProviderEntry(input, previous);
+    entry = await customProviderEntry(input, previous, resolve);
   } catch (error) {
     if (error instanceof CustomProviderError) return { ok: false, error: error.message };
     throw error;
@@ -189,8 +204,9 @@ export async function testCustomProvider(input: CustomProviderInput, previous?: 
   const target = anthropic ? `${anthropicBaseUrl(config.url)}/v1/models?limit=1000` : `${config.url}/models`;
   let response: Response;
   try {
-    response = await fetch(target, { headers, redirect: "error", signal: AbortSignal.timeout(TEST_TIMEOUT_MS) });
+    response = await providerFetch(config.url, config.insecureHttp === true ? "private" : "loopback", resolve)(target, { headers, redirect: "error", signal: AbortSignal.timeout(TEST_TIMEOUT_MS) });
   } catch (error) {
+    if (error instanceof ProviderAddressError) return { ok: false, error: error.message };
     const reason = error instanceof Error && error.name === "TimeoutError" ? "did not answer within 10 seconds" : "could not be reached";
     return { ok: false, error: `The provider ${reason} at ${target.replace(/\?.*$/, "")}.` };
   }

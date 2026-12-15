@@ -14,6 +14,7 @@ import { instanceRoutes } from "../../shared/api/instances.ts";
 import type { InstanceConfigMap } from "../contracts.ts";
 import { customProviderSettings, PROVIDER_KEY_ENV } from "../custom-providers.ts";
 import { OpenAICompatDriver } from "../drivers/openai-compat.ts";
+import type { HostResolver } from "../provider-transport.ts";
 import { json, readBody } from "../harness/http.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { catalogModelFacts } from "../routing/router.ts";
@@ -35,6 +36,21 @@ async function listen(server: Server): Promise<string> {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
+/** Names the fake DNS knows; anything else is not found. No real DNS. */
+const NAMES: Record<string, string[]> = {
+  "api.example.com": ["93.184.216.34"],
+  "gpu-box.local": ["192.168.1.30"],
+  "rebound.ts.net": ["100.100.1.2", "93.184.216.34"],
+  "localhost": ["127.0.0.1", "::1"],
+  "llm.localhost": ["127.0.0.1", "::1"],
+  "dev-box.internal": ["127.0.0.1"],
+};
+const fakeResolver: HostResolver = async (hostname) => {
+  const addresses = NAMES[hostname];
+  if (!addresses) throw new Error(`not found: ${hostname}`);
+  return addresses.map((address) => ({ address, family: address.includes(":") ? 6 : 4 }));
+};
+
 async function serve(options: { scopes?: string[]; blocked?: string | null } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), "omb-custom-providers-"));
   dirs.push(dataDir);
@@ -49,6 +65,7 @@ async function serve(options: { scopes?: string[]; blocked?: string | null } = {
     blocked: async () => options.blocked ?? null,
     saved: (id) => saved.push(id),
     testCwd: () => dataDir,
+    resolve: fakeResolver,
   })];
   const auth = { kind: "loopback", scopes: options.scopes ?? ["admin"] } as unknown as RequestAuth;
   const base = await listen(createServer(async (req, res) => {
@@ -113,9 +130,34 @@ describe("Add provider routes", () => {
     expect((await member.call("POST", "/api/custom-providers", openai())).status).toBe(403);
   });
 
+  it("takes plain HTTP to this computer with no warning, since nothing leaves the machine", async () => {
+    const api = await serve();
+    for (const url of ["http://127.0.0.1:11434/v1", "http://[::1]:8080/v1", "http://localhost:1234/v1", "http://llm.localhost:8000/v1", "http://dev-box.internal:8000/v1"]) {
+      const created = await api.call("POST", "/api/custom-providers", openai({ url }));
+      expect(created.status, url).toBe(201);
+      // Allowed this computer only: the connection refuses anywhere else.
+      expect(api.entries()[created.body.instanceId]!.config).not.toHaveProperty("insecureHttp");
+      expect(customProviderSettings(api.entries()[created.body.instanceId]!)).toMatchObject({ url, insecure: false });
+    }
+  });
+
+  it("judges a host name by the addresses it resolves to, not by how it sounds", async () => {
+    const api = await serve();
+    // A name resolving to the LAN needs the warning, like a LAN address.
+    expect((await api.call("POST", "/api/custom-providers", openai({ url: "http://gpu-box.local:8000/v1" }))).body.error).toMatch(/Confirm the warning/);
+    expect((await api.call("POST", "/api/custom-providers", openai({ url: "http://gpu-box.local:8000/v1", allowInsecureHttp: true }))).status).toBe(201);
+    // A private-sounding name with a public address among its answers is refused, ticked or not.
+    expect((await api.call("POST", "/api/custom-providers", openai({ url: "http://rebound.ts.net/v1", allowInsecureHttp: true }))).body.error).toMatch(/leads to a public internet address/);
+    expect((await api.call("POST", "/api/custom-providers", openai({ url: "http://nowhere.home.arpa/v1", allowInsecureHttp: true }))).body.error).toMatch(/could not be found/);
+    // Test connection applies the same check before sending anything.
+    expect((await api.call("POST", "/api/custom-providers/test", { provider: openai({ url: "http://rebound.ts.net/v1", allowInsecureHttp: true }) })).body.result)
+      .toEqual({ ok: false, error: expect.stringMatching(/leads to a public internet address/) });
+  });
+
   it("refuses plain HTTP to a public host, and takes a LAN address only once the warning is confirmed", async () => {
     const api = await serve();
-    expect((await api.call("POST", "/api/custom-providers", openai({ url: "http://api.example.com/v1" }))).body.error).toMatch(/only for this computer and private networks/);
+    expect((await api.call("POST", "/api/custom-providers", openai({ url: "http://api.example.com/v1", allowInsecureHttp: true }))).body.error).toMatch(/only for this computer and private networks/);
+    expect((await api.call("POST", "/api/custom-providers", openai({ url: "http://8.8.8.8/v1", allowInsecureHttp: true }))).body.error).toMatch(/only for this computer and private networks/);
     expect((await api.call("POST", "/api/custom-providers", openai({ url: "http://192.168.1.20:8080/v1" }))).body.error).toMatch(/Confirm the warning/);
     const lan = await api.call("POST", "/api/custom-providers", openai({ url: "http://192.168.1.20:8080/v1", allowInsecureHttp: true }));
     expect(lan.status).toBe(201);

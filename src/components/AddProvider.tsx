@@ -191,7 +191,7 @@ function ProviderForm({ kind, instance, onDone }: { kind: CustomProviderKind; in
       <label className={label}>{t("customProvider.url")}<input required value={form.url} disabled={disabled} placeholder={form.kind === "messages" ? "https://gateway.example.com/anthropic" : "https://api.example.com/v1"}
         onChange={(event) => set({ url: event.target.value, allowInsecureHttp: false })} className={field + " font-mono"} /></label>
       {url && !url.ok && <p role="alert" className="text-[12px] text-danger">{t(url.error === "public-http" ? "customProvider.url.publicHttp" : url.error === "credentials" ? "customProvider.url.credentials" : "customProvider.url.invalid")}</p>}
-      {url?.ok && url.insecure && <div data-insecure-warning className="space-y-2 rounded-lg border border-warning/25 bg-warning/10 px-2.5 py-2 text-[12px] leading-relaxed text-warning">
+      {url?.ok && url.needsConsent && <div data-insecure-warning className="space-y-2 rounded-lg border border-warning/25 bg-warning/10 px-2.5 py-2 text-[12px] leading-relaxed text-warning">
         <p className="flex gap-1.5"><TriangleAlert size={13} className="mt-0.5 shrink-0" />{t("customProvider.url.insecureWarning")}</p>
         <label className="flex items-center gap-2 text-ink"><input type="checkbox" checked={form.allowInsecureHttp} disabled={disabled} onChange={(event) => set({ allowInsecureHttp: event.target.checked })} />{t("customProvider.url.insecureConfirm")}</label>
       </div>}

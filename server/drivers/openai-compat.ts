@@ -7,6 +7,7 @@ import { bedrockConverseFetch } from "./bedrock-converse.ts";
 import { assertImageTransport } from "./chat-images.ts";
 import { createOpenAIChatRuntime } from "./openai-chat.ts";
 import { withCatalogVendor } from "./catalog-vendor.ts";
+import { providerFetch } from "../provider-transport.ts";
 
 const DRIVER_KIND = "openai-compat";
 const DEFAULT_IDLE_TIMEOUT_MS = 180_000;
@@ -71,6 +72,9 @@ export interface OpenAICompatConfig {
   ownerModels?: OwnerModel[];
   /** Ask the endpoint for its model list too (default true). */
   listModels?: boolean;
+  /** The owner confirmed plain HTTP on their own network; without it, a
+   * plain-HTTP address may lead to this computer only. */
+  insecureHttp?: boolean;
 }
 
 /** A catalog row for a model the owner described: every fact they gave is
@@ -162,7 +166,7 @@ function decodeConfig(raw: unknown): OpenAICompatConfig {
   };
 }
 
-function decodeOwnProvider(config: Record<string, unknown>): Pick<OpenAICompatConfig, "protocol" | "auth" | "headers" | "ownerModels" | "listModels"> {
+function decodeOwnProvider(config: Record<string, unknown>): Pick<OpenAICompatConfig, "protocol" | "auth" | "headers" | "ownerModels" | "listModels" | "insecureHttp"> {
   if (config.protocol !== undefined && config.protocol !== "chat-completions" && config.protocol !== "messages") throw new Error("protocol must be chat-completions or messages");
   const auth = providerAuthSchema.safeParse(config.auth);
   if (!auth.success) throw new Error("Invalid provider authentication settings.");
@@ -171,7 +175,9 @@ function decodeOwnProvider(config: Record<string, unknown>): Pick<OpenAICompatCo
   const models = ownerModelSchema.array().safeParse(config.ownerModels ?? []);
   if (!models.success) throw new Error("Invalid provider models.");
   if (config.listModels !== undefined && typeof config.listModels !== "boolean") throw new Error("listModels must be a boolean");
+  if (config.insecureHttp !== undefined && typeof config.insecureHttp !== "boolean") throw new Error("insecureHttp must be a boolean");
   return {
+    ...(config.insecureHttp === true ? { insecureHttp: true } : {}),
     protocol: config.protocol === "messages" ? "messages" : "chat-completions",
     auth: auth.data,
     headers: headers.map((header: { name: string; env: string }) => ({ name: header.name, env: header.env })),
@@ -237,6 +243,9 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       ...(apiKey && config.auth?.scheme === "bearer" ? { authorization: `Bearer ${apiKey}` } : {}),
       ...(apiKey && config.auth?.scheme === "header" ? { [config.auth.header]: apiKey } : {}),
     } : undefined;
+    // Its own connection rules: no redirects, and plain HTTP only to the
+    // addresses it was allowed (provider-transport.ts).
+    const transport = own ? providerFetch(apiUrl, config.insecureHttp ? "private" : "loopback") : fetch;
     const ownerOptions = (config.ownerModels ?? []).map(ownerModelOption);
     const ownerFacts = new Map((config.ownerModels ?? []).map((model) => [model.id, model]));
     /** Output caps the provider's own model list gives (an Anthropic-compatible
@@ -262,7 +271,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       if (config.managedModels) return;
       if (own ? config.listModels === false : !apiKey) return;
       try {
-        const response = await fetch(anthropic ? `${apiUrl}/v1/models?limit=1000` : `${config.url}/models`, {
+        const response = await transport(anthropic ? `${apiUrl}/v1/models?limit=1000` : `${config.url}/models`, {
           headers: own ? { ...requestHeaders, ...(anthropic ? { "anthropic-version": ANTHROPIC_VERSION } : {}) } : { authorization: `Bearer ${apiKey}` },
           signal: AbortSignal.timeout(8_000),
           // The instance's key and headers go to its own address only.
@@ -315,7 +324,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       driverKind: DRIVER_KIND,
       apiKey: config.catalog === "bedrock" && !config.model ? "" : apiKey,
       apiUrl,
-      ...(config.catalog === "bedrock" ? { fetch: bedrockConverseFetch } : anthropic ? { fetch: anthropicMessagesFetch() } : {}),
+      ...(config.catalog === "bedrock" ? { fetch: bedrockConverseFetch } : anthropic ? { fetch: anthropicMessagesFetch(transport) } : own ? { fetch: transport } : {}),
       ...(own ? {
         headers: requestHeaders,
         keyless: true,

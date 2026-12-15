@@ -1,8 +1,22 @@
+import { createServer, type IncomingHttpHeaders } from "node:http";
+import type { AddressInfo } from "node:net";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { recordEvents } from "../testing/events.ts";
 import { buildTurnContext, NATIVELY_REPLAYING_DRIVER_KINDS } from "../turn-context.ts";
 import { instanceConfigs } from "../config.ts";
 import { OpenAICompatDriver } from "./openai-compat.ts";
+
+// Host names resolve through this table only: no real DNS. "lan-box.test"
+// stands for a server on the owner's network, and points back at a fake
+// server on this computer so the test never leaves the machine.
+vi.mock("node:dns/promises", async (actual) => ({
+  ...await actual<typeof import("node:dns/promises")>(),
+  lookup: async (hostname: string) => {
+    if (hostname === "lan-box.test") return [{ address: "127.0.0.1", family: 4 }];
+    throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${hostname}`), { code: "ENOTFOUND" });
+  },
+}));
 
 describe("OpenAICompatDriver", () => {
   const savedUrl = process.env.OPENAI_COMPAT_URL;
@@ -442,15 +456,19 @@ describe("OpenAICompatDriver", () => {
 
     it("runs with no key, sends no key header, and lists only the owner's models with their facts", async () => {
       process.env.OPENAI_COMPAT_MODEL = "workspace/model";
-      const calls: Array<{ url: string; headers: Record<string, string> }> = [];
-      vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
-        calls.push({ url: String(url), headers: { ...(init?.headers as Record<string, string>) } });
-        return new Response('data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n', { status: 200, headers: { "content-type": "text/event-stream" } });
-      }));
+      const calls: Array<{ url: string; headers: IncomingHttpHeaders }> = [];
+      const server = createServer((request, response) => {
+        calls.push({ url: request.url ?? "", headers: request.headers });
+        request.resume();
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end('data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n');
+      });
+      await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+      const url = `http://lan-box.test:${(server.address() as AddressInfo).port}/v1`;
       const inst = await OpenAICompatDriver.create({
         instanceId: "custom-a", displayName: "LAN box", enabled: true,
         environment: { HATTERA_PROVIDER_KEY: "", HATTERA_PROVIDER_HEADER_0: "abc" },
-        config: own({ listModels: false, headers: [{ name: "x-tenant", env: "HATTERA_PROVIDER_HEADER_0" }],
+        config: own({ url, insecureHttp: true, listModels: false, headers: [{ name: "x-tenant", env: "HATTERA_PROVIDER_HEADER_0" }],
           ownerModels: [{ id: "qwen-local", contextWindow: 32768, tools: false, images: false, price: { input: 0, output: 0 } }, { id: "big" }] }),
       });
       try {
@@ -467,8 +485,29 @@ describe("OpenAICompatDriver", () => {
         expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: true });
         recorder.stop();
         expect(calls).toHaveLength(1);
-        expect(calls[0]!.url).toBe("http://192.168.1.20:8080/v1/chat/completions");
-        expect(calls[0]!.headers).toEqual({ "x-tenant": "abc", "content-type": "application/json" });
+        expect(calls[0]!.url).toBe("/v1/chat/completions");
+        expect(calls[0]!.headers).toMatchObject({ "x-tenant": "abc", "content-type": "application/json" });
+        expect(calls[0]!.headers.authorization).toBeUndefined();
+      } finally {
+        await inst.dispose();
+        server.closeAllConnections();
+        await new Promise((done) => server.close(done));
+      }
+    });
+
+    it("connects to plain HTTP only where it was allowed: a LAN address is refused, unsent, for a provider saved for this computer", async () => {
+      const inst = await OpenAICompatDriver.create({
+        instanceId: "custom-c", displayName: "Here only", enabled: true, environment: {},
+        // Saved for this computer (no insecureHttp), but the address leads
+        // to the LAN: refused before any connection is made.
+        config: own({ url: "http://10.1.2.3:9/v1", listModels: false, ownerModels: [{ id: "m" }] }),
+      });
+      try {
+        const recorder = recordEvents(inst.adapter);
+        await inst.adapter.sendTurn({ threadId: "t", text: "hello" });
+        expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: false });
+        recorder.stop();
+        expect(JSON.stringify(recorder.events)).toMatch(/10\.1\.2\.3 now leads to an address on your network, not this computer/);
       } finally { await inst.dispose(); }
     });
 

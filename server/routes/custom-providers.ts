@@ -11,6 +11,7 @@ import { z } from "zod";
 import { customProviderInputSchema } from "../../shared/custom-provider.ts";
 import type { InstanceConfigMap } from "../contracts.ts";
 import { CustomProviderError, customProviderEntry, testCustomProvider } from "../custom-providers.ts";
+import type { HostResolver } from "../provider-transport.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 const testInput = z.object({ provider: customProviderInputSchema, instanceId: z.string().min(1).max(200).optional() }).strict();
@@ -30,6 +31,8 @@ export interface CustomProviderRouteDeps {
   saved(instanceId: string): void;
   /** Where a test launch runs when the agent has no folder of its own. */
   testCwd(): string;
+  /** Finds a plain-HTTP host's addresses (the system's DNS when absent). */
+  resolve?: HostResolver;
 }
 
 /** The first validation message, said plainly. */
@@ -51,7 +54,7 @@ export function createCustomProviderRoutes(deps: CustomProviderRouteDeps): Route
       if (!parsed.success) return json(res, 400, { error: invalid(parsed.error) });
       const previous = parsed.data.instanceId ? deps.instances()[parsed.data.instanceId] : undefined;
       if (parsed.data.instanceId && !previous?.customProvider) return json(res, 404, { error: "This provider is no longer available. Refresh and try again." });
-      return json(res, 200, { result: await testCustomProvider(parsed.data.provider, previous, { cwd: deps.testCwd() }) });
+      return json(res, 200, { result: await testCustomProvider(parsed.data.provider, previous, { cwd: deps.testCwd(), ...(deps.resolve ? { resolve: deps.resolve } : {}) }) });
     }
 
     const one = /^\/api\/custom-providers\/([\w.-]+)$/.exec(path);
@@ -63,7 +66,7 @@ export function createCustomProviderRoutes(deps: CustomProviderRouteDeps): Route
       const entries = deps.instances();
       if (!one) {
         const instanceId = `custom-${randomUUID()}`;
-        try { entries[instanceId] = customProviderEntry(body!.data!); }
+        try { entries[instanceId] = await customProviderEntry(body!.data!, undefined, deps.resolve); }
         catch (error) { if (error instanceof CustomProviderError) return json(res, error.status, { error: error.message }); throw error; }
         if (entries[instanceId].accountProfile === "isolated") mkdirSync(join(deps.dataDir, "providers", "accounts", instanceId, "home"), { recursive: true, mode: 0o700 });
         await deps.persist(instanceId, entries);
@@ -79,7 +82,7 @@ export function createCustomProviderRoutes(deps: CustomProviderRouteDeps): Route
         await deps.persist(instanceId, entries);
         return json(res, 200, { instances: await deps.describe() });
       }
-      try { entries[instanceId] = customProviderEntry(body!.data!, entries[instanceId]); }
+      try { entries[instanceId] = await customProviderEntry(body!.data!, entries[instanceId], deps.resolve); }
       catch (error) { if (error instanceof CustomProviderError) return json(res, error.status, { error: error.message }); throw error; }
       await deps.persist(instanceId, entries);
       deps.saved(instanceId);
