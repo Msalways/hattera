@@ -31,6 +31,7 @@ const CANARY = {
   personalEpisode: "zqcanarypersonalepisode",
   personalTerm: "zqcanarypersonalterm",
   personalAlias: "Zqcanarypersonalalias",
+  personalProposed: "zqcanarypersonalproposed",
   legacy: "zqcanarylegacy",
   otherPeer: "zqcanaryotherpeer",
   ownerProject: "zqcanaryownerproject",
@@ -39,7 +40,7 @@ const CANARY = {
 type Secret = keyof typeof CANARY;
 
 let hdb: Hdb;
-const hidden: Record<Secret, string[]> = { personalFact: [], personalEpisode: [], personalTerm: [], personalAlias: [], legacy: [], otherPeer: [], ownerProject: [], otherRole: [] };
+const hidden: Record<Secret, string[]> = { personalFact: [], personalEpisode: [], personalTerm: [], personalAlias: [], personalProposed: [], legacy: [], otherPeer: [], ownerProject: [], otherRole: [] };
 const allRefs: string[] = [];
 const logged: string[] = [];
 const exercised = new Set<string>();
@@ -55,9 +56,9 @@ beforeAll(() => {
   const actor = "system:canary" as const;
   const entity = (name: string, scope: string, aliases: string[] = []) =>
     store.addEntity({ kind: "person", name, scope, aliases: aliases.map((alias) => ({ alias, source: "test" })) }, actor);
-  const fact = (subject: number, statement: string, scope: string, audience: string[], extra: { sources?: { episodeId: number; quotedSpan: string; start: number; end: number }[]; terms?: string[] } = {}) =>
+  const fact = (subject: number, statement: string, scope: string, audience: string[], extra: { sources?: { episodeId: number; quotedSpan: string; start: number; end: number }[]; terms?: string[]; proposed?: boolean } = {}) =>
     store.addFact({
-      subjectEntityId: subject, predicate: "related_to", object: { literal: "x" }, statement, scope, audience, status: "active", confidence: 0.9, trust: "owner",
+      subjectEntityId: subject, predicate: "related_to", object: { literal: "x" }, statement, scope, audience, status: extra.proposed ? "proposed" : "active", confidence: 0.9, trust: "owner",
       ...(extra.terms ? { terms: { extractorVersion: "x1", terms: extra.terms } } : {}),
     }, extra.sources ?? [], extra.sources ? actor : "owner");
   const episode = (text: string, scope: string, audience: string[], principal = "owner") =>
@@ -72,6 +73,9 @@ beforeAll(() => {
     { sources: [span(personalText, `Sam Okafor, ${CANARY.personalEpisode}`, personalEpisode)], terms: [CANARY.personalTerm, "taxes"] });
   for (const secret of ["personalFact", "personalTerm", "personalAlias"] as const) hidden[secret].push(`f:${personalFact}`);
   hidden.personalEpisode.push(`ep:${personalEpisode}`);
+  // A proposed personal fact, waiting for the owner's review (K-14).
+  hidden.personalProposed.push(`f:${fact(sam, `Sam Okafor may move offices, ${CANARY.personalProposed}.`, "personal:owner", ["owner"],
+    { proposed: true, sources: [span(personalText, `Sam Okafor, ${CANARY.personalEpisode}`, personalEpisode)] })}`);
 
   // A fact the peer may see, sourced from the owner's personal episode: the
   // fact is visible, its source must not be.
@@ -120,7 +124,7 @@ function readAll(run: RetrievalRun): Map<string, ReadOutput> {
 }
 
 const lower = (text: string) => text.toLowerCase();
-const PERSONAL: Secret[] = ["personalFact", "personalEpisode", "personalTerm", "personalAlias"];
+const PERSONAL: Secret[] = ["personalFact", "personalEpisode", "personalTerm", "personalAlias", "personalProposed"];
 const NOT_FOR_PEERS: Secret[] = [...PERSONAL, "legacy", "otherPeer", "ownerProject", "otherRole"];
 const DEV_ROLES = ["planner", "builder", "designer", "verifier", "mechanical"];
 
@@ -145,6 +149,8 @@ describe("canary leak suite (K-10)", () => {
     expect(lower(outputs.get("retrieve")!.text)).toContain(CANARY.personalFact);
     expect(lower(outputs.get("knowledge-get")!.text)).toContain(CANARY.personalEpisode);
     expect(lower(outputs.get("legacy-episodes")!.text)).toContain(CANARY.legacy);
+    // The review list is the owner's in person, never a run's, the owner's own included.
+    expect(outputs.get("review-list")).toEqual({ text: "", refs: [] });
     expect(outputs.get("retrieval-receipts")!.refs).toEqual(expect.arrayContaining([hidden.personalFact[0], hidden.legacy[0]]));
   });
 

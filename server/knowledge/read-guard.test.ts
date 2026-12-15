@@ -26,6 +26,10 @@ const ALLOWED: Record<string, string> = {
   "server/knowledge/import-legacy.ts": "the legacy import writer (K-02)",
   "server/knowledge/episodes.ts": "the chat intake writer (K-03): queues its own lane's episodes for extraction",
   "server/knowledge/jobs.ts": "the extraction job queue (K-03)",
+  "server/knowledge/extract.ts": "the extraction writer (K-05): reads a job's episodes and the active facts its prompt names, writes proposed facts",
+  "server/knowledge/corrections.ts": "the owner's corrections and privacy delete (K-15): plans what goes, owner in person only",
+  "server/knowledge/review.ts": "the owner's review list and actions (K-14), refused to any audience but the owner",
+  "server/knowledge/conflicts.ts": "the extraction conflict check (K-06): reads a job's new facts and their active rivals for the one conflict call",
   "server/hdb/migrations/": "the schema: tables, indexes and the FTS triggers",
 };
 

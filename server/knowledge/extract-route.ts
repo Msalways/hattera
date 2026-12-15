@@ -72,7 +72,20 @@ export interface KnowledgeUsage extends TextGenerationUsage {
   routeDecisionId: string;
   instanceId: string;
   driverKind: string;
+  /** The pick's price is not known to be free: it counts against the daily
+   * cap (K-03). */
+  paid: boolean;
+  /** The engine did not report these tokens; they are a conservative
+   * estimate from the prompt and reply sizes, so no call slips past the
+   * cap uncounted. */
+  estimated?: true;
 }
+
+/** Characters per token for an estimate: fewer than any provider's average
+ * for text, so an estimate is never below the real count for typical text. */
+export const ESTIMATE_CHARS_PER_TOKEN = 3;
+export const estimateTokens = (text: string) => Math.ceil(text.length / ESTIMATE_CHARS_PER_TOKEN);
+const counted = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
 
 export interface KnowledgeRouteDeps {
   /** The router's world as it stands (the synced pool, capabilities, quota). */
@@ -93,6 +106,11 @@ export interface KnowledgeCall {
   jobId: string;
   prompt: string;
   signal?: AbortSignal;
+  /** Last word before anything is recorded or sent: throws to hold the call
+   * (the daily cap on a paid pick, K-03). */
+  admit?(paid: boolean): void;
+  /** This call's usage, beside the deps' booking (the job's own tally). */
+  onUsage?(usage: KnowledgeUsage): void;
 }
 
 /** One knowledge call on the router's pick. Throws, sending nothing, when
@@ -109,12 +127,37 @@ export async function knowledgeText(deps: KnowledgeRouteDeps, call: KnowledgeCal
   const generate = (instance.generateText ?? instance.generateMemoryText)?.bind(instance);
   if (!generate) throw new Error(`the engine the router picked for knowledge work (${chosen.instanceId}) has no one-shot call`);
   deps.guard();
+  const picked = decided.decision.candidates.find((candidate) => candidate.key.instanceId === chosen.instanceId && candidate.key.model === chosen.model && candidate.key.variant === chosen.variant);
+  const paid = picked?.priceBasis !== "free";
+  call.admit?.(paid);
   const decision = deps.decisions.record(decided.decision);
+  const book = (usage: KnowledgeUsage) => {
+    deps.book(usage);
+    call.onUsage?.(usage);
+  };
+  const base = { jobId: call.jobId, routeDecisionId: decision.id, instanceId: instance.instanceId, driverKind: instance.driverKind, paid };
+  let reported = false;
   // The pick's model by its provider id; a pool variant has no one-shot form.
-  const text = await generate(call.prompt, {
-    model: chosen.model,
-    ...(call.signal ? { signal: call.signal } : {}),
-    onUsage: (usage) => deps.book({ ...usage, jobId: call.jobId, routeDecisionId: decision.id, instanceId: instance.instanceId, driverKind: instance.driverKind }),
-  });
-  return { text, decision };
+  let text: string | null = null;
+  try {
+    text = await generate(call.prompt, {
+      model: chosen.model,
+      ...(call.signal ? { signal: call.signal } : {}),
+      onUsage: (usage) => {
+        reported = true;
+        // A count the engine left out is estimated, never taken as zero.
+        const whole = counted(usage.input) && counted(usage.output);
+        book({ ...usage, ...base, ...(whole ? {} : {
+          input: counted(usage.input) ? usage.input : estimateTokens(call.prompt),
+          output: counted(usage.output) ? usage.output : 0,
+          estimated: true as const,
+        }) });
+      },
+    });
+    return { text, decision };
+  } finally {
+    // No usage reported (the engine reports none, or the call failed after
+    // it was sent): book an estimate from the prompt and the reply.
+    if (!reported) book({ model: chosen.model, input: estimateTokens(call.prompt), output: text === null ? 0 : estimateTokens(text), ...base, estimated: true });
+  }
 }

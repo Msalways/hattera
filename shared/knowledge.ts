@@ -46,3 +46,75 @@ export function isKnowledgeScope(value: string): value is KnowledgeScope {
   const colon = value.indexOf(":");
   return colon > 0 && colon < value.length - 1 && (KNOWLEDGE_SCOPE_KINDS as readonly string[]).includes(value.slice(0, colon));
 }
+
+/** K-14: one quoted source of a proposed fact. */
+export interface ReviewSource {
+  episodeId: number;
+  /** Epoch ms the words were said. */
+  at: number;
+  /** Who said it: `owner`, `peer:<key>` or `bot:<id>`. */
+  principal: string;
+  span: string;
+}
+
+export interface ReviewFact {
+  id: number;
+  scope: string;
+  status: FactStatus;
+  sensitivity: "normal" | "personal" | "health" | "secret-ref";
+  statement: string;
+  subject: string;
+  predicate: string;
+  object: string;
+  trust: KnowledgeTrust;
+  /** A tailnet peer's scope: what the peer said, shown to the owner only and
+   * flagged as the peer's (design question 5). */
+  peer?: string;
+  sources: ReviewSource[];
+}
+
+export interface ReviewMerge {
+  reviewId: number;
+  scope: string;
+  entities: { id: number; kind: string; name: string; aliases: string[]; facts: number }[];
+}
+
+export interface ReviewConflict {
+  reviewId: number;
+  facts: ReviewFact[];
+}
+
+/** GET /api/knowledge/review: what waits for the owner. */
+export interface KnowledgeReviewResponse {
+  /** Proposed facts plus open merge and conflict items: the badge. */
+  count: number;
+  /** Proposed facts by scope; in a scope, sensitive ones first. */
+  scopes: { scope: string; facts: ReviewFact[] }[];
+  merges: ReviewMerge[];
+  conflicts: ReviewConflict[];
+}
+
+/** K-15: GET /api/knowledge/search, the owner's own search. */
+export interface KnowledgeSearchResponse {
+  abstained: boolean;
+  /** Each packed line, with the fact (`f:<id>`) or old note (`ep:<id>`) it names. */
+  lines: { ref: string | null; text: string }[];
+}
+
+/** K-15: GET /api/knowledge/facts/:id/why. */
+export interface KnowledgeWhyResponse {
+  statement: string;
+  /** The owner's own fact: no episode behind it. */
+  ownerEdit: boolean;
+  sources: ReviewSource[];
+}
+
+/** K-15: POST /api/knowledge/privacy-delete. Without `confirm`, what would
+ * go and the notice to confirm; with it, what went. */
+export interface PrivacyDeleteResponse {
+  deleted: boolean;
+  facts: number;
+  episodes: number;
+  /** Says that backups taken earlier still hold the words. */
+  notice: string;
+}

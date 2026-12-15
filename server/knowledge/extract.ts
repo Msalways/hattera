@@ -1,0 +1,301 @@
+// K-05: extraction. One structured model call per job (on the router's pick,
+// K-04), then deterministic checks, then the facts that pass land
+// `proposed`, with their sources and enrichment terms, in one transaction.
+//
+// The checks, each counted when it rejects a fact:
+// - quote: the quoted span is found verbatim in its episode, after NFC and
+//   collapsing whitespace; the source keeps the episode's own text at the
+//   offsets found, so the store's span check (K-1) holds.
+// - predicate: in the vocabulary (hattera.db 0051).
+// - never_infer: the fact's fingerprint is not one the owner retracted for
+//   good in its scope.
+// - trust (KS10): a fact about a principal (the owner, a peer) quotes that
+//   principal's own words. A sentence in a bot's reply, or another person's
+//   line, never becomes a fact about the owner; an instruction written into
+//   an episode gives nothing the owner did not say.
+// - invalid: an answer fact that is malformed, quotes an episode outside
+//   the job, or gives a date that does not exist.
+// - duplicate: the same subject, predicate and statement is already
+//   proposed or active, or twice in one answer.
+// Enrichment terms are lower-cased, de-duplicated, capped at 8, and a term
+// whose every word is already in the statement is dropped.
+//
+// Idempotency: the key is the episode ids plus the extractor version. A job
+// whose key already has a result adds nothing and calls no model; the same
+// key with a different payload is an ExtractionConflictError.
+import { createHash } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+
+import { inTransaction } from "../routing/transaction.ts";
+import type { KnowledgeTrust } from "../../shared/knowledge.ts";
+import { extractionHead, extractionPrompt, parseAnswer, type AnswerFact, type PromptEntity, type PromptFact } from "./extract-prompt.ts";
+import { EXTRACTOR_VERSION, type KnowledgeJobs } from "./jobs.ts";
+import { applyDecisions, conflictPairs, conflictPrompt, parseDecisions, type ConflictReport } from "./conflicts.ts";
+import { factFingerprint, readPredicates } from "./predicates.ts";
+import { findEntity, isPrincipalName, resolveEntity } from "./resolve.ts";
+import { normaliseName, type EntityKind, type KnowledgeActor, type KnowledgeStore } from "./store.ts";
+
+export const EXTRACT_ACTOR: KnowledgeActor = "system:knowledge-extract";
+export const MAX_TERMS = 8;
+/** Candidate entities named in the prompt, and active facts about them. */
+const MAX_PROMPT_ENTITIES = 20;
+const MAX_PROMPT_FACTS = 10;
+/** Imported episodes per job for "propose facts from imported memory". */
+export const IMPORT_BATCH = 20;
+
+export type RejectReason = "invalid" | "quote" | "predicate" | "never_infer" | "trust" | "duplicate";
+
+export interface ExtractionReport {
+  accepted: number;
+  rejected: Record<RejectReason, number>;
+  /** K-06: the change-over-time check ran for this extraction's facts. */
+  conflictsChecked?: boolean;
+  conflicts?: ConflictReport;
+}
+
+export interface ExtractionResult {
+  factIds: number[];
+  report: ExtractionReport;
+  /** The key already had a result: nothing was asked or added. */
+  replayed: boolean;
+}
+
+export class ExtractionConflictError extends Error {
+  constructor(key: string) {
+    super(`extraction ${key} was already recorded with a different result`);
+    this.name = "ExtractionConflictError";
+  }
+}
+
+export interface ExtractDeps {
+  db: DatabaseSync;
+  store: Pick<KnowledgeStore, "addEntity" | "addFact" | "addReview" | "supersede">;
+  /** A model call on the router's pick; resolves with its reply. A job makes
+   * at most two: the extraction, and the conflict check when one is due. */
+  call(prompt: string): Promise<string>;
+  now?: () => number;
+}
+
+interface EpisodeRow {
+  id: number;
+  principal: string;
+  trust: KnowledgeTrust;
+  scope: string;
+  occurred_at: number;
+  text: string;
+}
+
+interface Accepted {
+  subject: { kind: EntityKind; name: string };
+  predicate: string;
+  object: { kind: EntityKind; name: string } | { literal: string };
+  statement: string;
+  source: { episodeId: number; quotedSpan: string; start: number; end: number };
+  validFrom: number | null;
+  confidence: number;
+  trust: KnowledgeTrust;
+  terms: string[];
+}
+
+/** The idempotency key of an extraction: its episodes and the extractor. */
+export function extractionKey(episodeIds: readonly number[], extractorVersion = EXTRACTOR_VERSION): string {
+  return `extract:${[...episodeIds].sort((a, b) => a - b).join(",")}:${extractorVersion}`;
+}
+
+/** Where `quote` sits in `text`, comparing after NFC and with every run of
+ * whitespace as one space; offsets are in `text` itself. Null when it is not
+ * there verbatim. */
+export function findSpan(text: string, quote: string): { start: number; end: number } | null {
+  if (text.normalize("NFC") !== text) return null;
+  const wanted = quote.normalize("NFC").replace(/\s+/g, " ").trim();
+  if (!wanted) return null;
+  let value = "";
+  const map: number[] = [];
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]!;
+    if (/\s/.test(char)) {
+      if (value && !value.endsWith(" ")) {
+        value += " ";
+        map.push(index);
+      }
+      continue;
+    }
+    value += char;
+    map.push(index);
+  }
+  const at = value.indexOf(wanted);
+  if (at < 0) return null;
+  return { start: map[at]!, end: map[at + wanted.length - 1]! + 1 };
+}
+
+const words = (text: string) => text.toLowerCase().normalize("NFC").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+/** Enrichment terms as stored: lower case, single spaces, no repeats, none
+ * that only repeats the statement's words, at most MAX_TERMS. */
+export function cleanTerms(terms: readonly string[], statement: string): string[] {
+  const said = new Set(words(statement));
+  const kept: string[] = [];
+  for (const raw of terms) {
+    const term = raw.toLowerCase().normalize("NFC").replace(/\s+/g, " ").trim();
+    if (!term || kept.includes(term)) continue;
+    const termWords = words(term);
+    if (!termWords.length || termWords.every((word) => said.has(word))) continue;
+    kept.push(term);
+    if (kept.length === MAX_TERMS) break;
+  }
+  return kept;
+}
+
+/** YYYY-MM-DD as the start of that local day; null when no such day. */
+function localDate(value: string): number | null {
+  const [year, month, day] = value.split("-").map(Number) as [number, number, number];
+  const date = new Date(year, month - 1, day);
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? date.getTime() : null;
+}
+
+const objectText = (object: Accepted["object"]) => ("literal" in object ? object.literal : object.name);
+
+export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: readonly number[]; jobId?: number }): Promise<ExtractionResult> {
+  const { db } = deps;
+  const now = deps.now ?? Date.now;
+  const key = extractionKey(input.episodeIds);
+  const recorded = () => db.prepare("SELECT payload_hash, fact_ids_json, report_json FROM extraction_result WHERE idempotency_key = ?").get(key) as
+    { payload_hash: string; fact_ids_json: string; report_json: string } | undefined;
+  const before = recorded();
+  if (before) {
+    const factIds = JSON.parse(before.fact_ids_json) as number[];
+    const report = JSON.parse(before.report_json) as ExtractionReport;
+    // Stopped between the facts and their conflict check: finish that.
+    if (!report.conflictsChecked) await checkConflicts(deps, key, factIds, report);
+    return { factIds, report, replayed: true };
+  }
+
+  const episodes = input.episodeIds.map((id) => {
+    const row = db.prepare("SELECT id, principal, trust, scope, occurred_at, text FROM episode WHERE id = ?").get(id) as EpisodeRow | undefined;
+    if (!row) throw new Error(`episode ${id} does not exist`);
+    return { ...row, id: Number(row.id), occurred_at: Number(row.occurred_at) };
+  });
+  if (!episodes.length) throw new Error("an extraction needs at least one episode");
+  const scope = episodes[0]!.scope;
+  if (episodes.some((episode) => episode.scope !== scope)) throw new Error("an extraction's episodes share one scope");
+  const audience = (db.prepare("SELECT principal FROM episode_audience WHERE episode_id = ? ORDER BY principal").all(episodes[0]!.id) as { principal: string }[])
+    .map((row) => row.principal);
+
+  // What the episodes name that is already known, and a few facts about it.
+  const said = normaliseName(episodes.map((episode) => episode.text).join("\n"));
+  const named = (db.prepare(`SELECT e.id, e.kind, e.canonical_name, e.normalised_name,
+      (SELECT group_concat(a.normalised_alias, '\n') FROM entity_alias a WHERE a.entity_id = e.id) AS aliases
+    FROM entity e WHERE e.scope = ? AND e.merged_into IS NULL ORDER BY e.id DESC LIMIT 500`).all(scope) as
+    { id: number; kind: string; canonical_name: string; normalised_name: string; aliases: string | null }[])
+    .filter((entity) => [entity.normalised_name, ...(entity.aliases?.split("\n") ?? [])].some((name) => name && said.includes(name)))
+    .slice(0, MAX_PROMPT_ENTITIES);
+  const entities: PromptEntity[] = named.map((entity) => ({ id: Number(entity.id), kind: entity.kind, name: entity.canonical_name }));
+  const facts: PromptFact[] = entities.length ? (db.prepare(`SELECT e.canonical_name AS subject, f.predicate, f.statement FROM fact f JOIN entity e ON e.id = f.subject_entity_id
+    WHERE f.status = 'active' AND f.scope = ? AND f.subject_entity_id IN (${entities.map(() => "?").join(",")}) ORDER BY f.id DESC LIMIT ?`)
+    .all(scope, ...entities.map((entity) => entity.id), MAX_PROMPT_FACTS) as unknown as PromptFact[]) : [];
+
+  const predicates = readPredicates(db);
+  const prompt = extractionPrompt(extractionHead(predicates), {
+    entities, facts, episodes: episodes.map((episode) => ({ id: episode.id, principal: episode.principal, trust: episode.trust, occurredAt: episode.occurred_at, text: episode.text })),
+  });
+  const reply = await deps.call(prompt);
+  const answer = parseAnswer(reply);
+
+  const report: ExtractionReport = { accepted: 0, rejected: { invalid: answer.malformed, quote: 0, predicate: 0, never_infer: 0, trust: 0, duplicate: 0 } };
+  const vocabulary = new Set(predicates.map((predicate) => predicate.name));
+  const byId = new Map(episodes.map((episode) => [episode.id, episode]));
+  const blocked = db.prepare("SELECT 1 FROM never_infer WHERE fingerprint = ? AND scope = ?");
+  const seen = new Set<string>();
+  const accepted: Accepted[] = [];
+  const reject = (reason: RejectReason) => { report.rejected[reason] += 1; };
+  for (const fact of answer.facts) {
+    const verdict = check(fact);
+    if (typeof verdict === "string") reject(verdict);
+    else accepted.push(verdict);
+  }
+
+  function check(fact: AnswerFact): Accepted | RejectReason {
+    const episode = byId.get(fact.quote.episode);
+    if (!episode) return "invalid";
+    const validFrom = fact.valid_from ? localDate(fact.valid_from) : null;
+    if (fact.valid_from && validFrom === null) return "invalid";
+    if ((fact.subject.kind === "principal" && !isPrincipalName(fact.subject.name)) || ("kind" in fact.object && fact.object.kind === "principal" && !isPrincipalName(fact.object.name))) return "invalid";
+    const span = findSpan(episode.text, fact.quote.text);
+    if (!span) return "quote";
+    if (!vocabulary.has(fact.predicate)) return "predicate";
+    // A fact about a principal is that principal's own words.
+    if (fact.subject.kind === "principal" && (episode.principal !== fact.subject.name || (episode.trust !== "owner" && episode.trust !== "peer"))) return "trust";
+    const object = "literal" in fact.object ? { literal: fact.object.literal } : { kind: fact.object.kind, name: fact.object.name };
+    if (blocked.get(factFingerprint(fact.subject.name, fact.predicate, objectText(object)), scope)) return "never_infer";
+    const identity = `${fact.subject.kind}\u0000${normaliseName(fact.subject.name)}\u0000${fact.predicate}\u0000${normaliseName(fact.statement)}`;
+    if (seen.has(identity) || existing(fact.subject.kind, fact.subject.name, fact.predicate, fact.statement)) return "duplicate";
+    seen.add(identity);
+    return {
+      subject: { kind: fact.subject.kind, name: fact.subject.name }, predicate: fact.predicate, object, statement: fact.statement,
+      source: { episodeId: episode.id, quotedSpan: episode.text.slice(span.start, span.end), ...span }, validFrom, confidence: fact.confidence,
+      trust: episode.trust, terms: cleanTerms(fact.terms ?? [], fact.statement),
+    };
+  }
+
+  function existing(kind: EntityKind, name: string, predicate: string, statement: string): boolean {
+    const subject = findEntity(db, { kind, name, scope });
+    if (subject === null) return false;
+    const statements = db.prepare("SELECT statement FROM fact WHERE subject_entity_id = ? AND predicate = ? AND status IN ('proposed', 'active')").all(subject, predicate) as { statement: string }[];
+    return statements.some((row) => normaliseName(row.statement) === normaliseName(statement));
+  }
+
+  const payload = createHash("sha256").update(JSON.stringify(accepted)).digest("hex");
+  const committed = inTransaction(db, (): ExtractionResult => {
+    const raced = recorded();
+    if (raced) {
+      if (raced.payload_hash !== payload) throw new ExtractionConflictError(key);
+      return { factIds: JSON.parse(raced.fact_ids_json) as number[], report: JSON.parse(raced.report_json) as ExtractionReport, replayed: true };
+    }
+    const entity = (kind: EntityKind, name: string) => resolveEntity(db, deps.store, { kind, name, scope }, EXTRACT_ACTOR).id;
+    const factIds = accepted.map((fact) => deps.store.addFact({
+      subjectEntityId: entity(fact.subject.kind, fact.subject.name),
+      predicate: fact.predicate,
+      object: "literal" in fact.object ? { literal: fact.object.literal } : { entityId: entity(fact.object.kind, fact.object.name) },
+      statement: fact.statement, scope, audience, validFrom: fact.validFrom, status: "proposed", confidence: fact.confidence, trust: fact.trust,
+      ...(fact.terms.length ? { terms: { extractorVersion: EXTRACTOR_VERSION, terms: fact.terms } } : {}),
+    }, [fact.source], EXTRACT_ACTOR));
+    report.accepted = factIds.length;
+    db.prepare("INSERT INTO extraction_result (idempotency_key, payload_hash, fact_ids_json, report_json, job_id, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(key, payload, JSON.stringify(factIds), JSON.stringify(report), input.jobId ?? null, now());
+    return { factIds, report, replayed: false };
+  });
+  if (!committed.replayed) await checkConflicts(deps, key, committed.factIds, committed.report);
+  return committed;
+}
+
+/** K-06: one batched call decides the pairs where a new fact may change an
+ * active one (conflicts.ts); none is made when there is no such pair. The
+ * report records that the check ran, so a replay does not ask again. */
+async function checkConflicts(deps: ExtractDeps, key: string, factIds: readonly number[], report: ExtractionReport): Promise<void> {
+  const { db } = deps;
+  const pairs = conflictPairs(db, factIds);
+  const decisions = pairs.length ? parseDecisions(await deps.call(conflictPrompt(db, pairs)), pairs.length) : [];
+  inTransaction(db, () => {
+    if (pairs.length) report.conflicts = applyDecisions(db, deps.store, pairs, decisions, EXTRACT_ACTOR);
+    report.conflictsChecked = true;
+    db.prepare("UPDATE extraction_result SET report_json = ? WHERE idempotency_key = ?").run(JSON.stringify(report), key);
+  });
+}
+
+/** The owner's "propose facts from imported memory": imported episodes
+ * (K-02) past each scope's watermark become jobs of IMPORT_BATCH, under the
+ * same daily cap as any job. No salience gate: an imported line is already
+ * what someone chose to remember. Returns how many jobs were queued. */
+export function queueImportedEpisodes(db: DatabaseSync, jobs: Pick<KnowledgeJobs, "queue" | "watermark">): number {
+  const scopes = (db.prepare("SELECT DISTINCT scope FROM episode WHERE kind = 'import' ORDER BY scope").all() as { scope: string }[]).map((row) => row.scope);
+  let queued = 0;
+  for (const scope of scopes) {
+    const sourceId = `import:${scope}`;
+    const ids = (db.prepare("SELECT id FROM episode WHERE kind = 'import' AND scope = ? AND id > ? ORDER BY id").all(scope, jobs.watermark(sourceId)) as { id: number }[])
+      .map((row) => Number(row.id));
+    for (let index = 0; index < ids.length; index += IMPORT_BATCH) {
+      if (jobs.queue({ sourceId, episodeIds: ids.slice(index, index + IMPORT_BATCH) }).created) queued += 1;
+    }
+  }
+  return queued;
+}

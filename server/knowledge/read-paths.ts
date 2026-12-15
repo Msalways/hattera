@@ -15,6 +15,8 @@ import { renderFact } from "./pack.ts";
 import { buildEnvelope } from "./envelope.ts";
 import { createPinnedMemory } from "./pinned.ts";
 import { knowledgeGet, pinnedFacts, retrieve, type RetrievalBudget, type RetrievalMoment, type RetrievalRun } from "./retrieve.ts";
+import { whyFact } from "./corrections.ts";
+import { KnowledgeReviewError, reviewList } from "./review.ts";
 import { createKnowledgeStore } from "./store.ts";
 import { createKnowledgeTools } from "./tools.ts";
 
@@ -180,6 +182,39 @@ export const KNOWLEDGE_READ_PATHS: readonly ReadPath[] = [
         .all(probe.run.kind, probe.run.id, `canary-${probe.run.kind}/${probe.run.id}/`, `canary-${probe.run.kind}/${probe.run.id}/`) as
         { lists_json: string; served_json: string; decisions_json: string }[];
       return { text: JSON.stringify(rows), refs: [...new Set(rows.flatMap(receiptRefs))] };
+    },
+  },
+  {
+    id: "review-list",
+    where: "server/knowledge/review.ts reviewList() (GET /api/knowledge/review): the owner in person only, refused to every run",
+    showsText: false,
+    read: (probe) => {
+      try {
+        const list = reviewList(probe.db, probe.run);
+        const text = JSON.stringify(list);
+        const ids = [...list.scopes.flatMap((scope) => scope.facts), ...list.conflicts.flatMap((item) => item.facts)];
+        return { text, refs: [...ids.map((fact) => `f:${fact.id}`), ...ids.flatMap((fact) => fact.sources.map((source) => `ep:${source.episodeId}`))] };
+      } catch (error) {
+        if (error instanceof KnowledgeReviewError && error.code === "owner_only") return { text: "", refs: [] };
+        throw error;
+      }
+    },
+  },
+  {
+    id: "why",
+    where: "server/knowledge/corrections.ts whyFact() (GET /api/knowledge/facts/:id/why): the owner in person only, refused to every run",
+    showsText: false,
+    read: (probe) => {
+      const facts = probe.refs.filter((ref) => ref.startsWith("f:")).map((ref) => Number(ref.slice(2)));
+      const answers = facts.flatMap((id) => {
+        try {
+          return [{ id, ...whyFact(probe.db, probe.run, id) }];
+        } catch (error) {
+          if (error instanceof KnowledgeReviewError && error.code === "owner_only") return [];
+          throw error;
+        }
+      });
+      return { text: JSON.stringify(answers), refs: answers.flatMap((answer) => [`f:${answer.id}`, ...answer.sources.map((source) => `ep:${source.episodeId}`)]) };
     },
   },
   {

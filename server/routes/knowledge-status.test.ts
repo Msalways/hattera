@@ -27,7 +27,7 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => new Promise((done) => server.close(done))));
 });
 
-const KNOWLEDGE_TABLES = ["episode", "episode_audience", "episode_fts", "entity", "entity_alias", "fact", "fact_audience", "fact_source", "fact_terms", "fact_fts", "fact_fts_source", "memory_review", "never_infer", "knowledge_ledger", "knowledge_job", "extraction_watermark"];
+const KNOWLEDGE_TABLES = ["episode", "episode_audience", "episode_fts", "entity", "entity_alias", "fact", "fact_audience", "fact_source", "fact_terms", "fact_fts", "fact_fts_source", "memory_review", "never_infer", "knowledge_ledger", "knowledge_job", "extraction_watermark", "knowledge_predicate", "extraction_result"];
 
 /** The route wired as runtime.ts wires it, reading the flag from `cfg`. */
 async function serve(cfg: AppConfig, auth: RequestAuth = { kind: "loopback", scopes: ["admin"] } as RequestAuth, jobs?: () => KnowledgeJobsStatus | null, reimport: () => LegacyImportReport | null = () => null): Promise<string> {
@@ -116,6 +116,30 @@ describe("GET /api/knowledge/status", () => {
     expect((await get(base)).body).toMatchObject({ state: "on", queue: {
       jobs: { queued: 1, running: 0, done: 0, skipped: 0, failed: 0 }, dailyTokenCap: 5_000, paidTokensToday: 0, capReached: false, waiting: 0, nextRunAt: null, extracting: false,
     } });
+  });
+
+  it("POST /api/knowledge/propose-imported is the owner's: it queues jobs, or says knowledge is off (K-05)", async () => {
+    const spine = start(true);
+    let asked = 0;
+    const routes = [createKnowledgeStatusRoutes({ store: () => spine.knowledge, reimport: () => null, fromBot: (req) => req.headers.authorization === "Bearer bot-capability",
+      proposeImported: () => { asked += 1; return 2; } })];
+    const off = [createKnowledgeStatusRoutes({ store: () => null, reimport: () => null, fromBot: () => false, proposeImported: () => 2 })];
+    const serveWith = async (handlers: typeof routes) => {
+      const server = createServer(async (req, res) => {
+        const url = new URL(req.url ?? "/", "http://localhost");
+        const handled = await dispatchRoutes(handlers, { req, res, url, path: url.pathname, method: req.method ?? "GET", auth: { kind: "loopback", scopes: ["admin"] } as RequestAuth, json, readBody });
+        if (!handled) json(res, 404, {});
+      });
+      servers.push(server);
+      await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/knowledge/propose-imported`;
+    };
+    const url = await serveWith(routes);
+    const ok = await fetch(url, { method: "POST" });
+    expect([ok.status, await ok.json()]).toEqual([200, { queued: 2 }]);
+    expect((await fetch(url, { method: "POST", headers: { authorization: "Bearer bot-capability" } })).status).toBe(403);
+    expect(asked).toBe(1);
+    expect((await fetch(await serveWith(off), { method: "POST" })).status).toBe(409);
   });
 
   it("with features.knowledge off, says off and reads no knowledge table", async () => {

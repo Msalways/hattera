@@ -753,12 +753,16 @@ import {
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { createRoutingHealthRoutes } from "./routes/routing-health.ts";
 import { createKnowledgeStatusRoutes } from "./routes/knowledge-status.ts";
+import { createKnowledgeReviewRoutes } from "./routes/knowledge-review.ts";
+import { reviewCount } from "./knowledge/review.ts";
 import { createKnowledgeIntake, type KnowledgeTurn } from "./knowledge/episodes.ts";
-import { createKnowledgeJobs } from "./knowledge/jobs.ts";
+import { createKnowledgeJobs, type ExtractContext } from "./knowledge/jobs.ts";
 import { turnAudience } from "./knowledge/audience.ts";
 import { conversationRole, createPinnedMemory, sessionShortIds, withPinnedCore, type PinnedChange, type PinnedCore } from "./knowledge/pinned.ts";
 import { buildEnvelope } from "./knowledge/envelope.ts";
 import { createKnowledgeTools } from "./knowledge/tools.ts";
+import { extractEpisodes, queueImportedEpisodes } from "./knowledge/extract.ts";
+import { knowledgeText, type KnowledgeRouteDeps } from "./knowledge/extract-route.ts";
 import { importLegacyMemory, importLegacyMemoryOnce, type LegacyImportReport, type LegacySources } from "./knowledge/import-legacy.ts";
 import { recordSpineFailure, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
@@ -7677,8 +7681,51 @@ bus.subscribe((event: RuntimeEvent) => {
 // Cloud home so is any conversation someone else wrote in.
 const knowledgeSpine = knowledgeEnabled(cfg) ? currentRoutingSpine() : null;
 const knowledgeJobs = knowledgeSpine?.knowledge
-  ? createKnowledgeJobs({ db: knowledgeSpine.hdb.db, dailyTokenCap: () => knowledgeDailyTokens(cfg), schedule: true, log: (line) => console.log(line) })
+  ? createKnowledgeJobs({ db: knowledgeSpine.hdb.db, dailyTokenCap: () => knowledgeDailyTokens(cfg), schedule: true, log: (line) => console.log(line),
+    extractor: (context) => runKnowledgeExtraction(knowledgeSpine, context) })
   : null;
+
+/** The bot a knowledge job's source belongs to (`chat:<botId>:<thread>`,
+ * `import:legacy:<botId>`), for its usage rows; none for the rest. */
+function knowledgeJobBot(sourceId: string): { botId: string; botName: string } {
+  const botId = /^chat:([^:]+):/.exec(sourceId)?.[1] ?? /^import:legacy:(.+)$/.exec(sourceId)?.[1];
+  const bot = botId ? store.bot(botId) : undefined;
+  return bot ? { botId: bot.id, botName: bot.name } : { botId: "knowledge", botName: "Knowledge" };
+}
+
+/** One knowledge job (K-05): one extraction call on the router's pick for
+ * the knowledge role (K-04), never the conversation's own engine unless the
+ * router ranks it first. A paid pick waits while today's cap is spent; the
+ * workspace spend limit and the organisation's refusal are checked before
+ * any text is sent; usage goes to the ledger and onto the job. */
+async function runKnowledgeExtraction(spine: RoutingSpine, context: ExtractContext): Promise<void> {
+  if (!spine.knowledge) throw new Error("knowledge is off");
+  const { job } = context;
+  const owner = knowledgeJobBot(job.sourceId);
+  const threadId = `knowledge-job-${job.id}`;
+  const route: KnowledgeRouteDeps = {
+    world: () => spineRouterWorld(spine),
+    roles: () => spineRoles(spine),
+    decisions: spine.routeDecisions,
+    instance: (instanceId) => registry.get(instanceId) ?? undefined,
+    refusal: (instance) => policyModelRefusal(instance),
+    guard: () => assertWithinBudget(cfg, DATA_DIR),
+    book: (usage) => bookTurnUsage({
+      botId: owner.botId, botName: owner.botName, threadId, instanceId: usage.instanceId, driverKind: usage.driverKind, model: usage.model,
+      input: usage.input ?? 0, output: usage.output ?? 0, ...(usage.cachedInput !== undefined ? { cachedInput: usage.cachedInput } : {}),
+      costUsd: usage.costUsd ?? null, trigger: { kind: "bot", botId: owner.botId },
+    }, !usage.estimated && reportedTokens(usage)),
+  };
+  await extractEpisodes({
+    db: spine.hdb.db, store: spine.knowledge,
+    call: async (prompt) => (await knowledgeText(route, {
+      jobId: String(job.id), prompt,
+      admit: (paid) => { if (paid) context.admitPaid(); },
+      onUsage: (usage) => context.spent({ input: usage.input ?? 0, output: usage.output ?? 0, paid: usage.paid, routeDecisionId: usage.routeDecisionId,
+        ...(usage.estimated ? { estimated: true } : {}) }),
+    })).text,
+  }, { episodeIds: job.episodeIds, jobId: job.id });
+}
 const knowledgeIntake = knowledgeJobs && knowledgeSpine?.knowledge
   ? createKnowledgeIntake({ db: knowledgeSpine.hdb.db, store: knowledgeSpine.knowledge, jobs: knowledgeJobs, quietMs: () => captureQuietMs(cfg), log: (line) => console.log(line) })
   : null;
@@ -9168,7 +9215,12 @@ ROUTES.push(createBrowserSignInRoutes({
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.json"), openCardsAtStart: openRequestCardMessages, broadcast, routineRuns: () => routines?.listRuns() ?? null,
   routineReportsTo: (run) => routineSourceOwner(run)?.threadId, waitingOwner: () => discussionHost.discussions()?.waitingOwner() ?? null,
-  setupFacts, onSetupFactsChanged: onRoutingFactsChanged });
+  setupFacts, onSetupFactsChanged: onRoutingFactsChanged,
+  memoryReviewCount: () => (knowledgeSpine?.knowledge ? reviewCount(knowledgeSpine.hdb.db) : null) });
+// The memory notice is a daily one: read again every few minutes, so a new
+// day or a finished extraction job reaches the list without a hook of its own.
+const MEMORY_NOTICE_REFRESH_MS = 5 * 60_000;
+if (knowledgeSpine?.knowledge) setInterval(() => needsYou.memoryChanged(), MEMORY_NOTICE_REFRESH_MS).unref();
 ROUTES.push(createNeedsYouRoutes({ needsYou, visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 bus.subscribe((event: RuntimeEvent) => {
   if (shouldIgnoreProviderEvent(event)) return;
@@ -19232,7 +19284,16 @@ const legacyImport = (): LegacyImportReport | null => {
 };
 ROUTES.push(createKnowledgeStatusRoutes({ store: knowledgeStore, reimport: legacyImport,
   jobs: () => knowledgeJobs?.status() ?? null,
+  proposeImported: () => (knowledgeJobs && knowledgeSpine ? queueImportedEpisodes(knowledgeSpine.hdb.db, knowledgeJobs) : null),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+ROUTES.push(createKnowledgeReviewRoutes({
+  knowledge: () => {
+    const spine = currentRoutingSpine();
+    const knowledge = knowledgeStore();
+    return spine && knowledge ? { db: spine.hdb.db, store: knowledge } : null;
+  },
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
+  changed: () => needsYou.memoryChanged() }));
 setImmediate(() => {
   const spine = currentRoutingSpine();
   const knowledge = knowledgeStore();

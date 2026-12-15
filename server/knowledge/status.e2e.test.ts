@@ -44,7 +44,7 @@ posixOnly("knowledge status with both flags on (K-01)", () => {
       totals: { episodes: 0, facts: { proposed: 0, active: 0, superseded: 0, retracted: 0, stale: 0, orphaned: 0 } },
       // K-03: the job queue, empty.
       queue: { jobs: { queued: 0, running: 0, done: 0, skipped: 0, failed: 0 }, dailyTokenCap: 200_000, paidTokensToday: 0, capReached: false,
-        waiting: 0, nextRunAt: null, extracting: false },
+        waiting: 0, nextRunAt: null, extracting: true },
     });
   }, 60_000);
 

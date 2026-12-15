@@ -131,7 +131,7 @@ describe("the router picks the knowledge model (K-04)", () => {
     expect([...paid.prompts, ...middle.prompts]).toEqual([]);
     expect(decision).toMatchObject({ roleId: KNOWLEDGE_ROLE, chosenBy: "router-top", profile: { complexity: "low" }, chosen: { instanceId: "acct-free", model: "free-low", tier: "economy" } });
     expect(decisions()).toEqual([{ role_id: KNOWLEDGE_ROLE, chosen_instance_id: "acct-free", chosen_model: "free-low" }]);
-    expect(booked).toEqual([{ model: "free-low", input: 10, output: 5, jobId: "job-1", routeDecisionId: decision.id, instanceId: "acct-free", driverKind: "acct-free-driver" }]);
+    expect(booked).toEqual([{ model: "free-low", input: 10, output: 5, jobId: "job-1", routeDecisionId: decision.id, instanceId: "acct-free", driverKind: "acct-free-driver", paid: false }]);
   });
 
   it("with no free entry ready, the cheapest paid one (owner default 10)", async () => {
@@ -180,6 +180,24 @@ describe("the router picks the knowledge model (K-04)", () => {
     expect(banned.prompts).toEqual([]);
     // Nothing ran, so nothing is recorded.
     expect(second.decisions()).toEqual([]);
+  });
+
+  it("a paid call that reports no usage still counts: a conservative estimate from the prompt and reply, marked estimated", async () => {
+    const paid = fake("acct-paid", "paid-low", PAID);
+    paid.engine.generateText = async (prompt: string) => { paid.prompts.push({ prompt, model: undefined }); return "x".repeat(30); };
+    const { deps, booked } = await setup([at(paid, "economy")]);
+    const seen: KnowledgeUsage[] = [];
+    await knowledgeText(deps, { jobId: "job-e", prompt: "p".repeat(301), onUsage: (usage) => seen.push(usage) });
+    expect(booked).toEqual([expect.objectContaining({ input: 101, output: 10, paid: true, estimated: true, jobId: "job-e" })]);
+    expect(seen).toEqual(booked);
+    // A call that fails after it was sent books its prompt as well.
+    paid.engine.generateText = async () => { throw new Error("connection reset"); };
+    await expect(knowledgeText(deps, { jobId: "job-f", prompt: "p".repeat(30) })).rejects.toThrow(/connection reset/);
+    expect(booked.at(-1)).toMatchObject({ input: 10, output: 0, estimated: true, jobId: "job-f" });
+    // A count the engine left out is estimated too, never zero.
+    paid.engine.generateText = async (_prompt: string, call?: TextGenerationOptions) => { call?.onUsage?.({ model: "paid-low", output: 4 }); return "ok"; };
+    await knowledgeText(deps, { jobId: "job-g", prompt: "p".repeat(9) });
+    expect(booked.at(-1)).toMatchObject({ input: 3, output: 4, estimated: true });
   });
 
   it("stops before sending anything when the workspace may not spend", async () => {

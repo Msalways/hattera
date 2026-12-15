@@ -13,9 +13,10 @@
 //   its New mark.
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
-import { isNeedsYouSetupKind, type NeedsYouItem, type NeedsYouKind, type NeedsYouSetupItem } from "../../../shared/api/needs-you";
+import { isNeedsYouMemoryKind, isNeedsYouSetupKind, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouSetupItem } from "../../../shared/api/needs-you";
 
 export const isSetupItem = (item: NeedsYouItem): item is NeedsYouSetupItem => isNeedsYouSetupKind(item.kind);
+export const isMemoryItem = (item: NeedsYouItem): item is NeedsYouMemoryItem => isNeedsYouMemoryKind(item.kind);
 
 export interface TrayGroups {
   /** Newest first, as the server sends them. */
@@ -51,6 +52,7 @@ const CHIP: Record<NeedsYouKind, LocaleKey> = {
   permission_check: "needsYou.kind.setup",
   sign_in_blocked: "needsYou.kind.setup",
   model_change: "needsYou.kind.setup",
+  memory_review: "needsYou.kind.memory",
 };
 
 export const kindChip = (item: NeedsYouItem): string => t(CHIP[item.kind]);
@@ -88,6 +90,7 @@ export function setupNoticeText(item: NeedsYouSetupItem): string {
  * command, the question, the error) is its detail, shown under it. */
 export function itemLine(item: NeedsYouItem, botName: string): string {
   if (isSetupItem(item)) return setupNoticeText(item);
+  if (isMemoryItem(item)) return t("needsYou.memory.review", { count: item.memory.count });
   const bot = botName || t("needsYou.unknownBot");
   switch (item.kind) {
     case "approval": return t("needsYou.line.approval", { bot });
@@ -113,7 +116,7 @@ export type MainAction =
   | { kind: "open" };
 
 export function mainAction(item: NeedsYouItem): MainAction {
-  if (isSetupItem(item)) return { kind: "settings" };
+  if (isSetupItem(item) || isMemoryItem(item)) return { kind: "settings" };
   if ((item.kind === "approval" || item.kind === "lead_review") && item.requestId && item.where) {
     return { kind: "decide", threadId: item.where.threadId, requestId: item.requestId };
   }
