@@ -35,7 +35,12 @@ const recordOf = (row: Row): AuthCheckRecord => ({
   last: { outcome: row.last_outcome, detail: row.last_detail, checkedAt: row.last_at, automatic: row.last_automatic === 1 },
 });
 
-export function createAuthCheckStore(db: DatabaseSync): AuthCheckStore {
+export interface AuthCheckStoreOptions {
+  /** A check's result was recorded. */
+  written?(): void;
+}
+
+export function createAuthCheckStore(db: DatabaseSync, options: AuthCheckStoreOptions = {}): AuthCheckStore {
   const get = (key: ModelRef): AuthCheckRecord | null => {
     const row = db.prepare(`SELECT ${COLUMNS} FROM model_auth_checks WHERE instance_id = ? AND model = ?`).get(key.instanceId, key.model) as Row | undefined;
     return row ? recordOf(row) : null;
@@ -54,6 +59,7 @@ export function createAuthCheckStore(db: DatabaseSync): AuthCheckStore {
           last_at = excluded.last_at, last_automatic = excluded.last_automatic`)
         .run(key.instanceId, key.model, answered, answered === null ? null : check.checkedAt,
           check.outcome, check.detail, check.checkedAt, check.automatic ? 1 : 0);
+      options.written?.();
       return get(key)!;
     },
   };

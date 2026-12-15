@@ -118,13 +118,13 @@ export function startRoutingSpine(options: {
   }
   resetSpineHealth();
   try {
-    const runs = createRunStore(hdb);
+    const runs = createRunStore(hdb, undefined, { written: noteRoutingFactsChanged });
     const interrupted = runs.interruptStale();
     if (interrupted.length) console.log(`[routing-spine] ${interrupted.length} run(s) left unfinished by an earlier boot marked interrupted`);
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now);
-    const pool = createPoolStore(hdb, options.now, { tiersNamedElsewhere: () => roles.tiersInUse() });
+    const pool = createPoolStore(hdb, options.now, { tiersNamedElsewhere: () => roles.tiersInUse(), written: noteRoutingFactsChanged });
     const routeDecisions = createRouteDecisionStore(hdb);
     // The failure table (P1-16) reads a worker's view of the account: the
     // lead's reserve and the avoid threshold apply.
@@ -155,6 +155,7 @@ export function startRoutingSpine(options: {
       allowanceReader.start();
     }
     recordSpineStarted();
+    noteRoutingFactsChanged();
     return current;
   } catch (error) {
     // No silent partial spine: nothing of this start stays.
@@ -293,6 +294,30 @@ export function settleDelegatedRun(threadId: string, outcome: WorkerOutcome): Se
   } catch (error) {
     if (!(error instanceof SpineStoreError)) throw error;
     return { ok: false, reply: "", failure: `The delegated run's result could not be recorded, so it is not reported as done. ${error.message}` };
+  }
+}
+
+const factsListeners = new Set<() => void>();
+
+/** The owner's setup notices (needs-you/setup-notices.ts) read the spine's
+ * facts: each model's price change and sign-in, and each engine's
+ * permission check. Listeners hear that those may have changed: a run moved
+ * on, the pool synced or was edited, a sign-in check was recorded, the spine
+ * started or stopped. The runtime adds what lives outside the spine (an
+ * engine's state, a permission check). A listener should only mark what to
+ * read again; reading here would run inside the writer's transaction. */
+export function onRoutingFactsChanged(listener: () => void): () => void {
+  factsListeners.add(listener);
+  return () => factsListeners.delete(listener);
+}
+
+export function noteRoutingFactsChanged(): void {
+  for (const listener of factsListeners) {
+    try {
+      listener();
+    } catch (error) {
+      console.error(`[routing-spine] a facts listener failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 }
 
@@ -451,6 +476,7 @@ export function roomRunUsageSelection(threadId: string, botId: string): ModelSel
 export function stopRoutingSpine(): void {
   const spine = current;
   current = null;
+  if (spine) noteRoutingFactsChanged();
   recordSpineStopped();
   allowanceReader?.stop();
   allowanceReader = null;
@@ -484,7 +510,7 @@ function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore
     roomDiscussions,
     sessionModels,
     enforcement: createEnforcementStore(hdb.db),
-    authChecks: createAuthCheckStore(hdb.db),
+    authChecks: createAuthCheckStore(hdb.db, { written: noteRoutingFactsChanged }),
     onSessionStarted(event) {
       const actual = actualModelOf(event);
       sessions.set(key(event.threadId, event.botId), actual);

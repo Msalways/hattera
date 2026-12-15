@@ -241,8 +241,18 @@ function freeze(requested: RequestedSelection): FrozenSelection {
   };
 }
 
-export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: () => number = Date.now): RunStore {
+export interface RunStoreOptions {
+  /** A run changed status or recorded the model it runs on: what runs
+   * showed of a model's sign-in may have changed (model-auth.ts). */
+  written?(): void;
+}
+
+export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: () => number = Date.now, options: RunStoreOptions = {}): RunStore {
   const { db, bootId } = hdb;
+  const written = <T>(result: T): T => {
+    options.written?.();
+    return result;
+  };
 
   function get(id: string): Run | null {
     const row = db.prepare("SELECT * FROM runs WHERE id = ?").get(id) as RunRow | undefined;
@@ -344,7 +354,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
       return (db.prepare(`SELECT * FROM runs ${where} ORDER BY created_at, id`).all(...values) as unknown as RunRow[]).map(toRun);
     },
-    transition,
+    transition: (id, to, details) => written(transition(id, to, details)),
     liveOnSession,
     runningSessions(botId) {
       const rows = db.prepare("SELECT DISTINCT coalesce(session_key, thread_id, id) AS session FROM runs WHERE bot_id = ? AND status = 'running' ORDER BY session")
@@ -360,12 +370,12 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       if ((actual.actualSource === "unknown") !== (actual.actualModel === null)) {
         throw new Error("An actual model is stored only with an engine source, and unknown only without one.");
       }
-      return inTransaction(db, () => {
+      return written(inTransaction(db, () => {
         const run = mustGet(id);
         if (run.status !== "running" && run.status !== "waiting") throw new Error(`Run ${id} is ${run.status}; only a live run records the model it runs on.`);
         db.prepare("UPDATE runs SET actual_model = ?, actual_source = ?, updated_at = ? WHERE id = ?").run(actual.actualModel, actual.actualSource, now(), id);
         return mustGet(id);
-      });
+      }));
     },
     transitions(id) {
       return (db.prepare("SELECT * FROM run_transitions WHERE run_id = ? ORDER BY id").all(id) as unknown as TransitionRow[]).map((row) => ({

@@ -296,11 +296,18 @@ export interface PoolStoreOptions {
   /** Tiers other records name (role policies, P1-11): a tier edit may not
    * drop one, as it may not drop one an entry uses. */
   tiersNamedElsewhere?: () => readonly string[];
+  /** A sync or an owner's edit ran: what the pool holds, its entries'
+   * prices or their price changes may have moved. */
+  written?(): void;
 }
 
 export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = Date.now, options: PoolStoreOptions = {}): PoolStore {
   const { db } = hdb;
   const refusedByAccount = new Map<string, string>();
+  const written = <T>(result: T): T => {
+    options.written?.();
+    return result;
+  };
 
   const meta = () => db.prepare("SELECT version, tiers_json, premium_target_share, lead_list_cap FROM pool_meta WHERE id = 1").get() as { version: number; tiers_json: string; premium_target_share: number | null; lead_list_cap: number };
   const leadListCap = () => Number(meta().lead_list_cap);
@@ -359,7 +366,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
 
   return {
     sync(engines, context = {}) {
-      return inTransaction(db, () => {
+      return written(inTransaction(db, () => {
         const at = now();
         const current = tiers();
         const found = offered(engines, context);
@@ -461,7 +468,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         }
         if (added.length || retiered.length || demoted.length || revendored) bump(at);
         return { added, retiered, demoted, version: version() };
-      });
+      }));
     },
     list(engines, context = {}) {
       const byId = new Map(engines.map((engine) => [engine.instanceId, engine]));
@@ -496,7 +503,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
       });
     },
     patch(patch) {
-      return inTransaction(db, () => {
+      return written(inTransaction(db, () => {
         const at = now();
         let changed = false;
         let labels = tiers();
@@ -596,7 +603,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         }
         if (changed) bump(at);
         return version();
-      });
+      }));
     },
     version,
     tiers,
