@@ -105,7 +105,7 @@ describe("routing a delegated run (P1-14)", () => {
   ];
   const capability = (instanceId: string): EngineCapability => ({
     instanceId, driverKind: "d", vendors: null, needsLogin: "none", state: "ready", reason: null, sessionModelSwitch: null, effortLevels: null, variants: null,
-    toolScopeSupport: "native-and-mcp", approvalModes: null, perCallEnforcement: true, images: true, contextWindow: null, agentsMcp: true, place: "host", provenance: {},
+    toolScopeSupport: "native-and-mcp", approvalModes: null, perCallEnforcement: true, images: true, contextWindow: null, agentsMcp: true, oneShot: null, place: "host", provenance: {},
   });
   const world: RouterWorld = {
     pool: pool(entries), engines: ["engine-a", "engine-b", "engine-c"].map(capability),

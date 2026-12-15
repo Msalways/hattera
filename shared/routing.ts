@@ -55,6 +55,10 @@ export interface EngineCapability {
   /** Context window of the catalog's default model, when the catalog knows it. */
   contextWindow: number | null;
   agentsMcp: boolean | null;
+  /** What the engine's one-shot text call can do (K-04): `any-model` runs
+   * any model of its catalog by id. Null when the driver declares no
+   * one-shot call; a role that needs one excludes it as `no-one-shot`. */
+  oneShot: OneShotSupport | null;
   place: EnginePlace;
   /** Facts that rest on a schema rather than a seen run; empty otherwise. */
   provenance: Partial<Record<CapabilityFact, FactProvenance>>;
@@ -62,6 +66,10 @@ export interface EngineCapability {
    * available engine whose catalog has no models is excluded as `no-models`. */
   catalog?: CatalogState | null;
 }
+
+/** What a driver's one-shot text call can do, as it declares it (K-04). */
+export const ONE_SHOT_SUPPORT = ["any-model"] as const;
+export type OneShotSupport = (typeof ONE_SHOT_SUPPORT)[number];
 
 /** The facts that can carry a provenance. */
 export type CapabilityFact = Exclude<keyof EngineCapability, "instanceId" | "driverKind" | "state" | "reason" | "place" | "provenance" | "catalog">;
@@ -410,6 +418,10 @@ export interface RoleRequirements {
   images?: boolean;
   minContext?: number;
   toolScope?: "native-and-mcp" | "mcp";
+  /** The role's work is one tool-free text call with no session (K-04, the
+   * knowledge role): an entry whose engine cannot make that call on its
+   * model is excluded as `no-one-shot`. */
+  oneShot?: boolean;
 }
 
 /** The routing part of a role (phase 1): tiers, never a model. Tiers are the

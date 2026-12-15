@@ -45,7 +45,7 @@ const rolePatch = z.strictObject({
   allowedTiers: tierList.min(1).optional(),
   highRiskTiers: tierList.optional(),
   diversity: z.array(z.strictObject({ differentFrom: z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/), level: z.enum(["vendor", "account", "model"]), required: z.boolean() })).max(8).optional(),
-  required: z.strictObject({ images: z.boolean().optional(), minContext: z.number().int().positive().optional(), toolScope: z.enum(["native-and-mcp", "mcp"]).optional() }).optional(),
+  required: z.strictObject({ images: z.boolean().optional(), minContext: z.number().int().positive().optional(), toolScope: z.enum(["native-and-mcp", "mcp"]).optional(), oneShot: z.boolean().optional() }).optional(),
   bots: z.array(label).max(50).optional(),
 });
 const rolesPatch = z.strictObject({

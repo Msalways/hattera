@@ -173,7 +173,7 @@ export interface RouteConstraints {
 
 // ── Outputs ─────────────────────────────────────────────────────────────
 
-export const EXCLUSION_CODES = ["removed", "not-ready", "no-models", "needs-auth", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before"] as const;
+export const EXCLUSION_CODES = ["removed", "not-ready", "no-models", "needs-auth", "no-one-shot", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before"] as const;
 export type ExclusionCode = (typeof EXCLUSION_CODES)[number];
 
 export type HeadroomClass = "ample" | "some" | "unknown" | "low";
@@ -335,6 +335,12 @@ function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, fac
     return { code: "needs-auth", detail: "an earlier attempt of this work failed to sign in on this model; the account's other models stay" };
   }
   const { required } = role;
+  // K-04: the role's work is one tool-free call with no session (the
+  // knowledge role). Only the engine's own declaration says it can make
+  // that call on this model; none declared is not yes.
+  if (required.oneShot && engine.oneShot !== "any-model") {
+    return { code: "no-one-shot", detail: "the role's work is one text call with no session; the engine declares no such call" };
+  }
   if (required.images && engine.images !== true) return { code: "capability", detail: engine.images === null ? "image input is not declared" : "no image input" };
   if (required.minContext !== undefined) {
     const window = facts?.contextWindow ?? null;

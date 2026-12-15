@@ -22,7 +22,7 @@ function capability(instanceId: string, overrides: Partial<EngineCapability> = {
   return {
     instanceId, driverKind: `${instanceId}-driver`, vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null,
     effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], perCallEnforcement: true, images: true,
-    contextWindow: null, agentsMcp: true, place: "host", provenance: {}, ...overrides,
+    contextWindow: null, agentsMcp: true, oneShot: null, place: "host", provenance: {}, ...overrides,
   };
 }
 

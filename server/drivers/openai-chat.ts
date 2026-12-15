@@ -1022,7 +1022,10 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         // and the harness's own agents tools none, as on Claude and Codex
         // (the Boat's `exec` runs on the Boat). A guest's turn is as confined
         // as it gets.
-        guestTurns: "confined" },
+        guestTurns: "confined",
+        // generateText runs the model the caller names (K-04), any of the
+        // catalog's: a custom provider's own model included.
+        oneShot: "any-model" },
       sendTurn,
       interruptTurn: async (key, turnId) => {
         const turn = active.get(key);
@@ -1055,8 +1058,8 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         return () => listeners.delete(listener);
       },
     },
-    generateText: async (prompt, { signal, onUsage } = {}) => {
-      const model = options.generateModel?.() ?? options.models().default;
+    generateText: async (prompt, { signal, onUsage, model: named } = {}) => {
+      const model = named ?? options.generateModel?.() ?? options.models().default;
       const { text, reasoning, toolCalls } = await complete([{ role: "user", content: prompt }], model, false, signal, undefined, [], onUsage);
       if (toolCalls.length) throw new ChatProtocolError("provider returned tool calls to a text-only helper");
       return text.trim() ? text : reasoning;

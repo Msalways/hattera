@@ -29,7 +29,7 @@ function capability(instanceId: string, overrides: Partial<EngineCapability> = {
   return {
     instanceId, driverKind: `${instanceId}-driver`, vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null,
     effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], perCallEnforcement: true, images: true,
-    contextWindow: null, agentsMcp: true, place: "host", provenance: {}, ...overrides,
+    contextWindow: null, agentsMcp: true, oneShot: null, place: "host", provenance: {}, ...overrides,
   };
 }
 
@@ -390,6 +390,27 @@ describe("complexity to tier (S1 routing)", () => {
   it("the router's own top pick on a high brief needs no reason; it is recorded with the profile", () => {
     const decided = decide(ladder(), { role: role("builder"), profile: { complexity: "high" }, ...lead() });
     expect(decided).toMatchObject({ ok: true, decision: { chosen: { model: "top-paid", tier: "premium" }, chosenBy: "router-top", profile: { complexity: "high" }, concerns: [] } });
+  });
+});
+
+describe("one-shot work (K-04)", () => {
+  const free: ModelPrice = { basis: "free", source: "provider-listed" };
+  const pool = () => world({
+    entries: [entry("able", "a-low", "vendor-a", "economy"), entry("session", "s-low", "vendor-b", "economy"), entry("unsaid", "u-low", "vendor-c", "economy")],
+    engines: [capability("able", { oneShot: "any-model" }), capability("session"), capability("unsaid", { oneShot: null })],
+    prices: { "session/s-low": free, "unsaid/u-low": free },
+  });
+
+  it("a role that needs a one-shot call excludes an engine that declares none with no-one-shot, even a free one", () => {
+    const list = candidates(pool(), role("knowledge", { required: { oneShot: true } }), { complexity: "low" });
+    expect(list.candidates.map((candidate) => keyText(candidate.key))).toEqual(["able/a-low"]);
+    expect(list.excluded.map((excluded) => [excluded.key.instanceId, excluded.code])).toEqual([["session", "no-one-shot"], ["unsaid", "no-one-shot"]]);
+  });
+
+  it("a role that needs none keeps every engine, one-shot or not", () => {
+    const list = candidates(pool(), role("general"), { complexity: "low" });
+    expect(list.excluded).toEqual([]);
+    expect(list.candidates.map((candidate) => keyText(candidate.key))).toEqual(["session/s-low", "unsaid/u-low", "able/a-low"]);
   });
 });
 

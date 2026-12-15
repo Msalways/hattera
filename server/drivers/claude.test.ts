@@ -3890,6 +3890,27 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(recorder.events).toEqual([]);
   });
 
+  it("runs the one-shot on the model the caller names, and declares that it can (K-04)", async () => {
+    await create();
+    expect(instance.adapter.capabilities.oneShot).toBe("any-model");
+    const dump = join(scratch, "named-model.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await expect(instance.generateText!("extract facts", { model: "claude-sonnet-4-5" })).resolves.toBe("fake generated text");
+    const seen = JSON.parse(readFileSync(dump, "utf8"));
+    expect(seen.argv[seen.argv.indexOf("--model") + 1]).toBe("claude-sonnet-4-5");
+  });
+
+  it("refuses a named one-shot model a hosted workspace was not assigned, before starting anything (K-04)", async () => {
+    await create(undefined, {}, { managedModels: ["managed-helper"] });
+    const dump = join(scratch, "managed-named.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await expect(instance.generateText!("extract facts", { model: "another-model" })).rejects.toThrow("This model is not assigned to this workspace.");
+    expect(existsSync(dump)).toBe(false);
+    await expect(instance.generateText!("extract facts", { model: "managed-helper" })).resolves.toBe("fake generated text");
+    const seen = JSON.parse(readFileSync(dump, "utf8"));
+    expect(seen.argv[seen.argv.indexOf("--model") + 1]).toBe("managed-helper");
+  });
+
   it.each([
     [{}, undefined],
     [{ usage: { input_tokens: "12", output_tokens: -1 }, total_cost_usd: null }, undefined],

@@ -7,7 +7,7 @@
 
 import type { AllowanceCapability } from "./awareness/allowance-kit.ts";
 import type { ApprovalMode } from "../shared/approval-mode.ts";
-import type { CapabilityFact, CatalogState, FactProvenance, LoginNeed } from "../shared/routing.ts";
+import type { CapabilityFact, CatalogState, FactProvenance, LoginNeed, OneShotSupport } from "../shared/routing.ts";
 import type { ToolScope } from "../shared/tool-scope.ts";
 import type { EffortLevel } from "../shared/wire.ts";
 import type {
@@ -377,6 +377,12 @@ export interface ProviderAdapter {
      * execution, no reads outside its folder). Absent: such a turn is
      * refused. */
     guestTurns?: "confined";
+    /** What the instance's one-shot text call (generateText, or
+     * generateMemoryText) can do: `any-model` runs the model named in
+     * TextGenerationOptions.model, any of its catalog. Absent: the driver
+     * has no one-shot call, and the router excludes it from a role that
+     * needs one (`no-one-shot`, K-04). */
+    oneShot?: OneShotSupport;
   };
   sendTurn(input: SendTurnInput): Promise<TurnStartResult>;
   /** Stop the turn running in this session (see SendTurnInput.sessionKey;
@@ -644,6 +650,11 @@ export interface TextGenerationUsage {
 
 export interface TextGenerationOptions {
   signal?: AbortSignal;
+  /** The model to run, by its provider id as the catalog lists it (K-04:
+   * the router's pick for knowledge work). Absent: the driver's own choice
+   * for helper calls. Honoured by a driver whose capabilities declare
+   * `oneShot: "any-model"`. */
+  model?: string;
   onUsage?: (usage: TextGenerationUsage) => void;
 }
 

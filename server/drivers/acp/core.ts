@@ -2464,7 +2464,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           throw new Error(support.loginNote);
         }
         const run = async (cwd: string): Promise<string> => {
-          const model = review ? reviewModel(models) : "";
+          // A memory one-shot runs the model the caller names (K-04), set on
+          // the session as a turn's is; none named, the engine's own default.
+          const model = review ? reviewModel(models) : options.model ?? "";
           const turn = { threadId: `${review ? "review" : "memory-text"}-${newId()}`, text: prompt, approvalMode: "ask", cwd, ...(model ? { model } : {}) } as SendTurnInput;
           support.applyTurnEnv?.(env, { fullAuto: false, cwd, sessionKey: turn.threadId, mcpServers: [] });
           const launch = support.resolveCommand ? await support.resolveCommand(env, turnConfig, instanceId) : { command: turnConfig.cli };
@@ -2478,7 +2480,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             env: spawnEnv,
             cwd,
             prompt,
-            defaultModel: models.default,
+            defaultModel: model || models.default,
             pickAuthMethod: (methods) => support.pickAuthMethod(methods, spawnEnv),
             authRequired: support.authFailure === "fail-request" ? "if-requested" : support.authFailure === "fail",
             loginNote: support.loginNote,
@@ -2556,6 +2558,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             // turn, which safely overrides a legacy instance fullAuto value.
             // Direct adapter calls that omit it still fail closed in sendTurn.
             localComputerMcp: true,
+            // generateMemoryText runs the model the caller names (K-04).
+            ...(support.backgroundText === false ? {} : { oneShot: "any-model" as const }),
           },
           sendTurn,
           interruptTurn: async (key) => active.get(key)?.interrupt(),

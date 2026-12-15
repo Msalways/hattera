@@ -30,6 +30,7 @@ describe("engineCapability", () => {
       needsLogin: null,
       images: null,
       agentsMcp: null,
+      oneShot: null,
       effortLevels: null,
       variants: null,
       contextWindow: null,
@@ -59,6 +60,7 @@ describe("engineCapability", () => {
       images: null,
       contextWindow: null,
       agentsMcp: null,
+      oneShot: null,
       place: "host",
       provenance: {},
       catalog: null,
@@ -87,6 +89,7 @@ describe("engineCapability", () => {
       agentsMcp: true,
       effortLevels: ["low", "high"],
       modelVariants: true,
+      oneShot: "any-model",
     };
     expect(engineCapability(engine({ driverKind: "claudeAgent" }), declared)).toMatchObject({
       sessionModelSwitch: "in-session",
@@ -95,6 +98,7 @@ describe("engineCapability", () => {
       agentsMcp: true,
       effortLevels: ["low", "high"],
       variants: true,
+      oneShot: "any-model",
     });
   });
 

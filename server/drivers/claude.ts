@@ -2976,16 +2976,19 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
      * no MCP server from any config (`--strict-mcp-config` with none given),
      * this machine's own Claude Code settings left out as on a turn, in an
      * empty temp folder removed after. Titles and memory upkeep use the same
-     * call. The model is the catalog's review model (cheapest listed). */
-    const generateReview = (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"]): Promise<string> => {
+     * call. The model is the one the caller names (K-04), else the catalog's
+     * review model (cheapest listed); a hosted workspace runs only the
+     * models assigned to it, as a turn does. */
+    const generateReview = (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], named?: string): Promise<string> => {
       if (config.requireApiKey && !input.environment.ANTHROPIC_API_KEY) return Promise.reject(new Error(NO_ANTHROPIC_KEY));
       if (signal?.aborted) return Promise.reject(new Error("Claude review aborted"));
+      if (named !== undefined && config.managedModels && !config.managedModels.includes(named)) return Promise.reject(new Error("This model is not assigned to this workspace."));
       // Its flags follow the binary it starts, as a turn's do.
-      return cliFactsFor(environment()).then(() => inReviewFolder("claude", (cwd) => claudeOneShot(cwd, prompt, signal, onUsage)));
+      return cliFactsFor(environment()).then(() => inReviewFolder("claude", (cwd) => claudeOneShot(cwd, prompt, signal, onUsage, named)));
     };
-    const claudeOneShot = (cwd: string, prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"]): Promise<string> =>
+    const claudeOneShot = (cwd: string, prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], named?: string): Promise<string> =>
       new Promise((resolve, reject) => {
-        const model = config.managedModels?.[0] ?? reviewModel(models);
+        const model = named ?? config.managedModels?.[0] ?? reviewModel(models);
         const env = environment(model);
         const child = spawnCli(
           config.cli,
@@ -3132,6 +3135,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           // when an old instance was configured with bypassPermissions.
           localComputerMcp: true,
           hooks: true,
+          // generateText runs the model the caller names (K-04).
+          oneShot: "any-model",
         },
         sendTurn,
         steer,
@@ -3162,7 +3167,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           return () => listeners.delete(listener);
         },
       },
-      generateText: (prompt, options) => generateReview(prompt, options?.signal, options?.onUsage),
+      generateText: (prompt, options) => generateReview(prompt, options?.signal, options?.onUsage, options?.model),
       reviewPermission: async (prompt, signal) => reviewAnswer(await generateReview(prompt, signal), "Claude"),
       retireSessions: () => {
         for (const [key, session] of sessions) {

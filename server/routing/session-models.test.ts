@@ -34,7 +34,7 @@ const entry = (instanceId: string, model: string, tier: string, overrides: Parti
 const capability = (instanceId: string): EngineCapability => ({
   instanceId, driverKind: `${instanceId}-driver`, vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null,
   effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], perCallEnforcement: true, images: true,
-  contextWindow: null, agentsMcp: true, place: "host", provenance: {},
+  contextWindow: null, agentsMcp: true, oneShot: null, place: "host", provenance: {},
 });
 function world(entries: PoolEntry[], prices: Record<string, ModelPrice> = {}): RouterWorld {
   return {

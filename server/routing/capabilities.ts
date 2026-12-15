@@ -71,6 +71,7 @@ export function engineCapability(engine: SelectableInstance, declared: DeclaredC
     images: nullable(declared?.images),
     contextWindow: contextWindowOf(engine),
     agentsMcp: nullable(declared?.agentsMcp),
+    oneShot: nullable(declared?.oneShot),
     place: "host",
     provenance: { ...declared?.provenance },
     catalog: engine.catalog ?? null,

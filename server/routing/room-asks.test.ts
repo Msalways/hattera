@@ -34,7 +34,7 @@ const pool = (entries: PoolEntry[]): PoolResponse => ({ version: 1, tiers: ["eco
 const facts = () => ({ effortLevels: ["low", "high"], variants: [] });
 const capability = (instanceId: string): EngineCapability => ({
   instanceId, driverKind: "d", vendors: null, needsLogin: "none", state: "ready", reason: null, sessionModelSwitch: null, effortLevels: null, variants: null,
-  toolScopeSupport: "native-and-mcp", approvalModes: null, perCallEnforcement: true, images: true, contextWindow: null, agentsMcp: true, place: "host", provenance: {},
+  toolScopeSupport: "native-and-mcp", approvalModes: null, perCallEnforcement: true, images: true, contextWindow: null, agentsMcp: true, oneShot: null, place: "host", provenance: {},
 });
 const entries = [
   entry("engine-a", "mid-a", { vendor: "vendor-a" }), entry("engine-b", "mid-b", { vendor: "vendor-b" }),
