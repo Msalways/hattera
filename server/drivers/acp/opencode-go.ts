@@ -14,7 +14,7 @@ import { decodeInjectId, hostApiKey, localHost, mergeLocalInject } from "../loca
 import { createAcpDriver, offeredModels, type AccountErrorCode, type AcpSupport } from "./core.ts";
 import { opencodeConfigDir, openCodeConfigs, parseJsonc, readText } from "./opencode-config.ts";
 import { hatteraModelsDevCatalog, openCodeListedPrices, openCodeOwnerPrices, resetOpenCodeListedPrices, type OpenCodeListedPrice } from "./opencode-listed-prices.ts";
-import { modelPriceOf } from "../../../shared/routing.ts";
+import { modelPriceOf, type ModelPrice } from "../../../shared/routing.ts";
 import type { ModelCatalog, ProviderErrorCode } from "../../contracts.ts";
 import { titleCaseModelId } from "../../contracts.ts";
 import { execCli, killCliTree, spawnCli } from "../../procs.ts";
@@ -23,14 +23,37 @@ import { execCli, killCliTree, spawnCli } from "../../procs.ts";
  * exactly what broke bots when Zen retired `x-preview-f-free`. */
 const NO_MODELS: ModelCatalog = { default: "", options: [] };
 
-/** Zen prices from `models --verbose` (V1): cost 0 means free. V2 prints no
- * metadata: its models' prices come from OpenCode's own catalog file
+/** Prices from `models --verbose` (V1), per model: input and output in US
+ * dollars per million tokens (both 0 is free), and `asOf`, when Hattera
+ * read them. OpenCode prints no date, so the read time dates them: a free
+ * price expires FREE_PRICE_MAX_AGE_MS after the last read, like any other
+ * dated price, unless a later refresh reads it again. V2 prints no metadata:
+ * its models' prices come from OpenCode's own catalog file
  * (opencode-listed-prices.ts), and are unknown when that file does not list
  * them. Nothing is read from ids. */
-const freeModels = new Set<string>();
-const paidModels = new Set<string>();
-/** Zen's per-million-token prices for paid models, when V1 printed them. */
-const paidPrices = new Map<string, { input: number; output: number }>();
+const verbosePrices = new Map<string, { input: number; output: number; asOf: number }>();
+
+/** A model's price as `models --verbose` last printed it. */
+function verbosePrice(id: string): ModelPrice | undefined {
+  const cost = verbosePrices.get(id);
+  if (!cost) return undefined;
+  const { input, output, asOf } = cost;
+  return input === 0 && output === 0
+    ? { basis: "free", source: "provider-listed", asOf }
+    : { basis: "metered", usdPerMTok: { input, output }, source: "provider-listed", asOf };
+}
+
+/** OpenCode's own listing of a model's price: the fresher of its V1
+ * `models --verbose` record and its catalog data (`listed`), the verbose
+ * record on a tie. Undefined when neither lists it. */
+function openCodePrice(id: string, listed: OpenCodeListedPrice): ModelPrice | undefined {
+  const verbose = verbosePrice(id);
+  const catalog = listed(id);
+  if (!verbose || !catalog) return verbose ?? catalog;
+  return datedAt(catalog) > datedAt(verbose) ? catalog : verbose;
+}
+
+const datedAt = (price: ModelPrice) => (price.basis !== "unknown" && price.asOf !== undefined ? price.asOf : -Infinity);
 
 // OpenCode's first ACP session can take over a minute on a 0.1 CPU host.
 const DISCOVERY_TIMEOUT_MS = 180_000;
@@ -71,10 +94,11 @@ function localModelRecord(record: Record<string, unknown>): boolean {
 }
 
 /** Whether OpenCode itself listed the model as costing nothing: Zen's own
- * zero price in `models --verbose`. A model it listed as neither free nor
- * paid is not free here: its price is unknown, whatever its id says. */
+ * zero price in `models --verbose`, read within FREE_PRICE_MAX_AGE_MS. A
+ * model it listed as neither free nor paid is not free here: its price is
+ * unknown, whatever its id says. */
 export function isFreeOpenCodeModel(id: string): boolean {
-  return freeModels.has(id);
+  return modelPriceOf(verbosePrice(id)).basis === "free";
 }
 
 /** Whether a model is free: the owner's own price in their OpenCode config
@@ -85,7 +109,7 @@ function freeCheck(listed: OpenCodeListedPrice, owner: OpenCodeListedPrice = () 
   return (id) => {
     const own = owner(id);
     if (own) return own.basis === "free";
-    return isFreeOpenCodeModel(id) || (!paidModels.has(id) && modelPriceOf(listed(id)).basis === "free");
+    return modelPriceOf(openCodePrice(id, listed)).basis === "free";
   };
 }
 
@@ -209,18 +233,12 @@ function parseOpenCodeModels(stdout: string): ParsedModels {
   return { options, free, paid, prices };
 }
 
-function rememberPrices(parsed: Pick<ParsedModels, "free" | "paid" | "prices">) {
-  for (const id of parsed.free) {
-    freeModels.add(id);
-    paidModels.delete(id);
-    paidPrices.delete(id);
-  }
+/** Keep what `models --verbose` printed, dated `asOf` (when it was read). */
+function rememberPrices(parsed: Pick<ParsedModels, "free" | "paid" | "prices">, asOf: number) {
+  for (const id of parsed.free) verbosePrices.set(id, { input: 0, output: 0, asOf });
   for (const id of parsed.paid) {
-    paidModels.add(id);
-    freeModels.delete(id);
     const price = parsed.prices.get(id);
-    if (price) paidPrices.set(id, price);
-    else paidPrices.delete(id);
+    if (price) verbosePrices.set(id, { ...price, asOf });
   }
 }
 
@@ -238,13 +256,8 @@ function withPrices(
   return options.map((option) => {
     const own = owner(option.id);
     if (own) return { ...option, price: own };
-    if (freeModels.has(option.id)) return { ...option, price: { basis: "free" as const, source: "provider-listed" as const } };
-    if (!paidModels.has(option.id)) {
-      const price = listed(option.id);
-      return price && modelPriceOf(price).basis !== "unknown" ? { ...option, price } : option;
-    }
-    const usdPerMTok = paidPrices.get(option.id);
-    return { ...option, price: { basis: "metered" as const, ...(usdPerMTok ? { usdPerMTok } : {}), source: "provider-listed" as const } };
+    const price = openCodePrice(option.id, listed);
+    return price && modelPriceOf(price).basis !== "unknown" ? { ...option, price } : option;
   });
 }
 
@@ -254,7 +267,8 @@ function withPrices(
 export function parseOpenCodeModelsOutput(stdout: string, owner: OpenCodeListedPrice = () => undefined): ModelCatalog | null {
   const parsed = parseOpenCodeModels(stdout);
   if (!parsed.options.length) return null;
-  rememberPrices(parsed);
+  // Read now: the time dates these prices, as OpenCode prints none.
+  rememberPrices(parsed, Date.now());
   return {
     default: preferredOpenCodeModel(parsed.options.map((option) => option.id), null, freeCheck(() => undefined, owner)),
     options: withPrices(parsed.options, () => undefined, owner),
@@ -496,9 +510,7 @@ export async function discoverOpenCodeModels(
 export function resetOpenCodeModelCache() {
   discoveryFolder = null;
   resetOpenCodeListedPrices();
-  freeModels.clear();
-  paidModels.clear();
-  paidPrices.clear();
+  verbosePrices.clear();
 }
 
 /** Compatibility export for older tests/imports while the product migrates

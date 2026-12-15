@@ -73,11 +73,16 @@ describe("every built-in driver's catalog reports sourced facts", () => {
 // the per-model sign-in Hattera's credential check gives.
 describe("OpenCode's catalog facts follow what OpenCode listed, never the id", () => {
   let scratch = "";
+  // OpenCode 1 prints no date: its prices are dated by when Hattera read
+  // them, so the clock is pinned.
+  const READ_AT = Date.parse("2026-12-15T09:00:00.000Z");
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: READ_AT });
     resetOpenCodeModelCache();
     scratch = mkdtempSync(join(tmpdir(), "omb-catalog-contract-opencode-"));
   });
   afterEach(() => {
+    vi.useRealTimers();
     resetOpenCodeModelCache();
     rmSync(scratch, { recursive: true, force: true });
   });
@@ -98,8 +103,8 @@ describe("OpenCode's catalog facts follow what OpenCode listed, never the id", (
     const catalog = parseOpenCodeModelsOutput(verbose(plainIds));
     for (const option of catalog?.options ?? []) expectSourcedFacts(option, `opencode ${option.id}`);
     expect(catalog?.options.map((option) => option.price)).toEqual([
-      { basis: "free", source: "provider-listed" },
-      { basis: "metered", usdPerMTok: { input: 3, output: 15 }, source: "provider-listed" },
+      { basis: "free", source: "provider-listed", asOf: READ_AT },
+      { basis: "metered", usdPerMTok: { input: 3, output: 15 }, source: "provider-listed", asOf: READ_AT },
       undefined,
       undefined,
     ]);

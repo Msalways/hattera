@@ -672,17 +672,110 @@ describe("OpenCode catalog discovery from the ACP session", () => {
 
   it("prices only what OpenCode listed, with its source, and leaves a `-free` id it did not list unpriced", () => {
     resetOpenCodeModelCache();
-    const catalog = parseOpenCodeModelsOutput([
-      "opencode/listed-free", JSON.stringify({ cost: { input: 0, output: 0 } }),
-      "opencode/listed-paid", JSON.stringify({ cost: { input: 1, output: 2 } }),
-      "opencode/unlisted-free", JSON.stringify({ name: "Unlisted Free" }),
-    ].join("\n"));
-    expect(catalog?.options.map((option) => [option.id, option.price])).toEqual([
-      ["opencode/listed-free", { basis: "free", source: "provider-listed" }],
-      ["opencode/listed-paid", { basis: "metered", usdPerMTok: { input: 1, output: 2 }, source: "provider-listed" }],
-      ["opencode/unlisted-free", undefined],
-    ]);
-    resetOpenCodeModelCache();
+    const readAt = Date.parse("2026-12-15T09:00:00.000Z");
+    vi.useFakeTimers({ toFake: ["Date"], now: readAt });
+    try {
+      const catalog = parseOpenCodeModelsOutput([
+        "opencode/listed-free", JSON.stringify({ cost: { input: 0, output: 0 } }),
+        "opencode/listed-paid", JSON.stringify({ cost: { input: 1, output: 2 } }),
+        "opencode/unlisted-free", JSON.stringify({ name: "Unlisted Free" }),
+      ].join("\n"));
+      // OpenCode 1 prints no date, so each price is dated by when Hattera read it.
+      expect(catalog?.options.map((option) => [option.id, option.price])).toEqual([
+        ["opencode/listed-free", { basis: "free", source: "provider-listed", asOf: readAt }],
+        ["opencode/listed-paid", { basis: "metered", usdPerMTok: { input: 1, output: 2 }, source: "provider-listed", asOf: readAt }],
+        ["opencode/unlisted-free", undefined],
+      ]);
+    } finally {
+      vi.useRealTimers();
+      resetOpenCodeModelCache();
+    }
+  });
+
+  it("lets a free price from OpenCode 1's models --verbose expire a day after it was read, unless a refresh reads it again", async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const start = Date.parse("2026-12-15T09:00:00.000Z");
+    const listing = ["opencode/beta-free", JSON.stringify({ cost: { input: 0, output: 0 } }), "opencode/paid", JSON.stringify({ cost: { input: 1, output: 2 } })].join("\n");
+    const offered = ["opencode/paid", "opencode/beta-free"];
+    vi.useFakeTimers({ toFake: ["Date"], now: start });
+    try {
+      resetOpenCodeModelCache();
+      const read = parseOpenCodeModelsOutput(listing);
+      expect(read?.default).toBe("opencode/beta-free");
+      expect(modelPriceOf(read?.options[0]?.price)).toMatchObject({ basis: "free", asOf: start });
+      vi.setSystemTime(start + DAY + 1);
+      // Not read again: the price kept in the catalog and the one kept in
+      // memory have both expired, so the model is no longer preferred as free.
+      expect(modelPriceOf(read?.options[0]?.price)).toEqual({ basis: "unknown", source: "unknown" });
+      expect(preferredOpenCodeModel(offered, "opencode/paid")).toBe("opencode/paid");
+      // A refresh where ACP cannot answer runs models --verbose again
+      // (discoverOpenCodeModels): the new read dates the price anew.
+      const again = parseOpenCodeModelsOutput(listing);
+      expect(again?.options[0]?.price).toEqual({ basis: "free", source: "provider-listed", asOf: start + DAY + 1 });
+      expect(preferredOpenCodeModel(offered, "opencode/paid")).toBe("opencode/beta-free");
+    } finally {
+      vi.useRealTimers();
+      resetOpenCodeModelCache();
+    }
+  });
+
+  it("reads OpenCode 1's models --verbose again on every catalog refresh where ACP lists nothing, dating its prices anew", async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "omb-opencode-v1-refresh-"));
+    const start = Date.parse("2026-12-15T09:00:00.000Z");
+    vi.useFakeTimers({ toFake: ["Date"], now: start });
+    let instance: ProviderInstance | undefined;
+    try {
+      resetOpenCodeModelCache();
+      instance = await createOpenCodeDriver().create({
+        instanceId: "opencode-v1-refresh", displayName: "OpenCode", enabled: true,
+        config: { cli: FAKE_CLI, fullAuto: false, workspace: scratch },
+        environment: {
+          HOME: scratch, XDG_CONFIG_HOME: scratch, XDG_DATA_HOME: scratch, XDG_CACHE_HOME: join(scratch, "cache"),
+          FAKE_ACP_PROBE_LISTS_NOTHING: "1", FAKE_ACP_MODELS: "opencode/beta-free",
+          FAKE_ACP_MODEL_COSTS: JSON.stringify({ "opencode/beta-free": { input: 0, output: 0 } }),
+        },
+      });
+      await instance.startupModelRefresh;
+      expect(instance.models.options[0]?.price).toEqual({ basis: "free", source: "provider-listed", asOf: start });
+      const later = start + 13 * 60 * 60 * 1000;
+      vi.setSystemTime(later);
+      await instance.refreshModels?.();
+      expect(instance.models.options[0]?.price).toEqual({ basis: "free", source: "provider-listed", asOf: later });
+    } finally {
+      vi.useRealTimers();
+      await instance?.dispose();
+      resetOpenCodeModelCache();
+      await removeTempDir(scratch);
+    }
+  });
+
+  it("takes the fresher of OpenCode 1's listing and OpenCode's catalog data", async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const scratch = mkdtempSync(join(tmpdir(), "omb-opencode-v1-fresher-"));
+    try {
+      resetOpenCodeModelCache();
+      // models --verbose read two days ago said free (now expired); the
+      // catalog, an hour old, says metered: metered.
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 2 * DAY });
+      parseOpenCodeModelsOutput(["opencode/longcat-2.5-preview-free", JSON.stringify({ cost: { input: 0, output: 0 } })].join("\n"));
+      vi.useRealTimers();
+      setOpenCodeModelsDevSource(() => ({ updatedAt: new Date(Date.now() - DAY / 24).toISOString(), providers: trimModelsDevCatalog({ opencode: { id: "opencode", name: "Zen", env: [], models: {
+        "longcat-2.5-preview-free": { id: "longcat-2.5-preview-free", name: "x", tool_call: true, modalities: { input: ["text"], output: ["text"] }, cost: { input: 0.5, output: 2 } },
+      } } }) }));
+      const found = await discoverOpenCodeModels({
+        ...process.env, HOME: scratch, XDG_CACHE_HOME: join(scratch, "cache"), FAKE_ACP_MODELS_LIST: "v2",
+        FAKE_ACP_MODELS: "opencode/claude-sonnet-5-5,opencode/longcat-2.5-preview-free",
+      }, FAKE_CLI);
+      expect(found.options[1]?.price).toMatchObject({ basis: "metered", usdPerMTok: { input: 0.5, output: 2 }, source: "provider-listed" });
+      // Read again now, models --verbose is the fresher: free.
+      parseOpenCodeModelsOutput(["opencode/longcat-2.5-preview-free", JSON.stringify({ cost: { input: 0, output: 0 } })].join("\n"));
+      expect(preferredOpenCodeModel(["opencode/claude-sonnet-5-5", "opencode/longcat-2.5-preview-free"], "opencode/claude-sonnet-5-5"))
+        .toBe("opencode/longcat-2.5-preview-free");
+    } finally {
+      vi.useRealTimers();
+      resetOpenCodeModelCache();
+      await removeTempDir(scratch);
+    }
   });
 
   it("builds the catalog from ACP without starting a second expensive probe", async () => {
