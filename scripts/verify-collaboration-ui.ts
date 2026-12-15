@@ -18,6 +18,26 @@ let browser: Awaited<ReturnType<typeof launchCdpBrowser>> | undefined;
 const pages: Awaited<ReturnType<NonNullable<typeof browser>["page"]>>[] = [];
 let stage = "startup";
 const checkpoint = (name: string) => { stage = name; console.error(`Collaboration browser: ${name}`); };
+// The phone width the checks emulate. Under mobile emulation a page wider
+// than the screen widens the layout viewport (innerWidth) and is shown zoomed
+// out, so fitting is judged against this width, never against innerWidth.
+const PHONE_WIDTH = 390;
+type Page = Awaited<ReturnType<NonNullable<typeof browser>["page"]>>;
+async function phoneWidth(page: Page) {
+  await page.send("Emulation.setDeviceMetricsOverride", { width: PHONE_WIDTH, height: 844, deviceScaleFactor: 1, mobile: true });
+  await new Promise(done => setTimeout(done, 300));
+  const fit = await page.evaluate(`(() => {
+    const limit = ${PHONE_WIDTH} + 0.5;
+    const name = (item) => item.tagName.toLowerCase() + (item.id ? "#" + item.id : "") + (typeof item.className === "string" && item.className ? "." + item.className.trim().split(/\\s+/).slice(0, 6).join(".") : "")
+      + Array.from(item.attributes).filter(attribute => attribute.name.startsWith("data-") || attribute.name === "aria-label").map(attribute => "[" + attribute.name + (attribute.value ? "=" + attribute.value.slice(0, 40) : "") + "]").join("");
+    const wide = Array.from(document.querySelectorAll("body *")).filter(item => { const box = item.getBoundingClientRect(); return box.width > 0 && box.right > limit; });
+    // The innermost offenders: elements past the edge with no child past it.
+    const innermost = wide.filter(item => !Array.from(item.children).some(child => wide.includes(child)));
+    return { innerWidth, scrollWidth: document.documentElement.scrollWidth,
+      offenders: innermost.slice(0, 12).map(item => { const box = item.getBoundingClientRect(); return { element: name(item), left: Math.round(box.left), right: Math.round(box.right), width: Math.round(box.width) }; }) };
+  })()`);
+  assert.ok(fit.innerWidth <= PHONE_WIDTH && fit.scrollWidth <= PHONE_WIDTH && fit.offenders.length === 0, `The page does not fit a ${PHONE_WIDTH}px phone: ${JSON.stringify(fit)}`);
+}
 
 try {
   const groups: Array<{ id: string; name: string }> = [];
@@ -142,20 +162,20 @@ try {
   assert.equal(existsSync(join(fixture.homes[2]!, "native-claude.json")), true, "Owner's native provider never ran");
   await manage(1);
   await pages[1]!.wait(() => pages[1]!.evaluate(`document.querySelector('${execution}')?.innerText.includes('Remote link fixture')`), "remote result rendered", 30_000);
-  await pages[1]!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await phoneWidth(pages[1]!);
   await pages[1]!.evaluate(`Array.from(document.querySelectorAll('${execution} [role=status]')).find(item=>item.textContent==='Completed').closest('li').scrollIntoView({block:'center'})`);
   const executionPhone = join(artifacts, "shared-provider-result-phone.png"); await pages[1]!.screenshot(executionPhone); screenshots.push(executionPhone);
-  assert.equal(await pages[1]!.evaluate(`(() => { const node=document.querySelector('${execution}'), box=node.getBoundingClientRect(); return box.left>=0 && box.right<=innerWidth && node.scrollWidth<=node.clientWidth+1 && document.documentElement.scrollWidth<=innerWidth+1; })()`), true);
+  assert.equal(await pages[1]!.evaluate(`(() => { const node=document.querySelector('${execution}'), box=node.getBoundingClientRect(); return box.left>=0 && box.right<=${PHONE_WIDTH} && node.scrollWidth<=node.clientWidth+1 && document.documentElement.scrollWidth<=${PHONE_WIDTH}; })()`), true);
   checks.push("owner-approval-native-execution-result-and-phone-ui");
   // Returning to the local option must restore the ordinary group composer.
   await pages[1]!.evaluate(`(() => { const select=document.querySelector('${execution} select[aria-label="Run with"]'); select.value=''; select.dispatchEvent(new Event('change',{bubbles:true})); })()`);
   await pages[1]!.wait(() => pages[1]!.evaluate('!!document.querySelector(\'textarea[aria-label^="Message"]\')'), "local composer restored");
   await pages[1]!.click(`${execution} summary`);
   checkpoint("phone shared roster and bot profiles");
-  await pages[1]!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }); await open(1);
+  await phoneWidth(pages[1]!); await open(1);
   await pages[1]!.wait(() => pages[1]!.evaluate(`document.querySelector(${JSON.stringify(panel)})?.innerText.includes('Chris')`), "shared roster");
   await pages[1]!.wait(() => pages[1]!.evaluate(`document.querySelector(${JSON.stringify(panel)})?.innerText.includes('Local browser bot 2')`), "peer bot profile");
-  assert.equal(await pages[1]!.evaluate(`(() => { const node = document.querySelector(${JSON.stringify(panel)}); const box = node.getBoundingClientRect(); return box.left >= 0 && box.right <= innerWidth && node.scrollWidth <= node.clientWidth + 1; })()`), true);
+  assert.equal(await pages[1]!.evaluate(`(() => { const node = document.querySelector(${JSON.stringify(panel)}); const box = node.getBoundingClientRect(); return box.left >= 0 && box.right <= ${PHONE_WIDTH} && node.scrollWidth <= node.clientWidth + 1; })()`), true);
   const phone = join(artifacts, "shared-group-phone.png"); await pages[1]!.screenshot(phone); screenshots.push(phone); checks.push("phone-roster-and-bot-profiles");
   await close(1);
   checkpoint("restart and browser reconnect");
