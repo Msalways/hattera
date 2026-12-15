@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "@/state/store";
-import { digestsCoveredByHeader, segmentToolRun, shownDurationMs, toolCountsByTurn, toolDiff, toolKind, toolStatus, toolTarget, toolTurns, toolTurnStates } from "./tool-rows";
+import { digestsCoveredByHeader, segmentToolRun, shownDurationMs, toolCountsByTurn, toolDiff, toolEditDiff, toolKind, toolStatus, toolTarget, toolTurns, toolTurnStates } from "./tool-rows";
 
 const tool = (id: string, name: string, ok?: boolean): Message => ({ id, role: "bot", kind: "activity", at: 1, tool: { name, ok } });
 const user = (id: string): Message => ({ id, role: "user", kind: "text", text: "hi", at: 1 });
@@ -30,6 +30,15 @@ describe("tool rows", () => {
   it("finds a unified diff only in what the call recorded", () => {
     expect(toolDiff({ name: "Edit", output: "ok" })).toBeNull();
     expect(toolDiff({ name: "Edit", output: "@@ -1 +1 @@\n-a\n+b" })).toEqual(["@@ -1 +1 @@", "-a", "+b"]);
+  });
+  it("reads an edit's diff from its recorded diff, else from the before and after text of its input", () => {
+    expect(toolEditDiff({ name: "Edit", output: "@@ -1 +1 @@\n-a\n+b" })).toEqual({ lines: ["@@ -1 +1 @@", "-a", "+b"], added: 1, removed: 1 });
+    expect(toolEditDiff({ name: "Edit", input: JSON.stringify({ file_path: "a", old_string: "a\nb", new_string: "a\nc" }) }))
+      .toEqual({ lines: [" a", "-b", "+c"], added: 1, removed: 1 });
+    expect(toolEditDiff({ name: "MultiEdit", input: JSON.stringify({ file_path: "a", edits: [{ old_string: "x", new_string: "y" }, { old_string: "p", new_string: "q" }] }) })?.lines)
+      .toEqual(["-x", "+y", "@@", "-p", "+q"]);
+    expect(toolEditDiff({ name: "Edit", input: '{"file_path":"a","old_string":"x"' })).toBeNull();
+    expect(toolEditDiff({ name: "Edit", input: JSON.stringify({ file_path: "a", old_string: "same", new_string: "same" }) })).toBeNull();
   });
   it("groups only adjacent successful reads and keeps order", () => {
     const segs = segmentToolRun([tool("1", "Read", true), tool("2", "Read", true), tool("3", "Edit", true), tool("4", "Read", true), tool("5", "Read", false), tool("6", "Read", true), tool("7", "Read", true)], false);

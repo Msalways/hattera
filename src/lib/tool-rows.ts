@@ -4,6 +4,7 @@ import type { Message } from "@/state/store";
 import { isStatusActivity } from "@/lib/activity-runs";
 import { isCancelledTranscriptRow } from "../../shared/client-cancel";
 import { failedTurnCause } from "../../shared/failed-turn";
+import { lineDiff } from "../../shared/line-diff";
 
 type Tool = NonNullable<Message["tool"]>;
 
@@ -87,6 +88,48 @@ export function toolDiff(tool: Tool): string[] | null {
     if (diff.some((line) => /^[+-][^+-]/.test(line) || /^[+-]$/.test(line))) return diff;
   }
   return null;
+}
+
+/** The before and after text pairs an edit call's own JSON input names: one
+ * replacement (`old_string`/`new_string`, or `old_str`/`new_str`) or a list
+ * of them under `edits`. Null when the input is not that shape, including a
+ * preview cut short so it no longer parses. */
+function inputReplacements(input: string | undefined): Array<[string, string]> | null {
+  if (!input?.trimStart().startsWith("{")) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(input); } catch { return null; }
+  const pair = (value: unknown): [string, string] | null => {
+    if (!value || typeof value !== "object") return null;
+    const fields = value as Record<string, unknown>;
+    const before = fields.old_string ?? fields.old_str;
+    const after = fields.new_string ?? fields.new_str;
+    return typeof before === "string" && typeof after === "string" ? [before, after] : null;
+  };
+  const one = pair(parsed);
+  if (one) return [one];
+  const edits = (parsed as Record<string, unknown>).edits;
+  if (!Array.isArray(edits)) return null;
+  const pairs = edits.map(pair);
+  return pairs.length && pairs.every((value) => value !== null) ? pairs as Array<[string, string]> : null;
+}
+
+/** What an edit call changed, as lines marked " ", "-" and "+", with the
+ * counts for its collapsed line. Read from a unified diff the call recorded,
+ * else from the before and after text its own input names. Null when the
+ * call recorded neither, so the row says the diff is unavailable rather than
+ * guessing. */
+export function toolEditDiff(tool: Tool): { lines: string[]; added: number; removed: number } | null {
+  const recorded = toolDiff(tool);
+  const pairs = recorded ? null : inputReplacements(tool.input);
+  const lines = recorded ?? pairs?.flatMap(([before, after], index) => [...(index ? ["@@"] : []), ...lineDiff(before, after)]) ?? null;
+  if (!lines?.length) return null;
+  let added = 0;
+  let removed = 0;
+  for (const line of lines) {
+    if (line.startsWith("+") && !line.startsWith("+++")) added++;
+    else if (line.startsWith("-") && !line.startsWith("---")) removed++;
+  }
+  return { lines, added, removed };
 }
 
 export type ToolSegment =

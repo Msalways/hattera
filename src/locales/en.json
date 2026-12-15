@@ -330,6 +330,7 @@
   "toolRow.noResultIncomplete": "No result was recorded for this call, and nothing says it was cancelled.",
   "toolRow.noResultCancelled": "No result: the turn ended before this call finished.",
   "toolRow.diff": "Changes made by this edit",
+  "toolRow.diffCounts": "{added} lines added, {removed} removed",
   "toolRow.diffUnavailable": "Diff unavailable",
   "toolRow.readFiles": "Read {count} files",
   "toolRow.toolCount": "{count} tools",
