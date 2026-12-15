@@ -13,12 +13,13 @@ const idleTimeoutMs = () => {
   const value = Number(raw);
   return Number.isSafeInteger(value) && value >= 1_000 && value <= 2_147_483_647 ? value : DEFAULT_IDLE_TIMEOUT_MS;
 };
+const OPENROUTER_SEED = { id: "meta-llama/llama-3.3-70b-instruct", label: "Llama 3.3 70B (OpenRouter)", custom: true };
+const GROQ_SEED = { id: "llama-3.3-70b-versatile", label: "Llama 3.3 70B (Groq)", custom: true };
+/** The driver's own example rows, for describing the driver itself. An
+ * instance never lists a row its endpoint does not serve (seededModels). */
 const DEFAULT_MODELS: ModelCatalog = {
-  default: "meta-llama/llama-3.3-70b-instruct",
-  options: [
-    { id: "meta-llama/llama-3.3-70b-instruct", label: "Llama 3.3 70B (OpenRouter)", custom: true },
-    { id: "llama-3.3-70b-versatile", label: "Llama 3.3 70B (Groq)", custom: true },
-  ],
+  default: OPENROUTER_SEED.id,
+  options: [OPENROUTER_SEED, GROQ_SEED],
 };
 
 const DEFAULT_KEY_ENV = "OPENAI_COMPAT_API_KEY";
@@ -64,6 +65,26 @@ function isOpenRouterUrl(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+function isGroqUrl(url: string): boolean {
+  try {
+    return new URL(url).hostname.toLowerCase() === "api.groq.com";
+  } catch {
+    return false;
+  }
+}
+
+/** The rows an instance lists until its endpoint's own catalog loads: only
+ * a model that endpoint serves. OpenRouter's and Groq's example rows belong
+ * to their own addresses; any other server starts with no rows but the
+ * owner's, so it never offers a model it does not serve. */
+function seededModels(config: Pick<OpenAICompatConfig, "catalog" | "url">): ModelCatalog {
+  if (config.catalog === "bedrock") return { default: "", options: [] };
+  if (config.catalog === "openai") return OPENAI_MODELS;
+  if (isOpenRouterUrl(config.url)) return { default: OPENROUTER_SEED.id, options: [OPENROUTER_SEED] };
+  if (isGroqUrl(config.url)) return { default: GROQ_SEED.id, options: [GROQ_SEED] };
+  return { default: "", options: [] };
 }
 
 function decodeConfig(raw: unknown): OpenAICompatConfig {
@@ -142,7 +163,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       : config.catalog === "bedrock" ? "amazon-bedrock"
       : isOpenRouterUrl(config.url) ? "openrouter"
       : undefined;
-    const seeded = config.catalog === "bedrock" ? { default: "", options: [] } : config.catalog === "openai" ? OPENAI_MODELS : DEFAULT_MODELS;
+    const seeded = seededModels(config);
     let catalog: ModelCatalog = withCatalogVendor(config.managedModels
       ? { default: config.managedModels[0], options: config.managedModels.map(id => ({ id, label: id })) }
       : config.model

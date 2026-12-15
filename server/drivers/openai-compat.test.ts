@@ -412,6 +412,29 @@ describe("OpenAICompatDriver", () => {
     await inst.dispose();
   });
 
+  it("never lists another provider's example rows when its own catalog cannot load", async () => {
+    // The shape an isolated account writes (provider-account-setup.ts): its
+    // own address, one model, and /models failing.
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("nope", { status: 500 })));
+    const inst = await OpenAICompatDriver.create({
+      instanceId: "account-x", displayName: "My provider", enabled: true, environment: {},
+      config: OpenAICompatDriver.decodeConfig({ url: "http://127.0.0.1:9/v1", model: "my-own-model", key: "k", provider: "" }),
+    });
+    await inst.refreshModels?.();
+    expect(inst.models.options.map((option) => option.id)).toEqual(["my-own-model"]);
+    await inst.dispose();
+    // OpenRouter's example row stays OpenRouter's, Groq's stays Groq's.
+    for (const [url, id] of [["https://openrouter.ai/api/v1", "meta-llama/llama-3.3-70b-instruct"], ["https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"]] as const) {
+      const seeded = await OpenAICompatDriver.create({
+        instanceId: "seeded", displayName: "Seeded", enabled: true, environment: {},
+        config: OpenAICompatDriver.decodeConfig({ url, key: "k", provider: "" }),
+      });
+      await seeded.refreshModels?.();
+      expect(seeded.models.options.map((option) => option.id)).toEqual([id]);
+      await seeded.dispose();
+    }
+  });
+
   it("pins the OpenRouter upstream provider in the request body", async () => {
     let sentBody: any = null;
     vi.stubGlobal(
