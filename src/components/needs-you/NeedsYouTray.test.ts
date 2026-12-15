@@ -258,6 +258,7 @@ describe("the tray", () => {
     expect(server.calls.at(-1)).toEqual({ path: "/api/needs-you/read", method: "PUT", body: { itemIds: [approval.id], read: "later" } });
     expect(items().map((item) => item.dataset.needsYouItem)).toEqual(["price_change"]);
     expect(host.querySelector("[data-needs-you-count]")).toBeNull();
+    expect(tray()!.querySelector("[data-needs-you-empty]")).toBeNull();
     const later = tray()!.querySelector<HTMLElement>("[data-needs-you-later] button")!;
     expect(later.textContent).toBe("Later (1)");
     await click(later);
@@ -287,6 +288,13 @@ describe("the tray", () => {
     expect(host.querySelector("[data-needs-you-count]")!.textContent).toBe("1");
     await frame(price.id);
     expect(items().map((item) => item.dataset.needsYouItem)).toEqual(["approval"]);
+  });
+
+  it("with only items put aside, it shows the Later group, not all clear", async () => {
+    await render([bot("card:t:later", { read: "later" })]);
+    await openTray();
+    expect(tray()!.querySelector("[data-needs-you-empty]")).toBeNull();
+    expect(tray()!.querySelector("[data-needs-you-later] button")!.textContent).toBe("Later (1)");
   });
 
   it("empty, it says all clear and how many things the team is working on", async () => {

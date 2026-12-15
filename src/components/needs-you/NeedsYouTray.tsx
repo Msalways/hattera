@@ -328,6 +328,8 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
     );
   };
 
+  // "All clear" only when nothing at all waits: items put aside show
+  // under their counted Later group instead.
   const empty = groups.open.length === 0;
   const Chevron = laterOpen ? ChevronDown : ChevronRight;
   return createPortal(
@@ -358,7 +360,7 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
       <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
         {items === null ? (
           <p className="px-3 py-6 text-center text-[13px] text-ink-secondary">{t("needsYou.loading")}</p>
-        ) : empty ? (
+        ) : empty && groups.later.length > 0 ? null : empty ? (
           <div data-needs-you-empty="" className="px-3 py-6 text-center">
             <p className="text-[13.5px] font-medium">{t("needsYou.empty.title")}</p>
             <p className="mt-1 text-[12.5px] text-ink-secondary">
