@@ -165,6 +165,8 @@ async function main() {
     HOME: home,
     USERPROFILE: home,
     OMB_PORT: String(HARNESS_PORT),
+    // Capturing fixtures never reaches models.dev: the bundled catalog is enough.
+    OMB_DISABLE_MODEL_CATALOG_FETCH: "1",
     FAKE_CLAUDE_MODE: "happy",
     // the receiver would otherwise take the port above, which is nothing
     // to do with this but makes the log noisy

@@ -53,6 +53,8 @@ Object.assign(env, {
   npm_config_globalconfig: join(home, "global-npmrc"), npm_config_registry: "https://registry.npmjs.org/",
   HATTERA_DATA_DIR: data, HATTERA_ENVIRONMENT_LABEL: "npm-qualification",
   OMB_TEST_HARNESS: "1", OMB_TEST_INTERNAL_CAPABILITY_KEY: randomBytes(24).toString("hex"),
+  // The installed server never reaches models.dev here: the bundled catalog is enough.
+  OMB_DISABLE_MODEL_CATALOG_FETCH: "1",
 });
 const ports = [];
 for (let i = 0; i < 2; i++) {

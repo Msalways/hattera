@@ -111,6 +111,8 @@ if (process.versions.electron && process.argv.includes(flag)) {
           APPDATA: home, LOCALAPPDATA: home, TMPDIR: home, TEMP: home, TMP: home,
           OMB_DATA_DIR: dataDir, OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(webhookPort),
           OMB_STATIC_DIR: join(output, "ui"), OMB_DESKTOP_PARENT: "1",
+          // A fixture never reaches models.dev: the bundled catalog is enough.
+          OMB_DISABLE_MODEL_CATALOG_FETCH: "1",
           ...lease.utilityServerLeaseEnvironment(),
           FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_PROMPTS: join(home, "prompts.jsonl"),
           FAKE_CLAUDE_DUMP: join(home, "fake.json"),

@@ -14,7 +14,7 @@ try {
   await docker(["run","--detach","--pull","never","--name",name,"--label",`hattera.fixture=${name}`,"--network","none","--memory","2g","--cpus","2",
     "--mount",`type=bind,source=${resolve("dist-server")},target=/app/dist-server,readonly`,
     "--mount",`type=bind,source=${resolve("deploy/render/start.mjs")},target=/app/render/start.mjs,readonly`,
-    "-e","HATTERA_LOCAL_CLI=1","-e","HATTERA_PERSISTENT_WEB=1","-e","HATTERA_LOOPBACK_TRUST=owner",
+    "-e","OMB_DISABLE_MODEL_CATALOG_FETCH=1","-e","HATTERA_LOCAL_CLI=1","-e","HATTERA_PERSISTENT_WEB=1","-e","HATTERA_LOOPBACK_TRUST=owner",
     "-e","GITHUB_CLIENT_ID=fixture-client","-e","GITHUB_CLIENT_SECRET=fixture-secret","-e","GITHUB_OWNER_ID=1",
     "-e","HATTERA_PUBLIC_URL=https://fixture.hattera.invalid","-e","GITHUB_REDIRECT_URI=https://fixture.hattera.invalid/identity/callback/github",
     "-e","BETTER_AUTH_SECRET=fixture-only-secret-at-least-thirty-two-characters",
