@@ -118,8 +118,9 @@ export function modelPriceOf(value: unknown): ModelPrice {
  * evidence (model-facts rule 3): `none` runs with no key or sign-in at all
  * (the provider said so, or a run succeeded with no credential); `present`
  * needs one and the engine has it; `missing` needs one the engine does not
- * have (a run failed on sign-in), so it waits as `needs-auth` until a run
- * succeeds; `unknown` when nothing says. An engine whose own sign-in covers
+ * have (a run or Hattera's sign-in check failed on sign-in), so it waits as
+ * `needs-auth` until a run or a sign-in check gets through on it; `unknown`
+ * when nothing says. An engine whose own sign-in covers
  * every model reports no per-model fact: its state says it. */
 export type ModelAuthValue = "none" | "present" | "missing" | "unknown";
 export type ModelAuth =
