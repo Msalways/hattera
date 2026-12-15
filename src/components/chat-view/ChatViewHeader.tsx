@@ -11,13 +11,16 @@ import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { CHATHEAD_PILL, ChatHeaderMenu, PinnedBanner, chiefOfStaffBadge } from "./ChatHeaderParts";
 import { ChatFullAccessBanner } from "./FullAccessBanner";
+import { archiveOpenConversation, openConversationTitle } from "@/lib/conversations";
 import type { ChatViewController } from "./useChatViewController";
 
 export function renderChatViewHeader(s: ChatViewController) {
   const {
     bot, state, dispatch, showThreads, remoteClient, headerDragProps, headerNoDragStyle, controlsShiftStyle,
-    advanced, mascotMotion, findOpen, setFindOpen, messages, headerAnimated,
+    advanced, mascotMotion, findOpen, setFindOpen, messages, headerAnimated, titleRename, setTitleRename,
   } = s;
+  const conversationTitle = openConversationTitle(bot);
+  const canEditConversation = conversationTitle !== null && !remoteClient;
   return (
     <div
       {...headerDragProps}
@@ -106,6 +109,27 @@ export function renderChatViewHeader(s: ChatViewController) {
             {chiefOfStaffBadge(bot)}
           </button>
         )}
+        {/* The open conversation's title (SB1): which of the bot's threads
+            this is, renamed in place with its pencil or More, Rename (SB5). */}
+        {conversationTitle !== null && (
+          <span data-chathead-conversation className="flex min-w-0 items-center gap-1 text-[13px] text-ink-secondary">
+            <span aria-hidden="true">/</span>
+            {canEditConversation ? (
+              <RenameTitle
+                value={conversationTitle || t("task.newShort")}
+                onCommit={(title) => dispatch({ type: "renameTask", botId: bot.id, threadId: bot.threadId, title })}
+                editRequest={titleRename}
+                ariaLabel={t("task.renameAria")}
+                showEditButton
+                className="truncate text-[13px] text-ink-secondary"
+                editButtonClassName="size-6 rounded-full"
+                inputClassName="max-w-[220px] rounded-full bg-inset px-2 py-0.5 text-[13px]"
+              />
+            ) : (
+              <span className="truncate">{conversationTitle || t("task.newShort")}</span>
+            )}
+          </span>
+        )}
         {/* The pill draws no activity of its own: the sidebar avatar's
             presence dot and the composer (its placeholder and its Stop)
             already say a turn is running, at every width. The
@@ -153,6 +177,11 @@ export function renderChatViewHeader(s: ChatViewController) {
           findOpen={findOpen}
           onFind={() => setFindOpen((open) => !open)}
           onRoute={advanced && !remoteClient ? () => dispatch({ type: "togglePanel", open: true, tab: "details" }) : undefined}
+          conversation={canEditConversation ? {
+            onRename: () => setTitleRename((count) => count + 1),
+            onNew: () => dispatch({ type: "newTask", botId: bot.id }),
+            onArchive: () => archiveOpenConversation(dispatch, bot),
+          } : undefined}
         />
       </div>
       </div>
