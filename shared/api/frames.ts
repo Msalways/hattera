@@ -66,7 +66,7 @@ const frameSchema = z.discriminatedUnion("kind", [
     kind: z.literal("turn.changes"), threadId: z.string(), turnId: z.string(),
     files: z.array(turnFileChangeSchema),
   }),
-  z.object({ kind: z.literal("needs_you.changed"), itemId: z.string(), botId: z.string(), threadId: z.string().optional(), open: z.boolean() }),
+  z.object({ kind: z.literal("needs_you.changed"), itemId: z.string(), botId: z.string().optional(), threadId: z.string().optional(), open: z.boolean() }),
   z.object({ kind: z.literal("run.changed"), runId: z.string(), threadId: z.string().optional(), status: z.enum(RUN_STATUSES as [RunStatusView, ...RunStatusView[]]) }),
   z.object({ kind: z.literal("thread.changed"), threadId: z.string(), botId: z.string().optional(), roomId: z.string().optional() }),
   z.object({ kind: z.literal("card.changed"), threadId: z.string(), messageId: z.string(), open: z.boolean() }),
