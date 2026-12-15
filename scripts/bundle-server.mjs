@@ -93,7 +93,10 @@ await build({
   plugins: [yamlEsmPlugin],
   // The Data engine can select PostgreSQL, so Knex is now in the main bundle.
   banner: { js: knexRequireBanner },
-  external: knexOptionalDrivers,
+  // node-pty is loaded at run time from the staged resource tree
+  // (server/terminal/pty.ts, scripts/prepare-pty.mjs): a native module is
+  // never inlined, even if a future import names it directly.
+  external: [...knexOptionalDrivers, "node-pty"],
 });
 
 // Existing installations may still launch these filenames. Generate aliases
