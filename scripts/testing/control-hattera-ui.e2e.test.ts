@@ -333,6 +333,10 @@ describe("control-hattera ui drives the real renderer", () => {
       const opened = (await ui("snapshot", info.ui)).snapshot as string;
       return opened.slice(opened.indexOf('log "Conversation with Pepper"'));
     }, { timeout: 10_000 }).toContain('button "Ran pnpm control:hattera doctor"');
+    // Fold the group again: the layout checks below are about the turn as the
+    // owner first sees it, not with every call opened.
+    await ui("click", info.ui, "--name", "3 tools");
+    await expect.poll(async () => (await ui("snapshot", info.ui)).snapshot as string, { timeout: 10_000 }).not.toContain('button "Ran pnpm control:hattera doctor"');
     expect(tree).not.toContain("Not logged in");
     expect(tree).not.toContain("Execution timeline");
     // The run card: the three scripted commands all go through the control
