@@ -148,7 +148,7 @@ describe("Permission checks settings", () => {
 
   it("marks a vouch for the version an engine ran before as needing a re-check", async () => {
     state.engines = [engine({ instanceId: "engine-updated", engineVersion: "2.0.0", recheck: { version: "1.0.0", enforces: true, at: 1_000 } })];
-    await act(async () => root.render(createElement(ServerCacheContext.Provider, { value: createServerCache() }, createElement(RoutingEnforcementSettings))));
+    await render();
     const note = row("engine-updated").querySelector("[data-enforcement-recheck]")!;
     expect(note.getAttribute("data-enforcement-recheck")).toBe("1.0.0");
     expect(note.textContent).toContain("Re-check needed");
