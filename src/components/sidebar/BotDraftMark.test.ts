@@ -35,7 +35,7 @@ afterEach(async () => {
   host.remove();
 });
 const render = (selected: boolean) => act(async () => root.render(createElement(BotListItem,
-  { ...botRowProps({ ...initialState, selectedId: selected ? "atlas" : null }, vi.fn(), bot, { density: "comfortable", quiet: false, query: "", onMenu: vi.fn() }) })));
+  { ...botRowProps({ ...initialState, selectedId: selected ? "atlas" : "" }, vi.fn(), bot, { density: "comfortable", quiet: false, query: "", onMenu: vi.fn() }) })));
 const mark = () => host.querySelector("[data-sidebar-draft]")?.textContent ?? null;
 
 describe("the Draft mark", () => {
