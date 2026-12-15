@@ -24,6 +24,7 @@ import { splitTranscriptCitations, type CitationAttachment } from "@/lib/citatio
 import { highlightCitationSource } from "@/lib/citations-dom";
 import { CopyButton, MessageBoundary, ReplyAction } from "./MessageParts";
 import { PeerLabel } from "./TranscriptRows";
+import { ASSISTANT_PROSE } from "@/lib/assistant-prose";
 import { USER_COLLAPSE_CHARS, USER_COLLAPSE_LINES, useChatRows } from "./rows";
 import { answerWithoutPreamble } from "../../../shared/ask-question";
 
@@ -243,8 +244,9 @@ export const Bubble = memo(function Bubble({
         )}
         <div
           data-chat-bubble
+          {...(!user ? { "data-assistant-prose": "" } : {})}
           className={cn(
-            "w-fit max-w-[min(42rem,78%)] rounded-2xl text-[15px] leading-relaxed",
+            user ? "w-fit max-w-[min(42rem,78%)] rounded-2xl text-[15px] leading-relaxed" : ASSISTANT_PROSE,
             emerging && "turn-answer",
             user && webhookView
               ? "overflow-hidden border border-accent/25 bg-card text-ink shadow-[0_10px_30px_rgba(0,0,0,0.18)]"
@@ -252,7 +254,7 @@ export const Bubble = memo(function Bubble({
                 ? "text-ink"
                 : user
                   ? "bg-bubble-user px-4 py-2.5 whitespace-pre-wrap text-ink"
-                  : "bg-card px-4 py-2.5 text-ink",
+                  : undefined,
           )}
           title={new Date(message.at).toLocaleString()}
         >

@@ -1,6 +1,6 @@
-// The in-flight reply, drawn from what the engine streams, as markdown in an
-// assistant bubble. Its reasoning is not drawn here: a thought sits in the
-// stream where the thinking happened (ThoughtBlock). Display only: the stored
+// The in-flight reply, drawn from what the engine streams, as markdown in the
+// reading column, like the stored answer. Its reasoning is not drawn here: a
+// thought sits in the stream where the thinking happened (ThoughtBlock). Display only: the stored
 // message replaces it when it lands, and nothing here is persisted.
 //
 // Engine-agnostic. It shows reasoning text only when the engine sent some and
@@ -8,6 +8,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "@/lib/i18n";
 import { closeOpenFence } from "@/lib/live-turn-view";
+import { ASSISTANT_PROSE } from "@/lib/assistant-prose";
 import type { LiveTurn as LiveTurnState } from "@/lib/live-turn";
 import { ChatMarkdown } from "./ChatMarkdown";
 
@@ -122,7 +123,8 @@ export const LiveTurn = memo(function LiveTurn({
           aria-label={t("chat.live.reply")}
           // aria-live stays off: the bubble is rewritten many times a second
           aria-live="off"
-          className="w-fit max-w-[min(42rem,78%)] rounded-2xl bg-card px-4 py-2.5 text-[15px] leading-relaxed text-ink"
+          data-assistant-prose
+          className={ASSISTANT_PROSE}
         >
           <ChatMarkdown text={closeOpenFence(reply)} mentionPeers={mentionPeers} />
         </div>

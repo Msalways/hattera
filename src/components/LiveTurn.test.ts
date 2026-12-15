@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LiveTurn as LiveTurnState } from "@/lib/live-turn";
 import { LiveTurn, useGrowToEnd } from "./LiveTurn";
+import { ASSISTANT_PROSE } from "@/lib/assistant-prose";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -63,10 +64,11 @@ describe("live thinking", () => {
 });
 
 describe("live reply", () => {
-  it("renders the reply as markdown in an assistant bubble", () => {
+  it("renders the reply as markdown in the reading column, styled like the stored answer", () => {
     show(turn({ reply: "Hello **world**\n\n- one\n- two" }));
     const bubble = host.querySelector("[data-live-reply]")!;
-    expect(bubble.className).toContain("bg-card");
+    expect(bubble.className).toBe(ASSISTANT_PROSE);
+    expect(bubble.hasAttribute("data-assistant-prose")).toBe(true);
     expect(bubble.querySelector("strong")?.textContent).toBe("world");
     expect(bubble.querySelectorAll("li")).toHaveLength(2);
     expect(bubble.getAttribute("aria-live")).toBe("off");
