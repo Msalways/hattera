@@ -524,11 +524,15 @@ try {
   const sharingGroup = (await sharingResponse.json()).group;
   await until(() => evaluate(`!!document.querySelector('[data-sidebar-group-row="${sharingGroup.id}"]')`), 10_000, 'shared group in existing sidebar');
   await evaluate(`document.querySelector('[data-sidebar-group-row="${sharingGroup.id}"]').click()`);
-  await until(() => evaluate('!!document.querySelector(\'button[aria-label="Share this group"]\')'), 10_000, 'group sharing control');
-  await evaluate('document.querySelector(\'button[aria-label="Share this group"]\').click()');
-  const sharingPanel = 'section[aria-label="Share this group"]';
+  // Sharing moved into the room setup sheet, which the room's name opens, and
+  // a group is a room in the UI now (6fb743d5): "Share this room".
+  await until(() => evaluate('!!document.querySelector("[data-roomhead-control=name]")'), 10_000, 'room name');
+  await evaluate('document.querySelector("[data-roomhead-control=name]").click()');
+  await until(() => evaluate('!!document.querySelector(\'button[aria-label="Share this room"]\')'), 10_000, 'group sharing control');
+  await evaluate('document.querySelector(\'button[aria-label="Share this room"]\').click()');
+  const sharingPanel = 'section[aria-label="Share this room"]';
   await until(() => evaluate(`!!document.querySelector(${JSON.stringify(`${sharingPanel} input[autocomplete=name]`)})`), 10_000, 'group sharing setup');
-  const startSharingState = await evaluate(`(() => { const panel = document.querySelector(${JSON.stringify(sharingPanel)}); const button = Array.from(panel.querySelectorAll('button')).find(item => item.textContent.trim() === 'Start sharing this group'); return { disabled: button?.disabled, history: panel.querySelector('input[type=checkbox]')?.checked, privateNotice: panel.innerText.includes('credentials') }; })()`);
+  const startSharingState = await evaluate(`(() => { const panel = document.querySelector(${JSON.stringify(sharingPanel)}); const button = Array.from(panel.querySelectorAll('button')).find(item => item.textContent.trim() === 'Start sharing this room'); return { disabled: button?.disabled, history: panel.querySelector('input[type=checkbox]')?.checked, privateNotice: panel.innerText.includes('credentials') }; })()`);
   if (!startSharingState.disabled || startSharingState.history !== false || !startSharingState.privateNotice) throw new Error(`Sharing ignored consent or network state: ${JSON.stringify(startSharingState)}`);
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await pause(300);
@@ -539,7 +543,7 @@ try {
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
   await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
   await until(() => evaluate(`!document.querySelector(${JSON.stringify(sharingPanel)})`), 10_000, 'sharing panel keyboard closure');
-  if (!(await evaluate('document.activeElement?.getAttribute("aria-label") === "Share this group"'))) throw new Error('Closing group sharing did not return keyboard focus to its trigger');
+  if (!(await evaluate('document.activeElement?.getAttribute("aria-label") === "Share this room"'))) throw new Error('Closing group sharing did not return keyboard focus to its trigger');
   console.log(JSON.stringify({ ok: true, checks: ['group-sharing-consent-network-mobile', 'independent-account-create-rename-remove', 'all-account-reporting', 'packaged-private-network-controls', 'chat-reply', 'opencode-model-picker', 'opencode-acp-reply', 'opencode-provider-card', 'minimax-setup-card', 'qwen-setup-card', 'codex-auth-choices', 'cline-browser-server-install', 'cline-browser-device-auth', 'engine-removal-sign-in-guard', 'engine-uninstall-cancel', 'engine-uninstall-reinstall-account-preserved', 'external-engine-disable-restore', 'bedrock-provider-setup', 'browser-navigation', 'browser-release', 'bot-settings-navigation', 'bot-browser-permission', 'bot-creation', 'bot-identity-edit', 'bot-memory-edit', 'bot-tool-selection', 'bot-skill-authoring', 'bot-approval-level', 'mobile-chat-layout', 'pairing-skin-contrast', 'remote-browser-pairing'], previewUrl: base.href, testPage, screenshots: [sharingScreenshot, profileScreenshot, accountScreenshot, mobileAccountScreenshot, networkScreenshot, mobileNetworkScreenshot, pickerScreenshot, providerScreenshot, miniMaxScreenshot, qwenScreenshot, codexScreenshot, codexCodeScreenshot, output, mobileScreenshot, darkPairScreenshot, pairScreenshot, clineAuthScreenshot] }));
 } catch (error) {
   throw new Error(`Browser check failed during ${stage}: ${error.message}`, { cause: error });
