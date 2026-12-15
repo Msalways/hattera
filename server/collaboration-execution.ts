@@ -6,6 +6,7 @@ import { executionCommand, executionJob, executionTarget, terminalExecution, typ
 import type { CollaborationMember } from "../shared/collaboration.ts";
 import type { CollaborationService } from "./collaboration-service.ts";
 import { writeFileAtomic } from "./atomic.ts";
+import { PrivateNetworkBusyError } from "./private-network.ts";
 import { redactSecretsInText } from "../shared/redact.ts";
 import { splitTranscriptAttachments } from "../src/lib/composer-attachments.ts";
 import { splitTranscriptCitations } from "../src/lib/citations.ts";
@@ -39,6 +40,7 @@ export class CollaborationExecution {
   private peers = new Map<string, ExecutionStatus["peers"][number]>();
   private checked = new Map<string, number>();
   private working = new Set<string>();
+  private sending = new Map<string, number>();
   private ticking = false;
   private closed = false;
   private timer: ReturnType<typeof setInterval>;
@@ -191,13 +193,25 @@ export class CollaborationExecution {
       job = executionJob.parse({ ...input, target, requester: requester.name, requesterKey: requester.publicKey, owner: owner.name, createdAt: Date.now(), updatedAt: Date.now(), state: "sending" });
       this.data.outgoing.push(job); this.save();
     }
+    this.sending.set(job.id, (this.sending.get(job.id) ?? 0) + 1);
     try {
       const reply = await this.options.service.callExecution(input.groupId, owner.publicKey, command);
       if (reply.kind !== "job") throw new Error("Unexpected execution receipt.");
       this.updateOutgoing(job, reply.job);
     } catch (error) {
+      if (error instanceof PrivateNetworkBusyError) {
+        // Refused locally before sending: the owner never saw it, so this is
+        // not an unknown delivery. A record still "sending" with no other
+        // attempt in flight is only this attempt's write-ahead entry: drop it
+        // and let the caller retry. Any other record keeps its own state.
+        if (job.state === "sending" && this.sending.get(job.id) === 1) { const sent = job; this.data.outgoing = this.data.outgoing.filter(value => value !== sent); this.save(); }
+        throw error;
+      }
       console.warn(`[shared-execution] Delivery unconfirmed for ${job.id}: ${redactSecretsInText(error instanceof Error ? error.message : "Peer unavailable").slice(0, 300)}`);
       job.state = "delivery-unknown"; job.error = "Delivery could not be confirmed. Refresh status or retry this same request ID; no local fallback was started."; job.updatedAt = Date.now(); this.save();
+    } finally {
+      const left = (this.sending.get(job.id) ?? 1) - 1;
+      if (left > 0) this.sending.set(job.id, left); else this.sending.delete(job.id);
     }
     return job;
   }
