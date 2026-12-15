@@ -6,7 +6,8 @@
 // drift from what picking it actually does.
 import { useState } from "react";
 import { Check } from "lucide-react";
-import { SKINS, applySkin, readSkin, type SkinId } from "@/lib/skins";
+import { SKINS, SYSTEM_SKINS, applySkin, applySkinChoice, readSkinChoice, type SkinChoice, type SkinId } from "@/lib/skins";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 
 /**
@@ -64,19 +65,45 @@ function Miniature({ skin }: { skin: SkinId }) {
 }
 
 export function SkinPicker() {
-  // The document is the source of truth, not storage: main.tsx has already
-  // stamped it, and reading it back keeps the checkmark honest even if the
-  // skin was set some other way.
-  // SAFETY: main.tsx writes this attribute from applySkin() before the first
-  // paint, and readSkin() covers the case where it is absent or unreadable.
-  const [active, setActive] = useState<SkinId>(
-    () => (document.documentElement.dataset.skin as SkinId) || readSkin(),
-  );
+  // What was picked: one skin, or Match system (whose skin on the document
+  // changes with the system's light and dark).
+  const [active, setActive] = useState<SkinChoice>(() => readSkinChoice());
+  const systemSelected = active === "system";
 
   return (
     // Four columns keep each miniature useful while allowing the collection
     // to grow into a second row; Settings already scrolls on short windows.
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      {/* Match system (F9): light by day, dark by night, as the computer is set */}
+      <button
+        type="button"
+        onClick={() => {
+          applySkinChoice("system");
+          setActive("system");
+        }}
+        aria-pressed={systemSelected}
+        data-skin-choice="system"
+        className={cn(
+          "cursor-pointer flex flex-col gap-2 rounded-xl border p-2 text-left transition-colors",
+          systemSelected
+            ? "border-accent-border bg-control"
+            : "border-hairline/60 hover:border-hairline hover:bg-control/50",
+        )}
+      >
+        <div className="grid grid-cols-2 gap-1">
+          <Miniature skin={SYSTEM_SKINS.light} />
+          <Miniature skin={SYSTEM_SKINS.dark} />
+        </div>
+        <div className="flex items-start gap-1.5 px-0.5 pb-0.5">
+          <div className="min-w-0 flex-1">
+            <div className="text-[13px] font-medium text-ink">{t("skin.system.name")}</div>
+            <div className="mt-0.5 text-[11px] leading-snug text-ink-secondary">
+              {t("skin.system.tagline", { light: SKINS.find((skin) => skin.id === SYSTEM_SKINS.light)!.name, dark: SKINS.find((skin) => skin.id === SYSTEM_SKINS.dark)!.name })}
+            </div>
+          </div>
+          {systemSelected && <Check size={13} className="mt-0.5 shrink-0 text-accent-text" />}
+        </div>
+      </button>
       {SKINS.map((skin) => {
         const selected = skin.id === active;
         return (
@@ -87,6 +114,7 @@ export function SkinPicker() {
               applySkin(skin.id);
               setActive(skin.id);
             }}
+            data-skin-choice={skin.id}
             aria-pressed={selected}
             className={cn(
               "cursor-pointer flex flex-col gap-2 rounded-xl border p-2 text-left transition-colors",

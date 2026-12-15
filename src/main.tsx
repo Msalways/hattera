@@ -6,7 +6,7 @@ import {
   takeBrowserSignInFromLocation, takePairingCodeFromLocation, takeInvitedEmailFromLocation,
 } from "./lib/session";
 import { bootstrapBrand } from "./lib/brand";
-import { applySkin, readSkin } from "./lib/skins";
+import { applySkinChoice, followSystemScheme, readSkinChoice } from "./lib/skins";
 import { applyFont, readFont } from "./lib/fonts";
 import { settleAdvancedModeDefault } from "./lib/interface-mode";
 import { BrowserSignInPage } from "./pair/BrowserSignInPage";
@@ -21,7 +21,8 @@ import "./styles.css";
 // would otherwise make every fresh install look like an existing one.
 settleAdvancedModeDefault();
 if (!window.ogb?.platform) document.documentElement.dataset.browserBrand = "hattera";
-applySkin(readSkin());
+applySkinChoice(readSkinChoice());
+followSystemScheme();
 applyFont(readFont());
 
 // Browsers keep the current document when a new pairing link changes only its
