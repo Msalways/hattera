@@ -4,13 +4,14 @@
 // asks again for whichever of these is on screen.
 import { request } from "@/lib/api";
 import { routingRoutes } from "../../shared/api/routing";
-import type { EnforcementResponse, PoolResponse, RolesResponse, RoomOverridesResponse, SpineHealthResponse } from "../../shared/routing";
+import type { EnforcementResponse, PoolResponse, PriceListStatus, RolesResponse, RoomOverridesResponse, SpineHealthResponse } from "../../shared/routing";
 import { useServerResource } from "./server-cache";
 
 const loadPool = () => request(routingRoutes.pool);
 const loadRoles = () => request(routingRoutes.roles);
 const loadHealth = () => request(routingRoutes.health);
 const loadEnforcement = () => request(routingRoutes.enforcement);
+const loadPriceList = () => request(routingRoutes.priceList);
 
 export function useRoutingPool() {
   return useServerResource<PoolResponse>("routing.pool", loadPool);
@@ -27,6 +28,11 @@ export function useRoutingHealth() {
 /** Each engine's per-call enforcement check and the owner's word. */
 export function useRoutingEnforcement() {
   return useServerResource<EnforcementResponse>("routing.enforcement", loadEnforcement);
+}
+
+/** Where the model price list came from, its date and its refreshes. */
+export function useRoutingPriceList() {
+  return useServerResource<PriceListStatus>("routing.priceList", loadPriceList);
 }
 
 /** Per thread: an override belongs to one room thread. */

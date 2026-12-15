@@ -106,6 +106,9 @@ function fakeServer(path: string, method: string, body: any): unknown {
   if (path.startsWith("/api/routing/report")) return report;
   if (path === "/api/routing/health" && method === "GET") return health;
   if (path === "/api/routing/enforcement" && method === "GET") return { automatic: true, engines: [] };
+  if (path === "/api/routing/price-list" && method === "GET") {
+    return { source: "hattera", updatedAt: Date.UTC(2026, 11, 15, 6), off: null, refreshing: false, lastSuccessAt: null, lastFailure: null, nextAt: Date.UTC(2026, 11, 15, 18) };
+  }
   throw new Error(`unexpected ${method} ${path}`);
 }
 
@@ -195,6 +198,13 @@ const choose = (select: HTMLSelectElement, value: string) => act(async () => {
 const patches = (path: string) => server.calls.filter((call) => call.path === path && call.method === "PATCH").map((call) => call.body);
 
 describe("Model routing settings", () => {
+  it("shows the model price list's source and date on the page", async () => {
+    await vi.waitFor(() => expect(q("[data-price-list]")).not.toBeNull());
+    expect(q("[data-price-list]")!.getAttribute("data-price-list")).toBe("hattera");
+    expect(q("[data-price-list]")!.textContent).toContain("Hattera's own fetch from models.dev");
+    expect(button(q("[data-price-list]")!, "Refresh now")).toBeDefined();
+  });
+
   it("lists offered models by engine below the tiers; admits one at its tier, and every one of an engine after a confirmation (S1 admission)", async () => {
     pool.entries.push(
       entry({ instanceId: "engine-1", model: "model-offered-priced", status: "offered", tier: "premium", tierBasis: "price" }),
