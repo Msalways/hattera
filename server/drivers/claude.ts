@@ -1303,18 +1303,21 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       refresh: refreshModels,
     }))?.pending ?? null;
 
-    // The installed CLI's version as snapshot() last read it, so a flag the
-    // CLI does not know is never passed to it (CLAUDE_FLAG_FLOORS). The
-    // harness snapshots every instance whenever it describes them — app
-    // load, the Engines page, and right after `claude update`, which is
-    // exactly when the answer changes — so a turn normally finds it filled.
-    // A turn that finds it empty reads the version itself first: the
-    // snapshot-refresh flag every turn passes is newer than the other context
-    // controls, and an unknown flag would reject the turn. If that read
-    // fails, most flags assume a current CLI; the snapshot flag needs a
-    // confirmed version and autocompact a confirmed help listing.
+    // The installed CLI's version, and the binary it was read from, so a
+    // flag the CLI does not know is never passed to it (CLAUDE_FLAG_FLOORS).
+    // The harness snapshots every instance whenever it describes them (app
+    // load, the Engines page, and right after `claude update`), and each
+    // snapshot reads it again. A spawn reads it itself first when the binary
+    // it would run is not the one last read (cliFactsFor): an update or a
+    // downgrade outside Hattera changes the binary before any snapshot sees
+    // it, and the snapshot-refresh flag every turn passes is newer than the
+    // other context controls, so an unknown flag would reject the turn. If
+    // that read fails, most flags assume a current CLI; the snapshot flag
+    // needs a confirmed version and autocompact a confirmed help listing.
     let cliVersion: ClaudeCliVersion | null = null;
     let cliVersionChecked = false;
+    // binaryIdentity of what cliVersion was read from; null until a read.
+    let cliVersionBinary: string | null = null;
     // Whether `claude --help` lists --autocompact, read once per CLI version
     // by snapshot(). The flag is not in every build above its version floor
     // (2.1.129 rejects it), so the listing wins over the floor; null until
@@ -1344,6 +1347,31 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       };
       helpRead = read;
       return read.done;
+    };
+    /** Make the version facts describe the binary a spawn starts now. Read
+     * again only when that binary is not the one they were read from (or
+     * none was read yet), so a turn on an unchanged CLI costs one stat. A
+     * changed binary whose version cannot be read keeps none of the old
+     * facts: the flags then fall back to what an unknown CLI gets, and the
+     * next spawn tries again. Its --help is read too when a snapshot had
+     * read one before, so --autocompact follows the binary as well. */
+    const cliFactsFor = async (env: NodeJS.ProcessEnv): Promise<void> => {
+      const binary = binaryIdentity(config.cli);
+      if (cliVersionChecked && (binary === null || binary === cliVersionBinary)) return;
+      const version = await readCliVersion(env);
+      if (!version) {
+        if (cliVersionChecked) {
+          cliVersion = null;
+          cliVersionChecked = false;
+          cliHasAutocompact = null;
+          cliHelpVersion = null;
+        }
+        return;
+      }
+      cliVersion = parseClaudeCliVersion(version);
+      cliVersionChecked = true;
+      cliVersionBinary = binary;
+      if (cliHelpVersion !== null && version !== cliHelpVersion) await readCliHelp(version, env);
     };
     const listeners = new Set<RuntimeEventListener>();
     // one active turn per session key; a second send while busy is a caller bug
@@ -1606,13 +1634,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         args.push("--disallowedTools", config.disallowedTools.join(","));
       }
       const turnEnvironment = environment();
-      if (!cliVersionChecked) {
-        const version = await readCliVersion(turnEnvironment);
-        if (version) {
-          cliVersion = parseClaudeCliVersion(version);
-          cliVersionChecked = true;
-        }
-      }
+      // The flags below follow the binary this turn starts, not the one a
+      // snapshot last read (an update or downgrade since).
+      await cliFactsFor(turnEnvironment);
       if (turn.guestConfined && !claudeCliSupports(cliVersion, "--restricted")) {
         throw new Error(withWhy("This Claude Code is too old to run this turn without a shell. Update Claude Code.", turn.confinedWhy));
       }
@@ -2782,10 +2806,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
 
     const snapshot = async (): Promise<ProviderSnapshot> => {
       const env = environment();
+      // Before the read: a binary replaced during it is read again by the
+      // next spawn (cliFactsFor), never taken for the one read here.
+      const binary = binaryIdentity(config.cli);
       const version = await readCliVersion(env);
       if (!version) return { state: "unavailable", reason: `\`${config.cli}\` CLI not found` };
       cliVersion = parseClaudeCliVersion(version);
       cliVersionChecked = true;
+      cliVersionBinary = binary;
       if (version !== cliHelpVersion) await readCliHelp(version, env);
       const update = claudeCliUpdate(version, config.cli);
       const warning = claudeInheritWarning(env);
@@ -2812,7 +2840,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     const generateReview = (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"]): Promise<string> => {
       if (config.requireApiKey && !input.environment.ANTHROPIC_API_KEY) return Promise.reject(new Error(NO_ANTHROPIC_KEY));
       if (signal?.aborted) return Promise.reject(new Error("Claude review aborted"));
-      return inReviewFolder("claude", (cwd) => claudeOneShot(cwd, prompt, signal, onUsage));
+      // Its flags follow the binary it starts, as a turn's do.
+      return cliFactsFor(environment()).then(() => inReviewFolder("claude", (cwd) => claudeOneShot(cwd, prompt, signal, onUsage)));
     };
     const claudeOneShot = (cwd: string, prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"]): Promise<string> =>
       new Promise((resolve, reject) => {

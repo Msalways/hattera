@@ -3033,6 +3033,40 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(dumpedPid(dump)).not.toBe(before);
   });
 
+  it.skipIf(process.platform === "win32")("withholds flags a downgraded CLI does not know, before any snapshot sees the downgrade", async () => {
+    // The binary at the same path is replaced by an older build outside
+    // Hattera: the turn's flags follow the binary it starts, not the version
+    // the last snapshot read.
+    const wrapper = join(scratch, "claude");
+    const install = (version: string) =>
+      writeFileSync(wrapper, `#!/bin/sh\n# build ${version}\nFAKE_CLAUDE_VERSION=${version} exec "${FAKE_CLI}" "$@"\n`, { mode: 0o755 });
+    const dump = join(scratch, "downgrade.json");
+    install("2.1.284");
+    await create(undefined, { FAKE_CLAUDE_DUMP: dump }, { cli: wrapper });
+    await instance.snapshot();
+    const first = await instance.adapter.sendTurn({ threadId: "t-before-downgrade", text: "hi" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+    const before: string[] = JSON.parse(readFileSync(dump, "utf8")).argv;
+    expect(before).toContain("--system-prompt-snapshot");
+    expect(before).toContain("--autocompact");
+
+    install("2.1.100");
+    const second = await instance.adapter.sendTurn({ threadId: "t-after-downgrade", text: "hi" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId);
+    const after: string[] = JSON.parse(readFileSync(dump, "utf8")).argv;
+    expect(after).not.toContain("--system-prompt-snapshot");
+    expect(after).not.toContain("--autocompact");
+    expect(after).toContain("--strict-mcp-config");
+
+    // And back up: the newer build gets its flags again on its first turn.
+    install("2.1.284");
+    const third = await instance.adapter.sendTurn({ threadId: "t-after-upgrade", text: "hi" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === third.turnId);
+    const upgraded: string[] = JSON.parse(readFileSync(dump, "utf8")).argv;
+    expect(upgraded).toContain("--system-prompt-snapshot");
+    expect(upgraded).toContain("--autocompact");
+  });
+
   it("retires an idle warm process when the engine changed, so the next turn starts fresh", async () => {
     await create();
     const dump = join(scratch, "retire-dump.json");
