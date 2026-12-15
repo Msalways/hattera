@@ -60,6 +60,7 @@ function catalogFrom(value: unknown): ModelCatalog | null {
       variants?: unknown;
       routing?: unknown;
       price?: unknown;
+      listedAs?: unknown;
     };
     if (typeof option.id !== "string" || typeof option.label !== "string") return null;
     const variants = variantList(option.variants);
@@ -80,6 +81,7 @@ function catalogFrom(value: unknown): ModelCatalog | null {
       // A price stored before prices carried a source reads back with source
       // `unknown` (modelPriceOf), never as a trusted one.
       ...(price.basis !== "unknown" ? { price } : {}),
+      ...(typeof option.listedAs === "string" && option.listedAs ? { listedAs: option.listedAs } : {}),
     });
   }
   const source = (raw as { source?: unknown }).source;

@@ -138,6 +138,10 @@ interface EntryRow {
   listed_free: number;
   price_change: PoolPriceChange["to"] | null;
   price_change_at: number | null;
+  listed_as: string | null;
+  model_change_from: string | null;
+  model_change_to: string | null;
+  model_change_at: number | null;
 }
 
 interface RuleRow {
@@ -178,6 +182,8 @@ function toEntry(row: EntryRow): Omit<PoolEntry, "available" | "unavailableReaso
     updatedAt: Number(row.updated_at),
     admittedByRule: row.admitted_by_rule,
     priceChange: row.price_change === null ? null : { from: "free", to: row.price_change, at: Number(row.price_change_at) },
+    modelChange: row.model_change_to === null || row.model_change_from === null ? null
+      : { from: row.model_change_from, to: row.model_change_to, at: Number(row.model_change_at) },
   };
 }
 
@@ -420,6 +426,36 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
             db.prepare("UPDATE pool_entries SET listed_free = ? WHERE instance_id = ? AND model = ? AND variant = ?").run(Number(free), ...where);
           }
         };
+        /** What an id runs (migration 0041), when its engine says. A change
+         * under the same id is another model: a rule's entry goes back to
+         * offered and waits for the owner, a hand-admitted one stays and
+         * says what it runs now. Never silently in the pool on another
+         * model. True when the entry changed. */
+        const followMeaning = (entry: EntryRow, option: CatalogOption): boolean => {
+          const now = option.listedAs?.trim() || null;
+          if (now === null || now === entry.listed_as) return false;
+          const where = [entry.instance_id, entry.model, entry.variant] as const;
+          const before = entry.listed_as;
+          entry.listed_as = now;
+          if (before === null || entry.status !== "in_pool") {
+            db.prepare("UPDATE pool_entries SET listed_as = ? WHERE instance_id = ? AND model = ? AND variant = ?").run(now, ...where);
+            return false;
+          }
+          const byRule = entry.admitted_by_rule !== null;
+          db.prepare(`UPDATE pool_entries SET listed_as = ?, model_change_from = ?, model_change_to = ?, model_change_at = ?,
+            status = CASE WHEN admitted_by_rule IS NULL THEN status ELSE 'offered' END, admitted_by_rule = NULL, updated_at = ?
+            WHERE instance_id = ? AND model = ? AND variant = ?`).run(now, before, now, at, at, ...where);
+          entry.model_change_from = before;
+          entry.model_change_to = now;
+          entry.model_change_at = at;
+          if (byRule) {
+            entry.status = "offered";
+            entry.admitted_by_rule = null;
+            demoted.push({ instanceId: entry.instance_id, model: entry.model, variant: entry.variant });
+          }
+          return true;
+        };
+        let meaningMoved = false;
         // A model its ready engine no longer lists. An engine with no models
         // at all has not listed its catalog yet (or could not): nothing left.
         const listing = new Map(engines.filter((engine) => readyToRun(engine, context) && engine.models.options.length)
@@ -438,23 +474,25 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
             // rule they wrote, puts it in the pool. Price only suggests a tier.
             const rule = ruleFor(instanceId, option);
             db.prepare(`INSERT INTO pool_entries (instance_id, model, variant, vendor, tier, tier_source, tier_basis, status, place,
-              added_at, added_reason, updated_at, admitted_by_rule, listed_free) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+              added_at, added_reason, updated_at, admitted_by_rule, listed_free, listed_as) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
               instanceId, option.id, vendor, rule ? rule.tier : suggestion.tier, rule ? "owner" : "suggested", rule ? "owner" : suggestion.basis,
               rule ? "in_pool" : "offered", HOST_PLACE, at, seededInstances.has(instanceId) ? "catalog_new" : "seed", at,
-              rule?.id ?? null, Number(listedFree(option, at)),
+              rule?.id ?? null, Number(listedFree(option, at)), option.listedAs?.trim() || null,
             );
             known.set(key, row({ instanceId, model: option.id, variant: "" })!);
             added.push({ instanceId, model: option.id, variant: "" });
             continue;
           }
+          if (followMeaning(entry, option)) meaningMoved = true;
           followPrice(entry, option, suggestion);
           // An entry in the pool keeps its tier when its price goes unknown:
           // only a price moves it.
           const tier = suggestion.tier ?? (entry.status === "in_pool" ? entry.tier : null);
           const retier = entry.tier_source === "suggested" && (entry.tier !== tier || entry.tier_basis !== suggestion.basis);
           // An offered model that an owner's rule matches joins the pool at
-          // the rule's tier, unless the owner already gave it one.
-          const rule = entry.status === "offered" ? ruleFor(instanceId, option) : null;
+          // the rule's tier, unless the owner already gave it one. Not one
+          // whose id moved to another model: that waits for the owner.
+          const rule = entry.status === "offered" && entry.model_change_to === null ? ruleFor(instanceId, option) : null;
           if (retier || rule) retiered.push({ instanceId, model: option.id, variant: "" });
           // The engine's vendor follows its catalog, also back to unknown;
           // the owner's is never touched.
@@ -472,7 +510,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
               WHERE instance_id = ? AND model = ? AND variant = ''`).run(rule.id, rule.tier, at, instanceId, option.id);
           }
         }
-        if (added.length || retiered.length || demoted.length || revendored) bump(at);
+        if (added.length || retiered.length || demoted.length || revendored || meaningMoved) bump(at);
         return { added, retiered, demoted, version: version() };
       }));
     },
@@ -533,7 +571,8 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           if (!entry) throw new PoolEditError(404, `the pool has no entry ${key.instanceId} ${key.model}${key.variant ? ` (${key.variant})` : ""}`);
           if (edit.tier !== undefined) {
             if (!labels.includes(edit.tier)) throw new PoolEditError(400, `${edit.tier} is not a tier; the tiers are ${labels.join(", ")}`);
-            db.prepare(`UPDATE pool_entries SET tier = ?, tier_source = 'owner', tier_basis = 'owner', price_change = NULL, price_change_at = NULL, updated_at = ?
+            db.prepare(`UPDATE pool_entries SET tier = ?, tier_source = 'owner', tier_basis = 'owner', price_change = NULL, price_change_at = NULL,
+              model_change_from = NULL, model_change_to = NULL, model_change_at = NULL, updated_at = ?
               WHERE instance_id = ? AND model = ? AND variant = ?`).run(edit.tier, at, key.instanceId, key.model, key.variant);
             changed = true;
           }
@@ -553,10 +592,11 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
             }
             refusedByAccount.delete(keyOf(key.instanceId, key.model, key.variant));
             // The owner's own word: the entry is theirs now, not a rule's,
-            // and a price change they were shown is seen.
+            // and a price or model change they were shown is seen.
             const current = row(key)!;
-            if (edit.status !== current.status || current.admitted_by_rule !== null || current.price_change !== null) {
-              db.prepare(`UPDATE pool_entries SET status = ?, admitted_by_rule = NULL, price_change = NULL, price_change_at = NULL, updated_at = ?
+            if (edit.status !== current.status || current.admitted_by_rule !== null || current.price_change !== null || current.model_change_to !== null) {
+              db.prepare(`UPDATE pool_entries SET status = ?, admitted_by_rule = NULL, price_change = NULL, price_change_at = NULL,
+                model_change_from = NULL, model_change_to = NULL, model_change_at = NULL, updated_at = ?
                 WHERE instance_id = ? AND model = ? AND variant = ?`).run(edit.status, at, key.instanceId, key.model, key.variant);
               changed = true;
             }

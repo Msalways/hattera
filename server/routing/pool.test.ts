@@ -25,7 +25,7 @@ function openPool(): { hdb: Hdb; pool: PoolStore } {
   return { hdb, pool: createPoolStore(hdb) };
 }
 
-type Model = string | { id: string; price?: ModelPrice; provider?: string; vendor?: string; auth?: ModelAuth };
+type Model = string | { id: string; price?: ModelPrice; provider?: string; vendor?: string; auth?: ModelAuth; listedAs?: string };
 
 function engine(instanceId: string, models: Model[], overrides: Partial<SelectableInstance> = {}): SelectableInstance {
   const options = models.map((model) => (typeof model === "string" ? { id: model, label: model } : { label: model.id, ...model }));
@@ -52,8 +52,12 @@ const fixture = () => [
 const key = (instanceId: string, model: string) => ({ instanceId, model, variant: "" });
 /** A row from before migration 0036, as it reads after: every column kept,
  * the price-change columns at their defaults (no rule named, not yet seen
- * free, no notice). */
-const withPriceColumns = (rows: readonly object[]) => rows.map((row) => ({ ...row, admitted_by_rule: null, listed_free: 0, price_change: null, price_change_at: null }));
+ * free, no notice), and 0041's model-change ones (nothing said of what the
+ * id runs, no notice). */
+const withPriceColumns = (rows: readonly object[]) => rows.map((row) => ({
+  ...row, admitted_by_rule: null, listed_free: 0, price_change: null, price_change_at: null,
+  listed_as: null, model_change_from: null, model_change_to: null, model_change_at: null,
+}));
 
 describe("model pool (P1-05)", () => {
   it("lists every model of every ready engine as offered; price never admits one, a free model only gets the cheapest tier suggested (model facts)", () => {
@@ -535,6 +539,39 @@ describe("pool entries follow price changes (model facts)", () => {
     expect(pool.sync(engines()).demoted).toEqual([key("api", "by-rule")]);
     expect(pool.get(key("api", "by-rule"))).toMatchObject({ status: "offered", tier: null, tierBasis: "no_price" });
     expect(pool.get(key("api", "by-hand"))).toMatchObject({ status: "in_pool", priceChange: { from: "free", to: "unknown", at: clock } });
+  });
+
+  it("never keeps an id in the pool on another model: when its engine says the id now runs another, a rule's entry waits for the owner and a hand-admitted one says so", () => {
+    // An alias keeps its id while what it runs moves on (an engine update).
+    const pool = openPoolAt();
+    pool.patch({ rules: { add: [freeRule] } });
+    const listing = (byRule: string, byHand: string, silent?: string) => engine("api", [
+      { id: "alias-rule", price: listedFree(), listedAs: byRule },
+      { id: "alias-hand", price: listedFree(), listedAs: byHand },
+      { id: "plain", price: listedFree(), ...(silent ? { listedAs: silent } : {}) },
+    ]);
+    pool.sync([listing("Model 1", "Model 1")]);
+    pool.patch({ entries: [{ instanceId: "api", model: "alias-hand", status: "in_pool" }] });
+    // First sight records what each id runs, with no notice.
+    expect(pool.get(key("api", "alias-rule"))).toMatchObject({ status: "in_pool", modelChange: null });
+    expect(pool.get(key("api", "alias-hand"))).toMatchObject({ status: "in_pool", modelChange: null });
+    // The same words again change nothing.
+    expect(pool.sync([listing("Model 1", "Model 1")]).demoted).toEqual([]);
+
+    const moved = pool.sync([listing("Model 2", "Model 2")]);
+    expect(moved.demoted).toEqual([key("api", "alias-rule")]);
+    expect(pool.get(key("api", "alias-rule"))).toMatchObject({ status: "offered", admittedByRule: null, modelChange: { from: "Model 1", to: "Model 2" } });
+    expect(pool.get(key("api", "alias-hand"))).toMatchObject({ status: "in_pool", modelChange: { from: "Model 1", to: "Model 2" } });
+    // The rule still matches the facts, but does not put it back on its own.
+    pool.sync([listing("Model 2", "Model 2")]);
+    expect(pool.get(key("api", "alias-rule"))).toMatchObject({ status: "offered" });
+    // An engine that says nothing of what an id runs moves nothing.
+    expect(pool.get(key("api", "plain"))).toMatchObject({ status: "in_pool", modelChange: null });
+
+    // The owner's word clears the notice.
+    pool.patch({ entries: [{ instanceId: "api", model: "alias-hand", status: "in_pool" }, { instanceId: "api", model: "alias-rule", status: "in_pool" }] });
+    expect(pool.get(key("api", "alias-hand"))).toMatchObject({ status: "in_pool", modelChange: null });
+    expect(pool.get(key("api", "alias-rule"))).toMatchObject({ status: "in_pool", modelChange: null });
   });
 
   it("treats ids a shipped fallback list had, and the engine's own list does not, as models that left the catalog", () => {

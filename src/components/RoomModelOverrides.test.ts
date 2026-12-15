@@ -45,7 +45,7 @@ const { RoomModelOverrides } = await import("./RoomModelOverrides");
 
 const entry = (model: string): PoolEntry => ({
   instanceId: "engine-1", model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool",
-  place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null,
+  place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null,
 });
 const pool: PoolResponse = { version: 1, tiers: ["standard"], entries: [entry("model-default"), entry("model-m")] };
 const twoEngines: PoolResponse = { ...pool, entries: [...pool.entries, entry("model-x"), { ...entry("model-y"), instanceId: "engine-2" }] };

@@ -168,7 +168,9 @@
 //   FAKE_CLAUDE_MODELS JSON array of {value, displayName, description}: the
 //                      models an `initialize` control request lists, the
 //                      answer the real CLI's control channel gives (what its
-//                      /model picker offers). FAKE_CLAUDE_MODELS_FILE: the
+//                      /model picker offers: aliases such as `default`, full
+//                      and dated ids, and bracketed forms, mixed), beside
+//                      made-up account, commands and session fields. FAKE_CLAUDE_MODELS_FILE: the
 //                      same, read at each request when the file exists.
 //                      Neither set: `initialize` is refused like any control
 //                      request the fake does not know (an older CLI).
@@ -1128,8 +1130,20 @@ process.stdin.on("data", (c) => {
       const listedModels = req?.subtype === "initialize" ? initializeModels() : null;
       if (listedModels) {
         if (process.env.FAKE_CLAUDE_LIST_LOG) appendFileSync(process.env.FAKE_CLAUDE_LIST_LOG, `initialize ${process.pid}\n`);
+        // The shape 2.1.296 answers with: the models beside the account,
+        // commands and session state, none of which the driver may keep.
         out({ type: "control_response", response: { subtype: "success", request_id: rid, response: {
-          commands: [], output_style: "default", available_output_styles: ["default"], models: listedModels, account: {},
+          account: { email: "fixture-account@example.test", organization: "Fixture Org", subscriptionType: "fixture" },
+          agents: [{ name: "fixture-agent", description: "Fixture agent" }],
+          capabilities: { fixture: true },
+          claude_code_version: process.env.FAKE_CLAUDE_VERSION ?? "2.1.232",
+          commands: [{ name: "fixture-command", description: "Fixture command", argumentHint: "" }],
+          current_permission_mode: permissionMode,
+          fast_mode_state: "off",
+          models: listedModels,
+          output_style: "default",
+          available_output_styles: ["default"],
+          session_state: { fixture: "idle" },
         } } });
       } else if (req?.subtype === "set_permission_mode" && typeof req.mode === "string") {
         permissionMode = req.mode;

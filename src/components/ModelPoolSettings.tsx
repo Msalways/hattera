@@ -238,6 +238,18 @@ function TierAdmit({ entry, tiers, busy, action, onAdmit }: { entry: PoolEntry; 
   );
 }
 
+/** The entry's id now runs another model, in its engine's own words: a rule
+ * that admitted it no longer does, and one the owner admitted stays but
+ * says so, until the owner acts on it (migration 0041). */
+function ModelChangeBadge({ entry }: { entry: PoolEntry }) {
+  if (!entry.modelChange) return null;
+  return (
+    <span data-pool-model-change title={t("settings.routing.pool.modelChangeHint")} className="rounded bg-warning/15 px-1.5 text-warning">
+      {t("settings.routing.pool.modelChange", { from: entry.modelChange.from, to: entry.modelChange.to })}
+    </span>
+  );
+}
+
 /** One offered model: its price as far as known, a tier and Admit. */
 function OfferedEntry({ entry, tiers, busy, label, onAdmit, signIn }: {
   entry: PoolEntry; tiers: string[]; busy: boolean; label: string; onAdmit: (tier: string) => void; signIn: (entry: PoolEntry) => ReactNode;
@@ -249,6 +261,7 @@ function OfferedEntry({ entry, tiers, busy, label, onAdmit, signIn }: {
         <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-ink-secondary">
           <span>{entry.tier === null ? t("settings.routing.pool.priceUnknown") : t("settings.routing.pool.priceTier", { tier: entry.tier })}</span>
           {entry.auth?.value === "missing" && <span className="rounded bg-warning/15 px-1.5 text-warning">{t("settings.routing.pool.needsAuth")}</span>}
+          <ModelChangeBadge entry={entry} />
         </div>
         {signIn(entry)}
       </div>
@@ -503,6 +516,7 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
                                 {t(PRICE_CHANGE_KEYS[entry.priceChange.to])}
                               </span>
                             )}
+                            {entry.status === "in_pool" && <ModelChangeBadge entry={entry} />}
                             {entry.tierSource === "suggested" && entry.status === "in_pool" && (
                               <span title={entry.tierBasis === "owner" ? undefined : t(BASIS_KEYS[entry.tierBasis])}
                                 className={cn("rounded px-1.5", entry.check ? "bg-warning/15 text-warning" : "bg-control text-ink-secondary")}>
@@ -528,7 +542,7 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
                               <button type="button" disabled={busy} onClick={() => void edit(entry, { tier: entry.tier! })}
                                 className="ui-button ui-button-sm rounded-lg">{t("settings.routing.pool.keepTier")}</button>
                             )}
-                            {entry.priceChange && (
+                            {(entry.priceChange || entry.modelChange) && (
                               <button type="button" disabled={busy} onClick={() => void edit(entry, { status: "in_pool" })}
                                 className="ui-button ui-button-sm rounded-lg">{t("settings.routing.pool.keepAfterPriceChange")}</button>
                             )}

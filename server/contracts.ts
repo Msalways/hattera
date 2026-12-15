@@ -568,6 +568,12 @@ export interface ModelCatalog {
      * models). Absent, or `unknown`, when nothing says; the engine's own
      * sign-in state covers an engine that signs in once for every model. */
     auth?: import("../shared/routing.ts").ModelAuth;
+    /** What the engine says this id runs now, in its own words (its display
+     * name), when it states one. The same id listed with another later means
+     * it now runs another model (an alias the engine moved on an update);
+     * the pool follows that (migration 0041). Absent when the engine says
+     * nothing. */
+    listedAs?: string;
     /** Whether the model calls tools and reads images, with the source
      * that said so (today the owner, for a provider they added). Absent
      * when nobody said. */

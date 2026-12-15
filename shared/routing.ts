@@ -238,6 +238,19 @@ export interface PoolEntry extends PoolKey {
    * became and when, until the owner acts on the entry (tier or status) or
    * it is listed free again. Null when nothing changed. */
   priceChange: PoolPriceChange | null;
+  /** The entry's id now runs another model, by what its engine says it runs
+   * (an alias moved on an update): what it ran and runs now, and when. Set
+   * on an entry in the pool, or one a rule admitted and the change sent back
+   * to offered, until the owner acts on the entry. Null when nothing
+   * changed. */
+  modelChange: PoolModelChange | null;
+}
+
+/** What an entry's id ran and runs now, in its engine's own words. */
+export interface PoolModelChange {
+  from: string;
+  to: string;
+  at: number;
 }
 
 /** What a price that was free became: another basis, `unknown` (nobody

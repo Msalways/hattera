@@ -1044,6 +1044,8 @@
   "settings.routing.pool.priceChange.gone": "Was free, no longer offered",
   "settings.routing.pool.priceChangeHint": "Its price changed after you admitted it. It stays in the pool until you remove it; Keep says you have seen the change.",
   "settings.routing.pool.keepAfterPriceChange": "Keep",
+  "settings.routing.pool.modelChange": "Now runs {to}, was {from}",
+  "settings.routing.pool.modelChangeHint": "Its engine now runs another model under this name, as after an update. One a rule admitted waits here for you; one you admitted stays until you remove it, and Keep says you have seen the change.",
   "settings.routing.pool.offeredTitle": "Available, not in the pool",
   "settings.routing.pool.offeredHint": "Your engines offer these models, but the lead does not use them until you admit them, by hand or through a rule you keep. Price never admits a model on its own.",
   "settings.routing.pool.priceUnknown": "Price unknown",

@@ -16,6 +16,7 @@ import { removeTempDir } from "../testing/cleanup.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import { ClaudeDriver, claudeModelArgs, STATIC_CLAUDE_MODELS, type ClaudeConfig } from "./claude.ts";
 import { listAnthropicApiModels, parseClaudeInitializeModels } from "./claude-models.ts";
+import { startupModelCachePath } from "../startup-model-catalog.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-claude-cli.ts");
 
@@ -37,8 +38,8 @@ describe("parseClaudeInitializeModels", () => {
         "not a row",
       ],
     })).toEqual([
-      { id: "default", label: "Default (recommended)" },
-      { id: "fixture-big[1m]", label: "Big, long context" },
+      { id: "default", label: "Default (recommended)", listedAs: "Default (recommended)" },
+      { id: "fixture-big[1m]", label: "Big, long context", listedAs: "Big, long context" },
       { id: "fixture-small", label: "fixture-small" },
     ]);
   });
@@ -61,9 +62,9 @@ describe("listAnthropicApiModels", () => {
       return new Response(JSON.stringify(pages[seen.length - 1]), { status: 200 });
     }) as unknown as typeof fetch;
     expect(await listAnthropicApiModels({ apiKey: "test-key", baseUrl: "http://127.0.0.1:9/", fetch: fetchStub })).toEqual([
-      { id: "fixture-new", label: "Fixture New", contextWindow: 500_000 },
+      { id: "fixture-new", label: "Fixture New", listedAs: "Fixture New", contextWindow: 500_000 },
       { id: "fixture-mid", label: "fixture-mid" },
-      { id: "fixture-old", label: "Fixture Old" },
+      { id: "fixture-old", label: "Fixture Old", listedAs: "Fixture Old" },
     ]);
     expect(seen.map((call) => call.url)).toEqual([
       "http://127.0.0.1:9/v1/models?limit=1000",
@@ -126,9 +127,12 @@ describe("ClaudeDriver model list (fake CLI)", () => {
     writeFileSync(wrapper, `#!/bin/sh\n# build ${exports.length}\n${exports} exec "${FAKE_CLI}" "$@"\n`, { mode: 0o755 });
   };
 
+  let lastInstanceId = "";
+  const instanceIdOf = () => lastInstanceId;
   const create = async (environment: Record<string, string>, config: Partial<ClaudeConfig> = {}) => {
+    lastInstanceId = `claude-models-${Math.random().toString(36).slice(2)}`;
     instance = await ClaudeDriver.create({
-      instanceId: `claude-models-${Math.random().toString(36).slice(2)}`,
+      instanceId: lastInstanceId,
       displayName: "Claude Models",
       environment: { FAKE_CLAUDE_LIST_LOG: join(scratch, "list.log"), ...environment },
       enabled: true,
@@ -161,6 +165,48 @@ describe("ClaudeDriver model list (fake CLI)", () => {
     expect(listings()).toBe(2);
     expect(instance!.models.options).toContainEqual(expect.objectContaining({ id: "fixture-newest", label: "Newest" }));
     expect(instance!.models.source).toBe("provider-listed");
+  });
+
+  it.skipIf(process.platform === "win32")("lists aliases, full, dated and bracketed ids as Claude Code gives them, and follows an alias that moves on an update", async () => {
+    // The shape a real CLI answers with, made-up names: aliases beside full
+    // and dated ids, and a bracketed long-context form.
+    const wrapper = join(scratch, "claude");
+    const listing = (alphaNow: string) => cliModels(
+      ["default", "Default (recommended)"],
+      ["fam-alpha", alphaNow],
+      ["fixture-alpha-9-1", "Alpha 9.1"],
+      ["fam-beta[1m]", "Beta 4.1"],
+      ["fixture-gamma-3-1-20990101", "Gamma 3.1"],
+    );
+    install(wrapper, { FAKE_CLAUDE_MODELS: listing("Alpha 9.1") });
+    await create({}, { cli: wrapper });
+    expect(instance!.models.options.map(({ id, label, listedAs }) => ({ id, label, listedAs }))).toEqual([
+      { id: "default", label: "Default (recommended)", listedAs: "Default (recommended)" },
+      { id: "fam-alpha", label: "Alpha 9.1", listedAs: "Alpha 9.1" },
+      { id: "fixture-alpha-9-1", label: "Alpha 9.1", listedAs: "Alpha 9.1" },
+      { id: "fam-beta[1m]", label: "Beta 4.1", listedAs: "Beta 4.1" },
+      { id: "fixture-gamma-3-1-20990101", label: "Gamma 3.1", listedAs: "Gamma 3.1" },
+    ]);
+    // Only the models are read: the account and session fields beside them
+    // are never kept.
+    const saved = readFileSync(startupModelCachePath(instanceIdOf())!, "utf8");
+    expect(saved).not.toContain("fixture-account@example.test");
+    expect(saved).not.toContain("fixture-command");
+
+    // An update moves the alias to a newer model under the same id.
+    install(wrapper, { FAKE_CLAUDE_MODELS: listing("Alpha 9.2") });
+    await instance!.refreshModels!();
+    expect(instance!.models.options.find((option) => option.id === "fam-alpha")).toMatchObject({ label: "Alpha 9.2", listedAs: "Alpha 9.2" });
+    expect(instance!.models.options.find((option) => option.id === "fixture-alpha-9-1")).toMatchObject({ listedAs: "Alpha 9.1" });
+  });
+
+  it("runs a bracketed id as the one --model argument Claude Code listed", async () => {
+    const dump = join(scratch, "bracket.json");
+    await create({ FAKE_CLAUDE_DUMP: dump, FAKE_CLAUDE_MODELS: cliModels(["fam-beta[1m]", "Beta 4.1"]) });
+    const turn = await instance!.adapter.sendTurn({ threadId: "t-bracket", text: "hi", model: "fam-beta[1m]" });
+    await recorder!.until((event) => event.type === "turn.completed" && event.turnId === turn.turnId);
+    const argv: string[] = JSON.parse(readFileSync(dump, "utf8")).argv;
+    expect(argv[argv.indexOf("--model") + 1]).toBe("fam-beta[1m]");
   });
 
   it("labels the shipped list as the fallback when the CLI lists nothing", async () => {
@@ -233,8 +279,8 @@ describe("ClaudeDriver model list (fake CLI)", () => {
       FAKE_CLAUDE_MODELS: cliModels(["fixture-cli", "CLI"]),
     }, { requireApiKey: true });
     expect(instance!.models.options).toEqual([
-      { id: "fixture-api-new", label: "API New" },
-      { id: "fixture-api-old", label: "API Old" },
+      { id: "fixture-api-new", label: "API New", listedAs: "API New" },
+      { id: "fixture-api-old", label: "API Old", listedAs: "API Old" },
     ]);
     expect(instance!.models).toMatchObject({ default: "fixture-api-new", source: "provider-listed" });
     expect(api.seen[0]).toMatchObject({ "x-api-key": "test-workspace-key", "anthropic-version": "2023-06-01" });

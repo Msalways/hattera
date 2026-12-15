@@ -24,6 +24,11 @@ import { killCliTree, spawnCli } from "../procs.ts";
 export interface ListedClaudeModel {
   id: string;
   label: string;
+  /** What the source says this id runs now, in its own words: Claude
+   * Code's display name for it. An alias (`default`, a family name) keeps
+   * its id across updates while what it runs moves on; the pool follows a
+   * change here (ModelCatalog option `listedAs`). */
+  listedAs?: string;
   /** Input context window, when the source states it. */
   contextWindow?: number;
 }
@@ -44,9 +49,21 @@ function labelOf(value: unknown, id: string): string {
   return typeof value === "string" && value.trim() ? value.trim() : id;
 }
 
+/** The row with its label, and that label as what the id runs when the
+ * source named it. */
+function named(id: string, name: unknown): ListedClaudeModel {
+  const label = labelOf(name, id);
+  return typeof name === "string" && name.trim() ? { id, label, listedAs: label } : { id, label };
+}
+
 /** The models in Claude Code's answer to `initialize` (its `response`
- * object): `models: [{ value, displayName, description }]`. Rows without a
- * usable value are dropped; repeated values keep the first. */
+ * object): `models: [{ value, displayName, description }]`. Nothing else in
+ * the answer is read (it also carries the account, commands and session
+ * state, which are never kept or logged). The list mixes aliases (`default`,
+ * a family name), full and dated ids, and bracketed forms such as a
+ * long-context one: each value is kept as Claude Code gave it, the exact
+ * `--model` argument, never split or read for meaning. Rows without a usable
+ * value are dropped; repeated values keep the first. */
 export function parseClaudeInitializeModels(response: unknown): ListedClaudeModel[] {
   const models = response && typeof response === "object" ? (response as { models?: unknown }).models : undefined;
   if (!Array.isArray(models)) return [];
@@ -58,7 +75,7 @@ export function parseClaudeInitializeModels(response: unknown): ListedClaudeMode
     const id = idOf(row.value);
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    listed.push({ id, label: labelOf(row.displayName, id) });
+    listed.push(named(id, row.displayName));
   }
   return listed;
 }
@@ -196,7 +213,7 @@ export async function listAnthropicApiModels(input: {
       const window = typeof row.max_input_tokens === "number" && Number.isFinite(row.max_input_tokens) && row.max_input_tokens > 0
         ? { contextWindow: row.max_input_tokens }
         : {};
-      listed.push({ id, label: labelOf(row.display_name, id), ...window });
+      listed.push({ ...named(id, row.display_name), ...window });
     }
     if (body.has_more !== true) return listed;
     if (typeof body.last_id !== "string" || !body.last_id) throw new Error("The Anthropic Models API said there was more but gave no cursor.");
