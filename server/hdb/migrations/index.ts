@@ -28,10 +28,12 @@ import { migration0037EngineEnforcementHarness } from "./0037_engine_enforcement
 import { migration0040OwnProviders } from "./0040_own_providers.ts";
 import { migration0041PoolModelChanges } from "./0041_pool_model_changes.ts";
 import { migration0047KnowledgeCore } from "./0047_knowledge_core.ts";
+import { migration0048LegacyImport } from "./0048_legacy_import.ts";
 import { migration0049KnowledgeJobs } from "./0049_knowledge_jobs.ts";
 import { migration0050KnowledgeRole } from "./0050_knowledge_role.ts";
 import { migration0051Predicates } from "./0051_predicates.ts";
 import { migration0052RetrievalReceipts } from "./0052_retrieval_receipts.ts";
+import { migration0053ScopeRecipes } from "./0053_scope_recipes.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -60,8 +62,10 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0040OwnProviders,
   migration0041PoolModelChanges,
   migration0047KnowledgeCore,
+  migration0048LegacyImport,
   migration0049KnowledgeJobs,
   migration0050KnowledgeRole,
   migration0051Predicates,
   migration0052RetrievalReceipts,
+  migration0053ScopeRecipes,
 ];

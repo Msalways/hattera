@@ -53,6 +53,10 @@ export interface NewRun {
   /** The ended run this one redoes (a lead's re-delegation after a
    * failure): linked as previous_run_id, in the same root. */
   previousRunId?: string;
+  /** Who sees what the run is given (knowledge K-09, server/knowledge/
+   * audience.ts), frozen with the run in run_audience. Without one, the run
+   * inherits its parent's, else the run it redoes. */
+  audience?: readonly string[];
 }
 
 /** What a run on another selection may set beyond its selection: a fresh
@@ -144,6 +148,8 @@ export interface RunStore {
   retryWith(previousId: string, next: NextSelection): Run;
   /** Boot pass: unfinished runs from an earlier boot become interrupted. */
   interruptStale(): Run[];
+  /** The run's audience, sorted, or null when it was created without one. */
+  audience(id: string): string[] | null;
 }
 
 /** Phase 1 has one principal and one place (phase-1-slices section 2). */
@@ -270,6 +276,11 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       .run(runId, from, to, reason, at, bootId);
   }
 
+  function audienceOf(runId: string): string[] | null {
+    const rows = db.prepare("SELECT principal FROM run_audience WHERE run_id = ? ORDER BY principal").all(runId) as { principal: string }[];
+    return rows.length ? rows.map((row) => row.principal) : null;
+  }
+
   function liveOnSession(sessionKey: string): Run | null {
     const row = db.prepare(`SELECT * FROM runs WHERE session_key = ? AND status IN (${UNFINISHED_SQL}) ORDER BY created_at, id LIMIT 1`)
       .get(sessionKey) as RunRow | undefined;
@@ -288,6 +299,10 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       const holder = sessionKey === null ? null : liveOnSession(sessionKey);
       if (holder) throw new Error(`Session ${sessionKey} already has live run ${holder.id} (${holder.status}); a session holds one live run at a time.`);
       const rootRunId = rootOverride ?? parent?.rootRunId ?? id;
+      const audience = input.audience ? [...new Set(input.audience)] : (parent ? audienceOf(parent.id) : null) ?? (previousRunId ? audienceOf(previousRunId) : null);
+      if (audience && (audience.length === 0 || audience.some((principal) => typeof principal !== "string" || !principal))) {
+        throw new Error("A run's audience names at least one principal.");
+      }
       db.prepare(`INSERT INTO runs (
         id, parent_run_id, root_run_id, previous_run_id, kind, bot_id, role_id, thread_id, session_key,
         principal_id, place_id, requested_json, route_decision_id, selection_source, actual_source,
@@ -298,6 +313,10 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         input.routeDecisionId ?? null, input.selectionSource, bootId, at, at,
       );
       writeTransition(id, null, "queued", input.reason ?? null, at);
+      if (audience) {
+        const row = db.prepare("INSERT INTO run_audience (run_id, principal) VALUES (?, ?)");
+        for (const principal of audience) row.run(id, principal);
+      }
       return mustGet(id);
     });
   }
@@ -411,6 +430,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         }, previous.id, previous.rootRunId);
       });
     },
+    audience: audienceOf,
     interruptStale() {
       return inTransaction(db, () => {
         const marks = UNFINISHED.map(() => "?").join(", ");

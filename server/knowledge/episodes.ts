@@ -14,7 +14,7 @@
 // - the owner: principal `owner`, trust `owner`, scope `personal:owner`,
 //   audience {owner};
 // - a tailnet peer: principal `peer:<key>`, trust `peer`, scope
-//   `peer:<key>` (finished by K-09), audience {peer, owner};
+//   `peer:<key>`, audience {peer, owner} (audience.ts speakerOf, K-09);
 // - the bot's reply: principal `bot:<botId>`, trust `bot`, in the scope and
 //   audience of the turn's person.
 // Anyone else (another signed-in person of a shared workspace) is neither:
@@ -27,6 +27,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { RECALL_MIN_CHARS } from "../recall.ts";
+import { speakerOf } from "./audience.ts";
 import type { KnowledgeJobs } from "./jobs.ts";
 import type { KnowledgeActor, KnowledgeStore } from "./store.ts";
 import type { KnowledgeTrust } from "../../shared/knowledge.ts";
@@ -50,22 +51,9 @@ export interface KnowledgeTurn {
   bot: TurnLine;
 }
 
-interface Speaker {
-  principal: string;
-  trust: KnowledgeTrust;
-  scope: string;
-  audience: string[];
-}
-
-/** Who the person of a turn is, for knowledge; null for anyone it does not
- * learn from. */
-export function speakerOf(senderId: string | null): Speaker | null {
-  if (senderId === null) return { principal: "owner", trust: "owner", scope: "personal:owner", audience: ["owner"] };
-  if (senderId.startsWith("peer:") && senderId.length > "peer:".length) {
-    return { principal: senderId, trust: "peer", scope: senderId, audience: [senderId, "owner"] };
-  }
-  return null;
-}
+/** Who the person of a turn is (audience.ts, the one place audiences are
+ * decided). */
+export { speakerOf };
 
 /** One lane of one bot: the unit a job learns from. */
 export const sourceOf = (botId: string, threadId: string) => `chat:${botId}:${threadId}`;

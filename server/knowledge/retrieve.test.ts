@@ -151,7 +151,8 @@ describe("retrieve() on the keyword path (K-07)", () => {
     expect(weak.abstained).toBe(true);
     expect(weak.served).toEqual([]);
     expect(weak.lines).toHaveLength(1);
-    expect(weak.text).toMatch(/^no relevant memory in personal:\*, /);
+    // The lead's recipe for the owner (role_knowledge_scopes, K-09), sorted.
+    expect(weak.text).toBe("no relevant memory in legacy:*, peer:*, personal:owner, project:*, work_prefs:owner");
     expect(JSON.parse(receipt(hdb, weak.receiptId).decisions_json)).toMatchObject({ abstain: true, bestEvidence: 0.2 });
 
     const none = retrieve(hdb.db, OWNER_RUN, "the and of", "tool", BUDGET, { now: () => NOW });

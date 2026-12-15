@@ -123,6 +123,9 @@ export interface KnowledgeStore {
   /** An open review item for the owner (K-06: merge_entities, conflict).
    * The payload names records by id, never by their text. */
   addReview(kind: ReviewKind, payload: Record<string, unknown>, actor: KnowledgeActor): number;
+  /** Records that facts with this fingerprint are never inferred again in
+   * `scope`. Returns false when it was already recorded. */
+  addNeverInfer(fingerprint: string, scope: string, reason: string, actor: KnowledgeActor): boolean;
   /** Episodes and facts per scope, and facts per status. */
   counts(): KnowledgeCounts;
 }
@@ -303,6 +306,20 @@ export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => nu
         const id = insert("INSERT INTO memory_review (kind, payload_json, created_at) VALUES (?, ?, ?)", kind, JSON.stringify(payload), at);
         ledger(at, actor, "review.add", "review", id, { kind });
         return id;
+      });
+    },
+
+    addNeverInfer(fingerprint, scope, reason, actor) {
+      checkScope(scope);
+      if (!fingerprint) throw new KnowledgeStoreError("invalid", "A never-infer row needs a fingerprint.");
+      return inTransaction(db, () => {
+        const at = now();
+        const added = db.prepare("INSERT OR IGNORE INTO never_infer (fingerprint, scope, reason, created_at) VALUES (?, ?, ?, ?)").run(fingerprint, scope, reason, at).changes > 0;
+        if (added) {
+          db.prepare("INSERT INTO knowledge_ledger (at, actor, action, target_kind, target_id, detail_json) VALUES (?, ?, 'never_infer.add', 'never_infer', ?, ?)")
+            .run(at, actor, fingerprint, JSON.stringify({ scope }));
+        }
+        return added;
       });
     },
 
