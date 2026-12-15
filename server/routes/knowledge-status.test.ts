@@ -17,6 +17,7 @@ import { json, readBody } from "../harness/http.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { requiredScope } from "../request-auth.ts";
 import { currentRoutingSpine, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "../routing/spine.ts";
+import type { LegacyImportReport } from "../knowledge/import-legacy.ts";
 import { createKnowledgeStatusRoutes, KNOWLEDGE_OFF } from "./knowledge-status.ts";
 import { dispatchRoutes } from "./table.ts";
 
@@ -29,10 +30,11 @@ afterEach(async () => {
 const KNOWLEDGE_TABLES = ["episode", "episode_audience", "episode_fts", "entity", "entity_alias", "fact", "fact_audience", "fact_source", "fact_terms", "fact_fts", "fact_fts_source", "memory_review", "never_infer", "knowledge_ledger", "knowledge_job", "extraction_watermark"];
 
 /** The route wired as runtime.ts wires it, reading the flag from `cfg`. */
-async function serve(cfg: AppConfig, auth: RequestAuth = { kind: "loopback", scopes: ["admin"] } as RequestAuth, jobs?: () => KnowledgeJobsStatus | null): Promise<string> {
+async function serve(cfg: AppConfig, auth: RequestAuth = { kind: "loopback", scopes: ["admin"] } as RequestAuth, jobs?: () => KnowledgeJobsStatus | null, reimport: () => LegacyImportReport | null = () => null): Promise<string> {
   const routes = [createKnowledgeStatusRoutes({
     store: () => (knowledgeEnabled(cfg) ? currentRoutingSpine()?.knowledge ?? null : null),
     ...(jobs ? { jobs } : {}),
+    reimport,
     fromBot: (req) => req.headers.authorization === "Bearer bot-capability",
   })];
   const server = createServer(async (req, res) => {
@@ -133,6 +135,20 @@ describe("GET /api/knowledge/status", () => {
       expect((await get(base)).body).toEqual({ state: "off", reason: KNOWLEDGE_OFF });
     });
     expect([...read].filter((table) => KNOWLEDGE_TABLES.includes(table))).toEqual([]);
+  });
+
+  it("runs the owner's re-import action, and refuses it while knowledge is off or for a bot", async () => {
+    const report: LegacyImportReport = { added: { "legacy:bot-a": 2 }, unchanged: 1, neverInfer: 0 };
+    let calls = 0;
+    const base = await serve(config({ routingSpine: true, knowledge: true }), undefined, undefined, () => (calls += 1, report));
+    const post = (url: string, headers: Record<string, string> = {}) => fetch(`${url}/api/knowledge/legacy-import`, { method: "POST", headers });
+    expect(requiredScope("POST", "/api/knowledge/legacy-import")).toBe("admin");
+    const answer = await post(base);
+    expect([answer.status, await answer.json()]).toEqual([200, report]);
+    expect((await post(base, { authorization: "Bearer bot-capability" })).status).toBe(403);
+    expect(calls).toBe(1);
+    const off = await post(await serve(config({ routingSpine: true, knowledge: false })));
+    expect([off.status, await off.json()]).toEqual([409, { error: KNOWLEDGE_OFF }]);
   });
 
   it("with the routing spine off, says off even when features.knowledge is on", async () => {
