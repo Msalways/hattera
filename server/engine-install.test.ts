@@ -1,9 +1,10 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { activeEngineBinDir, enginesBinDir, enginesPrefix, installNpmEngine, npmPackageOf, registerEnginesBinDir, serverInstallFor } from "./engine-install.ts";
 import { BUILT_IN_DRIVERS } from "./drivers/builtIn.ts";
+import { appCopyChoice, chooseEngineCopy } from "./engine-copies.ts";
 import { augmentedPath, findCliCandidates, resetPathCacheForTests } from "./env-path.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import * as procs from "./procs.ts";
@@ -141,11 +142,14 @@ describe("npm package detection", () => {
 describe("checking the installed command starts", () => {
   const { ctx, calls } = useFakeNpm();
 
-  it("prefers the app-owned CLI over an already detected external copy", async () => {
+  it("leaves the owner's copy running when a copy is installed beside it, until the owner chooses Hattera's", async () => {
     const external = join(ctx.binDir, process.platform === "win32" ? "fakebin.cmd" : "fakebin");
     writeFileSync(external, process.platform === "win32" ? "@echo off\r\necho old\r\n" : "#!/bin/sh\necho old\n", { mode: 0o755 });
     expect(findCliCandidates("fakebin")[0]?.toLowerCase()).toBe(external.toLowerCase());
     await installNpmEngine("fake-engine", { baseDir: ctx.base, cli: "fakebin" });
+    expect(findCliCandidates("fakebin")[0]?.toLowerCase()).toBe(external.toLowerCase());
+    expect(appCopyChoice(ctx.base, "fakebin")).toBeNull();
+    chooseEngineCopy(ctx.base, "fakebin", "app");
     expect(findCliCandidates("fakebin")[0]?.toLowerCase()).toBe(join(activeEngineBinDir(ctx.base, "fakebin")!, process.platform === "win32" ? "fakebin.cmd" : "fakebin").toLowerCase());
     expect(calls()).toHaveLength(1);
   });
@@ -169,6 +173,9 @@ describe("checking the installed command starts", () => {
     await installNpmEngine("fake-engine", { baseDir: ctx.base, cli: "fakebin" });
     const second = activeEngineBinDir(ctx.base, "fakebin");
     expect(second).not.toBe(first);
+    // The old slot goes once the new one verifies: no second copy on disk.
+    expect(existsSync(dirname(first!))).toBe(false);
+    expect(existsSync(second!)).toBe(true);
     expect(findCliCandidates("fakebin")[0]?.toLowerCase()).toBe(join(second!, process.platform === "win32" ? "fakebin.cmd" : "fakebin").toLowerCase());
     expect(calls()).toHaveLength(2);
   });

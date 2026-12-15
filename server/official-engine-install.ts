@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import { DATA_DIR, stripWorkspaceCredentialEnv } from "./config.ts";
-import { augmentedPath, findCliCandidates, registerPathDir, resetPathCache } from "./env-path.ts";
+import { augmentedPath, findCliCandidates, resetPathCache } from "./env-path.ts";
+import { registerAppDir, settleAppCopy } from "./engine-copies.ts";
 import { execCli, killCliTree, spawnCli } from "./procs.ts";
 
 export type OfficialEngine = "cursor" | "hermes";
@@ -40,8 +41,12 @@ export function officialEngineBinDir(vendor: OfficialEngine, baseDir = DATA_DIR,
   return platform === "win32" ? join(home, "cursor-agent") : join(home, ".local", "bin");
 }
 
+const officialCli = (vendor: OfficialEngine) => vendor === "cursor" ? "cursor-agent" : "hermes";
+
+/** Each official installer's folder goes on the engines' PATH where the
+ * recorded choice of which copy runs puts it (engine-copies.ts). */
 export function registerOfficialEngineBins(baseDir = DATA_DIR): void {
-  for (const vendor of ["cursor", "hermes"] as const) registerPathDir(officialEngineBinDir(vendor, baseDir));
+  for (const vendor of ["cursor", "hermes"] as const) registerAppDir(baseDir, `official:${vendor}`, officialEngineBinDir(vendor, baseDir), [officialCli(vendor)]);
 }
 
 /** A managed Hermes launch must use the same profile the installer created. */
@@ -113,9 +118,9 @@ async function installOnce(vendor: OfficialEngine, baseDir: string): Promise<voi
   } finally {
     unlinkSync(script);
   }
-  registerPathDir(binDir);
+  registerAppDir(baseDir, `official:${vendor}`, binDir, [officialCli(vendor)]);
   resetPathCache();
-  const cli = vendor === "cursor" ? "cursor-agent" : "hermes";
+  const cli = officialCli(vendor);
   const installed = findCliCandidates(cli).find((path) => path.startsWith(binDir));
   if (!installed) throw new Error(`${vendor}'s installer finished but did not provide a ${cli} command in Hattera's tools folder.`);
   await new Promise<void>((resolve, reject) => {
@@ -124,6 +129,8 @@ async function installOnce(vendor: OfficialEngine, baseDir: string): Promise<voi
       else resolve();
     });
   });
+  // Verified: record why this copy runs (it is the only one), in place.
+  settleAppCopy(baseDir, cli);
 }
 
 function runScript(command: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, vendor: OfficialEngine): Promise<void> {

@@ -10,7 +10,7 @@
 // on this machine, plus (async, best-effort) whatever PATH the user's
 // real login shell reports.
 import { execFile } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync, readdirSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, extname, join } from "node:path";
 
@@ -149,6 +149,32 @@ let cached: string | null = null;
 let probed = false;
 let loginShellPath: string | null = null;
 
+// Directories the app manages itself (the copies of engines it installed).
+// Where each goes is the recorded choice of which copy runs
+// (engine-copies.ts), never a side effect of having installed one: "ahead"
+// of everything for a copy Hattera runs on purpose, "fallback" after every
+// other place, so an owner's own copy on PATH wins over it.
+export type AppDirPlacement = "ahead" | "fallback";
+const registeredDirs: { dir: string; placement: AppDirPlacement }[] = [];
+
+/** Put an app-managed directory on the engines' PATH, or move it. The most
+ * recently registered directory comes first within its placement. */
+export function registerPathDir(dir: string, placement: AppDirPlacement): void {
+  const existing = registeredDirs.findIndex((entry) => entry.dir === dir);
+  if (existing !== -1 && registeredDirs[existing]!.placement === placement) return;
+  if (existing !== -1) registeredDirs.splice(existing, 1);
+  registeredDirs.unshift({ dir, placement });
+  resetPathCache();
+}
+
+/** Take an app-managed directory off the engines' PATH (a removed slot). */
+export function unregisterPathDir(dir: string): void {
+  const existing = registeredDirs.findIndex((entry) => entry.dir === dir);
+  if (existing === -1) return;
+  registeredDirs.splice(existing, 1);
+  resetPathCache();
+}
+
 /** Drop the memoized PATH so the next augmentedPath() rescans. Called when
  * the app re-probes engines, so "check again" can find something installed
  * since launch instead of answering from the PATH we booted with. `probed`
@@ -157,17 +183,6 @@ let loginShellPath: string | null = null;
  * and without resetting it a rescan would rebuild the cache without those
  * entries and never re-probe — "check again" would permanently lose
  * anything only the login shell's rc file knows about. */
-// Directories the app manages itself (its own npm prefix for engines it
-// installs from Settings). They go ahead of everything else so an engine
-// installed there wins over an older copy elsewhere on PATH.
-const registeredDirs: string[] = [];
-
-export function registerPathDir(dir: string): void {
-  if (registeredDirs.includes(dir)) return;
-  registeredDirs.unshift(dir);
-  resetPathCache();
-}
-
 export function resetPathCache(): void {
   cached = null;
   probed = false;
@@ -188,7 +203,7 @@ function searchOrder(): SearchedFolder[] {
   const folders = (dirs: readonly string[], kind: SearchedFolder["kind"], label: string) =>
     dirs.filter(Boolean).map((dir): SearchedFolder => ({ dir, kind, label, searchable: true }));
   return [
-    ...folders(registeredDirs, "app", "installed by Hattera"),
+    ...folders(appDirs("ahead"), "app", "installed by Hattera, chosen to run"),
     ...folders(process.env.OMB_EXTRA_PATH ? process.env.OMB_EXTRA_PATH.split(delimiter) : [], "path", "OMB_EXTRA_PATH"),
     ...folders(process.env.PATH ? process.env.PATH.split(delimiter) : [], "path", "the app's PATH"),
     // Keep the last successful login-shell result while a rescan starts a
@@ -200,8 +215,13 @@ function searchOrder(): SearchedFolder[] {
     // login-shell probe below stays unix-only, since Windows has no
     // equivalent rc file to source.
     ...platformKnownPlaces().map((place): SearchedFolder => ({ ...place, kind: "known" })),
+    // Last: a copy Hattera installed runs only when no other place has one,
+    // unless it was chosen above.
+    ...folders(appDirs("fallback"), "app", "installed by Hattera"),
   ];
 }
+
+const appDirs = (placement: AppDirPlacement) => registeredDirs.filter((entry) => entry.placement === placement).map((entry) => entry.dir);
 
 /** Current best PATH, synchronously. Cheap after the first call. */
 export function augmentedPath(): string {
@@ -353,6 +373,22 @@ export function locateCli(cli: string): string | null {
   if (!word) return null;
   if (isPathish(word)) return isFile(word) ? word : null;
   return findCliCandidates(word)[0] ?? null;
+}
+
+/** What a spawn of `cli` runs, as a file: its real path, modification time
+ * and size. An update that replaces the binary at the same path changes it,
+ * so a process started before the update is told apart from the binary
+ * there now. Null when nothing is there. */
+export function binaryIdentity(cli: string): string | null {
+  const path = locateCli(cli);
+  if (!path) return null;
+  try {
+    const real = realpathSync(path);
+    const stat = statSync(real);
+    return `${real}\u0000${stat.mtimeMs}\u0000${stat.size}`;
+  } catch {
+    return null;
+  }
 }
 
 /** Every place a detection pass searched for `cli`, in the order a spawn

@@ -14,6 +14,7 @@ import {
   harnessHome,
   lookUpInLoginShell,
   registerPathDir,
+  unregisterPathDir,
   resetPathCache,
   resetPathCacheForTests,
   splitCliString,
@@ -553,13 +554,19 @@ describe("registerPathDir", () => {
     const dir = mkdtempSync(join(tmpdir(), "omb-registered-path-"));
     const missing = join(dir, "not-yet");
     try {
-      registerPathDir(missing);
+      registerPathDir(missing, "ahead");
       expect(augmentedPath().split(delimiter)).not.toContain(missing);
       mkdirSync(missing);
       resetPathCache();
       expect(augmentedPath().split(delimiter)[0]).toBe(missing);
-      registerPathDir(missing);
+      registerPathDir(missing, "ahead");
       expect(augmentedPath().split(delimiter).filter((d) => d === missing)).toHaveLength(1);
+      // A copy not chosen to run goes after every other place, once.
+      registerPathDir(missing, "fallback");
+      expect(augmentedPath().split(delimiter).at(-1)).toBe(missing);
+      expect(augmentedPath().split(delimiter).filter((d) => d === missing)).toHaveLength(1);
+      unregisterPathDir(missing);
+      expect(augmentedPath().split(delimiter)).not.toContain(missing);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

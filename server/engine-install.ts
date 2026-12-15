@@ -1,16 +1,18 @@
 // Install an engine's command-line app from Settings, on the machine that
 // runs this server, as this process's own user, into a directory the app
 // owns. No sudo, no shell, no terminal: the package name comes from the
-// driver's own install descriptor and never from a request, npm runs with
-// a fixed argument list, and the binary is found on the engines' PATH
-// afterwards because that directory is registered ahead of everything else.
+// driver's own install descriptor and never from a request, and npm runs
+// with a fixed argument list. Where that copy goes on the engines' PATH is
+// the recorded choice of which copy runs (engine-copies.ts): ahead of the
+// others only when it is the only copy or the owner chose it.
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { delimiter, join } from "node:path";
+import { delimiter, join, resolve, sep } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import type { EngineInstall } from "./contracts.ts";
 import { DATA_DIR, stripWorkspaceCredentialEnv } from "./config.ts";
-import { augmentedPath, findCliCandidates, registerPathDir } from "./env-path.ts";
+import { augmentedPath, findCliCandidates } from "./env-path.ts";
+import { registerAppDir, settleAppCopies, settleAppCopy } from "./engine-copies.ts";
 import { execCli, killCliTree, spawnCli } from "./procs.ts";
 import { registerOfficialEngineBins } from "./official-engine-install.ts";
 
@@ -45,19 +47,51 @@ export function activeEngineBinDir(baseDir: string, slot: string): string | null
   } catch { return null; }
 }
 
-/** Called once at boot: engines installed here win over any other copy on PATH. */
-export function registerEnginesBinDir(baseDir = DATA_DIR): void {
-  // Existing managed installs keep working; fresh installs use verified,
-  // versioned prefixes so a failed update cannot replace a working CLI.
-  registerPathDir(enginesBinDir(baseDir));
+/** The engine CLIs the legacy shared prefix holds (one bin entry each;
+ * Windows writes `.cmd` and `.ps1` shims beside an extensionless one). */
+function legacyClis(binDir: string): string[] {
+  try {
+    return [...new Set(readdirSync(binDir).filter((name) => !name.startsWith("."))
+      .map((name) => process.platform === "win32" ? name.replace(/\.(cmd|ps1|exe)$/i, "") : name))];
+  } catch { return []; }
+}
+
+const slotRole = (slot: string) => `npm-slot:${slot}`;
+
+/** Remove a slot's versions other than the active one and any a path in
+ * `keep` points into (an instance the owner set to that exact file). A
+ * version still in use on Windows cannot be removed; the next boot does. */
+function pruneSlot(baseDir: string, slot: string, keep: readonly string[]): void {
+  const slotDir = join(managedDir(baseDir), slot);
+  const active = activeEngineBinDir(baseDir, slot);
+  let entries: string[];
+  try { entries = readdirSync(slotDir); } catch { return; }
+  for (const name of entries) {
+    const path = join(slotDir, name);
+    const version = /^[0-9a-f-]{36}$/i.test(name);
+    const staleMarker = /^active-[0-9a-f-]{36}\.json$/i.test(name);
+    if (!version && !staleMarker) continue;
+    if (version && (!active || active.startsWith(path + sep) || keep.some((kept) => resolve(kept).startsWith(path + sep)))) continue;
+    try { rmSync(path, { recursive: true, force: true }); } catch { /* still in use: the next boot removes it */ }
+  }
+}
+
+/** Called once at boot: every copy Hattera installed goes on the engines'
+ * PATH where its recorded choice says, old slots are removed, and copies
+ * installed before choices were recorded get one (engine-copies.ts). */
+export function registerEnginesBinDir(baseDir = DATA_DIR, options: { keep?: readonly string[] } = {}): void {
+  const legacy = enginesBinDir(baseDir);
+  registerAppDir(baseDir, "npm-legacy", legacy, legacyClis(legacy));
   registerOfficialEngineBins(baseDir);
   try {
     for (const entry of readdirSync(managedDir(baseDir), { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
+      pruneSlot(baseDir, entry.name, options.keep ?? []);
       const bin = activeEngineBinDir(baseDir, entry.name);
-      if (bin) registerPathDir(bin);
+      if (bin) registerAppDir(baseDir, slotRole(entry.name), bin, [entry.name]);
     }
   } catch { /* no managed engines yet */ }
+  settleAppCopies(baseDir);
 }
 
 /** The npm package a driver's own install one-liner names, when it is one. */
@@ -89,9 +123,18 @@ interface InstallOptions {
   env?: NodeJS.ProcessEnv;
   /** PATH for finding npm; the engines' augmented PATH by default. */
   path?: string;
+  /** Files an instance is set to run: their slots are kept. */
+  keep?: readonly string[];
 }
 
 const running = new Map<string, Promise<void>>();
+
+/** Files instances are set to run (their CLI settings): an update keeps the
+ * slots they point into. The runtime supplies them; none by default. */
+let keptPaths: () => readonly string[] = () => [];
+export function keepEnginePaths(paths: () => readonly string[]): void {
+  keptPaths = paths;
+}
 
 /** Install or update one npm engine. Concurrent clicks share one npm run. */
 export function installNpmEngine(pkg: string, options: InstallOptions = {}): Promise<void> {
@@ -148,9 +191,12 @@ async function installOnce(pkg: string, options: InstallOptions): Promise<void> 
     const temporary = join(slotDir, `active-${randomUUID()}.json`);
     writeFileSync(temporary, JSON.stringify({ version }));
     renameSync(temporary, activeFile(baseDir, slot));
-    registerPathDir(binDir);
-    // ponytail: old verified versions remain so running CLI processes and
-    // rollback are safe; prune on a future storage-management pass.
+    // The verified copy replaces the old one where it stood on PATH; it runs
+    // ahead only by the recorded choice. Then the old slots go: an update
+    // never leaves a second copy on disk.
+    registerAppDir(baseDir, slotRole(slot), binDir, [slot]);
+    settleAppCopy(baseDir, slot);
+    pruneSlot(baseDir, slot, [...keptPaths(), ...(options.keep ?? [])]);
   } catch (error) {
     try { rmSync(prefix, { recursive: true, force: true }); } catch { /* do not mask the install error */ }
     throw error;
