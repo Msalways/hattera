@@ -72,6 +72,9 @@ export interface KnowledgeUsage extends TextGenerationUsage {
   routeDecisionId: string;
   instanceId: string;
   driverKind: string;
+  /** The pick's price is not known to be free: it counts against the daily
+   * cap (K-03). */
+  paid: boolean;
 }
 
 export interface KnowledgeRouteDeps {
@@ -93,6 +96,11 @@ export interface KnowledgeCall {
   jobId: string;
   prompt: string;
   signal?: AbortSignal;
+  /** Last word before anything is recorded or sent: throws to hold the call
+   * (the daily cap on a paid pick, K-03). */
+  admit?(paid: boolean): void;
+  /** This call's usage, beside the deps' booking (the job's own tally). */
+  onUsage?(usage: KnowledgeUsage): void;
 }
 
 /** One knowledge call on the router's pick. Throws, sending nothing, when
@@ -109,12 +117,19 @@ export async function knowledgeText(deps: KnowledgeRouteDeps, call: KnowledgeCal
   const generate = (instance.generateText ?? instance.generateMemoryText)?.bind(instance);
   if (!generate) throw new Error(`the engine the router picked for knowledge work (${chosen.instanceId}) has no one-shot call`);
   deps.guard();
+  const picked = decided.decision.candidates.find((candidate) => candidate.key.instanceId === chosen.instanceId && candidate.key.model === chosen.model && candidate.key.variant === chosen.variant);
+  const paid = picked?.priceBasis !== "free";
+  call.admit?.(paid);
   const decision = deps.decisions.record(decided.decision);
   // The pick's model by its provider id; a pool variant has no one-shot form.
   const text = await generate(call.prompt, {
     model: chosen.model,
     ...(call.signal ? { signal: call.signal } : {}),
-    onUsage: (usage) => deps.book({ ...usage, jobId: call.jobId, routeDecisionId: decision.id, instanceId: instance.instanceId, driverKind: instance.driverKind }),
+    onUsage: (usage) => {
+      const booked: KnowledgeUsage = { ...usage, jobId: call.jobId, routeDecisionId: decision.id, instanceId: instance.instanceId, driverKind: instance.driverKind, paid };
+      deps.book(booked);
+      call.onUsage?.(booked);
+    },
   });
   return { text, decision };
 }

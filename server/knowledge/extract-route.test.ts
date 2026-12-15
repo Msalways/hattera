@@ -131,7 +131,7 @@ describe("the router picks the knowledge model (K-04)", () => {
     expect([...paid.prompts, ...middle.prompts]).toEqual([]);
     expect(decision).toMatchObject({ roleId: KNOWLEDGE_ROLE, chosenBy: "router-top", profile: { complexity: "low" }, chosen: { instanceId: "acct-free", model: "free-low", tier: "economy" } });
     expect(decisions()).toEqual([{ role_id: KNOWLEDGE_ROLE, chosen_instance_id: "acct-free", chosen_model: "free-low" }]);
-    expect(booked).toEqual([{ model: "free-low", input: 10, output: 5, jobId: "job-1", routeDecisionId: decision.id, instanceId: "acct-free", driverKind: "acct-free-driver" }]);
+    expect(booked).toEqual([{ model: "free-low", input: 10, output: 5, jobId: "job-1", routeDecisionId: decision.id, instanceId: "acct-free", driverKind: "acct-free-driver", paid: false }]);
   });
 
   it("with no free entry ready, the cheapest paid one (owner default 10)", async () => {
