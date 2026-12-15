@@ -260,6 +260,11 @@ beforeAll(async () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   // The owner admits the engines' models (model facts: price admits none).
+  // The no-login engine lists no price (a `-free` id is not one), so its
+  // models get no suggested tier: the owner admits them at economy, the
+  // cheap tier the routing tests below route within.
+  const admitted = await api("PATCH", "/api/routing/pool", { admitAll: { instanceId: "opencode", tier: "economy" } });
+  expect(admitted.status, JSON.stringify(admitted.body)).toBe(200);
   await admitOfferedModels(base);
 }, 60_000);
 
