@@ -81,6 +81,11 @@ function fakeServer(path: string, method: string, body: any): unknown {
           ...(edit.vendor !== undefined ? { vendor: edit.vendor, vendorSource: edit.vendor === null ? "engine" as const : "owner" as const } : {}) }
         : item);
     }
+    if (body.admitAll?.remember) {
+      pool.rules = [...(pool.rules ?? []), { id: `rule-${(pool.rules ?? []).length + 1}`, instanceId: body.admitAll.instanceId, priceBasis: null, priceSource: null, auth: null,
+        ...body.admitAll.remember, tier: body.admitAll.tier, createdAt: 2 }];
+    }
+    if (body.rules?.remove) pool.rules = (pool.rules ?? []).filter((rule) => !body.rules.remove.includes(rule.id));
     if (body.premiumTargetShare !== undefined) pool = { ...pool, premiumTargetShare: body.premiumTargetShare };
     if (body.leadListCap !== undefined) pool = { ...pool, leadListCap: body.leadListCap };
     pool = { ...pool, version: pool.version + 1 };
@@ -222,6 +227,35 @@ describe("Model routing settings", () => {
     expect(patches("/api/routing/pool").at(-1)).toEqual({ admitAll: { instanceId: "engine-2", tier: "economy" } });
     expect(q('[data-pool-entry="engine-2/model-offered-two"]')).not.toBeNull();
     expect(offered.isConnected).toBe(true);
+  });
+
+  it("remembers Admit all as a rule on request, says so before it saves, and lists the rules with Remove (model facts)", async () => {
+    pool.rules = [];
+    pool.entries.push(entry({ instanceId: "engine-2", model: "model-offered-free", status: "offered", tier: "economy", tierBasis: "free" }));
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    expect(q("[data-pool-rules]")!.textContent).toContain("No rules. Every new model waits here until you admit it.");
+    const two = () => q('[data-pool-offered-engine="engine-2"]')!;
+    // Every model has a tier, so Admit all needs none until a rule is remembered.
+    expect(two().querySelector('select[aria-label^="Tier for Engine Two"]')).toBeNull();
+    expect(button(two(), "Admit all from Engine Two").disabled).toBe(false);
+    await click(q<HTMLInputElement>('[data-pool-remember="engine-2"] input[type="checkbox"]')!);
+    expect(button(two(), "Admit all from Engine Two").disabled).toBe(true);
+    const scope = q<HTMLSelectElement>('[data-pool-remember="engine-2"] select')!;
+    expect(scope.value).toBe("free-listed");
+    expect(scope.getAttribute("aria-label")).toBe("Which new models from Engine Two the rule admits");
+    await choose(two().querySelector<HTMLSelectElement>('select[aria-label^="Tier for Engine Two"]')!, "economy");
+    await click(button(two(), "Admit all from Engine Two"));
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"], [role="alertdialog"]')!;
+    expect(dialog.textContent).toContain("each new model from Engine Two that the provider lists as free also joins at tier economy");
+    await click(button(dialog, "Admit"));
+    expect(patches("/api/routing/pool").at(-1)).toEqual({
+      admitAll: { instanceId: "engine-2", tier: "economy", remember: { priceBasis: "free", priceSource: "provider-listed" } },
+    });
+    const rule = q('[data-pool-rule="rule-1"]')!;
+    expect(rule.textContent).toContain("Engine Two: new models priced free, as the provider lists it, at tier economy");
+    await click(button(rule, "Remove rule"));
+    expect(patches("/api/routing/pool").at(-1)).toEqual({ rules: { remove: ["rule-1"] } });
+    expect(q("[data-pool-rule]")).toBeNull();
   });
 
   it("saves the owner's target share of premium runs, and the report shows the real share beside it (S1)", async () => {

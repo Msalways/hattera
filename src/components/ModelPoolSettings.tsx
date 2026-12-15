@@ -4,7 +4,9 @@
 // entry's vendor (A2). S1 admission: models an engine offers that are not
 // free wait below the tiers, by engine, until the owner admits them, one at a
 // time or every one of an engine at once (with a confirmation); one with no
-// known price needs the owner's tier. Every name shown (engine, model, vendor) comes from the
+// known price needs the owner's tier. Price never admits a model: "Admit
+// all" can also remember the step as an admission rule for that engine's new
+// models, and the rules are listed with Remove. Every name shown (engine, model, vendor) comes from the
 // routing and engine APIs; vendor suggestions are the vendors already in the
 // pool.
 import { useState } from "react";
@@ -13,7 +15,7 @@ import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { cn } from "@/lib/cn";
-import type { PoolEntry, PoolEntryStatus, PoolPatch, PoolResponse, PoolTierBasis } from "../../shared/routing";
+import type { PoolAdmissionRule, PoolEntry, PoolEntryStatus, PoolPatch, PoolResponse, PoolTierBasis } from "../../shared/routing";
 import { Card } from "./SettingsPrimitives";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useAppSelector, shallowEqual } from "@/state/app-store";
@@ -41,6 +43,49 @@ const BASIS_KEYS: Record<Exclude<PoolTierBasis, "owner">, LocaleKey> = {
   price: "settings.routing.pool.basis.price",
   no_price: "settings.routing.pool.basis.no_price",
 };
+
+/** What a remembered "Admit all" admits from now on: every new model of
+ * the engine, or only those its provider lists as free. */
+type RememberScope = "all" | "free-listed";
+const REMEMBER: Record<RememberScope, NonNullable<NonNullable<PoolPatch["admitAll"]>["remember"]>> = {
+  all: {},
+  "free-listed": { priceBasis: "free", priceSource: "provider-listed" },
+};
+const REMEMBER_KEYS: Record<RememberScope, LocaleKey> = {
+  all: "settings.routing.pool.rememberAll",
+  "free-listed": "settings.routing.pool.rememberFreeListed",
+};
+const REMEMBER_BODY_KEYS: Record<RememberScope, LocaleKey> = {
+  all: "settings.routing.pool.admitAllBodyRuleAll",
+  "free-listed": "settings.routing.pool.admitAllBodyRuleFreeListed",
+};
+
+const RULE_BASIS_KEYS: Record<NonNullable<PoolAdmissionRule["priceBasis"]>, LocaleKey> = {
+  free: "settings.routing.pool.rules.basis.free",
+  subscription: "settings.routing.pool.rules.basis.subscription",
+  metered: "settings.routing.pool.rules.basis.metered",
+};
+const RULE_SOURCE_KEYS: Record<NonNullable<PoolAdmissionRule["priceSource"]>, LocaleKey> = {
+  "provider-listed": "settings.routing.pool.rules.source.providerListed",
+  observed: "settings.routing.pool.rules.source.observed",
+  probed: "settings.routing.pool.rules.source.probed",
+  owner: "settings.routing.pool.rules.source.owner",
+};
+const RULE_AUTH_KEYS: Record<NonNullable<PoolAdmissionRule["auth"]>, LocaleKey> = {
+  none: "settings.routing.pool.rules.auth.none",
+  present: "settings.routing.pool.rules.auth.present",
+  missing: "settings.routing.pool.rules.auth.missing",
+};
+
+/** The facts a rule matches, in words; "every new model" when it names none. */
+function ruleFacts(rule: PoolAdmissionRule): string {
+  const facts = [
+    rule.priceBasis === null ? null : t(RULE_BASIS_KEYS[rule.priceBasis]),
+    rule.priceSource === null ? null : t(RULE_SOURCE_KEYS[rule.priceSource]),
+    rule.auth === null ? null : t(RULE_AUTH_KEYS[rule.auth]),
+  ].filter((fact): fact is string => fact !== null);
+  return facts.length ? t("settings.routing.pool.rules.matching", { facts: facts.join(", ") }) : t("settings.routing.pool.rules.any");
+}
 
 const REMOVED = "removed";
 const VENDOR_SUGGESTIONS = "pool-vendor-suggestions";
@@ -150,10 +195,11 @@ function OfferedSection({ pool, busy, label, engineName, onAdmit, onAdmitAll }: 
   label: (entry: PoolEntry) => string;
   engineName: (instanceId: string) => string;
   onAdmit: (entry: PoolEntry, tier: string) => void;
-  onAdmitAll: (instanceId: string, tier: string | undefined) => Promise<boolean>;
+  onAdmitAll: (instanceId: string, tier: string | undefined, remember: RememberScope | null) => Promise<boolean>;
 }) {
   const [confirming, setConfirming] = useState<string | null>(null);
   const [bulkTier, setBulkTier] = useState<Record<string, string>>({});
+  const [remember, setRemember] = useState<Record<string, RememberScope | null>>({});
   const groups = offeredByEngine(pool);
   if (!groups.length) return null;
   const pending = groups.find((group) => group.instanceId === confirming);
@@ -165,20 +211,38 @@ function OfferedSection({ pool, busy, label, engineName, onAdmit, onAdmitAll }: 
       {groups.map((group) => {
         const unknown = unknownIn(group.entries);
         const tier = bulkTier[group.instanceId] ?? "";
+        const scope = remember[group.instanceId] ?? null;
+        // A remembered rule admits new models at a tier, so it needs one.
+        const needsTier = unknown > 0 || scope !== null;
         return (
           <div key={group.instanceId} data-pool-offered-engine={group.instanceId} className="mt-3">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[12px] font-medium text-ink">{engineName(group.instanceId)} <span className="text-ink-secondary">({group.entries.length})</span></span>
-              {unknown > 0 && (
-                <select value={tier} disabled={busy} aria-label={t("settings.routing.pool.bulkTierLabel", { engine: engineName(group.instanceId) })}
+              {needsTier && (
+                <select value={tier} disabled={busy}
+                  aria-label={t(scope === null ? "settings.routing.pool.bulkTierLabel" : "settings.routing.pool.ruleTierLabel", { engine: engineName(group.instanceId) })}
                   onChange={(event) => setBulkTier({ ...bulkTier, [group.instanceId]: event.target.value })}
                   className="cursor-pointer rounded-lg border border-hairline/40 bg-card px-2 py-1 text-[12px] text-ink disabled:opacity-50">
-                  <option value="">{t("settings.routing.pool.pickTierUnknown")}</option>
+                  <option value="">{t(scope === null ? "settings.routing.pool.pickTierUnknown" : "settings.routing.pool.pickTier")}</option>
                   {pool.tiers.map((option) => <option key={option} value={option}>{option}</option>)}
                 </select>
               )}
-              <button type="button" disabled={busy || (unknown > 0 && !tier)} onClick={() => setConfirming(group.instanceId)}
+              <button type="button" disabled={busy || (needsTier && !tier)} onClick={() => setConfirming(group.instanceId)}
                 className="ui-button ui-button-sm rounded-lg">{t("settings.routing.pool.admitAll", { engine: engineName(group.instanceId) })}</button>
+            </div>
+            <div data-pool-remember={group.instanceId} className="mt-2 flex flex-wrap items-center gap-2 text-[12px] text-ink-secondary">
+              <label className="flex cursor-pointer items-center gap-1.5">
+                <input type="checkbox" checked={scope !== null} disabled={busy}
+                  onChange={(event) => setRemember({ ...remember, [group.instanceId]: event.target.checked ? "free-listed" : null })} />
+                {t("settings.routing.pool.remember")}
+              </label>
+              {scope !== null && (
+                <select value={scope} disabled={busy} aria-label={t("settings.routing.pool.rememberScopeLabel", { engine: engineName(group.instanceId) })}
+                  onChange={(event) => setRemember({ ...remember, [group.instanceId]: event.target.value as RememberScope })}
+                  className="cursor-pointer rounded-lg border border-hairline/40 bg-card px-2 py-1 text-[12px] text-ink disabled:opacity-50">
+                  {(Object.keys(REMEMBER_KEYS) as RememberScope[]).map((option) => <option key={option} value={option}>{t(REMEMBER_KEYS[option])}</option>)}
+                </select>
+              )}
             </div>
             <ul className="mt-2 space-y-2">
               {group.entries.map((entry) => (
@@ -191,18 +255,55 @@ function OfferedSection({ pool, busy, label, engineName, onAdmit, onAdmitAll }: 
       <ConfirmDialog
         open={pending !== undefined}
         title={t("settings.routing.pool.admitAllTitle", { count: pending?.entries.length ?? 0, engine: pending ? engineName(pending.instanceId) : "" })}
-        body={pending && unknownIn(pending.entries)
-          ? t("settings.routing.pool.admitAllBodyUnknown", { count: unknownIn(pending.entries), tier: bulkTier[pending.instanceId] ?? "" })
-          : t("settings.routing.pool.admitAllBody")}
+        body={[
+          pending && unknownIn(pending.entries)
+            ? t("settings.routing.pool.admitAllBodyUnknown", { count: unknownIn(pending.entries), tier: bulkTier[pending.instanceId] ?? "" })
+            : t("settings.routing.pool.admitAllBody"),
+          ...(pending && remember[pending.instanceId] ? [t(REMEMBER_BODY_KEYS[remember[pending.instanceId]!], {
+            engine: engineName(pending.instanceId), tier: bulkTier[pending.instanceId] ?? "",
+          })] : []),
+        ].join(" ")}
         confirmLabel={t("settings.routing.pool.admit")}
         tone="neutral"
         pending={busy}
         onCancel={() => setConfirming(null)}
         onConfirm={() => {
           if (!pending) return;
-          void onAdmitAll(pending.instanceId, unknownIn(pending.entries) ? bulkTier[pending.instanceId] : undefined).then((saved) => { if (saved) setConfirming(null); });
+          const scope = remember[pending.instanceId] ?? null;
+          const tier = unknownIn(pending.entries) || scope !== null ? bulkTier[pending.instanceId] : undefined;
+          void onAdmitAll(pending.instanceId, tier, scope).then((saved) => { if (saved) setConfirming(null); });
         }}
       />
+    </section>
+  );
+}
+
+/** The owner's admission rules, oldest first, each with Remove. Removing a
+ * rule keeps the models it admitted. */
+function AdmissionRules({ rules, busy, engineName, onRemove }: {
+  rules: PoolAdmissionRule[];
+  busy: boolean;
+  engineName: (instanceId: string) => string;
+  onRemove: (rule: PoolAdmissionRule) => void;
+}) {
+  return (
+    <section data-pool-rules aria-label={t("settings.routing.pool.rules.title")}>
+      <h4 className="text-[13px] font-medium text-ink">{t("settings.routing.pool.rules.title")}</h4>
+      <p className="mt-1 text-[12px] text-ink-secondary">{t(rules.length ? "settings.routing.pool.rules.hint" : "settings.routing.pool.rules.empty")}</p>
+      {rules.length > 0 && (
+        <ul className="mt-2 space-y-2">
+          {rules.map((rule) => (
+            <li key={rule.id} data-pool-rule={rule.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-inset px-3 py-2">
+              <span className="min-w-0 flex-1 text-[12px] text-ink">
+                {t("settings.routing.pool.rules.rule", { engine: engineName(rule.instanceId), facts: ruleFacts(rule), tier: rule.tier })}
+              </span>
+              <button type="button" disabled={busy} onClick={() => onRemove(rule)} className="ui-button ui-button-sm shrink-0 rounded-lg">
+                {t("settings.routing.pool.rules.remove")}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }
@@ -341,7 +442,10 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
         ))}
         <OfferedSection pool={pool} busy={busy} label={label} engineName={engineName}
           onAdmit={(entry, tier) => void edit(entry, { status: "in_pool", tier })}
-          onAdmitAll={(instanceId, tier) => save({ admitAll: { instanceId, ...(tier ? { tier } : {}) } })} />
+          onAdmitAll={(instanceId, tier, remember) => save({ admitAll: { instanceId, ...(tier ? { tier } : {}), ...(remember ? { remember: REMEMBER[remember] } : {}) } })} />
+        {pool.rules !== undefined && (
+          <AdmissionRules rules={pool.rules} busy={busy} engineName={engineName} onRemove={(rule) => void save({ rules: { remove: [rule.id] } })} />
+        )}
       </div>
     </Card>
   );
