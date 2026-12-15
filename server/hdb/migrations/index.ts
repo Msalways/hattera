@@ -23,6 +23,7 @@ import { migration0032LeadListCap } from "./0032_lead_list_cap.ts";
 import { migration0033PoolAdmissionRules } from "./0033_pool_admission_rules.ts";
 import { migration0034EngineEnforcement } from "./0034_engine_enforcement.ts";
 import { migration0035ModelAuthChecks } from "./0035_model_auth_checks.ts";
+import { migration0036PoolPriceChanges } from "./0036_pool_price_changes.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -46,4 +47,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0033PoolAdmissionRules,
   migration0034EngineEnforcement,
   migration0035ModelAuthChecks,
+  migration0036PoolPriceChanges,
 ];

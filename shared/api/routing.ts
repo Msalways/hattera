@@ -138,6 +138,8 @@ const poolEntry: z.ZodType<PoolEntry> = z.object({
   unavailableReason: nullable(z.string()),
   auth: nullable(modelAuth),
   authEvidence: modelAuthEvidence.optional(),
+  admittedByRule: nullable(z.string()),
+  priceChange: nullable(z.object({ from: z.literal("free"), to: z.enum(["metered", "subscription", "unknown", "gone"]), at: z.number() })),
 });
 const poolAdmissionRule: z.ZodType<PoolAdmissionRule> = z.object({
   id: z.string(),

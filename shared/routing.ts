@@ -219,6 +219,24 @@ export interface PoolEntry extends PoolKey {
    * page. Absent where nothing reads it (the router's own view), and when
    * `auth` is null. */
   authEvidence?: ModelAuthEvidence;
+  /** The owner's admission rule that put the entry in the pool; null when
+   * the owner admitted it by hand (or before rules were recorded). While
+   * that rule exists, the entry goes back to `offered` once the rule no
+   * longer matches the model. */
+  admittedByRule: string | null;
+  /** An entry the owner admitted by hand whose price left free: what it
+   * became and when, until the owner acts on the entry (tier or status) or
+   * it is listed free again. Null when nothing changed. */
+  priceChange: PoolPriceChange | null;
+}
+
+/** What a price that was free became: another basis, `unknown` (nobody
+ * lists it free any more, or the listing is too old), or `gone` (its
+ * catalog no longer offers the model). */
+export interface PoolPriceChange {
+  from: "free";
+  to: "metered" | "subscription" | "unknown" | "gone";
+  at: number;
 }
 
 // ── Sign-in checks (model facts, rule 3) ──

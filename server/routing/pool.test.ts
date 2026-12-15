@@ -50,6 +50,10 @@ const fixture = () => [
 ];
 
 const key = (instanceId: string, model: string) => ({ instanceId, model, variant: "" });
+/** A row from before migration 0036, as it reads after: every column kept,
+ * the price-change columns at their defaults (no rule named, not yet seen
+ * free, no notice). */
+const withPriceColumns = (rows: readonly object[]) => rows.map((row) => ({ ...row, admitted_by_rule: null, listed_free: 0, price_change: null, price_change_at: null }));
 
 describe("model pool (P1-05)", () => {
   it("lists every model of every ready engine as offered; price never admits one, a free model only gets the cheapest tier suggested (model facts)", () => {
@@ -152,7 +156,7 @@ describe("model pool (P1-05)", () => {
     old.close();
     const hdb = openHdb({ dataDir, appVersion: "9.9.9" });
     opened.push(hdb);
-    expect(hdb.db.prepare("SELECT * FROM pool_entries ORDER BY model").all()).toEqual(before);
+    expect(hdb.db.prepare("SELECT * FROM pool_entries ORDER BY model").all()).toEqual(withPriceColumns(before));
     expect(hdb.db.prepare("SELECT model, status, tier FROM pool_entries ORDER BY model").all()).toEqual([
       { model: "a-one", status: "in_pool", tier: "standard" }, { model: "a-two", status: "removed_by_owner", tier: "standard" }, { model: "n-one", status: "in_pool", tier: "economy" },
     ]);
@@ -444,10 +448,113 @@ describe("pool admission rules (model facts)", () => {
     old.close();
     const hdb = openHdb({ dataDir, appVersion: "9.9.9" });
     opened.push(hdb);
-    expect(hdb.db.prepare("SELECT * FROM pool_entries").all()).toEqual(before);
+    expect(hdb.db.prepare("SELECT * FROM pool_entries").all()).toEqual(withPriceColumns(before));
     const pool = createPoolStore(hdb);
     expect(pool.rules()).toEqual([]);
     pool.sync([engine("no-login", [{ id: "n-one", price: free }])]);
     expect(pool.get(key("no-login", "n-one"))).toMatchObject({ status: "in_pool", tier: "economy" });
+  });
+});
+
+// Prices over time (migration 0036): a beta offered free for a while turns
+// paid or leaves its catalog. A rule's admission lasts while the rule
+// matches; the owner's own admission stays, and says what changed.
+describe("pool entries follow price changes (model facts)", () => {
+  const HOUR = 60 * 60 * 1000;
+  let clock = Date.UTC(2026, 11, 15);
+  const openPoolAt = () => {
+    const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-pool-prices-")), appVersion: "9.9.9" });
+    opened.push(hdb);
+    return createPoolStore(hdb, () => clock);
+  };
+  const listedFree = (asOf?: number): ModelPrice => ({ basis: "free", source: "provider-listed", ...(asOf === undefined ? {} : { asOf }) });
+  const metered: ModelPrice = { basis: "metered", usdPerMTok: { input: 1, output: 2 }, source: "provider-listed" };
+  const freeRule = { instanceId: "api", priceBasis: "free" as const, priceSource: "provider-listed" as const, tier: "economy" };
+
+  it("admits a free model by rule, and sends it back to offered when it turns paid; free again, the rule admits it again", () => {
+    const pool = openPoolAt();
+    pool.patch({ rules: { add: [freeRule] } });
+    const [rule] = pool.rules();
+    pool.sync([engine("api", [{ id: "beta", price: listedFree() }])]);
+    expect(pool.get(key("api", "beta"))).toMatchObject({ status: "in_pool", tier: "economy", admittedByRule: rule!.id, priceChange: null });
+    const before = pool.version();
+    const paid = pool.sync([engine("api", [{ id: "beta", price: metered }])]);
+    expect(paid.demoted).toEqual([key("api", "beta")]);
+    expect(pool.version()).toBe(before + 1);
+    expect(pool.get(key("api", "beta"))).toMatchObject({ status: "offered", admittedByRule: null, tierSource: "suggested", tierBasis: "price", priceChange: null });
+    pool.sync([engine("api", [{ id: "beta", price: listedFree() }])]);
+    expect(pool.get(key("api", "beta"))).toMatchObject({ status: "in_pool", tier: "economy", admittedByRule: rule!.id });
+  });
+
+  it("keeps a model the owner admitted by hand when it turns paid, and marks the change until the owner acts on it", () => {
+    const pool = openPoolAt();
+    pool.sync([engine("api", [{ id: "beta", price: listedFree() }, { id: "kept", price: listedFree() }])]);
+    pool.patch({ entries: [{ instanceId: "api", model: "beta", status: "in_pool" }, { instanceId: "api", model: "kept", status: "in_pool" }] });
+    clock += HOUR;
+    const paid = pool.sync([engine("api", [{ id: "beta", price: metered }, { id: "kept", price: { basis: "subscription", source: "provider-listed" } }])]);
+    expect(paid.demoted).toEqual([]);
+    expect(pool.get(key("api", "beta"))).toMatchObject({ status: "in_pool", admittedByRule: null, priceChange: { from: "free", to: "metered", at: clock } });
+    expect(pool.get(key("api", "kept"))).toMatchObject({ status: "in_pool", priceChange: { from: "free", to: "subscription", at: clock } });
+    // A later sync keeps the notice; the owner's tier edit clears it.
+    pool.sync([engine("api", [{ id: "beta", price: metered }, { id: "kept", price: { basis: "subscription", source: "provider-listed" } }])]);
+    expect(pool.get(key("api", "beta"))?.priceChange).toMatchObject({ to: "metered" });
+    pool.patch({ entries: [{ instanceId: "api", model: "beta", tier: "standard" }] });
+    expect(pool.get(key("api", "beta"))).toMatchObject({ status: "in_pool", tier: "standard", priceChange: null });
+    // Free again: the notice goes, nothing was lost.
+    pool.sync([engine("api", [{ id: "beta", price: metered }, { id: "kept", price: listedFree() }])]);
+    expect(pool.get(key("api", "kept"))).toMatchObject({ status: "in_pool", priceChange: null });
+  });
+
+  it("treats a free price older than a day as unknown: a rule's entry goes back to offered, a hand-admitted one is marked", () => {
+    const pool = openPoolAt();
+    pool.patch({ rules: { add: [freeRule] } });
+    const catalogAt = clock;
+    const engines = () => [engine("api", [{ id: "by-rule", price: listedFree(catalogAt) }, { id: "by-hand", price: listedFree(catalogAt) }])];
+    pool.sync([engine("api", [{ id: "by-hand", price: listedFree(catalogAt) }])]);
+    pool.patch({ entries: [{ instanceId: "api", model: "by-hand", status: "in_pool" }] });
+    pool.sync(engines());
+    expect(pool.get(key("api", "by-rule"))).toMatchObject({ status: "in_pool" });
+    clock = catalogAt + 23 * HOUR;
+    expect(pool.sync(engines()).demoted).toEqual([]);
+    clock = catalogAt + 25 * HOUR;
+    expect(pool.sync(engines()).demoted).toEqual([key("api", "by-rule")]);
+    expect(pool.get(key("api", "by-rule"))).toMatchObject({ status: "offered", tier: null, tierBasis: "no_price" });
+    expect(pool.get(key("api", "by-hand"))).toMatchObject({ status: "in_pool", priceChange: { from: "free", to: "unknown", at: clock } });
+  });
+
+  it("sends a rule's entry back to offered when its catalog drops the model, marks a hand-admitted one gone, and leaves both alone while the engine lists nothing", () => {
+    const pool = openPoolAt();
+    pool.patch({ rules: { add: [freeRule] } });
+    pool.sync([engine("api", [{ id: "by-hand", price: listedFree() }])]);
+    pool.patch({ entries: [{ instanceId: "api", model: "by-hand", status: "in_pool" }] });
+    pool.sync([engine("api", [{ id: "by-rule", price: listedFree() }, { id: "by-hand", price: listedFree() }])]);
+    // An engine that has not listed its catalog (or is not ready) says nothing.
+    expect(pool.sync([engine("api", [])]).demoted).toEqual([]);
+    expect(pool.sync([engine("api", [{ id: "other" }], signedOut)]).demoted).toEqual([]);
+    expect(pool.get(key("api", "by-rule"))).toMatchObject({ status: "in_pool" });
+    expect(pool.get(key("api", "by-hand"))).toMatchObject({ priceChange: null });
+    const gone = pool.sync([engine("api", [{ id: "other" }])]);
+    expect(gone.demoted).toEqual([key("api", "by-rule")]);
+    expect(pool.get(key("api", "by-rule"))).toMatchObject({ status: "offered", admittedByRule: null });
+    expect(pool.get(key("api", "by-hand"))).toMatchObject({ status: "in_pool", priceChange: { from: "free", to: "gone" } });
+  });
+
+  it("admits a new free model on the next refresh through the owner's rule", () => {
+    const pool = openPoolAt();
+    pool.patch({ rules: { add: [freeRule] } });
+    pool.sync([engine("api", [{ id: "old", price: metered }])]);
+    const later = pool.sync([engine("api", [{ id: "old", price: metered }, { id: "new-beta", price: listedFree(clock) }])]);
+    expect(later.added).toEqual([key("api", "new-beta")]);
+    expect(pool.get(key("api", "new-beta"))).toMatchObject({ status: "in_pool", tier: "economy", addedReason: "catalog_new", admittedByRule: pool.rules()[0]!.id });
+    expect(pool.get(key("api", "old"))).toMatchObject({ status: "offered" });
+  });
+
+  it("keeps an entry whose rule the owner removed, as their own: a price change marks it instead", () => {
+    const pool = openPoolAt();
+    pool.patch({ rules: { add: [freeRule] } });
+    pool.sync([engine("api", [{ id: "beta", price: listedFree() }])]);
+    pool.patch({ rules: { remove: [pool.rules()[0]!.id] } });
+    expect(pool.sync([engine("api", [{ id: "beta", price: metered }])]).demoted).toEqual([]);
+    expect(pool.get(key("api", "beta"))).toMatchObject({ status: "in_pool", priceChange: { from: "free", to: "metered" } });
   });
 });

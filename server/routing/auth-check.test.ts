@@ -192,7 +192,7 @@ describe("sign-in checks clear and refuse a model", () => {
     store.record(key("b"), check("error", 25));
     const seen = observedAuth([run("a", 10, "failed", "auth"), run("b", 12, "failed", "auth")], store.list());
     const entry = (model: string): PoolEntry => ({ instanceId: "acct", model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", tierSource: "owner",
-      tierBasis: "owner", check: false, status: "in_pool", place: "host", addedAt: 0, addedReason: "seed", updatedAt: 0, available: true, unavailableReason: null, auth: UNKNOWN_AUTH });
+      tierBasis: "owner", check: false, status: "in_pool", place: "host", addedAt: 0, addedReason: "seed", updatedAt: 0, available: true, unavailableReason: null, auth: UNKNOWN_AUTH, admittedByRule: null, priceChange: null });
     const pool: PoolResponse = { version: 1, tiers: ["standard"], entries: [entry("a"), entry("b"), entry("c"), { ...entry("d"), auth: null }] };
     const shown = withObservedAuth(pool, seen, (model) => ({ lastCheck: store.get(model)?.last ?? null, checking: model.model === "a" })).entries;
     expect(shown.map((listed) => listed.authEvidence)).toEqual([
