@@ -1,8 +1,10 @@
 import { track } from "@/lib/analytics";
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
-import { ArrowUp, BookOpen, Clock, Mic, Paperclip, Sparkles, Square, Target, Users, X } from "lucide-react";
+import { ArrowUp, BookOpen, Clock, Mic, Paperclip, Sparkles, Square, Target, Users, X, Zap } from "lucide-react";
 import { useStore, visibleMessages, currentTaskBot, type Bot, type Group, type Message } from "@/state/store";
 import { sendAwaitingTurn } from "@/lib/turn-tail";
+import { request } from "@/lib/api";
+import { botRoutes } from "../../shared/api/bots";
 import { cn } from "@/lib/cn";
 import { useMenuMotion } from "./MenuMotion";
 import { activeLocale, t } from "@/lib/i18n";
@@ -82,6 +84,7 @@ import {
   replaceComposerSlashTrigger,
   skillSlashCommands,
   slashCommandMatches,
+  type ComposerSlashActionId,
   type ComposerSlashCommand,
 } from "@/lib/composer-commands";
 import { useSlashSkills } from "@/lib/use-slash-skills";
@@ -390,9 +393,16 @@ export function Composer({
       label: "/setup",
       description: t("composer.command.setupDesc"),
     });
+    // Actions that run at once, for a 1:1 chat (C13)
+    if (!group && bot) {
+      available.push({ kind: "action", id: "new", label: "/new", aliases: ["clear"], description: t("composer.command.newDesc") });
+      if (!busy) available.push({ kind: "action", id: "compact", label: "/compact", description: t("composer.command.compactDesc") });
+      if (!remoteClient) available.push({ kind: "action", id: "model", label: "/model", description: t("composer.command.modelDesc") });
+      if (stoppable && !locked) available.push({ kind: "action", id: "stop", label: "/stop", description: t("composer.command.stopDesc") });
+    }
     available.push(...skillSlashCommands(slashSkills));
     return available.filter((command) => slashCommandMatches(command, slash.query));
-  }, [slash, dismissedSlashAt, group, members, bot, state.config, state.instances, locale, slashSkills]);
+  }, [slash, dismissedSlashAt, group, members, bot, state.config, state.instances, locale, slashSkills, busy, stoppable, locked, remoteClient]);
   const commandPickerOpen = commandCandidates.length > 0;
 
   // Tag another bot; the agent reaches it via ask_bot.
@@ -459,6 +469,15 @@ export function Composer({
 
   const pickCommand = (command: ComposerSlashCommand | undefined) => {
     if (!slash || !command) return;
+    if (command.kind === "action") {
+      // the typed "/…" was only the way to the action: it goes, the rest stays
+      const rest = replaceComposerSlashTrigger(text, slash, "");
+      editText(rest.text.trimStart());
+      setCaret(0);
+      setDismissedSlashAt(slash.start);
+      runSlashAction(command.id);
+      return;
+    }
     const replacement = command.kind === "skill" ? `${command.label} `
       : command.id === "learn" ? "/learn " : command.id === "setup" ? "/setup " : "";
     const next = replaceComposerSlashTrigger(text, slash, replacement);
@@ -470,6 +489,17 @@ export function Composer({
       inputRef.current?.focus();
       inputRef.current?.setSelectionRange(next.caret, next.caret);
     });
+  };
+
+  const runSlashAction = (id: ComposerSlashActionId) => {
+    if (!bot) return;
+    if (id === "new") dispatch({ type: "newTask", botId: bot.id });
+    else if (id === "stop") interruptTurn();
+    else if (id === "model") dispatch({ type: "togglePanel", open: true, tab: "details" });
+    else {
+      void request(botRoutes.compact, { params: { botId: bot.id }, body: { threadId } })
+        .catch((cause) => dispatch({ type: "error", message: cause instanceof Error ? cause.message : String(cause) }));
+    }
   };
 
   // Busy sends are owned by the harness immediately for both channels and
@@ -929,6 +959,8 @@ export function Composer({
                 <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-accent/10 text-accent">
                   {command.kind === "skill" ? (
                     <Sparkles size={15} aria-hidden="true" />
+                  ) : command.kind === "action" ? (
+                    <Zap size={15} aria-hidden="true" />
                   ) : command.id === "goal" ? (
                     <Target size={15} aria-hidden="true" />
                   ) : (
