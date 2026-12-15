@@ -90,28 +90,56 @@ const isFactSource = (value: unknown): value is FactSource => FACT_SOURCES.inclu
  * Price only orders candidates; it never grants sign-in, pool membership or
  * writing. */
 export type ModelPrice =
-  | { basis: "free" | "subscription" | "metered"; usdPerMTok?: { input: number; output: number }; source: FactSourceOrUnknown }
+  | {
+    basis: "free" | "subscription" | "metered";
+    usdPerMTok?: { input: number; output: number };
+    source: FactSourceOrUnknown;
+    /** When the source last said so (epoch ms), when it dates its data:
+     * a provider's catalog file carries the time it was fetched. A dated
+     * `free` older than FREE_PRICE_MAX_AGE_MS reads as unknown. */
+    asOf?: number;
+  }
   | { basis: "unknown"; source: "unknown" };
 export type ModelPriceBasis = ModelPrice["basis"];
 export const UNKNOWN_PRICE: ModelPrice = Object.freeze({ basis: "unknown", source: "unknown" }) as ModelPrice;
 
 const PRICE_BASES: readonly ModelPriceBasis[] = ["free", "subscription", "metered"];
 
+/** How long a dated `free` stays free: 24 hours. Providers offer a model
+ * free for a while (a beta) and then charge for it or drop it, and their
+ * catalogs say so on their next refresh. OpenCode refreshes its catalog
+ * file when it starts and hourly while it runs, and Hattera starts it on
+ * every catalog refresh, so a healthy install's data is about an hour old;
+ * 24 hours (Hattera's own models.dev window, CATALOG_MAX_AGE_MS) allows for
+ * a day offline while an expired beta cannot keep counting as free on old
+ * data. Only `free` expires: it is the one basis that admits a model to
+ * free-first routing and to owner rules on price alone, so it is the one
+ * whose staleness can bill. */
+export const FREE_PRICE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
 /** A stored or reported price, read strictly: a known basis keeps its
  * source only when the source is one of FACT_SOURCES, so a record from
  * before sources (or with a source nobody defined) reads as `unknown`
- * sourced. Anything that is not a price at all reads as UNKNOWN_PRICE. */
-export function modelPriceOf(value: unknown): ModelPrice {
+ * sourced. A `free` whose source dated it more than FREE_PRICE_MAX_AGE_MS
+ * before `now` (or that far ahead of it) reads as UNKNOWN_PRICE: the provider has
+ * not said it lately. Anything that is not a price at all reads as
+ * UNKNOWN_PRICE. */
+export function modelPriceOf(value: unknown, now: number = Date.now()): ModelPrice {
   if (!value || typeof value !== "object") return UNKNOWN_PRICE;
-  const raw = value as { basis?: unknown; usdPerMTok?: unknown; source?: unknown };
+  const raw = value as { basis?: unknown; usdPerMTok?: unknown; source?: unknown; asOf?: unknown };
   if (!PRICE_BASES.includes(raw.basis as ModelPriceBasis)) return UNKNOWN_PRICE;
   const basis = raw.basis as Exclude<ModelPriceBasis, "unknown">;
   const source: FactSourceOrUnknown = isFactSource(raw.source) ? raw.source : "unknown";
+  const asOf = typeof raw.asOf === "number" && Number.isFinite(raw.asOf) ? raw.asOf : undefined;
+  if (basis === "free" && asOf !== undefined && (now - asOf > FREE_PRICE_MAX_AGE_MS || asOf - now > FREE_PRICE_MAX_AGE_MS)) return UNKNOWN_PRICE;
   const vector = raw.usdPerMTok as { input?: unknown; output?: unknown } | undefined;
   const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
-  return vector && finite(vector.input) && finite(vector.output)
-    ? { basis, usdPerMTok: { input: vector.input, output: vector.output }, source }
-    : { basis, source };
+  return {
+    basis,
+    ...(vector && finite(vector.input) && finite(vector.output) ? { usdPerMTok: { input: vector.input, output: vector.output } } : {}),
+    source,
+    ...(asOf !== undefined ? { asOf } : {}),
+  };
 }
 
 /** Whether one model can run without a sign-in, per model and from

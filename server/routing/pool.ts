@@ -168,15 +168,15 @@ function toEntry(row: EntryRow): Omit<PoolEntry, "available" | "unavailableReaso
  * only. Metered models with a price are ranked by input plus output price
  * and spread evenly over the tiers (thirds with three tiers); a model with
  * no known price gets none. */
-export function suggestTiers(options: readonly { key: string; option: CatalogOption }[], tiers: readonly string[]): Map<string, Suggestion> {
+export function suggestTiers(options: readonly { key: string; option: CatalogOption }[], tiers: readonly string[], now: number = Date.now()): Map<string, Suggestion> {
   if (!tiers.length) throw new Error("The pool needs at least one tier.");
   const lowest = tiers[0]!;
   const suggestions = new Map<string, Suggestion>();
   const priced: { key: string; cost: number }[] = [];
   for (const { key, option } of options) {
-    const price = option.price;
-    if (price?.basis === "free") suggestions.set(key, { tier: lowest, basis: "free" });
-    else if (price?.basis === "metered" && price.usdPerMTok) priced.push({ key, cost: price.usdPerMTok.input + price.usdPerMTok.output });
+    const price = modelPriceOf(option.price, now);
+    if (price.basis === "free") suggestions.set(key, { tier: lowest, basis: "free" });
+    else if (price.basis === "metered" && price.usdPerMTok) priced.push({ key, cost: price.usdPerMTok.input + price.usdPerMTok.output });
     else suggestions.set(key, { tier: null, basis: "no_price" });
   }
   priced.sort((a, b) => a.cost - b.cost || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -206,9 +206,9 @@ function toRule(row: RuleRow): PoolAdmissionRule {
  * not report never matches, and neither does one whose source is unknown
  * (a stored fact from before sources): it is never trusted to admit. Only
  * generic facts are read, never the model's id or a provider's name. */
-export function ruleMatches(rule: PoolAdmissionRule, instanceId: string, option: Pick<CatalogOption, "price" | "auth">): boolean {
+export function ruleMatches(rule: PoolAdmissionRule, instanceId: string, option: Pick<CatalogOption, "price" | "auth">, now: number = Date.now()): boolean {
   if (rule.instanceId !== instanceId) return false;
-  const price = modelPriceOf(option.price);
+  const price = modelPriceOf(option.price, now);
   if ((rule.priceBasis !== null || rule.priceSource !== null) && price.source === "unknown") return false;
   if (rule.priceBasis !== null && price.basis !== rule.priceBasis) return false;
   if (rule.priceSource !== null && price.source !== rule.priceSource) return false;
@@ -332,9 +332,9 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         const at = now();
         const current = tiers();
         const found = offered(engines, context);
-        const suggested = suggestTiers(found, current);
+        const suggested = suggestTiers(found, current, at);
         const admissionRules = rules();
-        const ruleFor = (instanceId: string, option: CatalogOption) => admissionRules.find((rule) => ruleMatches(rule, instanceId, option)) ?? null;
+        const ruleFor = (instanceId: string, option: CatalogOption) => admissionRules.find((rule) => ruleMatches(rule, instanceId, option, at)) ?? null;
         const known = new Map(rows().map((entry) => [keyOf(entry.instance_id, entry.model, entry.variant), entry]));
         // An entry the v1 import added does not count as the engine's seed.
         const seededInstances = new Set([...known.values()].filter((entry) => entry.added_reason !== "migration").map((entry) => entry.instance_id));

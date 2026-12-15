@@ -3,7 +3,7 @@
 // clears it, and the router's needs-auth reads that per-model fact.
 import { describe, expect, it } from "vitest";
 
-import { UNKNOWN_AUTH, modelAuthOf, modelPriceOf, type ModelAuth, type PoolEntry, type PoolResponse } from "../../shared/routing.ts";
+import { UNKNOWN_AUTH, UNKNOWN_PRICE, modelAuthOf, modelPriceOf, type ModelAuth, type PoolEntry, type PoolResponse } from "../../shared/routing.ts";
 import { effectiveModelAuth, observedAuth, withObservedAuth } from "./model-auth.ts";
 import { catalogModelFacts } from "./router.ts";
 import type { Run } from "./runs.ts";
@@ -61,6 +61,18 @@ describe("stored facts from before sources", () => {
       .toEqual({ basis: "metered", usdPerMTok: { input: 1, output: 2 }, source: "provider-listed" });
     expect(modelPriceOf(undefined)).toEqual({ basis: "unknown", source: "unknown" });
     expect(modelPriceOf({ basis: "unknown", source: "owner" })).toEqual({ basis: "unknown", source: "unknown" });
+  });
+
+  it("a dated free price older than a day reads unknown; other bases and undated prices keep", () => {
+    const now = Date.UTC(2026, 11, 15);
+    const hours = (n: number) => n * 60 * 60 * 1000;
+    expect(modelPriceOf({ basis: "free", source: "provider-listed", asOf: now - hours(23) }, now))
+      .toEqual({ basis: "free", source: "provider-listed", asOf: now - hours(23) });
+    expect(modelPriceOf({ basis: "free", source: "provider-listed", asOf: now - hours(25) }, now)).toEqual(UNKNOWN_PRICE);
+    expect(modelPriceOf({ basis: "free", source: "provider-listed", asOf: now + hours(25) }, now)).toEqual(UNKNOWN_PRICE);
+    expect(modelPriceOf({ basis: "metered", source: "provider-listed", asOf: now - hours(100) }, now))
+      .toEqual({ basis: "metered", source: "provider-listed", asOf: now - hours(100) });
+    expect(modelPriceOf({ basis: "free", source: "provider-listed" }, now)).toEqual({ basis: "free", source: "provider-listed" });
     expect(modelAuthOf("none")).toEqual({ value: "none", source: "unknown" });
     expect(modelAuthOf({ value: "present", source: "probed" })).toEqual({ value: "present", source: "probed" });
     expect(modelAuthOf({ value: "unknown", source: "owner" })).toEqual(UNKNOWN_AUTH);
