@@ -112,7 +112,7 @@ export function modelAuthOf(value: unknown): ModelAuth | null {
 export type PoolTierBasis = "free" | "price" | "no_price" | "owner";
 export type PoolTierSource = "suggested" | "owner";
 /** `offered`: the engine offers the model, but it is not in the pool until
- * the owner admits it (only free models join on their own). */
+ * the owner admits it. Price never admits a model on its own. */
 export type PoolEntryStatus = "in_pool" | "offered" | "removed_by_owner";
 export type PoolAddedReason = "seed" | "catalog_new" | "migration";
 /** Who set an entry's vendor: the engine's catalog (refreshed on every

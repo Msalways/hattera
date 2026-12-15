@@ -6,11 +6,10 @@
 // - A sync lists each model a ready engine offers that the pool has never
 //   seen: `seed` for an engine with no entries yet, `catalog_new` for a new
 //   model of a known engine. An entry the owner removed stays removed.
-// - Admission (S1 routing): only a free model joins the pool on its own. A
-//   priced model, or one whose price nobody reports, is `offered` until the
-//   owner admits it, one by one or every offered model of an engine at once.
-//   An offered model that becomes free is admitted on the next sync.
-//   Migration 0030 kept every entry an install had before this rule.
+// - Admission (model facts): price never decides trust. Every new model is
+//   `offered` until the owner admits it, one by one or every offered model
+//   of an engine at once. Price only suggests a tier. Migration 0030 kept
+//   every entry an install had before this rule.
 // - Nothing is ever deleted. A model that leaves its catalog, or whose
 //   engine stops being ready, stays in the pool and reads as unavailable.
 // - A suggested tier comes from catalog data only (ModelPrice), never from a
@@ -68,8 +67,8 @@ export interface PoolSyncResult {
 }
 
 export interface PoolStore {
-  /** Lists new models from every ready engine (free ones in the pool,
-   * others offered) and refreshes suggested tiers. Call it whenever catalogs
+  /** Lists new models from every ready engine as offered and refreshes
+   * suggested tiers. Call it whenever catalogs
    * may have changed. */
   sync(engines: readonly SelectableInstance[], context?: PoolContext): PoolSyncResult;
   /** Every entry, with whether it can run now on `engines`. */
@@ -252,11 +251,11 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           const entry = known.get(key);
           const vendor = option.vendor?.trim() || null;
           if (!entry) {
-            // Only a free model joins on its own; the owner admits the rest.
-            const status: PoolEntryStatus = suggestion.basis === "free" ? "in_pool" : "offered";
+            // Every new model is offered; only the owner puts it in the pool.
+            // Price only suggests a tier.
             db.prepare(`INSERT INTO pool_entries (instance_id, model, variant, vendor, tier, tier_source, tier_basis, status, place,
-              added_at, added_reason, updated_at) VALUES (?, ?, '', ?, ?, 'suggested', ?, ?, ?, ?, ?, ?)`).run(
-              instanceId, option.id, vendor, suggestion.tier, suggestion.basis, status, HOST_PLACE, at,
+              added_at, added_reason, updated_at) VALUES (?, ?, '', ?, ?, 'suggested', ?, 'offered', ?, ?, ?, ?)`).run(
+              instanceId, option.id, vendor, suggestion.tier, suggestion.basis, HOST_PLACE, at,
               seededInstances.has(instanceId) ? "catalog_new" : "seed", at,
             );
             known.set(key, row({ instanceId, model: option.id, variant: "" })!);
@@ -267,19 +266,16 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           // only a price moves it.
           const tier = suggestion.tier ?? (entry.status === "in_pool" ? entry.tier : null);
           const retier = entry.tier_source === "suggested" && (entry.tier !== tier || entry.tier_basis !== suggestion.basis);
-          // An offered model that became free joins the pool on its own.
-          const admit = entry.status === "offered" && suggestion.basis === "free";
-          if (retier || admit) retiered.push({ instanceId, model: option.id, variant: "" });
+          if (retier) retiered.push({ instanceId, model: option.id, variant: "" });
           // The engine's vendor follows its catalog, also back to unknown;
           // the owner's is never touched.
           const revendor = entry.vendor_source === "engine" && vendor !== entry.vendor;
           if (revendor) revendored = true;
-          if (retier || revendor || admit) {
+          if (retier || revendor) {
             db.prepare(`UPDATE pool_entries SET tier = CASE WHEN tier_source = 'suggested' THEN ? ELSE tier END,
               tier_basis = CASE WHEN tier_source = 'suggested' THEN ? ELSE tier_basis END,
-              status = CASE WHEN ? THEN 'in_pool' ELSE status END,
               vendor = CASE WHEN vendor_source = 'engine' THEN ? ELSE vendor END, updated_at = ?
-              WHERE instance_id = ? AND model = ? AND variant = ''`).run(tier, suggestion.basis, admit ? 1 : 0, vendor, at, instanceId, option.id);
+              WHERE instance_id = ? AND model = ? AND variant = ''`).run(tier, suggestion.basis, vendor, at, instanceId, option.id);
           }
         }
         if (added.length || retiered.length || revendored) bump(at);

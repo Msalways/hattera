@@ -929,7 +929,7 @@
   "settings.routing.pool.thisComputer": "This computer",
   "settings.routing.pool.needsAuth": "Needs a key or sign-in",
   "settings.routing.pool.offeredTitle": "Available, not in the pool",
-  "settings.routing.pool.offeredHint": "Your engines offer these models, but the lead does not use them until you admit them. Free models join on their own.",
+  "settings.routing.pool.offeredHint": "Your engines offer these models, but the lead does not use them until you admit them. Price never admits a model on its own.",
   "settings.routing.pool.priceUnknown": "Price unknown",
   "settings.routing.pool.priceTier": "Priced, suggested tier {tier}",
   "settings.routing.pool.pickTier": "Pick a tier",

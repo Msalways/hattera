@@ -259,7 +259,7 @@ beforeAll(async () => {
     if (Date.now() > seeded) throw new Error(`the pool never held all three engines: ${JSON.stringify(await pool())}`);
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  // The owner admits the engines' models that are not free (S1 admission).
+  // The owner admits the engines' models (model facts: price admits none).
   await admitOfferedModels(base);
 }, 60_000);
 

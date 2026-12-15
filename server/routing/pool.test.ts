@@ -52,7 +52,7 @@ const fixture = () => [
 const key = (instanceId: string, model: string) => ({ instanceId, model, variant: "" });
 
 describe("model pool (P1-05)", () => {
-  it("lists every model of every ready engine; only free models join the pool on their own, at the cheapest tier (S1 admission rule)", () => {
+  it("lists every model of every ready engine as offered; price never admits one, a free model only gets the cheapest tier suggested (model facts)", () => {
     const { pool } = openPool();
     const engines = fixture();
     const result = pool.sync(engines);
@@ -62,7 +62,7 @@ describe("model pool (P1-05)", () => {
     expect(version).toBe(1);
     expect(entries).toHaveLength(7);
     for (const entry of entries.filter((candidate) => candidate.instanceId === "no-login")) {
-      expect(entry).toMatchObject({ tier: "economy", tierSource: "suggested", tierBasis: "free", check: false, status: "in_pool", addedReason: "seed", available: true, place: "host" });
+      expect(entry).toMatchObject({ tier: "economy", tierSource: "suggested", tierBasis: "free", check: false, status: "offered", addedReason: "seed", available: true, place: "host" });
     }
     // No price at all: offered to the owner, with no tier. An unknown price
     // is never placed in a tier by default.
@@ -98,7 +98,7 @@ describe("model pool (P1-05)", () => {
     pool.sync(engines);
     pool.patch({ entries: [{ instanceId: "api", model: "unpriced-2", status: "removed_by_owner" }] });
     expect(() => pool.patch({ admitAll: { instanceId: "api" } })).toThrow(/1 of them have no known price/);
-    expect(pool.list(engines).entries.filter((entry) => entry.status === "in_pool").map((entry) => entry.model)).toEqual(["free-one"]);
+    expect(pool.list(engines).entries.filter((entry) => entry.status === "in_pool").map((entry) => entry.model)).toEqual([]);
     expect(() => pool.patch({ admitAll: { instanceId: "api", tier: "gold" } })).toThrow(/gold is not a tier/);
     expect(() => pool.patch({ admitAll: { instanceId: "nobody", tier: "standard" } })).toThrow(/no model of nobody is waiting/);
     const before = pool.version();
@@ -130,12 +130,12 @@ describe("model pool (P1-05)", () => {
     for (const cap of [0, 51, 2.5]) expect(() => pool.patch({ leadListCap: cap })).toThrow(/1 to 50/);
   });
 
-  it("admits an offered model on its own once its catalog says it is free", () => {
+  it("keeps an offered model offered when its catalog later says it is free: price only suggests the tier", () => {
     const { pool } = openPool();
     pool.sync([engine("api", ["later-free"])]);
-    expect(pool.get(key("api", "later-free"))).toMatchObject({ status: "offered" });
+    expect(pool.get(key("api", "later-free"))).toMatchObject({ status: "offered", tier: null });
     pool.sync([engine("api", [{ id: "later-free", price: free }])]);
-    expect(pool.get(key("api", "later-free"))).toMatchObject({ status: "in_pool", tier: "economy", tierBasis: "free" });
+    expect(pool.get(key("api", "later-free"))).toMatchObject({ status: "offered", tier: "economy", tierBasis: "free" });
   });
 
   it("keeps every entry of an existing install as it was across the admission migration; models found later follow the rule", () => {
@@ -160,7 +160,9 @@ describe("model pool (P1-05)", () => {
     pool.sync([engine("account-a", ["a-one", "a-two", "a-three"]), engine("no-login", [{ id: "n-one", price: free }, { id: "n-two", price: free }])]);
     expect(pool.get(key("account-a", "a-one"))).toMatchObject({ status: "in_pool", tier: "standard" });
     expect(pool.get(key("account-a", "a-three"))).toMatchObject({ status: "offered", tier: null, addedReason: "catalog_new" });
-    expect(pool.get(key("no-login", "n-two"))).toMatchObject({ status: "in_pool", tier: "economy" });
+    // A free model found later waits for the owner like any other.
+    expect(pool.get(key("no-login", "n-two"))).toMatchObject({ status: "offered", tier: "economy" });
+    expect(pool.get(key("no-login", "n-one"))).toMatchObject({ status: "in_pool", tier: "economy" });
   });
 
   it("says per entry whether its model needs a key or sign-in, as the engine's catalog does (S1 routing)", () => {

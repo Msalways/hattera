@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "../testing/cleanup.ts";
+import { admitOfferedModels } from "../testing/pool-admission.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import type { PoolResponse, RolesResponse } from "../../shared/routing.ts";
 
@@ -92,6 +93,8 @@ posixOnly("GET/PATCH /api/routing/roles (fake no-login engine)", () => {
     expect((await api("PATCH", "/api/routing/roles", { roles: [{ roleId: "builder", defaultTier: FREE_MODELS[0] }] })).status).toBe(400);
 
     await expect.poll(async () => ((await api("GET", "/api/routing/pool")).body as PoolResponse).entries.length, { timeout: 20_000 }).toBe(2);
+    // Free or not, the models wait for the owner to admit them (model facts).
+    await admitOfferedModels(base);
     res = await api("PATCH", "/api/routing/roles", { lead: { selection: { instanceId: "free", model: "fixture/not-offered" } } });
     expect(res.status).toBe(409);
     expect(res.body.error).toMatch(/not in the model pool/);

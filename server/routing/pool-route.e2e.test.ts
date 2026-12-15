@@ -71,16 +71,14 @@ posixOnly("GET/PATCH /api/routing/pool (fake Claude, Codex and no-login OpenCode
   };
   const of = (entries: PoolEntry[], instanceId: string) => entries.filter((entry) => entry.instanceId === instanceId);
 
-  it("lists every model of every ready engine; the no-login engine's free models join the pool at economy, the rest wait for the owner", async () => {
+  it("lists every model of every ready engine as offered: free or not, every model waits for the owner", async () => {
     const models = await catalogs();
     expect(models.opencode).toEqual(FREE_MODELS);
     await expect.poll(async () => (await pool()).entries.length, { timeout: 20_000 })
       .toBe(models.claude!.length + models.codex!.length + models.opencode!.length);
     const { entries } = await pool();
     for (const id of ["claude", "codex", "opencode"]) expect(of(entries, id).map((entry) => entry.model).sort()).toEqual([...models[id]!].sort());
-    for (const entry of of(entries, "opencode")) {
-      expect(entry).toMatchObject({ tier: "economy", tierSource: "suggested", tierBasis: "free", status: "in_pool", addedReason: "seed", available: true });
-    }
+    for (const entry of of(entries, "opencode")) expect(entry).toMatchObject({ tierSource: "suggested", status: "offered", addedReason: "seed", available: true });
     // No price in their catalogs: offered, with no tier until the owner admits them.
     for (const entry of [...of(entries, "claude"), ...of(entries, "codex")]) {
       expect(entry).toMatchObject({ tier: null, tierSource: "suggested", tierBasis: "no_price", status: "offered" });
