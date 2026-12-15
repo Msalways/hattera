@@ -116,3 +116,19 @@ describe("remembering exact command approvals", () => {
     expect(result.html).toContain("Confirm");
   });
 });
+
+describe("a command that cannot be undone (F5)", () => {
+  const panel = (command: string) => renderToStaticMarkup(createElement(PendingApprovalPanel, {
+    pending: pendingApprovals([message({ subtitle: command, commandAllowlist: { ...commandAllowlist, command } })])[0]!, count: 1, index: 0 }));
+  it("is tinted and says so", () => {
+    const html = panel("rm -rf build && git push --force");
+    expect(html).toContain('data-destructive="true"');
+    expect(html).toContain("bg-warning/10");
+    expect(html).toContain("may not come back");
+  });
+  it("leaves a harmless command plain", () => {
+    const html = panel("git status --short");
+    expect(html).not.toContain("data-destructive");
+    expect(html).not.toContain("may not come back");
+  });
+});

@@ -61,7 +61,7 @@ import {
 } from "@/lib/composer-attachments";
 import { normalizeState } from "@/lib/mascot";
 import { goalCoordinatorForComposer, groupComposerHint, jevRoomRoutingOn, openTaskWorking, roomRespondersForComposer } from "@/lib/group-routing";
-import { PendingApprovalActions, PendingApprovalPanel, pendingApprovals } from "./PendingApproval";
+import { PendingApprovalActions, PendingApprovalPanel, pendingApprovals, pendingIsDestructive } from "./PendingApproval";
 import { CallButton } from "./CallView";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
 import { ComposerReplyStrip } from "./ReplyQuote";
@@ -968,7 +968,7 @@ export function Composer({
         {/* An approval takes over the composer: you answer it before you
             can type again, so a waiting bot is impossible to miss. */}
         {approval && (
-          <div className="mb-2 overflow-hidden rounded-2xl border border-accent/40 bg-card">
+          <div className={cn("mb-2 overflow-hidden rounded-2xl border bg-card", pendingIsDestructive(approval) ? "border-warning/60" : "border-accent/40")}>
             {/* locale: the panel is memoized and its other props do not
                 change with the language — see MessagesList in ChatView */}
             <PendingApprovalPanel

@@ -571,6 +571,7 @@
   "approval.aria.pendingRoutine": "Pending routine confirmation",
   "approval.aria.pendingProfile": "Pending profile confirmation",
   "approval.aria.pending": "Pending approval",
+  "approval.destructive": "This deletes or overwrites something that may not come back. Check it before you allow it.",
   "approval.pending": "Pending approval",
   "approval.position": "{index} of {count}",
   "approval.aria.reviewSkill": "Skill details to review",

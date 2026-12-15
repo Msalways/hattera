@@ -21,6 +21,8 @@ import { reviewedSkillSha256 } from "../../shared/skill-request";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { useStoreActions } from "@/state/app-store";
 import { leadReviewLine } from "@/lib/lead-review-line";
+import { isDestructiveApproval } from "@/lib/approval-risk";
+import { TriangleAlert } from "lucide-react";
 
 interface ApprovalLabels {
   [tool: string]: LocaleKey;
@@ -70,6 +72,11 @@ export function pendingApprovals(messages: Message[]): Pending[] {
       held: m.card!.held,
       heldCode: m.card!.heldCode,
     }));
+}
+
+/** Whether the pending ask is a command that cannot be undone (F5). */
+export function pendingIsDestructive(pending: Pending): boolean {
+  return isDestructiveApproval(pending.tool, pending.commandAllowlist?.command ?? pending.detail);
 }
 
 /** Routine cards can carry every instruction the user asked for (up to
@@ -155,6 +162,7 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
   const leadLine = leadReviewLine(pending.message.card?.leadReview);
   // A held outbound action names where it sends and what, not its slug.
   const outbound = pending.message.card ? outboundSummary(pending.message.card) : undefined;
+  const destructive = pendingIsDestructive(pending);
   return (
     <div
       role="region"
@@ -167,7 +175,8 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
               ? t("approval.aria.pendingProfile")
               : t("approval.aria.pending")
       }
-      className="rounded-t-2xl border-b border-hairline/50 bg-control/40 px-4 py-3"
+      data-destructive={destructive || undefined}
+      className={cn("rounded-t-2xl border-b px-4 py-3", destructive ? "border-warning/40 bg-warning/10" : "border-hairline/50 bg-control/40")}
     >
       <div className="flex flex-wrap items-center gap-2" aria-live="polite">
         <span className="text-[11px] uppercase tracking-[0.18em] text-ink-secondary">
@@ -226,6 +235,12 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
       </div>}
       {pending.message.card?.skillRequest && (
         <SkillRequestPreview request={pending.message.card.skillRequest} />
+      )}
+      {destructive && (
+        <div className="mt-2 flex items-center gap-1.5 text-[12.5px] font-medium text-warning" data-testid="approval-destructive">
+          <TriangleAlert size={14} className="shrink-0" aria-hidden="true" />
+          {t("approval.destructive")}
+        </div>
       )}
       {heldNote && <div className="mt-2 text-[12px] text-warning">{heldNote}</div>}
       {leadLine && <div className="mt-1 text-[12px] text-ink-secondary">{leadLine}</div>}
