@@ -127,8 +127,14 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace }: {
           onPointerMove={onResizeMove}
           onPointerUp={onResizeEnd}
           onPointerCancel={onResizeEnd}
-          className="absolute inset-y-0 left-0 z-10 w-1.5 cursor-col-resize hover:bg-accent/40 focus-visible:bg-accent/60 max-lg:hidden"
-        />
+          className="group absolute inset-y-0 left-0 z-10 w-2 cursor-col-resize max-lg:hidden"
+        >
+          {/* P3: a short grip at mid-height says the edge can be dragged
+              before the pointer finds it; hovering, dragging or focusing
+              the edge lights the grip and the line along it. */}
+          <span aria-hidden className="absolute inset-y-0 left-0 w-px bg-transparent transition-colors group-hover:bg-accent/50 group-focus-visible:bg-focus group-active:bg-accent/70" />
+          <span aria-hidden data-panel-grip className="absolute left-0.5 top-1/2 h-9 w-1 -translate-y-1/2 rounded-full bg-hairline transition-colors group-hover:bg-accent/70 group-focus-visible:bg-focus group-active:bg-accent" />
+        </div>
         {/* The phone sheet's grab handle: a visual cue only until UI-60
             makes the sheet's height draggable. */}
         <div aria-hidden className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-hairline md:hidden" />
@@ -137,8 +143,8 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace }: {
           className={cn(
             "flex shrink-0 items-center gap-1 border-b border-hairline/40 px-3 py-2",
             "lg:max-[1440px]:w-[68px] lg:max-[1440px]:flex-col lg:max-[1440px]:items-stretch lg:max-[1440px]:gap-1 lg:max-[1440px]:border-r lg:max-[1440px]:border-b-0 lg:max-[1440px]:px-1.5 lg:max-[1440px]:py-2",
-            // ml-1.5 keeps the drag region clear of the resize handle.
-            "lg:ml-1.5",
+            // ml-2 keeps the drag region clear of the resize handle.
+            "lg:ml-2",
             padClass,
           )}
         >

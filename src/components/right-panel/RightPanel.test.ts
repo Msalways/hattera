@@ -85,6 +85,15 @@ describe("right panel", () => {
     expect(render({ panelTab: "details" }).html).toContain('aria-label="Close the side panel"');
   });
 
+  // P3: the resize edge used to be invisible until the pointer happened on it.
+  it("draws a grip on the resizable edge at rest, lit on hover, drag and focus", () => {
+    const { html } = render({ panelTab: "details" });
+    const separator = html.slice(html.indexOf('role="separator"'), html.indexOf("</div>", html.indexOf('role="separator"')));
+    expect(separator).toContain("cursor-col-resize");
+    const grip = /<span aria-hidden="true" data-panel-grip="true" class="([^"]*)"/.exec(separator)?.[1].split(" ") ?? [];
+    expect(grip).toEqual(expect.arrayContaining(["bg-hairline", "group-hover:bg-accent/70", "group-active:bg-accent", "group-focus-visible:bg-focus"]));
+  });
+
   it("never wraps its tabs to a second line", () => {
     const tablist = /<div role="tablist"[^>]*>/.exec(render({ panelTab: "details" }).html)![0];
     expect(tablist).not.toContain("flex-wrap");
