@@ -20,7 +20,7 @@ import {
   parseJson,
   planLabel,
   secretString,
-  signInAgain,
+  signInRow,
   sortModelWindows,
   timeMs,
   unexpectedUsage,
@@ -212,7 +212,7 @@ async function fetchClaude(account: PlanAccount, token: string, deps: PlanUsageD
     Accept: "application/json",
     "anthropic-beta": "oauth-2025-04-20",
   }, deps.timeoutMs ?? PROVIDER_TIMEOUT_MS);
-  if (authRejected(result.status)) return errorRow(account, signInAgain("Claude"));
+  if (authRejected(result.status)) return signInRow(account, "Claude");
   if (!result.ok || result.body === null || typeof result.body !== "object") {
     return errorRow(account, result.status === 0 || result.status >= 500 ? couldNotReach("Claude") : unexpectedUsage("Claude"));
   }

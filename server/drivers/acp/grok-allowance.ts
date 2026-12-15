@@ -19,7 +19,7 @@ import {
   parseJson,
   planLabel,
   secretString,
-  signInAgain,
+  signInRow,
   sortModelWindows,
   timeMs,
   unexpectedUsage,
@@ -202,7 +202,7 @@ async function fetchGrok(account: PlanAccount, token: string, deps: PlanUsageDep
     fetchJson(deps.fetch, GROK_SETTINGS_URL, headers, timeout),
   ]);
   if (authRejected(credits.status) || (authRejected(billing.status) && !credits.ok)) {
-    return errorRow(account, signInAgain("Grok"));
+    return signInRow(account, "Grok");
   }
   const creditsBody = credits.ok ? credits.body : null;
   const billingBody = billing.ok && !authRejected(billing.status) ? billing.body : null;

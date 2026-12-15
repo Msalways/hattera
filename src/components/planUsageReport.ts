@@ -27,6 +27,8 @@ export interface PlanProvider {
   plan: string | null;
   ok: boolean;
   error: string | null;
+  /** "sign-in": the allowance check could not use this account's sign-in. */
+  errorKind?: "sign-in";
   fiveHour: PlanWindow;
   weekly: PlanWindow;
   extra: PlanExtra[];

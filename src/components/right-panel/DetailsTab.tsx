@@ -83,7 +83,9 @@ export function DetailsTab({ bot: profile }: { bot: Bot }) {
   const [allowlistOpen, setAllowlistOpen] = useState(false);
   const usage = taskUsageForThread(bot);
   const instanceId = bot.modelSelection.instanceId;
-  const instanceName = state.instances.find((instance) => instance.instanceId === instanceId)?.displayName ?? instanceId;
+  const instance = state.instances.find((candidate) => candidate.instanceId === instanceId);
+  const instanceName = instance?.displayName ?? instanceId;
+  const engineSignedIn = instance?.snapshot.authenticated === true;
   const allowed = bot.alwaysAllow ?? [];
   const helpers = [...new Set((events ?? []).flatMap((event) => (event.type === "helper" ? [event.agent || event.task] : [])))];
   const routines = state.routines.filter((routine) => routine.botId === bot.id);
@@ -153,7 +155,7 @@ export function DetailsTab({ bot: profile }: { bot: Bot }) {
       <Section title={t("details.usage")}>
         <p className="text-[13px] text-ink" data-details-usage>{usageLine(bot)}</p>
         {advanced && <Ledger usage={usage} instances={state.instances} bot={bot} />}
-        <AccountAllowance instanceId={instanceId} instanceName={instanceName} open />
+        <AccountAllowance instanceId={instanceId} instanceName={instanceName} open engineSignedIn={engineSignedIn} />
       </Section>
 
       <Section title={t("details.lineage")}>
