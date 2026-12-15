@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,7 +24,8 @@ import {
   resetOpenCodeModelCache,
   setOpenCodeProviderKeyPolicy,
 } from "./opencode-go.ts";
-import { openCodeListedPrices, openCodeModelsPath } from "./opencode-listed-prices.ts";
+import { openCodeListedPrices, openCodeModelsPath, setOpenCodeModelsDevSource } from "./opencode-listed-prices.ts";
+import { trimModelsDevCatalog } from "../../model-catalog/trim.ts";
 import { modelPriceOf } from "../../../shared/routing.ts";
 import { ATTACHMENTS_DIR } from "../../attachments.ts";
 import { cloudHomeConfigured } from "../../cloud-home.ts";
@@ -34,6 +35,12 @@ import { TASK_WORKSPACES_DIR, workspaceDir } from "../../workspace.ts";
 import type { ModelCatalog, ProviderInstance, SendTurnInput } from "../../contracts.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "testing", "fake-acp-cli.ts");
+
+// Hattera's models.dev catalog is a second price source for OpenCode 2. It
+// is empty here unless a test gives one, so no test reads the bundled
+// snapshot's prices by accident.
+beforeEach(() => setOpenCodeModelsDevSource(() => ({ updatedAt: new Date(0).toISOString(), providers: {} })));
+afterEach(() => setOpenCodeModelsDevSource(null));
 
 const catalog = (...ids: string[]): ModelCatalog => ({
   default: ids[0]!,
@@ -1444,6 +1451,57 @@ describe("OpenCode 2 prices from OpenCode's own catalog file", () => {
     const found = await discover(scratch());
     expect(found.options.map((option) => option.price)).toEqual([undefined, undefined, undefined]);
     expect(found.default).toBe("opencode/claude-sonnet-5-5");
+  });
+
+  // Hattera's own models.dev catalog, as the store gives it: trimmed, so a
+  // model must call tools and take text to be in it.
+  const modelsDev = (updatedAt: number, costs: Record<string, { input: number; output: number } | undefined>, extra: Record<string, unknown> = {}) => {
+    const models = Object.fromEntries(Object.entries(costs).map(([id, cost]) => [id, {
+      id, name: id, tool_call: true, modalities: { input: ["text"], output: ["text"] }, ...(cost ? { cost } : {}), ...(extra[id] as object | undefined),
+    }]));
+    return { updatedAt: new Date(updatedAt).toISOString(), providers: trimModelsDevCatalog({ opencode: { id: "opencode", name: "OpenCode Zen", env: [], models } }) };
+  };
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it("keeps a free model free on a stale OpenCode file when Hattera's models.dev catalog is fresh, dated by the catalog", async () => {
+    const dir = scratch();
+    writeOpenCodeCatalog(join(dir, "cache"), ZEN_CATALOG, 2 * DAY);
+    const fetchedAt = Date.now() - 60_000;
+    setOpenCodeModelsDevSource(() => modelsDev(fetchedAt, { "longcat-2.5-preview-free": { input: 0, output: 0 }, "claude-sonnet-5-5": { input: 3, output: 15 } }));
+    const found = await discover(dir);
+    expect(found.options[1]?.price).toEqual({ basis: "free", source: "provider-listed", asOf: Math.floor(Date.parse(new Date(fetchedAt).toISOString())) });
+    expect(found.default).toBe("opencode/longcat-2.5-preview-free");
+  });
+
+  it("takes the fresher OpenCode file over an older catalog: a beta the file now lists paid is paid", async () => {
+    const dir = scratch();
+    const paid = structuredClone(ZEN_CATALOG);
+    paid.opencode.models["longcat-2.5-preview-free"].cost = { input: 0.5, output: 2 };
+    const path = writeOpenCodeCatalog(join(dir, "cache"), paid);
+    setOpenCodeModelsDevSource(() => modelsDev(Date.now() - DAY / 2, { "longcat-2.5-preview-free": { input: 0, output: 0 } }));
+    const found = await discover(dir);
+    expect(found.options[1]?.price).toEqual({ basis: "metered", usdPerMTok: { input: 0.5, output: 2 }, source: "provider-listed", asOf: Math.floor(statSync(path).mtimeMs) });
+    expect(found.default).toBe("opencode/claude-sonnet-5-5");
+  });
+
+  it("uses the file alone for what the catalog leaves out, and the catalog alone without the file, by exact key", async () => {
+    const fresh = Date.now() - 60_000;
+    // The trimmed catalog drops a deprecated model; the file still lists it.
+    setOpenCodeModelsDevSource(() => modelsDev(fresh, { "longcat-2.5-preview-free": { input: 0, output: 0 } }, { "longcat-2.5-preview-free": { status: "deprecated" } }));
+    const withFile = scratch();
+    writeOpenCodeCatalog(join(withFile, "cache"), ZEN_CATALOG);
+    expect((await discover(withFile)).options[1]?.price).toMatchObject({ basis: "free", source: "provider-listed" });
+    setOpenCodeModelsDevSource(() => modelsDev(fresh, { "longcat-2.5-preview-free": { input: 0, output: 0 } }));
+    const found = await discover(scratch());
+    expect(found.options.map((option) => option.price?.basis)).toEqual([undefined, "free", undefined]);
+  });
+
+  it("ignores Hattera's catalog when the process reads its own OPENCODE_MODELS_PATH", async () => {
+    const dir = scratch();
+    const path = writeOpenCodeCatalog(join(dir, "elsewhere"), { opencode: { id: "opencode", models: { "claude-sonnet-5-5": { cost: { input: 3, output: 15 } } } } });
+    setOpenCodeModelsDevSource(() => modelsDev(Date.now(), { "longcat-2.5-preview-free": { input: 0, output: 0 } }));
+    const found = await discover(dir, { OPENCODE_MODELS_PATH: path });
+    expect(found.options.map((option) => option.price?.basis)).toEqual(["metered", undefined, undefined]);
   });
 
   it("reads the file again on every refresh: a free beta that turns paid stops being preferred", async () => {

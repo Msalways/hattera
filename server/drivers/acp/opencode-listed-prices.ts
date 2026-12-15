@@ -1,31 +1,51 @@
-// Model prices as OpenCode itself lists them: from the models catalog file
-// OpenCode keeps on disk (models.dev's api.json), read only.
+// Model prices as OpenCode itself lists them, for OpenCode 2, whose ACP
+// model list carries names and ids but no prices. Two sources, both
+// models.dev's catalog and both `provider-listed`:
+// - OpenCode's own catalog file, read only: OPENCODE_MODELS_PATH when the
+//   process has it, else `<xdg cache>/opencode/models.json`
+//   (openCodeCatalogCachePath) in the environment OpenCode runs with. Dated
+//   by its modification time.
+// - Hattera's own copy of models.dev (server/model-catalog), dated by its
+//   `updatedAt`. It trims models.dev, so it lacks some of what OpenCode's
+//   file lists: deprecated models, models without tool calling or text
+//   input, any provider or model with a `{` or `}` in its data, provider ids
+//   outside [a-z0-9._-], and a cost with only one of input and output. For
+//   those the file is the only source. It is not used when the process has
+//   OPENCODE_MODELS_PATH: OpenCode then reads that file and nothing else, so
+//   models.dev may not describe its models.
+// For each model the fresher source that lists it wins (the file on a tie),
+// and the price carries that source's date as `asOf`, so a free price on old
+// data expires (FREE_PRICE_MAX_AGE_MS).
 //
-// OpenCode 2's ACP model list carries names and ids but no prices, so this
-// file is where OpenCode's own price for a model lives. OpenCode reads it
-// from OPENCODE_MODELS_PATH when that is set, else from
-// `<xdg cache>/opencode/models.json` (openCodeCatalogCachePath), in the
-// environment it runs with. It refreshes the file from models.dev when it
-// starts (unless OPENCODE_DISABLE_MODELS_FETCH) and periodically while it
-// runs, and Hattera starts it on every catalog refresh; the file's
-// modification time is when a refresh last succeeded, and each price carries it as `asOf`, so a free price on
-// old data expires (FREE_PRICE_MAX_AGE_MS).
+// Freshness, as far as this repository can tell: OpenCode's models-dev.ts is
+// not vendored here (third_party/opencode holds only its licence; no
+// node_modules copy). The adaptation notes in server/model-catalog/catalog.ts,
+// taken from its source at commit 2fa3363c, say OpenCode refreshes the file
+// from models.dev on its own schedule, with OPENCODE_DISABLE_MODELS_FETCH to
+// turn that off. That is not verified against the versions people run, and
+// Hattera's catalog probe stops OpenCode right after session/new, so a
+// refresh it started may not finish. Hattera's own copy is, in this tree,
+// never refreshed from models.dev either (nothing calls
+// ModelCatalogStore.refresh yet): it is the newest of its own cache,
+// OpenCode's default-path file and the bundled snapshot.
 //
 // Mapping, as OpenCode resolves a `providerID/modelID` reference: the
 // provider is the text before the first `/` and the model is all the rest
 // (an OpenRouter model id has slashes of its own). The price is
-// `catalog[providerID].models[modelID].cost`, looked up by exact key:
-// input and output both 0 is free, any other pair of non-negative numbers
-// is metered at that many US dollars per million tokens.
+// `catalog[providerID].models[modelID].cost`, looked up by exact key in
+// either source: input and output both 0 is free, any other pair of
+// non-negative numbers is metered at that many US dollars per million
+// tokens.
 //
-// Nothing is guessed. A model the file does not list, a file that is
-// missing, unreadable, too large or not shaped as models.dev's catalog, and
-// a model whose cost is absent or malformed all give no price (unknown).
-// The model's id text is never read for a price.
+// Nothing is guessed. A model neither source lists, a file that is missing,
+// unreadable, too large or not shaped as models.dev's catalog, and a model
+// whose cost is absent or malformed all give no price (unknown). The model's
+// id text is never read for a price.
 import { readFileSync, statSync } from "node:fs";
 
 import type { ModelPrice } from "../../../shared/routing.ts";
-import { CATALOG_MAX_BYTES, openCodeCatalogCachePath } from "../../model-catalog/catalog.ts";
+import { DATA_DIR } from "../../config.ts";
+import { CATALOG_MAX_BYTES, ModelCatalogStore, openCodeCatalogCachePath, type ModelCatalog as ModelsDevCatalog } from "../../model-catalog/catalog.ts";
 
 /** OpenCode's price for one model it offers, by its `providerID/modelID`
  * reference; undefined when OpenCode's catalog file does not say. */
@@ -69,26 +89,83 @@ function costsIn(text: string): Map<string, { input: number; output: number }> {
 // version of the file, and keep only the costs.
 let memo: { key: string; costs: Map<string, { input: number; output: number }> } | null = null;
 
-/** OpenCode's listed prices for an OpenCode process run with `env`, as
- * its catalog file says them now (source `provider-listed`, dated by the
- * file's modification time). Reads the file again whenever it changed. */
-export function openCodeListedPrices(env: Record<string, string | undefined>): OpenCodeListedPrice {
+/** Hattera's models.dev catalog (server/model-catalog), as one store for the
+ * OpenCode driver: provider key variables and prices. Never fetched here. */
+let store: ModelCatalogStore | null = null;
+export function hatteraModelsDevCatalog(): ModelsDevCatalog {
+  store ??= new ModelCatalogStore({ dataDir: DATA_DIR, fetchDisabled: true });
+  return store.get();
+}
+
+export type ModelsDevSource = () => Pick<ModelsDevCatalog, "updatedAt" | "providers">;
+let modelsDev: ModelsDevSource = hatteraModelsDevCatalog;
+
+/** Where Hattera's models.dev catalog comes from; null restores the store
+ * (tests give a fixture). */
+export function setOpenCodeModelsDevSource(source: ModelsDevSource | null): void {
+  modelsDev = source ?? hatteraModelsDevCatalog;
+}
+
+interface Dated {
+  asOf: number;
+  cost: (id: string) => { input: number; output: number } | undefined;
+}
+
+/** OpenCode's catalog file, as an OpenCode process run with `env` reads it. */
+function fromFile(env: Record<string, string | undefined>): Dated | undefined {
   const path = openCodeModelsPath(env);
-  let asOf: number;
-  let costs: Map<string, { input: number; output: number }>;
   try {
     const stat = statSync(path);
-    if (!stat.isFile() || stat.size > CATALOG_MAX_BYTES) return () => undefined;
-    asOf = Math.floor(stat.mtimeMs);
+    if (!stat.isFile() || stat.size > CATALOG_MAX_BYTES) return undefined;
     const key = `${path}\u0000${stat.mtimeMs}\u0000${stat.size}`;
     if (memo?.key !== key) memo = { key, costs: costsIn(readFileSync(path, "utf8")) };
-    costs = memo.costs;
+    const { costs } = memo;
+    return { asOf: Math.floor(stat.mtimeMs), cost: (id) => costs.get(id) };
   } catch {
-    return () => undefined;
+    return undefined;
   }
+}
+
+/** Hattera's models.dev catalog, unless the process reads its own file. */
+function fromModelsDev(env: Record<string, string | undefined>): Dated | undefined {
+  if (env.OPENCODE_MODELS_PATH?.trim()) return undefined;
+  let catalog: ReturnType<ModelsDevSource>;
+  try {
+    catalog = modelsDev();
+  } catch {
+    return undefined;
+  }
+  const asOf = Date.parse(catalog.updatedAt);
+  if (Number.isNaN(asOf)) return undefined;
+  return {
+    asOf,
+    cost: (id) => {
+      const separator = id.indexOf("/");
+      if (separator <= 0) return undefined;
+      const provider = catalog.providers[id.slice(0, separator)];
+      const model = provider && Object.hasOwn(provider.models, id.slice(separator + 1)) ? provider.models[id.slice(separator + 1)] : undefined;
+      const input = price(model?.cost?.input);
+      const output = price(model?.cost?.output);
+      return input !== undefined && output !== undefined ? { input, output } : undefined;
+    },
+  };
+}
+
+/** OpenCode's listed prices for an OpenCode process run with `env`: per
+ * model, from the fresher of its catalog file and Hattera's models.dev
+ * catalog that lists it (source `provider-listed`, dated by that source).
+ * Both are read again on every call. */
+export function openCodeListedPrices(env: Record<string, string | undefined>): OpenCodeListedPrice {
+  const sources = [fromFile(env), fromModelsDev(env)].filter((source): source is Dated => source !== undefined);
   return (id) => {
-    const cost = costs.get(id);
-    if (!cost) return undefined;
+    let best: { asOf: number; cost: { input: number; output: number } } | undefined;
+    for (const source of sources) {
+      const cost = source.cost(id);
+      // The file comes first, so it wins a tie: it is what OpenCode reads.
+      if (cost && (!best || source.asOf > best.asOf)) best = { asOf: source.asOf, cost };
+    }
+    if (!best) return undefined;
+    const { asOf, cost } = best;
     return cost.input === 0 && cost.output === 0
       ? { basis: "free", source: "provider-listed", asOf }
       : { basis: "metered", usdPerMTok: { input: cost.input, output: cost.output }, source: "provider-listed", asOf };

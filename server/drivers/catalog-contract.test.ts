@@ -15,6 +15,7 @@ import { FACT_SOURCES, modelAuthOf, modelPriceOf } from "../../shared/routing.ts
 import { ensureDirs } from "../config.ts";
 import type { ModelCatalog, ProviderInstance } from "../contracts.ts";
 import { discoverOpenCodeModels, openCodeModelAuth, parseOpenCodeModelsOutput, resetOpenCodeModelCache } from "./acp/opencode-go.ts";
+import { setOpenCodeModelsDevSource } from "./acp/opencode-listed-prices.ts";
 import { BUILT_IN_DRIVERS } from "./builtIn.ts";
 
 type Option = ModelCatalog["options"][number];
@@ -145,9 +146,13 @@ describe("OpenCode 2's price facts come from its catalog file, never the id", ()
   beforeEach(() => {
     resetOpenCodeModelCache();
     scratch = mkdtempSync(join(tmpdir(), "omb-catalog-contract-opencode2-"));
+    // Only the file here: Hattera's models.dev catalog has its own tests
+    // (opencode-go.test.ts), and the bundled snapshot is not a fixture.
+    setOpenCodeModelsDevSource(() => ({ updatedAt: new Date(0).toISOString(), providers: {} }));
   });
   afterEach(() => {
     resetOpenCodeModelCache();
+    setOpenCodeModelsDevSource(null);
     rmSync(scratch, { recursive: true, force: true });
   });
 

@@ -107,12 +107,12 @@ const PRICE_BASES: readonly ModelPriceBasis[] = ["free", "subscription", "metere
 
 /** How long a dated `free` stays free: 24 hours. Providers offer a model
  * free for a while (a beta) and then charge for it or drop it, and their
- * catalogs say so on their next refresh. OpenCode refreshes its catalog
- * file when it starts and periodically while it runs, and Hattera starts it
- * on every catalog refresh, so a healthy install's data is hours old at most;
- * 24 hours (Hattera's own models.dev window, CATALOG_MAX_AGE_MS) allows for
- * a day offline while an expired beta cannot keep counting as free on old
- * data. Only `free` expires: it is the one basis that admits a model to
+ * catalogs say so on their next refresh. 24 hours is Hattera's own
+ * models.dev freshness window (CATALOG_MAX_AGE_MS): it allows for a day
+ * offline while an expired beta cannot keep counting as free on old data.
+ * How often a provider's own catalog file is refreshed is that provider's
+ * business (for OpenCode, see server/drivers/acp/opencode-listed-prices.ts);
+ * data it has not refreshed in a day simply stops counting as free. Only `free` expires: it is the one basis that admits a model to
  * free-first routing and to owner rules on price alone, so it is the one
  * whose staleness can bill. */
 export const FREE_PRICE_MAX_AGE_MS = 24 * 60 * 60 * 1000;

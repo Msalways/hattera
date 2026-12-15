@@ -11,9 +11,8 @@ import { cloudHomeConfigured } from "../../cloud-home.ts";
 import { DATA_DIR, OPENCODE_PROVIDER_ENV } from "../../config.ts";
 import { hostedWorkspaceConfigured } from "../../enterprise.ts";
 import { decodeInjectId, hostApiKey, localHost, mergeLocalInject } from "../local-inject.ts";
-import { ModelCatalogStore } from "../../model-catalog/catalog.ts";
 import { createAcpDriver, offeredModels, type AccountErrorCode, type AcpSupport } from "./core.ts";
-import { openCodeListedPrices, resetOpenCodeListedPrices, type OpenCodeListedPrice } from "./opencode-listed-prices.ts";
+import { hatteraModelsDevCatalog, openCodeListedPrices, resetOpenCodeListedPrices, type OpenCodeListedPrice } from "./opencode-listed-prices.ts";
 import { modelPriceOf } from "../../../shared/routing.ts";
 import type { ModelCatalog, ProviderErrorCode } from "../../contracts.ts";
 import { titleCaseModelId } from "../../contracts.ts";
@@ -221,14 +220,15 @@ function rememberPrices(parsed: Pick<ParsedModels, "free" | "paid" | "prices">) 
 
 /** What each model costs, as OpenCode listed it (provider-listed): its V1
  * `models --verbose` record (free, or metered with Zen's price when it
- * printed one), else its catalog file (`listed`, dated). A model neither
- * says anything about carries no price, so its price is unknown. */
+ * printed one), else its catalog data (`listed`, dated; a free price
+ * already too old to count is left off). A model nothing says anything
+ * about carries no price, so its price is unknown. */
 function withPrices(options: ModelCatalog["options"], listed: OpenCodeListedPrice = () => undefined): ModelCatalog["options"] {
   return options.map((option) => {
     if (freeModels.has(option.id)) return { ...option, price: { basis: "free" as const, source: "provider-listed" as const } };
     if (!paidModels.has(option.id)) {
       const price = listed(option.id);
-      return price ? { ...option, price } : option;
+      return price && modelPriceOf(price).basis !== "unknown" ? { ...option, price } : option;
     }
     const usdPerMTok = paidPrices.get(option.id);
     return { ...option, price: { basis: "metered" as const, ...(usdPerMTok ? { usdPerMTok } : {}), source: "provider-listed" as const } };
@@ -453,8 +453,8 @@ export async function discoverOpenCodeModels(
   } catch (error) {
     timedOut = (error as { timedOut?: boolean } | null)?.timedOut === true;
   }
-  // The ACP list has no prices: OpenCode's catalog file, read again on
-  // every refresh, says them.
+  // The ACP list has no prices: OpenCode's catalog file and Hattera's
+  // models.dev catalog, read again on every refresh, say them.
   const listed = live ? openCodeListedPrices(environment) : () => undefined;
   let catalog: ModelCatalog | null = live && {
     default: preferredOpenCodeModel(live.options.map((option) => option.id), live.current, freeCheck(listed)),
@@ -618,10 +618,8 @@ function storedAuthPaths(env: Record<string, string | undefined>): string[] {
 
 /** The key variables OpenCode reads for a provider (models.dev's `env`),
  * from the catalog Hattera ships or has cached. Never fetched here. */
-let modelsDev: ModelCatalogStore | null = null;
 function providerKeyEnv(provider: string): readonly string[] {
-  modelsDev ??= new ModelCatalogStore({ dataDir: DATA_DIR, fetchDisabled: true });
-  return modelsDev.get().providers[provider]?.env ?? [];
+  return hatteraModelsDevCatalog().providers[provider]?.env ?? [];
 }
 
 /** A config `apiKey` OpenCode can use: a literal, or `{env:NAME}` with NAME set. */
