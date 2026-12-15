@@ -92,7 +92,10 @@ existing data.
 Caddy listens on loopback only. To use Tailscale Serve, route the tailnet HTTPS
 endpoint to `http://127.0.0.1:8080`, set `OMB_PUBLIC_URL` to that HTTPS URL and
 `OMB_HTTPS_HOST` to its hostname, then recreate the services with `up -d`.
-Mint a pairing code with `maus.ps1 exec omb node dist-server/hattera.js pair`.
+Pair the first device with the one-time setup code in `maus.ps1 logs omb`:
+open `/pair` and enter it. It works once, for an hour, and only while no owner
+device is paired; restart the service for a new one. Pair further devices from
+**Settings → Remote access** while signed in.
 The proxy forwards the client address and scheme so the server's pairing checks
 remain in force. Do not publish the server, webhook listener, or Podman socket
 directly. For public-domain HTTPS, use the existing Docker deployment or design

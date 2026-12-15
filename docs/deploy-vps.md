@@ -119,11 +119,13 @@ One container for the server plus Caddy for HTTPS at `https://maus.example.com`.
 
    Caddy requests the certificate on its own; give it a minute. Then `https://maus.example.com` shows a page asking for a pairing code. That is correct: nothing works until you pair.
 
-In this path, every `npx openmausbot …` command below is run inside the container instead:
+Pair your first device with the one-time setup code the server writes to its log while no owner device is paired:
 
 ```sh
-docker compose exec omb node dist-server/hattera.js pair --label "My MacBook"
+docker compose logs omb | grep "setup code"
 ```
+
+Open `https://maus.example.com/pair` and enter the code. It works once, for an hour; restart the container for a new one if it expires. Commands run inside the container (`docker compose exec omb …`) are not the owner, so `hattera pair` there is refused: pair further devices from **Settings → Remote access** while signed in.
 
 ## Path C: only your Tailscale network
 
@@ -183,7 +185,7 @@ restarting or upgrading. The systemd example below includes `~/.local/bin` in PA
 
 ## Pair your first device
 
-`serve` already printed a pairing link and QR code when it started. For another device later:
+`serve` already printed a pairing link and QR code when it started. (In the Docker path the container prints no link: use the one-time setup code from `docker compose logs omb`, as above.) For another device later:
 
 ```sh
 npx hattera pair --label "Kitchen iPad"
@@ -248,7 +250,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now openmausbot
 journalctl -u openmausbot -f            # the server's log, including "tunnel: live at …"
 ```
 
-Use `--tailscale` instead of `--tunnel` for path C. `--no-pair` skips printing a code at every restart; mint one with `npx hattera pair` when you need it. Docker (path B) restarts on its own (`restart: unless-stopped`).
+Use `--tailscale` instead of `--tunnel` for path C. `--no-pair` skips printing a code at every restart. While no owner device is paired, the server still writes a one-time setup code to its log (`journalctl -u openmausbot | grep "setup code"`); once one is, pair more devices from **Settings → Remote access**. Docker (path B) restarts on its own (`restart: unless-stopped`).
 
 Adjust the account, home, and PATH if yours differ; Node 24 must be available on
 that PATH. The service runs the installed CLI directly, so a restart uses the
