@@ -556,3 +556,38 @@ describe("Settings → Engines → available, no models", () => {
     expect(html).not.toContain("Available, no models");
   });
 });
+
+describe("Add provider", () => {
+  it("offers Add provider apart from Add another account, and shows an own provider with its edit action", async () => {
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("navigator", { userAgent: "Linux" });
+    fixture.instances = [{
+      instanceId: "custom-1", driverKind: "openai-compat", displayName: "LAN box", access: "api",
+      accountProfile: { canAdd: false, isolated: true, removable: false },
+      customProvider: { kind: "chat-completions", displayName: "LAN box", url: "http://192.168.1.2:8080/v1", insecure: true, hasKey: false,
+        auth: { scheme: "none" }, headers: [], listModels: true, models: [] },
+      snapshot: { state: "unavailable", reason: "The server did not answer." },
+      models: { default: "", options: [] },
+    }];
+    const html = renderToStaticMarkup(createElement(EnginesSettings));
+    expect(html).toContain("data-add-provider");
+    expect(html).toContain('data-custom-provider="custom-1"');
+    expect(html).toContain("Edit provider");
+    expect(html).toContain("The server did not answer.");
+    expect(html).not.toContain("Add another account");
+  });
+
+  it("keeps a saved secret when an edit leaves it empty, and removes the key only when asked", async () => {
+    const { initialState, inputOf } = await import("./AddProvider");
+    const saved = initialState("chat-completions", { kind: "chat-completions", displayName: "Gateway", url: "https://gw.example.test/v1", insecure: false, hasKey: true,
+      auth: { scheme: "header", header: "api-key" }, headers: [{ name: "x-team", stored: true }], listModels: false,
+      models: [{ id: "m", contextWindow: 1000, tools: false, price: { input: 1, output: 2 } }] });
+    expect(inputOf(saved)).toEqual({ kind: "chat-completions", displayName: "Gateway", icon: null, url: "https://gw.example.test/v1", allowInsecureHttp: false,
+      auth: { scheme: "header", header: "api-key" }, headers: [{ name: "x-team" }], listModels: false,
+      models: [{ id: "m", contextWindow: 1000, tools: false, price: { input: 1, output: 2 } }] });
+    expect(inputOf({ ...saved, removeKey: true })).toMatchObject({ key: "" });
+    expect(inputOf({ ...saved, key: "new" })).toMatchObject({ key: "new" });
+    const agent = inputOf({ ...initialState("acp"), displayName: "Agent", command: "my-agent", args: "acp\n--flag", versionCommand: "my-agent", versionArgs: "--version" });
+    expect(agent).toEqual({ kind: "acp", displayName: "Agent", icon: null, command: "my-agent", args: ["acp", "--flag"], cwd: { mode: "thread" }, env: [], version: { command: "my-agent", args: ["--version"] } });
+  });
+});

@@ -16,6 +16,7 @@ import { ApiKeyEngineManage, EngineSetup, EngineUpdateNotice, EngineWarningNotic
 import { ClaudeAccountSettings } from "./ClaudeAccountSettings";
 import { CodexAccountSettings } from "./CodexAccountSettings";
 import { ProviderProfiles } from "./ProviderProfiles";
+import { AddProvider, CustomProviderManage } from "./AddProvider";
 import { DEVICE_SIGN_IN_COPY, deviceSignInProvider } from "./DeviceSignIn";
 import { AntigravityFreeSpace } from "./AntigravityFreeSpace";
 import { providerAccountForm } from "../../shared/provider-account-setup";
@@ -351,8 +352,12 @@ function EngineRow({ instance }: { instance: InstanceInfo }) {
   return (
     <EngineCard instance={instance}>
       {policyNote}
-      {!engineReady(instance) && <EngineSetup instance={instance} intent={needsConfiguredRoute(instance) ? "cloud" : instance.access === "custom" ? "inject" : "cloud"} unframed />}
-      {engineReady(instance) && (providerAccountForm(instance.driverKind, instance.instanceId, instance.accountSetup)
+      {/* A provider the owner added is set up in its own form (CustomProviderManage). */}
+      {instance.customProvider && instance.snapshot.state === "unavailable" && instance.snapshot.reason && (
+        <p role="status" className="text-[12px] leading-relaxed text-ink-secondary">{instance.snapshot.reason}</p>
+      )}
+      {!instance.customProvider && !engineReady(instance) && <EngineSetup instance={instance} intent={needsConfiguredRoute(instance) ? "cloud" : instance.access === "custom" ? "inject" : "cloud"} unframed />}
+      {!instance.customProvider && engineReady(instance) && (providerAccountForm(instance.driverKind, instance.instanceId, instance.accountSetup)
         ? <details className="mt-3"><summary className="cursor-pointer text-[12px] text-ink-secondary">{t("engineSetup.account.change")}</summary><ProviderAccountSetup instance={instance} /></details>
         : <ApiKeyEngineManage instance={instance} className="mt-3" />)}
       {instance.snapshot.state === "available" && instance.catalog?.models === 0 && (
@@ -388,6 +393,7 @@ function EngineRow({ instance }: { instance: InstanceInfo }) {
         <div className="mt-3 space-y-3"><ApiKeyRow section="opencodeGo" /><OpenCodeProviderKeys /></div>
       </details>}
       <ProviderProfiles instance={instance} />
+      <CustomProviderManage instance={instance} />
       {!instance.runtimeRemoval?.removed && (instance.cli || instance.cliDefault || instance.install?.command || instance.install?.server || instance.install?.managed) && <details
         data-engine-advanced
         // Open while the engine cannot run: where its binary was looked for is the answer to "why not".
@@ -474,7 +480,7 @@ export function EnginesSettings() {
   // (and a Set CLI… path) for engines the running build doesn't recognize.
   // Key engines have no CLI; keep them once their key is saved, or the card
   // (and the only way back to a mistyped key) vanishes (MOCA-292).
-  const rows = state.instances.filter((i) => i.readOnly || i.cli !== undefined || i.cliDefault !== undefined || i.snapshot.state === "unavailable" || isApiKeyEngine(i));
+  const rows = state.instances.filter((i) => i.readOnly || i.customProvider || i.cli !== undefined || i.cliDefault !== undefined || i.snapshot.state === "unavailable" || isApiKeyEngine(i));
 
   return (
     <div className="flex min-w-0 flex-col gap-6 pb-2">
@@ -485,6 +491,7 @@ export function EnginesSettings() {
         </div>
         <RefreshEngines />
       </div>
+      <div className="px-4"><AddProvider /></div>
       <EngineSections instances={rows} renderEngine={(instance) => <EngineRow instance={instance} />} />
     </div>
   );
