@@ -8,7 +8,11 @@ const executable = process.env.OMB_VERIFY_BROWSER_CHROME;
 if (!executable || !existsSync(executable)) throw new Error("Run npm run test:e2e to prepare the isolated browser first.");
 const artifacts = resolve(process.env.OMB_E2E_ARTIFACT_DIR ?? "output/e2e/collaboration-ui");
 const fixture = await createCollaborationFixture();
-const panel = 'section[aria-label="Share this group"]';
+// Sharing lives in the room setup sheet, which the room's name opens; a
+// group is a room in the UI (6fb743d5).
+const panel = 'section[aria-label="Share this room"]';
+const sheet = '[data-testid="room-setup-sheet"]';
+const shareTrigger = `${sheet} button[aria-label="Share this room"]`;
 const checks: string[] = [], screenshots: string[] = [];
 let browser: Awaited<ReturnType<typeof launchCdpBrowser>> | undefined;
 const pages: Awaited<ReturnType<NonNullable<typeof browser>["page"]>>[] = [];
@@ -35,10 +39,25 @@ try {
       await new Promise(done => setTimeout(done, 400));
     }
     await page.click(`[data-sidebar-group-row="${groups[index]!.id}"]`);
-    await page.wait(() => page.evaluate('!!document.querySelector(\'button[aria-label="Share this group"]\')'), "sharing control");
+    await page.wait(() => page.evaluate('!!document.querySelector("[data-roomhead-control=name]")'), "room setup control");
   }
-  const open = async (index: number) => { await pages[index]!.click('button[aria-label="Share this group"]'); await pages[index]!.wait(() => pages[index]!.evaluate(`!!document.querySelector(${JSON.stringify(panel)})`), "sharing panel"); };
-  const close = async (index: number) => { await pages[index]!.click(`${panel} button[aria-label="Close"]`); };
+  const open = async (index: number) => {
+    const page = pages[index]!;
+    if (!await page.evaluate(`!!document.querySelector(${JSON.stringify(sheet)})`)) await page.click("[data-roomhead-control=name]");
+    await page.wait(() => page.evaluate(`!!document.querySelector(${JSON.stringify(shareTrigger)})`), "sharing control");
+    if (!await page.evaluate(`!!document.querySelector(${JSON.stringify(panel)})`)) await page.click(shareTrigger);
+    await page.wait(() => page.evaluate(`!!document.querySelector(${JSON.stringify(panel)})`), "sharing panel");
+  };
+  // Close the sharing panel, then the setup sheet around it, so the room's
+  // composer and execution panel are reachable again.
+  const close = async (index: number) => {
+    const page = pages[index]!;
+    await page.click(`${panel} button[aria-label="Close"]`);
+    await page.wait(() => page.evaluate(`!document.querySelector(${JSON.stringify(panel)})`), "sharing panel closed");
+    await page.evaluate(`(() => { const sheet = document.querySelector(${JSON.stringify(sheet)}); const button = sheet && Array.from(sheet.querySelectorAll('button[aria-label="Close"]')).find(item => !item.closest('section')); button?.setAttribute('data-verify-sheet-close', ''); })()`);
+    await page.click("[data-verify-sheet-close]");
+    await page.wait(() => page.evaluate(`!document.querySelector(${JSON.stringify(sheet)})`), "room setup closed");
+  };
   const waitMember = async (index: number, name: string) => pages[index]!.wait(async () => {
     const status = (await fixture.api(index, "/api/collaboration")).groups.find((value: { localGroupId: string }) => value.localGroupId === groups[index]!.id);
     return status && !status.joining && status.members.some((member: { name: string; active: boolean }) => member.name === name && member.active);
@@ -48,7 +67,7 @@ try {
   await pages[0]!.wait(() => pages[0]!.evaluate(`!!document.querySelector('${panel} input[autocomplete=name]')`), "sharing form");
   assert.equal(await pages[0]!.evaluate(`document.querySelector('${panel} input[type=checkbox]').checked`), false);
   await pages[0]!.fill(`${panel} input[autocomplete=name]`, "Alice");
-  await pages[0]!.button("Start sharing this group", panel);
+  await pages[0]!.button("Start sharing this room", panel);
   await waitMember(0, "Alice"); checks.push("share-ui-history-consent");
   await pages[0]!.wait(() => pages[0]!.evaluate(`!!Array.from(document.querySelectorAll('${panel} button')).find(item => item.textContent.trim() === 'Create invitation')`), "invitation controls");
   await pages[0]!.click(`${panel} input[type=checkbox]`);

@@ -369,15 +369,28 @@ try {
   for (const [width, height] of [[1280, 600], [640, 360], [390, 360]]) {
     await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 680 });
     await evaluate('document.querySelector(".hattera-pair").scrollTop = 0');
-    await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: width / 2, y: height / 2, deltaX: 0, deltaY: 2000 });
-    await until(() => evaluate(`(() => {
+    // Scroll the way a person does, with the wheel. One wheel event sent
+    // right after the resize can land before the new layout settles and be
+    // lost, so scroll again on each check: the controls still have to come
+    // into view by scrolling, within the viewport and without overflow.
+    const reachable = `(() => {
       const page = document.querySelector('.hattera-pair');
       return page.clientHeight <= innerHeight && page.scrollWidth <= innerWidth
         && ['#pair-code', '.hattera-pair-card button[type="submit"]'].every(selector => {
           const box = document.querySelector(selector).getBoundingClientRect();
           return box.height > 0 && box.top >= 0 && box.bottom <= innerHeight;
         });
-    })()`), 10_000, `pairing controls reachable at ${width}x${height}`);
+    })()`;
+    try {
+      await until(async () => {
+        if (await evaluate(reachable)) return true;
+        await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: width / 2, y: height / 2, deltaX: 0, deltaY: 2000 });
+        return false;
+      }, 10_000, `pairing controls reachable at ${width}x${height}`);
+    } catch (error) {
+      const layout = await evaluate(`(() => { const page = document.querySelector('.hattera-pair'); const box = (selector) => { const rect = document.querySelector(selector)?.getBoundingClientRect(); return rect && { top: rect.top, bottom: rect.bottom, height: rect.height }; }; return { innerWidth, innerHeight, scrollTop: page.scrollTop, scrollHeight: page.scrollHeight, clientHeight: page.clientHeight, scrollWidth: page.scrollWidth, code: box('#pair-code'), submit: box('.hattera-pair-card button[type="submit"]') }; })()`);
+      throw new Error(`${error.message}\nPairing layout: ${JSON.stringify(layout)}`, { cause: error });
+    }
   }
   await send('Emulation.setDeviceMetricsOverride', { ...pairingViewport, deviceScaleFactor: 1, mobile: pairingViewport.width < 680 });
   await evaluate('document.querySelector(".hattera-pair").scrollTop = 0');
