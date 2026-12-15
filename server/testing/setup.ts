@@ -8,10 +8,18 @@ import { join } from "node:path";
 import { afterAll, afterEach } from "vitest";
 
 import { removeTempDir } from "./cleanup.ts";
+import { installFakeSecurity, pathWithFakeSecurity } from "./fake-security.ts";
 
 const home = mkdtempSync(join(tmpdir(), "omb-test-home-"));
 process.env.HOME = home;
 process.env.USERPROFILE = home;
+// A test copy never reads the owner's macOS keychain: the temporary HOME above
+// makes every server this test starts a copy (server/test-copy.ts). The fake
+// `security` first on PATH catches anything that still tries, in this process
+// and every child that inherits PATH, and fails the file below.
+const fakeSecurity = installFakeSecurity(home);
+const fakePath = pathWithFakeSecurity(fakeSecurity, process.env.PATH);
+if (fakePath !== undefined) process.env.PATH = fakePath;
 // OMB_DATA_DIR is an intentional production override, but tests must never
 // let it escape the throwaway home they are about to delete.
 delete process.env.OMB_DATA_DIR;
@@ -41,5 +49,9 @@ afterEach(closeMessageDb);
 // CLI lets go a beat after the kill call returns — see removeTempDir.
 afterAll(async () => {
   closeMessageDb();
-  await removeTempDir(home);
+  try {
+    fakeSecurity?.assertNeverCalled("This test file");
+  } finally {
+    await removeTempDir(home);
+  }
 });
