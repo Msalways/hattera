@@ -58,6 +58,7 @@ const { ClaudeAccountSelect, FollowBotModelRow, ModelEngineRail, ModelPicker, Mo
 const { SimpleModelPane } = await import("./SimpleModelPane");
 const { EngineSetup } = await import("./EngineSetup");
 const { InstanceProviderMark } = await import("./ProviderIcons");
+const { t } = await import("@/lib/i18n");
 
 afterAll(() => vi.unstubAllGlobals());
 
@@ -471,8 +472,10 @@ describe("the model picker in Simple mode", () => {
     const routed = (routing: "pending" | "router"): Bot => ({ ...bot(), tasks: [{ threadId: "thread-scout", title: "", createdAt: 1, modelSelection: bot().modelSelection, followsBotModel: routing === "pending", modelRouting: routing }] });
     fixture.bots = [routed("router")];
     const opened = open(routed("router"));
-    // The chip says Auto before the model routing picked (one word per thing).
-    expect(opened.html).toMatch(/data-model-routing-auto[^>]*>Auto · </);
+    // The chip says Routed when the model routing picked (one word per thing),
+    // never Auto, the approval level's chip that sits beside it (K7).
+    expect(opened.html).toMatch(/data-model-routing-auto[^>]*>Routed · </);
+    expect(t("model.routing.auto")).not.toBe(t("approvalMode.auto.chip"));
     expect(opened.nodes.some((node) => node.type === FollowBotModelRow)).toBe(false);
     pane(opened)!.props.onPick("claude-sonnet-5-5");
     expect(fixture.dispatch).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -496,9 +499,10 @@ describe("the model picker in Simple mode", () => {
     fixture.values = [];
     const pending = render(routed("pending"));
     expect(pending.html).toContain("data-model-routing-pending");
-    expect(pending.html).toMatch(/data-model-routing-pending[^>]*>Auto</);
+    expect(pending.html).toMatch(/data-model-routing-pending[^>]*>Routing</);
+    expect(t("model.routing.pendingChip")).not.toBe(t("approvalMode.auto.chip"));
     expect(pending.html).not.toContain("Picked at first message");
-    // The narrow header folds the chip to an icon square; Auto has no icon, so it must not fold ("Au..." in a 30px square).
+    // The narrow header folds the chip to an icon square; Routing has no icon, so it must not fold ("Ro..." in a 30px square).
     expect(pending.html).not.toContain("@max-4xl/chathead:size-[30px]");
     expect(pending.html).not.toContain("Opus 5.5");
   });

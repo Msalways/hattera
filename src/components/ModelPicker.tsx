@@ -893,15 +893,15 @@ export function ModelPicker({
         // provider mark; the model name rides the tooltip (a bot with no
         // resolved engine keeps its label — the mark is what would hide it).
         // Multiple Claude accounts keep their name even in the compact chip.
-        // Before routing picks, the chip shows the word Auto, not a provider
+        // Before routing picks, the chip shows the word Routing, not a provider
         // mark, so it keeps its label instead of folding to the icon square.
         !contained && active && !showActiveAccount && routing !== "pending" && COMPACT_SQUARE,
       )}
-      title={routing === "pending" ? `${t("model.routing.auto")}${followLine}`
+      title={routing === "pending" ? `${t("model.routing.pendingChip")}${followLine}`
         : bot.busy ? `${summary}${followLine}\n${t(threadId ? "model.threadBusy" : "model.busy")}` : `${summary}${followLine}`}
     >
       {routing === "pending" ? (
-        <span data-model-routing-pending className="max-w-[160px] truncate text-ink-secondary">{t("model.routing.auto")}</span>
+        <span data-model-routing-pending className="max-w-[160px] truncate text-ink-secondary">{t("model.routing.pendingChip")}</span>
       ) : <>
       {active && <InstanceProviderMark instance={active} size={14} />}
       {!contained && active && showActiveAccount && (
@@ -912,7 +912,8 @@ export function ModelPicker({
           {active && showActiveAccount && (
             <span data-model-account className="text-ink-secondary">{active.displayName} · </span>
           )}
-          {/* Routing picked this model: the chip says so first (Auto). */}
+          {/* Routing picked this model: the chip says so first ("Routed",
+              never "Auto", which is the approval level's chip beside it, K7). */}
           {routing === "router" && <span data-model-routing-auto className="text-ink-secondary">{t("model.routing.auto")} · </span>}
           {modelLabel(active, selection.model)}
           {active && modelProvider(active, selection.model) && (
