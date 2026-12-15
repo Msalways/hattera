@@ -76,7 +76,7 @@ describe("thread snooze wake events in the store", () => {
   beforeEach(() => rmSync(DATA_DIR, { recursive: true, force: true }));
   const snoozedUntilActivity = () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     const task = store.createTask(bot.id, "Snoozed thread", false)!;
     store.patchTask(bot.id, task.threadId, { snoozedUntil: 0 });
     return { store, bot, task };
@@ -100,7 +100,7 @@ describe("thread snooze wake events in the store", () => {
 
   it("leaves a time-based snooze to its clock: wake events override it on screen without clearing it", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     const task = store.createTask(bot.id, "Timed thread", false)!;
     const until = Date.now() + 60_000;
     store.patchTask(bot.id, task.threadId, { snoozedUntil: until });

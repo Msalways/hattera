@@ -318,7 +318,7 @@ describe("Store", () => {
 
   it("persists compaction records but keeps session bookkeeping off the wire", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     const user = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "Original history" });
     const key = "sk-ant-" + "a".repeat(90);
     const record = store.appendMessage(bot.threadId, { role: "bot", kind: "compaction", compaction: {
@@ -337,7 +337,7 @@ describe("Store", () => {
 
   it("round-trips audio attachments with their metadata through persistence", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     const reply = store.appendMessage(bot.threadId, {
       role: "bot",
       kind: "text",
@@ -363,7 +363,7 @@ describe("Store", () => {
 
   it("keeps surface pin provenance server-private and round-trips it through bots.json", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     store.patchTask(bot.id, bot.threadId, { surface: "local", surfaceSource: "user" });
     const reloaded = new Store(selection);
     expect(reloaded.taskByThread(bot.id, bot.threadId)).toMatchObject({ surface: "local", surfaceSource: "user" });
@@ -374,7 +374,7 @@ describe("Store", () => {
 
   it("clears only auto surface pins that conflict with a Works on change", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     const autoMismatch = store.createTask(bot.id, "Auto mismatch", false)!;
     const personMismatch = store.createTask(bot.id, "Person mismatch", false)!;
     const legacyMismatch = store.createTask(bot.id, "Legacy person mismatch", false)!;
@@ -414,7 +414,7 @@ describe("Store", () => {
   it("leaves bots.json alone when a save changes nothing, and writes the next real change", () => {
     const file = join(DATA_DIR, "bots.json");
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     store.setResumeCursor(bot.id, "claude", { sessionId: "s-1" }, bot.threadId);
     store.patchTask(bot.id, bot.threadId, { lastContextModel: "claude-sonnet-5" });
     const saved = statSync(file).ino;
@@ -437,7 +437,7 @@ describe("Store", () => {
     // the skip compares against the disk, not against the last write.
     const file = join(DATA_DIR, "bots.json");
     const store = new Store(selection);
-    const bot = store.createBot({ name: "Original" }, { seedMessages: false });
+    const bot = store.createBot({ name: "Original" });
     store.setResumeCursor(bot.id, "claude", { sessionId: "s-1" }, bot.threadId);
     const edited = JSON.parse(readFileSync(file, "utf8"));
     edited[0].name = "Edited on disk";
@@ -450,7 +450,7 @@ describe("Store", () => {
   it.skipIf(process.platform === "win32")("writes the bot and group registries owner-only and tightens loose ones on load", () => {
     const mode = (name: string) => statSync(join(DATA_DIR, name)).mode & 0o777;
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     store.createGroup("Team", [bot.id]);
     expect(mode("bots.json")).toBe(0o600);
     expect(mode("groups.json")).toBe(0o600);
@@ -463,7 +463,7 @@ describe("Store", () => {
     expect(reloaded.bots.map((record) => record.id)).toContain(bot.id);
     // ...and a save after that keeps them owner-only.
     reloaded.createGroup("Second team", [bot.id]);
-    reloaded.createBot({}, { seedMessages: false });
+    reloaded.createBot({});
     expect(mode("bots.json")).toBe(0o600);
     expect(mode("groups.json")).toBe(0o600);
   });
@@ -543,27 +543,30 @@ describe("Store", () => {
     expect(reloaded.taskByThread(bot.id, picked.threadId)).toMatchObject({ modelSelection: opus, approvalMode: "full" });
   });
 
-  it("createBot seeds a greeting without promising engine-specific tools", () => {
+  // M12: a new chat opened on a greeting in the bot's voice that it never
+  // said. It now opens empty; the client shows its empty state.
+  it("createBot opens an empty chat, with no greeting the bot never said", () => {
     const store = new Store(selection);
     const bot = store.createBot();
-
-    const messages = store.messagesFor(bot.threadId);
-    expect(messages).toHaveLength(1);
-    expect(messages[0]).toMatchObject({
-      role: "bot",
-      kind: "text",
-      text: `Hi, I'm ${bot.name}. What would you like me to do?`,
-    });
+    expect(store.messagesFor(bot.threadId)).toEqual([]);
+    expect(new Store(selection).messagesFor(bot.threadId)).toEqual([]);
     expect(bot.modelSelection).toEqual(selection());
   });
 
-  describe("the greeting follows the bot's current name", () => {
+  // Chats made by older builds still open on the greeting they seeded.
+  describe("an older build's greeting follows the bot's current name", () => {
     const greeting = (name: string) => `Hi, I'm ${name}. What would you like me to do?`;
     const storedText = (threadId: string) => mdb.readThread(threadId, join(DATA_DIR, "none.json")).messages[0]?.text;
+    /** A bot as an older build made it: its chat opens on the seeded greeting. */
+    const legacyBot = (store: Store, name: string) => {
+      const bot = store.createBot({ name });
+      store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: greeting(name) });
+      return bot;
+    };
 
     it("a profile rename rewrites the greeting, durably, and tells clients", () => {
       const store = new Store(selection);
-      const bot = store.createBot({ name: "Hazel" });
+      const bot = legacyBot(store, "Hazel");
       const patches: string[] = [];
       store.onChange((change) => { if (change.type === "message.patch") patches.push(change.message.text ?? ""); });
       store.patchBotProfile(bot.id, { name: "Pepper" });
@@ -574,7 +577,7 @@ describe("Store", () => {
 
     it("a runtime patch or a reviewed team setup renames the greeting too", () => {
       const store = new Store(selection);
-      const bot = store.createBot({ name: "Hazel" });
+      const bot = legacyBot(store, "Hazel");
       store.patchBot(bot.id, { name: "Pepper" });
       expect(store.messagesFor(bot.threadId)[0].text).toBe(greeting("Pepper"));
       const chief = store.createBot({ name: "Chief", section: "Ops" });
@@ -589,7 +592,7 @@ describe("Store", () => {
 
     it("a bot renamed before this fix greets with its current name once its chat is read", () => {
       const store = new Store(selection);
-      const bot = store.createBot({ name: "Hazel" });
+      const bot = legacyBot(store, "Hazel");
       const bots = JSON.parse(readFileSync(join(DATA_DIR, "bots.json"), "utf8")) as BotRecord[];
       writeFileSync(join(DATA_DIR, "bots.json"), JSON.stringify(bots.map((b) => b.id === bot.id ? { ...b, name: "Pepper" } : b)));
       const reloaded = new Store(selection);
@@ -599,9 +602,9 @@ describe("Store", () => {
 
     it("only the seeded greeting changes, never what anyone said later", () => {
       const store = new Store(selection);
-      const bot = store.createBot({ name: "Hazel" });
+      const bot = legacyBot(store, "Hazel");
       store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: greeting("Hazel") });
-      const quiet = store.createBot({ name: "Quiet" }, { seedMessages: false });
+      const quiet = store.createBot({ name: "Quiet" });
       store.appendMessage(quiet.threadId, { role: "user", kind: "text", text: greeting("Quiet") });
       store.patchBotProfile(bot.id, { name: "Pepper" });
       store.patchBotProfile(quiet.id, { name: "Hush" });
@@ -676,7 +679,7 @@ describe("Store", () => {
 
   it("messagesTail reads a bounded page via SQL on a fresh Store, and older messages still load in full", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     for (let i = 0; i < 10; i++) {
       store.appendMessage(bot.threadId, { role: "user", kind: "text", text: `message ${i}` });
     }
@@ -702,7 +705,7 @@ describe("Store", () => {
 
   it("caches a complete tail but never caches a zero-message page as an empty thread", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "keep this" });
     const read = vi.spyOn(mdb, "readThread");
     try {
@@ -807,7 +810,7 @@ describe("Store", () => {
 
   it("marks only the last assistant message from a settled provider turn as terminal", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     const progress = store.appendMessage(bot.threadId, {
       role: "bot",
       kind: "text",
@@ -827,15 +830,15 @@ describe("Store", () => {
     expect(new Store(selection).messagesFor(bot.threadId).find((message) => message.id === final.id)?.turnTerminal).toBe(true);
   });
 
-  it("createBot with seedMessages:false starts with an empty transcript", () => {
+  it("createBot starts with an empty transcript", () => {
     const store = new Store(selection);
-    const bot = store.createBot({ name: "Imported" }, { seedMessages: false });
+    const bot = store.createBot({ name: "Imported" });
     expect(store.messagesFor(bot.threadId)).toHaveLength(0);
   });
 
   it("persists request provenance, failure and cancellation without altering message identity", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     const source = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "Fixture request", sendId: "fixture-send-id-1234" });
     const reply = store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "Earlier handoff", turnId: "initial-turn",
       requestMessageId: source.id, turnTerminal: true, turnSucceeded: true });
@@ -1620,10 +1623,12 @@ describe("Store", () => {
   it("chains appended messages and keeps the newest as active leaf", () => {
     const store = new Store(selection);
     const bot = store.createBot();
+    const first = store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "opening line" });
     const user = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "hi" });
 
     const messages = store.messagesFor(bot.threadId);
-    expect(user.parentId).toBe(messages[0].id); // follows the greeting
+    expect(first.parentId).toBeNull();
+    expect(user.parentId).toBe(messages[0].id); // follows the line before it
     expect(store.activeLeaf(bot.threadId)).toBe(user.id);
     expect(store.activePath(bot.threadId).map((m) => m.id)).toEqual(messages.map((m) => m.id));
   });
@@ -1732,9 +1737,9 @@ describe("Store", () => {
     const reloaded = new Store(selection);
     expect(reloaded.bot(bot.id)?.busy).toBe(false);
   });
-  it("createBot with seedMessages:false starts with an empty transcript", () => {
+  it("createBot starts with an empty transcript", () => {
     const store = new Store(selection);
-    const bot = store.createBot({ name: "Imported" }, { seedMessages: false });
+    const bot = store.createBot({ name: "Imported" });
     expect(store.messagesFor(bot.threadId)).toHaveLength(0);
   });
 
@@ -1752,7 +1757,8 @@ describe("Store", () => {
     const skillState = join(DATA_DIR, "skill-state", bot.id);
     mkdirSync(skillState, { recursive: true });
     writeFileSync(join(skillState, "staged.json"), '{"writes":{}}');
-    // the transcript is durable — a fresh Store sees the seeded messages
+    store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "Fixture line" });
+    // the transcript is durable: a fresh Store sees its messages
     expect(new Store(selection).messagesFor(bot.threadId).length).toBeGreaterThan(0);
 
     expect(store.deleteBot(bot.id)).toBe(true);
@@ -1763,9 +1769,9 @@ describe("Store", () => {
   });
   it("migrates a pre-branching flat transcript file", () => {
     const store = new Store(selection);
-    // seedMessages:false — a legacy-era thread has its history ONLY in the
-    // JSON file; any DB rows would (correctly) take precedence over it
-    const bot = store.createBot({}, { seedMessages: false });
+    // a legacy-era thread has its history ONLY in the JSON file; any DB
+    // rows would (correctly) take precedence over it
+    const bot = store.createBot({});
     const legacy = [
       { id: "m1", role: "bot", kind: "text", text: "hello", at: 1 },
       { id: "m2", role: "user", kind: "text", text: "hi", at: 2 },
@@ -1794,7 +1800,7 @@ describe("Store change stream", () => {
   it("emits once per write, after the write, with the record it wrote", () => {
     const store = new Store(selection);
     // no first-run quiz: a user append is exactly one write
-    const bot = store.createBot({ name: "Quiet" }, { seedMessages: false });
+    const bot = store.createBot({ name: "Quiet" });
     const events = record(store);
     const m = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "hi" });
     expect(events).toEqual([{ type: "message", threadId: bot.threadId, message: m }]);
@@ -1821,13 +1827,11 @@ describe("Store change stream", () => {
     });
   });
 
-  it("announces a new bot before its greeting", () => {
+  it("announces a new bot, and nothing else: its chat opens empty (M12)", () => {
     const store = new Store(selection);
     const events = record(store);
     const bot = store.createBot();
-    expect(events.map((event) => event.type)).toEqual(["bot", "message"]);
-    expect(events[0]).toEqual({ type: "bot", botId: bot.id });
-    expect(events.slice(1).every((event) => event.threadId === bot.threadId)).toBe(true);
+    expect(events).toEqual([{ type: "bot", botId: bot.id }]);
   });
 
   it("every message-tree write emits a message or thread event", () => {
@@ -1985,8 +1989,8 @@ describe("Store change stream", () => {
     store.setResumeCursor(bot.id, "claude", "s1", bot.threadId);
     store.pinTaskCwd(bot.id, bot.threadId, "/private/workspace");
     store.addTaskUsage(bot.id, bot.threadId, { input: 10, output: 5, costUsd: null });
-    // The rename also rewrites the greeting, which is a message change.
-    expect(events.filter((e) => e.type === "message.patch")).toHaveLength(1);
+    // A new bot has no greeting for the rename to rewrite (M12).
+    expect(events.filter((e) => e.type === "message.patch")).toHaveLength(0);
     const botEvents = events.filter((e) => e.type !== "message.patch");
     expect(botEvents.every((e) => e.type === "bot" && e.botId === bot.id)).toBe(true);
     expect(botEvents).toHaveLength(7);
@@ -2572,8 +2576,8 @@ describe("soul", () => {
     const emit = vi.fn();
     store.onChange(emit);
     store.patchBotProfile(bot.id, { name: "Kiwi", soul: "new", lastProfileRequestId: "card" });
-    // One bot event, then the greeting following the new name.
-    expect(emit.mock.calls.map(([change]) => change.type)).toEqual(["bot", "message.patch"]);
+    // One bot event; a new bot has no greeting to follow the name (M12).
+    expect(emit.mock.calls.map(([change]) => change.type)).toEqual(["bot"]);
     expect(new Store(selection).bot(bot.id)).toMatchObject({ name: "Kiwi", soul: "new", lastProfileRequestId: "card" });
   });
 
@@ -2721,6 +2725,7 @@ describe("soul", () => {
 
   it("reviewed deletion saves its receipt with removal before deleting any bot files", () => {
     const store = new Store(selection); const chief = store.createBot(); const bot = store.createBot();
+    store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "Fixture line" });
     const request: TeamSetupRequest = { version: 1, requestId: "delete-reload", botId: chief.id, threadId: chief.threadId,
       reason: "Requested", createdAt: 1, requesterRevision: "fixture", newTeams: [], operations: [],
       deletion: { botId: bot.id, name: bot.name, expectedRevision: "fixture" } };

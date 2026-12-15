@@ -31,9 +31,9 @@ function stateOf(store: Store, workspaceDefault?: ModelSelection, newBotDefault?
 /** Three bots and four threads holding their own models. */
 function fixture(): { store: Store; threads: string[]; bots: string[] } {
   const store = new Store(() => ONE);
-  const a = store.createBot({ modelSelection: ONE }, { seedMessages: false });
-  const b = store.createBot({ modelSelection: TWO }, { seedMessages: false });
-  const c = store.createBot({ modelSelection: ONE }, { seedMessages: false });
+  const a = store.createBot({ modelSelection: ONE });
+  const b = store.createBot({ modelSelection: TWO });
+  const c = store.createBot({ modelSelection: ONE });
   const own: [string, ModelSelection][] = [[a.id, THREE], [a.id, FOUR], [b.id, FIVE], [c.id, TWO]];
   const threads = own.map(([botId, selection]) => {
     const task = store.createTask(botId, "own model", false)!;
@@ -86,7 +86,7 @@ describe("v1 import (P1-09)", () => {
 
   it("imports a new-bot default only when it differs from the workspace default", () => {
     const store = new Store(() => ONE);
-    store.createBot({ modelSelection: ONE }, { seedMessages: false });
+    store.createBot({ modelSelection: ONE });
     const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-changes-")), appVersion: "9.9.9", v1Models: stateOf(store, ONE, THREE) });
     const workspace = spine.modelChanges.list().filter((row) => row.scope === "workspace");
     expect(workspace.map((row) => [row.scopeId, row.to])).toEqual([["default", ONE], ["new-bot-default", THREE]]);

@@ -339,8 +339,8 @@ it("sends new bots to a Company model that can run while enrolled, and disconnec
     ({ tier: instanceId === companyClaude ? "cheap" : "strong", status: "in_pool" as const }) };
   expect(selectDefaultModelSelection(await described(), undefined, { company, pool })).toEqual({ instanceId: companyClaude, model: "claude-fixture" });
   expect(selectDefaultModelSelection(await described(true), undefined, { company }).instanceId).toBe("personal");
-  const personalBot = store.createBot({ modelSelection: { instanceId: "personal", model: "fake-default" } }, { seedMessages: false });
-  const companyBot = store.createBot({ modelSelection: { instanceId: companyClaude, model: "claude-fixture" } }, { seedMessages: false });
+  const personalBot = store.createBot({ modelSelection: { instanceId: "personal", model: "fake-default" } });
+  const companyBot = store.createBot({ modelSelection: { instanceId: companyClaude, model: "claude-fixture" } });
   await manager.migrateIdentity({ portalOrigin: value.portalOrigin, organizationId: value.organizationId, email: value.email, deviceId: value.deviceId });
   await manager.apply(null);
   expect(registry.get(companyClaude)).toBeNull();

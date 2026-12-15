@@ -19,11 +19,11 @@ function fixture() {
     createTask: (id, title) => store.createTask(id, title),
     startTurn: async () => { throw new Error("Import must never run a bot"); },
   });
-  const chief = store.createBot({ name: "Mira", section: "Engineering", description: "Full instructions\n".repeat(400) }, { seedMessages: false });
+  const chief = store.createBot({ name: "Mira", section: "Engineering", description: "Full instructions\n".repeat(400) });
   store.setSoul(chief.id, "  Cite sources.\nRespect the user's current request. 🐭\n");
-  const scout = store.createBot({ name: "Scout", section: "Engineering", mascotBody: "circle" }, { seedMessages: false });
-  const otherChief = store.createBot({ name: "Ava", section: "Operations" }, { seedMessages: false });
-  const archived = store.createBot({ name: "Archived" }, { seedMessages: false });
+  const scout = store.createBot({ name: "Scout", section: "Engineering", mascotBody: "circle" });
+  const otherChief = store.createBot({ name: "Ava", section: "Operations" });
+  const archived = store.createBot({ name: "Archived" });
   store.patchBot(archived.id, { hidden: true });
   store.patchBot(chief.id, { chiefOfStaff: true, autoApprove: true, approvalMode: "full", alwaysAllow: ["Bash"], cwd: "/private/old-workspace", composio: true,
     playbooks: [{ key: "research", name: "Research", summary: "Find evidence", triggers: ["research"], instructions: "Cite sources" }] });
@@ -329,7 +329,7 @@ describe("additive portable team backups", () => {
 
   it("keeps case-distinct sections and their Chiefs separate", () => {
     const { store, routines } = fixture();
-    const second = store.createBot({ name: "Another chief", section: "engineering" }, { seedMessages: false });
+    const second = store.createBot({ name: "Another chief", section: "engineering" });
     store.setChiefOfStaff(second.id);
     const imported = importTeamBackup(store, routines, createTeamBackup(store, routines.listRoutines(), "My team"), selection());
     const chief = imported.bots.find((bot) => bot.name === "Mira 2")!;

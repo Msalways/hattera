@@ -493,10 +493,11 @@ export function parseConnectorTools(value: unknown): { ok: true; grants: Record<
   return { ok: true, grants };
 }
 
-/** The line a new bot opens its first chat with. It names the bot, so it
- * is derived from the current name: a rename rewrites it (syncGreeting),
- * and a chat whose greeting predates the rename is corrected when read. */
-export const botGreeting = (name: string) => `Hi, I'm ${name}. What would you like me to do?`;
+/** The line older builds opened a new bot's first chat with (M12: a new
+ * chat now opens empty, on the client's empty state). Chats made then keep
+ * it; it names the bot, so a rename still rewrites it (syncGreeting), and
+ * one whose greeting predates the rename is corrected when read. */
+const legacyGreeting = (name: string) => `Hi, I'm ${name}. What would you like me to do?`;
 const GREETING = /^Hi, I'm [\s\S]+\. What would you like me to do\?$/;
 
 const BOTS_FILE = join(DATA_DIR, "bots.json");
@@ -1596,13 +1597,14 @@ export class Store {
     return t;
   }
 
-  /** Point the seeded greeting (the first line of the bot's first chat) at
-   * its current name. Only a root bot line in the seed's exact shape is a
-   * greeting; anything the bot or the person said later is left alone. */
+  /** Point a greeting older builds seeded (the first line of the bot's first
+   * chat) at its current name. Only a root bot line in the seed's exact
+   * shape is a greeting; anything the bot or the person said later is left
+   * alone. */
   private syncGreeting(bot: BotRecord, announce = true): void {
     const first = this.thread(bot.threadId).messages[0];
     if (!first || first.parentId || first.role !== "bot" || first.kind !== "text" || !GREETING.test(first.text ?? "")) return;
-    const text = botGreeting(bot.name);
+    const text = legacyGreeting(bot.name);
     if (first.text === text) return;
     if (announce) {
       this.patchMessage(bot.threadId, first.id, { text });
@@ -1865,11 +1867,6 @@ export class Store {
         "name" | "title" | "description" | "soul" | "color" | "mascotExpression" | "mascotBody" | "modelSelection" | "section" | "cwd" | "visibility" | "toolScope"
       >
     > = {},
-    opts: {
-      /** false = no greeting/onboarding seed. Imported bots must not open
-       * with a first-person greeting the user never asked for. */
-      seedMessages?: boolean;
-    } = {},
   ): BotRecord {
     const toolScope = parseToolScope(profile.toolScope);
     if (!toolScope.ok) throw new Error(toolScope.error);
@@ -1920,17 +1917,9 @@ export class Store {
     } catch (e) {
       console.warn(`[bot-folder] could not write SOUL.md mirror for ${bot.id}: ${(e as Error).message}`);
     }
-    // Announce the owner before its onboarding transcript. SSE clients need
-    // the bot/thread mapping before they can place either message.
+    // A new bot's chat opens empty (M12): no line in the bot's voice that it
+    // never said. The client shows the bot and a few things to ask instead.
     this.emit({ type: "bot", botId: bot.id });
-    // Keep the greeting valid for configured bots and every engine.
-    if (opts.seedMessages !== false) {
-      this.appendMessage(bot.threadId, {
-        role: "bot",
-        kind: "text",
-        text: botGreeting(name),
-      });
-    }
     return bot;
   }
 
