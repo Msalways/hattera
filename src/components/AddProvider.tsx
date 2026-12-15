@@ -3,7 +3,7 @@
 // CLI agent over ACP), and the same form to edit or remove one later. Every
 // secret is write-only: a saved one shows only as stored, and leaving it
 // empty keeps it.
-import { useState } from "react";
+import { useState, type ChangeEvent } from "react";
 import { Loader2, Plus, TriangleAlert, X } from "lucide-react";
 
 import { request } from "@/lib/api";
@@ -19,7 +19,16 @@ import {
   type CustomProviderSettings,
   type CustomProviderTestResult,
 } from "../../shared/custom-provider";
-import { PROVIDER_ICON_LABELS, PROVIDER_ICON_PRESETS, type ProviderIconPreset } from "../../shared/provider-icon";
+import {
+  PROVIDER_ICON_LABELS,
+  PROVIDER_ICON_MAX_BYTES,
+  PROVIDER_ICON_MAX_DIMENSION,
+  PROVIDER_ICON_MEDIA_TYPES,
+  PROVIDER_ICON_PRESETS,
+  providerIconError,
+  type ProviderIcon,
+  type ProviderIconPreset,
+} from "../../shared/provider-icon";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 const field = "mt-1 w-full rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[13px] text-ink outline-none focus:border-accent disabled:opacity-50";
@@ -38,7 +47,10 @@ interface Pair { name: string; value: string; stored: boolean }
 interface FormState {
   kind: CustomProviderKind;
   displayName: string;
-  icon: ProviderIconPreset | "";
+  /** A preset, none, or `custom`: an uploaded image (`upload` when chosen
+   * in this form and not yet saved, else the provider's saved one). */
+  icon: ProviderIconPreset | "" | "custom";
+  upload: string | null;
   url: string;
   allowInsecureHttp: boolean;
   key: string;
@@ -61,9 +73,9 @@ interface FormState {
 const tri = (value: boolean | undefined): Tri => (value === undefined ? "" : value ? "yes" : "no");
 const lines = (text: string) => text.split("\n").map((line) => line.trim()).filter(Boolean);
 
-export function initialState(kind: CustomProviderKind, saved?: CustomProviderSettings): FormState {
+export function initialState(kind: CustomProviderKind, saved?: CustomProviderSettings, savedIcon?: ProviderIcon): FormState {
   const base: FormState = {
-    kind, displayName: saved?.displayName ?? "", icon: saved?.icon?.preset ?? "",
+    kind, displayName: saved?.displayName ?? "", icon: savedIcon?.kind === "custom" ? "custom" : saved?.icon?.preset ?? "", upload: null,
     url: "", allowInsecureHttp: false, key: "", hasKey: false, removeKey: false,
     scheme: kind === "messages" ? "header" : "bearer", authHeader: kind === "messages" ? "x-api-key" : "",
     headers: [], listModels: true, models: [],
@@ -84,9 +96,12 @@ export function initialState(kind: CustomProviderKind, saved?: CustomProviderSet
 }
 
 /** The request the form describes. A secret left empty on an edit is sent
- * without a value, which keeps the stored one. */
+ * without a value, which keeps the stored one. An uploaded image is not in
+ * it: it goes through the icon route (iconUpload), and its absence here
+ * keeps the one saved. */
 export function inputOf(form: FormState): CustomProviderInput {
-  const common = { displayName: form.displayName.trim(), icon: form.icon ? { kind: "preset" as const, preset: form.icon } : null };
+  const common = { displayName: form.displayName.trim(),
+    ...(form.icon === "custom" ? {} : { icon: form.icon ? { kind: "preset" as const, preset: form.icon } : null }) };
   const secrets = (pairs: Pair[]) => pairs.filter((pair) => pair.name.trim()).map((pair) => ({ name: pair.name.trim(), ...(pair.value || !pair.stored ? { value: pair.value } : {}) }));
   if (form.kind === "acp") {
     return { kind: "acp", ...common, command: form.command.trim(), args: lines(form.args),
@@ -109,6 +124,40 @@ export function inputOf(form: FormState): CustomProviderInput {
         ...(images !== undefined ? { images } : {}), ...(input !== undefined || output !== undefined ? { price: { input: input ?? 0, output: output ?? 0 } } : {}) };
     }),
   };
+}
+
+type ImageSize = { width: number; height: number };
+
+function decodedSize(dataUrl: string): Promise<ImageSize> {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onerror = () => reject(new Error(t("engines.icon.decodeError")));
+    image.onload = () => resolve({ width: image.naturalWidth, height: image.naturalHeight });
+    image.src = dataUrl;
+  });
+}
+
+/** A chosen file as a provider icon, checked by the same rules the icon
+ * route applies (shared/provider-icon.ts), then by the browser decoding it. */
+export async function providerIconFromFile(file: Pick<File, "type" | "size" | "arrayBuffer">, decode: (dataUrl: string) => Promise<ImageSize> = decodedSize): Promise<ProviderIcon> {
+  if (!(PROVIDER_ICON_MEDIA_TYPES as readonly string[]).includes(file.type)) throw new Error(t("engines.icon.formatError"));
+  if (file.size > PROVIDER_ICON_MAX_BYTES) throw new Error(t("engines.icon.sizeError"));
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 8192) binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+  const icon = { kind: "custom", dataUrl: `data:${file.type};base64,${btoa(binary)}` } as const;
+  if (providerIconError(icon)) throw new Error(t("engines.icon.invalidError", { dimension: PROVIDER_ICON_MAX_DIMENSION }));
+  const size = await decode(icon.dataUrl);
+  if (size.width < 1 || size.height < 1 || size.width > PROVIDER_ICON_MAX_DIMENSION || size.height > PROVIDER_ICON_MAX_DIMENSION) {
+    throw new Error(t("engines.icon.dimensionError", { dimension: PROVIDER_ICON_MAX_DIMENSION }));
+  }
+  return icon;
+}
+
+/** The image to send through the icon route once the provider is saved,
+ * when one was chosen in this form. */
+export function iconUpload(form: FormState): ProviderIcon | null {
+  return form.icon === "custom" && form.upload ? { kind: "custom", dataUrl: form.upload } : null;
 }
 
 function PairRows({ pairs, onChange, nameLabel, disabled }: { pairs: Pair[]; onChange: (pairs: Pair[]) => void; nameLabel: LocaleKey; disabled: boolean }) {
@@ -138,7 +187,10 @@ function TestResult({ result }: { result: CustomProviderTestResult }) {
 /** The form for a new provider (no `instance`) or a saved one. */
 function ProviderForm({ kind, instance, onDone }: { kind: CustomProviderKind; instance?: InstanceInfo; onDone: () => void }) {
   const { dispatch } = useStoreActions();
-  const [form, setForm] = useState(() => initialState(kind, instance?.customProvider));
+  const [form, setForm] = useState(() => initialState(kind, instance?.customProvider, instance?.icon));
+  /** The provider this form created, when its icon upload then failed: a
+   * second Save edits it instead of adding another. */
+  const [createdId, setCreatedId] = useState<string | null>(null);
   const [busy, setBusy] = useState<"" | "save" | "test" | "remove">("");
   const [error, setError] = useState("");
   const [tested, setTested] = useState<CustomProviderTestResult | null>(null);
@@ -148,15 +200,33 @@ function ProviderForm({ kind, instance, onDone }: { kind: CustomProviderKind; in
   const api = form.kind !== "acp";
   const url = api && form.url.trim() ? checkProviderUrl(form.url) : null;
   const failure = (cause: unknown) => setError(cause instanceof Error ? cause.message : t("customProvider.failed"));
+  const chooseFile = (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    setError("");
+    void providerIconFromFile(file)
+      .then((icon) => { if (icon.kind === "custom") set({ icon: "custom", upload: icon.dataUrl }); }, failure)
+      .finally(() => { input.value = ""; });
+  };
+  const preview = form.icon === "custom" ? form.upload ?? (instance?.icon?.kind === "custom" ? instance.icon.dataUrl : null) : null;
 
   const save = async () => {
     setBusy("save"); setError("");
     try {
       const body = inputOf(form);
-      const saved = instance
-        ? await request(instanceRoutes.updateCustomProvider, { params: { instanceId: instance.instanceId }, body })
+      const existing = instance?.instanceId ?? createdId;
+      const saved = existing
+        ? await request(instanceRoutes.updateCustomProvider, { params: { instanceId: existing }, body })
         : await request(instanceRoutes.createCustomProvider, { body });
       dispatch({ type: "instances", instances: saved.instances as InstanceInfo[] });
+      const icon = iconUpload(form);
+      if (icon) {
+        setCreatedId(saved.instanceId);
+        // The same route and checks as every instance's own icon.
+        const withIcon = await request(instanceRoutes.setIcon, { params: { instanceId: saved.instanceId }, body: { icon } });
+        dispatch({ type: "instances", instances: withIcon.instances as InstanceInfo[] });
+      }
       onDone();
     } catch (cause) { failure(cause); } finally { setBusy(""); }
   };
@@ -181,10 +251,20 @@ function ProviderForm({ kind, instance, onDone }: { kind: CustomProviderKind; in
   return <form data-custom-provider-form={form.kind} className="space-y-3 rounded-xl bg-inset p-3" onSubmit={(event) => { event.preventDefault(); void save(); }}>
     <div className="grid gap-3 sm:grid-cols-2">
       <label className={label}>{t("customProvider.name")}<input required maxLength={80} value={form.displayName} disabled={disabled} onChange={(event) => set({ displayName: event.target.value })} className={field} /></label>
-      <label className={label}>{t("customProvider.icon")}<select value={form.icon} disabled={disabled} onChange={(event) => set({ icon: event.target.value as ProviderIconPreset | "" })} className={field}>
-        <option value="">{t("customProvider.iconNone")}</option>
-        {PROVIDER_ICON_PRESETS.map((preset) => <option key={preset} value={preset}>{PROVIDER_ICON_LABELS[preset]}</option>)}
-      </select></label>
+      <div className={label}>
+        <label>{t("customProvider.icon")}<select value={form.icon} disabled={disabled} onChange={(event) => set({ icon: event.target.value as FormState["icon"], upload: null })} className={field}>
+          <option value="">{t("customProvider.iconNone")}</option>
+          {preview && <option value="custom">{t("engines.icon.custom")}</option>}
+          {PROVIDER_ICON_PRESETS.map((preset) => <option key={preset} value={preset}>{PROVIDER_ICON_LABELS[preset]}</option>)}
+        </select></label>
+        <div className="mt-1.5 flex items-center gap-2">
+          {preview && <img data-provider-icon-preview src={preview} alt="" width={20} height={20} className="size-5 shrink-0 rounded object-contain" />}
+          <input type="file" accept={PROVIDER_ICON_MEDIA_TYPES.join(",")} disabled={disabled} onChange={chooseFile}
+            aria-label={t("customProvider.iconUpload")}
+            className="block w-full text-[11px] text-ink-secondary file:mr-2 file:rounded-lg file:border-0 file:bg-control file:px-2.5 file:py-1.5 file:text-[11px] file:font-medium file:text-ink hover:file:bg-raised-hover disabled:opacity-50" />
+        </div>
+        <p className="mt-1 text-[11px] leading-relaxed">{t("customProvider.iconHelp")}</p>
+      </div>
     </div>
 
     {api ? <>

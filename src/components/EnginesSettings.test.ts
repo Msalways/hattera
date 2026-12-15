@@ -577,6 +577,36 @@ describe("Add provider", () => {
     expect(html).not.toContain("Add another account");
   });
 
+  it("uploads an icon through the icon route's own checks, and keeps a saved upload unless the owner picks another", async () => {
+    const { initialState, inputOf, iconUpload, providerIconFromFile } = await import("./AddProvider");
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const file = (type: string, base64: string) => {
+      const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+      return { type, size: bytes.length, arrayBuffer: async () => bytes.buffer };
+    };
+    const decode = async () => ({ width: 1, height: 1 });
+    expect(await providerIconFromFile(file("image/png", png), decode)).toEqual({ kind: "custom", dataUrl: `data:image/png;base64,${png}` });
+    await expect(providerIconFromFile(file("image/gif", png), decode)).rejects.toThrow("Upload a PNG, JPEG, or WebP image.");
+    // A file that claims PNG but is not one fails the same check the route makes.
+    await expect(providerIconFromFile(file("image/png", "/9j/AA=="), decode)).rejects.toThrow(/complete PNG, JPEG, or WebP/);
+    await expect(providerIconFromFile({ type: "image/png", size: 200 * 1024, arrayBuffer: async () => new ArrayBuffer(0) }, decode)).rejects.toThrow("128 KB");
+    await expect(providerIconFromFile(file("image/png", png), async () => ({ width: 2048, height: 2048 }))).rejects.toThrow(/at most 1024/);
+
+    // A new upload is sent through the icon route after saving, never in the provider's own settings.
+    const base = { ...initialState("chat-completions"), displayName: "Mine", url: "https://x.test/v1" };
+    const uploaded = { ...base, icon: "custom" as const, upload: `data:image/png;base64,${png}` };
+    expect(inputOf(uploaded)).not.toHaveProperty("icon");
+    expect(iconUpload(uploaded)).toEqual({ kind: "custom", dataUrl: `data:image/png;base64,${png}` });
+    // A saved upload stays (no icon in the edit), a preset replaces it, and "No icon" removes it.
+    const saved = initialState("chat-completions", { kind: "chat-completions", displayName: "Mine", url: "https://x.test/v1", insecure: false, hasKey: false,
+      auth: { scheme: "none" }, headers: [], listModels: true, models: [] }, { kind: "custom", dataUrl: `data:image/png;base64,${png}` });
+    expect(saved.icon).toBe("custom");
+    expect(inputOf(saved)).not.toHaveProperty("icon");
+    expect(iconUpload(saved)).toBeNull();
+    expect(inputOf({ ...saved, icon: "azure" })).toMatchObject({ icon: { kind: "preset", preset: "azure" } });
+    expect(inputOf({ ...saved, icon: "" })).toMatchObject({ icon: null });
+  });
+
   it("keeps a saved secret when an edit leaves it empty, and removes the key only when asked", async () => {
     const { initialState, inputOf } = await import("./AddProvider");
     const saved = initialState("chat-completions", { kind: "chat-completions", displayName: "Gateway", url: "https://gw.example.test/v1", insecure: false, hasKey: true,

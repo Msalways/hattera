@@ -142,6 +142,8 @@ export const instanceRoutes = {
   createCustomProvider: route<CustomProviderInput>()("POST", "/api/custom-providers", savedProvider),
   updateCustomProvider: route<CustomProviderInput>()("PATCH", "/api/custom-providers/:instanceId", savedProvider),
   removeCustomProvider: route()("DELETE", "/api/custom-providers/:instanceId", z.object({ instances: z.array(instanceInfo) })),
+  /** An instance's own icon: a preset, an uploaded image, or none. */
+  setIcon: route<{ icon: ProviderIcon | null }>()("PATCH", "/api/instances/:instanceId/icon", z.object({ instances: z.array(instanceInfo) })),
   /** Test connection (API kinds) or Test launch (own CLI agent); saves nothing. */
   testCustomProvider: route<{ provider: CustomProviderInput; instanceId?: string }>()("POST", "/api/custom-providers/test", z.object({ result: testResult })),
 } as const;

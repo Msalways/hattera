@@ -77,7 +77,9 @@ async function serve(options: { scopes?: string[]; blocked?: string | null } = {
     const response = await fetch(`${base}${path}`, { method, headers: { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     return { status: response.status, body: await response.json() as any };
   };
-  return { call, entries: () => entries, saved, dataDir };
+  /** What the icon route (PATCH /api/instances/:id/icon) does to an instance. */
+  const setIcon = (id: string, icon: NonNullable<InstanceConfigMap[string]["icon"]>) => { entries[id] = { ...entries[id]!, icon }; };
+  return { call, entries: () => entries, saved, dataDir, setIcon };
 }
 
 const openai = (extra: Record<string, unknown> = {}) => ({
@@ -120,6 +122,19 @@ describe("Add provider routes", () => {
     const removed = await api.call("DELETE", `/api/custom-providers/${id}`);
     expect(removed.status).toBe(200);
     expect(api.entries()[id]).toBeUndefined();
+  });
+
+  it("keeps an icon uploaded through the icon route across edits that leave the icon out, and drops it only when asked", async () => {
+    const api = await serve();
+    const id = (await api.call("POST", "/api/custom-providers", openai())).body.instanceId as string;
+    const uploaded = { kind: "custom" as const, dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" };
+    api.setIcon(id, uploaded);
+    expect((await api.call("PATCH", `/api/custom-providers/${id}`, openai({ displayName: "Renamed" }))).status).toBe(200);
+    expect(api.entries()[id]!.icon).toEqual(uploaded);
+    expect((await api.call("PATCH", `/api/custom-providers/${id}`, openai({ icon: { kind: "preset", preset: "azure" } }))).status).toBe(200);
+    expect(api.entries()[id]!.icon).toEqual({ kind: "preset", preset: "azure" });
+    expect((await api.call("PATCH", `/api/custom-providers/${id}`, openai({ icon: null }))).status).toBe(200);
+    expect(api.entries()[id]!.icon).toBeUndefined();
   });
 
   it("refuses removal while the provider is in use, and anyone but the administrator", async () => {

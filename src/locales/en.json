@@ -85,6 +85,8 @@
   "customProvider.name": "Name",
   "customProvider.icon": "Icon",
   "customProvider.iconNone": "No icon",
+  "customProvider.iconUpload": "Upload an icon for this provider",
+  "customProvider.iconHelp": "Or upload a square PNG, JPEG, or WebP image up to 128 KB.",
   "customProvider.url": "Base URL",
   "customProvider.url.publicHttp": "Plain HTTP is allowed only for this computer and private networks (LAN, Tailscale). Use HTTPS for this host.",
   "customProvider.url.credentials": "Remove the user name, password, query and fragment from the URL. Put the key in the key field.",

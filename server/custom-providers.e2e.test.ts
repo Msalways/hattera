@@ -46,6 +46,18 @@ it("creates own providers that are engines of their own, checked after saving, w
     expect(after.find((view) => view.instanceId === a.instanceId)?.source).toBe("owner");
     expect(after.find((view) => view.instanceId === b.instanceId)?.source).not.toBe("owner");
 
+    // An icon uploaded through the instance icon route stays across an edit that leaves the icon out.
+    const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    await api("PATCH", `/api/instances/${a.instanceId}/icon`, { icon: { kind: "custom", dataUrl: png } });
+    await api("PATCH", `/api/custom-providers/${a.instanceId}`, provider("Box A renamed"));
+    expect((await api("GET", "/api/instances")).instances.find((entry: { instanceId: string }) => entry.instanceId === a.instanceId))
+      .toMatchObject({ displayName: "Box A renamed", icon: { kind: "custom", dataUrl: png } });
+
+    // Plain HTTP to this computer needs no confirmation: nothing leaves the machine.
+    const local = await api("POST", "/api/custom-providers", { ...provider("Box C"), allowInsecureHttp: false });
+    expect((await api("GET", "/api/instances")).instances.find((entry: { instanceId: string }) => entry.instanceId === local.instanceId))
+      .toMatchObject({ customProvider: { insecure: false } });
+
     await api("DELETE", `/api/custom-providers/${b.instanceId}`);
     expect((await api("GET", "/api/instances")).instances.some((entry: { instanceId: string }) => entry.instanceId === b.instanceId)).toBe(false);
   } finally {
