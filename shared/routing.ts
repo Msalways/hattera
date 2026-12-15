@@ -186,13 +186,18 @@ export interface PoolEntry extends PoolKey {
   auth: ModelAuth | null;
 }
 
-/** Where a price fact came from, as the pool's admission rules name it:
- * the engine's own catalog or API (`provider-listed`), a real run
- * (`observed`), Hattera's own check (`probed`), or the owner (`owner`). A
- * price with no source is unknown and never matches a rule that names one.
- * The catalog carries it as the price's `source`; the pool reads it there. */
-export type PoolRulePriceSource = "provider-listed" | "observed" | "probed" | "owner";
-export const POOL_RULE_PRICE_SOURCES: readonly PoolRulePriceSource[] = ["provider-listed", "observed", "probed", "owner"];
+/** Where a price fact came from, as the pool's admission rules name it: one
+ * of the model-fact sources (FactSource). A price whose source is unknown
+ * never matches a rule that names a price fact. The catalog carries it as
+ * the price's `source`; the pool reads it there. */
+export type PoolRulePriceSource = FactSource;
+export const POOL_RULE_PRICE_SOURCES: readonly PoolRulePriceSource[] = FACT_SOURCES;
+/** The price bases and sign-in values a rule can name: the known ones. A
+ * fact nobody stated (`unknown`) is not something a rule admits on. */
+export type PoolRulePriceBasis = Exclude<ModelPriceBasis, "unknown">;
+export const POOL_RULE_PRICE_BASES: readonly PoolRulePriceBasis[] = ["free", "subscription", "metered"];
+export type PoolRuleAuth = Exclude<ModelAuthValue, "unknown">;
+export const POOL_RULE_AUTH: readonly PoolRuleAuth[] = ["none", "present", "missing"];
 
 /** An owner's admission rule: a model one engine instance offers joins the
  * pool on its own, at `tier`, when every fact the rule names matches what
@@ -202,9 +207,9 @@ export const POOL_RULE_PRICE_SOURCES: readonly PoolRulePriceSource[] = ["provide
 export interface PoolAdmissionRule {
   id: string;
   instanceId: string;
-  priceBasis: ModelPrice["basis"] | null;
+  priceBasis: PoolRulePriceBasis | null;
   priceSource: PoolRulePriceSource | null;
-  auth: ModelAuth | null;
+  auth: PoolRuleAuth | null;
   tier: string;
   createdAt: number;
 }
@@ -212,9 +217,9 @@ export interface PoolAdmissionRule {
 /** A rule as the owner writes it; absent facts match anything. */
 export interface PoolAdmissionRuleInput {
   instanceId: string;
-  priceBasis?: ModelPrice["basis"] | null;
+  priceBasis?: PoolRulePriceBasis | null;
   priceSource?: PoolRulePriceSource | null;
-  auth?: ModelAuth | null;
+  auth?: PoolRuleAuth | null;
   tier: string;
 }
 

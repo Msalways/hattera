@@ -33,10 +33,9 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { readyToRun, type DefaultSelectionContext, type SelectableInstance } from "../default-model-selection.ts";
-import { modelAuthOf } from "../../shared/routing.ts";
-import { MODEL_AUTH, POOL_RULE_PRICE_SOURCES } from "../../shared/routing.ts";
+import { modelAuthOf, modelPriceOf } from "../../shared/routing.ts";
+import { POOL_RULE_AUTH, POOL_RULE_PRICE_BASES, POOL_RULE_PRICE_SOURCES } from "../../shared/routing.ts";
 import type {
-  ModelPrice,
   PoolAddedReason,
   PoolAdmissionRule,
   PoolAdmissionRuleInput,
@@ -59,7 +58,6 @@ const MAX_TIER_LABEL = 40;
 const MAX_TIERS = 12;
 const MAX_VENDOR = 60;
 const MAX_RULES = 100;
-const PRICE_BASES: readonly ModelPrice["basis"][] = ["free", "subscription", "metered"];
 
 export type PoolContext = Pick<DefaultSelectionContext, "refusal">;
 
@@ -130,7 +128,7 @@ interface EntryRow {
 interface RuleRow {
   id: string;
   instance_id: string;
-  price_basis: ModelPrice["basis"] | null;
+  price_basis: PoolAdmissionRule["priceBasis"];
   price_source: PoolRulePriceSource | null;
   auth: PoolAdmissionRule["auth"];
   tier: string;
@@ -203,22 +201,19 @@ function toRule(row: RuleRow): PoolAdmissionRule {
   };
 }
 
-/** Where the catalog says a model's price came from, or null when it does
- * not say: a price with no source is unknown. */
-function priceSourceOf(price: CatalogOption["price"]): PoolRulePriceSource | null {
-  const source = (price as { source?: unknown } | undefined)?.source;
-  return POOL_RULE_PRICE_SOURCES.includes(source as PoolRulePriceSource) ? source as PoolRulePriceSource : null;
-}
-
 /** Whether a rule admits a model one engine offers: same engine, and every
  * fact the rule names is what the catalog reports. A fact the catalog does
- * not report never matches. Only generic facts are read, never the model's
- * id or a provider's name. */
+ * not report never matches, and neither does one whose source is unknown
+ * (a stored fact from before sources): it is never trusted to admit. Only
+ * generic facts are read, never the model's id or a provider's name. */
 export function ruleMatches(rule: PoolAdmissionRule, instanceId: string, option: Pick<CatalogOption, "price" | "auth">): boolean {
   if (rule.instanceId !== instanceId) return false;
-  if (rule.priceBasis !== null && option.price?.basis !== rule.priceBasis) return false;
-  if (rule.priceSource !== null && priceSourceOf(option.price) !== rule.priceSource) return false;
-  if (rule.auth !== null && modelAuthOf(option.auth) !== rule.auth) return false;
+  const price = modelPriceOf(option.price);
+  if ((rule.priceBasis !== null || rule.priceSource !== null) && price.source === "unknown") return false;
+  if (rule.priceBasis !== null && price.basis !== rule.priceBasis) return false;
+  if (rule.priceSource !== null && price.source !== rule.priceSource) return false;
+  const auth = modelAuthOf(option.auth);
+  if (rule.auth !== null && (auth.source === "unknown" || auth.value !== rule.auth)) return false;
   return true;
 }
 
@@ -239,9 +234,9 @@ function checkRule(value: unknown, labels: readonly string[]): Omit<PoolAdmissio
   return {
     instanceId,
     tier,
-    priceBasis: fact("priceBasis", raw.priceBasis, PRICE_BASES),
+    priceBasis: fact("priceBasis", raw.priceBasis, POOL_RULE_PRICE_BASES),
     priceSource: fact("priceSource", raw.priceSource, POOL_RULE_PRICE_SOURCES),
-    auth: fact("auth", raw.auth, MODEL_AUTH),
+    auth: fact("auth", raw.auth, POOL_RULE_AUTH),
   };
 }
 

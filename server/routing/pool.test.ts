@@ -359,13 +359,19 @@ describe("pool admission rules (model facts)", () => {
     const { pool } = openPool();
     pool.patch({ rules: { add: [{ instanceId: "mixed", auth: "none", tier: "standard" }, { instanceId: "all", tier: "premium" }] } });
     const engines = [
-      engine("mixed", [{ id: "open", auth: "none" }, { id: "keyed", auth: "missing" }, "covered"]),
+      engine("mixed", [
+        { id: "open", auth: { value: "none", source: "provider-listed" } },
+        { id: "keyed", auth: { value: "missing", source: "observed" } },
+        // A bare value stored before facts carried a source: never trusted to admit.
+        { id: "legacy-open", auth: "none" as never },
+        "covered",
+      ]),
       engine("all", ["a-one", { id: "a-two", price: sourced("metered") }]),
     ];
     pool.sync(engines);
     const status = Object.fromEntries(pool.list(engines).entries.map((entry) => [entry.model, [entry.status, entry.tier]]));
     expect(status).toEqual({
-      open: ["in_pool", "standard"], keyed: ["offered", null], covered: ["offered", null], "a-one": ["in_pool", "premium"], "a-two": ["in_pool", "premium"],
+      open: ["in_pool", "standard"], keyed: ["offered", null], "legacy-open": ["offered", null], covered: ["offered", null], "a-one": ["in_pool", "premium"], "a-two": ["in_pool", "premium"],
     });
   });
 
