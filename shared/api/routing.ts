@@ -5,12 +5,16 @@ import { z } from "zod";
 import { APPROVAL_MODES } from "../approval-mode.ts";
 import {
   FACT_SOURCES,
+  ENFORCEMENT_RESULTS,
   ROOM_THREAD_KINDS,
   RUN_STATUSES,
   WRITER_CLASSES,
   type CatalogState,
   type EngineCapabilitiesResponse,
   type EngineCapability,
+  type EngineEnforcementView,
+  type EnforcementOverrideRequest,
+  type EnforcementResponse,
   type LeadSelection,
   type LeadSelectionView,
   type ModelAuth,
@@ -76,6 +80,20 @@ const engineCapability: z.ZodType<EngineCapability> = z.object({
   catalog: catalogState.nullable().optional(),
 });
 const engines: z.ZodType<EngineCapabilitiesResponse> = z.object({ engines: z.array(engineCapability) });
+const engineEnforcement: z.ZodType<EngineEnforcementView> = z.object({
+  instanceId: z.string(),
+  driverKind: z.string(),
+  displayName: z.string(),
+  engineVersion: nullable(z.string()),
+  ready: z.boolean(),
+  checking: z.boolean(),
+  probe: nullable(z.object({ result: z.enum(ENFORCEMENT_RESULTS), detail: z.string(), checkedAt: z.number() })),
+  owner: nullable(z.object({ enforces: z.boolean(), at: z.number() })),
+  perCallEnforcement: nullable(z.boolean()),
+  source: nullable(z.enum(["probed", "owner"])),
+});
+const enforcement: z.ZodType<EnforcementResponse> = z.object({ automatic: z.boolean(), engines: z.array(engineEnforcement) });
+const oneEnforcement = z.object({ engine: engineEnforcement });
 
 // ── pool ──
 const factSource = z.enum([...FACT_SOURCES, "unknown"]);
@@ -292,6 +310,9 @@ export type CreateRoomThreadRequest = { kind: RoomThreadKind; title: string; car
 export const routingRoutes = {
   engines: route()("GET", "/api/routing/engines", engines),
   health: route()("GET", "/api/routing/health", health),
+  enforcement: route()("GET", "/api/routing/enforcement", enforcement),
+  checkEnforcement: route()("POST", "/api/routing/enforcement/:instanceId/check", oneEnforcement),
+  setEnforcementOverride: route<EnforcementOverrideRequest>()("PUT", "/api/routing/enforcement/:instanceId/override", oneEnforcement),
   pool: route()("GET", "/api/routing/pool", pool),
   patchPool: route<PoolPatch>()("PATCH", "/api/routing/pool", pool),
   roles: route()("GET", "/api/routing/roles", roles),

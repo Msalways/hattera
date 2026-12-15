@@ -352,6 +352,12 @@ const featureConfigSchema = z.object({
    * and the lead's thread tools. Effective only while routingSpine is on;
    * see taskThreadsEnabled. */
   taskThreads: z.boolean().optional(),
+  /** Model facts rule 5: the routing spine checks each engine's per-call
+   * permission enforcement by itself, at startup and when an engine is set
+   * up or changes version (one short model turn per engine version). On
+   * unless set to false; off, engines are checked only from Settings. See
+   * enforcementAutoCheckEnabled. */
+  enforcementAutoCheck: z.boolean().optional(),
   /** P1-22 fallback, for one release: restores the one-turn-per-bot guard
    * (a room turn holds the bot, a busy bot waits in rooms) and room turns in
    * the thread's session. Off by default; see legacyBotLockEnabled. */
@@ -682,7 +688,7 @@ export interface AppConfig {
    * seats shared by all conversations, with per-thread affinity (#1654). */
   localVm?: { mode?: "shared" | "per-bot" | "pool"; maxInstances?: number; idleTimeoutMinutes?: number };
   /** Opt-in product experiments. Every flag defaults to disabled. */
-  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; taskThreads?: boolean; legacyBotLock?: boolean };
+  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; taskThreads?: boolean; enforcementAutoCheck?: boolean; legacyBotLock?: boolean };
   /** First-run progress; see onboardingConfigSchema. */
   onboarding?: { completedAt?: string; version?: number; outcome?: "finished" | "skipped"; reelSeen?: boolean; hintsSeen?: string[]; firstTurnAt?: string };
   /** Named browser sessions any bot can be pointed at. */
@@ -966,6 +972,12 @@ export function skillsLibraryEnabled(cfg: AppConfig): boolean {
  * off, nothing opens or creates hattera.db and every turn routes as before. */
 export function routingSpineEnabled(cfg: AppConfig): boolean {
   return cfg.features?.routingSpine === true;
+}
+
+/** Whether the routing spine checks engines' per-call enforcement on its
+ * own (`{"features": {"enforcementAutoCheck": false}}` turns it off). */
+export function enforcementAutoCheckEnabled(cfg: AppConfig): boolean {
+  return cfg.features?.enforcementAutoCheck !== false;
 }
 
 /** Phase 1b task threads (`{"features": {"routingSpine": true, "taskThreads":

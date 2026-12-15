@@ -349,8 +349,8 @@ function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, fac
   // engine that enforces permissions per call. Unknown is not yes.
   if (role.writerClass === "writer" && engine.perCallEnforcement !== true) {
     return { code: "no-enforcement", detail: engine.perCallEnforcement === null
-      ? "the role writes code; whether the engine enforces permissions per call is unknown"
-      : "the role writes code; the engine does not enforce permissions per call" };
+      ? "the role writes code; the engine has not passed Hattera's permission check (Settings, Model routing, Permission checks)"
+      : "the role writes code; the engine did not pass Hattera's permission check, or the owner said it does not enforce permissions per call" };
   }
   if (constraints.approvalMode && !engine.approvalModes?.includes(constraints.approvalMode)) {
     return { code: "approval-incompatible", detail: `the engine has no ${constraints.approvalMode} approval mode` };

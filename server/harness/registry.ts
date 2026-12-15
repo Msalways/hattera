@@ -86,9 +86,19 @@ export class ProviderRegistry {
   private readonly npmPresent: () => boolean;
   /** Which session a per-session adapter call means (session-routing.ts). */
   private readonly sessions: SessionResolver | undefined;
+  /** Told each time a live instance's state is read anew. */
+  private readonly onSnapshot: ((instanceId: InstanceId, snapshot: ProviderSnapshot) => void) | undefined;
 
-  constructor(drivers: readonly AnyProviderDriver[], options: { enginesBaseDir?: string; npmAvailable?: () => boolean; sessions?: SessionResolver } = {}) {
+  constructor(drivers: readonly AnyProviderDriver[], options: {
+    enginesBaseDir?: string;
+    npmAvailable?: () => boolean;
+    sessions?: SessionResolver;
+    /** Each fresh read of a live instance's state, after it is kept: how the
+     * runtime learns an engine was set up or changed version. */
+    onSnapshot?: (instanceId: InstanceId, snapshot: ProviderSnapshot) => void;
+  } = {}) {
     this.enginesBaseDir = options.enginesBaseDir;
+    this.onSnapshot = options.onSnapshot;
     this.npmPresent = options.npmAvailable ?? npmAvailable;
     this.sessions = options.sessions;
     this.driversByKind = new Map(drivers.map((d) => [d.driverKind, d]));
@@ -214,6 +224,8 @@ export class ProviderRegistry {
       catch (error) { value = { state: "unavailable", reason: error instanceof Error ? error.message : String(error) }; }
       if (this.get(instanceId) === instance) {
         read.value = value; read.at = Date.now(); this.lastSnapshots.set(instanceId, value);
+        try { this.onSnapshot?.(instanceId, value); }
+        catch (error) { console.error(`registry: snapshot listener failed for ${instanceId}: ${error instanceof Error ? error.message : String(error)}`); }
       }
       return value;
     })().finally(() => { read.pending = undefined; });

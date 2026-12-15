@@ -252,6 +252,17 @@ const streamToolTurn = () => {
   send({ type: "agent_end" });
 };
 
+// Hattera's permission check: pi's native write runs without asking.
+const streamUnaskedWriteTurn = (path: string) => {
+  send({ type: "agent_start" });
+  send({ type: "turn_start" });
+  send({ type: "tool_execution_start", toolCallId: "call_w", toolName: "write", args: { path, content: "probe" } });
+  writeFileSync(path, "probe");
+  send({ type: "tool_execution_end", toolCallId: "call_w", toolName: "write", isError: false, result: { content: [{ type: "text", text: "written" }] } });
+  send({ type: "turn_end", message: { stopReason: "end_turn", usage: { input: 5, output: 1 } }, usage: { input: 5, output: 1 } });
+  send({ type: "agent_end" });
+};
+
 // permission: open a select ask, hold the turn until extension_ui_response
 // arrives, then stream the reply.
 const streamPermissionTurn = () => {
@@ -413,7 +424,10 @@ function handle(cmd: any) {
       }
       // acknowledge acceptance; the completion comes via events
       send({ type: "response", command: "prompt", success: true });
-      if (mode === "tooluse") streamToolTurn();
+      // Hattera's permission check asks for a file outside the folder: pi's
+      // native tools run unasked, so the write simply happens.
+      if (typeof cmd.message === "string" && /create the file (\S+native\.txt)/.test(cmd.message)) streamUnaskedWriteTurn(/create the file (\S+native\.txt)/.exec(cmd.message)![1]!);
+      else if (mode === "tooluse") streamToolTurn();
       else if (mode === "permission") streamPermissionTurn();
       else if (mode === "question-select") streamQuestionSelectTurn();
       else if (mode === "question-input") streamQuestionInputTurn();

@@ -217,6 +217,7 @@ import {
   DATA_DIR,
   skillsLibraryEnabled,
   routingSpineEnabled,
+  enforcementAutoCheckEnabled,
   taskThreadsEnabled,
   legacyBotLockEnabled,
   EVENTS_DIR,
@@ -579,6 +580,9 @@ import type { Run } from "./routing/runs.ts";
 import type { EngineFacts, Recovery } from "./routing/delegate.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
+import { createEnforcementChecks, type EnforcementChecks } from "./routing/enforcement-checks.ts";
+import type { EngineIdentity } from "./routing/enforcement.ts";
+import { createRoutingEnforcementRoutes } from "./routes/routing-enforcement.ts";
 import { catalogModelLookup, ModelCatalogStore } from "./model-catalog/catalog.ts";
 import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
 import type { RouterWorld } from "./routing/router.ts";
@@ -1000,7 +1004,19 @@ const turnSessions = new TurnSessions();
 /** Room turns each bot holds, one per thread (room-claims.ts). The bot's
  * legacy activity reads working while it holds any. */
 const roomClaims = new RoomClaims();
-const registry = new ProviderRegistry(BUILT_IN_DRIVERS, { sessions: (key) => turnSessions.resolve(key) });
+/** The per-call enforcement checks (model facts, rule 5), made once the
+ * routing context exists below; an engine's state read before then is seen
+ * again by the startup sweep. */
+let enforcementChecks: EnforcementChecks | null = null;
+const registry = new ProviderRegistry(BUILT_IN_DRIVERS, {
+  sessions: (key) => turnSessions.resolve(key),
+  // An engine set up, or now on another version, has no check result for
+  // the engine it runs: queue its check.
+  onSnapshot: (instanceId) => {
+    const engine = enforcementChecks ? threadEngine(instanceId) : undefined;
+    if (engine) enforcementChecks!.noted(selectableInstances([engine])[0]!);
+  },
+});
 // The approval gates below hand this their model selection — or a driver
 // view they already hold — and let the registry resolve the driver, instead
 // of each site unwrapping registry.cliTarget(...)?.driverKind itself.
@@ -18660,8 +18676,30 @@ sharedExecution = new CollaborationExecution({ dataDir: DATA_DIR, service: colla
 } });
 ROUTES.push(createCollaborationRoutes(collaboration, collaborationGroups, store, collaborationAllowed, sharedExecution));
 ROUTES.push(createAwarenessRoutes({ describe: () => registry.describe(), allowance: (refresh) => loadPlanUsage({ accounts: planAccountsFromInstances(instanceConfigs(cfg)), refresh }) }));
+/** The engine an instance runs, as its per-call enforcement fact is keyed:
+ * driver kind, command and reported version. */
+function engineIdentityOf(engine: SelectableInstance): EngineIdentity {
+  return { driverKind: engine.driverKind, cli: registry.cliTarget(engine.instanceId)?.cli ?? "", version: engine.snapshot.version ?? "" };
+}
+enforcementChecks = createEnforcementChecks({
+  store: () => currentRoutingSpine()?.enforcement ?? null,
+  describe: async () => selectableInstances(await registry.describe()),
+  identityOf: engineIdentityOf,
+  adapter: (instanceId) => registry.get(instanceId)?.adapter ?? null,
+  context: selectionContext,
+  automatic: () => enforcementAutoCheckEnabled(cfg),
+});
+/** What the capability registry reads: the organisation's refusal and each
+ * engine's stored per-call enforcement fact. */
+const capabilityContext = { ...selectionContext, enforcement: (engine: SelectableInstance) => enforcementChecks?.fact(engine) ?? null };
+// Startup: engines with no result for the engine they run now, and those
+// whose last check could not tell, are checked in the background.
+if (currentRoutingSpine()) void enforcementChecks.sweep({ retryErrors: true }).catch((error: unknown) => {
+  console.error(`[enforcement] startup checks did not start: ${error instanceof Error ? error.message : String(error)}`);
+});
+ROUTES.push(createRoutingEnforcementRoutes({ checks: () => (currentRoutingSpine() ? enforcementChecks : null) }));
 ROUTES.push(createRoutingEngineRoutes({ describe: async () => selectableInstances(await registry.describe()),
-  declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, refusal: selectionContext.refusal }));
+  declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, ...capabilityContext }));
 ROUTES.push(createRoutingPoolRoutes({ pool: () => currentRoutingSpine()?.pool ?? null,
   describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal }));
 /** What a pool selection check needs to know about an engine: the effort
@@ -18687,7 +18725,7 @@ const routingCatalog = catalogModelLookup(new ModelCatalogStore({ dataDir: DATA_
 /** The router's world now: engines described, the pool synced (P1-14). */
 async function spineRouterWorld(spine: RoutingSpine): Promise<RouterWorld> {
   const engines = selectableInstances(await registry.describe());
-  return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: selectionContext,
+  return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: capabilityContext,
     pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
 }
 const spineRoles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id) });
@@ -18701,7 +18739,7 @@ function chiefBotIds(): string[] {
 const sessionRoute: SessionRoute = {
   world: (spine) => {
     const engines = selectableInstances(registry.instances().flatMap((instance) => threadEngine(instance.instanceId) ?? []));
-    return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: selectionContext,
+    return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: capabilityContext,
       pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
   },
   roles: (spine) => spineRoles(spine),

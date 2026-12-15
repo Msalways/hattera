@@ -35,7 +35,7 @@ posixOnly("GET/PATCH /api/routing/roles (fake no-login engine)", () => {
     mkdirSync(join(home, ".openmausbot"), { recursive: true });
     writeFileSync(join(home, ".openmausbot", "config.json"), JSON.stringify({
       instances: { free: { driver: "opencodeGo", environment: { FAKE_ACP_MODELS: FREE_MODELS.join(",") }, config: { cli: fake("fake-acp-cli.ts") } } },
-      features: { routingSpine: true },
+      features: { routingSpine: true, enforcementAutoCheck: false },
     }));
     const port = await freePortBlock([0, 1]);
     base = `http://127.0.0.1:${port}`;

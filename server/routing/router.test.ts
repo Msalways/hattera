@@ -141,8 +141,8 @@ describe("router candidates (P1-13)", () => {
     const writer = candidates(pool, role("builder", { writerClass: "writer" }));
     expect(writer.candidates.map((candidate) => candidate.key.instanceId)).toEqual(["enforcing"]);
     expect(Object.fromEntries(writer.excluded.map((excluded) => [excluded.key.instanceId, [excluded.code, excluded.detail]]))).toEqual({
-      open: ["no-enforcement", "the role writes code; the engine does not enforce permissions per call"],
-      unknown: ["no-enforcement", "the role writes code; whether the engine enforces permissions per call is unknown"],
+      open: ["no-enforcement", "the role writes code; the engine did not pass Hattera's permission check, or the owner said it does not enforce permissions per call"],
+      unknown: ["no-enforcement", "the role writes code; the engine has not passed Hattera's permission check (Settings, Model routing, Permission checks)"],
     });
     for (const writerClass of ["reader", "none"] as const) {
       const other = candidates(pool, role("verifier", { writerClass }));

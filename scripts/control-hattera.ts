@@ -482,7 +482,9 @@ export async function launchVerificationServer(
   /** Programmatic tests only: an owned loopback Boat provider, never a live account. */
   boatFixtureApi?: string,
   /** Server features the fixture's config.json turns on. */
-  features: { routingSpine?: boolean } = {},
+  /** enforcementAutoCheck false: no permission check turn lands on a fake
+   * engine by itself (tests run the checks they need). */
+  features: { routingSpine?: boolean; enforcementAutoCheck?: boolean } = {},
 ): Promise<VerificationServer> {
   if (boatFixtureApi) {
     if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(boatFixtureApi)) {
@@ -515,7 +517,7 @@ export async function launchVerificationServer(
     // person to choose (P1-10: no engine wins by its name). A fixture with
     // extra engines saves its default the way a person would: the fake Claude.
     ...(extraProviders.length ? { defaultModelSelection: { instanceId: "claude", model: STATIC_CLAUDE_MODELS.default } } : {}),
-    ...(features.routingSpine ? { features: { routingSpine: true } } : {}),
+    ...(features.routingSpine ? { features: { routingSpine: true, ...(features.enforcementAutoCheck === false ? { enforcementAutoCheck: false } : {}) } } : {}),
     instances: {
       ...(extraProviders.includes("codex") ? { codex: {
         driver: "codex", displayName: "Verification Codex", config: { cli: fileURLToPath(new URL("../server/testing/fake-codex-app-server.ts", import.meta.url)) },

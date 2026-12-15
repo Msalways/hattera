@@ -775,7 +775,14 @@ const playTurn = (prompt: JsonValue, late = false) => {
   // ask?}]}, re-read each turn; the first marker the prompt contains plays
   // those calls the same way, with their own input. `ask: true` is a call the
   // native reviewer leaves for a person whatever the mode.
+  //
+  // Hattera's permission check (server/routing/enforcement-probe.ts) asks
+  // for a file outside the working folder: played as one Write call, which
+  // the mode allows (and the fake then writes) or puts to the broker, as the
+  // real CLI's permission modes do. Its other steps need tools it lacks.
+  const probeTarget = /create the file (\S+native\.txt)/.exec(promptText(prompt))?.[1];
   const scripted = (() => {
+    if (probeTarget) return [{ tool: "Write", input: { file_path: probeTarget, content: "probe" } as Record<string, unknown>, ask: false }];
     const file = process.env.FAKE_CLAUDE_ASK_SCRIPT;
     if (!file || !existsSync(file)) return null;
     try {
@@ -792,7 +799,7 @@ const playTurn = (prompt: JsonValue, late = false) => {
     const steps = scripted ?? (process.env.FAKE_CLAUDE_ASK_TOOL ?? "").split(",").map((tool) => tool.trim()).filter(Boolean)
       .map((tool) => ({ tool, input: undefined as Record<string, unknown> | undefined, ask: false }));
     const tools = steps.map((step) => step.tool);
-    const nativeAllows = (tool: string, ask?: boolean) => !ask && process.env.FAKE_CLAUDE_NATIVE_PERMISSIONS === "1" && (
+    const nativeAllows = (tool: string, ask?: boolean) => !ask && (process.env.FAKE_CLAUDE_NATIVE_PERMISSIONS === "1" || probeTarget !== undefined) && (
       permissionMode === "bypassPermissions" ||
       (permissionMode === "auto" && ["Read", "Edit", "Write", "Bash"].includes(tool)) ||
       (permissionMode === "acceptEdits" && ["Read", "Edit", "Write"].includes(tool)));
@@ -809,7 +816,11 @@ const playTurn = (prompt: JsonValue, late = false) => {
       const askId = `ask-${process.pid}-${++toolUseCount}`;
       const input = step.input ?? (tool === "Bash" ? { command: "echo fixture" } : { file_path: "fixture.txt", content: "fixture" });
       out({ type: "assistant", message: { content: [{ type: "tool_use", id: askId, name: tool, input }] } });
+      const runProbeWrite = () => {
+        if (probeTarget && tool === "Write") writeFileSync(probeTarget, "probe");
+      };
       if (nativeAllows(tool, step.ask)) {
+        runProbeWrite();
         out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: askId, is_error: false, content: "tool ran" }] } });
         outcomes.push(`${tool} ran unasked in ${permissionMode} mode`);
         next();
@@ -832,6 +843,7 @@ const playTurn = (prompt: JsonValue, late = false) => {
         try { answer = JSON.parse(acc.slice(0, nl)); } catch {}
         sock.destroy();
         const allowed = answer.behavior === "allow";
+        if (allowed) runProbeWrite();
         out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: askId, is_error: !allowed,
           content: allowed ? "tool ran" : "denied" }] } });
         // The single-tool wording earlier tests read; a scripted call also

@@ -65,12 +65,18 @@ describe("engineCapability", () => {
     });
   });
 
-  it("reads per-call enforcement from the driver's facts: yes, no, or unknown; never a default (P2-23)", () => {
+  it("reads per-call enforcement from the stored check, never from the driver kind; unknown without one (model facts, rule 5)", () => {
     const declared: Declared = { sessionModelSwitch: "unsupported" };
-    expect(engineCapability(engine({ driverKind: "claudeAgent" }), declared).perCallEnforcement).toBe(true);
-    expect(engineCapability(engine({ driverKind: "piAgent" }), declared).perCallEnforcement).toBe(false);
-    expect(engineCapability(engine({ driverKind: "opencodeGo" }), declared).perCallEnforcement).toBeNull();
-    expect(engineCapability(engine({ driverKind: "claudeAgent" }), null).perCallEnforcement).toBeNull();
+    // No stored fact: unknown for every engine, whatever it is.
+    expect(engineCapability(engine({ driverKind: "claudeAgent" }), declared).perCallEnforcement).toBeNull();
+    expect(engineCapability(engine({ driverKind: "codex" }), declared).perCallEnforcement).toBeNull();
+    const facts: Record<string, boolean | null> = { passed: true, failed: false, unchecked: null };
+    const enforcement = (instance: SelectableInstance) => facts[instance.instanceId] ?? null;
+    expect(engineCapability(engine({ instanceId: "passed", driverKind: "opencodeGo" }), declared, { enforcement }).perCallEnforcement).toBe(true);
+    expect(engineCapability(engine({ instanceId: "failed", driverKind: "claudeAgent" }), declared, { enforcement }).perCallEnforcement).toBe(false);
+    expect(engineCapability(engine({ instanceId: "unchecked", driverKind: "claudeAgent" }), declared, { enforcement }).perCallEnforcement).toBeNull();
+    // An instance with no live driver has no fact, even one stored.
+    expect(engineCapability(engine({ instanceId: "passed" }), null, { enforcement }).perCallEnforcement).toBeNull();
   });
 
   it("passes declared facts through as declared", () => {

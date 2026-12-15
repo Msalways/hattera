@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "../testing/cleanup.ts";
+import { runEnforcementChecks } from "../testing/enforcement-checks.ts";
 import { admitOfferedModels } from "../testing/pool-admission.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import type { PoolResponse } from "../../shared/routing.ts";
@@ -220,7 +221,7 @@ beforeAll(async () => {
   ].join("\n"), { mode: 0o700 });
   writeFileSync(join(data, "config.json"), JSON.stringify({
     threads: { maxConcurrentPerBot: 2 },
-    features: { routingSpine: true },
+    features: { routingSpine: true, enforcementAutoCheck: false },
     instances: {
       gated: { driver: "claudeAgent", displayName: "Gated fixture", config: { cli: gated } },
       opencode: { driver: "opencodeGo", displayName: "No-login fixture", environment: { FAKE_ACP_MODELS: OPENCODE_MODELS.join(","), FAKE_ACP_DUMP: acpDump }, config: { cli: FAKE_ACP } },
@@ -261,6 +262,8 @@ beforeAll(async () => {
   }
   // The owner admits the engines' models (model facts: price admits none).
   await admitOfferedModels(base);
+  // Writer roles go only to engines that passed the permission check.
+  expect(await runEnforcementChecks(base, ["gated", "flaky"])).toEqual({ gated: "pass", flaky: "pass" });
 }, 60_000);
 
 afterAll(async () => {

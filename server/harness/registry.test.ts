@@ -36,6 +36,19 @@ describe("ProviderRegistry", () => {
     await registry.disposeAll();
   });
 
+  it("tells its snapshot listener each fresh read of a live instance, so a new engine version is seen (model facts, rule 5)", async () => {
+    const seen: string[] = [];
+    const registry = new ProviderRegistry([makeFakeDriver().driver], { onSnapshot: (instanceId, snapshot) => seen.push(`${instanceId}@${snapshot.version}`) });
+    await registry.load({ a: { driver: "fake" } });
+    await registry.snapshot("a");
+    registry.get("a")!.snapshot = async () => ({ state: "available" as const, version: "2.0.0" });
+    await registry.snapshot("a");
+    // A cached read is not a fresh one.
+    await registry.snapshot("a", true);
+    expect(seen).toEqual(["a@0.0.0-fake", "a@2.0.0"]);
+    await registry.disposeAll();
+  });
+
   it("expires discovery health and invalidates it when an account is replaced", async () => {
     const clock = vi.spyOn(Date, "now");
     try {

@@ -36,7 +36,7 @@ posixOnly("GET/PATCH /api/routing/pool (fake Claude, Codex and no-login OpenCode
     for (const cli of ["fake-claude-cli.ts", "fake-codex-app-server.ts", "fake-acp-cli.ts"]) chmodSync(fake(cli), 0o755);
     home = mkdtempSync(join(tmpdir(), "omb-routing-pool-"));
     mkdirSync(join(home, ".openmausbot"), { recursive: true });
-    writeFileSync(join(home, ".openmausbot", "config.json"), JSON.stringify({ instances: INSTANCES, features: { routingSpine: true } }));
+    writeFileSync(join(home, ".openmausbot", "config.json"), JSON.stringify({ instances: INSTANCES, features: { routingSpine: true, enforcementAutoCheck: false } }));
     const port = await freePortBlock([0, 1]);
     base = `http://127.0.0.1:${port}`;
     const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, OMB_LOOPBACK_TRUST: "owner", OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1) };

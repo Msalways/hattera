@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect } from "vitest";
 
 import { removeTempDir, waitForExit } from "./cleanup.ts";
+import { runEnforcementChecks } from "./enforcement-checks.ts";
 import { admitOfferedModels } from "./pool-admission.ts";
 import { freePortBlock } from "./ports.ts";
 import { waitForServerReady } from "./server-ready.ts";
@@ -64,6 +65,10 @@ export async function startSpineHarness(options: {
   /** Runs with the data folder before the server starts, for files it
    * finds at boot (a hattera.db made to fail the spine's start, say). */
   prepare?: (data: string) => void;
+  /** Instances the per-call enforcement check runs on once the pool is
+   * seeded, each expected to pass; default every Claude instance, `gated`
+   * included. Automatic checks are off, so nothing else is checked. */
+  enforcementChecks?: readonly string[];
 }): Promise<SpineHarness> {
   chmodSync(FAKE_CLAUDE, 0o755);
   chmodSync(FAKE_ACP, 0o755);
@@ -117,10 +122,11 @@ export async function startSpineHarness(options: {
     'process.env.FAKE_CLAUDE_MODE = "slow";',
     `await import(${JSON.stringify(pathToFileURL(FAKE_CLAUDE).href)});`,
   ].join("\n"), { mode: 0o700 });
+  const instances: Record<string, { driver?: string }> = { gated: { driver: "claudeAgent", displayName: "Gated fixture", config: { cli: gated } }, ...options.instances(home) } as Record<string, { driver?: string }>;
   writeFileSync(join(data, "config.json"), JSON.stringify({
     threads: { maxConcurrentPerBot: 2, ...options.threads },
-    features: { routingSpine: true, ...options.features },
-    instances: { gated: { driver: "claudeAgent", displayName: "Gated fixture", config: { cli: gated } }, ...options.instances(home) },
+    features: { routingSpine: true, enforcementAutoCheck: false, ...options.features },
+    instances,
   }));
   const port = await freePortBlock([0, 1]);
   const base = `http://127.0.0.1:${port}`;
@@ -241,6 +247,9 @@ export async function startSpineHarness(options: {
     }
     // The owner admits the fixture engines' models (S1 admission).
     if (options.seededInstances > 0) await admitOfferedModels(base);
+    const checked = options.enforcementChecks ?? Object.entries(instances).filter(([, instance]) => instance.driver === "claudeAgent").map(([id]) => id);
+    const verdicts = await runEnforcementChecks(base, checked);
+    for (const id of checked) expect(verdicts[id], `the permission check of ${id}`).toBe("pass");
   } catch (error) {
     // The caller never gets the harness, so its afterAll cannot stop it.
     await harness.stop();
