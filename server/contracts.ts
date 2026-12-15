@@ -96,6 +96,10 @@ export interface InstanceConfig {
   /** Picker group for this instance, over its driver's default: an
    * `openai-compat` instance on a provider's own key is "api", not "custom". */
   access?: EngineAccess;
+  /** A provider the owner added (Settings, Engines, Add provider), and its
+   * kind. Such an instance is an engine of its own for the permission check,
+   * and is edited and removed through its own routes. */
+  customProvider?: import("../shared/custom-provider.ts").CustomProviderKind;
   config?: unknown;
 }
 

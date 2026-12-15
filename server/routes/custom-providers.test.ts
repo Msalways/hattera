@@ -1,0 +1,189 @@
+// Add provider, through its routes: each kind is created, edited and removed
+// as its own instance; addresses and headers are checked; Test connection
+// and Test launch answer from a fake HTTP server and a fake ACP agent; and
+// what the owner says about a model reaches the router.
+import { chmodSync, mkdtempSync } from "node:fs";
+import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { instanceRoutes } from "../../shared/api/instances.ts";
+import type { InstanceConfigMap } from "../contracts.ts";
+import { customProviderSettings, PROVIDER_KEY_ENV } from "../custom-providers.ts";
+import { OpenAICompatDriver } from "../drivers/openai-compat.ts";
+import { json, readBody } from "../harness/http.ts";
+import type { RequestAuth } from "../request-auth.ts";
+import { catalogModelFacts } from "../routing/router.ts";
+import { removeTempDir } from "../testing/cleanup.ts";
+import { createCustomProviderRoutes } from "./custom-providers.ts";
+import { dispatchRoutes } from "./table.ts";
+
+const FAKE_ACP = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-acp-cli.ts");
+const servers: Server[] = [];
+const dirs: string[] = [];
+afterEach(async () => {
+  for (const server of servers.splice(0)) { server.closeAllConnections(); await new Promise((done) => server.close(done)); }
+  for (const dir of dirs.splice(0)) await removeTempDir(dir);
+});
+
+async function listen(server: Server): Promise<string> {
+  servers.push(server);
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+async function serve(options: { scopes?: string[]; blocked?: string | null } = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), "omb-custom-providers-"));
+  dirs.push(dataDir);
+  let entries: InstanceConfigMap = { claude: { driver: "claudeAgent" } };
+  const saved: string[] = [];
+  const routes = [createCustomProviderRoutes({
+    dataDir, hosted: false,
+    instances: () => structuredClone(entries),
+    persist: async (_id, next) => { entries = structuredClone(next); },
+    describe: async () => [],
+    exclusive: (work) => work(),
+    blocked: async () => options.blocked ?? null,
+    saved: (id) => saved.push(id),
+    testCwd: () => dataDir,
+  })];
+  const auth = { kind: "loopback", scopes: options.scopes ?? ["admin"] } as unknown as RequestAuth;
+  const base = await listen(createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const handled = await dispatchRoutes(routes, { req, res, url, path: url.pathname, method: req.method ?? "GET", auth, json, readBody });
+    if (!handled) json(res, 404, { from: "inline routes" });
+  }));
+  const call = async (method: string, path: string, body?: unknown) => {
+    const response = await fetch(`${base}${path}`, { method, headers: { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    return { status: response.status, body: await response.json() as any };
+  };
+  return { call, entries: () => entries, saved, dataDir };
+}
+
+const openai = (extra: Record<string, unknown> = {}) => ({
+  kind: "openai", displayName: "LAN llama", url: "https://llm.example.test/v1", key: "sk-one",
+  auth: { scheme: "bearer" }, headers: [{ name: "x-tenant", value: "team-a" }], listModels: false,
+  models: [{ id: "llama-local", contextWindow: 131072, tools: true, images: false, price: { input: 0.2, output: 0.6 } }], ...extra,
+});
+
+describe("Add provider routes", () => {
+  it("creates an OpenAI-compatible provider as its own isolated instance, with every secret in its environment", async () => {
+    const api = await serve();
+    const created = await api.call("POST", "/api/custom-providers", openai());
+    expect(created.status).toBe(201);
+    expect(instanceRoutes.createCustomProvider.response.parse(created.body).instanceId).toMatch(/^custom-/);
+    const id = created.body.instanceId as string;
+    const entry = api.entries()[id]!;
+    expect(entry).toMatchObject({ driver: "openai-compat", customProvider: "openai", accountProfile: "isolated", access: "api", displayName: "LAN llama",
+      environment: { [PROVIDER_KEY_ENV]: "sk-one", HATTERA_PROVIDER_HEADER_0: "team-a" } });
+    // No secret in the settings, and none shown back.
+    expect(JSON.stringify(entry.config)).not.toContain("sk-one");
+    expect(JSON.stringify(entry.config)).not.toContain("team-a");
+    const settings = customProviderSettings(entry)!;
+    expect(settings).toMatchObject({ kind: "openai", hasKey: true, headers: [{ name: "x-tenant", stored: true }], insecure: false });
+    expect(JSON.stringify(settings)).not.toContain("sk-one");
+    expect(api.saved).toEqual([id]);
+    // A second provider is a second instance.
+    const second = await api.call("POST", "/api/custom-providers", openai({ displayName: "Other" }));
+    expect(second.body.instanceId).not.toBe(id);
+  });
+
+  it("edits a provider keeping the secrets the edit leaves out, and removes it", async () => {
+    const api = await serve();
+    const id = (await api.call("POST", "/api/custom-providers", openai())).body.instanceId as string;
+    const edited = await api.call("PATCH", `/api/custom-providers/${id}`, openai({ displayName: "Renamed", key: undefined, headers: [{ name: "x-tenant" }, { name: "x-extra", value: "2" }] }));
+    expect(edited.status).toBe(200);
+    expect(api.entries()[id]).toMatchObject({ displayName: "Renamed", environment: { [PROVIDER_KEY_ENV]: "sk-one", HATTERA_PROVIDER_HEADER_0: "team-a", HATTERA_PROVIDER_HEADER_1: "2" } });
+    expect((await api.call("PATCH", `/api/custom-providers/${id}`, openai({ headers: [{ name: "x-new" }] }))).body.error).toMatch(/Enter a value for header x-new/);
+    expect((await api.call("PATCH", `/api/custom-providers/${id}`, { ...openai(), kind: "anthropic" })).body.error).toMatch(/kind cannot change/);
+    expect((await api.call("PATCH", "/api/custom-providers/claude", openai())).status).toBe(404);
+    const removed = await api.call("DELETE", `/api/custom-providers/${id}`);
+    expect(removed.status).toBe(200);
+    expect(api.entries()[id]).toBeUndefined();
+  });
+
+  it("refuses removal while the provider is in use, and anyone but the administrator", async () => {
+    const busy = await serve({ blocked: "Wait for work using this provider to finish before changing it." });
+    const id = (await busy.call("POST", "/api/custom-providers", openai())).body.instanceId as string;
+    expect(await busy.call("DELETE", `/api/custom-providers/${id}`)).toEqual({ status: 409, body: { error: "Wait for work using this provider to finish before changing it." } });
+    const member = await serve({ scopes: ["read"] });
+    expect((await member.call("POST", "/api/custom-providers", openai())).status).toBe(403);
+  });
+
+  it("refuses plain HTTP to a public host, and takes a LAN address only once the warning is confirmed", async () => {
+    const api = await serve();
+    expect((await api.call("POST", "/api/custom-providers", openai({ url: "http://api.example.com/v1" }))).body.error).toMatch(/only for this computer and private networks/);
+    expect((await api.call("POST", "/api/custom-providers", openai({ url: "http://192.168.1.20:8080/v1" }))).body.error).toMatch(/Confirm the warning/);
+    const lan = await api.call("POST", "/api/custom-providers", openai({ url: "http://192.168.1.20:8080/v1", allowInsecureHttp: true }));
+    expect(lan.status).toBe(201);
+    expect(customProviderSettings(api.entries()[lan.body.instanceId]!)).toMatchObject({ url: "http://192.168.1.20:8080/v1", insecure: true });
+    expect((await api.call("POST", "/api/custom-providers", openai({ url: "https://u:p@llm.example.test/v1" }))).body.error).toMatch(/Remove the user name/);
+    expect((await api.call("POST", "/api/custom-providers", openai({ headers: [{ name: "Content-Type", value: "x" }] }))).status).toBe(400);
+    expect((await api.call("POST", "/api/custom-providers", openai({ headers: [{ name: "x-a", value: "1\r\nInjected: 1" }] }))).status).toBe(400);
+  });
+
+  it("Test connection lists a provider's models with the right headers, OpenAI's and Anthropic's way", async () => {
+    const seen: Array<{ url: string; headers: IncomingHttpHeaders }> = [];
+    const upstream = await listen(createServer((req, res) => {
+      seen.push({ url: req.url ?? "", headers: req.headers });
+      res.setHeader("content-type", "application/json");
+      if (req.url === "/v1/models") return res.end(JSON.stringify({ object: "list", data: [{ id: "m-1" }, { id: "m-2" }] }));
+      if (req.url === "/anthropic/v1/models?limit=1000") return res.end(JSON.stringify({ data: [{ type: "model", id: "claude-gw" }], has_more: false }));
+      res.statusCode = 401;
+      res.end("{}");
+    }));
+    const api = await serve();
+    const tested = await api.call("POST", "/api/custom-providers/test", { provider: openai({ allowInsecureHttp: true, url: `${upstream}/v1`, auth: { scheme: "header", header: "api-key" } }) });
+    expect(instanceRoutes.testCustomProvider.response.parse(tested.body)).toEqual({ result: { ok: true, kind: "openai", models: ["m-1", "m-2"], insecure: true } });
+    expect(seen[0]!.headers).toMatchObject({ "api-key": "sk-one", "x-tenant": "team-a" });
+    expect(seen[0]!.headers.authorization).toBeUndefined();
+
+    const gateway = { ...openai({ allowInsecureHttp: true, kind: "anthropic", url: `${upstream}/anthropic`, auth: { scheme: "header", header: "x-api-key" } }) };
+    expect((await api.call("POST", "/api/custom-providers/test", { provider: gateway })).body.result).toEqual({ ok: true, kind: "anthropic", models: ["claude-gw"], insecure: true });
+    expect(seen[1]!.headers).toMatchObject({ "x-api-key": "sk-one", "anthropic-version": "2023-06-01" });
+
+    // A saved provider is tested with its stored key when the form leaves it out.
+    const id = (await api.call("POST", "/api/custom-providers", openai({ allowInsecureHttp: true, url: `${upstream}/v1` }))).body.instanceId;
+    expect((await api.call("POST", "/api/custom-providers/test", { instanceId: id, provider: openai({ allowInsecureHttp: true, url: `${upstream}/v1`, key: undefined, headers: [{ name: "x-tenant" }] }) })).body.result.ok).toBe(true);
+    expect(seen.at(-1)!.headers).toMatchObject({ authorization: "Bearer sk-one", "x-tenant": "team-a" });
+
+    const refused = await api.call("POST", "/api/custom-providers/test", { provider: openai({ allowInsecureHttp: true, url: `${upstream}/nope` }) });
+    expect(refused.body.result).toEqual({ ok: false, error: "The provider refused the key or headers.", status: 401 });
+  });
+
+  it("creates an own CLI agent and Test launch does an ACP initialize handshake with it", async () => {
+    chmodSync(FAKE_ACP, 0o755);
+    const api = await serve();
+    const agent = { kind: "acp", displayName: "My agent", command: FAKE_ACP, args: ["acp"], cwd: { mode: "thread" },
+      env: [{ name: "FAKE_ACP_AGENT_NAME", value: "Fixture agent" }, { name: "MY_AGENT_TOKEN", value: "tok" }], version: { command: FAKE_ACP, args: ["--version"] } };
+    const tested = await api.call("POST", "/api/custom-providers/test", { provider: agent });
+    expect(instanceRoutes.testCustomProvider.response.parse(tested.body).result).toEqual({ ok: true, kind: "acp", agent: { name: "Fixture agent", version: "test" }, protocolVersion: 1, authMethods: ["cached_token"] });
+    const created = await api.call("POST", "/api/custom-providers", agent);
+    const entry = api.entries()[created.body.instanceId]!;
+    expect(entry).toMatchObject({ driver: "customAcp", customProvider: "acp", access: "custom", environment: { MY_AGENT_TOKEN: "tok" },
+      config: { cli: FAKE_ACP, args: ["acp"], version: { command: FAKE_ACP, args: ["--version"] } } });
+    expect(entry.accountProfile).toBeUndefined();
+    expect(customProviderSettings(entry)).toMatchObject({ env: [{ name: "FAKE_ACP_AGENT_NAME", stored: true }, { name: "MY_AGENT_TOKEN", stored: true }] });
+    expect((await api.call("POST", "/api/custom-providers", { ...agent, cwd: { mode: "fixed", path: "relative/dir" } })).body.error).toMatch(/full path/);
+    const second = await api.call("POST", "/api/custom-providers", { ...agent, displayName: "Second agent", cwd: { mode: "fixed", path: api.dataDir } });
+    expect(api.entries()[second.body.instanceId]!.config).toMatchObject({ workspace: api.dataDir });
+    expect((await api.call("DELETE", `/api/custom-providers/${created.body.instanceId}`)).status).toBe(200);
+  });
+
+  it("an owner's prices, context windows, tools and images reach the router as owner facts, with no seeded rows", async () => {
+    const api = await serve();
+    const id = (await api.call("POST", "/api/custom-providers", openai())).body.instanceId as string;
+    const entry = api.entries()[id]!;
+    const instance = await OpenAICompatDriver.create({ instanceId: id, displayName: entry.displayName, enabled: true, environment: entry.environment!, config: OpenAICompatDriver.decodeConfig(entry.config) });
+    try {
+      expect(instance.models.options.map((option) => option.id)).toEqual(["llama-local"]);
+      const facts = catalogModelFacts([{ instanceId: id, driverKind: "openai-compat", snapshot: { state: "available", authenticated: true }, models: instance.models }]);
+      expect(facts({ instanceId: id, model: "llama-local", variant: "" })).toMatchObject({
+        price: { basis: "metered", usdPerMTok: { input: 0.2, output: 0.6 }, source: "owner" }, contextWindow: 131072, tools: true, images: false,
+      });
+    } finally { await instance.dispose(); }
+  });
+});

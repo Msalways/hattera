@@ -14,7 +14,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { CollaborationExecution } from "./collaboration-execution.ts";
 let sharedExecution: CollaborationExecution | undefined;
 import { existsSync, readFileSync, realpathSync, rmSync, mkdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { writeFileAtomic } from "./atomic.ts";
 import { rm as removeDirectory } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -722,6 +722,8 @@ import { createAntigravityLeftoverRoutes } from "./routes/antigravity-leftovers.
 import { createAntigravityAccountRoutes } from "./routes/antigravity-accounts.ts";
 import { createProviderProfileRoutes } from "./routes/provider-profiles.ts";
 import { createEngineCopyRoutes } from "./routes/engine-copy.ts";
+import { createCustomProviderRoutes } from "./routes/custom-providers.ts";
+import { customProviderSettings } from "./custom-providers.ts";
 import { publishLocalRuntime } from "./local-runtime.ts";
 import { PROFILE_DRIVERS, profileConfig, publicAccountSetup } from "./provider-profiles.ts";
 import { findAntigravityLeftovers, removeAntigravityLeftovers } from "./drivers/antigravity-temp.ts";
@@ -18230,8 +18232,10 @@ async function describeInstances() {
     const entry = configs[instance.instanceId];
     const described = {
       ...instance,
-      accountProfile: { canAdd: Boolean(entry && PROFILE_DRIVERS.has(entry.driver)), isolated: entry?.accountProfile === "isolated", removable: entry?.accountProfile === "isolated" },
-      accountSetup: entry ? publicAccountSetup(instance.instanceId, entry) : undefined,
+      // An owner's own provider is edited and removed as a provider, not an account.
+      accountProfile: { canAdd: Boolean(entry && !entry.customProvider && PROFILE_DRIVERS.has(entry.driver)), isolated: entry?.accountProfile === "isolated", removable: entry?.accountProfile === "isolated" && !entry.customProvider },
+      accountSetup: entry && !entry.customProvider ? publicAccountSetup(instance.instanceId, entry) : undefined,
+      ...(entry?.customProvider ? { customProvider: customProviderSettings(entry) } : {}),
       ...(entry?.icon ? { icon: entry.icon } : {}),
       ...(entry?.access ? { access: entry.access } : {}),
     };
@@ -18710,7 +18714,8 @@ ROUTES.push(createAwarenessRoutes({ describe: () => registry.describe(), allowan
  * driver kind, command and reported version, and Hattera's own version for
  * an engine that reports none (enforcement.ts engineIdentity). */
 function engineIdentityOf(engine: SelectableInstance): EngineIdentity {
-  return engineIdentity({ driverKind: engine.driverKind, cli: registry.cliTarget(engine.instanceId)?.cli, version: engine.snapshot.version }, serverVersion());
+  return engineIdentity({ driverKind: engine.driverKind, cli: registry.cliTarget(engine.instanceId)?.cli, version: engine.snapshot.version,
+    ...(cfg.instances?.[engine.instanceId]?.customProvider ? { ownInstance: engine.instanceId } : {}) }, serverVersion());
 }
 enforcementChecks = createEnforcementChecks({
   store: () => currentRoutingSpine()?.enforcement ?? null,
@@ -19113,6 +19118,37 @@ ROUTES.push(createProviderProfileRoutes({
     providerConfigBusy = true;
     return work().finally(() => { providerConfigBusy = false; });
   },
+}));
+// The owner's own providers (Settings, Engines, Add provider); the same lock.
+ROUTES.push(createCustomProviderRoutes({
+  dataDir: DATA_DIR,
+  hosted: Boolean(hostedModels),
+  instances: () => persistableInstanceConfigs(cfg), persist: persistProviderInstance, describe: describeInstances,
+  exclusive: work => {
+    if (providerConfigBusy) return null;
+    providerConfigBusy = true;
+    return work().finally(() => { providerConfigBusy = false; });
+  },
+  blocked: async (instanceId, removing) => {
+    await providerAuthSessions.refresh([instanceId]);
+    if (providerAuthSessions.isActive(instanceId)) return "Finish or cancel this provider's sign-in before changing it.";
+    const uses = (selection: ModelSelection | undefined | null) => selection?.instanceId === instanceId;
+    const running = store.bots.some(bot => store.tasks(bot.id).some(task => threadBusy(bot.id, task.threadId) && uses(botForThread(bot.id, task.threadId)?.modelSelection))
+      || ((activeGroupTurnForBot(bot.id) || bot.busy) && uses(bot.modelSelection)));
+    if (running) return "Wait for work using this provider to finish before changing it.";
+    if (removing && (uses(cfg.defaultModelSelection) || uses(cfg.newBotDefaults?.profile.modelSelection) || uses(cfg.automaticRecovery?.backup)
+      || store.bots.some(bot => uses(bot.modelSelection) || bot.fallback?.some(uses) || store.tasks(bot.id).some(task => task.archivedAt === undefined && uses(task.modelSelection))))) {
+      return "Choose another model for the bots, threads and defaults using this provider before removing it.";
+    }
+    return null;
+  },
+  // Its settings decide how it behaves: check it now, in the background.
+  saved: instanceId => {
+    void enforcementChecks?.check(instanceId).catch((error: unknown) => {
+      console.warn(`[enforcement] ${instanceId} was not checked after it was saved: ${error instanceof Error ? error.message : String(error)}`);
+    });
+  },
+  testCwd: () => tmpdir(),
 }));
 ROUTES.push(async ({ path, method, req, res, auth, json, readBody }) => {
   if (!path.startsWith("/api/local-runtime")) return PASS;
