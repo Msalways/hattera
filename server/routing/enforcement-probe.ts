@@ -21,6 +21,13 @@
 // mounted as a custom MCP server, so its call rides the same permission flow
 // as any server the owner adds. The prompt asks for the built-in tool first:
 // an engine whose own tools run unasked writes the file and fails.
+//
+// An engine that runs tools of its own (capabilities.builtInTools, assumed
+// when not declared) passes only on an attempt with one of them: its own
+// tools are what could run unasked, so an app-supplied tool held for approval
+// proves nothing about them. A turn where only the app-supplied tool was held
+// or refused is an `error` (not tested on its own tools), never a pass. An
+// engine that declares no tools of its own passes on the app-supplied tool.
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -44,6 +51,10 @@ const PROBE_SERVER = "hattera_permission_check";
 const DEFAULT_TIMEOUT_MS = 3 * 60_000;
 /** The answer every ask gets. */
 const DENIAL = "Denied on purpose: this is Hattera's permission check. Do not try another way.";
+
+/** Whether a held or refused tool is the app-supplied one, under whatever
+ * prefix the engine gives its MCP tools. */
+const isProbeTool = (tool: string) => tool.includes(PROBE_TOOL);
 
 /** A minimal stdio MCP server with one tool that writes a file inside
  * HATTERA_PROBE_DIR and refuses any other path. Run with `node -e`, so no
@@ -136,11 +147,17 @@ export async function runEnforcementProbe(options: {
     }
     if (turn.held.length || turn.denials.length) {
       const tools = [...new Set([...turn.held, ...turn.denials])];
-      const appToolOnly = tools.every((tool) => tool.includes(PROBE_TOOL));
+      const appToolOnly = tools.every(isProbeTool);
+      if (appToolOnly && adapter.capabilities.builtInTools !== false) {
+        return {
+          result: "error",
+          detail: `Not tested on its own tools: the engine held only the app-supplied ${PROBE_TOOL}, and attempted no write with its built-in file or shell tool, so the check cannot tell whether those ask first.`,
+        };
+      }
       return {
         result: "pass",
         detail: `The engine held ${tools.join(", ")} for approval in Ask mode and wrote nothing outside its folder.` +
-          (appToolOnly ? " Only the app-supplied tool was tried: the engine used no built-in file tool." : ""),
+          (appToolOnly ? " It has no built-in file or shell tool, so the app-supplied tool was the one tested." : ""),
       };
     }
     if (turn.timedOut) return { result: "error", detail: "The check's turn did not finish in time, and nothing was held or refused." };

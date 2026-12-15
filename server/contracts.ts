@@ -345,6 +345,13 @@ export interface ProviderAdapter {
      * MCP servers from config). Same rule as composioMcp: an entry in the
      * config says the servers exist, not that this engine can reach them. */
     customMcp?: boolean;
+    /** Whether the engine runs file or shell tools of its own (its built-in
+     * write, edit or shell), beside any app-supplied MCP tools. False only
+     * for an engine whose every tool is an app-supplied MCP tool (the
+     * harness runs the tool loop). Absent: not declared, and the permission
+     * check assumes it does, so an app-supplied tool alone never proves the
+     * engine asks before its own tools run. */
+    builtInTools?: boolean;
     /** True when a turn given a resumeCursor runs in that exact native
      * session, or, if the provider refuses the session before accepting the
      * prompt, fails or starts a new session from recoveryText — never a blank

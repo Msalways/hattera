@@ -2520,6 +2520,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           capabilities: {
             sessionModelSwitch: "unsupported",
             ...(support.login ? { login: support.login } : {}),
+            // An ACP agent runs its own file and shell tools.
+            builtInTools: true,
             agentsMcp: true,
         customMcp: true,
             computerMcp: true,

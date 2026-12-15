@@ -2919,6 +2919,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           // A guest's turn runs with no command-running tool and no read
           // outside its folder (guestConfined, GUEST_CLAUDE_TOOLS).
           guestTurns: "confined",
+          // Read, Write, Edit and Bash are the CLI's own tools.
+          builtInTools: true,
           agentsMcp: true,
         customMcp: true,
           computerMcp: true,

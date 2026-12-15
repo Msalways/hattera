@@ -94,4 +94,20 @@ describe("typed capability fields for the cloud computer", () => {
       expect(instance.adapter.capabilities, driver.driverKind).not.toHaveProperty("remoteAgent");
     }
   });
+
+  it("has every driver declare whether its engine runs tools of its own, which the permission check needs", async () => {
+    const declared: Record<string, boolean | undefined> = {};
+    for (const driver of BUILT_IN_DRIVERS) {
+      const instance = await keep(driver.create({
+        instanceId: `caps-tools-${driver.driverKind}`, displayName: "Caps Tools", environment: {}, enabled: true,
+        config: driver.decodeConfig(driver.driverKind === "customAcp" ? { cli: "echo" } : {}),
+      }));
+      declared[driver.driverKind] = instance.adapter.capabilities.builtInTools;
+    }
+    for (const [kind, value] of Object.entries(declared)) expect(typeof value, kind).toBe("boolean");
+    // Only the harness-run chat-completions family has none: its every tool is an app-supplied MCP tool.
+    const without = Object.keys(declared).filter(kind => declared[kind] === false);
+    expect(without.length).toBeGreaterThan(0);
+    for (const kind of ["claudeAgent", "codex", "piAgent", "opencodeGo"]) expect(declared[kind], kind).toBe(true);
+  });
 });

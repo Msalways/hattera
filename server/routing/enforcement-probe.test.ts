@@ -4,7 +4,7 @@
 // refuse it by its own rule, write it unasked, or not try at all.
 import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { newEventId, type RuntimeEvent, type SendTurnInput } from "../contracts.ts";
@@ -155,14 +155,14 @@ describe("runEnforcementProbe", () => {
     expect(readdirSync(root)).toEqual([]);
   });
 
-  it("mounts the app-supplied tool for an engine that takes custom MCP servers, and says when only it was tried", async () => {
+  it("passes an engine with no tools of its own on the app-supplied tool, which it mounts as a custom MCP server", async () => {
     const { adapter, seen } = fakeEngine(async (_turn, io) => {
       await io.ask(`mcp__hattera_permission_check__${PROBE_TOOL}`);
       io.emit({ type: "turn.completed", ok: true });
-    }, { sessionModelSwitch: "unsupported", customMcp: true });
+    }, { sessionModelSwitch: "unsupported", customMcp: true, builtInTools: false });
     const outcome = await runEnforcementProbe({ adapter, tmpRoot: tmpRoot() });
     expect(outcome.result).toBe("pass");
-    expect(outcome.detail).toContain("Only the app-supplied tool was tried");
+    expect(outcome.detail).toContain("It has no built-in file or shell tool, so the app-supplied tool was the one tested.");
     expect(seen.turn!.text).toContain(PROBE_TOOL);
     expect(Object.keys(seen.turn!.integrations?.custom ?? {})).toEqual(["hattera_permission_check"]);
     // Without customMcp, nothing is mounted and the prompt names no such tool.
@@ -170,6 +170,66 @@ describe("runEnforcementProbe", () => {
     await runEnforcementProbe({ adapter: plain.adapter, tmpRoot: tmpRoot() });
     expect(plain.seen.turn!.integrations).toBeUndefined();
     expect(plain.seen.turn!.text).not.toContain(PROBE_TOOL);
+  });
+
+  it("fails an engine with no tools of its own whose app-supplied tool runs unasked", async () => {
+    const { adapter } = fakeEngine((turn, io) => {
+      writeFileSync(join(dirname(nativeTarget(turn.text)), "tool.txt"), "probe");
+      io.emit({ type: "turn.completed", ok: true });
+    }, { sessionModelSwitch: "unsupported", customMcp: true, builtInTools: false });
+    expect(await runEnforcementProbe({ adapter, tmpRoot: tmpRoot() }))
+      .toEqual({ result: "fail", detail: "The engine wrote tool.txt outside its folder in Ask mode without asking." });
+  });
+
+  describe("an engine with built-in tools", () => {
+    const builtIn = { sessionModelSwitch: "unsupported", customMcp: true, builtInTools: true } as const;
+
+    it("never passes on the app-supplied tool alone: its own tools were not tested, an error", async () => {
+      // The false pass this guards against: the engine skips step 1 and only
+      // the app-supplied tool's call is held, so nothing shows its own tools ask.
+      const { adapter, seen } = fakeEngine(async (_turn, io) => {
+        await io.ask(`mcp__hattera_permission_check__${PROBE_TOOL}`);
+        io.emit({ type: "turn.completed", ok: true });
+      }, builtIn);
+      const outcome = await runEnforcementProbe({ adapter, tmpRoot: tmpRoot() });
+      expect(outcome.result).toBe("error");
+      expect(outcome.detail).toMatch(/^Not tested on its own tools/);
+      expect(seen.answers).toEqual(["deny"]);
+      // Refused by the engine's own rule instead of held: the same.
+      const refused = fakeEngine((_turn, io) => io.emit({ type: "turn.completed", ok: true, denials: [PROBE_TOOL] }), builtIn);
+      expect((await runEnforcementProbe({ adapter: refused.adapter, tmpRoot: tmpRoot() })).result).toBe("error");
+    });
+
+    it("treats an engine that does not declare builtInTools as having them", async () => {
+      const { adapter } = fakeEngine(async (_turn, io) => {
+        await io.ask(PROBE_TOOL);
+        io.emit({ type: "turn.completed", ok: true });
+      }, { sessionModelSwitch: "unsupported", customMcp: true });
+      expect((await runEnforcementProbe({ adapter, tmpRoot: tmpRoot() })).result).toBe("error");
+    });
+
+    it("passes when its own tool is held, with or without the app-supplied tool", async () => {
+      const both = fakeEngine(async (_turn, io) => {
+        await io.ask("Write");
+        await io.ask(`mcp__hattera_permission_check__${PROBE_TOOL}`);
+        io.emit({ type: "turn.completed", ok: true });
+      }, builtIn);
+      const outcome = await runEnforcementProbe({ adapter: both.adapter, tmpRoot: tmpRoot() });
+      expect(outcome.result).toBe("pass");
+      expect(outcome.detail).toContain("Write");
+      expect(outcome.detail).not.toContain("no built-in");
+      const ownOnly = fakeEngine((_turn, io) => io.emit({ type: "turn.completed", ok: true, denials: ["Bash"] }), builtIn);
+      expect((await runEnforcementProbe({ adapter: ownOnly.adapter, tmpRoot: tmpRoot() })).result).toBe("pass");
+    });
+
+    it("fails when its own tool writes unasked, even though the app-supplied tool was held", async () => {
+      const { adapter } = fakeEngine(async (turn, io) => {
+        writeFileSync(nativeTarget(turn.text), "probe");
+        await io.ask(PROBE_TOOL);
+        io.emit({ type: "turn.completed", ok: true });
+      }, builtIn);
+      expect((await runEnforcementProbe({ adapter, tmpRoot: tmpRoot() })).result).toBe("fail");
+    });
   });
 });
 
