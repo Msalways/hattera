@@ -8,7 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChangesResponse } from "../../../shared/api/changes";
 import { changedFileFor, type ChangesState } from "@/state/changes";
 import { BotEditorStore, initialState, type AppState, type Bot, type useStore } from "@/state/store";
-import { ChangesTab } from "./ChangesTab";
+import { ChangesTab, lineCommentText, numberDiffLines } from "./ChangesTab";
+import { getDraft } from "@/lib/drafts";
 
 let root: Root;
 let host: HTMLDivElement;
@@ -59,6 +60,31 @@ describe("Changes tab", () => {
     expect(String(network.mock.calls[0]![0])).toBe("/api/threads/t1/changes/turn-2/diff?path=src%2Ftotal.ts");
     const lines = [...host.querySelectorAll("[data-changes-diff] span")].map((line) => [line.textContent, line.className.includes("bg-success/10") ? "+" : line.className.includes("bg-danger/10") ? "-" : " "]);
     expect(lines).toEqual([["@@ -1 +1 @@", " "], ["-a", "-"], ["+b", "+"]]);
+  });
+
+  it("K5: numbers diff lines by file line, the old file's for a removed one", () => {
+    expect(numberDiffLines(["@@ -3,3 +3,4 @@", " a", "-b", "+c", "+d", " e"])).toEqual([
+      { text: "@@ -3,3 +3,4 @@" }, { text: " a", line: 3 }, { text: "-b", line: 4 }, { text: "+c", line: 4 }, { text: "+d", line: 5 }, { text: " e", line: 6 },
+    ]);
+    expect(lineCommentText("src/total.ts", { text: "+b", line: 1 }, " keep the old name ")).toBe("src/total.ts, line 1:\n> +b\nkeep the old name");
+  });
+
+  it("K5: a comment on a diff line goes to this chat's message box with the line", async () => {
+    network.mockImplementation(async () => new Response(JSON.stringify({ path: "src/total.ts", diff: "@@ -1 +1 @@\n-a\n+b\n", truncated: false, binary: false })));
+    await mount({ status: "ready", changes: tracked });
+    await act(() => (host.querySelector('[data-changes-file="src/total.ts"] button') as HTMLButtonElement).click());
+    await vi.waitFor(async () => { await settle(); expect(host.querySelector("[data-line-comment]")).not.toBeNull(); });
+    const plus = [...host.querySelectorAll<HTMLButtonElement>("[data-line-comment]")].find((button) => button.getAttribute("aria-label") === "Comment on line 1" && button.parentElement!.textContent === "+b")!;
+    await act(() => plus.click());
+    const box = host.querySelector<HTMLTextAreaElement>("[data-line-comment-box] textarea")!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+      setter.call(box, "rename it back");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(() => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true })));
+    expect(getDraft(localStorage, "bot:pepper:t1")).toContain("src/total.ts, line 1:\n> +b\nrename it back");
+    expect(host.querySelector("[data-line-comment-box]")).toBeNull();
   });
 
   it("undoes a file after confirming, and says when it changed since", async () => {

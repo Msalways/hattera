@@ -4,8 +4,9 @@
 // from the folder's pre-turn snapshot only while it is still what the turn
 // left; otherwise the server refuses and nothing is touched. An edit line's
 // View opens this tab on its file.
-import { FileMinus, FilePen, FilePlus, LoaderCircle, RotateCcw } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { FileMinus, FilePen, FilePlus, LoaderCircle, Plus, RotateCcw } from "lucide-react";
+import { appendComposerDraft } from "@/lib/drafts";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { changesRoutes, type ChangesResponse, type ChangesTurn, type FileDiffResponse } from "../../../shared/api/changes";
 import type { TurnFileChange } from "../../../shared/wire";
 import type { Bot } from "@/state/store";
@@ -26,29 +27,106 @@ const REASONS: Record<NonNullable<ChangesResponse["reason"]>, LocaleKey> = {
 const STATUS_ICON = { added: FilePlus, changed: FilePen, deleted: FileMinus } as const;
 const STATUS_WORD: Record<TurnFileChange["status"], LocaleKey> = { added: "changes.status.added", changed: "changes.status.changed", deleted: "changes.status.deleted" };
 
-/** Calm diff lines: a tinted band for added and removed lines, ink text. */
-export function DiffLines({ diff }: { diff: string }) {
-  const lines = diff.replace(/\n$/, "").split("\n").filter((line) => !/^(diff --git|index |--- |\+\+\+ |new file mode|deleted file mode)/.test(line));
+/** A diff line with the file line it is at: the new file's for added and
+ * context lines, the old file's for a removed one, from the hunk headers. */
+export interface DiffLine { text: string; line?: number }
+
+export function numberDiffLines(lines: readonly string[]): DiffLine[] {
+  let oldLine = 0;
+  let newLine = 0;
+  return lines.map((text) => {
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text);
+    if (hunk) {
+      oldLine = Number(hunk[1]);
+      newLine = Number(hunk[2]);
+      return { text };
+    }
+    if (text.startsWith("-")) return { text, line: oldLine++ };
+    if (text.startsWith("+")) return { text, line: newLine++ };
+    oldLine++;
+    return { text, line: newLine++ };
+  });
+}
+
+/** What a line comment adds to the message box: where, the line, the words. */
+export function lineCommentText(path: string, line: DiffLine, comment: string): string {
+  const where = line.line === undefined ? path : t("changes.comment.where", { path, line: line.line });
+  return `${where}\n> ${line.text}\n${comment.trim()}`;
+}
+
+/** Calm diff lines: a tinted band for added and removed lines, ink text.
+ * With `onComment`, each line takes a comment (K5): the plus beside it opens
+ * a note, and Add puts the line and the note in the message box. */
+export function DiffLines({ diff, onComment }: { diff: string; onComment?: (line: DiffLine, comment: string) => void }) {
+  const lines = numberDiffLines(diff.replace(/\n$/, "").split("\n").filter((line) => !/^(diff --git|index |--- |\+\+\+ |new file mode|deleted file mode)/.test(line)));
+  const [commenting, setCommenting] = useState<number | null>(null);
+  const [note, setNote] = useState("");
+  const add = (line: DiffLine) => {
+    if (!note.trim() || !onComment) return;
+    onComment(line, note);
+    setNote("");
+    setCommenting(null);
+  };
   return (
     <pre dir="ltr" tabIndex={0} aria-label={t("changes.diffAria")} className="max-h-[50vh] overflow-auto rounded-lg bg-inset py-2 font-mono text-[11.5px] leading-[1.55] text-ink" data-changes-diff>
       {lines.map((line, index) => (
-        <span
-          key={index}
-          className={cn(
-            "block px-2.5 whitespace-pre",
-            line.startsWith("+") && "bg-success/10",
-            line.startsWith("-") && "bg-danger/10",
-            line.startsWith("@@") && "text-ink-secondary",
+        <Fragment key={index}>
+          <span
+            className={cn(
+              "group/line relative block px-2.5 whitespace-pre",
+              onComment && line.line !== undefined && "ps-7",
+              line.text.startsWith("+") && "bg-success/10",
+              line.text.startsWith("-") && "bg-danger/10",
+              line.text.startsWith("@@") && "text-ink-secondary",
+            )}
+          >
+            {onComment && line.line !== undefined && (
+              <button
+                type="button"
+                onClick={() => { setCommenting(commenting === index ? null : index); setNote(""); }}
+                aria-label={t("changes.comment.add", { line: line.line })}
+                title={t("changes.comment.add", { line: line.line })}
+                data-line-comment
+                className="absolute start-1 top-0 flex h-[1.55em] w-5 items-center justify-center rounded text-accent-text opacity-0 hover:bg-raised focus-visible:opacity-100 group-hover/line:opacity-100 touch:opacity-100"
+              >
+                <Plus size={11} aria-hidden="true" />
+              </button>
+            )}
+            {line.text || " "}
+          </span>
+          {commenting === index && (
+            <span className="block whitespace-normal px-2.5 py-1.5 font-sans" data-line-comment-box>
+              <textarea
+                autoFocus
+                value={note}
+                onChange={(event) => setNote(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                    event.preventDefault();
+                    add(line);
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    setCommenting(null);
+                  }
+                }}
+                rows={2}
+                aria-label={t("changes.comment.aria", { line: line.line ?? 0 })}
+                placeholder={t("changes.comment.placeholder")}
+                className="w-full resize-y rounded-md border border-hairline/60 bg-panel px-2 py-1 text-[12.5px] text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              />
+              <span className="mt-1 flex justify-end gap-1.5">
+                <button type="button" onClick={() => setCommenting(null)} className="rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-raised">{t("changes.comment.cancel")}</button>
+                <button type="button" onClick={() => add(line)} disabled={!note.trim()} className="rounded-md bg-accent px-2 py-1 text-[12px] font-medium text-white disabled:opacity-40">{t("changes.comment.toMessage")}</button>
+              </span>
+            </span>
           )}
-        >
-          {line || " "}
-        </span>
+        </Fragment>
       ))}
     </pre>
   );
 }
 
-function FileDiff({ threadId, turnId, file }: { threadId: string; turnId: string; file: TurnFileChange }) {
+function FileDiff({ botId, threadId, turnId, file }: { botId: string; threadId: string; turnId: string; file: TurnFileChange }) {
   const [state, setState] = useState<{ status: "loading" } | { status: "ready"; diff: FileDiffResponse } | { status: "failed" }>({ status: "loading" });
   useEffect(() => {
     const controller = new AbortController();
@@ -63,7 +141,7 @@ function FileDiff({ threadId, turnId, file }: { threadId: string; turnId: string
   if (state.diff.binary) return <p className="text-[12px] text-ink-secondary">{t("changes.binary")}</p>;
   return (
     <>
-      <DiffLines diff={state.diff.diff} />
+      <DiffLines diff={state.diff.diff} onComment={(line, comment) => appendComposerDraft(`bot:${botId}:${threadId}`, lineCommentText(file.path, line, comment))} />
       {state.diff.truncated && <p className="mt-1 text-[11.5px] text-ink-secondary">{t("changes.diffCut")}</p>}
     </>
   );
@@ -191,7 +269,7 @@ export function ChangesTab({ bot, state, reload }: { bot: Bot; state: ChangesSta
                       </button>
                       {expanded && (
                         <div className="px-1.5 pb-2">
-                          <FileDiff threadId={bot.threadId} turnId={turn.turnId} file={file} />
+                          <FileDiff botId={bot.id} threadId={bot.threadId} turnId={turn.turnId} file={file} />
                           {file.undoable && (
                             <div className="mt-2 flex justify-end">
                               <button type="button" onClick={() => setAsk({ turn, path: file.path })} className="flex items-center gap-1 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-raised hover:text-ink">
