@@ -265,7 +265,11 @@ function ConversationTaskPicker({
           }}
           title={switchTitle}
           aria-label={t("room.threads.switchAria", { title: current?.title ?? t("task.switch") })}
-          className="flex min-w-0 max-w-[260px] items-center gap-1.5 rounded-full border border-hairline/40 px-2.5 py-1 text-[12.5px] text-ink hover:bg-raised"
+          // A button sizes to its content, not its container: without the
+          // 100% cap a long thread title kept it 260px wide in a header slot
+          // the phone had shrunk to about 120px, widening the page past a
+          // 390px screen. Capped by its slot, the title truncates instead.
+          className="flex min-w-0 max-w-[min(260px,100%)] items-center gap-1.5 rounded-full border border-hairline/40 px-2.5 py-1 text-[12.5px] text-ink hover:bg-raised"
         >
           <span dir="auto" className="truncate">{current?.title ?? t("task.switch")}</span>
           <ChevronDown size={12} className="shrink-0 text-ink-secondary" />

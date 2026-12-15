@@ -73,6 +73,18 @@ const type = (node: HTMLInputElement | HTMLTextAreaElement, value: string) => ac
 });
 const field = (label: string) => [...sheet()!.querySelectorAll("label")].find((node) => node.textContent?.startsWith(label))!.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea")!;
 
+describe("the room header's thread picker", () => {
+  // A button sizes to its content: capped at 260px only, a long thread title
+  // overflowed the narrow header slot and widened the page past a 390px phone
+  // (scripts/verify-collaboration-ui.ts measures the real layout in CI).
+  it("is capped by its header slot as well as by 260px, so a long title truncates", async () => {
+    await act(async () => root.render(createElement(GroupTaskPicker, { group: room(true) })));
+    const picker = host.querySelector<HTMLButtonElement>("[data-roomhead-control='threads']")!;
+    expect(picker.className.split(/\s+/)).toContain("max-w-[min(260px,100%)]");
+    expect(picker.querySelector("span")?.className).toContain("truncate");
+  });
+});
+
 describe("New task in a room", () => {
   it("offers one New task in the thread menu", async () => {
     await act(async () => root.render(createElement(GroupTaskPicker, { group: room(true) })));
