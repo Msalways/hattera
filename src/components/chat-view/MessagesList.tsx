@@ -29,6 +29,8 @@ import { FailedTurnRow } from "./FailedRows";
 import { DaySeparator, MessageBoundary } from "./MessageParts";
 import { ActivityChip, RoutineRunRow } from "./TranscriptRows";
 import { useChatRows } from "./rows";
+import { currentPlanIds, planItems } from "@/lib/todo-plan";
+import { TaskPlan } from "../TaskPlan";
 
 /** The settled transcript, memoized as one unit: it renders when any
  * message on the branch or the chat's ChatRows change. Each row inside is
@@ -94,6 +96,7 @@ export const MessagesList = memo(function MessagesList({
     [messages, locale, showToolCalls, thoughtAnchors],
   );
   const toolStates = useMemo(() => toolTurnStates(messages, busy), [messages, busy]);
+  const currentPlans = useMemo(() => currentPlanIds(messages), [messages]);
   const coveredDigests = useMemo(() => digestsCoveredByHeader(messages), [messages]);
   const newestMessageId = messages.at(-1)?.id;
   const turns = useMemo(() => toolTurns(messages), [messages]);
@@ -274,6 +277,9 @@ export const MessagesList = memo(function MessagesList({
               // a Data receipt first: its title is a person's words, never a status or error marker
               if (m.dataResult) return <DataResultChip message={m} />;
               if (isStatusActivity(m)) return <StatusActivityRow message={m} />;
+              // the engine's task list (K1): its newest version, as a checklist
+              const plan = planItems(m);
+              if (plan) return currentPlans.has(m.id) ? <TaskPlan items={plan} /> : null;
               // a failed turn is an error, not a tool run — render it as one.
               // bot⇄bot comm chips and opened-thread chips stay because they
               // link to another conversation.

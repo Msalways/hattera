@@ -130,3 +130,15 @@ describe("tool steps in the quiet transcript (the default)", () => {
     expect(host.textContent).toContain("Looking at the tests next.");
   });
 });
+
+describe("the engine's task list (K1)", () => {
+  const todo = (id: string, statuses: string[]) => ({ ...step(id, "TodoWrite", true, { todos: statuses.map((status, index) => ({ content: `Task ${index + 1}`, status, activeForm: "x" })) }) });
+  it("draws the request's newest list as a checklist that is not counted or folded as a step", () => {
+    render({ ...bot, messages: [ask, todo("p1", ["in_progress", "pending"]), step("read", "Read", true, { file_path: "a.ts" }), todo("p2", ["completed", "in_progress"])] });
+    const plans = host.querySelectorAll("[data-task-plan]");
+    expect(plans.length).toBe(1);
+    expect([...plans[0]!.querySelectorAll("li")].map((li) => li.getAttribute("data-status"))).toEqual(["completed", "in_progress"]);
+    expect(plans[0]!.textContent).toContain("1 of 2 done");
+    expect(summary()?.textContent).toBe("1 step");
+  });
+});

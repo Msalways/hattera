@@ -5,6 +5,7 @@ import { isStatusActivity } from "@/lib/activity-runs";
 import { isCancelledTranscriptRow } from "../../shared/client-cancel";
 import { failedTurnCause } from "../../shared/failed-turn";
 import { lineDiff } from "../../shared/line-diff";
+import { planItems } from "@/lib/todo-plan";
 
 type Tool = NonNullable<Message["tool"]>;
 
@@ -205,6 +206,8 @@ function turnIndexes(messages: readonly Message[]): Array<number | undefined> {
 /** A tool row the turn header counts: not a bot-to-bot chip, a status line or a failed turn. */
 function countedTool(message: Message): boolean {
   if (message.kind !== "activity" || !message.tool || message.comm || message.threadRef || message.dataResult) return false;
+  // the engine's task list is drawn as a checklist, not counted as a step
+  if (planItems(message)) return false;
   return !isStatusActivity(message) && failedTurnCause(message.tool.name) === null;
 }
 
