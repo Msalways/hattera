@@ -21,6 +21,8 @@ beforeAll(async () => {
     // No pool answers while the spine is off.
     seededInstances: 0,
     instances: () => ({}),
+    // The spine does not start, so there is no permission check to run.
+    enforcementChecks: [],
     prepare: (dir) => {
       data = dir;
       const db = new DatabaseSync(join(dir, "hattera.db"));
