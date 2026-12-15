@@ -11,6 +11,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { knowledgeGet, retrieve, type RetrievalBudget, type RetrievalMoment, type RetrievalRun } from "./retrieve.ts";
+import { KnowledgeReviewError, reviewList } from "./review.ts";
 import { createKnowledgeStore } from "./store.ts";
 
 /** What a path is read with: the run (its audience and role), the queries
@@ -101,6 +102,22 @@ export const KNOWLEDGE_READ_PATHS: readonly ReadPath[] = [
       const rows = probe.db.prepare("SELECT * FROM retrieval_receipt WHERE subject_kind = ? AND subject_id = ? ORDER BY id")
         .all(probe.run.kind, probe.run.id) as { lists_json: string; served_json: string; decisions_json: string }[];
       return { text: JSON.stringify(rows), refs: [...new Set(rows.flatMap(receiptRefs))] };
+    },
+  },
+  {
+    id: "review-list",
+    where: "server/knowledge/review.ts reviewList() (GET /api/knowledge/review): the owner in person only, refused to every run",
+    showsText: false,
+    read: (probe) => {
+      try {
+        const list = reviewList(probe.db, probe.run);
+        const text = JSON.stringify(list);
+        const ids = [...list.scopes.flatMap((scope) => scope.facts), ...list.conflicts.flatMap((item) => item.facts)];
+        return { text, refs: [...ids.map((fact) => `f:${fact.id}`), ...ids.flatMap((fact) => fact.sources.map((source) => `ep:${source.episodeId}`))] };
+      } catch (error) {
+        if (error instanceof KnowledgeReviewError && error.code === "owner_only") return { text: "", refs: [] };
+        throw error;
+      }
     },
   },
   {

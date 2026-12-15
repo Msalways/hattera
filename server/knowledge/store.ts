@@ -126,6 +126,17 @@ export interface KnowledgeStore {
   /** Records that facts with this fingerprint are never inferred again in
    * `scope`. Returns false when it was already recorded. */
   addNeverInfer(fingerprint: string, scope: string, reason: string, actor: KnowledgeActor): boolean;
+  /** K-14: pins or unpins an active fact. A fact is never pinned before
+   * the owner accepts it (KS3). */
+  setPinned(factId: number, pinned: boolean, actor: KnowledgeActor): void;
+  /** K-14: `fromIds` become one node with `into` (entity.merged_into; facts
+   * are read through it, so nothing is rewritten and the merge can be
+   * undone). All in one scope. */
+  mergeEntities(fromIds: readonly number[], into: number, actor: KnowledgeActor): void;
+  /** Undoes a merge: the entity stands alone again. */
+  unmergeEntity(entityId: number, actor: KnowledgeActor): void;
+  /** Settles an open review item. */
+  resolveReview(reviewId: number, status: "accepted" | "rejected", actor: KnowledgeActor, detail?: Record<string, unknown>): void;
   /** Episodes and facts per scope, and facts per status. */
   counts(): KnowledgeCounts;
 }
@@ -238,6 +249,7 @@ export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => nu
       const audience = checkAudience(fact.audience);
       const status = fact.status ?? "proposed";
       if (status !== "proposed" && status !== "active") throw new KnowledgeStoreError("invalid", `A new fact is proposed or active, not ${status}.`);
+      if (fact.pinned && status !== "active") throw new KnowledgeStoreError("invalid", "A fact is pinned only once it is active (accepted).");
       return inTransaction(db, () => {
         const at = now();
         const object = "entityId" in fact.object ? { entityId: fact.object.entityId, literal: null } : { entityId: null, literal: fact.object.literal };
@@ -320,6 +332,61 @@ export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => nu
             .run(at, actor, fingerprint, JSON.stringify({ scope }));
         }
         return added;
+      });
+    },
+
+    setPinned(factId, pinned, actor) {
+      inTransaction(db, () => {
+        const row = db.prepare("SELECT status, pinned FROM fact WHERE id = ?").get(factId) as { status: FactStatus; pinned: number } | undefined;
+        if (!row) throw new KnowledgeStoreError("not_found", `Fact ${factId} does not exist.`);
+        if (pinned && row.status !== "active") throw new KnowledgeStoreError("invalid", `Fact ${factId} is ${row.status}; only an accepted (active) fact is pinned.`);
+        if (Boolean(row.pinned) === pinned) return;
+        db.prepare("UPDATE fact SET pinned = ? WHERE id = ?").run(pinned ? 1 : 0, factId);
+        ledger(now(), actor, pinned ? "fact.pin" : "fact.unpin", "fact", factId, {});
+      });
+    },
+
+    mergeEntities(fromIds, into, actor) {
+      const from = [...new Set(fromIds)].filter((id) => id !== into);
+      if (from.length === 0) throw new KnowledgeStoreError("invalid", "A merge names at least one other entity.");
+      inTransaction(db, () => {
+        const scopeOf = (id: number) => {
+          const row = db.prepare("SELECT scope, merged_into FROM entity WHERE id = ?").get(id) as { scope: string; merged_into: number | null } | undefined;
+          if (!row) throw new KnowledgeStoreError("not_found", `Entity ${id} does not exist.`);
+          return row;
+        };
+        const target = scopeOf(into);
+        if (target.merged_into !== null) throw new KnowledgeStoreError("invalid", `Entity ${into} is itself merged into ${target.merged_into}.`);
+        const at = now();
+        for (const id of from) {
+          const row = scopeOf(id);
+          // Entities are per scope: never one person across two (KS11).
+          if (row.scope !== target.scope) throw new KnowledgeStoreError("invalid", `Entities ${id} and ${into} are in different scopes and are never merged.`);
+          if (row.merged_into !== null) throw new KnowledgeStoreError("invalid", `Entity ${id} is already merged into ${row.merged_into}.`);
+          db.prepare("UPDATE entity SET merged_into = ? WHERE id = ?").run(into, id);
+          ledger(at, actor, "entity.merge", "entity", id, { into });
+        }
+      });
+    },
+
+    unmergeEntity(entityId, actor) {
+      inTransaction(db, () => {
+        const row = db.prepare("SELECT merged_into FROM entity WHERE id = ?").get(entityId) as { merged_into: number | null } | undefined;
+        if (!row) throw new KnowledgeStoreError("not_found", `Entity ${entityId} does not exist.`);
+        if (row.merged_into === null) throw new KnowledgeStoreError("invalid", `Entity ${entityId} is not merged.`);
+        db.prepare("UPDATE entity SET merged_into = NULL WHERE id = ?").run(entityId);
+        ledger(now(), actor, "entity.unmerge", "entity", entityId, { from: row.merged_into });
+      });
+    },
+
+    resolveReview(reviewId, status, actor, detail = {}) {
+      inTransaction(db, () => {
+        const row = db.prepare("SELECT status FROM memory_review WHERE id = ?").get(reviewId) as { status: string } | undefined;
+        if (!row) throw new KnowledgeStoreError("not_found", `Review item ${reviewId} does not exist.`);
+        if (row.status !== "open") throw new KnowledgeStoreError("invalid", `Review item ${reviewId} is already ${row.status}.`);
+        const at = now();
+        db.prepare("UPDATE memory_review SET status = ?, resolved_at = ? WHERE id = ?").run(status, at, reviewId);
+        ledger(at, actor, `review.${status}`, "review", reviewId, detail);
       });
     },
 

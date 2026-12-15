@@ -49,6 +49,7 @@ import { RoomTurnTimeoutSettings } from "./RoomTurnTimeoutSettings";
 import { ApproveForMeEverywhere } from "./ApproveForMeEverywhere";
 import { McpCallTimeoutSettings } from "./McpCallTimeoutSettings";
 import { AboutMeSettings } from "./AboutMeSettings";
+import { KnowledgeReview } from "./KnowledgeReview";
 import { ThreadConcurrencySettings } from "./ThreadConcurrencySettings";
 import { AutomaticRecoverySettings } from "./AutomaticRecoverySettings";
 import { ThreadCleanupSettings } from "./ThreadCleanupSettings";
@@ -211,6 +212,7 @@ function ProfileFields() {
         className={inputClass}
       />
       <AboutMeSettings />
+      <KnowledgeReview />
     </div>
   );
 }

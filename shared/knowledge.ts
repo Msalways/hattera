@@ -46,3 +46,50 @@ export function isKnowledgeScope(value: string): value is KnowledgeScope {
   const colon = value.indexOf(":");
   return colon > 0 && colon < value.length - 1 && (KNOWLEDGE_SCOPE_KINDS as readonly string[]).includes(value.slice(0, colon));
 }
+
+/** K-14: one quoted source of a proposed fact. */
+export interface ReviewSource {
+  episodeId: number;
+  /** Epoch ms the words were said. */
+  at: number;
+  /** Who said it: `owner`, `peer:<key>` or `bot:<id>`. */
+  principal: string;
+  span: string;
+}
+
+export interface ReviewFact {
+  id: number;
+  scope: string;
+  status: FactStatus;
+  sensitivity: "normal" | "personal" | "health" | "secret-ref";
+  statement: string;
+  subject: string;
+  predicate: string;
+  object: string;
+  trust: KnowledgeTrust;
+  /** A tailnet peer's scope: what the peer said, shown to the owner only and
+   * flagged as the peer's (design question 5). */
+  peer?: string;
+  sources: ReviewSource[];
+}
+
+export interface ReviewMerge {
+  reviewId: number;
+  scope: string;
+  entities: { id: number; kind: string; name: string; aliases: string[]; facts: number }[];
+}
+
+export interface ReviewConflict {
+  reviewId: number;
+  facts: ReviewFact[];
+}
+
+/** GET /api/knowledge/review: what waits for the owner. */
+export interface KnowledgeReviewResponse {
+  /** Proposed facts plus open merge and conflict items: the badge. */
+  count: number;
+  /** Proposed facts by scope; in a scope, sensitive ones first. */
+  scopes: { scope: string; facts: ReviewFact[] }[];
+  merges: ReviewMerge[];
+  conflicts: ReviewConflict[];
+}

@@ -752,6 +752,7 @@ import {
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { createRoutingHealthRoutes } from "./routes/routing-health.ts";
 import { createKnowledgeStatusRoutes } from "./routes/knowledge-status.ts";
+import { createKnowledgeReviewRoutes } from "./routes/knowledge-review.ts";
 import { createKnowledgeIntake, type KnowledgeTurn } from "./knowledge/episodes.ts";
 import { createKnowledgeJobs, type ExtractContext } from "./knowledge/jobs.ts";
 import { extractEpisodes, queueImportedEpisodes } from "./knowledge/extract.ts";
@@ -19213,6 +19214,13 @@ const legacyImport = (): LegacyImportReport | null => {
 ROUTES.push(createKnowledgeStatusRoutes({ store: knowledgeStore, reimport: legacyImport,
   jobs: () => knowledgeJobs?.status() ?? null,
   proposeImported: () => (knowledgeJobs && knowledgeSpine ? queueImportedEpisodes(knowledgeSpine.hdb.db, knowledgeJobs) : null),
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+ROUTES.push(createKnowledgeReviewRoutes({
+  knowledge: () => {
+    const spine = currentRoutingSpine();
+    const knowledge = knowledgeStore();
+    return spine && knowledge ? { db: spine.hdb.db, store: knowledge } : null;
+  },
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 setImmediate(() => {
   const spine = currentRoutingSpine();
