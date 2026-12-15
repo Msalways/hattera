@@ -67,9 +67,11 @@ export async function startSpineHarness(options: {
   prepare?: (data: string) => void;
   /** Instances the per-call enforcement check runs on once the pool is
    * seeded, each expected to pass; default every Claude instance, `gated`
-   * included. Automatic checks are off, so nothing else is checked. So are
-   * automatic sign-in checks (features.authAutoCheck), unless `features`
-   * turns them on: no check turn lands on a fake engine a test drives. */
+   * included, or none when `features` turns the spine off (the check is the
+   * spine's and answers 409 without it). Automatic checks are off, so
+   * nothing else is checked. So are automatic sign-in checks
+   * (features.authAutoCheck), unless `features` turns them on: no check
+   * turn lands on a fake engine a test drives. */
   enforcementChecks?: readonly string[];
 }): Promise<SpineHarness> {
   chmodSync(FAKE_CLAUDE, 0o755);
@@ -249,7 +251,9 @@ export async function startSpineHarness(options: {
     }
     // The owner admits the fixture engines' models (S1 admission).
     if (options.seededInstances > 0) await admitOfferedModels(base);
-    const checked = options.enforcementChecks ?? Object.entries(instances).filter(([, instance]) => instance.driver === "claudeAgent").map(([id]) => id);
+    const checked = options.enforcementChecks ?? (options.features?.routingSpine === false
+      ? []
+      : Object.entries(instances).filter(([, instance]) => instance.driver === "claudeAgent").map(([id]) => id));
     const verdicts = await runEnforcementChecks(base, checked);
     for (const id of checked) expect(verdicts[id], `the permission check of ${id}`).toBe("pass");
   } catch (error) {
