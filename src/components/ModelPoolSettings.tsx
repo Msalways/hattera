@@ -21,6 +21,8 @@ import type { AuthCheckOutcome, PoolAdmissionRule, PoolEntry, PoolEntryStatus, P
 import { Card } from "./SettingsPrimitives";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useAppSelector, shallowEqual } from "@/state/app-store";
+import { useSettingsSpot } from "@/lib/settings-spot";
+import { settingsSpot } from "../../shared/app-paths";
 
 /** One selection as a stable string, for keys and select values. */
 export function selectionKey(selection: { instanceId: string; model: string; variant?: string }): string {
@@ -190,6 +192,23 @@ function groupsOf(pool: PoolResponse): Array<{ id: string; label: string; entrie
   }));
   const removed = pool.entries.filter((entry) => entry.status === "removed_by_owner");
   return removed.length ? [...groups, { id: REMOVED, label: t("settings.routing.pool.removed"), entries: removed }] : groups;
+}
+
+/** The spot a Needs you item about a model links to: the model's first entry
+ * in the pool's tiers (its variants follow it), keyed by selectionKey. */
+function modelSpots(groups: ReadonlyArray<{ id: string; entries: PoolEntry[] }>): Map<string, string> {
+  const spots = new Map<string, string>();
+  const taken = new Set<string>();
+  for (const group of groups) {
+    if (group.id === REMOVED) continue;
+    for (const entry of group.entries) {
+      const spot = settingsSpot.poolModel(entry.instanceId, entry.model);
+      if (taken.has(spot)) continue;
+      taken.add(spot);
+      spots.set(selectionKey(entry), spot);
+    }
+  }
+  return spots;
 }
 
 /** Offered models, by engine instance, in the pool's order. */
@@ -438,6 +457,9 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
     ? <SignInCheck entry={entry} checking={checking.has(selectionKey(entry))} onCheck={() => void checkSignIn(entry)} />
     : null;
   const anyMissing = pool.entries.some((entry) => entry.auth?.value === "missing");
+  const groups = groupsOf(pool);
+  const spots = modelSpots(groups);
+  useSettingsSpot(true);
   const anyUnknown = pool.entries.some((entry) => entry.status === "in_pool" && entry.vendor === null);
   return (
     <Card title={t("settings.routing.pool.title")} subtitle={t("settings.routing.pool.subtitle")}>
@@ -450,7 +472,7 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
       {anyUnknown && <p data-pool-unknown-note className="mb-3 rounded-lg bg-warning/10 px-3 py-2 text-[12px] text-ink-secondary">{t("settings.routing.pool.unknownNote")}</p>}
       <datalist id={VENDOR_SUGGESTIONS}>{vendorsOf(pool).map((vendor) => <option key={vendor} value={vendor} />)}</datalist>
       <div className="space-y-4">
-        {groupsOf(pool).map((group) => (
+        {groups.map((group) => (
           <section key={group.id} data-pool-tier={group.id} aria-label={group.label}>
             <h4 className="text-[13px] font-medium text-ink">{group.label} <span className="text-ink-secondary">({group.entries.length})</span></h4>
             {group.entries.length === 0
@@ -458,8 +480,8 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
               : (
                 <ul className="mt-2 space-y-2">
                   {group.entries.map((entry) => (
-                    <li key={selectionKey(entry)} data-pool-entry={`${entry.instanceId}/${entry.model}${entry.variant ? `/${entry.variant}` : ""}`}
-                      className={cn("rounded-lg bg-inset px-3 py-2", !entry.available && entry.status === "in_pool" && "opacity-80")}>
+                    <li key={selectionKey(entry)} id={spots.get(selectionKey(entry))} data-pool-entry={`${entry.instanceId}/${entry.model}${entry.variant ? `/${entry.variant}` : ""}`}
+                      className={cn("rounded-lg bg-inset px-3 py-2 data-[settings-spot]:ring-2 data-[settings-spot]:ring-accent", !entry.available && entry.status === "in_pool" && "opacity-80")}>
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                         <div className="min-w-0 flex-1">
                           <div className="truncate font-mono text-[12px] text-ink">{label(entry)}</div>
