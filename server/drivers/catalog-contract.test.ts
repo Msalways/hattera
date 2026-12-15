@@ -1,0 +1,152 @@
+// The driver contract for model facts (rnd/model-facts.md rule 6). Every
+// driver's catalog output is checked the same way:
+// - every price and auth a driver reports carries a source;
+// - `unknown` (or no fact at all) when the provider said nothing;
+// - no fact is derived from the model id's text: renaming the ids leaves
+//   every fact where it was.
+// A new driver is in BUILT_IN_DRIVERS, so it runs here before it merges.
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { FACT_SOURCES, modelAuthOf, modelPriceOf } from "../../shared/routing.ts";
+import { ensureDirs } from "../config.ts";
+import type { ModelCatalog, ProviderInstance } from "../contracts.ts";
+import { openCodeModelAuth, parseOpenCodeModelsOutput, resetOpenCodeModelCache } from "./acp/opencode-go.ts";
+import { BUILT_IN_DRIVERS } from "./builtIn.ts";
+
+type Option = ModelCatalog["options"][number];
+const SOURCES: readonly string[] = FACT_SOURCES;
+
+/** The contract for one catalog row: a reported fact is well formed, names
+ * one of the defined sources, and is `unknown` only as a whole. */
+function expectSourcedFacts(option: Option, where: string): void {
+  if (option.price !== undefined) {
+    expect(modelPriceOf(option.price), `${where}: price is not a well-formed fact`).toEqual(option.price);
+    if (option.price.basis === "unknown") expect(option.price.source, where).toBe("unknown");
+    else expect(SOURCES, `${where}: price ${option.price.basis} has no source`).toContain(option.price.source);
+  }
+  if (option.auth !== undefined) {
+    expect(modelAuthOf(option.auth), `${where}: auth is not a well-formed fact`).toEqual(option.auth);
+    if (option.auth.value === "unknown") expect(option.auth.source, where).toBe("unknown");
+    else expect(SOURCES, `${where}: auth ${option.auth.value} has no source`).toContain(option.auth.source);
+  }
+}
+
+const facts = (catalog: ModelCatalog | null) => (catalog?.options ?? []).map((option) => ({ price: option.price, auth: option.auth }));
+
+describe("every built-in driver's catalog reports sourced facts", () => {
+  const made: ProviderInstance[] = [];
+  const homes: string[] = [];
+  beforeEach(() => {
+    ensureDirs();
+    // No driver may reach a provider here: a catalog fetch fails.
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 500 })));
+  });
+  afterEach(async () => {
+    for (const instance of made.splice(0)) await instance.dispose();
+    for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
+    vi.unstubAllGlobals();
+    resetOpenCodeModelCache();
+  });
+
+  it.each(BUILT_IN_DRIVERS.map((driver) => [driver.driverKind, driver] as const))("%s", async (_kind, driver) => {
+    const home = mkdtempSync(join(tmpdir(), "omb-catalog-contract-"));
+    homes.push(home);
+    const instance = await driver.create({
+      instanceId: `contract-${driver.driverKind}`, displayName: driver.driverKind, enabled: true,
+      // As the registry does: create() takes a decoded config.
+      config: driver.decodeConfig(driver.driverKind === "customAcp" ? { cli: "echo" } : {}),
+      environment: { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: home, XDG_DATA_HOME: join(home, "data"), XDG_CACHE_HOME: join(home, "cache") },
+    });
+    made.push(instance);
+    for (const option of instance.models.options) expectSourcedFacts(option, `${driver.driverKind} ${option.id}`);
+  });
+});
+
+// OpenCode is the driver whose catalog lists prices and per-model sign-in,
+// so its real output shapes run through the contract too: OpenCode 1's
+// `models --verbose` records (recorded shape, see opencode-go.test.ts) and
+// the per-model sign-in Hattera's credential check gives.
+describe("OpenCode's catalog facts follow what OpenCode listed, never the id", () => {
+  let scratch = "";
+  beforeEach(() => {
+    resetOpenCodeModelCache();
+    scratch = mkdtempSync(join(tmpdir(), "omb-catalog-contract-opencode-"));
+  });
+  afterEach(() => {
+    resetOpenCodeModelCache();
+    rmSync(scratch, { recursive: true, force: true });
+  });
+
+  const records = [
+    { name: "Listed Free", cost: { input: 0, output: 0 } },
+    { name: "Listed Paid", cost: { input: 3, output: 15 } },
+    { name: "Says Nothing" },
+    { name: "Local", api: { url: "http://127.0.0.1:11434/v1" } },
+  ];
+  // Pretty-printed, as the CLI prints each record.
+  const verbose = (ids: readonly string[]) => ids.flatMap((id, index) => [id, JSON.stringify(records[index], null, 2)]).join("\n");
+  const plainIds = ["zen/alpha", "zen/beta", "zen/gamma", "lab/delta"];
+  // The same records under ids that carry every name hint a guess could read.
+  const hintedIds = ["zen/alpha-paid", "zen/beta-free", "zen/gamma-free", "lab/delta-free"];
+
+  it("prices only listed models, with the provider as source, and leaves the rest unknown", () => {
+    const catalog = parseOpenCodeModelsOutput(verbose(plainIds));
+    for (const option of catalog?.options ?? []) expectSourcedFacts(option, `opencode ${option.id}`);
+    expect(catalog?.options.map((option) => option.price)).toEqual([
+      { basis: "free", source: "provider-listed" },
+      { basis: "metered", usdPerMTok: { input: 3, output: 15 }, source: "provider-listed" },
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("gives the same price facts whatever the ids say", () => {
+    const plain = facts(parseOpenCodeModelsOutput(verbose(plainIds)));
+    resetOpenCodeModelCache();
+    const hinted = facts(parseOpenCodeModelsOutput(verbose(hintedIds)));
+    expect(hinted).toEqual(plain);
+  });
+
+  it("gives sign-in facts from credentials only, the same whatever the ids or prices say", () => {
+    mkdirSync(join(scratch, "data", "opencode"), { recursive: true });
+    writeFileSync(join(scratch, "data", "opencode", "auth.json"), JSON.stringify({ zen: { type: "api", key: "fixture" } }));
+    const env = { HOME: scratch, XDG_DATA_HOME: join(scratch, "data"), XDG_CONFIG_HOME: join(scratch, "config") };
+    const keyEnv = () => [];
+    const signIn = (ids: readonly string[]) => {
+      resetOpenCodeModelCache();
+      const catalog = parseOpenCodeModelsOutput(verbose(ids));
+      const options = openCodeModelAuth(catalog?.options ?? [], env, keyEnv);
+      for (const option of options) expectSourcedFacts(option, `opencode ${option.id}`);
+      return options.map((option) => option.auth);
+    };
+    const plain = signIn(plainIds);
+    expect(plain).toEqual([
+      { value: "present", source: "probed" },
+      { value: "present", source: "probed" },
+      { value: "present", source: "probed" },
+      // No credential for `lab`, and OpenCode does not say whether its
+      // models need one: unknown, not `none` and not `missing`.
+      { value: "unknown", source: "unknown" },
+    ]);
+    expect(signIn(hintedIds)).toEqual(plain);
+  });
+});
+
+// The rule the owner asked `rg` to confirm: no driver source reads a price
+// or sign-in from a model id's text. A regex over "free" in a driver's own
+// code is that guess.
+describe("no driver derives a fact from id text", () => {
+  const driversDir = dirname(fileURLToPath(import.meta.url));
+  const sources = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => entry.isDirectory()
+    ? sources(join(dir, entry.name))
+    : entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts") ? [join(dir, entry.name)] : []);
+
+  it("has no regex over `free` in driver code", () => {
+    const offenders = sources(driversDir).filter((path) => /free[^\n]*\/[a-z]*\.test\(/iu.test(readFileSync(path, "utf8")));
+    expect(offenders).toEqual([]);
+  });
+});
