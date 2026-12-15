@@ -181,7 +181,7 @@ export function checkSelection(chosen: { instanceId: string; model: string; vari
   if (entry.status === "offered") return refuse("is not in the model pool: the owner has not admitted it yet");
   if (entry.status !== "in_pool") return refuse("is not in the model pool: the owner removed it");
   if (!entry.available) return refuse(`cannot run now (${entry.unavailableReason ?? "unavailable"})`);
-  if (entry.auth === "missing") return refuse("cannot run now: it needs a key or sign-in its engine does not have");
+  if (entry.auth?.value === "missing") return refuse("cannot run now: it needs a key or sign-in its engine does not have");
   return freeze(chosen, effort, facts);
 }
 

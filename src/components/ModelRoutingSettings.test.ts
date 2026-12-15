@@ -197,7 +197,7 @@ describe("Model routing settings", () => {
   it("lists offered models by engine below the tiers; admits one at its tier, and every one of an engine after a confirmation (S1 admission)", async () => {
     pool.entries.push(
       entry({ instanceId: "engine-1", model: "model-offered-priced", status: "offered", tier: "premium", tierBasis: "price" }),
-      entry({ instanceId: "engine-1", model: "model-offered-unknown", status: "offered", tier: null, tierBasis: "no_price", auth: "missing" }),
+      entry({ instanceId: "engine-1", model: "model-offered-unknown", status: "offered", tier: null, tierBasis: "no_price", auth: { value: "missing", source: "observed" } }),
       entry({ instanceId: "engine-2", model: "model-offered-two", status: "offered", tier: null, tierBasis: "no_price" }),
     );
     await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
@@ -284,7 +284,7 @@ describe("Model routing settings", () => {
   });
 
   it("marks an in-pool model that needs a key or sign-in its engine lacks (S1 routing)", async () => {
-    pool.entries[0] = { ...pool.entries[0]!, auth: "missing" };
+    pool.entries[0] = { ...pool.entries[0]!, auth: { value: "missing", source: "observed" } };
     await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
     expect(poolRow("model-priced").querySelector("[data-pool-needs-auth]")?.textContent).toBe("Needs a key or sign-in");
     expect(poolRow("model-unpriced").querySelector("[data-pool-needs-auth]")).toBeNull();

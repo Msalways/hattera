@@ -41,10 +41,10 @@ describe("the failure-to-action table (P1-16)", () => {
     expect(act("auth", ok, false)).toEqual({ kind: "report", reason: "no-role" });
   });
 
-  it("rules out the accounts and entries earlier attempts failed on; a sign-in failure rules out only the account's keyed models", () => {
+  it("rules out the accounts and entries earlier attempts failed on; a sign-in failure rules out only the model that failed", () => {
     const run = (instanceId: string, model: string, failureClass: string | null) => ({ failureClass, requested: { instanceId, model, frozen: true as const } });
     expect(avoidedBy([run("acct-a", "m", "auth"), run("acct-b", "m", "unknown_model"), run("acct-c", "m", "quota"), run("acct-d", "m", "engine_startup"), run("acct-e", "m", null)]))
-      .toEqual({ accounts: ["acct-d"], keyedAccounts: ["acct-a"], entries: [{ instanceId: "acct-b", model: "m", variant: "" }] });
+      .toEqual({ accounts: ["acct-d"], signInModels: [{ instanceId: "acct-a", model: "m" }], entries: [{ instanceId: "acct-b", model: "m", variant: "" }] });
   });
 
   it("resumes a waiting run once, at its reset", () => {

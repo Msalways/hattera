@@ -40,7 +40,7 @@ function world(entries: PoolEntry[], prices: Record<string, ModelPrice> = {}): R
   return {
     pool: { version: 3, tiers: TIERS, entries },
     engines: [...new Set(entries.map((candidate) => candidate.instanceId))].map(capability),
-    models: (key) => ({ price: prices[key.model] ?? { basis: "subscription" }, contextWindow: null, verified: false }),
+    models: (key) => ({ price: prices[key.model] ?? { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false }),
     quota: UNKNOWN_HEADROOM,
     now: 1_800_000_000_000,
   };
@@ -66,7 +66,7 @@ describe("the role a bot's own session routes by", () => {
 
   it("routes cheapest capable first on the role's default tier, and refuses when the pool has nothing for it", () => {
     const pool = [entry("acct-a", "model-dear", "standard"), entry("acct-b", "model-cheap", "standard"), entry("acct-c", "model-top", "premium")];
-    const decided = routeSession(world(pool, { "model-dear": { basis: "metered", usdPerMTok: { input: 10, output: 30 } }, "model-cheap": { basis: "free" } }), roles, "bot-none");
+    const decided = routeSession(world(pool, { "model-dear": { basis: "metered", usdPerMTok: { input: 10, output: 30 }, source: "provider-listed" }, "model-cheap": { basis: "free", source: "provider-listed" } }), roles, "bot-none");
     expect(decided).toMatchObject({ ok: true, decision: { roleId: GENERAL_ROLE, chosen: { instanceId: "acct-b", model: "model-cheap", tier: "standard" }, chosenBy: "router-top" } });
     expect(routeSession(world([]), roles, "bot-none")).toMatchObject({ ok: false, error: expect.stringContaining("No pool entry can serve the general role") });
   });
@@ -94,12 +94,12 @@ describe("the frozen per-thread selection", () => {
     let asked = 0;
     const second = sessions.freeze("thread-1", "bot-1", () => {
       asked += 1;
-      return routeSession(world(pool, { "model-b": { basis: "free" } }), roles, "bot-1");
+      return routeSession(world(pool, { "model-b": { basis: "free", source: "provider-listed" } }), roles, "bot-1");
     });
     expect(second).toEqual({ picked: false, thread: first.thread });
     expect(asked).toBe(0);
     // Another thread routes afresh on the moved ranking, so the two differ.
-    expect(sessions.freeze("thread-2", "bot-1", () => routeSession(world(pool, { "model-b": { basis: "free" } }), roles, "bot-1")).thread.selection.instanceId).toBe("acct-b");
+    expect(sessions.freeze("thread-2", "bot-1", () => routeSession(world(pool, { "model-b": { basis: "free", source: "provider-listed" } }), roles, "bot-1")).thread.selection.instanceId).toBe("acct-b");
     expect(sessions.forBot("bot-1").size).toBe(2);
   });
 

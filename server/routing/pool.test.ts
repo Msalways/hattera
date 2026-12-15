@@ -38,7 +38,7 @@ function engine(instanceId: string, models: Model[], overrides: Partial<Selectab
   };
 }
 
-const free: ModelPrice = { basis: "free" };
+const free: ModelPrice = { basis: "free", source: "provider-listed" };
 const signedOut = { snapshot: { state: "available" as const, authenticated: false, reason: "sign in again" } };
 
 // The P1-05 fixture shape: an account engine with 2 models, another with 3,
@@ -73,7 +73,7 @@ describe("model pool (P1-05)", () => {
 
   it("admits an offered model on the owner's word: a priced one at its suggested tier, one with no price only with a tier the owner picks", () => {
     const { pool } = openPool();
-    const metered = (input: number, output: number): ModelPrice => ({ basis: "metered", usdPerMTok: { input, output } });
+    const metered = (input: number, output: number): ModelPrice => ({ basis: "metered", usdPerMTok: { input, output }, source: "provider-listed" });
     const engines = [engine("api", [{ id: "cheap", price: metered(0.1, 0.4) }, { id: "dear", price: metered(5, 25) }, "unpriced"])];
     pool.sync(engines);
     expect(pool.get(key("api", "cheap"))).toMatchObject({ status: "offered", tier: "economy", tierBasis: "price" });
@@ -93,7 +93,7 @@ describe("model pool (P1-05)", () => {
 
   it("admits every offered model of one engine at once; those with no price take the tier the owner gives, and none is admitted without it", () => {
     const { pool } = openPool();
-    const metered: ModelPrice = { basis: "metered", usdPerMTok: { input: 1, output: 2 } };
+    const metered: ModelPrice = { basis: "metered", usdPerMTok: { input: 1, output: 2 }, source: "provider-listed" };
     const engines = [engine("api", [{ id: "priced", price: metered }, "unpriced-1", "unpriced-2", { id: "free-one", price: free }]), engine("other", ["o-one"])];
     pool.sync(engines);
     pool.patch({ entries: [{ instanceId: "api", model: "unpriced-2", status: "removed_by_owner" }] });
@@ -165,14 +165,17 @@ describe("model pool (P1-05)", () => {
     expect(pool.get(key("no-login", "n-one"))).toMatchObject({ status: "in_pool", tier: "economy" });
   });
 
-  it("says per entry whether its model needs a key or sign-in, as the engine's catalog does (S1 routing)", () => {
+  it("says per entry whether its model needs a key or sign-in, with its source, as the engine's catalog does (S1 routing)", () => {
     const { pool } = openPool();
-    const engines = [engine("mixed", [{ id: "m-free", price: free, auth: "none" }, { id: "m-keyed", auth: "missing" }]), engine("covered", ["c-one"])];
+    const none = { value: "none", source: "provider-listed" } as const;
+    const present = { value: "present", source: "probed" } as const;
+    const engines = [engine("mixed", [{ id: "m-free", price: free, auth: none }, { id: "m-keyed", auth: present }]), engine("covered", ["c-one"])];
     pool.sync(engines);
     const auth = Object.fromEntries(pool.list(engines).entries.map((entry) => [entry.model, entry.auth]));
-    expect(auth).toEqual({ "m-free": "none", "m-keyed": "missing", "c-one": null });
+    // An engine that reports no per-model fact: unknown, its own sign-in covers it.
+    expect(auth).toEqual({ "m-free": none, "m-keyed": present, "c-one": { value: "unknown", source: "unknown" } });
     // A model the catalog no longer lists says nothing about its sign-in.
-    expect(pool.list([engine("mixed", [{ id: "m-free", price: free, auth: "none" }]), engine("covered", ["c-one"])]).entries.find((entry) => entry.model === "m-keyed")?.auth).toBeNull();
+    expect(pool.list([engine("mixed", [{ id: "m-free", price: free, auth: none }]), engine("covered", ["c-one"])]).entries.find((entry) => entry.model === "m-keyed")?.auth).toBeNull();
   });
 
   it("does not seed an engine that is not ready, and seeds it once it is", () => {
@@ -224,11 +227,11 @@ describe("model pool (P1-05)", () => {
   });
 
   it("spreads metered models with a reported price over the tiers by price, and follows the owner's labels", () => {
-    const metered = (input: number, output: number): ModelPrice => ({ basis: "metered", usdPerMTok: { input, output } });
+    const metered = (input: number, output: number): ModelPrice => ({ basis: "metered", usdPerMTok: { input, output }, source: "provider-listed" });
     const { pool } = openPool();
     const engines = [engine("api", [
       { id: "m-cheap", price: metered(0.1, 0.4) }, { id: "m-mid", price: metered(1, 4) }, { id: "m-top", price: metered(5, 25) },
-      { id: "m-unpriced", price: { basis: "metered" } }, { id: "s-plan", price: { basis: "subscription" } },
+      { id: "m-unpriced", price: { basis: "metered", source: "provider-listed" } }, { id: "s-plan", price: { basis: "subscription", source: "provider-listed" } },
     ])];
     pool.sync(engines);
     const tierOf = (model: string) => pool.get(key("api", model))?.tier;
@@ -243,7 +246,7 @@ describe("model pool (P1-05)", () => {
   });
 
   it("gives equal prices the same tier", () => {
-    const price: ModelPrice = { basis: "metered", usdPerMTok: { input: 1, output: 1 } };
+    const price: ModelPrice = { basis: "metered", usdPerMTok: { input: 1, output: 1 }, source: "provider-listed" };
     const options = ["x", "y", "z"].map((id) => ({ key: id, option: { id, label: id, price } }));
     expect(new Set([...suggestTiers(options, ["low", "mid", "high"]).values()].map((s) => s.tier))).toEqual(new Set(["low"]));
   });

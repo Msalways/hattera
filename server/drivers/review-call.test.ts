@@ -8,14 +8,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { inReviewFolder, REVIEW_FOLDER_PREFIX, REVIEW_MAX_CHARS, reviewAnswer, reviewModel, reviewModelCost } from "./review-call.ts";
 
-const metered = (input: number, output: number) => ({ basis: "metered" as const, usdPerMTok: { input, output } });
+const metered = (input: number, output: number) => ({ basis: "metered" as const, usdPerMTok: { input, output }, source: "provider-listed" as const });
 
 describe("reviewModel", () => {
   it("picks the cheapest priced option, ignoring free and subscription bases", () => {
     const catalog = { default: "dear", options: [
       { id: "dear", label: "d", price: metered(10, 30) },
-      { id: "local", label: "l", price: { basis: "free" as const } },
-      { id: "plan", label: "p", price: { basis: "subscription" as const } },
+      { id: "local", label: "l", price: { basis: "free" as const, source: "provider-listed" as const } },
+      { id: "plan", label: "p", price: { basis: "subscription" as const, source: "provider-listed" as const } },
       { id: "cheap", label: "c", price: metered(0.1, 0.4) },
       { id: "cheaper-later", label: "c2", price: metered(0.1, 0.4) },
     ] };

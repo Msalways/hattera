@@ -4,6 +4,7 @@
 import { z } from "zod";
 import { APPROVAL_MODES } from "../approval-mode.ts";
 import {
+  FACT_SOURCES,
   ROOM_THREAD_KINDS,
   RUN_STATUSES,
   WRITER_CLASSES,
@@ -12,6 +13,7 @@ import {
   type EngineCapability,
   type LeadSelection,
   type LeadSelectionView,
+  type ModelAuth,
   type PoolEntry,
   type PoolPatch,
   type PoolResponse,
@@ -76,6 +78,11 @@ const engineCapability: z.ZodType<EngineCapability> = z.object({
 const engines: z.ZodType<EngineCapabilitiesResponse> = z.object({ engines: z.array(engineCapability) });
 
 // ── pool ──
+const factSource = z.enum([...FACT_SOURCES, "unknown"]);
+const modelAuth: z.ZodType<ModelAuth> = z.union([
+  z.object({ value: z.enum(["none", "present", "missing"]), source: factSource }),
+  z.object({ value: z.literal("unknown"), source: z.literal("unknown") }),
+]);
 const poolEntry: z.ZodType<PoolEntry> = z.object({
   instanceId: z.string(),
   model: z.string(),
@@ -93,7 +100,7 @@ const poolEntry: z.ZodType<PoolEntry> = z.object({
   updatedAt: z.number(),
   available: z.boolean(),
   unavailableReason: nullable(z.string()),
-  auth: nullable(z.enum(["none", "present", "missing"])),
+  auth: nullable(modelAuth),
 });
 const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), tiers: z.array(z.string()), entries: z.array(poolEntry), premiumTargetShare: nullable(z.number()).optional(), leadListCap: z.number().optional() });
 

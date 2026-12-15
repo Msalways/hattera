@@ -578,6 +578,7 @@ import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing
 import type { Run } from "./routing/runs.ts";
 import type { EngineFacts, Recovery } from "./routing/delegate.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
+import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
 import { catalogModelLookup, ModelCatalogStore } from "./model-catalog/catalog.ts";
 import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
 import type { RouterWorld } from "./routing/router.ts";
@@ -18674,10 +18675,11 @@ function engineFactsOf(instanceId: string, model: string): EngineFacts | null {
   };
 }
 /** The pool synced with the engines as they stand (P1-14 gates). `engines`
- * defaults to every live instance's last-known state. */
+ * defaults to every live instance's last-known state. Each entry's sign-in
+ * fact is as runs of every kind observed it (model-auth.ts). */
 function syncedSpinePool(spine: RoutingSpine, engines: readonly SelectableInstance[] = selectableInstances(registry.instances().flatMap((instance) => threadEngine(instance.instanceId) ?? []))) {
   spine.pool.sync(engines, selectionContext);
-  return spine.pool.list(engines, selectionContext);
+  return withObservedAuth(spine.pool.list(engines, selectionContext), observedAuth(spine.runs.list({})));
 }
 /** Per-model facts for the lead's list (S1): the catalog Hattera ships or
  * cached, read only, never fetched here. */
@@ -18686,7 +18688,7 @@ const routingCatalog = catalogModelLookup(new ModelCatalogStore({ dataDir: DATA_
 async function spineRouterWorld(spine: RoutingSpine): Promise<RouterWorld> {
   const engines = selectableInstances(await registry.describe());
   return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: selectionContext,
-    pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
+    pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
 }
 const spineRoles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id) });
 function chiefBotIds(): string[] {
@@ -18700,7 +18702,7 @@ const sessionRoute: SessionRoute = {
   world: (spine) => {
     const engines = selectableInstances(registry.instances().flatMap((instance) => threadEngine(instance.instanceId) ?? []));
     return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: selectionContext,
-      pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
+      pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), authRuns: spine.runs.list({}), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
   },
   roles: (spine) => spineRoles(spine),
   get chiefBotIds() {

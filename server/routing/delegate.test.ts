@@ -87,9 +87,9 @@ describe("selection against the pool (P1-08)", () => {
   });
 
   it("refuses a model that needs a key or sign-in its engine does not have (S1 routing)", () => {
-    const checked = checkSelection({ instanceId: "engine-a", model: "keyed" }, undefined, pool([...entries, entry("engine-a", "keyed", { auth: "missing" })]), facts);
+    const checked = checkSelection({ instanceId: "engine-a", model: "keyed" }, undefined, pool([...entries, entry("engine-a", "keyed", { auth: { value: "missing", source: "observed" } })]), facts);
     expect(checked).toMatchObject({ ok: false, error: expect.stringContaining("needs a key or sign-in") });
-    expect(checkSelection({ instanceId: "engine-a", model: "keyed" }, undefined, pool([...entries, entry("engine-a", "keyed", { auth: "present" })]), facts).ok).toBe(true);
+    expect(checkSelection({ instanceId: "engine-a", model: "keyed" }, undefined, pool([...entries, entry("engine-a", "keyed", { auth: { value: "present", source: "probed" } })]), facts).ok).toBe(true);
   });
 
   it("refuses an effort or variant the engine lacks", () => {
@@ -109,7 +109,7 @@ describe("routing a delegated run (P1-14)", () => {
   });
   const world: RouterWorld = {
     pool: pool(entries), engines: ["engine-a", "engine-b", "engine-c"].map(capability),
-    models: (key) => ({ price: key.instanceId === "engine-c" ? { basis: "free" } : { basis: "subscription" }, contextWindow: null, verified: false }),
+    models: (key) => ({ price: key.instanceId === "engine-c" ? { basis: "free", source: "provider-listed" } : { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false }),
     quota: UNKNOWN_HEADROOM, now: 1,
   };
   const policy = (roleId: string, bots: string[] = []): RolePolicy => ({

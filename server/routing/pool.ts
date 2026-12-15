@@ -309,9 +309,11 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         .map((option) => ({ key: keyOf(engine.instanceId, option.id), instanceId: engine.instanceId, option })));
   }
 
-  /** The model's sign-in need, as its engine's catalog lists it now. */
+  /** The model's sign-in fact, as its engine's catalog lists it now; null
+   * when the catalog no longer lists the model. */
   function authOf(entry: EntryRow, engines: ReadonlyMap<string, SelectableInstance>): PoolEntry["auth"] {
-    return modelAuthOf(engines.get(entry.instance_id)?.models.options.find((option) => option.id === entry.model)?.auth);
+    const option = engines.get(entry.instance_id)?.models.options.find((candidate) => candidate.id === entry.model);
+    return option ? modelAuthOf(option.auth) : null;
   }
 
   function availability(entry: EntryRow, engines: ReadonlyMap<string, SelectableInstance>, context: PoolContext): { available: boolean; unavailableReason: string | null } {

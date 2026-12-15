@@ -539,12 +539,14 @@ export interface ModelCatalog {
     variants?: ModelVariantOption[];
     /** Optional evidence-bearing routing row; absence is never authorization. */
     routing?: import("../shared/provider-policy.ts").RoutingRow;
-    /** What running the model costs, when the engine's catalog says (P1-05
-     * suggests a pool tier from it). Absent when the catalog does not say. */
+    /** What running the model costs, with its source (P1-05 suggests a
+     * pool tier from it). Absent, or `unknown`, when nobody said; never
+     * derived from the model id (server/drivers/catalog-contract.test.ts). */
     price?: import("../shared/routing.ts").ModelPrice;
-    /** Whether this model needs a key or sign-in the engine has (per
-     * model, for engines whose catalog mixes free and keyed models). Absent
-     * when the engine's own sign-in covers every model. */
+    /** Whether this model needs a key or sign-in the engine has, with its
+     * source (per model, for engines whose catalog mixes free and keyed
+     * models). Absent, or `unknown`, when nothing says; the engine's own
+     * sign-in state covers an engine that signs in once for every model. */
     auth?: import("../shared/routing.ts").ModelAuth;
   }>;
 }

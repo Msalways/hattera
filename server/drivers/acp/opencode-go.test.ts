@@ -540,28 +540,35 @@ describe("OpenCode sign-in per model (S1 routing)", () => {
     expect(openCodeCredentials({ ...env, PLAIN_KEY: "x" }, keyEnv)("plain")).toBe(true);
   });
 
-  it("marks free and local models as needing nothing, keyed ones present or missing by that credential", () => {
+  it("marks a model present only on a found credential, and unknown otherwise, whatever its price", () => {
     const env = homeWith({ zen: { type: "oauth", access: "a" } }, null);
     const options = [
-      { id: "zen/small-free", label: "a", price: { basis: "free" as const } },
-      { id: "zen/paid", label: "b", price: { basis: "metered" as const } },
+      { id: "zen/small-free", label: "a", price: { basis: "free" as const, source: "provider-listed" as const } },
+      { id: "zen/paid", label: "b", price: { basis: "metered" as const, source: "provider-listed" as const } },
       { id: "router/vendor/paid", label: "c" },
+      { id: "router/vendor/listed-free", label: "e", price: { basis: "free" as const, source: "provider-listed" as const } },
       { id: "local-host/model", label: "d", custom: true },
     ];
+    const present = { value: "present", source: "probed" };
+    const unknown = { value: "unknown", source: "unknown" };
+    // A free price is not a sign-in fact: a free model with no credential
+    // found is unknown, not `none`; a free model of a provider with one is
+    // present. Nothing here reads as `missing`: no run has failed yet.
     expect(openCodeModelAuth(options, env, keyEnv).map((option) => [option.id, option.auth])).toEqual([
-      ["zen/small-free", "none"], ["zen/paid", "present"], ["router/vendor/paid", "missing"], ["local-host/model", "none"],
+      ["zen/small-free", present], ["zen/paid", present], ["router/vendor/paid", unknown], ["router/vendor/listed-free", unknown], ["local-host/model", unknown],
     ]);
   });
 
   it("carries each model's sign-in need on the instance catalog", async () => {
     const env = homeWith(null, null);
     const driver = createOpenCodeDriver(async () => ({ default: "zen/small-free", options: [
-      { id: "zen/small-free", label: "a", price: { basis: "free" } },
+      { id: "zen/small-free", label: "a", price: { basis: "free", source: "provider-listed" } },
       { id: "zen/paid", label: "b" },
     ] }));
     const instance = await driver.create({ instanceId: "opencode-model-auth", displayName: "OpenCode", environment: { ...env, OPENCODE_API_KEY: "" }, enabled: true, config: { cli: FAKE_CLI, fullAuto: false } });
     try {
-      expect(instance.models.options.map((option) => [option.id, option.auth])).toEqual([["zen/small-free", "none"], ["zen/paid", "missing"]]);
+      const unknown = { value: "unknown", source: "unknown" };
+      expect(instance.models.options.map((option) => [option.id, option.auth])).toEqual([["zen/small-free", unknown], ["zen/paid", unknown]]);
       // The engine as a whole stays ready: its free models run anonymously.
       expect((await instance.snapshot()).authenticated).toBe(true);
     } finally {
@@ -628,18 +635,45 @@ describe("OpenCode catalog discovery from the ACP session", () => {
     ]);
   });
 
-  it("prefers OpenCode's own pick when it is free, and a free model when it is not", () => {
+  it("prefers OpenCode's own pick when it is listed free, and a listed-free model when it is not", () => {
+    resetOpenCodeModelCache();
     const offered = ["opencode/claude-sonnet-5-5", "opencode/big-pickle", "opencode/longcat-2.5-preview-free"];
+    // Nothing listed a price yet: a `-free` id is not a price, so OpenCode's
+    // own pick stands.
+    expect(preferredOpenCodeModel(offered, "opencode/claude-sonnet-5-5")).toBe("opencode/claude-sonnet-5-5");
+    expect(preferredOpenCodeModel(offered, null)).toBe("opencode/claude-sonnet-5-5");
+    // Zen's price (models --verbose) is what makes a model free.
+    parseOpenCodeModelsOutput([
+      "opencode/longcat-2.5-preview-free", JSON.stringify({ cost: { input: 0, output: 0 } }),
+      "opencode/claude-sonnet-5-5", JSON.stringify({ cost: { input: 3, output: 15 } }),
+      "opencode/exo-free", JSON.stringify({ cost: { input: 0, output: 0 } }),
+      "opencode/space-bunny-free", JSON.stringify({ cost: { input: 0, output: 0 } }),
+    ].join("\n"));
     expect(preferredOpenCodeModel(offered, "opencode/longcat-2.5-preview-free")).toBe("opencode/longcat-2.5-preview-free");
     expect(preferredOpenCodeModel(offered, "opencode/claude-sonnet-5-5")).toBe("opencode/longcat-2.5-preview-free");
     expect(preferredOpenCodeModel(["opencode/exo-free", "opencode/space-bunny-free"], "opencode/exo-free"))
       .toBe("opencode/space-bunny-free");
-    // Zen's price (models --verbose) outranks the name.
     parseOpenCodeModelsOutput(["opencode/big-pickle", JSON.stringify({ cost: { input: 0, output: 0 } })].join("\n"));
     expect(preferredOpenCodeModel(offered, "opencode/big-pickle")).toBe("opencode/big-pickle");
     // Only the person's own paid providers: their pick stands.
     expect(preferredOpenCodeModel(["anthropic/claude-sonnet-5", "openai/gpt-6"], "openai/gpt-6")).toBe("openai/gpt-6");
     expect(preferredOpenCodeModel([], null)).toBe("");
+    resetOpenCodeModelCache();
+  });
+
+  it("prices only what OpenCode listed, with its source, and leaves a `-free` id it did not list unpriced", () => {
+    resetOpenCodeModelCache();
+    const catalog = parseOpenCodeModelsOutput([
+      "opencode/listed-free", JSON.stringify({ cost: { input: 0, output: 0 } }),
+      "opencode/listed-paid", JSON.stringify({ cost: { input: 1, output: 2 } }),
+      "opencode/unlisted-free", JSON.stringify({ name: "Unlisted Free" }),
+    ].join("\n"));
+    expect(catalog?.options.map((option) => [option.id, option.price])).toEqual([
+      ["opencode/listed-free", { basis: "free", source: "provider-listed" }],
+      ["opencode/listed-paid", { basis: "metered", usdPerMTok: { input: 1, output: 2 }, source: "provider-listed" }],
+      ["opencode/unlisted-free", undefined],
+    ]);
+    resetOpenCodeModelCache();
   });
 
   it("builds the catalog from ACP without starting a second expensive probe", async () => {
@@ -679,7 +713,10 @@ describe("OpenCode catalog discovery from the ACP session", () => {
         FAKE_ACP_MODELS: "opencode/claude-sonnet-5-5,opencode/longcat-2.5-preview-free",
       }, FAKE_CLI);
       expect(found.options.map((option) => option.id)).toEqual(["opencode/claude-sonnet-5-5", "opencode/longcat-2.5-preview-free"]);
-      expect(found.default).toBe("opencode/longcat-2.5-preview-free");
+      // OpenCode 2's ACP list carries no price, and an id ending in `-free`
+      // is not one: both prices are unknown, so no model is preferred as free.
+      expect(found.options.map((option) => option.price)).toEqual([undefined, undefined]);
+      expect(found.default).toBe(preferredOpenCodeModel(["opencode/claude-sonnet-5-5", "opencode/longcat-2.5-preview-free"], null));
     } finally {
       await removeTempDir(scratch);
     }
@@ -1230,8 +1267,13 @@ describe("OpenCode model choice without a saved model", () => {
   });
 
   // OpenCode 2 with a key starts every session on a paid model (measured:
-  // opencode/claude-sonnet-5-5 on 2.0.20). An empty pick must not bill.
-  it("runs a free model, not OpenCode's own paid default", async () => {
+  // opencode/claude-sonnet-5-5 on 2.0.20). An empty pick must not bill when
+  // OpenCode listed a model free.
+  it("runs a model OpenCode listed free, not OpenCode's own paid default", async () => {
+    parseOpenCodeModelsOutput([
+      "opencode/claude-sonnet-5-5", JSON.stringify({ cost: { input: 3, output: 15 } }),
+      "opencode/longcat-2.5-preview-free", JSON.stringify({ cost: { input: 0, output: 0 } }),
+    ].join("\n"));
     const scratch = mkdtempSync(join(tmpdir(), "omb-opencode-paid-default-"));
     const dump = join(scratch, "rpc");
     const driver = createOpenCodeDriver(async () => ({ default: "", options: [] }));

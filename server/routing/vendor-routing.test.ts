@@ -21,7 +21,7 @@ afterEach(() => {
   for (const hdb of opened.splice(0)) hdb.close();
 });
 
-const metered = (cost: number): ModelPrice => ({ basis: "metered", usdPerMTok: { input: cost, output: cost } });
+const metered = (cost: number): ModelPrice => ({ basis: "metered", usdPerMTok: { input: cost, output: cost }, source: "provider-listed" });
 
 /** One engine per account; `vendor` is what its catalog reports, if anything. */
 function engine(instanceId: string, model: string, cost: number, vendor?: string): SelectableInstance {

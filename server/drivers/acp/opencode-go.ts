@@ -22,7 +22,7 @@ import { execCli, killCliTree, spawnCli } from "../../procs.ts";
 const NO_MODELS: ModelCatalog = { default: "", options: [] };
 
 /** Zen prices from `models --verbose` (V1): cost 0 means free. V2 prints no
- * metadata, so an id ending in `-free` is the fallback signal. */
+ * metadata, so its models' prices are unknown; nothing is read from ids. */
 const freeModels = new Set<string>();
 const paidModels = new Set<string>();
 /** Zen's per-million-token prices for paid models, when V1 printed them. */
@@ -66,20 +66,20 @@ function localModelRecord(record: Record<string, unknown>): boolean {
   }
 }
 
-/** Whether a model costs nothing to run: Zen's own price when `models
- * --verbose` reported one, else the `-free` suffix Zen gives free models. */
+/** Whether OpenCode itself listed the model as costing nothing: Zen's own
+ * zero price in `models --verbose`. A model it listed as neither free nor
+ * paid is not free here: its price is unknown, whatever its id says. */
 export function isFreeOpenCodeModel(id: string): boolean {
-  if (freeModels.has(id)) return true;
-  if (paidModels.has(id)) return false;
-  return /(?:^|[-_/])free$/iu.test(id);
+  return freeModels.has(id);
 }
 
 /** The model OpenMaus runs when nobody chose one, or when the chosen one is
  * gone. OpenCode's own pick (`current`) wins when it is free. Otherwise a
  * free model does: OpenCode 2 with a key picks a paid model on its own, and
- * a silent switch to per-token billing is not ours to make. Only an
- * all-paid catalog (the person's own providers) falls back to OpenCode's
- * pick. */
+ * a silent switch to per-token billing is not ours to make. Free means
+ * OpenCode listed it free (isFreeOpenCodeModel). A catalog with no model
+ * listed free (all paid, or prices not listed at all, as on OpenCode 2's
+ * ACP list) falls back to OpenCode's pick. */
 export function preferredOpenCodeModel(offered: readonly string[], current?: string | null): string {
   // OpenCode 2 still advertises exo-free, but its prompt endpoint rejects it
   // as deprecated. Prefer the free model verified through the current ACP route.
@@ -198,15 +198,15 @@ function rememberPrices(parsed: Pick<ParsedModels, "free" | "paid" | "prices">) 
   }
 }
 
-/** What each model costs, as far as OpenCode said (isFreeOpenCodeModel): free,
- * or metered with Zen's price when V1 printed one. A model it said nothing
- * about carries no price. */
+/** What each model costs, as OpenCode listed it (provider-listed): free, or
+ * metered with Zen's price when V1 printed one. A model it said nothing
+ * about carries no price, so its price is unknown. */
 function withPrices(options: ModelCatalog["options"]): ModelCatalog["options"] {
   return options.map((option) => {
-    if (isFreeOpenCodeModel(option.id)) return { ...option, price: { basis: "free" as const } };
+    if (freeModels.has(option.id)) return { ...option, price: { basis: "free" as const, source: "provider-listed" as const } };
     if (!paidModels.has(option.id)) return option;
     const usdPerMTok = paidPrices.get(option.id);
-    return { ...option, price: { basis: "metered" as const, ...(usdPerMTok ? { usdPerMTok } : {}) } };
+    return { ...option, price: { basis: "metered" as const, ...(usdPerMTok ? { usdPerMTok } : {}), source: "provider-listed" as const } };
   });
 }
 
@@ -634,10 +634,13 @@ export function openCodeCredentials(
   return (provider) => found.has(provider) || keyEnv(provider).some((name) => Boolean(env[name]?.trim()));
 }
 
-/** Each model's sign-in need (ModelAuth): a free model, or one on this
- * machine, needs none; any other needs its provider's credential, which the
- * environment has (`present`) or not (`missing`). The provider is the part of
- * OpenCode's `providerID/modelID` before the first slash. */
+/** Each model's sign-in fact (ModelAuth), from evidence only: Hattera's own
+ * check finds a credential for the model's provider where OpenCode looks
+ * (`present`, probed). OpenCode's catalog does not say which models need
+ * one, and its price says nothing about sign-in, so every other model is
+ * `unknown` until a run shows otherwise (server/routing/model-auth.ts). The
+ * provider is the part of OpenCode's `providerID/modelID` before the first
+ * slash. */
 export function openCodeModelAuth(
   options: ModelCatalog["options"],
   env: Record<string, string | undefined>,
@@ -645,9 +648,10 @@ export function openCodeModelAuth(
 ): ModelCatalog["options"] {
   const has = openCodeCredentials(env, keyEnv);
   return options.map((option) => {
-    if (option.price?.basis === "free" || option.custom || decodeInjectId(option.id)) return { ...option, auth: "none" as const };
     const separator = option.id.indexOf("/");
-    return { ...option, auth: separator > 0 && has(option.id.slice(0, separator)) ? "present" as const : "missing" as const };
+    return { ...option, auth: separator > 0 && has(option.id.slice(0, separator))
+      ? { value: "present" as const, source: "probed" as const }
+      : { value: "unknown" as const, source: "unknown" as const } };
   });
 }
 
@@ -929,8 +933,8 @@ const support = (loadCatalog: OpenCodeCatalogLoader): AcpSupport => ({
   login: "none",
   classifyError: classifyOpenCodeError,
   describeAccountError: describeOpenCodeAccountError,
-  // Each model says whether it needs a key this environment lacks: the
-  // engine is ready for its free models even when its paid ones are not.
+  // Each model carries its own sign-in fact: the engine stays ready, and a
+  // run that fails on sign-in blocks only its own model.
   resolveModels: async (environment, config) => {
     const catalog = await mergeLocalInject(await loadCatalog(environment, config.cli), environment);
     return { ...catalog, options: openCodeModelAuth(catalog.options, environment) };

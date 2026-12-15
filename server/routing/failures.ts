@@ -11,10 +11,10 @@
 //   the router's next candidate.
 // - auth, unknown model, engine startup failure: a new run on the router's
 //   next candidate (unknown model also marks the pool entry unavailable for
-//   that account). A sign-in failure rules out the account's models that
-//   need a key, never its free ones (an engine such as OpenCode runs free
-//   models anonymously); an engine whose own sign-in covers every model
-//   loses them all, as before.
+//   that account). A sign-in failure rules out only the model that failed
+//   (any variant), never the rest of its account: sign-in is per model
+//   (model-facts rule 3). The run's record also marks the model `missing`
+//   for later routing until a run on it gets through (model-auth.ts).
 // - invalid request, provider safety: no fallback; back to the lead.
 // - the worker's own `failed`, `too_big` or `blocked`: back to the lead with
 //   the result and a hint to re-split or sharpen the brief.
@@ -30,6 +30,7 @@
 // timers are build step 3.
 import type { PoolKey, RolePolicy } from "../../shared/routing.ts";
 import type { Headroom } from "./quota.ts";
+import { AUTH_FAILURE_CLASS, type ModelRef } from "./model-auth.ts";
 import { candidates, decide, type Decided, type Exclusion, type RouteConstraints, type RouteProfile, type RouterWorld } from "./router.ts";
 import type { Run } from "./runs.ts";
 
@@ -50,7 +51,7 @@ const TRANSIENT = new Set(["rate_limited", "overloaded", "server_error", "connec
 const NO_FALLBACK = new Set(["invalid_request", "provider_safety"]);
 const WORKER = new Set<string>(Object.values(WORKER_FAILURE_CLASSES));
 /** Classes that move the run to another candidate, and what they rule out. */
-const REROUTE: Record<string, "limited" | "account" | "keyed" | "entry"> = { quota: "limited", auth: "keyed", [ENGINE_STARTUP_CLASS]: "account", unknown_model: "entry" };
+const REROUTE: Record<string, "limited" | "account" | "sign-in" | "entry"> = { quota: "limited", [AUTH_FAILURE_CLASS]: "sign-in", [ENGINE_STARTUP_CLASS]: "account", unknown_model: "entry" };
 
 export type ReportReason = "no-fallback" | "worker" | "transient" | "no-role" | "other";
 
@@ -95,26 +96,26 @@ export function reportHint(reason: ReportReason, run: Pick<Run, "id">): string {
 }
 
 /** What earlier attempts of one piece of work rule out for the next one:
- * an account whose engine could not start, the keyed models of an account
- * that failed on sign-in, and a model an account did not know. A quota limit
- * is the ledger's, not this list's. */
+ * an account whose engine could not start, a model that failed on sign-in,
+ * and a model an account did not know. A quota limit is the ledger's, not
+ * this list's. */
 export interface RouteAvoid {
   accounts: string[];
-  keyedAccounts: string[];
+  signInModels: ModelRef[];
   entries: PoolKey[];
 }
 
 export function avoidedBy(chain: readonly Pick<Run, "failureClass" | "requested">[]): RouteAvoid {
   const accounts = new Set<string>();
-  const keyedAccounts = new Set<string>();
+  const signInModels = new Map<string, ModelRef>();
   const entries: PoolKey[] = [];
   for (const run of chain) {
     const rule = run.failureClass ? REROUTE[run.failureClass] : undefined;
     if (rule === "account") accounts.add(run.requested.instanceId);
-    if (rule === "keyed") keyedAccounts.add(run.requested.instanceId);
+    if (rule === "sign-in") signInModels.set(`${run.requested.instanceId}\u0000${run.requested.model}`, { instanceId: run.requested.instanceId, model: run.requested.model });
     if (rule === "entry") entries.push({ instanceId: run.requested.instanceId, model: run.requested.model, variant: run.requested.variant ?? "" });
   }
-  return { accounts: [...accounts].sort(), keyedAccounts: [...keyedAccounts].sort(), entries };
+  return { accounts: [...accounts].sort(), signInModels: [...signInModels.values()], entries };
 }
 
 /** The original route of the failed run: the role and the brief's profile

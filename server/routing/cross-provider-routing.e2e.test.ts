@@ -5,12 +5,15 @@
 // whose catalog mixes a free model, a priced model whose provider has a key,
 // and a priced model whose provider has none. Both OpenCode catalog shapes
 // run: OpenCode 1's `models --verbose` listing with prices, and OpenCode 2's
-// ACP session list, where only the `-free` suffix says a model is free.
+// ACP session list, which lists no price at all (a `-free` id is not one).
 //
-// (a) a low-complexity mechanical brief routes to the free model;
+// (a) a low-complexity mechanical brief routes to the model OpenCode listed
+//     free; on OpenCode 2 nothing is free first, as no price is known;
 // (b) a high-complexity builder brief routes to a premium candidate on an
 //     engine that enforces permissions per call;
-// (c) the keyless priced model is excluded with needs-auth, the keyed one is not;
+// (c) sign-in is per model and from evidence: the keyed model is `present`
+//     (Hattera found its credential), the keyless one `unknown`, and nothing
+//     is excluded with needs-auth before a run on it fails on sign-in;
 // (d) each run's recorded RouteDecision names the model the engine reported.
 //
 // The mechanical role writes code by default, and OpenCode's per-call
@@ -34,7 +37,7 @@ const SHAPES = {
   // --verbose`, whose prices say which model is free (cost 0/0).
   v1: { free: "zen/small", priced: "zen/priced", keyless: "other/keyless",
     env: { FAKE_ACP_PROBE_LISTS_NOTHING: "1", FAKE_ACP_MODEL_COSTS: JSON.stringify({ "zen/small": { input: 0, output: 0 }, "zen/priced": { input: 3, output: 15 }, "other/keyless": { input: 1, output: 2 } }) } },
-  // OpenCode 2: the session's own list, no prices; `-free` marks the free one.
+  // OpenCode 2: the session's own list, no prices; the `-free` id says nothing.
   v2: { free: "zen/small-free", priced: "zen/priced", keyless: "other/keyless", env: { FAKE_ACP_MODELS_LIST: "v2" } },
 } as const;
 
@@ -89,19 +92,25 @@ for (const [shape, catalog] of Object.entries(SHAPES)) {
       await h?.stop();
     });
 
-    it("lists the free model in the pool on its own, the priced ones only once admitted, and says which needs a key", async () => {
+    it("lists the free model in the pool, the others once admitted, and says each model's sign-in with its source", async () => {
       const entries = (await h.pool()).entries.filter((entry: any) => entry.instanceId === "opencode");
       const of = (model: string) => entries.find((entry: any) => entry.model === model);
-      expect(of(catalog.free)).toMatchObject({ status: "in_pool", tier: "economy", tierBasis: "free", auth: "none" });
-      expect(of(catalog.priced)).toMatchObject({ status: "in_pool", auth: "present" });
-      expect(of(catalog.keyless)).toMatchObject({ status: "in_pool", auth: "missing" });
+      const present = { value: "present", source: "probed" };
+      const unknown = { value: "unknown", source: "unknown" };
+      // A listed free price is not a sign-in fact: the free Zen model is
+      // present because its provider has a key, not because it is free.
+      expect(of(catalog.free)).toMatchObject(shape === "v1"
+        ? { status: "in_pool", tier: "economy", tierBasis: "free", auth: present }
+        : { status: "in_pool", tierSource: "owner", tier: "standard", auth: present });
+      expect(of(catalog.priced)).toMatchObject({ status: "in_pool", auth: present });
+      expect(of(catalog.keyless)).toMatchObject({ status: "in_pool", auth: unknown });
       // Admitted by the owner (the harness's Admit all): priced at the
       // tier its price suggests on OpenCode 1, at the owner's tier when the
       // price is unknown on OpenCode 2.
       expect(of(catalog.priced)).toMatchObject(shape === "v1" ? { tierBasis: "price" } : { tierSource: "owner", tier: "standard" });
     });
 
-    it("(a, c, d) a low-complexity mechanical brief runs on the free model; the keyless model is excluded with needs-auth; the decision names the model the engine ran", async () => {
+    it("(a, c, d) a low-complexity mechanical brief runs on the free model; no model is excluded with needs-auth without evidence; the decision names the model the engine ran", async () => {
       const gated = (await h.pool()).entries.find((entry: any) => entry.instanceId === "gated").model;
       const lead = await gatedLead(`Lead ${shape} a`, gated);
       const worker = await h.createBot(`Worker ${shape} a`, "gated", gated);
@@ -109,21 +118,24 @@ for (const [shape, catalog] of Object.entries(SHAPES)) {
       const preview = await h.proxyCall(lead.threadId, "route_preview", { role: "mechanical", profile: { complexity: "low" } });
       expect(preview.isError, preview.text).toBe(false);
       const free = candidateId({ instanceId: "opencode", model: catalog.free, variant: "" });
-      expect(preview.text.split("\n")).toContain(preview.text.split("\n").find((line) => line.startsWith(`1 ${free} free `)));
-      expect(preview.text).toMatch(/Excluded: .*1 needs-auth/);
-      expect(preview.text).not.toContain(catalog.keyless);
+      if (shape === "v1") expect(preview.text.split("\n")).toContain(preview.text.split("\n").find((line) => line.startsWith(`1 ${free} free `)));
+      // OpenCode 2 listed no price: no candidate reads as free.
+      else expect(preview.text.split("\n").some((line) => / free /.test(line))).toBe(false);
+      expect(preview.text).not.toContain("needs-auth");
       const sent = await h.proxyCall(lead.threadId, "delegate", { bot_id: worker.id, role: "mechanical", complexity: "low", title: "Tidy", brief: brief("Tidy the readme.") });
       expect(sent.isError, sent.text).toBe(false);
       h.release(lead.threadId);
       const { runId } = idsIn(sent.text);
       await expect.poll(() => decisionOf(runId)?.status, { timeout: 30_000 }).toBe("succeeded");
       const row = decisionOf(runId);
-      expect(row).toMatchObject({ chosen_instance_id: "opencode", chosen_model: catalog.free, chosen_tier: "economy", actual_source: "engine_reported" });
       expect(JSON.parse(row.profile_json)).toEqual({ complexity: "low" });
-      expect(row.actual_model).toBe(row.chosen_model);
+      if (shape === "v1") {
+        expect(row).toMatchObject({ chosen_instance_id: "opencode", chosen_model: catalog.free, chosen_tier: "economy", actual_source: "engine_reported" });
+        expect(row.actual_model).toBe(row.chosen_model);
+      }
       expect(JSON.parse(row.requested_json)).toMatchObject({ instanceId: row.chosen_instance_id, model: row.chosen_model });
       const excluded = JSON.parse(row.excluded_json) as { key: { instanceId: string; model: string }; code: string }[];
-      expect(excluded.filter((item) => item.key.instanceId === "opencode").map((item) => [item.key.model, item.code])).toEqual([[catalog.keyless, "needs-auth"]]);
+      expect(excluded.filter((item) => item.code === "needs-auth")).toEqual([]);
     }, 120_000);
 
     it("(b, d) a high-complexity builder brief runs on a premium candidate whose engine enforces permissions per call", async () => {
@@ -144,7 +156,7 @@ for (const [shape, catalog] of Object.entries(SHAPES)) {
       // The builder writes: OpenCode (enforcement unknown) is never its candidate.
       const excluded = JSON.parse(row.excluded_json) as { key: { instanceId: string; model: string }; code: string }[];
       expect(Object.fromEntries(excluded.filter((item) => item.key.instanceId === "opencode").map((item) => [item.key.model, item.code]))).toEqual({
-        [catalog.free]: "no-enforcement", [catalog.priced]: "no-enforcement", [catalog.keyless]: "needs-auth",
+        [catalog.free]: "no-enforcement", [catalog.priced]: "no-enforcement", [catalog.keyless]: "no-enforcement",
       });
     }, 120_000);
   });

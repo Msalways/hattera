@@ -180,7 +180,7 @@ function OfferedEntry({ entry, tiers, busy, label, onAdmit }: { entry: PoolEntry
         <div className="truncate font-mono text-[12px] text-ink">{label}</div>
         <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-ink-secondary">
           <span>{entry.tier === null ? t("settings.routing.pool.priceUnknown") : t("settings.routing.pool.priceTier", { tier: entry.tier })}</span>
-          {entry.auth === "missing" && <span className="rounded bg-warning/15 px-1.5 text-warning">{t("settings.routing.pool.needsAuth")}</span>}
+          {entry.auth?.value === "missing" && <span className="rounded bg-warning/15 px-1.5 text-warning">{t("settings.routing.pool.needsAuth")}</span>}
         </div>
       </div>
       <TierAdmit entry={entry} tiers={tiers} busy={busy} action={t("settings.routing.pool.admit")} onAdmit={onAdmit} />
@@ -393,7 +393,7 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
                           <div className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-ink-secondary">
                             <VendorField entry={entry} busy={busy} onSave={(vendor) => edit(entry, { vendor })} />
                             <span>{t("settings.routing.pool.thisComputer")}</span>
-                            {entry.auth === "missing" && (
+                            {entry.auth?.value === "missing" && (
                               <span data-pool-needs-auth title={t("settings.routing.pool.needsAuthHint")} className="rounded bg-warning/15 px-1.5 text-warning">
                                 {t("settings.routing.pool.needsAuth")}
                               </span>

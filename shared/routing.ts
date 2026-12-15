@@ -69,40 +69,70 @@ export interface EngineCapabilitiesResponse {
   engines: EngineCapability[];
 }
 
-/** What running a model costs, as an engine's catalog reports it: nothing,
- * a subscription's quota, or metered per token (with the price when the
- * catalog gives one, in US dollars per million tokens). */
-export interface ModelPrice {
-  basis: "free" | "subscription" | "metered";
-  usdPerMTok?: { input: number; output: number };
-}
+/** Where a model fact came from (model-facts rule 1): the engine's own
+ * catalog or API said it (`provider-listed`), a real run showed it
+ * (`observed`), Hattera's own check showed it (`probed`), or the owner set
+ * it (`owner`). Nothing is inferred from a model's name or id. */
+export const FACT_SOURCES = ["provider-listed", "observed", "probed", "owner"] as const;
+export type FactSource = (typeof FACT_SOURCES)[number];
+/** A fact nobody stated has the source `unknown`. So does a stored fact
+ * written before facts carried a source: it is read back as it was, never
+ * as a trusted one. */
+export type FactSourceOrUnknown = FactSource | "unknown";
 
-const PRICE_BASES: readonly ModelPrice["basis"][] = ["free", "subscription", "metered"];
+const isFactSource = (value: unknown): value is FactSource => FACT_SOURCES.includes(value as FactSource);
 
-/** A stored or reported price, or null when it is not one. */
-export function modelPriceOf(value: unknown): ModelPrice | null {
-  if (!value || typeof value !== "object") return null;
-  const raw = value as { basis?: unknown; usdPerMTok?: unknown };
-  if (!PRICE_BASES.includes(raw.basis as ModelPrice["basis"])) return null;
-  const basis = raw.basis as ModelPrice["basis"];
+/** What running a model costs, with where that came from: nothing, a
+ * subscription's quota, or metered per token (with the price when the source
+ * gives one, in US dollars per million tokens). `unknown` when nobody said.
+ * Price only orders candidates; it never grants sign-in, pool membership or
+ * writing. */
+export type ModelPrice =
+  | { basis: "free" | "subscription" | "metered"; usdPerMTok?: { input: number; output: number }; source: FactSourceOrUnknown }
+  | { basis: "unknown"; source: "unknown" };
+export type ModelPriceBasis = ModelPrice["basis"];
+export const UNKNOWN_PRICE: ModelPrice = Object.freeze({ basis: "unknown", source: "unknown" }) as ModelPrice;
+
+const PRICE_BASES: readonly ModelPriceBasis[] = ["free", "subscription", "metered"];
+
+/** A stored or reported price, read strictly: a known basis keeps its
+ * source only when the source is one of FACT_SOURCES, so a record from
+ * before sources (or with a source nobody defined) reads as `unknown`
+ * sourced. Anything that is not a price at all reads as UNKNOWN_PRICE. */
+export function modelPriceOf(value: unknown): ModelPrice {
+  if (!value || typeof value !== "object") return UNKNOWN_PRICE;
+  const raw = value as { basis?: unknown; usdPerMTok?: unknown; source?: unknown };
+  if (!PRICE_BASES.includes(raw.basis as ModelPriceBasis)) return UNKNOWN_PRICE;
+  const basis = raw.basis as Exclude<ModelPriceBasis, "unknown">;
+  const source: FactSourceOrUnknown = isFactSource(raw.source) ? raw.source : "unknown";
   const vector = raw.usdPerMTok as { input?: unknown; output?: unknown } | undefined;
   const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
   return vector && finite(vector.input) && finite(vector.output)
-    ? { basis, usdPerMTok: { input: vector.input, output: vector.output } }
-    : { basis };
+    ? { basis, usdPerMTok: { input: vector.input, output: vector.output }, source }
+    : { basis, source };
 }
 
-/** Whether one model of an engine can run without a sign-in (per model, for
- * engines whose catalog mixes free and keyed models): `none` runs with no key
- * or sign-in at all (a free or local model); `present` needs one and the
- * engine has it; `missing` needs one the engine does not have, so it waits
- * as `needs-auth` until a run proves otherwise. Absent (null) when the
- * engine's own sign-in covers every model, as the engine's state says. */
-export type ModelAuth = "none" | "present" | "missing";
-export const MODEL_AUTH: readonly ModelAuth[] = ["none", "present", "missing"];
+/** Whether one model can run without a sign-in, per model and from
+ * evidence (model-facts rule 3): `none` runs with no key or sign-in at all
+ * (the provider said so, or a run succeeded with no credential); `present`
+ * needs one and the engine has it; `missing` needs one the engine does not
+ * have (a run failed on sign-in), so it waits as `needs-auth` until a run
+ * succeeds; `unknown` when nothing says. An engine whose own sign-in covers
+ * every model reports no per-model fact: its state says it. */
+export type ModelAuthValue = "none" | "present" | "missing" | "unknown";
+export type ModelAuth =
+  | { value: "none" | "present" | "missing"; source: FactSourceOrUnknown }
+  | { value: "unknown"; source: "unknown" };
+export const MODEL_AUTH: readonly ModelAuthValue[] = ["none", "present", "missing", "unknown"];
+export const UNKNOWN_AUTH: ModelAuth = Object.freeze({ value: "unknown", source: "unknown" }) as ModelAuth;
 
-export function modelAuthOf(value: unknown): ModelAuth | null {
-  return MODEL_AUTH.includes(value as ModelAuth) ? value as ModelAuth : null;
+/** A stored or reported auth fact, read strictly. The bare string form
+ * stored before facts carried a source reads as that value with source
+ * `unknown`; anything else that is not an auth fact reads as UNKNOWN_AUTH. */
+export function modelAuthOf(value: unknown): ModelAuth {
+  const raw = typeof value === "string" ? { value, source: undefined } : value && typeof value === "object" ? value as { value?: unknown; source?: unknown } : null;
+  if (!raw || raw.value === "unknown" || !MODEL_AUTH.includes(raw.value as ModelAuthValue)) return UNKNOWN_AUTH;
+  return { value: raw.value as Exclude<ModelAuthValue, "unknown">, source: isFactSource(raw.source) ? raw.source : "unknown" };
 }
 
 // ── Model pool (P1-05) ─────────────────────────────────────────────────
@@ -151,8 +181,8 @@ export interface PoolEntry extends PoolKey {
   available: boolean;
   /** Why not, when it is not available. */
   unavailableReason: string | null;
-  /** Whether this model needs a key or sign-in (ModelAuth); null when the
-   * engine's own sign-in covers it or the catalog no longer lists it. */
+  /** Whether this model needs a key or sign-in (ModelAuth), with its
+   * source; null when the catalog no longer lists it. */
   auth: ModelAuth | null;
 }
 

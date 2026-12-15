@@ -23,6 +23,7 @@ import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import type { PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import { engineCapability, type CapabilityContext, type DeclaredCapabilities } from "./capabilities.ts";
 import { candidates, catalogModelFacts, isComplexity, tierRefusal, type CatalogLookup, type Complexity, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { observedAuth, withObservedAuth } from "./model-auth.ts";
 import type { Run, SelectionSource } from "./runs.ts";
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -131,11 +132,16 @@ export function routerWorld(input: {
   now: number;
   /** The shared model catalog, for per-model facts. */
   catalog?: CatalogLookup;
+  /** Runs whose sign-in outcomes count (model-auth.ts); `runs` when absent. */
+  authRuns?: readonly Run[];
 }): RouterWorld {
+  const seen = observedAuth(input.authRuns ?? input.runs);
   return {
-    pool: input.pool,
+    // Each entry's sign-in fact as runs observed it, the same one the
+    // router's needs-auth reads, so an explicit pick is held to it too.
+    pool: withObservedAuth(input.pool, seen),
     engines: input.engines.map((engine) => engineCapability(engine, input.declared(engine.instanceId), input.context)),
-    models: catalogModelFacts(input.engines, verifiedKeys(input.runs), input.catalog),
+    models: catalogModelFacts(input.engines, verifiedKeys(input.runs), input.catalog, seen),
     outcomes: pastOutcomes(input.runs),
     quota: input.quota,
     now: input.now,
@@ -167,7 +173,7 @@ function candidateFields(world: RouterWorld, candidate: Candidate, letters: Map<
   const facts = world.models(candidate.key);
   const price = facts?.price ?? null;
   const cost = price?.basis === "metered" && price.usdPerMTok ? `${money(price.usdPerMTok.input)}/${money(price.usdPerMTok.output)}`
-    : price?.basis === "subscription" ? "sub" : price?.basis ?? "cost?";
+    : price?.basis === "subscription" ? "sub" : price && price.basis !== "unknown" ? price.basis : "cost?";
   const window = facts?.contextWindow ?? null;
   const context = window === null ? "ctx?" : window >= 1_000_000 ? `${Math.round(window / 100_000) / 10}m` : `${Math.round(window / 1000)}k`;
   // The model's own image input when the catalog knows it, else its engine's.

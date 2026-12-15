@@ -42,7 +42,7 @@ const entries = [
 ];
 const world: RouterWorld = {
   pool: pool(entries), engines: ["engine-a", "engine-b", "engine-c"].map(capability),
-  models: (key) => ({ price: key.instanceId === "engine-c" ? { basis: "free" } : { basis: "subscription" }, contextWindow: null, verified: false }),
+  models: (key) => ({ price: key.instanceId === "engine-c" ? { basis: "free", source: "provider-listed" } : { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false }),
   quota: UNKNOWN_HEADROOM, now: 1,
 };
 const policy = (roleId: string, bots: string[] = []): RolePolicy => ({

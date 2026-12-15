@@ -77,7 +77,9 @@ function catalogFrom(value: unknown): ModelCatalog | null {
         : {}),
       ...(variants ? { variants } : {}),
       ...(routing.success ? { routing: routing.data } : {}),
-      ...(price ? { price } : {}),
+      // A price stored before prices carried a source reads back with source
+      // `unknown` (modelPriceOf), never as a trusted one.
+      ...(price.basis !== "unknown" ? { price } : {}),
     });
   }
   return { default: raw.default, options };

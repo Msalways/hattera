@@ -204,8 +204,8 @@ describe("Codex reviewPermission (fake app-server)", () => {
   it("runs a plan review on the plan's cheapest model with its token kept from the shell", async () => {
     vi.spyOn(ChatGptPlanAuthController.prototype, "accessToken").mockResolvedValue("synthetic-plan-token");
     vi.spyOn(ChatGptPlanAuthController.prototype, "models").mockResolvedValue({ default: "plan-review-large", options: [
-      { id: "plan-review-large", label: "Large", price: { basis: "metered", usdPerMTok: { input: 5, output: 20 } } },
-      { id: "plan-review-small", label: "Small", price: { basis: "metered", usdPerMTok: { input: 0.1, output: 0.4 } } },
+      { id: "plan-review-large", label: "Large", price: { basis: "metered", usdPerMTok: { input: 5, output: 20 }, source: "provider-listed" } },
+      { id: "plan-review-small", label: "Small", price: { basis: "metered", usdPerMTok: { input: 0.1, output: 0.4 }, source: "provider-listed" } },
     ] });
     const codex = await create({ mode: "review-answer", plan: true });
     await codex.refreshModels?.();

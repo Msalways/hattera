@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import type { EngineCapability, ModelAuth, ModelPrice, PoolEntry, PoolKey, RolePolicy } from "../../shared/routing.ts";
+import { UNKNOWN_AUTH, UNKNOWN_PRICE } from "../../shared/routing.ts";
 import { createRouteDecisionStore } from "./route-decisions.ts";
 import { candidates, catalogModelFacts, decide, decideAll, UNKNOWN_HEADROOM, type DecideRequest, type Headroom, type ModelFacts, type QuotaHeadroom, type RouterWorld } from "./router.ts";
 
@@ -39,8 +40,8 @@ function role(roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy {
   };
 }
 
-const subscription: ModelPrice = { basis: "subscription" };
-const metered = (input: number, output: number): ModelPrice => ({ basis: "metered", usdPerMTok: { input, output } });
+const subscription: ModelPrice = { basis: "subscription", source: "provider-listed" };
+const metered = (input: number, output: number): ModelPrice => ({ basis: "metered", usdPerMTok: { input, output }, source: "provider-listed" });
 const keyText = (key: PoolKey) => `${key.instanceId}/${key.model}`;
 
 interface WorldSpec {
@@ -65,7 +66,7 @@ function world(spec: WorldSpec): RouterWorld {
       price: spec.prices?.[keyText(key)] ?? subscription,
       contextWindow: spec.contextWindows?.[keyText(key)] ?? null,
       verified: spec.verified?.includes(keyText(key)) ?? false,
-      auth: spec.auth?.[keyText(key)] ?? null,
+      auth: spec.auth?.[keyText(key)] ?? UNKNOWN_AUTH,
     }),
     quota,
     now: NOW,
@@ -180,7 +181,7 @@ describe("router candidates (P1-13)", () => {
     // the wait window counts as headroom.
     expect(order({ headroom: { "acct-a": { usedPercent: 95, low: true, resetsAt: NOW + 3 * 3_600_000 }, "acct-b": { usedPercent: 95, low: true, resetsAt: NOW + 5 * 60_000 } } }))
       .toEqual(["acct-b", "acct-c", "acct-a"]);
-    expect(order({ prices: { "acct-a/one": metered(3, 15), "acct-b/two": { basis: "free" } } })).toEqual(["acct-b", "acct-c", "acct-a"]);
+    expect(order({ prices: { "acct-a/one": metered(3, 15), "acct-b/two": { basis: "free", source: "provider-listed" } } })).toEqual(["acct-b", "acct-c", "acct-a"]);
     expect(order({ prices: { "acct-a/one": metered(3, 15), "acct-b/two": metered(1, 5), "acct-c/three": metered(3, 15) } })).toEqual(["acct-b", "acct-a", "acct-c"]);
   });
 
@@ -317,16 +318,21 @@ describe("routing by tier (P1-14)", () => {
 });
 
 describe("sign-in per model (S1 routing)", () => {
-  // One engine whose catalog mixes free and keyed models, beside an engine
+  // One engine whose models carry their own sign-in facts, beside an engine
   // whose own sign-in covers every model.
-  const mixed = (verified: string[] = []) => world({
+  const mixed = (verified: string[] = [], unknownAuth: Record<string, ModelAuth> = {}) => world({
     entries: [
       entry("mixed", "free-one", "vendor-a", "standard"),
       entry("mixed", "keyed-with-key", "vendor-b", "standard"),
       entry("mixed", "keyed-no-key", "vendor-c", "standard"),
       entry("signed-in", "covered", "vendor-d", "standard"),
     ],
-    auth: { "mixed/free-one": "none", "mixed/keyed-with-key": "present", "mixed/keyed-no-key": "missing" },
+    auth: {
+      "mixed/free-one": { value: "none", source: "provider-listed" },
+      "mixed/keyed-with-key": { value: "present", source: "probed" },
+      "mixed/keyed-no-key": { value: "missing", source: "observed" },
+      ...unknownAuth,
+    },
     verified,
   });
 
@@ -337,16 +343,17 @@ describe("sign-in per model (S1 routing)", () => {
     expect(list.candidates.map((candidate) => keyText(candidate.key)).sort()).toEqual(["mixed/free-one", "mixed/keyed-with-key", "signed-in/covered"]);
   });
 
-  it("a run that the engine acknowledged on the model proves it can run: it is a candidate again", () => {
-    expect(candidates(mixed(["mixed/keyed-no-key"]), role("builder")).excluded).toEqual([]);
+  it("reads only the per-model fact: an unknown sign-in excludes nothing, and an acknowledged run does not override a missing fact", () => {
+    // Clearing a refusal is the fact's job (model-auth.ts), not `verified`.
+    expect(candidates(mixed(["mixed/keyed-no-key"]), role("builder")).excluded.map((excluded) => excluded.code)).toEqual(["needs-auth"]);
+    const unknown = candidates(mixed([], { "mixed/keyed-no-key": UNKNOWN_AUTH }), role("builder"));
+    expect(unknown.excluded).toEqual([]);
   });
 
-  it("after a sign-in failure, the account's keyed models are ruled out for the work, never its free ones", () => {
-    const list = candidates(mixed(), role("builder"), {}, { avoid: { keyedAccounts: ["mixed", "signed-in"] } });
-    expect(Object.fromEntries(list.excluded.map((excluded) => [keyText(excluded.key), excluded.code]))).toEqual({
-      "mixed/keyed-with-key": "failed-before", "mixed/keyed-no-key": "needs-auth", "signed-in/covered": "failed-before",
-    });
-    expect(list.candidates.map((candidate) => keyText(candidate.key))).toEqual(["mixed/free-one"]);
+  it("after a sign-in failure, only that model is ruled out for the work, never the rest of its account", () => {
+    const list = candidates(mixed([], { "mixed/keyed-no-key": UNKNOWN_AUTH }), role("builder"), {}, { avoid: { signInModels: [{ instanceId: "mixed", model: "keyed-with-key" }] } });
+    expect(Object.fromEntries(list.excluded.map((excluded) => [keyText(excluded.key), excluded.code]))).toEqual({ "mixed/keyed-with-key": "needs-auth" });
+    expect(list.candidates.map((candidate) => keyText(candidate.key)).sort()).toEqual(["mixed/free-one", "mixed/keyed-no-key", "signed-in/covered"]);
   });
 });
 
@@ -359,7 +366,7 @@ describe("complexity to tier (S1 routing)", () => {
       entry("acct-a", "std-paid", "vendor-a", "standard"), entry("acct-f", "std-free", "vendor-f", "standard"),
       entry("acct-a", "top-paid", "vendor-a", "premium"),
     ],
-    prices: { "acct-a/eco-paid": metered(1, 2), "acct-a/std-paid": metered(3, 15), "acct-a/top-paid": metered(15, 75), "acct-f/eco-free": { basis: "free" }, "acct-f/std-free": { basis: "free" } },
+    prices: { "acct-a/eco-paid": metered(1, 2), "acct-a/std-paid": metered(3, 15), "acct-a/top-paid": metered(15, 75), "acct-f/eco-free": { basis: "free", source: "provider-listed" }, "acct-f/std-free": { basis: "free", source: "provider-listed" } },
   });
   const order = (profile: Parameters<typeof candidates>[2], policy = role("builder")) => candidates(ladder(), policy, profile).candidates.map((candidate) => keyText(candidate.key));
 
@@ -390,11 +397,11 @@ describe("catalog model facts (P1-13)", () => {
   it("reads price and context window from the catalog, unknown when it says nothing", () => {
     const facts = catalogModelFacts([{
       instanceId: "acct-a", driverKind: "acct-a-driver", snapshot: { state: "available", authenticated: true },
-      models: { default: "one", options: [{ id: "one", label: "one", price: metered(1, 2), contextWindow: 64_000, auth: "missing" }, { id: "two", label: "two" }] },
+      models: { default: "one", options: [{ id: "one", label: "one", price: metered(1, 2), contextWindow: 64_000, auth: { value: "present", source: "probed" } }, { id: "two", label: "two" }] },
     }], (key) => key.model === "one");
     const unknown = { tools: null, reasoning: null, images: null };
-    expect(facts({ instanceId: "acct-a", model: "one", variant: "" })).toEqual({ price: metered(1, 2), contextWindow: 64_000, verified: true, auth: "missing", ...unknown });
-    expect(facts({ instanceId: "acct-a", model: "two", variant: "" })).toEqual({ price: null, contextWindow: null, verified: false, auth: null, ...unknown });
+    expect(facts({ instanceId: "acct-a", model: "one", variant: "" })).toEqual({ price: metered(1, 2), contextWindow: 64_000, verified: true, auth: { value: "present", source: "probed" }, ...unknown });
+    expect(facts({ instanceId: "acct-a", model: "two", variant: "" })).toEqual({ price: UNKNOWN_PRICE, contextWindow: null, verified: false, auth: UNKNOWN_AUTH, ...unknown });
     expect(facts({ instanceId: "acct-b", model: "one", variant: "" })).toBeNull();
   });
 
