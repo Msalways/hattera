@@ -23,9 +23,9 @@
 // read: an entity and everything merged into it, either way, are one node.
 //
 // K-09 and K-10 (lane S) slot in here without changing callers: the run's
-// audience is a field of RetrievalRun that audience.ts will compute, and the
-// role's searchable scopes come from searchableScopes(), which K-09 turns
-// into a lookup in its role_knowledge_scopes table.
+// audience is a field of RetrievalRun that audience.ts computes, and the
+// role's searchable scopes come from searchableScopes(), a lookup in
+// role_knowledge_scopes (audience.ts roleScopes).
 import { createHash } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 
@@ -34,6 +34,7 @@ import {
   abstainLine, episodeRef, estimateTokens, factRef, itemRef, packItems, renderEpisode, renderFact,
   type PackEpisode, type PackFact, type PackItem, type RetrievalBudget,
 } from "./pack.ts";
+import { isOwnerOnly, roleScopes } from "./audience.ts";
 import { normaliseName } from "./store.ts";
 
 export type { RetrievalBudget } from "./pack.ts";
@@ -42,13 +43,15 @@ export type { RetrievalBudget } from "./pack.ts";
 export type RetrievalMoment = "pin" | "envelope" | "tool";
 
 /** Who is asking. Every principal in `audience` will see the result, so a
- * fact is visible only if its own audience holds all of them. Until K-09
- * every caller passes `["owner"]`. */
+ * fact is visible only if its own audience holds all of them; audience.ts
+ * computes it (turnAudience, a run's stored audience). */
 export interface RetrievalRun {
   kind: "run" | "session";
   id: string;
   role: string;
   audience: readonly string[];
+  /** The project id the run works on, for a role's `project:{project}` scope. */
+  project?: string;
   /** The time facts must be valid at. */
   asOf: number;
 }
@@ -153,19 +156,12 @@ function nameCandidates(query: string): string[] {
   return [...grams].sort();
 }
 
-const isOwnerOnly = (audience: readonly string[]) => audience.length === 1 && audience[0] === OWNER;
-
-/** The scopes a run may search, as exact scopes or `<kind>:*` prefixes.
- *
- * K-07's stand-in for the 3.4 matrix, until K-09 reads the role's recipe
- * from role_knowledge_scopes (that is why it takes the database): an owner
- * 1:1 audience searches everything the owner has, legacy notes included; any
- * other audience never searches personal or legacy scopes, whatever the
- * audience filter would allow. A run always sees its own `run:` notes. */
-export function searchableScopes(_db: DatabaseSync, run: RetrievalRun): string[] {
-  const own = run.kind === "run" ? [`run:${run.id}`] : [];
-  const shared = ["work_prefs:*", "project:*", "peer:*", "role:*"];
-  return isOwnerOnly(run.audience) ? ["personal:*", ...shared, "legacy:*", ...own] : [...shared, ...own];
+/** The scopes a run may search, as exact scopes or `<kind>:*` prefixes:
+ * its role's recipe for its audience (role_knowledge_scopes, the 3.4
+ * matrix). A role with no recipe searches nothing; personal and legacy
+ * scopes never reach an audience that is not exactly the owner. */
+export function searchableScopes(db: DatabaseSync, run: RetrievalRun): string[] {
+  return roleScopes(db, run).searchable;
 }
 
 interface Visibility {

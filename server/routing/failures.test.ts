@@ -101,7 +101,7 @@ function delegated(spine: RoutingSpine, instanceId: string, threadId: string, re
   const decided = decide(world(spine), { role: builder(spine), pick: keyOf(instanceId), reason: "the test's pick", requestedBy: { kind: "lead", botId: "lead" }, ...(constraints ? { constraints } : {}) });
   if (!decided.ok) throw new Error(decided.error);
   const decision = spine.routeDecisions.record(decided.decision);
-  const run = spine.delegations.open({ botId: "worker", roleId: "builder", threadId, requested: { instanceId, model: "model-x" }, selectionSource: "lead", routeDecisionId: decision.id, request });
+  const run = spine.delegations.open({ botId: "worker", audience: ["owner"], roleId: "builder", threadId, requested: { instanceId, model: "model-x" }, selectionSource: "lead", routeDecisionId: decision.id, request });
   spine.delegations.starting(threadId);
   return run;
 }
@@ -244,7 +244,7 @@ describe("delegated run failures (P1-16)", () => {
     // too_big is no capability failure: the redo does not climb the ladder.
     expect(routeSelection(brief({ previousRun: run.id }), world(spine), roles(spine), lead, facts, redo.value))
       .toMatchObject({ ok: true, value: { decision: { profile: {}, chosen: { tier: "standard" }, reason: null } } });
-    const again = spine.delegations.open({ botId: "worker", roleId: "builder", threadId: "thread-2", requested: { instanceId: "acct-b", model: "model-x" }, previousRunId: run.id });
+    const again = spine.delegations.open({ botId: "worker", audience: ["owner"], roleId: "builder", threadId: "thread-2", requested: { instanceId: "acct-b", model: "model-x" }, previousRunId: run.id });
     expect(again).toMatchObject({ previousRunId: run.id, rootRunId: run.rootRunId });
     expect(checkRedo("no-such-run", spine.runs).ok).toBe(false);
   });
@@ -310,7 +310,7 @@ describe("delegated run failures (P1-16)", () => {
 
   it("a run on an explicit pick outside any role goes back to the lead", () => {
     const spine = spineWithPool();
-    const run = spine.delegations.open({ botId: "worker", threadId: "thread-1", requested: { instanceId: "acct-a", model: "model-x" } });
+    const run = spine.delegations.open({ botId: "worker", audience: ["owner"], threadId: "thread-1", requested: { instanceId: "acct-a", model: "model-x" } });
     spine.delegations.starting("thread-1");
     noteTurnError({ instanceId: "acct-a", threadId: "thread-1", message: "401 Unauthorized" });
     const settled = settleDelegatedRun("thread-1", failed);

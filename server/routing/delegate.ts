@@ -457,7 +457,9 @@ export interface RecoveryDeps {
 export interface Delegations {
   /** A queued run for a new delegated thread. `request` is kept in process
    * so a recovery can brief the next run the same way. */
-  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string }): Run;
+  /** `audience` is the delegating turn's (knowledge K-09): the child run
+   * sees only what all of them may see. */
+  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[] }): Run;
   /** The handoff that will start the run, so a handoff that never starts
    * ends its run. */
   bindHandoff(runId: string, handoffId: string): void;
@@ -550,7 +552,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
   }
 
   return {
-    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId }) {
+    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience }) {
       const run = runs.create({
         kind: "delegation",
         requested,
@@ -564,6 +566,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(roleId ? { roleId } : {}),
         ...(reason ? { reason } : {}),
         ...(previousRunId ? { previousRunId } : {}),
+        audience,
       });
       if (request) requests.set(run.id, request);
       return run;

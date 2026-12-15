@@ -202,7 +202,7 @@ describe("a delegated run's lifecycle (P1-08)", () => {
 
   it("queued at delegate, running at dispatch, succeeded with the submitted result and figures", () => {
     const { runs, delegations } = stores();
-    const run = delegations.open({ botId: "worker", threadId: "t1", requested, reason: "small slice" });
+    const run = delegations.open({ botId: "worker", audience: ["owner"], threadId: "t1", requested, reason: "small slice" });
     expect(run).toMatchObject({ status: "queued", kind: "delegation", selectionSource: "lead", threadId: "t1", sessionKey: "t1" });
     expect(runs.transitions(run.id)[0]).toMatchObject({ toStatus: "queued", reason: "small slice" });
     expect(delegations.submit("t1", "worker", unstructuredResult("early"))).toMatchObject({ ok: false });
@@ -222,7 +222,7 @@ describe("a delegated run's lifecycle (P1-08)", () => {
 
   it("fails with class auth when its engine is signed out, whatever the words", () => {
     const { runs, delegations } = stores(["engine-a"]);
-    const run = delegations.open({ botId: "worker", threadId: "t1", requested });
+    const run = delegations.open({ botId: "worker", audience: ["owner"], threadId: "t1", requested });
     delegations.starting("t1");
     const settled = delegations.settle("t1", { ok: false, reply: "", failure: "Delegated turn did not finish" });
     expect(settled).toMatchObject({ ok: false });
@@ -232,13 +232,13 @@ describe("a delegated run's lifecycle (P1-08)", () => {
 
   it("a worker that reports failed fails its run; a handoff that never ran cancels it", () => {
     const { runs, delegations } = stores();
-    const failing = delegations.open({ botId: "worker", threadId: "t1", requested });
+    const failing = delegations.open({ botId: "worker", audience: ["owner"], threadId: "t1", requested });
     delegations.starting("t1");
     delegations.submit("t1", "worker", { status: "failed", summary: "could not", artifacts: [], openQuestions: [], proposedSplit: [] });
     delegations.settle("t1", { ok: true, reply: "", failure: "" });
     expect(runs.get(failing.id)).toMatchObject({ status: "failed", failureClass: "worker_reported" });
 
-    const dropped = delegations.open({ botId: "worker", threadId: "t2", requested });
+    const dropped = delegations.open({ botId: "worker", audience: ["owner"], threadId: "t2", requested });
     delegations.bindHandoff(dropped.id, "handoff-1");
     expect(delegations.handoffEnded("handoff-1", "dropped", "the delegating turn did not finish")).toMatchObject({ status: "cancelled" });
     expect(delegations.handoffEnded("handoff-1", "dropped", undefined)).toBeNull();
@@ -246,7 +246,7 @@ describe("a delegated run's lifecycle (P1-08)", () => {
 
   it("writes a short lead report", () => {
     const { delegations } = stores();
-    const run = delegations.open({ botId: "worker", threadId: "t1", requested });
+    const run = delegations.open({ botId: "worker", audience: ["owner"], threadId: "t1", requested });
     const report = leadReport(run, { result: unstructuredResult("y".repeat(5000)) }, { tokens: null, durationMs: null });
     expect(report.length).toBeLessThan(2000);
     expect(report).toContain("status: unstructured");

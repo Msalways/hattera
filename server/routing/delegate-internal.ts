@@ -14,6 +14,7 @@
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import type { RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
+import { turnAudience } from "../knowledge/audience.ts";
 import type { BotRecord, TaskRecord } from "../store.ts";
 import { briefText, checkRedo, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type EngineFacts } from "./delegate.ts";
 import { parsePreviewAsk, previewRoute, relatedRunOf } from "./lead-routing.ts";
@@ -64,6 +65,9 @@ export interface DelegateInternalDeps<C extends DelegateCaller, O extends Delega
   roles(spine: RoutingSpine): readonly RolePolicy[];
   /** The source conversation's owner when it belongs to the bot, else null. */
   owner(botId: string, threadId: string): O | null;
+  /** The senders of the people's lines in the thread (null for the owner's
+   * own), for the audience a delegated run inherits (knowledge K-09). */
+  threadSenders(threadId: string): readonly (string | null)[];
   /** The selection the lead's turn runs on in that conversation. */
   leadSelection(bot: BotRecord, threadId: string): ModelSelection | undefined;
   /** The approval level a run `from` hands out from `threadId` will ask for
@@ -159,6 +163,9 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     // Discovery can yield: the turn must still be live before anything is written.
     if (!deps.live(caller)) return reply(401, { error: "the internal turn capability has expired" });
     const canSubmit = deps.canSubmit(selection.instanceId);
+    // The run sees only what everyone the delegating turn answers may see:
+    // a delegated run's own audience, else the people in its thread.
+    const audience = (caller.delegatedRunId ? spine.runs.audience(caller.delegatedRunId) : null) ?? turnAudience(deps.threadSenders(fromThreadId));
     let runId = "";
     const opened = deps.openHandoff(caller, from, fromThreadId, owner, target, {
       title: request.title,
@@ -167,7 +174,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       onThreadCreated: (task) => {
         const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
         const roleId = routed.value.roleId ?? request.role;
-        runId = spine.delegations.open({ botId: target.id, threadId: task.threadId, requested: selection, selectionSource: routed.value.source,
+        runId = spine.delegations.open({ botId: target.id, threadId: task.threadId, requested: selection, selectionSource: routed.value.source, audience,
           ...(decision ? { routeDecisionId: decision.id } : {}), ...(roleId ? { roleId } : {}), ...(request.reason ? { reason: request.reason } : {}),
           request, ...(redo?.value ? { previousRunId: redo.value.run.id } : {}) }).id;
         if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);

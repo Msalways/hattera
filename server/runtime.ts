@@ -19133,6 +19133,9 @@ const delegateInternal = createDelegateInternal({
   world: (spine) => spineRouterWorld(spine),
   roles: (spine) => spineRoles(spine),
   owner: (botId, threadId) => connectorThread(botId, threadId),
+  // People's lines only: another bot's ask is not a person who sees the run.
+  threadSenders: (threadId) => store.messagesFor(threadId).filter((message) => message.role === "user" && !message.peerAsk)
+    .map((message) => (message.sender ? message.sender.id ?? "" : null)),
   leadSelection: (bot, threadId) => leadOwnSelection(bot, threadId),
   runApprovalMode: (from, threadId, target) => delegatedRunLevel(from, threadId, target),
   roomThreads: roomThreadHost,
