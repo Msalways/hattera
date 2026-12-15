@@ -8,6 +8,7 @@ import {
 import { bootstrapBrand } from "./lib/brand";
 import { applySkinChoice, followSystemScheme, readSkinChoice } from "./lib/skins";
 import { applyFont, readFont } from "./lib/fonts";
+import { trackKeyboardInset } from "./lib/keyboard-inset";
 import { settleAdvancedModeDefault } from "./lib/interface-mode";
 import { BrowserSignInPage } from "./pair/BrowserSignInPage";
 import { PairPage } from "./pair/PairPage";
@@ -24,6 +25,8 @@ if (!window.ogb?.platform) document.documentElement.dataset.browserBrand = "hatt
 applySkinChoice(readSkinChoice());
 followSystemScheme();
 applyFont(readFont());
+// C11: an on-screen keyboard laid over the page (iOS) pads the app shell.
+trackKeyboardInset();
 
 // Browsers keep the current document when a new pairing link changes only its
 // fragment. Re-enter bootstrap so a fresh link replaces an expired attempt.

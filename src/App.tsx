@@ -321,7 +321,7 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   }, [dispatch]);
 
   return (
-    <div className="flex h-full flex-col">
+    <div data-app-shell className="flex h-full flex-col">
       {/* fixed-position popup, bottom-left — outside the layout flow */}
       <UpdateBanner sidebarIndicator={!calendarFocus && (sidebarInline || drawerOpen)} />
       {/* The one bottom-left card at a time: the card after the update, the
