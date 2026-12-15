@@ -36,6 +36,7 @@ import { PROVIDER_CREDENTIAL_ENV, stripControlPlaneEnv, WORKSPACE_CREDENTIAL_ENV
 import { openStartupModelCatalog, writeStartupModelCache } from "../../startup-model-catalog.ts";
 import { decodeInjectId } from "../local-inject.ts";
 import { DeviceAuthController, type DeviceSignIn } from "../device-auth.ts";
+import { binaryIdentity } from "../../env-path.ts";
 import { deletePromptSplitReceipt, promptHalves, readPromptSplitReceipt, splitSessionPrompt, writePromptSplitReceipt } from "../prompt-split.ts";
 import type { PromptSplitReceipt } from "../prompt-split.ts";
 import { describeSpawnFailure, execCli, killCliTree, spawnCli } from "../../procs.ts";
@@ -231,6 +232,9 @@ interface AcpSession {
   cwd: string;
   /** the spawn contract — a different one means a fresh process */
   contractKey: string;
+  /** the engine changed while this process ran a turn: it closes when
+   * that turn ends instead of staying pooled (retireSessions) */
+  retireAfterTurn?: boolean;
   /** the establishment inputs (mcpServers) the live native session was built
    *  with. They ride session/new and session/load, not the process argv, and
    *  the harness rotates integration bearer tokens every turn — so a change
@@ -1091,7 +1095,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           });
         }
         emit({ ...base(threadId, current.turnId), type: "turn.completed", ok: finalOk, stopReason: finalStopReason, cost: null });
-        if (session.child.exitCode === null && !session.closing && !session.dead) {
+        if (session.retireAfterTurn && !session.closing && sessions.get(session.poolKey) === session) {
+          closeSession(session.poolKey, "engine changed");
+        } else if (session.child.exitCode === null && !session.closing && !session.dead) {
           armIdle(session.poolKey);
         } else if (session.dead && sessions.get(session.poolKey) === session) {
           // a dead session is never pooled; the next turn respawns
@@ -1736,7 +1742,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         // turn gets the same process whatever the mode: an approval change
         // is one RPC, not a cold start.
         const contractKey = JSON.stringify([
-          launch.command, launch.args ?? [], spawnArgs, cwd,
+          // the binary's identity too: an update that replaces it at the same
+          // path must not leave a pooled process running the old one
+          launch.command, binaryIdentity(launch.command), launch.args ?? [], spawnArgs, cwd,
           support.sessionScopedApproval ? null : turnConfig.fullAuto === true, envFingerprint,
           support.spawnFingerprint?.(spawnEnv, turnConfig) ?? null,
           turn.toolScope ?? null,
@@ -2565,6 +2573,13 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             listeners.add(listener);
             return () => listeners.delete(listener);
           },
+        },
+        retireSessions: () => {
+          for (const [key, session] of [...sessions]) {
+            if (session.closing || session.dead) continue;
+            if (session.current) session.retireAfterTurn = true;
+            else closeSession(key, "engine changed");
+          }
         },
         dispose: async () => {
           await deviceSignIn?.dispose();

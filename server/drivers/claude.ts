@@ -19,7 +19,7 @@ import { join, dirname, isAbsolute, normalize } from "node:path";
 import { DATA_DIR, stripWorkspaceCredentialEnv } from "../config.ts";
 import { openStartupModelCatalog, writeStartupModelCache } from "../startup-model-catalog.ts";
 import { writeFileAtomic, writeFileAtomicIfChanged } from "../atomic.ts";
-import { augmentedPath } from "../env-path.ts";
+import { augmentedPath, binaryIdentity } from "../env-path.ts";
 import { brokerSocketPath, describeSpawnFailure, execCli, killCliTree, spawnCli } from "../procs.ts";
 import { inReviewFolder, reviewAnswer, reviewModel } from "./review-call.ts";
 import { classifyResumeFailure, mayReplay, rebuiltSessionNotice, recoveryPromptFor } from "../resume-recovery.ts";
@@ -1368,6 +1368,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       systemPromptPath: string | null;
       /** the spawn contract — a different one means a fresh process */
       argsKey: string;
+      /** the engine changed while this process ran a turn: it closes when
+       * that turn ends instead of staying warm (retireSessions) */
+      retireAfterTurn?: boolean;
       /** the volatile half of the system prompt this process was launched
        * with (see SendTurnInput.systemVolatile). A later turn whose volatile
        * text differs delivers the difference in-turn rather than relaunching. */
@@ -1855,6 +1858,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         configDir: env.CLAUDE_CONFIG_DIR ?? null,
         // hooks on/off changes the settings file the process was launched with
         hooks: Boolean(hooks),
+        // An update that replaces the CLI at the same path leaves a warm
+        // process running the old binary: its identity is part of the key.
+        binary: binaryIdentity(config.cli),
         // Rotating an account's key/helper must not reuse the old process.
         auth: createHash("sha256").update(JSON.stringify({
           settings: authSettings,
@@ -2097,6 +2103,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         // pooled child. Retire it before announcing completion so an explicit
         // retry resumes on a fresh process; healthy sibling sessions stay warm.
         if (stopReason === "update_required") closeSession(key, "update required");
+        else if (session.retireAfterTurn) closeSession(key, "engine changed");
         // `total` is the CLI's running total for this process; the harness
         // books turn.completed.cost as this turn's own spend
         const cost = turnCostFromRunningTotal(total, session.costTotal ?? null);
@@ -2977,6 +2984,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       },
       generateText: (prompt, options) => generateReview(prompt, options?.signal, options?.onUsage),
       reviewPermission: async (prompt, signal) => reviewAnswer(await generateReview(prompt, signal), "Claude"),
+      retireSessions: () => {
+        for (const [key, session] of sessions) {
+          if (session.closing) continue;
+          if (session.turn) session.retireAfterTurn = true;
+          else closeSession(key, "engine changed");
+        }
+      },
       dispose: async () => {
         try {
           await login.dispose();

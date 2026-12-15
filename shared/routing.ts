@@ -872,7 +872,16 @@ export interface DetectionPlace {
   /** Why this place did not give a working binary, or, for the binary a turn
    * runs, why its version check failed. Null for a working one. */
   reason: string | null;
+  /** What the binary found here answered to --version: null when it gave
+   * nothing; absent until a detection pass has asked it. */
+  version?: string | null;
 }
+
+/** Why the chosen binary is the one a turn runs: the owner set it, it is
+ * Hattera's own copy run because it was the only one or because the owner
+ * chose it, Hattera's copy run only because no other copy is found, or the
+ * first other copy found (an owner's own copy wins over Hattera's). */
+export type DetectionChoice = "set-by-you" | "only-copy" | "owner-chose-app" | "app-fallback" | "first-found" | "none";
 
 /** Where an engine's binary was looked for and what each place gave. */
 export interface DetectionReport {
@@ -883,6 +892,8 @@ export interface DetectionReport {
   places: DetectionPlace[];
   /** The binary a turn runs: the first one found, or the owner's. */
   chosen: string | null;
+  /** Why `chosen` runs. */
+  why?: DetectionChoice;
   checkedAt: number;
 }
 

@@ -3016,6 +3016,53 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(dump.argv).toContain("claude-other");
   });
 
+  it.skipIf(process.platform === "win32")("starts a new process when the binary at the same path changed", async () => {
+    // An update replaces the CLI in place: same path, new file. A warm
+    // process still runs the old one, so the next turn must not reuse it.
+    const wrapper = join(scratch, "claude");
+    writeFileSync(wrapper, `#!/bin/sh\nexec "${FAKE_CLI}" "$@"\n`, { mode: 0o755 });
+    await create(undefined, {}, { cli: wrapper });
+    const dump = join(scratch, "binary-dump.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    const first = await instance.adapter.sendTurn({ threadId: "t-binary", text: "one" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+    const before = dumpedPid(dump);
+    writeFileSync(wrapper, `#!/bin/sh\n# updated build\nexec "${FAKE_CLI}" "$@"\n`, { mode: 0o755 });
+    const second = await instance.adapter.sendTurn({ threadId: "t-binary", text: "two" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId);
+    expect(dumpedPid(dump)).not.toBe(before);
+  });
+
+  it("retires an idle warm process when the engine changed, so the next turn starts fresh", async () => {
+    await create();
+    const dump = join(scratch, "retire-dump.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    const first = await instance.adapter.sendTurn({ threadId: "t-retire", text: "one" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+    const before = dumpedPid(dump);
+    instance.retireSessions!();
+    expect(readFileSync(join(NATIVE_DIR, "t-retire.ndjson"), "utf8")).toContain('"close":"engine changed"');
+    const second = await instance.adapter.sendTurn({ threadId: "t-retire", text: "two" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId);
+    expect(dumpedPid(dump)).not.toBe(before);
+  });
+
+  it("lets a turn running when the engine changed finish, then retires its process", async () => {
+    const gate = join(scratch, "retire-busy.gate");
+    const dump = join(scratch, "retire-busy-dump.json");
+    await create("slow", { FAKE_CLAUDE_SLOW_FINISH_GATE: gate, FAKE_CLAUDE_DUMP: dump });
+    const running = await instance.adapter.sendTurn({ threadId: "t-retire-busy", text: "go" });
+    await recorder.until((e) => e.type === "item.completed" && e.itemType === "tool" && e.turnId === running.turnId);
+    const busy = dumpedPid(dump);
+    instance.retireSessions!();
+    writeFileSync(gate, "finish");
+    expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === running.turnId)).toMatchObject({ ok: true });
+    expect(readFileSync(join(NATIVE_DIR, "t-retire-busy.ndjson"), "utf8")).toContain('"close":"engine changed"');
+    const next = await instance.adapter.sendTurn({ threadId: "t-retire-busy", text: "again" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === next.turnId);
+    expect(dumpedPid(dump)).not.toBe(busy);
+  });
+
   it("closes an idle session after the configured window", async () => {
     // Ten seconds is the lowest window the floor allows now; poll the native
     // log for the close rather than sleeping a fixed window past it.

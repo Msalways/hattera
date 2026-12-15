@@ -2148,6 +2148,33 @@ describe("ACP turns (fake CLI)", () => {
       expect(rpc()).not.toContain("session/load");
     });
 
+    it.skipIf(process.platform === "win32")("starts a new agent process when the binary at the same path changed", async () => {
+      countFile = join(scratch, "launches");
+      process.env.FAKE_ACP_LAUNCH_COUNT_FILE = countFile;
+      const wrapper = join(scratch, "grok");
+      writeFileSync(wrapper, `#!/bin/sh\nexec "${FAKE_CLI}" "$@"\n`, { mode: 0o755 });
+      instance = await GrokAgentDriver.create({ instanceId: "acp-test", displayName: "ACP Test", environment: {}, enabled: true, config: { cli: wrapper, fullAuto: false } });
+      recorder = recordEvents(instance.adapter);
+      const first = await instance.adapter.sendTurn({ threadId: "t-binary", text: "one" });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+      writeFileSync(wrapper, `#!/bin/sh\n# updated build\nexec "${FAKE_CLI}" "$@"\n`, { mode: 0o755 });
+      const second = await instance.adapter.sendTurn({ threadId: "t-binary", text: "two", resumeCursor: "fake-acp-session" });
+      expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId)).toMatchObject({ ok: true });
+      expect(launches()).toBe(2);
+    });
+
+    it("retires an idle pooled process when the engine changed", async () => {
+      countFile = join(scratch, "launches");
+      process.env.FAKE_ACP_LAUNCH_COUNT_FILE = countFile;
+      await create();
+      const first = await instance.adapter.sendTurn({ threadId: "t-retire", text: "one" });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+      instance.retireSessions!();
+      const second = await instance.adapter.sendTurn({ threadId: "t-retire", text: "two", resumeCursor: "fake-acp-session" });
+      expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId)).toMatchObject({ ok: true });
+      expect(launches()).toBe(2);
+    });
+
     it("reuses one agent process across turns and skips the handshake", async () => {
       countFile = join(scratch, "launches");
       rpcFile = join(scratch, "rpc.json");

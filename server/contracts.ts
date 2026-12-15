@@ -652,6 +652,10 @@ export interface ProviderInstance {
    * separate from generateText so the UI never infers a security capability
    * from a generic helper that may expose prompts in argv or lack approvals. */
   reviewPermission?(prompt: string, signal?: AbortSignal): Promise<string>;
+  /** The engine's binary changed (an update, another copy chosen): close
+   * every pooled CLI process not running a turn now, and each one running a
+   * turn when that turn ends, so the next turn starts the binary there now. */
+  retireSessions?(): void;
   dispose(): Promise<void>;
 }
 
