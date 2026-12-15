@@ -912,10 +912,20 @@ export interface DetectionReport {
  * answer. */
 export type CatalogStateKind = "ok" | "empty" | "probe_failed";
 
+/** Who listed the models an engine offers now: the engine itself, its CLI or
+ * its provider's API (`provider-listed`), or nobody, so Hattera shows the
+ * list it ships (`fallback`). A fallback list can lag the engine: a model
+ * released since is missing from it, so it is always shown as such. */
+export type CatalogListSource = "provider-listed" | "fallback";
+export const CATALOG_LIST_SOURCES = ["provider-listed", "fallback"] as const satisfies readonly CatalogListSource[];
+
 /** An engine's model catalog as its last probe left it. An available engine
  * whose catalog has no models is "available, no models": shown with the
  * reason, and the router excludes it with `no-models`. */
 export interface CatalogState {
+  /** Who listed the models it offers now; absent when the driver does not
+   * say. */
+  source?: CatalogListSource;
   state: CatalogStateKind;
   /** Why the catalog is empty or the probe failed; null when it is ok. */
   reason: string | null;

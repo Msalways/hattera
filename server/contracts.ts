@@ -525,6 +525,10 @@ export interface ProviderAuthenticationStatus extends Omit<ProviderAuthenticatio
 // a rejection to an unavailable shadow snapshot.
 export interface ModelCatalog {
   default: string;
+  /** Who listed these models: the engine itself (`provider-listed`), or
+   * nobody, so this is the list the driver ships (`fallback`). Absent when
+   * the driver does not say. A fallback is never mixed into a listed one. */
+  source?: import("../shared/routing.ts").CatalogListSource;
   options: Array<{
     id: string;
     label: string;

@@ -20,6 +20,7 @@ import {
   type PoolRuleAuth,
   type PoolRulePriceBasis,
   type PoolRulePriceSource,
+  CATALOG_LIST_SOURCES,
   type CatalogState,
   type EngineCapabilitiesResponse,
   type EngineCapability,
@@ -69,6 +70,7 @@ const requestedModel = z.object({ instanceId: z.string(), model: z.string(), var
 
 // ── engines ──
 const catalogState: z.ZodType<CatalogState> = z.object({
+  source: z.enum(CATALOG_LIST_SOURCES).optional(),
   state: z.enum(["ok", "empty", "probe_failed"]),
   reason: nullable(z.string()),
   observedAt: nullable(z.number()),

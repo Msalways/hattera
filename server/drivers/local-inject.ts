@@ -386,7 +386,7 @@ export async function mergeLocalInject(
       ...(extra.contextWindow ? { contextWindow: extra.contextWindow } : {}),
     });
   }
-  return { default: catalog.default, options };
+  return { default: catalog.default, ...(catalog.source ? { source: catalog.source } : {}), options };
 }
 
 /** Point an OpenAI-compatible CLI at the injected host. */

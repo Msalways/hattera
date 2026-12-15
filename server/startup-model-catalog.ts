@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { routingRowSchema } from "../shared/provider-policy.ts";
-import { modelPriceOf } from "../shared/routing.ts";
+import { CATALOG_LIST_SOURCES, modelPriceOf, type CatalogListSource } from "../shared/routing.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import type { ModelCatalog } from "./contracts.ts";
@@ -82,7 +82,14 @@ function catalogFrom(value: unknown): ModelCatalog | null {
       ...(price.basis !== "unknown" ? { price } : {}),
     });
   }
-  return { default: raw.default, options };
+  const source = (raw as { source?: unknown }).source;
+  return {
+    default: raw.default,
+    // Who listed it survives a restart, so a saved fallback is still shown
+    // as one; anything else reads as unsaid.
+    ...(CATALOG_LIST_SOURCES.includes(source as CatalogListSource) ? { source: source as CatalogListSource } : {}),
+    options,
+  };
 }
 
 export function readStartupModelCache(instanceId: string): ModelCatalog | null {

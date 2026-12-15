@@ -338,7 +338,8 @@ export class ProviderRegistry {
     if (!instance) return null;
     if (instance.catalogState) return instance.catalogState();
     const models = instance.models.options.length;
-    return { state: models ? "ok" : "empty", reason: models ? null : "This engine lists no models.", observedAt: null, models };
+    const source = instance.models.source;
+    return { ...(source ? { source } : {}), state: models ? "ok" : "empty", reason: models ? null : "This engine lists no models.", observedAt: null, models };
   }
 
   async refreshModels(instanceId: InstanceId): Promise<boolean> {
