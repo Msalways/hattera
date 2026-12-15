@@ -76,6 +76,10 @@ describe("typed capability fields for the cloud computer", () => {
     expect(onBoat(pi)).toBe(true);
   });
 
+  it("names the drivers whose catalog reads Hattera's models.dev catalog, so its refresh lists their models again", () => {
+    expect(BUILT_IN_DRIVERS.filter(driver => driver.metadata.readsModelCatalog).map(driver => driver.driverKind)).toEqual(["opencodeGo"]);
+  });
+
   it("registers no driver that runs a turn somewhere other than its own engine", async () => {
     expect(BUILT_IN_DRIVERS.map(driver => driver.driverKind)).not.toContain("boxAgent");
     for (const driver of BUILT_IN_DRIVERS) {

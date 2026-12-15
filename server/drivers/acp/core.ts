@@ -282,6 +282,9 @@ export interface AcpSupport {
   modelVariants?: boolean;
   /** Default CLI binary name if the instance config doesn't override it. */
   defaultCli: string;
+  /** The live catalog reads Hattera's models.dev catalog (ProviderDriver
+   * metadata.readsModelCatalog). */
+  readsModelCatalog?: boolean;
   /** A slow CLI may need longer than the default 8 seconds to report its version. */
   versionProbeTimeoutMs?: number;
   /** Optional live model catalog. A failed lookup keeps the last usable catalog.
@@ -702,6 +705,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       displayName: support.displayName,
       supportsMultipleInstances: true,
       access: support.access ?? "subscription",
+      ...(support.readsModelCatalog ? { readsModelCatalog: true } : {}),
     },
     install: support.install,
     models: support.models,

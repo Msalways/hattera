@@ -23,6 +23,9 @@ delete process.env.HERMES_HOME;
 // them it sits in the throwaway home, never the developer's own cache.
 delete process.env.XDG_CACHE_HOME;
 delete process.env.OPENCODE_MODELS_PATH;
+// No test reaches models.dev: a server a test starts reads the bundled
+// catalog. Tests of the refresh inject their own fetch and policy.
+process.env.OMB_DISABLE_MODEL_CATALOG_FETCH = "1";
 // The companion keeps its paired devices in its own directory, and resolves
 // it from homedir() the same way — so the redirect above already covers it.
 // Named explicitly all the same: the device tests delete this directory

@@ -24,10 +24,12 @@
 // from models.dev on its own schedule, with OPENCODE_DISABLE_MODELS_FETCH to
 // turn that off. That is not verified against the versions people run, and
 // Hattera's catalog probe stops OpenCode right after session/new, so a
-// refresh it started may not finish. Hattera's own copy is, in this tree,
-// never refreshed from models.dev either (nothing calls
-// ModelCatalogStore.refresh yet): it is the newest of its own cache,
-// OpenCode's default-path file and the bundled snapshot.
+// refresh it started may not finish. Hattera's own copy is the process's one
+// store (server/model-catalog/process-catalog.ts): the newest of its own
+// cache, OpenCode's default-path file and the bundled snapshot, and on a
+// personal install Hattera refreshes it from models.dev about twice a day
+// (server/model-catalog/refresher.ts), then lists OpenCode's models again so
+// their prices carry the new date.
 //
 // Mapping, as OpenCode resolves a `providerID/modelID` reference: the
 // provider is the text before the first `/` and the model is all the rest
@@ -44,8 +46,8 @@
 import { readFileSync, statSync } from "node:fs";
 
 import type { ModelPrice } from "../../../shared/routing.ts";
-import { DATA_DIR } from "../../config.ts";
-import { CATALOG_MAX_BYTES, ModelCatalogStore, openCodeCatalogCachePath, type ModelCatalog as ModelsDevCatalog } from "../../model-catalog/catalog.ts";
+import { CATALOG_MAX_BYTES, openCodeCatalogCachePath, type ModelCatalog as ModelsDevCatalog } from "../../model-catalog/catalog.ts";
+import { processModelCatalog } from "../../model-catalog/process-catalog.ts";
 
 /** OpenCode's price for one model it offers, by its `providerID/modelID`
  * reference; undefined when OpenCode's catalog file does not say. */
@@ -89,12 +91,11 @@ function costsIn(text: string): Map<string, { input: number; output: number }> {
 // version of the file, and keep only the costs.
 let memo: { key: string; costs: Map<string, { input: number; output: number }> } | null = null;
 
-/** Hattera's models.dev catalog (server/model-catalog), as one store for the
- * OpenCode driver: provider key variables and prices. Never fetched here. */
-let store: ModelCatalogStore | null = null;
+/** Hattera's models.dev catalog (server/model-catalog), the process's one
+ * store: provider key variables and prices. Never fetched here; the
+ * refresher keeps it fresh. */
 export function hatteraModelsDevCatalog(): ModelsDevCatalog {
-  store ??= new ModelCatalogStore({ dataDir: DATA_DIR, fetchDisabled: true });
-  return store.get();
+  return processModelCatalog().get();
 }
 
 export type ModelsDevSource = () => Pick<ModelsDevCatalog, "updatedAt" | "providers">;

@@ -394,6 +394,8 @@ export function verificationServerEnvironment(parentEnv: NodeJS.ProcessEnv, data
     // The fixture controller explicitly owns its disposable home. Production
     // self-hosted servers require a session even from their own host.
     OMB_LOOPBACK_TRUST: "owner",
+    // A fixture never reaches models.dev: its catalog is the bundled one.
+    OMB_DISABLE_MODEL_CATALOG_FETCH: "1",
     // The fixture's default CLI behaviour; a caller that sets
     // FAKE_CLAUDE_MODE explicitly overrides it below to drive the CLI's
     // failure paths (exit-early, dead-session, hang...) through the real

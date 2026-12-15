@@ -905,6 +905,8 @@ const support = (loadCatalog: OpenCodeCatalogLoader): AcpSupport => ({
   displayName: "OpenCode",
   models: NO_MODELS,
   defaultCli: "opencode",
+  // Its prices come from the fresher of OpenCode's file and Hattera's copy.
+  readsModelCatalog: true,
   versionProbeTimeoutMs: 30_000,
   nativeSource: "opencode.acp",
   loginNote: "OpenCode returned no models. Refresh its model list in Settings.",

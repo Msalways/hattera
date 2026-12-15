@@ -660,6 +660,10 @@ export interface ProviderDriver<Config = unknown> {
     displayName: string;
     supportsMultipleInstances?: boolean;
     access?: EngineAccess;
+    /** Its catalog (prices) is read from Hattera's models.dev catalog, so
+     * the server lists its models again after that catalog is refreshed
+     * (server/model-catalog/refresher.ts). */
+    readsModelCatalog?: boolean;
   };
   /** How to get this engine installed. Omit for engines that need no local
    * binary (API-key drivers), which is what makes it optional. */

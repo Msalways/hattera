@@ -219,6 +219,7 @@ import {
   routingSpineEnabled,
   enforcementAutoCheckEnabled,
   authAutoCheckEnabled,
+  modelCatalogRefreshSetting,
   taskThreadsEnabled,
   legacyBotLockEnabled,
   EVENTS_DIR,
@@ -353,7 +354,7 @@ import { EventBus } from "./harness/bus.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
 import { TurnSessions } from "./harness/session-routing.ts";
 import { RoomClaims } from "./room-claims.ts";
-import { ManagedDesktopProviders } from "./managed-desktop.ts";
+import { ManagedDesktopProviders, savedEnrollmentOnDisk } from "./managed-desktop.ts";
 import { mainThread, oldestThread } from "./main-thread.ts";
 import { computerKindForResource, ManagedDesktopPolicy, type ComputerKind } from "./managed-policy.ts";
 import { hostedModelPolicy, HOSTED_MODEL_POLICY_HEADER, HOSTED_PROVIDER_SETTINGS_ERROR } from "./hosted-models.ts";
@@ -585,7 +586,10 @@ import { createEnforcementChecks, type EnforcementChecks } from "./routing/enfor
 import { createAuthChecks, type AuthChecks } from "./routing/auth-check.ts";
 import type { EngineIdentity } from "./routing/enforcement.ts";
 import { createRoutingEnforcementRoutes } from "./routes/routing-enforcement.ts";
-import { catalogModelLookup, ModelCatalogStore } from "./model-catalog/catalog.ts";
+import { createRoutingPriceListRoutes } from "./routes/routing-price-list.ts";
+import { catalogModelLookup } from "./model-catalog/catalog.ts";
+import { processModelCatalog, setProcessModelCatalogFetchPolicy } from "./model-catalog/process-catalog.ts";
+import { ModelCatalogRefresher, modelCatalogRefreshPolicy } from "./model-catalog/refresher.ts";
 import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
 import type { RouterWorld } from "./routing/router.ts";
 import type { LeadSelection } from "../shared/routing.ts";
@@ -18772,9 +18776,36 @@ function syncedSpinePool(spine: RoutingSpine, engines: readonly SelectableInstan
   spine.pool.sync(engines, selectionContext);
   return withObservedAuth(spine.pool.list(engines, selectionContext), observedSpineAuth(spine));
 }
-/** Per-model facts for the lead's list (S1): the catalog Hattera ships or
- * cached, read only, never fetched here. */
-const routingCatalog = catalogModelLookup(new ModelCatalogStore({ dataDir: DATA_DIR, fetchDisabled: true }));
+/** Per-model facts for the lead's list (S1): the process's one catalog
+ * store, never fetched here (the refresher keeps it fresh). */
+const routingCatalog = catalogModelLookup(processModelCatalog());
+/** Whether Hattera may fetch models.dev's catalog by itself, asked before
+ * every fetch: the install's kind can change while it runs (an organisation
+ * enrolling this desktop) and so can the owner's setting. */
+const modelCatalogRefreshOff = () => modelCatalogRefreshPolicy({
+  env: process.env,
+  setting: modelCatalogRefreshSetting(cfg),
+  hostedWorkspace: HOSTED_WORKSPACE,
+  cloudHome: Boolean(CLOUD_HOME),
+  organisationManaged: openCodeOrganisationManaged() || savedEnrollmentOnDisk(),
+  enterprise: editionStatus().edition === "enterprise",
+});
+setProcessModelCatalogFetchPolicy(() => modelCatalogRefreshOff() === null);
+/** Keeps the catalog fresh (about twice a day). After a refresh, the engines
+ * that price from it list their models again through their own refresh, so
+ * the pool's next sync sees the new prices and dates. */
+const modelCatalogRefresher = new ModelCatalogRefresher({
+  store: processModelCatalog(),
+  off: modelCatalogRefreshOff,
+  onRefreshed: async () => {
+    const readers = registry.instances().filter((instance) =>
+      BUILT_IN_DRIVERS.find((driver) => driver.driverKind === instance.driverKind)?.metadata.readsModelCatalog === true);
+    if (!readers.length) return;
+    await Promise.all(readers.map((instance) => registry.refreshModels(instance.instanceId).catch(() => {})));
+    broadcast({ kind: "config", ...configStatus() });
+  },
+});
+ROUTES.push(createRoutingPriceListRoutes({ refresher: modelCatalogRefresher }));
 /** The router's world now: engines described, the pool synced (P1-14). */
 async function spineRouterWorld(spine: RoutingSpine): Promise<RouterWorld> {
   const engines = selectableInstances(await registry.describe());
@@ -28986,6 +29017,9 @@ server.listen(PORT, "127.0.0.1", async () => {
   collaboration.start();
   companyRuntimeReady();
   console.log(`hattera server on http://127.0.0.1:${PORT}`);
+  // After the edition is known (loadEnterpriseLayer above): the refresh
+  // policy reads it.
+  modelCatalogRefresher.start();
   // Words queued before the restart start first, ahead of anything sent from
   // now on. Their turns wait for the engines read at start like every turn.
   followupsReady = true;

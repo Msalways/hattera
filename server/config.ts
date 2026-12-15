@@ -364,6 +364,12 @@ const featureConfigSchema = z.object({
    * unless set to false; off, blocked models are checked only from the
    * pool page. See authAutoCheckEnabled. */
   authAutoCheck: z.boolean().optional(),
+  /** Hattera fetches models.dev's public model catalog by itself, about
+   * twice a day, so listed prices (a free model staying free) stay current.
+   * On unless set to false; never on a hosted, Cloud, organisation-managed
+   * or enterprise install, whatever this says. See modelCatalogRefreshSetting
+   * and server/model-catalog/refresher.ts. */
+  modelCatalogRefresh: z.boolean().optional(),
   /** P1-22 fallback, for one release: restores the one-turn-per-bot guard
    * (a room turn holds the bot, a busy bot waits in rooms) and room turns in
    * the thread's session. Off by default; see legacyBotLockEnabled. */
@@ -694,7 +700,7 @@ export interface AppConfig {
    * seats shared by all conversations, with per-thread affinity (#1654). */
   localVm?: { mode?: "shared" | "per-bot" | "pool"; maxInstances?: number; idleTimeoutMinutes?: number };
   /** Opt-in product experiments. Every flag defaults to disabled. */
-  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; taskThreads?: boolean; enforcementAutoCheck?: boolean; authAutoCheck?: boolean; legacyBotLock?: boolean };
+  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; taskThreads?: boolean; enforcementAutoCheck?: boolean; authAutoCheck?: boolean; modelCatalogRefresh?: boolean; legacyBotLock?: boolean };
   /** First-run progress; see onboardingConfigSchema. */
   onboarding?: { completedAt?: string; version?: number; outcome?: "finished" | "skipped"; reelSeen?: boolean; hintsSeen?: string[]; firstTurnAt?: string };
   /** Named browser sessions any bot can be pointed at. */
@@ -991,6 +997,14 @@ export function enforcementAutoCheckEnabled(cfg: AppConfig): boolean {
  * (`{"features": {"authAutoCheck": false}}` turns it off). */
 export function authAutoCheckEnabled(cfg: AppConfig): boolean {
   return cfg.features?.authAutoCheck !== false;
+}
+
+/** The owner's word on Hattera refreshing models.dev's catalog by itself
+ * (`{"features": {"modelCatalogRefresh": false}}` turns it off): undefined
+ * when unset. Only one input of refresher.ts modelCatalogRefreshPolicy,
+ * which keeps it off on installs someone else runs. */
+export function modelCatalogRefreshSetting(cfg: AppConfig): boolean | undefined {
+  return cfg.features?.modelCatalogRefresh;
 }
 
 /** Phase 1b task threads (`{"features": {"routingSpine": true, "taskThreads":

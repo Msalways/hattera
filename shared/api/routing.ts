@@ -13,6 +13,9 @@ import {
   POOL_RULE_AUTH,
   POOL_RULE_PRICE_BASES,
   POOL_RULE_PRICE_SOURCES,
+  PRICE_LIST_REFRESH_OFF,
+  PRICE_LIST_SOURCES,
+  type PriceListStatus,
   type PoolAdmissionRule,
   type PoolRuleAuth,
   type PoolRulePriceBasis,
@@ -106,6 +109,17 @@ const engineEnforcement: z.ZodType<EngineEnforcementView> = z.object({
 });
 const enforcement: z.ZodType<EnforcementResponse> = z.object({ automatic: z.boolean(), engines: z.array(engineEnforcement) });
 const oneEnforcement = z.object({ engine: engineEnforcement });
+
+// ── price list ──
+const priceList: z.ZodType<PriceListStatus> = z.object({
+  source: z.enum(PRICE_LIST_SOURCES),
+  updatedAt: nullable(z.number()),
+  off: nullable(z.enum(PRICE_LIST_REFRESH_OFF)),
+  refreshing: z.boolean(),
+  lastSuccessAt: nullable(z.number()),
+  lastFailure: nullable(z.object({ at: z.number(), reason: z.string() })),
+  nextAt: nullable(z.number()),
+});
 
 // ── pool ──
 const factSource = z.enum([...FACT_SOURCES, "unknown"]);
@@ -344,6 +358,8 @@ export const routingRoutes = {
   enforcement: route()("GET", "/api/routing/enforcement", enforcement),
   checkEnforcement: route()("POST", "/api/routing/enforcement/:instanceId/check", oneEnforcement),
   setEnforcementOverride: route<EnforcementOverrideRequest>()("PUT", "/api/routing/enforcement/:instanceId/override", oneEnforcement),
+  priceList: route()("GET", "/api/routing/price-list", priceList),
+  refreshPriceList: route()("POST", "/api/routing/price-list/refresh", priceList),
   pool: route()("GET", "/api/routing/pool", pool),
   patchPool: route<PoolPatch>()("PATCH", "/api/routing/pool", pool),
   checkPoolAuth: route<AuthCheckRequest>()("POST", "/api/routing/pool/auth-check", authCheck),

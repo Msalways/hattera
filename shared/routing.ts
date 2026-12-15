@@ -110,6 +110,9 @@ const PRICE_BASES: readonly ModelPriceBasis[] = ["free", "subscription", "metere
  * catalogs say so on their next refresh. 24 hours is Hattera's own
  * models.dev freshness window (CATALOG_MAX_AGE_MS): it allows for a day
  * offline while an expired beta cannot keep counting as free on old data.
+ * Where Hattera fetches models.dev itself it does so about every 12 hours
+ * (server/model-catalog/refresher.ts), so a model still listed free stays
+ * free between refreshes.
  * How often a provider's own catalog file is refreshed is that provider's
  * business (for OpenCode, see server/drivers/acp/opencode-listed-prices.ts);
  * data it has not refreshed in a day simply stops counting as free. Only `free` expires: it is the one basis that admits a model to
@@ -946,4 +949,35 @@ export interface EnforcementResponse {
  * for this engine version; null removes the owner's word. */
 export interface EnforcementOverrideRequest {
   enforces: boolean | null;
+}
+
+/** Where the model price list (Hattera's copy of models.dev's catalog) came
+ * from: the copy shipped with Hattera, OpenCode's own catalog file, or
+ * Hattera's own fetch from models.dev. `none` when there is no list at all. */
+export const PRICE_LIST_SOURCES = ["bundled", "opencode", "hattera", "none"] as const;
+export type PriceListSource = (typeof PRICE_LIST_SOURCES)[number];
+
+/** Why Hattera does not fetch the price list on its own here: the
+ * environment (OMB_DISABLE_MODEL_CATALOG_FETCH=1), the owner's setting
+ * (features.modelCatalogRefresh false), or an install someone else runs (a
+ * hosted team workspace, an OMB Cloud home, a desktop an organisation
+ * manages, an enterprise licence), where the operator decides what the
+ * server may reach. */
+export const PRICE_LIST_REFRESH_OFF = ["env", "setting", "hosted-workspace", "cloud-home", "organisation-managed", "enterprise"] as const;
+export type PriceListRefreshOff = (typeof PRICE_LIST_REFRESH_OFF)[number];
+
+/** GET /api/routing/price-list, and the answer to its refresh. Times are
+ * epoch milliseconds. */
+export interface PriceListStatus {
+  source: PriceListSource;
+  /** When the list was last known to match models.dev; null with no list. */
+  updatedAt: number | null;
+  /** Null while Hattera refreshes it on its own (about twice a day). */
+  off: PriceListRefreshOff | null;
+  refreshing: boolean;
+  /** Since this server started. */
+  lastSuccessAt: number | null;
+  lastFailure: { at: number; reason: string } | null;
+  /** When the next automatic refresh is due; null while it is off. */
+  nextAt: number | null;
 }
