@@ -5,7 +5,7 @@
 // asks before registering — the classic miss is a path the terminal sees
 // but this GUI app can't.
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, Loader2, RefreshCw, TriangleAlert } from "lucide-react";
+import { Check, ChevronDown, Info, Loader2, RefreshCw, TriangleAlert } from "lucide-react";
 
 import { api, useStore, type InstanceInfo } from "@/state/store";
 import { EngineCard, EngineSections, RefreshEngines, engineReady, needsConfiguredRoute } from "./EngineLibrary";
@@ -367,6 +367,16 @@ function EngineRow({ instance }: { instance: InstanceInfo }) {
             <span className="font-medium">{t("engines.catalog.noModels")}</span>
             {instance.catalog.reason && <span className="block">{instance.catalog.reason}</span>}
             <span className="block">{t("engines.catalog.noModelsBody")}</span>
+          </span>
+        </div>
+      )}
+      {instance.snapshot.state === "available" && instance.catalog?.source === "fallback" && instance.catalog.models > 0 && (
+        <div role="status" data-catalog-source="fallback" className="mt-3 flex gap-1.5 rounded-lg border border-hairline px-2.5 py-2 text-[12px] leading-relaxed text-ink-secondary">
+          <Info size={13} aria-hidden="true" className="mt-0.5 shrink-0" />
+          <span>
+            <span className="font-medium">{t("engines.catalog.fallback")}</span>
+            {instance.catalog.reason && <span className="block">{instance.catalog.reason}</span>}
+            <span className="block">{t("engines.catalog.fallbackBody")}</span>
           </span>
         </div>
       )}

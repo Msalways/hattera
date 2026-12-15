@@ -3051,6 +3051,8 @@
   "engines.detection.useOwn": "Use your own copy",
   "engines.catalog.noModels": "Available, no models",
   "engines.catalog.noModelsBody": "This engine runs, but its model list is empty, so no bot or role can use it yet. Hattera checks again on its own.",
+  "engines.catalog.fallback": "Built-in model list",
+  "engines.catalog.fallbackBody": "This engine did not list its models, so Hattera shows the list it shipped with. A model released since then is missing until the engine lists its own. Hattera asks again on its own.",
   "engines.claudeUpdated": "Claude updated — {version}",
   "engines.account.add": "Add Claude account",
   "engines.account.name": "Account name",
