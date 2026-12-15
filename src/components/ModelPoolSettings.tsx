@@ -49,19 +49,23 @@ const BASIS_KEYS: Record<Exclude<PoolTierBasis, "owner">, LocaleKey> = {
 };
 
 /** What a remembered "Admit all" admits from now on: every new model of
- * the engine, or only those its provider lists as free. */
-type RememberScope = "all" | "free-listed";
+ * the engine, only those its provider lists as free, or only those nobody
+ * priced (an owner's own provider, say). */
+type RememberScope = "all" | "free-listed" | "price-unknown";
 const REMEMBER: Record<RememberScope, NonNullable<NonNullable<PoolPatch["admitAll"]>["remember"]>> = {
   all: {},
   "free-listed": { priceBasis: "free", priceSource: "provider-listed" },
+  "price-unknown": { priceBasis: "unknown" },
 };
 const REMEMBER_KEYS: Record<RememberScope, LocaleKey> = {
   all: "settings.routing.pool.rememberAll",
   "free-listed": "settings.routing.pool.rememberFreeListed",
+  "price-unknown": "settings.routing.pool.rememberPriceUnknown",
 };
 const REMEMBER_BODY_KEYS: Record<RememberScope, LocaleKey> = {
   all: "settings.routing.pool.admitAllBodyRuleAll",
   "free-listed": "settings.routing.pool.admitAllBodyRuleFreeListed",
+  "price-unknown": "settings.routing.pool.admitAllBodyRulePriceUnknown",
 };
 
 const PRICE_CHANGE_KEYS: Record<PoolPriceChange["to"], LocaleKey> = {
@@ -75,6 +79,7 @@ const RULE_BASIS_KEYS: Record<NonNullable<PoolAdmissionRule["priceBasis"]>, Loca
   free: "settings.routing.pool.rules.basis.free",
   subscription: "settings.routing.pool.rules.basis.subscription",
   metered: "settings.routing.pool.rules.basis.metered",
+  unknown: "settings.routing.pool.rules.basis.unknown",
 };
 const RULE_SOURCE_KEYS: Record<NonNullable<PoolAdmissionRule["priceSource"]>, LocaleKey> = {
   "provider-listed": "settings.routing.pool.rules.source.providerListed",

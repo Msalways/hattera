@@ -27,13 +27,18 @@ export interface EngineIdentity {
    * its tool loop and permission asks in Hattera's code, so Hattera's
    * version is what changes it: an update is a new engine, checked again. */
   harness: string;
+  /** The instance, for an owner's own provider (Add provider): its address,
+   * headers, models or agent settings make it an engine of its own, so it
+   * is checked on its own. Empty for every other engine. */
+  instance: string;
 }
 
 /** The identity of the engine an instance runs: its driver kind, command
- * and reported version, and `hatteraVersion` when it reported none. */
-export function engineIdentity(engine: { driverKind: string; cli: string | null | undefined; version: string | null | undefined }, hatteraVersion: string): EngineIdentity {
+ * and reported version, `hatteraVersion` when it reported none, and the
+ * instance id when the instance is an owner's own provider. */
+export function engineIdentity(engine: { driverKind: string; cli: string | null | undefined; version: string | null | undefined; ownInstance?: string }, hatteraVersion: string): EngineIdentity {
   const version = engine.version?.trim() ?? "";
-  return { driverKind: engine.driverKind, cli: engine.cli ?? "", version, harness: version ? "" : hatteraVersion };
+  return { driverKind: engine.driverKind, cli: engine.cli ?? "", version, harness: version ? "" : hatteraVersion, instance: engine.ownInstance ?? "" };
 }
 
 export interface ProbeRecord {
@@ -81,8 +86,8 @@ interface Row {
   owner_at: number | null;
 }
 
-const KEY = "engine_kind = ? AND engine_cli = ? AND engine_version = ? AND engine_harness = ?";
-const keyOf = (identity: EngineIdentity) => [identity.driverKind, identity.cli, identity.version, identity.harness] as const;
+const KEY = "engine_kind = ? AND engine_cli = ? AND engine_version = ? AND engine_harness = ? AND engine_instance = ?";
+const keyOf = (identity: EngineIdentity) => [identity.driverKind, identity.cli, identity.version, identity.harness, identity.instance] as const;
 
 export function createEnforcementStore(db: DatabaseSync, now: () => number = Date.now): EnforcementStore {
   const get = (identity: EngineIdentity): EnforcementRecord | null => {
@@ -100,16 +105,17 @@ export function createEnforcementStore(db: DatabaseSync, now: () => number = Dat
     get,
     ownerOnOtherVersion(identity) {
       // Another version: the engine's own, or Hattera's for an engine with none.
+      // An own provider's word stays its own (engine_instance).
       const row = db.prepare(`SELECT engine_version, engine_harness, owner_enforces, owner_at FROM engine_enforcement
-        WHERE engine_kind = ? AND engine_cli = ? AND NOT (engine_version = ? AND engine_harness = ?) AND owner_enforces IS NOT NULL AND owner_at IS NOT NULL
-        ORDER BY owner_at DESC LIMIT 1`).get(identity.driverKind, identity.cli, identity.version, identity.harness) as
+        WHERE engine_kind = ? AND engine_cli = ? AND engine_instance = ? AND NOT (engine_version = ? AND engine_harness = ?) AND owner_enforces IS NOT NULL AND owner_at IS NOT NULL
+        ORDER BY owner_at DESC LIMIT 1`).get(identity.driverKind, identity.cli, identity.instance, identity.version, identity.harness) as
         { engine_version: string; engine_harness: string; owner_enforces: number; owner_at: number } | undefined;
       return row ? { version: row.engine_version || row.engine_harness, enforces: row.owner_enforces === 1, at: row.owner_at } : null;
     },
     recordProbe(identity, probe) {
-      db.prepare(`INSERT INTO engine_enforcement (engine_kind, engine_cli, engine_version, engine_harness, probe_result, probe_detail, probed_at, probed_instance)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (engine_kind, engine_cli, engine_version, engine_harness) DO UPDATE SET
+      db.prepare(`INSERT INTO engine_enforcement (engine_kind, engine_cli, engine_version, engine_harness, engine_instance, probe_result, probe_detail, probed_at, probed_instance)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (engine_kind, engine_cli, engine_version, engine_harness, engine_instance) DO UPDATE SET
           probe_result = excluded.probe_result, probe_detail = excluded.probe_detail,
           probed_at = excluded.probed_at, probed_instance = excluded.probed_instance`)
         .run(...keyOf(identity), probe.result, probe.detail, probe.checkedAt, probe.instanceId);
@@ -122,9 +128,9 @@ export function createEnforcementStore(db: DatabaseSync, now: () => number = Dat
           db.prepare(`DELETE FROM engine_enforcement WHERE ${KEY} AND probe_result IS NULL`).run(...keyOf(identity));
           return;
         }
-        db.prepare(`INSERT INTO engine_enforcement (engine_kind, engine_cli, engine_version, engine_harness, owner_enforces, owner_at)
-          VALUES (?, ?, ?, ?, ?, ?)
-          ON CONFLICT (engine_kind, engine_cli, engine_version, engine_harness) DO UPDATE SET owner_enforces = excluded.owner_enforces, owner_at = excluded.owner_at`)
+        db.prepare(`INSERT INTO engine_enforcement (engine_kind, engine_cli, engine_version, engine_harness, engine_instance, owner_enforces, owner_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT (engine_kind, engine_cli, engine_version, engine_harness, engine_instance) DO UPDATE SET owner_enforces = excluded.owner_enforces, owner_at = excluded.owner_at`)
           .run(...keyOf(identity), enforces ? 1 : 0, at);
       });
     },

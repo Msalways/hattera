@@ -359,6 +359,21 @@ describe("pool admission rules (model facts)", () => {
     expect(pool.version()).toBe(before + 1);
   });
 
+  it("admits a named engine's unpriced models only on the owner's price-unknown rule; a priced model or another engine's never", () => {
+    const { pool } = openPool();
+    expect(() => pool.patch({ rules: { add: [{ instanceId: "mine", priceBasis: "unknown", priceSource: "owner", tier: "economy" }] } })).toThrow(/has no source/);
+    pool.patch({ rules: { add: [{ instanceId: "mine", priceBasis: "unknown", tier: "economy" }] } });
+    const engines = [
+      engine("mine", ["unpriced", { id: "owner-priced", price: { basis: "metered", usdPerMTok: { input: 1, output: 2 }, source: "owner" } },
+        { id: "sourceless-free", price: sourced("free") }]),
+      engine("other", ["other-unpriced"]),
+    ];
+    pool.sync(engines);
+    const status = Object.fromEntries(pool.list(engines).entries.map((entry) => [entry.model, entry.status]));
+    expect(status).toEqual({ unpriced: "in_pool", "owner-priced": "offered", "sourceless-free": "offered", "other-unpriced": "offered" });
+    expect(pool.rules()).toMatchObject([{ instanceId: "mine", priceBasis: "unknown", priceSource: null, tier: "economy" }]);
+  });
+
   it("matches a rule's sign-in fact against the model's own, and a rule with no facts takes every model of its engine", () => {
     const { pool } = openPool();
     pool.patch({ rules: { add: [{ instanceId: "mixed", auth: "none", tier: "standard" }, { instanceId: "all", tier: "premium" }] } });

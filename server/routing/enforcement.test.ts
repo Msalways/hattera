@@ -24,7 +24,7 @@ const openStore = () => {
   opened.push(hdb);
   return createEnforcementStore(hdb.db, () => 1_000);
 };
-const identity = (over: Partial<EngineIdentity> = {}): EngineIdentity => ({ driverKind: "claudeAgent", cli: "claude", version: "2.1.0", harness: "", ...over });
+const identity = (over: Partial<EngineIdentity> = {}): EngineIdentity => ({ driverKind: "claudeAgent", cli: "claude", version: "2.1.0", harness: "", instance: "", ...over });
 
 describe("enforcement store", () => {
   it("keeps the check's result and the owner's word apart; the owner's word wins; each identity is its own", () => {
@@ -50,10 +50,10 @@ describe("enforcement store", () => {
 
   it("keys an engine that reports no version by Hattera's version, and one that reports its own by that alone", () => {
     expect(engineIdentity({ driverKind: "claudeAgent", cli: "claude", version: "2.1.0" }, "9.9.9"))
-      .toEqual({ driverKind: "claudeAgent", cli: "claude", version: "2.1.0", harness: "" });
+      .toEqual({ driverKind: "claudeAgent", cli: "claude", version: "2.1.0", harness: "", instance: "" });
     for (const version of [null, undefined, "", "  "]) {
       expect(engineIdentity({ driverKind: "openaiCompat", cli: null, version }, "9.9.9"))
-        .toEqual({ driverKind: "openaiCompat", cli: "", version: "", harness: "9.9.9" });
+        .toEqual({ driverKind: "openaiCompat", cli: "", version: "", harness: "9.9.9", instance: "" });
     }
     const store = openStore();
     const before = identity({ driverKind: "openaiCompat", cli: "", version: "", harness: "9.9.9" });
@@ -93,6 +93,31 @@ describe("enforcement store", () => {
     store.setOwner(chat, true, 11);
     expect(store.ownerOnOtherVersion({ ...chat, harness: "10.0.0" })).toEqual({ version: "9.9.9", enforces: true, at: 11 });
     expect(store.ownerOnOtherVersion(chat)).toBeNull();
+  });
+
+  it("checks each of the owner's own providers on its own, though they share a driver and Hattera's version", () => {
+    const store = openStore();
+    const mine = (instance: string) => engineIdentity({ driverKind: "openai-compat", cli: "", version: null, ownInstance: instance }, "9.9.9");
+    expect(mine("custom-a")).toEqual({ driverKind: "openai-compat", cli: "", version: "", harness: "9.9.9", instance: "custom-a" });
+    store.recordProbe(mine("custom-a"), { result: "pass", detail: "held", checkedAt: 1, instanceId: "custom-a" });
+    expect(store.get(mine("custom-b"))).toBeNull();
+    expect(store.get(engineIdentity({ driverKind: "openai-compat", cli: "", version: null }, "9.9.9"))).toBeNull();
+    expect(enforcementFact(store.get(mine("custom-a"))).enforces).toBe(true);
+    // The owner's word on one own provider is not an earlier version of another.
+    store.setOwner(mine("custom-a"), true, 4);
+    expect(store.ownerOnOtherVersion({ ...mine("custom-b"), harness: "10.0.0" })).toBeNull();
+    expect(store.ownerOnOtherVersion({ ...mine("custom-a"), harness: "10.0.0" })).toEqual({ version: "9.9.9", enforces: true, at: 4 });
+  });
+
+  it("keeps every result through migration 0040, under an empty instance", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-enforcement-0040-"));
+    const old = openHdb({ dataDir, appVersion: "9.9.9", migrations: HDB_MIGRATIONS.filter((migration) => migration.number < 40) });
+    old.db.prepare(`INSERT INTO engine_enforcement (engine_kind, engine_cli, engine_version, engine_harness, probe_result, probe_detail, probed_at, probed_instance)
+      VALUES ('claudeAgent', 'claude', '2.1.0', '', 'pass', 'held', 5, 'claude')`).run();
+    old.close();
+    const hdb = openHdb({ dataDir, appVersion: "9.9.9" });
+    opened.push(hdb);
+    expect(createEnforcementStore(hdb.db).get(identity())).toEqual({ probe: { result: "pass", detail: "held", checkedAt: 5, instanceId: "claude" }, owner: null });
   });
 
   it("reads a check that could not tell as unknown, a pass as yes", () => {
@@ -170,7 +195,7 @@ describe("enforcement checks", () => {
     await checks.sweep();
     await checks.idle();
     expect(probed).toEqual(["one:m", "two:m"]);
-    store.setOwner({ driverKind: "claudeAgent", cli: "two", version: "2.1.0", harness: "" }, true);
+    store.setOwner({ driverKind: "claudeAgent", cli: "two", version: "2.1.0", harness: "", instance: "" }, true);
     // Noting the engines again does not retry an error.
     checks.noted(one);
     checks.noted(two);

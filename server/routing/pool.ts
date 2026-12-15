@@ -240,7 +240,10 @@ function toRule(row: RuleRow): PoolAdmissionRule {
 export function ruleMatches(rule: PoolAdmissionRule, instanceId: string, option: Pick<CatalogOption, "price" | "auth">, now: number = Date.now()): boolean {
   if (rule.instanceId !== instanceId) return false;
   const price = modelPriceOf(option.price, now);
-  if ((rule.priceBasis !== null || rule.priceSource !== null) && price.source === "unknown") return false;
+  // The owner's opt-in for unpriced models matches only a price nobody stated.
+  if (rule.priceBasis === "unknown") {
+    if (price.basis !== "unknown") return false;
+  } else if ((rule.priceBasis !== null || rule.priceSource !== null) && price.source === "unknown") return false;
   if (rule.priceBasis !== null && price.basis !== rule.priceBasis) return false;
   if (rule.priceSource !== null && price.source !== rule.priceSource) return false;
   const auth = modelAuthOf(option.auth);
@@ -262,11 +265,14 @@ function checkRule(value: unknown, labels: readonly string[]): Omit<PoolAdmissio
     if (!allowed.includes(given as T)) throw new PoolEditError(400, `${name} is one of ${allowed.join(", ")}, or null for any`);
     return given as T;
   };
+  const priceBasis = fact("priceBasis", raw.priceBasis, POOL_RULE_PRICE_BASES);
+  const priceSource = fact("priceSource", raw.priceSource, POOL_RULE_PRICE_SOURCES);
+  if (priceBasis === "unknown" && priceSource !== null) throw new PoolEditError(400, "a price nobody stated has no source; leave priceSource out of an unknown-price rule");
   return {
     instanceId,
     tier,
-    priceBasis: fact("priceBasis", raw.priceBasis, POOL_RULE_PRICE_BASES),
-    priceSource: fact("priceSource", raw.priceSource, POOL_RULE_PRICE_SOURCES),
+    priceBasis,
+    priceSource,
     auth: fact("auth", raw.auth, POOL_RULE_AUTH),
   };
 }

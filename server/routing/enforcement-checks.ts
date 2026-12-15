@@ -64,7 +64,7 @@ export class EnforcementCheckRefused extends Error {
   }
 }
 
-const keyString = (identity: EngineIdentity) => `${identity.driverKind}\u0000${identity.cli}\u0000${identity.version}\u0000${identity.harness}`;
+const keyString = (identity: EngineIdentity) => `${identity.driverKind}\u0000${identity.cli}\u0000${identity.version}\u0000${identity.harness}\u0000${identity.instance}`;
 
 export function createEnforcementChecks(deps: EnforcementCheckDeps): EnforcementChecks {
   const now = deps.now ?? Date.now;

@@ -299,10 +299,12 @@ export interface AuthCheckResponse {
  * the price's `source`; the pool reads it there. */
 export type PoolRulePriceSource = FactSource;
 export const POOL_RULE_PRICE_SOURCES: readonly PoolRulePriceSource[] = FACT_SOURCES;
-/** The price bases and sign-in values a rule can name: the known ones. A
- * fact nobody stated (`unknown`) is not something a rule admits on. */
-export type PoolRulePriceBasis = Exclude<ModelPriceBasis, "unknown">;
-export const POOL_RULE_PRICE_BASES: readonly PoolRulePriceBasis[] = ["free", "subscription", "metered"];
+/** The price bases and sign-in values a rule can name. A price nobody
+ * stated never matches a rule that names a basis or a source, except a rule
+ * that names `unknown` itself: the owner's opt-in to admit a named engine's
+ * unpriced models (their own provider, say). Such a rule names no source. */
+export type PoolRulePriceBasis = ModelPriceBasis;
+export const POOL_RULE_PRICE_BASES: readonly PoolRulePriceBasis[] = ["free", "subscription", "metered", "unknown"];
 export type PoolRuleAuth = Exclude<ModelAuthValue, "unknown">;
 export const POOL_RULE_AUTH: readonly PoolRuleAuth[] = ["none", "present", "missing"];
 

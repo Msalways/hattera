@@ -25,6 +25,7 @@ import { migration0034EngineEnforcement } from "./0034_engine_enforcement.ts";
 import { migration0035ModelAuthChecks } from "./0035_model_auth_checks.ts";
 import { migration0036PoolPriceChanges } from "./0036_pool_price_changes.ts";
 import { migration0037EngineEnforcementHarness } from "./0037_engine_enforcement_harness.ts";
+import { migration0040OwnProviders } from "./0040_own_providers.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -50,4 +51,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0035ModelAuthChecks,
   migration0036PoolPriceChanges,
   migration0037EngineEnforcementHarness,
+  migration0040OwnProviders,
 ];
