@@ -15,6 +15,9 @@ let connector: ReturnType<typeof createComputerSharing>;
 let proxy: ChildProcess;
 let env: { id: string; origin: string; name: string };
 let pairing: any;
+// Two more paired sessions, for the refusal checks below.
+let otherDesktop: any;
+let anotherPerson: any;
 let folder: SharedFolder;
 let grantFile: string;
 let bot: any;
@@ -64,10 +67,19 @@ beforeAll(async () => {
   folder = { id: randomUUID(), name: "Shared fixture", path: realpathSync(local), write: false };
   writeFileSync(join(local, "brief.txt"), "A real local file. 🌱");
   grantFile = join(fixture.info.dataDir, "desktop-profile", "computer-sharing.json");
-  const opened = await api("POST", "/api/auth/pairing", { label: "Desktop fixture", scopes: ["client"] });
-  expect(opened.status).toBe(200);
-  pairing = (await api("POST", "/api/auth/pair", { code: opened.body.code })).body;
-  expect(pairing.token).toMatch(/^omb_sess_/);
+  // Paired before the bot's turn starts: while a bot works, a bare local
+  // request may not mint a pairing code (it could be that bot's shell).
+  const pair = async (label: string, scopes?: string[]) => {
+    const opened = await api("POST", "/api/auth/pairing", { label, ...(scopes ? { scopes } : {}) });
+    expect(opened.status, JSON.stringify(opened.body)).toBe(200);
+    const paired = (await api("POST", "/api/auth/pair", { code: opened.body.code })).body;
+    expect(paired.token).toMatch(/^omb_sess_/);
+    return paired;
+  };
+  pairing = await pair("Desktop fixture", ["client"]);
+  otherDesktop = await pair("Other desktop");
+  // A second person paired to the same server (client scope is enough to chat).
+  anotherPerson = await pair("Another person", ["client"]);
   connector = createComputerSharing({
     file: grantFile, environments: () => [env], cuaConnection: async () => null,
     enabled: async () => localSharingEnabled,
@@ -163,8 +175,7 @@ it("explicit edits and terminal work; old credentials and other sessions cannot 
   const auth = { authorization: `Bearer ${pairing.token}` };
   expect((await api("POST", `/api/shared-computers/${grant.id}/lease`, {}, auth)).status).toBe(403);
   expect((await api("POST", `/api/shared-computers/${old.id}/lease`, {}, { ...auth, "x-omb-computer-secret": old.secret })).status).toBe(403);
-  const second = await api("POST", "/api/auth/pairing", { label: "Other desktop" });
-  const other = (await api("POST", "/api/auth/pair", { code: second.body.code })).body;
+  const other = otherDesktop;
   expect((await api("POST", `/api/shared-computers/${grant.id}/lease`, {}, { authorization: `Bearer ${other.token}`, "x-omb-computer-secret": grant.secret })).status).toBe(403);
   expect((await api("POST", "/api/desktop/shared-computer-control", { id: randomUUID(), action: "acquire" }, { authorization: `Bearer ${other.token}` })).status).toBe(403);
   const cookie = `${sessionCookieName(Number(new URL(env.origin).port), grant.environmentId)}=${pairing.token}`;
@@ -173,9 +184,7 @@ it("explicit edits and terminal work; old credentials and other sessions cannot 
 }, 60_000);
 
 it("another person's conversation can neither see nor use the lent desktop", async () => {
-  // A second person paired to the same server (client scope is enough to chat).
-  const opened = await api("POST", "/api/auth/pairing", { label: "Another person", scopes: ["client"] });
-  const intruder = (await api("POST", "/api/auth/pair", { code: opened.body.code })).body;
+  const intruder = anotherPerson;
   const theirs = (await api("POST", "/api/bots", { name: "Their bot" })).body.bot;
   const other = await agentProxyFor(theirs.id, intruder.token, "List the shared computers and read brief.txt from the first one.");
   const { initialize, call } = mcpClient(other);

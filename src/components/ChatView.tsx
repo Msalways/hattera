@@ -1,7 +1,6 @@
-import { ArrowDown } from "lucide-react";
 import { type Bot } from "@/state/store";
 import { CallOverlay } from "./CallView";
-import { t } from "@/lib/i18n";
+import { JumpToLatest } from "./JumpToLatest";
 import { GlassBar, GlassScrollFrame } from "./GlassScrollFrame";
 import { TranscriptAnnouncer } from "./TranscriptAnnouncer";
 import { useChatViewController } from "./chat-view/useChatViewController";
@@ -43,16 +42,7 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
       <TranscriptAnnouncer threadKey={transcriptKey} snapshot={announcement} />
 
       {/* Reading scrollback — one tap back to the end, streaming or not */}
-      {!following && (
-        <button
-          onClick={jumpToLatest}
-          aria-label={t("chat.jumpToLatestAria")}
-          className="animate-pop-in absolute left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-hairline/40 bg-raised px-3 py-1.5 text-[12.5px] text-ink shadow-lg hover:bg-raised-hover"
-          style={{ bottom: composerDock.height }}
-        >
-          <ArrowDown size={13} /> {t("chat.jumpToLatest")}
-        </button>
-      )}
+      {!following && <JumpToLatest onClick={jumpToLatest} dockHeight={composerDock.height} />}
 
       {/* Keyed by task: each conversation keeps its own draft and a failed
           request can restore the old task without spilling into the newly

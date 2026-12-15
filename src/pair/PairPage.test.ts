@@ -94,3 +94,10 @@ it("My Cloud says where its connection starts, never 'the code shown on the serv
   expect(pairIntro({ mode: "code", sent: false, email: "", cloudHome: false })).toContain("shown on the server");
   expect(pairIntro({ mode: "email", sent: true, email: "a@b.test", cloudHome: false })).toContain("a@b.test");
 });
+
+it("says how to get a new link when this computer's sign-in link was spent or expired", () => {
+  f.effects = [];
+  const html = renderToStaticMarkup(createElement(PairPage, { initialCode: null, signInFailed: true }));
+  expect(html).toContain(en["signIn.localFailed"].replace(/'/g, "&#x27;"));
+  expect(html).not.toContain("My Cloud");
+});

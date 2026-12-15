@@ -255,6 +255,18 @@ export interface InstalledPackageMetadata {
   presetKey?: string;
   /** What the package suggested. Never applied: imported bots start on Ask. */
   suggestedApproval?: "ask" | "auto";
+  /** H-1: the routing role the package says this bot serves. Bound only
+   * when an admin confirms the import's setup. */
+  suggestedRole?: string;
+  /** H-1: the package's suggested working folder, relative to the folder an
+   * admin picks when confirming the import's setup. */
+  suggestedFolder?: string;
+  /** H-1: the skills this package added to the bot, which stay off until an
+   * admin confirms the import's setup. */
+  packageSkills?: string[];
+  /** H-1: when an admin confirmed this import's setup; it is not offered
+   * again after that. */
+  setupConfirmedAt?: number;
   /** org only */
   publisher?: { organizationId: string; slug: string; name: string };
   /** org only: "<publisher slug>/<package id>" */
@@ -877,12 +889,19 @@ export interface BotAssignedSkillsWire {
 // turn changes with SV-04; needs-you with UI-07; runs after phase 2 (P2-07,
 // P2-11); threads, cards and health with the views that read them.
 
-/** One file a turn changed, and whether Undo can restore it (SV-04). */
+/** One file a turn changed, and whether Undo can restore it (SV-04). Paths
+ * are relative to the folder the turn worked in. */
 export interface TurnFileChange {
   path: string;
+  status: "added" | "changed" | "deleted";
   added: number;
   removed: number;
-  /** false for a change a shell command made, which a pre-image cannot undo */
+  /** A binary file: no line counts, no line diff. */
+  binary: boolean;
+  /** Whether the folder's snapshot kept this file's before and after, so
+   * Undo can put it back. A change by a shell command counts when the
+   * snapshot saw it; files the snapshot skips (dependencies, build output,
+   * secrets, media) are never listed. */
   undoable: boolean;
 }
 

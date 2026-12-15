@@ -37,7 +37,7 @@ import {
 } from "../shared/approval-mode.ts";
 import type { RoomMemberApproval } from "../shared/wire.ts";
 import { approvalModeForOrigin } from "./auto-approve.ts";
-import { WIDEN_NEEDS_PERSON } from "./request-auth.ts";
+import { widenNeedsPerson, type WidenRefusal } from "./request-auth.ts";
 import type { GroupRecord } from "./store.ts";
 
 type Supports = (mode: ApprovalMode) => boolean;
@@ -83,7 +83,7 @@ export function memberApprovals(group: Pick<GroupRecord, "approvalMode" | "appro
 
 const RANK: Record<ApprovalMode, number> = { ask: 0, edits: 1, auto: 2, full: 3, custom: 4 };
 
-export type RoomApprovalRefusal = { status: number; error: string };
+export type RoomApprovalRefusal = { status: number; error: string } & Partial<Omit<WidenRefusal, "error">>;
 
 /** Whether an HTTP request may set a room's level (null to clear it), the
  * room twin of the thread PATCH rules. Auth that is the caller's to judge
@@ -99,6 +99,8 @@ export function checkRoomApprovalChange(input: {
   widenRefused: boolean;
   /** The request proves a person made it (provesPerson). */
   provesPerson: boolean;
+  /** Who is working, named in a widening's refusal. */
+  workingBots?: readonly string[];
 }): { ok: true; mode: ApprovalMode | undefined } | ({ ok: false } & RoomApprovalRefusal) {
   const refuse = (status: number, error: string) => ({ ok: false as const, status, error });
   if (input.group.dm) return refuse(400, "direct-message channels do not have a permission level");
@@ -117,7 +119,7 @@ export function checkRoomApprovalChange(input: {
   // Clearing the level lets each member run at its own, which may be higher.
   const widens = next === undefined || current === undefined || RANK[next] > RANK[current];
   if (widens && (input.widenRefused || (input.working && !input.provesPerson))) {
-    return refuse(409, WIDEN_NEEDS_PERSON);
+    return { ok: false, status: 409, ...widenNeedsPerson(input.workingBots ?? []) };
   }
   if (next === "auto" && input.memberOnThisComputer && input.acknowledgeLocalAuto !== true) {
     return refuse(400, "Auto mode on this computer requires confirming the warning first (acknowledgeLocalAuto)");

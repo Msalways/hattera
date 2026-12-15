@@ -37,7 +37,8 @@ import { assertRequestTarget, guardedRequestPath, requestConflict, requestNeedsI
 import { botAvatarUrlFromStoredPath } from "../shared/bot-avatar.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
 import { CLOUD_COMPUTER_BUSY_ERROR } from "../shared/computer-contention.ts";
-import { failedTurnTool } from "../shared/failed-turn.ts";
+import { failedTurnCause, failedTurnTool } from "../shared/failed-turn.ts";
+import { routedModelNoticeName } from "../shared/routed-model-notice.ts";
 import { STOPPED_TURN_NAME, assistantTranscript, errorTranscript } from "../shared/client-cancel.ts";
 import { phonePairingLink } from "../shared/pairing-link.ts";
 import { canWorkOnCloud, type CloudEngine } from "../shared/cloud-computer.ts";
@@ -67,9 +68,10 @@ import { createApproveForMeRoutes } from "./routes/approve-for-me.ts";
 import { createLeadReview, reviewerOfNote, type ReviewEngine } from "./lead-review/index.ts";
 import { chooseReviewers } from "./lead-review/reviewers.ts";
 import { createLeadReviewRoutes } from "./routes/lead-review.ts";
+import { createBrowserSignInRoutes } from "./routes/browser-signin.ts";
 import type { LeadReviewNote } from "../shared/lead-review.ts";
 import { createRoomTrustedApproval, memberApprovals, roomApprovalMode, roomMemberLevel, roomTurnLevel } from "./room-approval.ts";
-import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, levelChangeVerdict } from "./auto-approve.ts";
+import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, delegatedRunApprovalMode, levelChangeVerdict } from "./auto-approve.ts";
 import { CommandAllowlistStore, commandAllowlistCandidate } from "./command-allowlist.ts";
 import type { CommandAllowlistCandidate, CommandAllowlistResponse } from "../shared/command-allowlist.ts";
 import { updateClaudeCli } from "./claude-update.ts";
@@ -105,19 +107,12 @@ import {
   type SavedAttachment,
   validateAttachmentUploadId,
 } from "./attachments.ts";
-import {
-  messageFileDisposition,
-  messageFileDownloadName,
-  messageAttachmentName,
-  messageFileRoots,
-  messageImageTargetAt,
-  messageReferencesFile,
-  listMessageFolder,
-  messageFolderEntryName,
-  openMessageFile,
-  openMessageFolderEntry,
-  referencedFileName,
-} from "./message-file.ts";
+import { messageFileRoots } from "./message-file.ts";
+import { createFileSnapshotStore } from "./file-snapshots.ts";
+import { createFileShares, readSavedFileEvents, type SavedFileEvent } from "./file-shares.ts";
+import { createMessageFileRoutes } from "./routes/message-files.ts";
+import { createTurnChangesRoutes, turnFileChanges } from "./routes/turn-changes.ts";
+import { createTurnChanges, turnKey } from "./turn-changes.ts";
 import {
   avatarGenerationRequestSchema,
   avatarGenerationStateMatches,
@@ -181,7 +176,7 @@ import {
   type LocalVmTarget,
   type Runtime,
 } from "./container-computer.ts";
-import { attachForTurn, deliveredCopy, saveBotAttachment } from "./bot-attachment.ts";
+import { attachForTurn, saveBotAttachment } from "./bot-attachment.ts";
 import {
   cacheUntilConfigChanges,
   ensureDirs,
@@ -249,7 +244,7 @@ import { clearObservedMetrics } from "./account-metrics.ts";
 import { GroupUsageReader } from "./group-thread-usage.ts";
 import { ledgerCost } from "./model-prices.ts";
 import type { PriceList } from "./prices.ts";
-import { WIDEN_NEEDS_PERSON, provesPerson, type RequestAuth } from "./request-auth.ts";
+import { provesPerson, widenNeedsPerson, type RequestAuth } from "./request-auth.ts";
 import { checkProviderKey, PROVIDER_KEY_KINDS, providerBaseUrl, type ProviderKeyKind } from "./provider-key-check.ts";
 import { forgetKey, noteKeyAccepted, noteKeyRejected, onKeyRejectionChange } from "./key-rejections.ts";
 import { assertWithinBudget, noteSpend, spendAlertText, spendState, takeSpendAlert } from "./spend.ts";
@@ -413,6 +408,7 @@ import { TurnResources, type TurnOwner } from "./turn-resources.ts";
 import {
   ensureWorkspace,
   ensureTaskWorkspace,
+  taskWorkspacePath,
   workspaceLocationsPrompt,
   supportsWorkspaceFiles,
   updateMemory,
@@ -582,6 +578,7 @@ import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing
 import type { Run } from "./routing/runs.ts";
 import type { EngineFacts, Recovery } from "./routing/delegate.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
+import { catalogModelLookup, ModelCatalogStore } from "./model-catalog/catalog.ts";
 import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
 import type { RouterWorld } from "./routing/router.ts";
 import type { LeadSelection } from "../shared/routing.ts";
@@ -723,6 +720,8 @@ import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
+import { createImportSetupRoutes } from "./routes/import-setup.ts";
+import { planImportSetup, type ImportSetupDeps } from "./import-setup.ts";
 import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-overrides.ts";
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
 import { roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
@@ -919,6 +918,8 @@ const APPROVAL_RANK = { ask: 0, edits: 1, auto: 2, full: 3, custom: 4 } as const
  * possible caller, so an unproven widening is refused whatever headers it sent. */
 const widenRefused = (auth: RequestAuth): boolean =>
   !provesPerson(auth, DESKTOP_MANAGED) && store.bots.some((bot) => bot.busy);
+/** Who is working, for the refusal: the reason a person must be proven. */
+const workingBotNames = (): string[] => store.bots.filter((bot) => bot.busy).map((bot) => bot.name);
 const SHARED_WORKSPACE_FULL_ACCESS = sharedWorkspaceFullAccessConfigured();
 const sharedWorkspaceFullAccessEnabled = () => SHARED_WORKSPACE_FULL_ACCESS && Boolean(workspaceAccess) && entitled("admin");
 // Who a loopback request without a session is (server/request-auth.ts
@@ -927,12 +928,13 @@ const sharedWorkspaceFullAccessEnabled = () => SHARED_WORKSPACE_FULL_ACCESS && B
 const LOOPBACK = resolveLoopbackTrust({ desktopManaged: DESKTOP_MANAGED, hostedWorkspace: HOSTED_WORKSPACE, cloudHome: Boolean(CLOUD_HOME) });
 const LOCAL_CLI = process.env.OMB_LOCAL_CLI === "1";
 delete process.env.OMB_LOCAL_CLI;
-// `hattera serve` on a service-trust server hands the server it starts a
-// per-launch secret on stdin, then closes it (server/cli.ts). It opens only
-// the pairing route, for that CLI. Never an environment variable: every
-// engine this server starts inherits its environment.
+// `hattera serve` hands the server it starts a per-launch secret on stdin,
+// then closes it (server/cli.ts). It opens only the pairing and browser
+// sign-in routes, for that CLI (request-auth.ts CLI_OWNER_ROUTE). Never an
+// environment variable: every engine this server starts inherits its
+// environment. The desktop app has its own private channel instead.
 let cliOwnerToken: string | undefined;
-if (process.env.OMB_CLI_OWNER_STDIN === "1" && LOOPBACK.trust === "service" && process.stdin) {
+if (process.env.OMB_CLI_OWNER_STDIN === "1" && !DESKTOP_MANAGED && process.stdin) {
   let received = "";
   process.stdin.setEncoding("utf8");
   process.stdin.on("error", () => { /* the CLI went away; no pairing through it */ });
@@ -4765,14 +4767,27 @@ function peerReviewRequired(bot: BotRecord, threadId: string): boolean {
  * capped at what its engine implements). Only a Chief passes its level on —
  * an ordinary bot's delegation still uses the recipient's setting. Returns
  * null to keep the recipient's own level. */
-function delegatedLevel(from: BotRecord, fromThreadId: string, target: BotRecord, recipientMode: ApprovalMode): ApprovalMode | null {
+function delegatedLevel(from: BotRecord, fromThreadId: string, target: BotRecord, recipientMode: ApprovalMode,
+  selection: ModelSelection = target.modelSelection): ApprovalMode | null {
   return delegatedApprovalMode({
     senderIsChief: Boolean(from.chiefOfStaff),
     senderMode: sourceApprovalMode(from.id, fromThreadId),
     sameBot: from.id === target.id,
     recipientMode,
-    recipientDriverKind: registry.cliTarget(target.modelSelection.instanceId)?.driverKind,
+    // The engine the work runs on: a delegated run's thread is frozen on
+    // its routed selection, which need not be the bot's default.
+    recipientDriverKind: registry.cliTarget(selection.instanceId)?.driverKind,
   });
+}
+
+/** The level a run `from` delegates from `fromThreadId` asks for before
+ * its engine is chosen (P2-23); the router keeps the run on engines that
+ * have it. Without a known target (route_preview by role), only a Chief's
+ * own level says anything. */
+function delegatedRunLevel(from: BotRecord, fromThreadId: string, target: BotRecord | null): ApprovalMode | undefined {
+  const senderMode = sourceApprovalMode(from.id, fromThreadId);
+  if (!target) return from.chiefOfStaff ? approvalModeForOrigin(senderMode, { peerInitiated: true }) : undefined;
+  return delegatedRunApprovalMode({ senderIsChief: Boolean(from.chiefOfStaff), senderMode, sameBot: from.id === target.id, recipientMode: approvalModeFor(target) });
 }
 
 /** The teammate's own level for a thread of its own, before any delegation. */
@@ -4786,7 +4801,7 @@ const DELEGATED_LEVEL_NAMES: Partial<Record<ApprovalMode, string>> = { edits: "A
  * once, so the level the chip shows and the level the turns run at agree,
  * and the person can see where it came from (and change it there). */
 function applyDelegatedLevel(from: BotRecord, fromThreadId: string, target: BotRecord, threadId: string): void {
-  const level = delegatedLevel(from, fromThreadId, target, ownThreadLevel(target, threadId));
+  const level = delegatedLevel(from, fromThreadId, target, ownThreadLevel(target, threadId), store.taskByThread(target.id, threadId)?.modelSelection);
   if (!level || store.taskByThread(target.id, threadId)?.approvalMode === level) return;
   store.patchTask(target.id, threadId, { approvalMode: level, autoApprove: false, alwaysAllow: [] });
   const name = DELEGATED_LEVEL_NAMES[level] ?? level;
@@ -7748,21 +7763,27 @@ async function scheduleTurnDigest(input: {
     if (!checkpoint) return;
     // A folder-level diff: when a sibling thread of this bot works in the
     // same folder, its edits since this turn's snapshot are listed here too.
+    // The turn's two ends are kept for the Changes tab (server/turn-changes.ts).
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
-    const capture = async () => {
-      return checkpoints.diffWorkingTree(input.botId, checkpoint.cwd, checkpoint.hash, controller.signal);
-    };
-    let files: Awaited<ReturnType<typeof capture>>;
+    let kept: Awaited<ReturnType<typeof checkpoints.captureTurn>>;
     try {
-      files = await Promise.race([
-        capture(),
+      kept = await Promise.race([
+        checkpoints.captureTurn(input.botId, checkpoint.cwd, checkpoint.hash, turnKey(input.threadId, input.turnId), controller.signal),
         new Promise<null>(resolve => { timer = setTimeout(() => { controller.abort(); resolve(null); }, 3_000); }),
       ]);
     } finally {
       clearTimeout(timer!);
     }
-    if (!files || !input.isCurrent() || !store.activePath(input.threadId).some(row => row.id === message.id)) return;
+    if (!kept) return;
+    await turnChanges.record(input.threadId, { turnId: input.turnId, botId: input.botId, cwd: checkpoint.cwd, before: kept.before, after: kept.after, at, files: kept.files });
+    if (kept.files.length) liveFrames.turnChanges({ kind: "turn.changes", threadId: input.threadId, turnId: input.turnId, files: turnFileChanges(kept.files) });
+    const files = {
+      changed: kept.files.filter(file => file.status === "changed").map(file => file.path),
+      added: kept.files.filter(file => file.status === "added").map(file => file.path),
+      deleted: kept.files.filter(file => file.status === "deleted").map(file => file.path),
+    };
+    if (!input.isCurrent() || !store.activePath(input.threadId).some(row => row.id === message.id)) return;
     const withFiles = buildTurnDigest({ ...digest, activities, memory, files });
     store.patchMessage(input.threadId, message.id, { digest: withFiles, text: renderDigest(withFiles) }, { kind: "digest.files", key: `${input.threadId}:${input.turnId}` });
   } catch (error) {
@@ -8803,8 +8824,65 @@ async function localVmInventoryPayload() {
   return { instances, maxInstances: localVmMaxInstances(cfg), available: true, problem: null };
 }
 
+// The Changes tab (SV-04): turns kept in a project folder's shadow repo.
+const turnChanges = createTurnChanges({ dir: join(DATA_DIR, "turn-changes"), dropTurn: checkpoints.dropTurn });
+store.onChange((change) => {
+  if (change.type === "thread.deleted") void turnChanges.dropThread(change.threadId);
+});
+ROUTES.push(createTurnChangesRoutes({
+  folderStatus: (threadId) => {
+    const bot = store.botByThread(threadId);
+    if (!bot) return store.groupByThread(threadId) ? { tracked: false, reason: "room" } : null;
+    // The folder the next turn works in, as the dispatch decides it.
+    const pinned = store.taskByThread(bot.id, threadId)?.cwd;
+    const folder = pinned !== undefined ? pinned : bot.cwd;
+    if (!folder || folder === taskWorkspacePath(bot.id, threadId)) return { tracked: false, reason: "no_project_folder" };
+    if (checkpoints.refusalReason(folder) !== null) return { tracked: false, reason: "protected_folder" };
+    return { tracked: true, folder };
+  },
+  turns: turnChanges,
+  diff: (turn, path) => checkpoints.turnFileDiff(turn.botId, turn.cwd, turn, path),
+  check: (turn, paths) => checkpoints.checkTurnFiles(turn.botId, turn.cwd, turn, paths),
+  restore: (turn, path) => checkpoints.restoreTurnFile(turn.botId, turn.cwd, turn, path),
+  logUndo: (threadId, turn, paths) => {
+    const bot = store.bot(turn.botId);
+    const what = paths.length === 1 ? paths[0]! : `${paths.length} files`;
+    store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `Undid the changes to ${what} from an earlier turn`, ok: true },
+      ...(bot ? { from: { botId: bot.id, name: bot.name, color: bot.color } } : {}) });
+  },
+}));
+
+// Files a conversation shared: copies kept when a reply links a file or a
+// step saves one, so the link keeps opening (server/file-shares.ts).
+const fileSnapshots = createFileSnapshotStore({ dir: join(DATA_DIR, "file-snapshots") });
+const fileShares = createFileShares({ snapshots: fileSnapshots, rootsFor: messageFileRootsForThread });
+store.onChange((change) => {
+  if (change.type === "thread.deleted") void fileSnapshots.dropThread(change.threadId);
+  // A deleted bot or room takes its threads along: their copies go too.
+  if (change.type === "bot.deleted" || change.type === "group.deleted") {
+    void fileSnapshots.prune((threadId) => Boolean(store.botByThread(threadId) || store.groupByThread(threadId)));
+  }
+  if (change.type !== "message" || change.message.role !== "bot" || change.message.kind !== "text" || change.message.shared?.remote) return;
+  const senderId = store.botByThread(change.threadId)?.id ?? change.message.from?.botId;
+  if (senderId && change.message.text) void fileShares.captureMessageLinks(change.threadId, senderId, change.message);
+});
+ROUTES.push(createMessageFileRoutes({
+  conversation: (threadId) => {
+    const directBot = store.botByThread(threadId);
+    if (directBot) return { directBotId: directBot.id };
+    return store.groupByThread(threadId) ? {} : null;
+  },
+  messages: (threadId) => store.messagesFor(threadId),
+  rootsFor: messageFileRootsForThread,
+  attachmentsDir: ATTACHMENTS_DIR,
+  shares: fileShares,
+  savedFileEvents: (threadId): SavedFileEvent[] => readSavedFileEvents(EVENTS_DIR, threadId),
+}));
 const liveFrames = createLiveFrames({ broadcast, store, botFor: (threadId) => store.botByThread(threadId)?.id ?? groupSpeakers.get(threadId)?.botId,
-  modeFor: (botId, threadId) => { const bot = botForThread(botId, threadId); return bot ? approvalModeFor(bot) : undefined; } });
+  modeFor: (botId, threadId) => { const bot = botForThread(botId, threadId); return bot ? approvalModeFor(bot) : undefined; },
+  onToolEvent: (botId, threadId, event) => {
+    if (event.type === "file_saved" && event.status === "done") void fileShares.captureSavedFile(threadId, botId, event);
+  } });
 ROUTES.push(createRoomApprovalRoutes({
   group: (groupId) => store.group(groupId),
   setLevel: (groupId, mode) => store.patchGroup(groupId, { approvalMode: mode ?? undefined }),
@@ -8813,6 +8891,10 @@ ROUTES.push(createRoomApprovalRoutes({
   memberOnThisComputer: roomMemberOnThisComputer,
   widenRefused,
   provesPerson: (auth) => provesPerson(auth, DESKTOP_MANAGED),
+  workingBots: (group) => {
+    const working = workingBotNames();
+    return working.length ? working : group.memberIds.flatMap((id) => store.bot(id)?.name ?? []);
+  },
   cloudRefusal: (auth) => CLOUD_HOME && !cloudOwnerSession(auth) ? "On this Cloud only its owner can change how a room's bots ask for approval." : null,
 }));
 /** "Approve for me everywhere" (SV-11): the rules are server/approve-for-me.ts. */
@@ -8846,6 +8928,7 @@ const approveForMe = createApproveForMe({
 ROUTES.push(createApproveForMeRoutes({
   approveForMe,
   widenRefused,
+  workingBots: workingBotNames,
   cloudRefusal: (auth) => CLOUD_HOME && !cloudOwnerSession(auth) ? "On this Cloud only its owner can change how bots ask for approval." : null,
 }));
 /** SV-12: a room's lead, or the owner's Chief outside a room, reviews a
@@ -8898,7 +8981,15 @@ ROUTES.push(createLeadReviewRoutes({
   publicGroup: publicGroupState,
   publicBot: wireBot,
   widenRefused,
+  workingBots: workingBotNames,
   cloudRefusal: (auth) => CLOUD_HOME && !cloudOwnerSession(auth) ? "On this Cloud only its owner can change who reviews risky requests." : null,
+}));
+ROUTES.push(createBrowserSignInRoutes({
+  sessions,
+  unavailable: () => DESKTOP_MANAGED ? "The desktop app is already signed in on this computer."
+    : HOSTED_WORKSPACE ? "Sign in through the workspace portal."
+      : CLOUD_HOME ? "On My Cloud, choose Use in your browser on your Plan page." : null,
+  workingBots: workingBotNames,
 }));
 ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibleFor: (auth) => visibleTo(viewerFor(auth)) }));
 const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.json"), openCardsAtStart: openRequestCardMessages, broadcast, routineRuns: () => routines?.listRuns() ?? null,
@@ -9034,6 +9125,12 @@ bus.subscribe((event: RuntimeEvent) => {
       break;
     case "item.completed":
       if (event.itemType === "assistant_text") {
+        // An engine's own report of an API error ("API Error: 529 …") is a
+        // failed turn, not the model's reply: the same row as runtime.error.
+        if (event.synthetic && errorTranscript(event.text).kind === "error") {
+          pushMessage({ role: "bot", kind: "activity", tool: failedTurnTool(event.text), turnId: event.turnId });
+          break;
+        }
         // kept so "finished" can say what it finished with, rather than
         // just that something ended. A client abort stores no reply text.
         pushAssistantText(event.text, event.turnId);
@@ -9474,6 +9571,14 @@ bus.subscribe((event: RuntimeEvent) => {
         const terminal = store.markTerminalAssistantMessage(event.threadId, completedTurnId);
         if (terminal) store.patchMessage(event.threadId, terminal.id, { turnSucceeded: event.ok });
       }
+      // A turn its engine says was interrupted (the person's Stop, or the
+      // harness stopping it) ends on the Stopped row, as a client abort's
+      // words already do; it was left with no mark at all. A turn the
+      // harness interrupted because it failed (a place that did not start)
+      // already ends on its error row: that is its mark, not a Stop.
+      const lastRow = store.messagesFor(event.threadId).at(-1);
+      const endedOnFailure = lastRow?.kind === "activity" && lastRow.tool?.ok === false && failedTurnCause(lastRow.tool.name) !== null;
+      if (event.stopReason === "interrupted" && !stoppedTurns.has(event.threadId) && !endedOnFailure) pushStoppedTurn(completedTurnId);
       const reply = lastReply.get(event.threadId) ?? "";
       lastReply.delete(event.threadId);
       const stoppedTurnId = stoppedTurns.get(event.threadId);
@@ -12888,7 +12993,7 @@ async function startTurn(
         // to a turn whose engine actually mounted them (setupMode is already
         // false when they are not — see agentsMounted above)
         { id: "setup", label: "Setup", text: setupSystemPrompt(setupMode, { skills: skillAuthoring, cwd: liveBot?.cwd ?? bot.cwd }) },
-        { id: "files", label: "File locations", text: worksInWorkspace ? workspaceLocationsPrompt(bot.id, cwd, liveBot?.cwd ?? bot.cwd, { attachFile: agentsToolsMounted && !CLOUD_HOME && !HOSTED_WORKSPACE }) : "" },
+        { id: "files", label: "File locations", text: worksInWorkspace ? workspaceLocationsPrompt(bot.id, cwd, liveBot?.cwd ?? bot.cwd, { attachFile: agentsToolsMounted && !CLOUD_HOME && !HOSTED_WORKSPACE, threadFolder: privateWorkspace }) : "" },
         { id: "computer", label: "Computer", text: computerPrompt(computerPromptKind) },
         { id: "team-computer", label: "Team computer", text: teamComputerPrompt(teamComputer) },
         { id: "plan", label: "Surface", text: surfacePrompt({ computer: mountedComputer, browser: Boolean(integrations.browser) }, { pinned: plan.pinned, note: plan.note + vpsUnavailableNote + (computerSkipped && plan.computer !== "off" ? computerSkippedNote(redactSecretsInText(computerSkipped)) : ""), canSelect: computerSelectionTurns.has(threadId), cloudHome: Boolean(CLOUD_HOME) }) },
@@ -16793,11 +16898,17 @@ const pendingConnectorResumes = new Map<
 function messageFileRootsForThread(senderId: string, threadId: string): string[] {
   const directBot = store.botByThread(threadId);
   const group = directBot ? undefined : store.groupByThread(threadId);
+  // A conversation a Cloud home's guest opened works in a folder of its own
+  // and must not reach the owner's conversations of the same bot.
+  const guest = cloudGuestOpened(threadId);
   let pinnedCwd: string | null | undefined;
   let configuredCwd: string | undefined;
   if (directBot) {
     pinnedCwd = store.taskByThread(directBot.id, threadId)?.cwd;
     configuredCwd = directBot.cwd;
+  } else if (group && guest) {
+    // Where the guest room's member turn ran (see the room dispatch).
+    pinnedCwd = taskWorkspacePath(senderId, threadId);
   } else if (group) {
     const task = store.groupTaskByThread(group.id, threadId);
     pinnedCwd = task ? task.pinnedCwd : roomOwnsThread(group, threadId) ? group.pinnedCwd : undefined;
@@ -16808,6 +16919,7 @@ function messageFileRootsForThread(senderId: string, threadId: string): string[]
     attachments: ATTACHMENTS_DIR,
     pinnedCwd,
     configuredCwd,
+    threadFolders: guest ? taskWorkspacePath(senderId, threadId) : join(TASK_WORKSPACES_DIR, senderId),
   });
 }
 
@@ -18567,11 +18679,14 @@ function syncedSpinePool(spine: RoutingSpine, engines: readonly SelectableInstan
   spine.pool.sync(engines, selectionContext);
   return spine.pool.list(engines, selectionContext);
 }
+/** Per-model facts for the lead's list (S1): the catalog Hattera ships or
+ * cached, read only, never fetched here. */
+const routingCatalog = catalogModelLookup(new ModelCatalogStore({ dataDir: DATA_DIR, fetchDisabled: true }));
 /** The router's world now: engines described, the pool synced (P1-14). */
 async function spineRouterWorld(spine: RoutingSpine): Promise<RouterWorld> {
   const engines = selectableInstances(await registry.describe());
   return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: selectionContext,
-    pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now() });
+    pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
 }
 const spineRoles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id) });
 function chiefBotIds(): string[] {
@@ -18585,7 +18700,7 @@ const sessionRoute: SessionRoute = {
   world: (spine) => {
     const engines = selectableInstances(registry.instances().flatMap((instance) => threadEngine(instance.instanceId) ?? []));
     return routerWorld({ engines, declared: (instanceId) => registry.get(instanceId)?.adapter.capabilities ?? null, context: selectionContext,
-      pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now() });
+      pool: syncedSpinePool(spine, engines), runs: spine.runs.list({ kind: "delegation" }), quota: spine.headroom, now: Date.now(), catalog: routingCatalog });
   },
   roles: (spine) => spineRoles(spine),
   get chiefBotIds() {
@@ -18611,7 +18726,7 @@ function sessionModelFor(botId: string, threadId: string): ModelSelection | null
   };
   if (chosen.picked) {
     store.appendMessage(threadId, { role: "bot", kind: "activity", tool: {
-      name: `notice: This conversation runs on ${modelName(selection)}, picked by model routing for ${store.bot(botId)?.name ?? botId}. Switch it for this conversation in the model menu.`,
+      name: routedModelNoticeName(modelName(selection), store.bot(botId)?.name ?? botId),
       ok: true,
     } });
   }
@@ -18655,6 +18770,30 @@ ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
   describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal,
   facts: (instanceId, model) => engineFactsOf(instanceId, model), botExists: (botId) => Boolean(store.bot(botId)),
   chiefBotIds: () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id),
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+/** H-1: what an import's one confirmation reads and changes. */
+function importSetupDeps(): ImportSetupDeps {
+  return {
+    bots: () => store.bots,
+    skills: (botId) => listSkills(botId),
+    setSkillEnabled,
+    roles: () => { const spine = currentRoutingSpine(); return spine ? spineRoles(spine) : null; },
+    bindRoles: (patches) => {
+      const spine = currentRoutingSpine();
+      if (!spine) throw new Error("The routing spine is off, so roles cannot be bound.");
+      spine.roles.patchRoles(patches, { tiers: spine.pool.tiers(), botExists: (botId) => Boolean(store.bot(botId)) });
+    },
+    levels: (bot) => ({
+      id: bot.id, name: bot.name, mode: approvalModeFor({ ...bot, approvalGrant: undefined }),
+      threadModes: (bot.tasks ?? []).filter((task) => task.approvalMode !== undefined || task.autoApprove !== undefined).map((task) => approvalModeFor(task)),
+      driverKind: registry.cliTarget(bot.modelSelection.instanceId)?.driverKind, local: bot.computer === "local", confirming: Boolean(bot.approvalGrant),
+    }),
+    raiseToApproveForMe: (botId) => { store.raiseToApproveForMe(botId); },
+    patchBot: (botId, patch) => { store.patchBot(botId, patch); },
+    leadRole: LEAD_ROLE,
+  };
+}
+ROUTES.push(createImportSetupRoutes({ setup: importSetupDeps, widenRefused,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createRoutingRoomOverridesRoutes({ spine: () => currentRoutingSpine(),
   describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal,
@@ -18738,6 +18877,7 @@ const delegateInternal = createDelegateInternal({
   roles: (spine) => spineRoles(spine),
   owner: (botId, threadId) => connectorThread(botId, threadId),
   leadSelection: (bot, threadId) => leadOwnSelection(bot, threadId),
+  runApprovalMode: (from, threadId, target) => delegatedRunLevel(from, threadId, target),
   roomThreads: roomThreadHost,
   leadBots: roomLeadBots,
   maxDepth: MAX_COMMS_DEPTH,
@@ -19069,6 +19209,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return preview ? json(res, 200, preview) : json(res, 401, { error: "this sign-in link has expired or was already used" });
       }
       if (browser && !wantsCookie) return json(res, 400, { error: "a browser sign-in sets this browser's cookie; send cookie: true" });
+      // Redeemed only from this server's own page: a browser says so with an
+      // Origin equal to this server's, or Sec-Fetch-Site: same-origin. Another
+      // site's page, or a client that sends neither, is refused before the
+      // window is spent. (Anyone who holds the link can still set these
+      // headers; single use and the short life are what protect it.)
+      if (browser && !provesSameOrigin(req)) return json(res, 403, { error: "open this sign-in link in a browser" });
       const result = sessions.exchange({ code, label, attemptId, browser, source: requestSource(req), fallbackLabel: labelFromUserAgent(req.headers["user-agent"]) });
       if (!result.ok) {
         console.warn(`pairing refused from ${requestSource(req)}: ${result.error}`);
@@ -19260,6 +19406,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 200, { ok: true });
     }
     if (method === "POST" && path === "/api/auth/pairing") {
+      // A pairing code becomes a session, and a session proves a person. A
+      // bare local request while a bot works may be that bot's shell, so it
+      // may not mint one, exactly as it may not widen a level directly. The
+      // CLI that started this server presents its own secret (cliOwner).
+      if (widenRefused(auth) && !(auth.kind === "loopback" && auth.cliOwner)) return json(res, 409, widenNeedsPerson(workingBotNames()));
       const body = await readBody(req);
       // Authentication happened before the request body was read. A session
       // can be revoked while a slow client is still sending that body, so do
@@ -22691,142 +22842,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return res.end(bytes);
     }
 
-    // Download one local file only when this exact stored message grants it:
-    // a bot must render a Markdown link or carry a generated-image attachment,
-    // while a user message must carry the standalone composer tag. The bot
-    // branch derives conversation/workspace roots; the user branch is limited
-    // to Hattera's private attachment directory. This is deliberately not
-    // a general path reader.
-    m = path.match(/^\/api\/threads\/([\w-]+)\/messages\/([\w-]+)\/file$/);
-    const streamsMessageImage = Boolean(
-      m && method === "GET" && url.searchParams.get("preview") === "1",
-    );
-    if (m && (method === "POST" || streamsMessageImage)) {
-      if (method === "POST" && !String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) {
-        return json(res, 415, { error: "content-type must be application/json" });
-      }
-      const threadId = m[1]!;
-      const directBot = store.botByThread(threadId);
-      const group = directBot ? undefined : store.groupByThread(threadId);
-      if (!directBot && !group) return json(res, 404, { error: "no such conversation" });
-
-      const message = store.messagesFor(threadId).find((candidate) => candidate.id === m![2]);
-      if (!message) return json(res, 404, { error: "no such message" });
-      if (message.shared?.remote) return json(res, 403, { error: "A peer's text cannot grant access to files on this machine." });
-      if (message.kind !== "text" || (!message.text && !message.attachments?.length)) {
-        return json(res, 403, { error: "that message does not share this file" });
-      }
-      const messageText = message.text ?? "";
-      const body = method === "POST" ? await readBody(req) : null;
-      const rawReference = streamsMessageImage ? url.searchParams.get("ref") : null;
-      if (streamsMessageImage && (!rawReference || !/^\d+$/.test(rawReference))) {
-        return json(res, 400, { error: "ref must identify a rendered image" });
-      }
-      const href = method === "POST"
-        ? (typeof body.path === "string" ? body.path : "")
-        : messageImageTargetAt(messageText, Number(rawReference));
-      if (!href) return json(res, 400, { error: "path is required" });
-
-      let roots: string[];
-      let downloadName: string | undefined;
-      // A file the bot attached with attach_file lives in the private
-      // attachment store; the message itself is the grant, exactly as a
-      // user's attachment tag is for their own uploads.
-      const botAttachment = message.role === "bot"
-        ? message.attachments?.find((attachment) => attachment.path === href)
-        : undefined;
-      if (message.role === "user") {
-        downloadName = messageAttachmentName(messageText, href) ?? undefined;
-        if (!downloadName) {
-          return json(res, 403, { error: "that message does not share this file" });
-        }
-        roots = [ATTACHMENTS_DIR];
-      } else if (botAttachment) {
-        // Files and images alike: the stored message is the grant, so the
-        // mobile clients can fetch an attached image through this route too.
-        downloadName = botAttachment.kind === "file" ? botAttachment.name : undefined;
-        roots = [ATTACHMENTS_DIR];
-      } else {
-        if (!messageReferencesFile(messageText, href)) {
-          return json(res, 403, { error: "that bot message does not link to this file" });
-        }
-        const senderId = directBot?.id ?? message.from?.botId;
-        // The persisted bot-role message is the author record. Membership is
-        // intentionally not consulted: removing a bot must not break files it
-        // already shared in channel history.
-        if (!senderId) {
-          return json(res, 403, { error: "the file's bot author could not be verified" });
-        }
-        roots = messageFileRootsForThread(senderId, threadId);
-      }
-
-      // A link to a folder answers with its files; each one is then fetched
-      // by plain name under the same message grant and file checks.
-      const folderEntry = method === "POST" && body.entry !== undefined
-        ? messageFolderEntryName(body.entry)
-        : undefined;
-      if (folderEntry === null) return json(res, 400, { error: "entry must be one file name" });
-      let file: Awaited<ReturnType<typeof openMessageFile>>;
-      try {
-        file = folderEntry
-          ? await openMessageFolderEntry(href, folderEntry, roots)
-          : await openMessageFile(href, roots);
-      } catch (error) {
-        const code = (error as { code?: unknown } | null)?.code;
-        const status = (error as { status?: unknown } | null)?.status;
-        // A reply's file outside the conversation's folders, or gone, that
-        // its bot delivered with attach_file this turn: the stored copy is
-        // what the reply shows and saves, as a chat link's would be.
-        const name = message.role === "bot" && !botAttachment && !folderEntry && (code === "outside_workspace" || status === 404)
-          ? referencedFileName(href)
-          : null;
-        const copy = name ? deliveredCopy(store.messagesFor(threadId), message, name) : null;
-        if (copy) {
-          file = await openMessageFile(copy.path, [ATTACHMENTS_DIR]);
-          downloadName = copy.name;
-        } else {
-          // Only a client that asks for listings gets one; older clients keep the 400.
-          if (body?.listFolder !== true || folderEntry || code !== "directory") throw error;
-          const listing = await listMessageFolder(href, roots);
-          res.setHeader("x-openmausbot-folder", "1");
-          res.setHeader("cache-control", "private, no-store");
-          return json(res, 200, listing);
-        }
-      }
-      if ((streamsMessageImage || botAttachment?.kind === "image") && !file.mime.startsWith("image/")) {
-        await file.handle.close();
-        return json(res, 415, { error: "only images can be previewed here" });
-      }
-      res.writeHead(200, {
-        "content-type": file.mime,
-        "content-length": String(file.bytes),
-        ...(streamsMessageImage
-          ? { "content-disposition": "inline" }
-          : { "content-disposition": messageFileDisposition(messageFileDownloadName(downloadName, file.name)) }),
-        "cache-control": streamsMessageImage ? "private, max-age=3600" : "private, no-store",
-        "cdn-cache-control": "no-store",
-        "cloudflare-cdn-cache-control": "no-store",
-        pragma: "no-cache",
-        vary: "Authorization",
-        "x-content-type-options": "nosniff",
-        ...(streamsMessageImage
-          ? {
-              "cross-origin-resource-policy": "same-origin",
-              "referrer-policy": "no-referrer",
-            }
-          : {}),
-      });
-      if (file.bytes === 0) {
-        await file.handle.close();
-        return res.end();
-      }
-      const stream = file.handle.createReadStream({ start: 0, end: file.bytes - 1, autoClose: true });
-      stream.on("error", () => res.destroy());
-      res.on("close", () => stream.destroy());
-      stream.pipe(res);
-      return;
-    }
-
     // ── image attachments ────────────────────────────────────────────────
     // Pasted/dropped images are stored as files and referenced by path in
     // the prompt (<attached-image path="…"/>); this pair of routes is the
@@ -23455,6 +23470,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         brief: imported.brief,
         notes: imported.notes,
         presets: imported.presets ?? [],
+        // H-1: what the package suggests beyond persona, for one confirmation.
+        installId: imported.installId ?? null,
+        setup: imported.installId ? planImportSetup(importSetupDeps(), imported.installId) : null,
       });
     }
     m = path.match(/^\/api\/groups\/([\w-]+)\/setup$/);
@@ -24756,7 +24774,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         body.alwaysAllow.some((key: unknown) => typeof key === "string" && !(existingBot?.alwaysAllow ?? []).includes(key));
       if (((approvalChangeRequested && APPROVAL_RANK[requestedApprovalMode] > APPROVAL_RANK[currentApprovalMode]) || botWidensList) &&
         widenRefused(auth)) {
-        return json(res, 409, { error: WIDEN_NEEDS_PERSON });
+        return json(res, 409, widenNeedsPerson(workingBotNames()));
       }
       if (body.approvalMode !== undefined || body.autoApprove !== undefined) {
         patch.approvalMode = requestedApprovalMode;
@@ -26290,7 +26308,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const nextAllow = profile.alwaysAllow ?? [];
         const widensAllow = nextAllow.some((key) => !(current.alwaysAllow ?? []).includes(key));
         if ((widensMode || widensAllow) && widenRefused(auth)) {
-          return json(res, 409, { error: WIDEN_NEEDS_PERSON });
+          return json(res, 409, widenNeedsPerson(workingBotNames()));
         }
         const levelBefore = approvalModeFor(current);
         const task = store.refreshTaskPermissions(profile.id, m[2]);
@@ -26367,7 +26385,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const levelRank = { ask: 0, edits: 1, auto: 2, full: 3, custom: 4 } as const;
         if (levelRank[mode] > levelRank[approvalModeFor(current)] &&
           (widenRefused(auth) || (!provesPerson(auth, DESKTOP_MANAGED) && threadBusy(current.id, current.threadId)))) {
-          return json(res, 409, { error: WIDEN_NEEDS_PERSON });
+          const working = workingBotNames();
+          return json(res, 409, widenNeedsPerson(working.length ? working : [current.name]));
         }
         if (mode === "auto" && current.computer === "local" && approvalModeFor(current) !== "auto" && body.acknowledgeLocalAuto !== true) {
           return json(res, 400, { error: "Auto mode on this computer requires confirming the warning first (acknowledgeLocalAuto)" });

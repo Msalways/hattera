@@ -103,17 +103,31 @@ describe("BotListItem", () => {
     expect(markup).not.toContain("notice:");
   });
 
-  // A failed turn's row is stored as "error: …"; the preview reads like the
-  // chat row (src/lib/failed-turn.ts), not like a log line.
-  it("previews a failed turn without its error marker", () => {
+  // M7: a failed turn is not what the conversation says. The preview keeps
+  // the last real message; a small warning dot on the portrait says the last
+  // turn failed, with the chat row's plain line as its label.
+  it("previews the last real message after a failed turn, with a warning dot", () => {
     const markup = renderRow(bot({
       messages: [
         { id: "u1", role: "user", kind: "text", text: "check the site", at: 1 },
-        { id: "e1", role: "bot", kind: "activity", at: 2, tool: { name: "error: This computer isn't a place on your OMB Cloud: its bots run in the cloud.", ok: false } },
+        { id: "e1", role: "bot", kind: "activity", at: 2, tool: { name: "error: API Error: 529 Overloaded. This is a server-side issue, usually temporary.", ok: false } },
       ] as Bot["messages"],
     }));
-    expect(markup).toContain("This computer isn&#x27;t a place on your OMB Cloud: its bots run in the cloud.");
+    expect(markup).toContain(">check the site<");
+    expect(markup).not.toContain("API Error");
     expect(markup).not.toContain("error:");
+    expect(markup).toMatch(/data-testid="failed-dot"[^>]*aria-label="Last turn failed: The service is busy right now. Try again in a moment."/);
+  });
+
+  it("drops the warning dot once a later turn answers, and while the bot works again", () => {
+    const failed = [
+      { id: "u1", role: "user", kind: "text", text: "check the site", at: 1 },
+      { id: "e1", role: "bot", kind: "activity", at: 2, tool: { name: "error: rate limited", ok: false } },
+    ] as Bot["messages"];
+    const answered = renderRow(bot({ messages: [...failed, { id: "b2", role: "bot", kind: "text", text: "Done now.", at: 3 }] as Bot["messages"] }));
+    expect(answered).not.toContain("failed-dot");
+    expect(answered).toContain("Done now.");
+    expect(renderRow(bot({ busy: true, messages: failed }))).not.toContain("failed-dot");
   });
 
   // A turn can end on the approval card itself: Stop while it is open, or a

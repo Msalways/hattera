@@ -359,6 +359,18 @@ const seedSchema = z.object({
   if (total > SEED_MAX_BYTES) context.addIssue({ code: "custom", path: ["memory"], message: "is larger than 1 MB in total" });
 });
 
+/** A routing role id (server/routes/routing-roles.ts uses the same shape):
+ * the name of a role such as builder, never a model, engine or vendor. */
+export const PACKAGE_ROLE_PATTERN = /^[a-z][a-z0-9_-]{0,39}$/;
+/** A working folder a package may suggest: a relative path of plain
+ * segments, placed under a folder the person picks when they confirm. A
+ * file never names a place on this computer by itself. */
+export const PACKAGE_FOLDER_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9 ._-]{0,63}(?:\/[A-Za-z0-9_][A-Za-z0-9 ._-]{0,63}){0,7}$/;
+const packageFolder = requiredText(300).refine(
+  (value) => PACKAGE_FOLDER_PATTERN.test(value) && value.split("/").every((segment) => segment !== ".." && segment !== "." && !segment.endsWith(" ")),
+  { message: "must be a relative folder such as slices/app, without .. or a leading /" },
+);
+
 const agentSchema = z.object({
   key,
   name: oneLine(100),
@@ -368,6 +380,12 @@ const agentSchema = z.object({
   appearance: appearanceSchema,
   /** A suggestion only: every imported bot starts on Ask. */
   approval: z.enum(["ask", "auto"], { error: "must be ask or auto" }).optional(),
+  /** The routing role this bot serves (H-1). A suggestion only: the bot is
+   * bound after the person confirms the import's setup. */
+  role: z.string({ error: "must be text" }).regex(PACKAGE_ROLE_PATTERN, { message: "must be a role id such as builder" }).optional(),
+  /** A suggested working folder (H-1), relative to the folder the person
+   * picks when they confirm the import's setup. */
+  workingFolder: packageFolder.optional(),
   playbooks: z.array(key).max(40).optional(),
   skills: z.array(skillName).max(AGENT_MAX_SKILLS).optional(),
   connections: z.array(connKey).max(PACKAGE_MAX_CONNECTIONS).optional(),
@@ -830,10 +848,12 @@ export function downgradeToV1(document: PackageDocument):
   for (const preset of pkg.presets ?? []) dropped.push(`presets[${preset.key}]`);
   for (const connection of pkg.connections ?? []) dropped.push(`connections[${connection.key}]`);
   const agents = pkg.agents.map((agent) => {
-    const { approval, connections, seed, appearance, ...kept } = agent;
+    const { approval, connections, seed, appearance, role, workingFolder, ...kept } = agent;
     const { avatar, ...look } = appearance;
     if (avatar) dropped.push(`agents[${agent.key}].appearance.avatar`);
     if (approval !== undefined) dropped.push(`agents[${agent.key}].approval`);
+    if (role !== undefined) dropped.push(`agents[${agent.key}].role`);
+    if (workingFolder !== undefined) dropped.push(`agents[${agent.key}].workingFolder`);
     if (connections?.length) dropped.push(`agents[${agent.key}].connections`);
     if (seed) dropped.push(`agents[${agent.key}].seed`);
     return { ...kept, appearance: look };

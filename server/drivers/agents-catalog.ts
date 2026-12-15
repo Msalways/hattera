@@ -18,6 +18,13 @@ import { roomThreadTools } from "./room-thread-tools.ts";
 /** Which tools a turn is shown. The harness decides each of these when it
  * builds the integration (server/index.ts agentsIntegration); the server
  * still authenticates and scopes every call, so this is presentation only. */
+
+/** The brief's complexity, shared by route_preview and delegate (S1). */
+const COMPLEXITY_PROPERTY = {
+  type: "string",
+  enum: ["low", "medium", "high"],
+  description: "How hard the slice is. low: mechanical work (renames, formatting, small fixes); free and cheapest models first. medium (the default): the role's default tier. high: design, debugging or wide changes; opens the role's high-risk tiers and ranks the top tier first. Set it on every delegate.",
+} as const;
 export interface CatalogProfile {
   /** A standing process outside any turn: peer tools and polling only. */
   externalRuntime: boolean;
@@ -392,7 +399,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
   {
     name: "route_preview",
     description:
-      "The ranked model candidates for one slice, before you delegate it: by tier, best first, each with a short id, its cost, context window, image input, quota headroom and account letter. Give the role the slice serves, or a bot_id that serves exactly one role. Read it, then call delegate: with no selection it takes rank 1; any other pick, or a tier above the role's default, needs a one-line reason.",
+      "The ranked model candidates for one slice, before you delegate it: the top ones by tier, best first, each with a short id, its cost (free when it costs nothing), context window, image input, tool calls, reasoning, quota headroom, account letter, and notes (verified, this role's past runs on it as passed/failed); then how many more rank below and how many are excluded, by reason. Pass the same complexity you will give delegate. Give the role the slice serves, or a bot_id that serves exactly one role. Read it, then call delegate: with no selection it takes rank 1; any other pick, or a tier above the role's default, needs a one-line reason.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -407,6 +414,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
           properties: {
             tier: { type: "string", description: "Only this tier's candidates." },
             high_risk: { type: "boolean", description: "Auth, money, migrations or concurrency: opens the role's high-risk tiers." },
+            complexity: COMPLEXITY_PROPERTY,
           },
         },
       },
@@ -449,10 +457,11 @@ const toolDefinitions = (externalRuntime: boolean) => [
         },
         tier: { type: "string", description: "Optional: route within this tier of the role." },
         high_risk: { type: "boolean", description: "Auth, money, migrations or concurrency: opens the role's high-risk tiers." },
+        complexity: COMPLEXITY_PROPERTY,
         effort: { type: "string", description: "Optional reasoning effort the engine supports." },
         reason: { type: "string", description: "One line on why, when you pick other than the top candidate or above the role's default tier; stored with the route." },
         related_run: { type: "string", description: "The run id of another role's run on the same slice (for a verifier, the builder's run), so the role's diversity rule applies." },
-        previous_run: { type: "string", description: "The run id of a failed run this one redoes, after you re-split or sharpened its brief. A tier above the role's default on its first failure needs a reason saying why a better brief is not enough." },
+        previous_run: { type: "string", description: "The run id of a failed run this one redoes, after you re-split or sharpened its brief. When the worker reported failed, the redo runs one tier above the failed run's, with that failure as its reason. Otherwise a tier above the role's default on its first failure needs a reason saying why a better brief is not enough." },
       },
       required: ["title", "brief"],
     },

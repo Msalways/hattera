@@ -1,7 +1,8 @@
-import { ClipboardList } from "lucide-react";
+import { ClipboardList, Layers } from "lucide-react";
 
 import { t } from "@/lib/i18n";
 import type { Message } from "@/state/store";
+import { QUIET_LINE } from "./EventLine";
 
 /** The work digest as one quiet chip under a reply: how many tool calls the
  * turn made and how many files it changed, with the full digest text as the
@@ -23,7 +24,7 @@ export function DigestChip({ message }: { message: Message }) {
     <div className="flex justify-start" data-testid="digest-chip">
       <span
         title={message.text ?? t("chat.digestTitle")}
-        className="ui-chip max-w-[min(480px,100%)] border border-hairline/40 bg-panel text-ink-secondary"
+        className="ui-chip max-w-[min(480px,100%)] text-ink-secondary"
       >
         <ClipboardList size={12} />
         <span className="truncate">{label}</span>
@@ -32,14 +33,20 @@ export function DigestChip({ message }: { message: Message }) {
   );
 }
 
-/** Context changes are visible even when ordinary tool chips are hidden. */
-export function CompactionChip({ message }: { message: Message }) {
+/** Context changes are visible even when ordinary tool chips are hidden:
+ * one quiet line (UI-13) that opens to the summary the bot kept. */
+export function CompactionChip({ message, botName }: { message: Message; botName?: string }) {
   if (!message.compaction) return null;
   return (
-    <details className="max-w-[600px] rounded-xl border border-hairline/40 bg-panel px-3 py-2 text-[12px] text-ink-secondary" data-testid="compaction-chip">
-      <summary className="cursor-pointer font-medium">{t("chat.compactionTitle")}</summary>
-      <p className="mt-2">{t("chat.compactionHint")}</p>
-      <p className="mt-2 whitespace-pre-wrap break-words">{message.compaction.summary}</p>
+    <details className="group/event w-full max-w-[600px] text-[13px]" data-testid="compaction-chip">
+      <summary className={QUIET_LINE}>
+        <Layers size={13} aria-hidden="true" className="shrink-0" />
+        <span className="min-w-0">{botName ? t("eventLine.compacted", { name: botName }) : t("chat.compactionTitle")}</span>
+      </summary>
+      <div className="mb-1.5 ms-8 mt-1 text-[12px] text-ink-secondary">
+        <p>{t("chat.compactionHint")}</p>
+        <p className="mt-2 whitespace-pre-wrap break-words">{message.compaction.summary}</p>
+      </div>
     </details>
   );
 }

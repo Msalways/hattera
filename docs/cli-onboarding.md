@@ -25,11 +25,21 @@ The setup wizard uses Clack. Use ↑/↓ and Enter to select an option. Plain te
 3. Choose a model and save. An API connection asks permission to send a short test message, which the provider may charge for. Native CLI setup confirms sign-in; it does not test the chosen model with a message. Model access is checked when you send one.
 4. Optionally connect a phone, or choose **Skip for now**. Your AI setup is already saved before this step.
 
-The workspace then starts and opens its local address in a browser on this computer. On SSH or a computer without a graphical desktop, open the printed address using an appropriate connection instead. Automatic browser opening only uses the local address; `--no-open` disables it.
+The workspace then starts and opens its local address in a browser on this computer, signed in (see **Signing in this browser** below). On SSH or a computer without a graphical desktop, open the printed address using an appropriate connection instead. Automatic browser opening only uses the local address; `--no-open` disables it and prints the sign-in link in the terminal instead.
 
 Keep the terminal open while using your bots. This runs a foreground server, not an installed background service. Ctrl-C stops the server without deleting saved work; closing the browser alone does not stop it. Bots keep working only while the computer and server are running.
 
 Codex and Claude Code support agent tools. API-key connections currently support chat only. A ChatGPT or Claude subscription does not include separately billed API usage. Changing the saved default affects **new bots only**; existing bots and conversations keep their settings.
+
+## Signing in this browser
+
+While any bot is working, Hattera accepts a raised permission level (a bot's or a room's chip, **Approve for me everywhere**) only from a request that proves a person made it: a signed-in browser, a paired device, or the desktop app. A request that merely comes from this computer proves nothing, because a working bot's shell runs on this computer too and can send the same request a browser does.
+
+So when the server starts, the terminal signs this computer's browser in with a one-time link: `hattera` opens it for you, and `hattera serve` (or `--no-open`) prints it. The link works once, within a minute, and only when a browser opens it from the server's own page; it then leaves the browser with the same session cookie a paired browser gets, kept for 30 days of use. For a new link, press Enter in the terminal where the server runs, or run `hattera open` in another terminal while no bot is working. The link is shown only in a terminal, never written into a log that the output was redirected to. Settings → Remote access lists signed-in browsers, with **Sign out**.
+
+`--no-pair` is about phones only: browser sign-in is separate and always offered.
+
+What this protects against, and what it does not: a bot cannot get a sign-in link through the serving terminal, which it cannot read, and `hattera open` (a request a bot could also make) answers only while no bot is working, when a plain local request may already change levels. A program that acts as your account outside Hattera, for example by reading a browser's cookie files or editing the data folder, is not something approval levels can stop.
 
 ## Optional phone access
 
@@ -62,6 +72,7 @@ The examples below assume a global install; prefix them with `npx` otherwise.
 | `hattera --local` | Ignore saved remote access for this launch; keep the saved choice for next time. |
 | `hattera --no-pair` | Suppress phone setup prompts and pairing invitations. This does **not** turn off saved remote access; use `--local` for that. |
 | `hattera pair` | Create another phone invitation while the configured workspace and HTTPS connection are running. |
+| `hattera open` | Sign this computer's browser in to the running server with a one-time link (`--no-open` prints it). Only while no bot is working; otherwise press Enter in the server's terminal. |
 | `hattera sessions` | List paired devices; `hattera sessions revoke ID` signs one out. |
 | `hattera serve` | Start without onboarding prompts or automatic browser opening; specify remote-access flags explicitly for a service. |
 | `hattera login` | Sign in to an Hattera account for `--tunnel`; this does not sign in to an AI provider or start the tunnel. |

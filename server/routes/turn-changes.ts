@@ -1,0 +1,98 @@
+// The Changes tab (SV-04). Contracts in shared/api/changes.ts.
+//
+// GET  /api/threads/:t/changes                    kept turns, newest first
+// GET  /api/threads/:t/changes/:turn/diff?path=   one file's unified diff
+// POST /api/threads/:t/changes/:turn/undo         body { path? }
+//
+// Undo restores a file from the turn's pre-turn snapshot only while the file
+// is still exactly what the turn left; otherwise it refuses with code
+// "changed_since" and touches nothing. A whole turn is checked file by file
+// before any file is restored. Every undo is logged in the thread. All three
+// are admin scope (not listed in server/request-auth.ts CLIENT_ALLOW): a
+// diff shows file contents and Undo writes files.
+import type { ChangesResponse, ChangesUntracked, FileDiffResponse, UndoResponse } from "../../shared/api/changes.ts";
+import type { TurnFileChange } from "../../shared/wire.ts";
+import type { RestoreOutcome, TurnFileStat } from "../checkpoints.ts";
+import type { KeptTurn, TurnChanges } from "../turn-changes.ts";
+import { PASS, type RouteHandler } from "./table.ts";
+
+export interface TurnChangesRouteDeps {
+  /** Whether the thread's folder is a project folder snapshots cover; null
+   * when no bot or room owns the thread. */
+  folderStatus(threadId: string): { tracked: true; folder: string } | { tracked: false; reason: ChangesUntracked } | null;
+  turns: TurnChanges;
+  diff(turn: KeptTurn, path: string): Promise<{ diff: string; truncated: boolean; binary: boolean } | null>;
+  check(turn: KeptTurn, paths: readonly string[]): Promise<Map<string, "same" | "changed"> | null>;
+  restore(turn: KeptTurn, path: string): Promise<RestoreOutcome>;
+  /** A line in the thread saying what was undone. */
+  logUndo(threadId: string, turn: KeptTurn, paths: readonly string[]): void;
+}
+
+export function turnFileChanges(files: readonly TurnFileStat[]): TurnFileChange[] {
+  // Every listed file is one the snapshot kept both ends of, so each can be undone.
+  return files.map((file) => ({ ...file, undoable: true }));
+}
+
+const CHANGED_SINCE = "changed since; open in Changes";
+
+export function createTurnChangesRoutes(deps: TurnChangesRouteDeps): RouteHandler {
+  return async ({ req, res, url, path, method, json, readBody }) => {
+    let m = path.match(/^\/api\/threads\/([\w-]+)\/changes$/);
+    if (m && method === "GET") {
+      const status = deps.folderStatus(m[1]!);
+      if (!status) return json(res, 404, { error: "no such conversation" });
+      const answer: ChangesResponse = status.tracked
+        ? { tracked: true, folder: status.folder, turns: deps.turns.list(m[1]!).map((turn) => ({ turnId: turn.turnId, at: turn.at, files: turnFileChanges(turn.files) })) }
+        : { tracked: false, reason: status.reason, turns: [] };
+      res.setHeader("cache-control", "private, no-store");
+      return json(res, 200, answer);
+    }
+
+    m = path.match(/^\/api\/threads\/([\w-]+)\/changes\/([\w-]+)\/(diff|undo)$/);
+    if (!m) return PASS;
+    const [, threadId, turnId, action] = m as unknown as [string, string, string, "diff" | "undo"];
+    if (!deps.folderStatus(threadId)) return json(res, 404, { error: "no such conversation" });
+    const turn = deps.turns.find(threadId, turnId);
+    if (!turn) return json(res, 404, { error: "that turn's changes are no longer kept", code: "turn_gone" });
+
+    if (action === "diff" && method === "GET") {
+      const file = url.searchParams.get("path") ?? "";
+      if (!turn.files.some((listed) => listed.path === file)) return json(res, 404, { error: "that turn did not change this file" });
+      const diff = await deps.diff(turn, file);
+      if (!diff) return json(res, 503, { error: "the snapshot for this folder is not available" });
+      const answer: FileDiffResponse = { path: file, ...diff };
+      res.setHeader("cache-control", "private, no-store");
+      return json(res, 200, answer);
+    }
+
+    if (action === "undo" && method === "POST") {
+      const body = await readBody(req);
+      const one = typeof body?.path === "string" ? body.path : undefined;
+      if (one !== undefined && !turn.files.some((listed) => listed.path === one)) {
+        return json(res, 404, { error: "that turn did not change this file" });
+      }
+      const paths = one !== undefined ? [one] : turn.files.map((file) => file.path);
+      const checked = await deps.check(turn, paths);
+      if (!checked) return json(res, 503, { error: "the snapshot for this folder is not available" });
+      const changed = paths.filter((file) => checked.get(file) !== "same");
+      if (changed.length) return json(res, 409, { error: CHANGED_SINCE, code: "changed_since", changed });
+      const restored: string[] = [];
+      for (const file of paths) {
+        const outcome = await deps.restore(turn, file);
+        if (outcome.status === "restored") restored.push(file);
+        else if (outcome.status === "changed") {
+          // Changed between the check and this file's turn in the queue.
+          if (restored.length) deps.logUndo(threadId, turn, restored);
+          return json(res, 409, { error: CHANGED_SINCE, code: "changed_since", changed: [file], restored });
+        } else {
+          if (restored.length) deps.logUndo(threadId, turn, restored);
+          return json(res, 503, { error: outcome.reason, restored });
+        }
+      }
+      deps.logUndo(threadId, turn, restored);
+      const answer: UndoResponse = { restored };
+      return json(res, 200, answer);
+    }
+    return PASS;
+  };
+}

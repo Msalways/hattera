@@ -115,6 +115,10 @@ export function RoutingReportSettings() {
                 rows={report.runsByRoleTier.map((row) => [roleName(row.roleId), tierName(row.tier), row.runs, row.succeeded, row.failed, row.other])} />
             </Section>
             <Section title={t("settings.routing.report.premium", { tier: report.premiumTier ?? t("settings.routing.report.unknown") })}>
+              <p data-report-premium-share="">{t(report.premiumShare.target === null ? "settings.routing.report.premiumShareNoTarget" : "settings.routing.report.premiumShare", {
+                premium: report.premiumShare.premiumRuns, runs: report.premiumShare.runs, share: percent(report.premiumShare.share),
+                target: percent(report.premiumShare.target),
+              })}</p>
               <Table name="premium" head={[t("settings.routing.runs.role"), t("settings.routing.report.selection"), t("settings.routing.runs.reason"), t("settings.routing.report.outcome")]}
                 rows={report.premiumRuns.map((run) => [roleName(run.roleId), selection(run.selection), run.reason ?? t("settings.routing.report.noReason"), outcome(run)])} />
             </Section>

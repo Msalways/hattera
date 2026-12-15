@@ -1,4 +1,4 @@
-import { Monitor } from "lucide-react";
+import { PanelRight } from "lucide-react";
 import { api, openNotificationTarget, openThread } from "@/state/store";
 import { BotAvatar } from "../Avatar";
 import { stateForBot } from "@/lib/mascot";
@@ -6,13 +6,11 @@ import { ChatErrorBanner, ChatNotice } from "../ChatErrorBanner";
 import { ChatFindBar } from "../ChatFindBar";
 import { RenameTitle } from "../RenameTitle";
 import { BotActivityPicker } from "../TaskPicker";
-import { ModelPicker } from "../ModelPicker";
-import { ChatUsageEntry } from "../ChatUsageDetails";
 import { LiveCallChip } from "../LiveCallPill";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
-import { CHATHEAD_PILL, ChatHeaderMenu, HeaderChips, PinnedBanner, chiefOfStaffBadge } from "./ChatHeaderParts";
-import { NextRequestStrip } from "./ChatStrips";
+import { CHATHEAD_PILL, ChatHeaderMenu, PinnedBanner, chiefOfStaffBadge } from "./ChatHeaderParts";
+import { ChatFullAccessBanner } from "./FullAccessBanner";
 import type { ChatViewController } from "./useChatViewController";
 
 export function renderChatViewHeader(s: ChatViewController) {
@@ -124,27 +122,38 @@ export function renderChatViewHeader(s: ChatViewController) {
         // buttons clear the 26px overlay while the rest of the layout stays.
         style={controlsShiftStyle}
       >
-        {/* Stop lives once, in the composer beside the message box (QW-7). */}
-        <HeaderChips>
-        {!remoteClient && <ModelPicker key={bot.threadId} bot={bot} threadId={bot.threadId} />}
-        <ChatUsageEntry bot={bot} instances={state.instances} />
-        {/* below md the sidebar (and its Live call pill) is hidden */}
+        {/* Stop lives once, in the composer beside the message box (QW-7).
+            Model, permission mode and context sit by the message box too
+            (UI-12): the header keeps the bot's face, name and badge, the
+            panel button and More. A Live call shows here only while one runs. */}
         <LiveCallChip currentBotId={bot.id} onOpen={(botId, threadId) => openThread(dispatch, { botId, threadId }, state, showThreads)} />
+        {/* The right panel: Details, Library, Computer (UI-11), on the tab
+            it last showed. */}
         <button
+          type="button"
           data-tour="computer"
-          onClick={() => dispatch({ type: "toggleComputer" })}
+          data-chathead-panel
+          onClick={() => dispatch({ type: "togglePanel" })}
+          aria-pressed={state.computerOpen}
           className={cn(
             "rounded-md p-1.5 hover:bg-raised",
-            state.computerOpen ? "text-accent" : "text-ink-secondary hover:text-ink",
+            state.computerOpen ? "text-accent-text" : "text-ink-secondary hover:text-ink",
           )}
-          title={t("chat.computer")}
+          title={t("panel.toggle")}
+          aria-label={t("panel.toggle")}
         >
-          <Monitor size={18} />
+          <PanelRight size={18} />
         </button>
-        </HeaderChips>
         {/* Keep threads reachable even when the sidebar is collapsed.
             Less frequent actions share one menu. */}
-        <ChatHeaderMenu key={`menu:${bot.threadId}`} bot={bot} messages={messages} findOpen={findOpen} onFind={() => setFindOpen((open) => !open)} />
+        <ChatHeaderMenu
+          key={`menu:${bot.threadId}`}
+          bot={bot}
+          messages={messages}
+          findOpen={findOpen}
+          onFind={() => setFindOpen((open) => !open)}
+          onRoute={advanced && !remoteClient ? () => dispatch({ type: "togglePanel", open: true, tab: "details" }) : undefined}
+        />
       </div>
       </div>
     </div>
@@ -153,15 +162,14 @@ export function renderChatViewHeader(s: ChatViewController) {
 
 export function renderChatViewBanners(s: ChatViewController) {
   const {
-    bot, state, dispatch, showThreads, remoteClient, advanced, findOpen, setFindOpen, messages,
+    bot, state, dispatch, showThreads, remoteClient, findOpen, setFindOpen, messages,
     routineExecution, resultsThreadId, canOpenResults,
   } = s;
   return (
     <>
       <BotActivityPicker bot={bot} />
-      {/* Diagnostic strip: Advanced only. Simple mode never shows the routing
-          internals (server, account profile, raw model id). */}
-      {advanced && !remoteClient && <NextRequestStrip bot={bot} />}
+      {/* Full access says so, with one way back (UI-12). */}
+      <ChatFullAccessBanner bot={bot} />
       {routineExecution && <div className="mx-5 mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-hairline/40 bg-inset px-3 py-2 text-[11.5px] text-ink-secondary">
         <span className="min-w-0 flex-1 truncate">{t("routines.executionDetails", { name: routineExecution.routineName })}</span>
         {canOpenResults && resultsThreadId && <button type="button" onClick={() => openNotificationTarget(dispatch, { botId: bot.id, threadId: resultsThreadId }, state, showThreads)} className="rounded px-2 py-1 text-accent hover:bg-raised">{t("routines.results.back")}</button>}

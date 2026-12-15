@@ -288,6 +288,7 @@ export function askSelectionProblem(selection: { instanceId: string; model: stri
   const label = leadLabel({ instanceId: selection.instanceId, model: selection.model, variant: "" });
   const entry = pool.entries.find((candidate) => sameEntry(candidate, selection));
   if (!entry) return `${label} is no longer in the model pool`;
+  if (entry.status === "offered") return `${label} is not in the model pool: the owner has not admitted it yet`;
   if (entry.status !== "in_pool") return `${label} was removed from the pool by the owner`;
   if (!entry.available) return `${label} cannot run now (${entry.unavailableReason ?? "unavailable"})`;
   return null;

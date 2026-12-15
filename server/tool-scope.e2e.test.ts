@@ -152,6 +152,11 @@ it("refuses selection changes during direct and room turns and requires a truste
     const current = { allow: ["native:*"] };
     expect((await api("PATCH", `/api/bots/${bot.id}`, { toolScope: current })).status).toBe(200);
     expect((await api("PATCH", `/api/bots/${idle.id}`, { toolScope: { allow: [] } })).status).toBe(200);
+    // The person's session is paired while nothing works: once a bot does, a
+    // bare local request may not mint a pairing code.
+    const opened = await api("POST", "/api/auth/pairing", { scopes: ["client", "admin"] });
+    expect(opened.status, JSON.stringify(opened.body)).toBe(200);
+    const person = (await api("POST", "/api/auth/pair", { code: opened.body.code, label: "Fixture owner" })).body;
     await control(["send", "--bot", bot.id, "--text", "Stay active."]); await dump();
     expect((await api("PATCH", `/api/bots/${bot.id}`, { toolScope: { allow: [] } }, { origin: url })).status).toBe(409);
     expect((await api("PATCH", `/api/bots/${bot.id}`, { toolScope: current })).status).toBe(200);
@@ -159,8 +164,6 @@ it("refuses selection changes during direct and room turns and requires a truste
     // An Origin header is no trusted path: a bot's shell can send one. A
     // signed-in (paired) session proves the person and may widen (fbe5fbb9).
     expect((await api("PATCH", `/api/bots/${idle.id}`, { toolScope: { allow: ["native:read"] } }, { origin: url })).status).toBe(409);
-    const opened = await api("POST", "/api/auth/pairing", { scopes: ["client", "admin"] });
-    const person = (await api("POST", "/api/auth/pair", { code: opened.body.code, label: "Fixture owner" })).body;
     expect((await api("PATCH", `/api/bots/${idle.id}`, { toolScope: { allow: ["native:read"] } }, { authorization: `Bearer ${person.token}` })).status).toBe(200);
     expect((await api("PATCH", `/api/bots/${idle.id}`, { toolScope: { allow: [] } })).status).toBe(200);
     await control(["interrupt", "--bot", bot.id]); await control(["wait", "--bot", bot.id, "--timeout", "30"]);

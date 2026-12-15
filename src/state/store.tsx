@@ -2,6 +2,7 @@
 // it dispatches typed commands over HTTP and folds the one SSE event
 // stream from the harness server into local state. The reducer stays
 // pure; everything async lives in the wrapped dispatch + SSE fold.
+import { DEFAULT_PANEL_TAB, type PanelTab } from "@/lib/right-panel";
 import {
   createContext,
   useCallback,
@@ -16,7 +17,7 @@ import {
 import { flushSync } from "react-dom";
 import type { LiveCallState, ServerFrame, SteerQueueReason, TaskClosedBy, TaskOpenedBy, WireBot, WireGroup, WireMessage, WireTask } from "../../shared/wire";
 import { DATA_ROUTES, type DataSheet, type DataTable } from "../../shared/data-surface";
-import type { ModelVariantOption, RuntimeEvent } from "../../shared/runtime-events";
+import { fromProviderClient, type ModelVariantOption, type RuntimeEvent } from "../../shared/runtime-events";
 import { foldLiveTurn, parseFrameCursor, THOUGHTS_MAX, thoughtsOf, type LiveCursor, type LiveTurn, type ThoughtRecord } from "@/lib/live-turn";
 import type { MausMotion } from "@/lib/mascot";
 import { approvalModeFor, type ApprovalMode } from "../../shared/approval-mode";
@@ -42,12 +43,13 @@ import { useShowThreads } from "@/lib/thread-preferences";
 import { speaker } from "@/lib/tts";
 import { roleProfilePatch, type BotRole } from "@/lib/bot-roles";
 import { t } from "@/lib/i18n";
+import { errorText } from "@/lib/widen-refusal";
 import { botStatePatch, createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
 import { useChatErrorClear } from "./chat-error";
 import { createAppStore, fixedSource, StateSourceContext, StoreActionsContext, type StoreActions } from "./app-store";
 import { createGapRefetch } from "./gap-refetch";
 import { createServerCache, ServerCacheContext } from "./server-cache";
-import { presenceFromList, withPresence, withToolEvent } from "./live-v2";
+import { presenceFromList, withPresence, withToolEvent, withTurnChanges, type PanelFileFocus, type TurnChangesFrame } from "./live-v2";
 import { api, ApiError, ContractError, request } from "@/lib/api";
 import { botRoutes, type MessagePage } from "../../shared/api/bots";
 import { configRoutes } from "../../shared/api/config";
@@ -362,6 +364,13 @@ export interface AppState {
   /** Structured tool events per thread (SV-02), newest last, bounded
    * (live-v2.ts). Display-only; the transcript keeps the rows. */
   toolEvents: Record<string, ToolEvent[]>;
+  /** The file a chat card asked the Library tab to show, highlighted (UI-18). */
+  libraryFocus: PanelFileFocus | null;
+  /** The file an edit line asked the Changes tab to show (SV-04). */
+  changesFocus: PanelFileFocus | null;
+  /** turn.changes frames per thread, newest last, bounded (live-v2.ts):
+   * the Changes tab reads its list again when one arrives. */
+  turnChanges: Record<string, TurnChangesFrame[]>;
   /** What only the owner can do now (UI-07), newest first, from
    * GET /api/needs-you; null until it has answered (needs-you.ts). */
   needsYou: NeedsYouList;
@@ -398,7 +407,10 @@ export interface AppState {
   newBotOpen: boolean;
   /** Creation continues even when the role picker is dismissed. */
   botCreationPending: boolean;
+  /** The right panel beside a bot's conversation (UI-11). Named for the
+   * Computer panel it grew from; `panelTab` says which tab shows. */
   computerOpen: boolean;
+  panelTab: PanelTab;
   /** the per-thread event inspector (runtime stream + native protocol tee) */
   inspectorOpen: boolean;
   activityOpen: boolean;
@@ -569,6 +581,9 @@ export type Action =
   | { type: "needsYouHydrated"; items: NeedsYouItem[] }
   | { type: "needsYouClosed"; itemId: string }
   | { type: "toolEvent"; threadId: string; event: ToolEvent }
+  | { type: "turnChanges"; frame: TurnChangesFrame }
+  /** Open the right panel on one file: Library or Changes. */
+  | { type: "focusPanelFile"; tab: "library" | "changes"; threadId: string; path: string; snapshotId?: string }
   | {
       type: "hydrate";
       bots: Bot[];
@@ -736,7 +751,10 @@ export type Action =
   | { type: "togglePlugins"; open?: boolean; surface?: "apps" | "mcp" }
   | { type: "toggleTriggers"; open?: boolean }
   | { type: "toggleNewBot"; open?: boolean }
+  /** Open (or close) the right panel on its Computer tab. */
   | { type: "toggleComputer"; open?: boolean }
+  /** Open, close or toggle the right panel; a tab opens it on that tab. */
+  | { type: "togglePanel"; open?: boolean; tab?: PanelTab }
   | { type: "openDataResult"; botId: string; cardId: string }
   | { type: "dataResultFocusConsumed"; requestId: number }
   | { type: "toggleInspector"; open?: boolean }
@@ -1230,6 +1248,13 @@ export function reducer(state: AppState, action: Action): AppState {
     }
     case "toolEvent":
       return { ...state, toolEvents: withToolEvent(state.toolEvents, action.threadId, action.event) };
+    case "turnChanges":
+      return { ...state, turnChanges: withTurnChanges(state.turnChanges, action.frame) };
+    case "focusPanelFile": {
+      const focus: PanelFileFocus = { threadId: action.threadId, path: action.path, at: Date.now(), ...(action.snapshotId ? { snapshotId: action.snapshotId } : {}) };
+      const opened = reducer(state, { type: "togglePanel", open: true, tab: action.tab });
+      return action.tab === "library" ? { ...opened, libraryFocus: focus } : { ...opened, changesFocus: focus };
+    }
     case "needsYouHydrated": {
       const needsYou = needsYouFromList(state.needsYou, action.items);
       return needsYou === state.needsYou ? state : { ...state, needsYou };
@@ -1718,11 +1743,14 @@ export function reducer(state: AppState, action: Action): AppState {
     case "dataResultFocusConsumed":
       return state.dataResultFocus?.requestId === action.requestId
         ? { ...state, dataResultFocus: { ...state.dataResultFocus, consumed: true } } : state;
-    case "toggleComputer": {
+    case "toggleComputer":
+      return reducer(state, { type: "togglePanel", open: action.open ?? !state.computerOpen, tab: "computer" });
+    case "togglePanel": {
       const open = action.open ?? !state.computerOpen;
       return {
         ...state,
         computerOpen: open,
+        panelTab: open && action.tab ? action.tab : state.panelTab,
         settingsOpen: open ? false : state.settingsOpen,
         inspectorOpen: open ? false : state.inspectorOpen,
         activityOpen: open ? false : state.activityOpen,
@@ -2135,6 +2163,9 @@ export const initialState: AppState = {
   thoughts: {},
   presence: {},
   toolEvents: {},
+  libraryFocus: null,
+  changesFocus: null,
+  turnChanges: {},
   needsYou: null,
   backgroundThreadEvents: {},
   loadingOlder: {},
@@ -2164,6 +2195,7 @@ export const initialState: AppState = {
   newBotOpen: false,
   botCreationPending: false,
   computerOpen: false,
+  panelTab: DEFAULT_PANEL_TAB,
   inspectorOpen: false,
   activityOpen: false,
   appSettingsOpen: false,
@@ -2458,6 +2490,9 @@ export function liveTurnFrameActionFor(event: RuntimeEvent, lastEventId: string 
 }
 
 export function liveTurnFrameAction(event: RuntimeEvent, cursor?: LiveCursor): Action | null {
+  // An engine's own API-error text is stored as a failed-turn row, never
+  // drawn as a reply, so it does not stream as one either.
+  if (event.type === "content.delta" && fromProviderClient(event)) return null;
   return event.type === "content.delta" ||
     event.type === "turn.started" ||
     event.type === "turn.completed" ||
@@ -2551,7 +2586,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           rawDispatch({ type: "botPatched", bot: withTaskWrites({ ...bot, ...optimisticOverlay }) });
         },
         onError: (error) => {
-          rawDispatch({ type: "error", message: error.message });
+          rawDispatch({ type: "error", message: errorText(error) });
         },
       }),
     [],
@@ -2570,7 +2605,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const olderPagesInFlight = new Set<string>();
     let creatingBot = false;
     const showError = (e: unknown) => {
-      rawDispatch({ type: "error", message: e instanceof Error ? e.message : String(e) });
+      rawDispatch({ type: "error", message: errorText(e) });
     };
     /** Where a card action's message lives, and the card on it. A card asked
      * inside a room belongs to the room's list, never to one member's. */
@@ -2640,7 +2675,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             });
           } catch (error) {
             if (mode !== undefined && live) {
-              setLevelChangeNotice(threadId, { status: "failed", requested: mode, error: error instanceof Error ? error.message : String(error), at: Date.now() });
+              setLevelChangeNotice(threadId, { status: "failed", requested: mode, error: errorText(error), at: Date.now() });
             }
             throw error;
           }
@@ -3629,9 +3664,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (!frame.open) rawDispatch({ type: "needsYouClosed", itemId: frame.itemId });
           void needsYouList();
           break;
-        // No view reads these yet: each lands with the resource it names
-        // (SV-04 turn changes, runs after P2-07 and P2-11).
         case "turn.changes":
+          rawDispatch({ type: "turnChanges", frame });
+          break;
+        // No view reads these yet: each lands with the resource it names
+        // (runs after P2-07 and P2-11).
         case "run.changed":
         case "thread.changed":
         case "card.changed":

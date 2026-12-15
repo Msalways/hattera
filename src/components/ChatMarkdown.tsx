@@ -12,7 +12,7 @@
 // exception: fenced blocks and inline spans pin dir="ltr" and isolate
 // themselves, so a snippet never reorders and never scrambles the RTL
 // sentence holding it.
-import { createContext, memo, use, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { createContext, memo, use, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { HighlighterCore } from "shiki/core";
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -34,6 +34,7 @@ import { repairMarkdownTables } from "../lib/markdown-tables";
 import { TRANSCRIPT_WINDOW_SIZE } from "../lib/transcript-window";
 import { windowsPathDestinations } from "../../shared/markdown-windows-paths";
 import { githubRefFromProps, remarkGithubRefs } from "@/lib/github-refs";
+import { SPOILER_ATTRIBUTE, remarkSpoilers } from "@/lib/spoilers";
 import { GITHUB_REF_ICONS, LinkHoverCard } from "@/components/LinkHoverCard";
 import { looksLikeThreadRefUrl, parseThreadRefUrl, resolveThreadRefAddress, remarkThreadRefs } from "../lib/thread-refs";
 import { MarkdownImagePreview, MessageFolderFiles, OutsideWorkspaceFile, saveFailureText, useLocalFileSave, type MessageAttachmentContext } from "./AttachmentPreview";
@@ -752,11 +753,10 @@ export function markdownImageOpenUrl(src: string): string | undefined {
   }
 }
 
-// Spoiler spans: GFM parses ~~text~~ to <del>; in bot messages that content
-// is usually a spoiler (answers, plot points, surprises), not a deletion —
-// hide it behind a tap-to-reveal chip instead of striking it through.
-// Display only: the stored markdown, exports, and the model's own context
-// all keep the raw ~~text~~.
+// Spoiler spans, written ||text|| (lib/spoilers): hidden behind a
+// tap-to-reveal chip. ~~text~~ is GFM strikethrough and is drawn struck
+// through. Display only: the stored markdown, exports, and the model's own
+// context all keep the raw text.
 function Spoiler({ children }: { children?: ReactNode }) {
   const [revealed, setRevealed] = useState(false);
   if (!revealed) {
@@ -770,8 +770,8 @@ function Spoiler({ children }: { children?: ReactNode }) {
         </span>
         <button
           type="button"
-          aria-label="Reveal spoiler"
-          title="Reveal spoiler"
+          aria-label={t("chat.spoiler.show")}
+          title={t("chat.spoiler.show")}
           onClick={() => setRevealed(true)}
           className="absolute inset-0 rounded bg-raised/90"
         />
@@ -783,12 +783,12 @@ function Spoiler({ children }: { children?: ReactNode }) {
       {children}
       <button
         type="button"
-        aria-label="Hide spoiler"
-        title="Hide spoiler"
+        aria-label={t("chat.spoiler.hide")}
+        title={t("chat.spoiler.hide")}
         onClick={() => setRevealed(false)}
         className="ms-1 rounded px-0.5 text-[11px] text-ink-secondary hover:text-ink"
       >
-        Hide
+        {t("chat.spoiler.hideShort")}
       </button>
     </span>
   );
@@ -1053,6 +1053,26 @@ function MarkdownLink({ href, children, ...rest }: { href?: string; children?: R
     const copy = delivered && Object.hasOwn(delivered, fileName(localPath)) ? delivered[fileName(localPath)] : undefined;
     return <LocalFileLink filePath={copy ?? localPath} name={copy ? fileName(localPath) : undefined} message={message}>{children}</LocalFileLink>;
   }
+  // a footnote reference or its back link: stay on the page, scroll the
+  // target into view without touching the address (the app routes on it)
+  if (href?.startsWith("#")) {
+    return (
+      <a
+        href={href}
+        dir="auto"
+        aria-label={typeof props["aria-label"] === "string" ? props["aria-label"] : undefined}
+        aria-describedby={typeof props["aria-describedby"] === "string" ? props["aria-describedby"] : undefined}
+        id={typeof props.id === "string" ? props.id : undefined}
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById(decodeURIComponent(href.slice(1)))?.scrollIntoView({ block: "nearest" });
+        }}
+        className={LINK_CLASS}
+      >
+        {children}
+      </a>
+    );
+  }
   if (!href || !/^https?:\/\//i.test(href)) {
     return (
       <a href={href} target="_blank" rel="noreferrer" dir="auto" className={LINK_CLASS}>
@@ -1104,6 +1124,7 @@ const MARKDOWN_COMPONENTS: Components = {
     // SAFETY: react-markdown hands hast data-* attributes through as string props
     const link = threadLinkFromProps(props as Record<string, unknown>);
     if (link) return <ThreadLink target={link.target} ambiguous={link.ambiguous}>{props.children}</ThreadLink>;
+    if (SPOILER_ATTRIBUTE in props) return <Spoiler>{props.children}</Spoiler>;
     const { node: _node, children, ...rest } = props;
     return <span {...rest}>{children}</span>;
   },
@@ -1152,10 +1173,16 @@ const MARKDOWN_COMPONENTS: Components = {
     );
   },
   del({ children }: { children?: ReactNode }) {
-    return <Spoiler>{children}</Spoiler>;
+    return <del className="text-ink-secondary">{children}</del>;
   },
   hr() {
     return <hr className="border-hairline/40" />;
+  },
+  // GFM footnotes: a quiet list under the reply, not a second heading
+  section({ node: _node, children, ...rest }) {
+    const props = rest as Record<string, unknown>;
+    if (props["data-footnotes"] === undefined) return <section>{children}</section>;
+    return <section data-footnotes className="mt-3 border-t border-hairline/30 pt-2 text-[13px] text-ink-secondary">{children}</section>;
   },
 };
 
@@ -1205,12 +1232,23 @@ function ChatMarkdownComponent({ text, message, mentionPeers = NO_MENTION_PEERS,
     };
   }, [needsMath]);
   const mathPlugin = needsMath && katexReady ? katexPlugin : null;
+  // Footnote ids are per message: two replies with a [^1] each must not
+  // share an id, or a reference would jump to the other reply's note.
+  const noteScope = useId().replace(/[^\w-]/g, "");
+  const remarkRehypeOptions = useMemo(() => ({
+    clobberPrefix: `note-${noteScope}-`,
+    footnoteLabel: t("chat.footnotes"),
+    footnoteLabelTagName: "span",
+    footnoteLabelProperties: { className: ["sr-only"] },
+    footnoteBackLabel: (index: number) => t("chat.footnoteBack", { n: index + 1 }),
+  }), [noteScope]);
   return (
     <MessageScopeContext.Provider value={{ message, imageOffsets, threads, currentBotId, delivered }}>
       <div className="chat-md min-w-0 [&>*+*]:mt-2">
         <Markdown
-          remarkPlugins={[remarkGfm, remarkMath, remarkWindowsPathDestinations, unwrapLinkedImages, remarkGithubRefs, [remarkMentions, { peers: mentionPeers, everyone }], remarkThreadRefs(threads, currentBotId)]}
+          remarkPlugins={[remarkGfm, remarkMath, remarkWindowsPathDestinations, unwrapLinkedImages, remarkGithubRefs, remarkSpoilers, [remarkMentions, { peers: mentionPeers, everyone }], remarkThreadRefs(threads, currentBotId)]}
           rehypePlugins={mathPlugin ? [mathPlugin] : []}
+          remarkRehypeOptions={remarkRehypeOptions}
           urlTransform={chatUrlTransform}
           components={portable ? PORTABLE_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS}
         >

@@ -101,6 +101,10 @@ describe("setting a room's level over HTTP", () => {
   it("widens only for a person: never from a bot's shell while bots work", () => {
     expect(checkRoomApprovalChange({ ...ok, widenRefused: true, next: "auto" })).toMatchObject({ ok: false, status: 409 });
     expect(checkRoomApprovalChange({ ...ok, working: true, provesPerson: false, next: "auto" })).toMatchObject({ ok: false, status: 409 });
+    // The refusal names who is working and how to sign this browser in.
+    const named = checkRoomApprovalChange({ ...ok, working: true, provesPerson: false, workingBots: ["Lumen"], next: "auto" });
+    expect(named).toMatchObject({ ok: false, status: 409, code: "widen_needs_person", workingBots: ["Lumen"] });
+    expect(!named.ok && named.error).toMatch(/^Lumen is working, and this browser is not signed in/);
     // Lowering stays open.
     expect(checkRoomApprovalChange({ ...ok, group: { approvalMode: "auto" }, widenRefused: true, next: "ask" })).toEqual({ ok: true, mode: "ask" });
   });

@@ -46,9 +46,15 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       },
       {
         id: "jump-bot",
-        description: "Jump to bot 1–9 in the roster",
+        description: "Jump to bot 1–9 in the roster (side panel closed)",
         macKeys: ["⌘", "1–9"],
         winKeys: ["Ctrl", "1–9"],
+      },
+      {
+        id: "panel-tab",
+        description: "Pick a side panel tab while the panel is open: Details, Library, Computer",
+        macKeys: ["⌘", "1–3"],
+        winKeys: ["Ctrl", "1–3"],
       },
       {
         id: "switch-bot",
@@ -84,6 +90,12 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
         description: "Edit last message (when composer is empty)",
         macKeys: ["↑"],
         winKeys: ["↑"],
+      },
+      {
+        id: "stop-turn",
+        description: "Stop the bot while it works (in the message box)",
+        macKeys: ["Esc"],
+        winKeys: ["Esc"],
       },
       {
         id: "close-panel",

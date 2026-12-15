@@ -18,7 +18,7 @@ import { useLiveMedia } from "@/lib/live-call-media";
 import { liveBadgeFor } from "../LiveCallPill";
 import { BotThreadList } from "./BotThreadList";
 import { type BotRowProps, useVisibleMessages } from "./botRow";
-import { openBotContextMenu, preview } from "./shared";
+import { lastTurnFailure, openBotContextMenu, preview } from "./shared";
 
 export const BotListItem = memo(function BotListItem(props: BotRowProps) {
   const { bot, selected, deleting, mascotMotion, reveal, pendingQueued, instances, liveCall, density, quiet, query, dispatch, onMenu } = props;
@@ -76,6 +76,8 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
   // quiet rows drop the last-message preview but keep a line that reports
   // something happening now; an idle bot is just its name
   const statusLine = deleting || working || waiting || teammateWait || queued;
+  // the last turn failed: a small warning dot, never the error as the preview
+  const failure = working || waiting || teammateWait || queued ? null : lastTurnFailure(bot, visible, instances);
   const body = (
     <>
       {/* flex, not inline: an inline wrapper adds a baseline gap under the
@@ -109,6 +111,8 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
           className={cn("absolute -right-0.5 -bottom-0.5 rounded-full border-2 border-panel bg-warning", iconOnly ? "size-3" : "size-2.5")} />}
         {teammateWait && <span data-testid="teammate-wait-dot" role="status" aria-label={t("sidebar.preview.waitingOnTeammate")} title={t("sidebar.preview.waitingOnTeammate")}
           className={cn("absolute -right-0.5 -bottom-0.5 rounded-full border-2 border-panel bg-accent", iconOnly ? "size-3" : "size-2.5")} />}
+        {failure && <span data-testid="failed-dot" role="img" aria-label={failure} title={failure}
+          className={cn("absolute -right-0.5 -bottom-0.5 rounded-full border-2 border-panel bg-danger", iconOnly ? "size-3" : "size-2.5")} />}
         {!teammateWait && !waiting && !working && queued && <span data-testid="queued-dot" role="status" aria-label={t("task.queued")} title={t("task.queued")}
           className={cn("absolute -right-0.5 -bottom-0.5 rounded-full border-2 border-panel bg-ink-secondary", iconOnly ? "size-3" : "size-2.5")} />}
         {bot.chiefOfStaff && iconOnly && (

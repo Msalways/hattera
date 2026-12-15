@@ -60,6 +60,14 @@ describe("the routing report on a fixture with 30 runs", () => {
     expect(all.overrides.overridden).toHaveLength(6);
   });
 
+  it("shows the share of delegated runs on the premium tier beside the owner's target; recalibration is not built (S1)", () => {
+    expect(computeRoutingReport(records, fixture.usage, given()).premiumShare).toEqual({ target: null, premiumRuns: 6, runs: 30, share: 0.2, recalibration: "not-built" });
+    const report = computeRoutingReport({ ...records, premiumTargetShare: 0.1 }, fixture.usage, given());
+    expect(report.premiumShare).toMatchObject({ target: 0.1, share: 0.2 });
+    expect(computeRoutingReport(records, fixture.usage, { since: WINDOW.until + 1, until: WINDOW.until + 2, sinceSource: "given" }).premiumShare)
+      .toEqual({ target: null, premiumRuns: 0, runs: 0, share: null, recalibration: "not-built" });
+  });
+
   it("a lead named by the caller replaces the lead role's bots", () => {
     const report = computeRoutingReport(records, fixture.usage, given(), { leadBots: ["loose-bot"] });
     expect(report.leadBots).toEqual(["loose-bot"]);

@@ -5,7 +5,7 @@
 // driver does not declare stays null rather than taking a default.
 import type { ProviderAdapter } from "../contracts.ts";
 import { readyToRun, signedOut, type DefaultSelectionContext, type SelectableInstance } from "../default-model-selection.ts";
-import { APPROVAL_MODES, supportsApprovalMode } from "../../shared/approval-mode.ts";
+import { APPROVAL_MODES, perCallEnforcement, supportsApprovalMode } from "../../shared/approval-mode.ts";
 import type { EngineCapability, EngineState } from "../../shared/routing.ts";
 import { TOOL_SCOPE_SUPPORT } from "../../shared/tool-scope-support.ts";
 
@@ -56,10 +56,11 @@ export function engineCapability(engine: SelectableInstance, declared: DeclaredC
     sessionModelSwitch: nullable(declared?.sessionModelSwitch),
     effortLevels: declared?.effortLevels ? [...declared.effortLevels] : null,
     variants: nullable(declared?.modelVariants),
-    // Both tables below are keyed by driver kind; they describe a live
-    // driver's behaviour, so an instance without one has neither.
+    // The tables below are keyed by driver kind; they describe a live
+    // driver's behaviour, so an instance without one has none of them.
     toolScopeSupport: live ? toolScopeSupportOf(engine.driverKind) : null,
     approvalModes: live ? APPROVAL_MODES.filter((mode) => supportsApprovalMode(engine.driverKind, mode)) : null,
+    perCallEnforcement: live ? perCallEnforcement(engine.driverKind) : null,
     images: nullable(declared?.images),
     contextWindow: contextWindowOf(engine),
     agentsMcp: nullable(declared?.agentsMcp),

@@ -2,10 +2,10 @@ import { track } from "@/lib/analytics";
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { ArrowUp, BookOpen, Clock, Mic, Paperclip, Sparkles, Square, Target, Users, X } from "lucide-react";
 import { useStore, visibleMessages, currentTaskBot, type Bot, type Group, type Message } from "@/state/store";
+import { sendAwaitingTurn } from "@/lib/turn-tail";
 import { cn } from "@/lib/cn";
 import { useMenuMotion } from "./MenuMotion";
 import { activeLocale, t } from "@/lib/i18n";
-import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { useAdvancedMode } from "@/lib/interface-mode";
 import { imeComposing, sendKeyLabel, sendsMessage, useSendKey } from "@/lib/send-key";
 import {
@@ -30,16 +30,16 @@ import {
 import { BotAvatar } from "./Avatar";
 import { ComposerMenuRow } from "./ComposerMenuRow";
 import { MentionTextarea } from "./MentionTextarea";
+import { MESSAGE_BOX_ATTRIBUTE } from "@/lib/message-box-focus";
 import { ComposerAttachments, pathForFile } from "./ComposerAttachments";
 import { splitTranscriptCitations, type CitationAttachment } from "@/lib/citations";
-import { LocalComputerAutoWarning } from "./LocalComputerAutoWarning";
 import { PlaceChip } from "./PlaceChip";
-import { FullAccessWarning } from "./FullAccessWarning";
-import { ApprovalModeSelector } from "./ApprovalModeSelector";
+import { ThreadModeControl } from "./ThreadModeControl";
 import { RoomApprovalControl } from "./group-view/RoomApproval";
 import { ApprovalLevelNotice } from "./ApprovalLevelNotice";
-import { CommandAllowlistDialog } from "./CommandAllowlistDialog";
-import { approvalModeFor, type ApprovalMode } from "../../shared/approval-mode";
+import { ModelPicker } from "./ModelPicker";
+import { ChatUsageEntry } from "./ChatUsageDetails";
+import { approvalModeFor } from "../../shared/approval-mode";
 import {
   appendPastedText,
   handoffAttachmentImagePreview,
@@ -130,7 +130,6 @@ export function Composer({
   const bot = profile ? currentTaskBot(profile) : undefined;
   const locked = setupLocked || Boolean(bot?.awaitingThreadSnapshot);
   const { state, dispatch } = useStore();
-  const ownerOrAdmin = useOwnerOrAdmin();
   const { threads, currentBotId } = useThreadRefs();
   const { capabilities } = useDesktopCapabilities();
   // Simple leaves where a conversation works to its bot's Works on (Auto by
@@ -148,9 +147,12 @@ export function Composer({
   const groupBusyBotId = currentGroupTask?.busyBotId ?? (currentGroupTask?.working ? group?.busyBotId : (group?.threadId === threadId ? group?.busyBotId : null));
   const groupWorking = group ? openTaskWorking(group) : false;
   const busy = group ? Boolean(groupWorking || groupBusyBotId) : Boolean(bot?.busy);
+  // A message just sent is a turn on its way: Stop shows now, not when the
+  // server's busy frame lands (C4).
+  const starting = !group && !busy && Boolean(bot) && sendAwaitingTurn(visibleMessages(bot!));
   // Stop is the chat's one Stop (QW-7): it also ends hand-offs a bot is
   // still waiting on, as the header's Stop did.
-  const stoppable = busy || Boolean(!group && bot?.waitingForTeammates);
+  const stoppable = busy || starting || Boolean(!group && bot?.waitingForTeammates);
   // an engine with a live session takes a message INTO the running turn;
   // for those the composer never locks — the server steers instead of 409.
   // A room steers through its busy speaker's engine, mirroring how the
@@ -457,10 +459,24 @@ export function Composer({
     Boolean(approval),
   );
   const [steering, setSteering] = useState(false);
+  // A Stop pressed while the turn is still starting has nothing to stop yet;
+  // it is kept and sent the moment the turn runs (C4).
+  const [stopWhenStarted, setStopWhenStarted] = useState(false);
   const interruptTurn = () => {
+    if (starting) {
+      setStopWhenStarted(true);
+      return;
+    }
     if (group) dispatch({ type: "interruptGroup", groupId: group.id, threadId });
     else if (bot) dispatch({ type: "interrupt", botId: bot.id, threadId });
   };
+  useEffect(() => {
+    if (!stopWhenStarted) return;
+    if (busy && bot) {
+      setStopWhenStarted(false);
+      dispatch({ type: "interrupt", botId: bot.id, threadId });
+    } else if (!starting) setStopWhenStarted(false);
+  }, [stopWhenStarted, busy, starting, bot, dispatch, threadId]);
   const queueHeadId = queuedMessages[0]?.queueId;
   const steerQueued = () => {
     if (!queueHeadId) return;
@@ -538,19 +554,12 @@ export function Composer({
     return () => window.clearTimeout(timeout);
   }, [busy, pendingCount, steering]);
   const fileInput = useRef<HTMLInputElement>(null);
-  const [approvalWarning, setApprovalWarning] = useState<{
-    mode: "auto" | "full";
-    botId: string;
-    threadId: string;
-  } | null>(null);
   const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
-  const [commandAllowlistTarget, setCommandAllowlistTarget] = useState<{ botId: string; botName: string; threadId: string } | null>(null);
   // Approval mode belongs to one bot; a room has several, each with its own.
   const modeBot = group ? undefined : bot;
   const approvalEngine = modeBot
     ? state.instances.find((instance) => instance.instanceId === modeBot.modelSelection.instanceId)
     : undefined;
-  const trustedThreadAccess = Boolean(!remoteClient && window.ogb?.approvals && capabilities.host.packaged);
   const uploadImage = useCallback(async (file: File): Promise<Attachment | null> => {
     const optimistic = optimisticImageAttachment(file);
     if (!optimistic) return null;
@@ -594,26 +603,22 @@ export function Composer({
     // continue in the draft without another click
     refocusInput();
   };
-  const setApprovalMode = (mode: ApprovalMode) => {
-    if (!modeBot || mode === approvalModeFor(modeBot)) return;
-    // Full and Custom are the trusted desktop grant and wait for the bot to
-    // be idle; Ask, Edits and Auto reach the running turn (or apply after
-    // this step) and say which in the notice under the composer.
-    if (modeBot.busy && (mode === "full" || mode === "custom")) return;
-    if ((mode === "full" || mode === "custom") && !trustedThreadAccess) return;
-    if (mode === "full") {
-      setApprovalWarning({ mode, botId: modeBot.id, threadId: modeBot.threadId });
-      return;
-    }
-    // Safe Auto still needs its dedicated warning when it can drive the host.
-    if (mode === "auto" && modeBot.computer === "local") {
-      setApprovalWarning({ mode: "auto", botId: modeBot.id, threadId: modeBot.threadId });
-      return;
-    }
-    dispatch({ type: "updateTask", botId: modeBot.id, threadId: modeBot.threadId, patch: { approvalMode: mode } });
-  };
-
   const hasContent = Boolean(effectiveText.trim()) || attachments.length > 0;
+  // In the send slot Stop is the accent button Send is; beside Send it is quiet.
+  const stopButton = (slot: boolean) => (
+    <button
+      type="button"
+      onClick={interruptTurn}
+      aria-label={t("chat.stopTurn")}
+      title={t("chat.stopHint")}
+      className={cn(
+        "flex size-8 shrink-0 items-center justify-center rounded-full",
+        slot ? "bg-accent text-white hover:brightness-110" : "text-ink-secondary hover:bg-raised hover:text-ink",
+      )}
+    >
+      <Square size={slot ? 12 : 14} className="fill-current" />
+    </button>
+  );
   const retryFailedSend = (failed: FailedComposerSend) => {
     const failedMode = failed.channelMode ?? "chat";
     if (failed.requestText.includes("<attached-image ") && !imageTargetsSupport(failed.requestText, failedMode)) {
@@ -661,7 +666,7 @@ export function Composer({
     // The viewed Data result travels as its own field of the send, never in
     // the words: only for this bot's own thread, and never ahead of an
     // opening command the server parses first.
-    const dataContext = dataContextFor(body, state.computerOpen ? state.dataView : null, !group && bot ? { botId: bot.id, threadId } : undefined);
+    const dataContext = dataContextFor(body, state.computerOpen && state.panelTab === "computer" ? state.dataView : null, !group && bot ? { botId: bot.id, threadId } : undefined);
     const sentDraft: ComposerDraftSnapshot = {
       draftId,
       revision: draftRevision(draftId),
@@ -1015,19 +1020,17 @@ export function Composer({
             data-composer-backdrop
             className="pointer-events-none absolute -left-5 -right-5 -bottom-3 top-1/2 bg-app"
           />
-        {/* One row while it fits: chips, editor, mic. The editor is the only
-            child that can shrink, so in a narrow column (a bot's settings open
-            beside the chat, a small window) it collapsed to a few pixels and
-            its placeholder stacked one letter per line, while the auto-grow
-            made the box tall to fit them. Below the container width where the
-            chips and the placeholder cannot share a line, the editor takes a
-            full line of its own above the chips instead. */}
-        <div data-tour="composer" className="@container/composer relative z-[1] rounded-3xl bg-composer px-2 py-1.5 ring-1 ring-composer-ring">
+        {/* The editor has a full row of its own, above a footer with the
+            chips and the actions, at every width. Sharing one row with the
+            chips squeezed the text into whatever the chips left over: a
+            narrow column on a wide window, one letter per line in a narrow
+            one. */}
+        <div data-tour="composer" className="relative z-[1] rounded-3xl bg-composer px-2 py-1.5 ring-1 ring-composer-ring">
         {replyTo && <ComposerReplyStrip message={replyTo} fallbackName={bot?.name} onClear={onClearReply} />}
         {modeBot && approvalEngine && !remoteClient && (
           <ApprovalLevelNotice threadId={modeBot.threadId} busy={Boolean(modeBot.busy)} savedMode={approvalModeFor(modeBot)} />
         )}
-        <div data-composer-row className="flex items-end gap-1 @max-[30rem]/composer:flex-wrap">
+        <div data-composer-row className="flex flex-col gap-1">
           <input
             ref={fileInput}
             type="file"
@@ -1039,77 +1042,9 @@ export function Composer({
               e.target.value = "";
             }}
           />
-          {!locked && (
-            <div className="flex flex-wrap items-center gap-1">
-              <button
-                type="button"
-                onClick={() => fileInput.current?.click()}
-                aria-label={t("composer.attach")}
-                title={t("composer.attach")}
-                className="flex size-8 shrink-0 items-center justify-center rounded-full text-ink-secondary hover:bg-control hover:text-ink"
-              >
-                <Paperclip size={17} />
-              </button>
-              {group && !group.dm && (
-                <button
-                  type="button"
-                  aria-pressed={effectiveChannelMode === "goal"}
-                  aria-label={t("composer.goal.aria")}
-                  title={t("composer.goal.title")}
-                  onClick={() => {
-                    markDraftEdited(draftId);
-                    if (typedGoalText !== null) {
-                      const nextCaret = Math.max(0, caret - (text.length - typedGoalText.length));
-                      editText(typedGoalText);
-                      setCaret(nextCaret);
-                      setChannelMode("chat");
-                      requestAnimationFrame(() => {
-                        inputRef.current?.focus();
-                        inputRef.current?.setSelectionRange(nextCaret, nextCaret);
-                      });
-                      return;
-                    }
-                    setChannelMode((current) => current === "goal" ? "chat" : "goal");
-                  }}
-                  className={cn(
-                    "flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-[13px] transition-colors",
-                    effectiveChannelMode === "goal"
-                      ? "border-accent/35 bg-accent/10 text-accent"
-                      : "border-hairline/20 bg-transparent text-ink-secondary hover:bg-raised hover:text-ink",
-                  )}
-                >
-                  <Target size={14} aria-hidden="true" />
-                  {effectiveChannelMode === "goal" ? "/goal" : t("composer.goal.chip")}
-                </button>
-              )}
-              {modeBot && approvalEngine && !remoteClient && (
-                <ApprovalModeSelector
-                  approvalMode={modeBot.approvalMode}
-                  autoApprove={modeBot.autoApprove}
-                  providerName={approvalEngine.displayName}
-                  botName={modeBot.name}
-                  driverKind={approvalEngine.driverKind}
-                  onSelect={setApprovalMode}
-                  busy={Boolean(modeBot.busy)}
-                  trustedModesAvailable={trustedThreadAccess}
-                  onManageCommandAllowlist={ownerOrAdmin === true ? () => setCommandAllowlistTarget({ botId: modeBot.id, botName: modeBot.name, threadId: modeBot.threadId }) : undefined}
-                />
-              )}
-              {/* A room's own level (SV-08): one chip for every member. */}
-              {group && !group.dm && <RoomApprovalControl group={group} />}
-              {modeBot && !remoteClient && advanced && (
-                <PlaceChip
-                  bot={modeBot}
-                  task={composerTask}
-                  live={Boolean(modeBot.busy)}
-                  disabled={Boolean(modeBot.busy)}
-                  onPin={(surface) => dispatch({ type: "updateTask", botId: modeBot.id, threadId: modeBot.threadId, patch: { surface } })}
-                />
-              )}
-            </div>
-          )}
           <MentionTextarea
-          wrapperClassName="@max-[30rem]/composer:order-first @max-[30rem]/composer:basis-full"
+          wrapperClassName="w-full"
+          {...{ [MESSAGE_BOX_ATTRIBUTE]: "" }}
           inputRef={inputRef}
           peers={group ? members ?? [] : state.bots.filter((member) => member.id !== bot?.id)}
           everyone={Boolean(group && !group.dm)}
@@ -1196,7 +1131,17 @@ export function Composer({
               }
               send();
             }
-            if (e.key === "Escape" && recording) setRecording(false);
+            if (e.key === "Escape" && recording) {
+              setRecording(false);
+              return;
+            }
+            // Esc stops a running turn, once the box's own uses of Esc above
+            // (pickers, reply target, dictation) have had their turn. The
+            // draft stays. Claimed, so a window-level Esc does not also act.
+            if (e.key === "Escape" && stoppable && !locked && !e.defaultPrevented) {
+              e.preventDefault();
+              interruptTurn();
+            }
           }}
           // an upload in flight must not disable the box: a disabled element
           // drops keyboard focus and never gets it back, so the writer had to
@@ -1232,23 +1177,90 @@ export function Composer({
                       })
                   : t("composer.placeholder.bot", { name: bot?.name ?? "" })
           }
+          // the placeholder stays short; what Enter does now is the tooltip (C6)
+          title={busy && !approval && !locked
+            ? canSteer
+              ? pendingCount > 0
+                ? t("composer.busyHint.steerQueued", { name: busyName, key: sendLabel })
+                : t("composer.busyHint.steer", { name: busyName, key: sendLabel })
+              : group
+                ? t("composer.busyHint.queueGroup", { name: busyName, key: sendLabel })
+                : t("composer.busyHint.queue", { name: busyName })
+            : undefined}
           aria-label={t("composer.placeholder.bot", { name: group ? group.name : (bot?.name ?? "") })}
-            className="block max-h-[9rem] min-h-6 w-full resize-none overflow-y-auto bg-transparent px-1 py-1 text-[15px] leading-6 placeholder:text-ink-secondary focus:outline-none"
+            className="block max-h-[max(9rem,40vh)] min-h-6 w-full resize-none overflow-y-auto bg-transparent px-1 py-1 text-[15px] leading-6 placeholder:text-ink-secondary focus:outline-none"
           />
-          <div data-composer-actions className="flex items-center gap-1 @max-[30rem]/composer:ml-auto">
+          <div data-composer-footer className="flex items-end gap-1">
+          {!locked && (
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onClick={() => fileInput.current?.click()}
+                aria-label={t("composer.attach")}
+                title={t("composer.attach")}
+                className="flex size-8 shrink-0 items-center justify-center rounded-full text-ink-secondary hover:bg-control hover:text-ink"
+              >
+                <Paperclip size={17} />
+              </button>
+              {group && !group.dm && (
+                <button
+                  type="button"
+                  aria-pressed={effectiveChannelMode === "goal"}
+                  aria-label={t("composer.goal.aria")}
+                  title={t("composer.goal.title")}
+                  onClick={() => {
+                    markDraftEdited(draftId);
+                    if (typedGoalText !== null) {
+                      const nextCaret = Math.max(0, caret - (text.length - typedGoalText.length));
+                      editText(typedGoalText);
+                      setCaret(nextCaret);
+                      setChannelMode("chat");
+                      requestAnimationFrame(() => {
+                        inputRef.current?.focus();
+                        inputRef.current?.setSelectionRange(nextCaret, nextCaret);
+                      });
+                      return;
+                    }
+                    setChannelMode((current) => current === "goal" ? "chat" : "goal");
+                  }}
+                  className={cn(
+                    "flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-[13px] transition-colors",
+                    effectiveChannelMode === "goal"
+                      ? "border-accent/35 bg-accent/10 text-accent"
+                      : "border-hairline/20 bg-transparent text-ink-secondary hover:bg-raised hover:text-ink",
+                  )}
+                >
+                  <Target size={14} aria-hidden="true" />
+                  {effectiveChannelMode === "goal" ? "/goal" : t("composer.goal.chip")}
+                </button>
+              )}
+              {modeBot && <ThreadModeControl bot={modeBot} />}
+              {/* Model and context sit with the mode, by the message box
+                  (UI-12). A room's members each run their own model. */}
+              {modeBot && !remoteClient && (
+                <ModelPicker key={modeBot.threadId} bot={modeBot} threadId={modeBot.threadId} menuDirection="up" />
+              )}
+              {modeBot && <ChatUsageEntry bot={modeBot} instances={state.instances} compact onOpenDetails={() => dispatch({ type: "togglePanel", open: true, tab: "details" })} />}
+              {/* A room's own level (SV-08): one chip for every member. */}
+              {group && !group.dm && <RoomApprovalControl group={group} />}
+              {modeBot && !remoteClient && advanced && (
+                <PlaceChip
+                  bot={modeBot}
+                  task={composerTask}
+                  live={Boolean(modeBot.busy)}
+                  disabled={Boolean(modeBot.busy)}
+                  onPin={(surface) => dispatch({ type: "updateTask", botId: modeBot.id, threadId: modeBot.threadId, patch: { surface } })}
+                />
+              )}
+            </div>
+          )}
+          <div data-composer-actions className="ms-auto flex items-center gap-1">
           {/* Stop stays a stop. Stop-then-steer is named beside the queued
-              message above, where its effect is visible before activation. */}
-          {stoppable && !locked && (
-          <button
-            onClick={interruptTurn}
-            aria-label={t("chat.stopTurn")}
-            className="flex size-8 shrink-0 items-center justify-center rounded-full text-ink-secondary hover:bg-raised hover:text-ink"
-            title={t("chat.stop")}
-          >
-            <Square size={14} className="fill-current" />
-          </button>
-        )}
-        {!locked && !busy && !hasContent && capabilities.dictation.available && (
+              message above, where its effect is visible before activation.
+              With text in the box Send keeps the slot and Stop sits just
+              before it, quiet; otherwise Stop is the slot (below). */}
+          {stoppable && !locked && hasContent && stopButton(false)}
+        {!locked && !busy && !starting && !hasContent && capabilities.dictation.available && (
           <button
             onClick={toggleMic}
             aria-label={recording ? t("composer.dictation.stop") : t("composer.dictation.start")}
@@ -1265,8 +1277,9 @@ export function Composer({
         )}
         {/* Calling the bot lives here, beside dictation, rather than in the
             chat header: it is another way to talk to it. Rooms keep their
-            group call button in the room header. */}
-        {bot && !group && <CallButton bot={bot} placement="composer" />}
+            group call button in the room header. Like dictation it makes way
+            for Send once there is something to send. */}
+        {bot && !group && !hasContent && <CallButton bot={bot} placement="composer" />}
         {hasContent && !locked && (
           <button
             onClick={send}
@@ -1295,44 +1308,14 @@ export function Composer({
             {busy && !canSteer ? <Clock size={15} /> : <ArrowUp size={17} />}
           </button>
           )}
+          {stoppable && !locked && !hasContent && stopButton(true)}
+          </div>
           </div>
         </div>
         </div>
         </div>
       </div>
       <div className="pointer-events-auto">
-      {commandAllowlistTarget && <CommandAllowlistDialog
-        key={`${commandAllowlistTarget.botId}:${commandAllowlistTarget.threadId}`}
-        {...commandAllowlistTarget}
-        onClose={() => setCommandAllowlistTarget(null)}
-      />}
-      <FullAccessWarning
-        open={approvalWarning?.mode === "full"}
-        scope="thread"
-        onCancel={() => setApprovalWarning(null)}
-        onConfirm={() => {
-          const target = approvalWarning;
-          setApprovalWarning(null);
-          if (target?.mode !== "full" || !trustedThreadAccess) return;
-          dispatch({ type: "updateTask", botId: target.botId, threadId: target.threadId,
-            patch: { approvalMode: "full", confirmFullAccess: true } });
-        }}
-      />
-      <LocalComputerAutoWarning
-        open={approvalWarning?.mode === "auto"}
-        onCancel={() => setApprovalWarning(null)}
-        onConfirm={() => {
-          if (approvalWarning?.mode === "auto") {
-            dispatch({
-              type: "updateTask",
-              botId: approvalWarning.botId,
-              threadId: approvalWarning.threadId,
-              patch: { approvalMode: "auto", acknowledgeLocalAuto: true },
-            });
-          }
-          setApprovalWarning(null);
-        }}
-      />
       </div>
     </div>
   );

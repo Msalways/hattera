@@ -21,7 +21,7 @@
 // the same on headroom.
 import type { SelectableInstance } from "../default-model-selection.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
-import { modelPriceOf, type EngineCapability, type ModelPrice, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
+import { modelAuthOf, modelPriceOf, type EngineCapability, type ModelAuth, type ModelPrice, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 
 // ── Inputs ──────────────────────────────────────────────────────────────
 
@@ -65,16 +65,45 @@ export interface ModelFacts {
   contextWindow: number | null;
   /** A run has acknowledged this model (P1-06's engine-reported actual). */
   verified: boolean;
+  /** Whether the model needs a key or sign-in (ModelAuth); null when the
+   * engine's own sign-in covers it. */
+  auth?: ModelAuth | null;
+  /** Per-model facts from the shared model catalog (models.dev), null when
+   * it does not know the model: it calls tools, it reasons, it reads
+   * images. The catalog keeps only tool-calling models, so tools is true
+   * or unknown. */
+  tools?: boolean | null;
+  reasoning?: boolean | null;
+  images?: boolean | null;
 }
+
+/** What the shared model catalog says about one model of a vendor. */
+export interface CatalogModelFacts {
+  tools: boolean;
+  reasoning: boolean;
+  images: boolean;
+}
+
+/** Looks a model up in the shared model catalog by its vendor (a catalog
+ * provider id) and its id there; undefined when the catalog lacks it. */
+export type CatalogLookup = (vendor: string, model: string) => CatalogModelFacts | undefined;
 
 /** Model facts read from the engines' catalogs. `verified` says which
  * entries a run has acknowledged; none until a caller knows. */
-export function catalogModelFacts(engines: readonly SelectableInstance[], verified: (key: PoolKey) => boolean = () => false): (key: PoolKey) => ModelFacts | null {
+export function catalogModelFacts(engines: readonly SelectableInstance[], verified: (key: PoolKey) => boolean = () => false, lookup?: CatalogLookup): (key: PoolKey) => ModelFacts | null {
   const byId = new Map(engines.map((engine) => [engine.instanceId, engine]));
   return (key) => {
     const option = byId.get(key.instanceId)?.models.options.find((candidate) => candidate.id === key.model);
     if (!option) return null;
-    return { price: modelPriceOf(option.price), contextWindow: option.contextWindow ?? null, verified: verified(key) };
+    // The catalog keys a model by its vendor's own id: an engine id of the
+    // form `vendor/model` drops the vendor part. Nothing is guessed: no
+    // vendor, no lookup.
+    const vendor = option.vendor?.trim();
+    const known = vendor && lookup ? lookup(vendor, option.id.startsWith(`${vendor}/`) ? option.id.slice(vendor.length + 1) : option.id) : undefined;
+    return {
+      price: modelPriceOf(option.price), contextWindow: option.contextWindow ?? null, verified: verified(key), auth: modelAuthOf(option.auth),
+      tools: known ? known.tools : null, reasoning: known ? known.reasoning : null, images: known ? known.images : null,
+    };
   };
 }
 
@@ -83,12 +112,24 @@ export interface RouterWorld {
   pool: PoolResponse;
   engines: readonly EngineCapability[];
   models(key: PoolKey): ModelFacts | null;
+  /** Past outcomes of runs of a role on an entry; null when there are none
+   * (absent: nothing known). */
+  outcomes?(key: PoolKey, roleId: string): { pass: number; fail: number } | null;
   quota: QuotaHeadroom;
   now: number;
 }
 
+/** How hard the lead judges the work (S1): low prefers free models and the
+ * cheapest tiers, medium (the default) the role's default tier, high opens
+ * the role's high-risk tiers and ranks the highest tier first. */
+export const COMPLEXITIES = ["low", "medium", "high"] as const;
+export type Complexity = (typeof COMPLEXITIES)[number];
+export const isComplexity = (value: unknown): value is Complexity => COMPLEXITIES.includes(value as Complexity);
+
 /** What the brief says about the work. */
 export interface RouteProfile {
+  /** The lead's judgement of the work's difficulty; absent is medium. */
+  complexity?: Complexity;
   /** The brief is marked high-risk (auth, money, migrations, concurrency):
    * the role's high-risk tiers join its allowed tiers. */
   highRisk?: boolean;
@@ -107,20 +148,24 @@ export interface RelatedRun {
 }
 
 export interface RouteConstraints {
-  /** The approval mode the run will use; engines without it are excluded. */
+  /** The approval mode the run will use; engines without it are excluded.
+   * A writer role's need for per-call enforcement is the role's own
+   * (RolePolicy.writerClass), so no caller can leave it out. */
   approvalMode?: ApprovalMode;
   related?: readonly RelatedRun[];
   /** The vendor of the requester's own selection (the lead's), for
    * vendor neutrality. Null or absent when unknown. */
   requesterVendor?: string | null;
   /** What earlier attempts of the same work failed on (P1-16): accounts
-   * that failed on sign-in or startup, entries an account did not know. */
-  avoid?: { accounts?: readonly string[]; entries?: readonly PoolKey[] };
+   * whose engine could not start, accounts that failed on sign-in (only
+   * their models that need a key are ruled out; free ones stay), entries an
+   * account did not know. */
+  avoid?: { accounts?: readonly string[]; keyedAccounts?: readonly string[]; entries?: readonly PoolKey[] };
 }
 
 // ── Outputs ─────────────────────────────────────────────────────────────
 
-export const EXCLUSION_CODES = ["removed", "not-ready", "no-models", "capability", "tool-scope", "approval-incompatible", "quota-limited", "diversity", "failed-before"] as const;
+export const EXCLUSION_CODES = ["removed", "not-ready", "no-models", "needs-auth", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before"] as const;
 export type ExclusionCode = (typeof EXCLUSION_CODES)[number];
 
 export type HeadroomClass = "ample" | "some" | "unknown" | "low";
@@ -173,6 +218,8 @@ const PRICE_ORDER: Record<PriceBasis, number> = { free: 0, subscription: 1, mete
 /** Everything ranking reads about one candidate. */
 interface Scored {
   entry: PoolEntry;
+  /** The entry's tier: a candidate always has one. */
+  tier: string;
   tierIndex: number;
   verified: boolean;
   headroom: HeadroomClass;
@@ -186,6 +233,11 @@ interface Scored {
 
 interface RankContext {
   defaultTierIndex: number;
+  /** The tier ranked first: the role's default, the cheapest allowed for a
+   * low-complexity brief, the highest allowed for a high one. */
+  targetTierIndex: number;
+  /** A low-complexity brief ranks free models before every other. */
+  freeFirst: boolean;
   /** Times each account and vendor was already chosen in this batch. */
   accountUses: ReadonlyMap<string, number>;
   vendorUses: ReadonlyMap<string, number>;
@@ -209,8 +261,11 @@ const cheaperOrEqual = (a: Scored, b: Scored) => PRICE_ORDER[a.priceBasis] < PRI
 const RANKING: readonly { name: string; compare: Comparator }[] = [
   // A preferred diversity rule drops a matching entry below the others.
   { name: "diversity", compare: (a, b) => Number(a.diversityPenalty) - Number(b.diversityPenalty) },
-  // The default tier first, then cheaper neighbours before dearer ones.
-  { name: "tier fit", compare: (a, b, context) => tierFit(a.tierIndex, context.defaultTierIndex) - tierFit(b.tierIndex, context.defaultTierIndex) },
+  // A low-complexity brief takes a free model wherever it sits.
+  { name: "free first", compare: (a, b, context) => (context.freeFirst ? Number(b.priceBasis === "free") - Number(a.priceBasis === "free") : 0) },
+  // The target tier first (the role's default unless the brief's complexity
+  // says otherwise), then cheaper neighbours before dearer ones.
+  { name: "tier fit", compare: (a, b, context) => tierFit(a.tierIndex, context.targetTierIndex) - tierFit(b.tierIndex, context.targetTierIndex) },
   { name: "verified", compare: (a, b) => Number(b.verified) - Number(a.verified) },
   { name: "headroom", compare: (a, b) => HEADROOM_ORDER[a.headroom] - HEADROOM_ORDER[b.headroom] },
   { name: "price", compare: (a, b) => PRICE_ORDER[a.priceBasis] - PRICE_ORDER[b.priceBasis] || (a.priceBasis === "metered" ? compareMetered(a, b) : 0) },
@@ -234,9 +289,10 @@ const keyOf = (entry: PoolKey): PoolKey => ({ instanceId: entry.instanceId, mode
 const keyText = (key: PoolKey) => `${key.instanceId} · ${key.model}${key.variant ? ` (${key.variant})` : ""}`;
 const sameKey = (a: PoolKey, b: PoolKey) => a.instanceId === b.instanceId && a.model === b.model && a.variant === b.variant;
 
-/** The tiers a role may run on for this brief, in the pool's order. */
+/** The tiers a role may run on for this brief, in the pool's order. A
+ * high-risk or high-complexity brief opens the role's high-risk tiers. */
 function allowedTiersFor(role: RolePolicy, profile: RouteProfile, poolTiers: readonly string[]): string[] {
-  const allowed = new Set([...role.allowedTiers, ...(profile.highRisk ? role.highRiskTiers : [])]);
+  const allowed = new Set([...role.allowedTiers, ...(profile.highRisk || profile.complexity === "high" ? role.highRiskTiers : [])]);
   return poolTiers.filter((tier) => allowed.has(tier));
 }
 
@@ -260,6 +316,11 @@ function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, fac
   if (!engine || engine.state !== "ready") return { code: "not-ready", detail: entry.unavailableReason ?? engine?.reason ?? `engine ${entry.instanceId} is not ready` };
   if (engine.catalog?.models === 0) return { code: "no-models", detail: noModelsDetail(engine) };
   if (!entry.available) return { code: "no-models", detail: entry.unavailableReason ?? `engine ${entry.instanceId} does not offer ${entry.model}` };
+  // The engine runs its free models, but this one needs a key or sign-in it
+  // does not have. A run the engine acknowledged on it proves otherwise.
+  if (facts?.auth === "missing" && !facts.verified) {
+    return { code: "needs-auth", detail: "the model needs a key or sign-in the engine does not have; a run that succeeds on it clears this" };
+  }
   const { required } = role;
   if (required.images && engine.images !== true) return { code: "capability", detail: engine.images === null ? "image input is not declared" : "no image input" };
   if (required.minContext !== undefined) {
@@ -274,10 +335,20 @@ function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, fac
       return { code: "tool-scope", detail: `the role needs ${required.toolScope} tool scope; the engine declares ${support ?? "none"}` };
     }
   }
+  // Q11 (P2-23): without a sandbox, a writer role's run goes only to an
+  // engine that enforces permissions per call. Unknown is not yes.
+  if (role.writerClass === "writer" && engine.perCallEnforcement !== true) {
+    return { code: "no-enforcement", detail: engine.perCallEnforcement === null
+      ? "the role writes code; whether the engine enforces permissions per call is unknown"
+      : "the role writes code; the engine does not enforce permissions per call" };
+  }
   if (constraints.approvalMode && !engine.approvalModes?.includes(constraints.approvalMode)) {
     return { code: "approval-incompatible", detail: `the engine has no ${constraints.approvalMode} approval mode` };
   }
   if (constraints.avoid?.accounts?.includes(entry.instanceId)) return { code: "failed-before", detail: "an earlier attempt of this work failed on this account" };
+  if (constraints.avoid?.keyedAccounts?.includes(entry.instanceId) && facts?.auth !== "none") {
+    return { code: "failed-before", detail: "an earlier attempt of this work failed to sign in on this account; only its models that need no key are left" };
+  }
   if (constraints.avoid?.entries?.some((avoided) => sameKey(avoided, entry))) return { code: "failed-before", detail: "an earlier attempt of this work found the account does not know this model" };
   const { refusal } = headroom;
   if (refusal && (refusal.until === null || refusal.until > now)) return { code: "quota-limited", detail: refusalDetail(refusal, headroom.usedPercent) };
@@ -323,20 +394,24 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
   const excluded: Exclusion[] = [];
   const requester = constraints.requesterVendor ?? null;
   for (const entry of world.pool.entries) {
-    if (!tiers.includes(entry.tier)) continue;
+    // A model the owner has not admitted is not in the pool: it is neither
+    // a candidate nor an exclusion.
+    const tier = entry.tier;
+    if (entry.status === "offered" || tier === null || !tiers.includes(tier)) continue;
     const key = keyOf(entry);
     const facts = world.models(key);
     const headroom = world.quota.headroom(key);
     const out = exclusionOf(entry, engines.get(entry.instanceId), facts, headroom, role, constraints, world.now);
     if (out) {
-      excluded.push({ key, vendor: entry.vendor, tier: entry.tier, ...out });
+      excluded.push({ key, vendor: entry.vendor, tier, ...out });
       continue;
     }
     const price = facts?.price ?? null;
     const preferredClash = diversityClash(entry, role, constraints, false);
     scored.push({
       entry,
-      tierIndex: world.pool.tiers.indexOf(entry.tier),
+      tier,
+      tierIndex: world.pool.tiers.indexOf(tier),
       verified: facts?.verified ?? false,
       headroom: headroomClass(headroom, world.now),
       priceBasis: price?.basis ?? "unknown",
@@ -353,7 +428,11 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
     if (engine.state !== "ready" || engine.catalog?.models !== 0 || pooled.has(engine.instanceId)) continue;
     excluded.push({ key: { instanceId: engine.instanceId, model: "", variant: "" }, vendor: null, tier: "", code: "no-models", detail: noModelsDetail(engine) });
   }
-  const context: RankContext = { defaultTierIndex: world.pool.tiers.indexOf(role.defaultTier), accountUses: uses.accounts, vendorUses: uses.vendors };
+  const defaultTierIndex = world.pool.tiers.indexOf(role.defaultTier);
+  const indexes = tiers.map((tier) => world.pool.tiers.indexOf(tier));
+  const targetTierIndex = !indexes.length ? defaultTierIndex
+    : profile.complexity === "low" ? Math.min(...indexes) : profile.complexity === "high" ? Math.max(...indexes) : defaultTierIndex;
+  const context: RankContext = { defaultTierIndex, targetTierIndex, freeFirst: profile.complexity === "low", accountUses: uses.accounts, vendorUses: uses.vendors };
   scored.sort((a, b) => {
     for (const { compare } of RANKING) {
       const order = compare(a, b, context);
@@ -365,7 +444,7 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
   const candidates = scored.map((item, index): Candidate => ({
     key: keyOf(item.entry),
     vendor: item.entry.vendor,
-    tier: item.entry.tier,
+    tier: item.tier,
     rank: index + 1,
     verified: item.verified,
     headroom: item.headroom,
@@ -485,12 +564,12 @@ function decideOne(world: RouterWorld, request: DecideRequest, uses: { accounts:
     explain.push(`${name(keyOf(chosen.entry))} is not the top candidate (${name(keyOf(scored[0]!.entry))})`);
     if (chosen.tierIndex > context.defaultTierIndex) {
       concerns.push("above-default-tier");
-      explain.push(`its tier ${chosen.entry.tier} is above ${roleName}'s default tier (${request.role.defaultTier}): say why a better brief on the default tier is not enough`);
+      explain.push(`its tier ${chosen.tier} is above ${roleName}'s default tier (${request.role.defaultTier}): say why a better brief on the default tier is not enough`);
     }
     if (chosen.ownVendor) {
       // Everything before the pick ranks at least as high.
       const rival = scored.slice(0, pickIndex).find((item) => item.entry.vendor !== null && !item.ownVendor
-        && item.entry.tier === chosen.entry.tier && cheaperOrEqual(item, chosen));
+        && item.tier === chosen.tier && cheaperOrEqual(item, chosen));
       if (rival) {
         concerns.push("own-vendor");
         explain.push(brandFree
@@ -518,7 +597,7 @@ function decideOne(world: RouterWorld, request: DecideRequest, uses: { accounts:
       quotaSnapshotAt: list.quotaSnapshotAt,
       candidates: list.candidates,
       excluded: list.excluded,
-      chosen: { ...keyOf(chosen.entry), vendor: chosen.entry.vendor, tier: chosen.entry.tier },
+      chosen: { ...keyOf(chosen.entry), vendor: chosen.entry.vendor, tier: chosen.tier },
       chosenBy: pickIndex === 0 ? "router-top" : "lead-override",
       reason,
       concerns,

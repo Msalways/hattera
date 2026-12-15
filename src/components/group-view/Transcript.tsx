@@ -5,6 +5,7 @@ import { BotAvatar } from "../Avatar";
 import { ScreenFrame } from "../ScreenFrame";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { CompactionChip, DigestChip } from "../DigestChip";
+import { ToolEventsProvider } from "../ToolEvents";
 import { roomActivityVisible } from "@/lib/room-activity";
 import { StatusActivityRow } from "@/components/StatusActivityRow";
 import { normalizeState } from "@/lib/mascot";
@@ -73,6 +74,10 @@ export const Transcript = memo(function Transcript({
   const { state, dispatch } = useStore();
   const showThreads = useShowThreads();
   const showToolCalls = showToolCallsEnabled(state.config);
+  // Members run turns in threads of their own; their typed tool events
+  // (SV-02) draw the same event lines a bot chat does (UI-13).
+  const toolEventsByThread = state.toolEvents;
+  const toolEvents = useMemo(() => Object.values(toolEventsByThread ?? {}).flat(), [toolEventsByThread]);
   const memberOf = (id?: string) => members.find((b) => b.id === id);
   // Several bots working at once turn a room into a wall of chips; fold the
   // finished ones the same way a 1:1 chat does.
@@ -120,7 +125,7 @@ export const Transcript = memo(function Transcript({
     return <NewMessagesDivider fading={unreadDividerFading} />;
   };
   return (
-    <>
+    <ToolEventsProvider events={toolEvents}>
       {items.map((item, i) => {
         const previous = items[i - 1];
         const prev = previous && (previous.kind === "run" ? previous.messages.at(-1) : previous.message);
@@ -242,6 +247,6 @@ export const Transcript = memo(function Transcript({
           </div>
         );
       })}
-    </>
+    </ToolEventsProvider>
   );
 });

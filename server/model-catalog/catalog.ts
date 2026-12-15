@@ -413,3 +413,14 @@ export function catalogEntries(catalog: ModelCatalog, presets: readonly Provider
     a.label.localeCompare(b.label, "en", { sensitivity: "base" }) ||
     a.id.localeCompare(b.id));
 }
+
+/** Per-model facts the router reads (S1): whether a model of a catalog
+ * provider calls tools (every model the catalog keeps does), reasons, and
+ * reads images. Undefined when the catalog does not list the model. */
+export function catalogModelLookup(store: Pick<ModelCatalogStore, "get">): (vendor: string, model: string) => { tools: boolean; reasoning: boolean; images: boolean } | undefined {
+  return (vendor, model) => {
+    const found = store.get().providers[vendor]?.models[model];
+    if (!found) return undefined;
+    return { tools: found.tool_call === true, reasoning: found.reasoning === true, images: found.modalities?.input?.includes("image") === true };
+  };
+}

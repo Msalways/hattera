@@ -1,3 +1,4 @@
+import { Fragment, useCallback } from "react";
 import { WorkingDots } from "@/components/WorkingIndicator";
 import { TurnPresence } from "../TurnPresence";
 import { LiveTurn } from "../LiveTurn";
@@ -7,6 +8,8 @@ import { localDay } from "@/lib/transcript-derivations";
 import { MessagesList } from "./MessagesList";
 import { EmptyChat } from "./TranscriptRows";
 import { ChatRowsContext } from "./rows";
+import { OpenChangedFileProvider, OpenSavedFileProvider, ToolEventsProvider } from "../ToolEvents";
+import { useThreadToolEvents } from "@/state/resources";
 import type { ChatViewController } from "./useChatViewController";
 
 export function renderChatViewTranscript(s: ChatViewController) {
@@ -15,12 +18,22 @@ export function renderChatViewTranscript(s: ChatViewController) {
     live, resolveThoughtAnchorFor, thoughtAnchors, growToEnd, mentionPeers, rows, place, editingId, startEdit,
     cancelEdit, submitEdit, lastUserMessage, toolInFlight, popping, focusAcrossRegroup, presenceVisible,
     busySince, regenerate, scrollRef, transcriptRef, topSentinelRef, windowedMessages, hiddenCount,
-    laterCount, olderPending, showLater, scrollHandlers,
+    laterCount, olderPending, showLater, scrollHandlers, dispatch,
   } = s;
+  // Typed tool events (SV-02) turn this thread's tool rows into event lines (UI-13).
+  const toolEvents = useThreadToolEvents(bot.threadId);
+  // A saved file's card opens the right panel's Library tab on that file
+  // (UI-18); an edit line's View opens the Changes tab on it (SV-04).
+  const threadId = bot.threadId;
+  const openSavedFile = useCallback((path: string) => dispatch({ type: "focusPanelFile", tab: "library", threadId, path }), [dispatch, threadId]);
+  const openChangedFile = useCallback((path: string) => dispatch({ type: "focusPanelFile", tab: "changes", threadId, path }), [dispatch, threadId]);
   return (
     <div
       ref={scrollRef}
       className="glass-scroller h-full overflow-x-hidden overflow-y-auto overscroll-y-contain px-5 [overflow-anchor:none]"
+      // Rows scrolled into view (keyboard focus, the edit box) stop above
+      // the docked message box, not under it: the same room the rows get.
+      style={{ scrollPaddingBottom: composerDock.pad }}
       {...scrollHandlers}
     >
       <div
@@ -46,6 +59,9 @@ export function renderChatViewTranscript(s: ChatViewController) {
         ) : null}
         {windowedMessages.length === 0 && !bot.busy && <EmptyChat bot={bot} />}
         <ChatRowsContext.Provider value={rows}>
+          <ToolEventsProvider events={toolEvents}>
+          <OpenSavedFileProvider value={openSavedFile}>
+          <OpenChangedFileProvider value={openChangedFile}>
           <MessagesList
             messages={windowedMessages}
             transcript={messages}
@@ -68,6 +84,9 @@ export function renderChatViewTranscript(s: ChatViewController) {
             onRegenerate={regenerate}
             onReply={selectReply}
           />
+          </OpenChangedFileProvider>
+          </OpenSavedFileProvider>
+          </ToolEventsProvider>
         </ChatRowsContext.Provider>
         {laterCount > 0 && (
           <div className="flex justify-center">
@@ -87,8 +106,12 @@ export function renderChatViewTranscript(s: ChatViewController) {
             </div>
           </div>
         )}
-        {live?.reasoning && <ThoughtSlot key={bot.threadId} threadId={bot.threadId} afterId={null} resolveAnchor={resolveThoughtAnchorFor} />}
-        <LiveTurn key={bot.threadId} live={live} botName={bot.name} mentionPeers={mentionPeers} onGrow={growToEnd} />
+        {/* The live slots start over when the thread changes: one key for
+            the pair, not the same key on two siblings. */}
+        <Fragment key={bot.threadId}>
+          {live?.reasoning && <ThoughtSlot threadId={bot.threadId} afterId={null} resolveAnchor={resolveThoughtAnchorFor} />}
+          <LiveTurn live={live} botName={bot.name} mentionPeers={mentionPeers} onGrow={growToEnd} />
+        </Fragment>
         {/* One neutral anchor per turn: "Working…" until the first real item.
             A running tool row or streamed text is the anchor after that, so
             no mascot, rotating phrase or timer sits beside it. */}

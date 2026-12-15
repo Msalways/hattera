@@ -29,7 +29,9 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { ImportSetupDialog } from "./ImportSetupDialog";
 import { ShareTeamDialog } from "./ShareTeamDialog";
+import { importSetupEmpty, type ImportSetupPlan } from "../../shared/import-setup";
 import { OrgLibraryTab } from "./TeamLibraryPanelOrg";
 import { MAX_TEAM_BACKUP_BYTES, TEAM_BACKUP_EXCLUSIONS } from "../../shared/team-backup";
 import { takeImportName } from "../../shared/import-name";
@@ -282,6 +284,8 @@ export function TeamLibraryPanel({
   const [orgError, setOrgError] = useState("");
   // Set while the preview shows a package from the organization.
   const [pendingOrg, setPendingOrg] = useState<OrgLibraryPackage | null>(null);
+  // H-1: an import's suggested setup, waiting for the one confirmation.
+  const [setup, setSetup] = useState<{ plan: ImportSetupPlan; result: TeamImportResult } | null>(null);
   const tabChosen = useRef(false);
   // monotonically increasing scout token: a late response from an older
   // scout (including its lazy directory call) must never overwrite state
@@ -447,6 +451,7 @@ export function TeamLibraryPanel({
         routines?: Routine[];
         connections?: unknown[];
         presets?: unknown[];
+        setup?: ImportSetupPlan | null;
       };
       for (const bot of response.bots) dispatch({ type: "botAdded", bot });
       for (const group of response.groups ?? []) dispatch({ type: "groupPatched", group });
@@ -454,12 +459,15 @@ export function TeamLibraryPanel({
       const first = response.bots.find((bot) => !bot.hidden);
       if (first) dispatch({ type: "select", id: first.id });
       track("team_imported", { members: response.bots.length, source, mode: "add", format: pending.kind });
-      onImported({
+      const result: TeamImportResult = {
         name: pending.name,
         members: response.bots.length,
         ...(response.connections?.length ? { connections: response.connections.length } : {}),
         ...(response.presets?.length ? { presets: response.presets.length } : {}),
-      });
+      };
+      // H-1: what the package suggests beyond persona waits for one confirmation.
+      if (response.setup && !importSetupEmpty(response.setup)) setSetup({ plan: response.setup, result });
+      else onImported(result);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -1141,6 +1149,13 @@ export function TeamLibraryPanel({
         )}
       </div>
       {sharing !== null && <ShareTeamDialog team={sharing} onClose={() => setSharing(null)} />}
+      {setup && (
+        <ImportSetupDialog plan={setup.plan} teamName={setup.result.name} onDone={() => {
+          const { result } = setup;
+          setSetup(null);
+          onImported(result);
+        }} />
+      )}
     </div>,
     document.body,
   );

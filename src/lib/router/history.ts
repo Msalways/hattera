@@ -2,6 +2,7 @@
 // the router can be swapped for a library later without touching callers
 // (rnd/spikes/s-ui-1-router.md).
 import { formatRoute, parseRoute, SETTINGS_PARAM, type Route } from "./routes";
+import { PANEL_PARAM } from "@/lib/right-panel";
 
 /** The route the address bar shows, or null for a path outside the table. */
 export function readRoute(): Route | null {
@@ -16,6 +17,7 @@ export function writeRoute(route: Route, mode: "push" | "replace"): void {
   const target = new URL(formatRoute(route), window.location.origin);
   const kept = new URLSearchParams(window.location.search);
   kept.delete(SETTINGS_PARAM);
+  kept.delete(PANEL_PARAM);
   for (const [key, value] of kept) target.searchParams.append(key, value);
   const url = `${target.pathname}${target.search}${window.location.hash}`;
   if (mode === "push") window.history.pushState(null, "", url);

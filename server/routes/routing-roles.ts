@@ -14,7 +14,7 @@ import type { EngineFacts } from "../routing/delegate.ts";
 import { syncedPool } from "./routing-pool.ts";
 import type { PoolContext, PoolStore } from "../routing/pool.ts";
 import { RoleEditError, type RoleStore } from "../routing/roles.ts";
-import type { RolesPatch, RolesResponse } from "../../shared/routing.ts";
+import { WRITER_CLASSES, type RolesPatch, type RolesResponse } from "../../shared/routing.ts";
 import { EFFORT_LEVELS } from "../../shared/wire.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
@@ -41,6 +41,7 @@ const selection = z.strictObject({ instanceId: label, model: z.string().trim().m
 const rolePatch = z.strictObject({
   roleId: z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/),
   defaultTier: label.optional(),
+  writerClass: z.enum(WRITER_CLASSES).optional(),
   allowedTiers: tierList.min(1).optional(),
   highRiskTiers: tierList.optional(),
   diversity: z.array(z.strictObject({ differentFrom: z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/), level: z.enum(["vendor", "account", "model"]), required: z.boolean() })).max(8).optional(),
@@ -52,7 +53,7 @@ const rolesPatch = z.strictObject({
   lead: z.strictObject({ selection: selection.nullable(), backups: z.array(selection).max(8).optional() }).optional(),
 });
 
-const USAGE = "Send { roles?: [{ roleId, defaultTier?, allowedTiers?, highRiskTiers?, diversity?, required?, bots? }], lead?: { selection: { instanceId, model, variant?, effort? } | null, backups?: [...] } }. A role names tiers, never a model.";
+const USAGE = "Send { roles?: [{ roleId, defaultTier?, writerClass?, allowedTiers?, highRiskTiers?, diversity?, required?, bots? }], lead?: { selection: { instanceId, model, variant?, effort? } | null, backups?: [...] } }. A role names tiers, never a model.";
 
 async function read(deps: RoutingRolesDeps, spine: { pool: PoolStore; roles: RoleStore }): Promise<RolesResponse> {
   const pool = await syncedPool(deps, spine.pool);

@@ -210,7 +210,7 @@ export function buildReportFixture(dataDir: string): ReportFixture {
           requestedBy: { kind: "lead", botId: LEAD_BOT },
           profile: {},
           constraints: {},
-          policy: { roleId: spec.role, defaultTier: "mid", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, source: "seed", updatedAt: 1 },
+          policy: { roleId: spec.role, defaultTier: "mid", writerClass: "none", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, source: "seed", updatedAt: 1 },
           poolVersion: 1,
           quotaSnapshotAt: null,
           candidates: spec.decision.override ? [candidate(spec.decision.top, 1), candidate(spec.key, 2)] : [candidate(spec.key, 1)],
@@ -317,6 +317,8 @@ export function expectedReport({ ids, decisionIds }: Pick<ReportFixture, "ids" |
       { roleId: null, tier: "low", runs: 1, succeeded: 1, failed: 0, other: 0 }, // R30
       { roleId: null, tier: "top", runs: 2, succeeded: 1, failed: 1, other: 0 }, // R15, R29
     ],
+    // R06, R07, R11, R15, R21 and R29 of the 30 delegated runs; no target set.
+    premiumShare: { target: null, premiumRuns: 6, runs: 30, share: 0.2, recalibration: "not-built" },
     premiumRuns: [
       { runId: ids.R06!, roleId: "builder", botId: "builder-1", selection: sel("b2"), selectionSource: "lead", reason: "large refactor across modules", createdAt: at("R06"), status: "succeeded", failureClass: null, resultStatus: "done" },
       { runId: ids.R07!, roleId: "builder", botId: "builder-1", selection: sel("c1"), selectionSource: "lead", reason: "needs the long context", createdAt: at("R07"), status: "failed", failureClass: "worker_reported", resultStatus: "failed" },

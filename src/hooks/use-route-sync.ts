@@ -64,8 +64,11 @@ export function useRouteSync(state: AppState, dispatch: (action: Action) => void
     fromAddress.current = false;
     const address = readRoute();
     if (address && sameRoute(address, shown)) return;
+    // Opening, closing or switching the right panel's tab is not a move
+    // Back should undo: it corrects the URL in place.
     const quiet = correcting || !address || address.view.kind === "home" ||
       (sameView(address.view, shown.view) && Boolean(address.settings) && Boolean(shown.settings)) ||
+      (sameView(address.view, shown.view) && address.settings === shown.settings) ||
       !viewExists(state, address.view);
     writeRoute(shown, quiet ? "replace" : "push");
     // shownUrl stands for shown; opened re-runs this after an open that changed nothing.

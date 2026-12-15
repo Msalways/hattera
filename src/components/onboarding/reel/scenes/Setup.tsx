@@ -226,7 +226,7 @@ export function Setup({ playing, onCue, onEnded, label }: SceneProps) {
         <div
           className={cn(
             "w-[264px] shrink-0 rounded-2xl border bg-card px-3.5 py-3 shadow-lg shadow-black/20 transition-[border-color,box-shadow] duration-500 ease-out",
-            configured ? "border-success/40 shadow-success/10" : "border-hairline/40",
+            configured ? "border-success/40" : "border-hairline/40",
           )}
         >
           <div className="flex items-center gap-2.5 border-b border-hairline/40 pb-3">

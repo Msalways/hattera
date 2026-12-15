@@ -45,6 +45,10 @@ export interface EngineCapability {
   variants: boolean | null;
   toolScopeSupport: "native-and-mcp" | "mcp" | null;
   approvalModes: ApprovalMode[] | null;
+  /** The engine enforces permissions per call (Q11, P2-23,
+   * shared/approval-mode.ts perCallEnforcement); null when unknown, which
+   * routing never reads as yes. */
+  perCallEnforcement: boolean | null;
   images: boolean | null;
   /** Context window of the catalog's default model, when the catalog knows it. */
   contextWindow: number | null;
@@ -88,13 +92,28 @@ export function modelPriceOf(value: unknown): ModelPrice | null {
     : { basis };
 }
 
+/** Whether one model of an engine can run without a sign-in (per model, for
+ * engines whose catalog mixes free and keyed models): `none` runs with no key
+ * or sign-in at all (a free or local model); `present` needs one and the
+ * engine has it; `missing` needs one the engine does not have, so it waits
+ * as `needs-auth` until a run proves otherwise. Absent (null) when the
+ * engine's own sign-in covers every model, as the engine's state says. */
+export type ModelAuth = "none" | "present" | "missing";
+export const MODEL_AUTH: readonly ModelAuth[] = ["none", "present", "missing"];
+
+export function modelAuthOf(value: unknown): ModelAuth | null {
+  return MODEL_AUTH.includes(value as ModelAuth) ? value as ModelAuth : null;
+}
+
 // ── Model pool (P1-05) ─────────────────────────────────────────────────
 
 /** Why a suggested tier is what it is: a free model, a reported price, or no
  * price at all (a guess the owner should check). `owner` once they set it. */
 export type PoolTierBasis = "free" | "price" | "no_price" | "owner";
 export type PoolTierSource = "suggested" | "owner";
-export type PoolEntryStatus = "in_pool" | "removed_by_owner";
+/** `offered`: the engine offers the model, but it is not in the pool until
+ * the owner admits it (only free models join on their own). */
+export type PoolEntryStatus = "in_pool" | "offered" | "removed_by_owner";
 export type PoolAddedReason = "seed" | "catalog_new" | "migration";
 /** Who set an entry's vendor: the engine's catalog (refreshed on every
  * sync), or the owner (kept until the owner hands it back). */
@@ -114,7 +133,9 @@ export interface PoolEntry extends PoolKey {
    * verifier diversity then do not apply to the entry. Data, never ranked. */
   vendor: string | null;
   vendorSource: PoolVendorSource;
-  tier: string;
+  /** Null only for a model not in the pool whose price nobody reports: it
+   * gets a tier when the owner admits it. */
+  tier: string | null;
   tierSource: PoolTierSource;
   tierBasis: PoolTierBasis;
   /** A suggestion the owner has not confirmed yet. */
@@ -129,6 +150,9 @@ export interface PoolEntry extends PoolKey {
   available: boolean;
   /** Why not, when it is not available. */
   unavailableReason: string | null;
+  /** Whether this model needs a key or sign-in (ModelAuth); null when the
+   * engine's own sign-in covers it or the catalog no longer lists it. */
+  auth: ModelAuth | null;
 }
 
 /** GET /api/routing/pool */
@@ -136,6 +160,14 @@ export interface PoolResponse {
   version: number;
   tiers: string[];
   entries: PoolEntry[];
+  /** The owner's target share (0 to 1) of delegated runs on the highest
+   * tier, or null when none is set. Shown against the current share in the
+   * routing report; nothing recalibrates routing from it yet. Absent only
+   * in records built without the store. */
+  premiumTargetShare?: number | null;
+  /** How many candidates the lead reads in route_preview (top N by rank).
+   * Absent only in records built without the store (12 then). */
+  leadListCap?: number;
 }
 
 /** PATCH /api/routing/pool: owner edits. Each entry change names its key.
@@ -143,7 +175,16 @@ export interface PoolResponse {
  * to the engine's catalog. */
 export interface PoolPatch {
   tiers?: string[];
-  entries?: Array<Partial<Pick<PoolKey, "variant">> & Pick<PoolKey, "instanceId" | "model"> & { tier?: string; status?: PoolEntryStatus; vendor?: string | null }>;
+  /** `status: in_pool` admits an offered entry (or restores a removed one);
+   * one with no tier needs `tier` in the same edit. */
+  entries?: Array<Partial<Pick<PoolKey, "variant">> & Pick<PoolKey, "instanceId" | "model"> & { tier?: string; status?: Exclude<PoolEntryStatus, "offered">; vendor?: string | null }>;
+  /** Admit every offered entry of one engine instance; those with no tier
+   * take `tier`, which is then required. */
+  admitAll?: { instanceId: string; tier?: string };
+  /** The target share of premium runs, 0 to 1; null clears it. */
+  premiumTargetShare?: number | null;
+  /** How many candidates the lead reads, 1 to 50. */
+  leadListCap?: number;
 }
 
 // ── Roles, tiers and the lead's selection (P1-11) ──────────────────────
@@ -170,9 +211,16 @@ export interface RoleRequirements {
 
 /** The routing part of a role (phase 1): tiers, never a model. Tiers are the
  * pool's own labels. */
+/** What a role's runs do to code (P2-23; P2-16 makes it versioned):
+ * `writer` changes it, `reader` only reads it, `none` does no code work. A
+ * writer run goes only to an engine with per-call enforcement. */
+export const WRITER_CLASSES = ["writer", "reader", "none"] as const;
+export type WriterClass = (typeof WRITER_CLASSES)[number];
+
 export interface RolePolicy {
   roleId: string;
   defaultTier: string;
+  writerClass: WriterClass;
   /** Tiers the role may run on, cheapest first; includes the default. */
   allowedTiers: string[];
   /** Tiers allowed only for a run whose brief is marked high-risk. */
@@ -219,6 +267,7 @@ export interface RolesResponse {
 export interface RolePatch {
   roleId: string;
   defaultTier?: string;
+  writerClass?: WriterClass;
   allowedTiers?: string[];
   highRiskTiers?: string[];
   diversity?: DiversityRule[];
@@ -486,6 +535,9 @@ export interface RoutingReportResponse {
   limits: Array<{ week: string; quotaLimitErrors: number; quotaFailedRuns: number }>;
   runsByRoleTier: ReportRoleTier[];
   premiumRuns: ReportPremiumRun[];
+  /** Delegated runs in the window on the premium tier, against the owner's
+   * target. Recalibrating routing toward the target is not built. */
+  premiumShare: { target: number | null; premiumRuns: number; runs: number; share: number | null; recalibration: "not-built" };
   overrides: { decisions: number; overridden: ReportOverride[] };
   /** Metric 3 by vendor: usage turns and tokens per role. */
   vendorShare: Array<{ roleId: string | null; total: { turns: number; tokens: number }; vendors: ReportVendorShare[] }>;

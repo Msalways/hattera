@@ -42,9 +42,12 @@ posixOnly("usage attribution e2e", () => {
   const api = (method: string, path: string, body?: unknown) => request({}, method, path, body);
   const getBot = async (id: string) => (await api("GET", "/api/bots")).body.bots.find((b: any) => b.id === id);
   const PERSON = "Safari on Mac";
-  const asPerson = async (scopes?: string[]) => {
+  // Paired in beforeAll, before any bot works: while one does, a bare local
+  // request may not mint a pairing code (it could be that bot's shell).
+  const sessions = new Map<string, { token: string }>();
+  const pairDevice = async (scopes?: string[]) => {
     const opened = await api("POST", "/api/auth/pairing", scopes ? { scopes } : {});
-    expect(opened.status).toBe(200);
+    expect(opened.status, JSON.stringify(opened.body)).toBe(200);
     const paired = await fetch(`${BASE}/api/auth/pair`, {
       method: "POST",
       headers: { "content-type": "application/json", "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) Safari/605.1" },
@@ -52,6 +55,10 @@ posixOnly("usage attribution e2e", () => {
     });
     const session = (await paired.json()) as any;
     expect(session.session.label).toBe(PERSON);
+    sessions.set(String(scopes ?? "default"), session);
+  };
+  const asPerson = async (scopes?: string[]) => {
+    const session = sessions.get(String(scopes ?? "default"))!;
     return (method: string, path: string, body?: unknown) => request({ authorization: `Bearer ${session.token}` }, method, path, body);
   };
   const waitFor = async (predicate: () => Promise<boolean> | boolean, what: string, ms = 30_000) => {
@@ -130,6 +137,8 @@ posixOnly("usage attribution e2e", () => {
       if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}. stderr:\n${stderr}`);
       await new Promise((r) => setTimeout(r, 150));
     }
+    await pairDevice();
+    await pairDevice(["client"]);
   }, 30_000);
 
   afterAll(async () => {

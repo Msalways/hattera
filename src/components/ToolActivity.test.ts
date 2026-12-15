@@ -25,7 +25,9 @@ describe("ToolActivity", () => {
     expect(render(undefined, false)).not.toContain("Running");
     expect(renderToStaticMarkup(createElement(ToolActivity, { tool: { name: "Read" }, turnState: "cancelled" }))).toContain("Cancelled");
     expect(render(false)).toContain("Failed");
-    expect(render(false)).toContain("No output was recorded");
+    // S3: a failure with nothing recorded says it failed without a message
+    expect(render(false)).toContain("It failed without a message.");
+    expect(render(false)).not.toContain("No output was recorded");
     expect(render(true)).toContain("No output was recorded");
   });
   it("shows a duration only when one was measured, and never for a running call", () => {
@@ -45,5 +47,14 @@ describe("ToolActivity", () => {
     const without = renderToStaticMarkup(createElement(ToolActivity, { tool: { name: "Edit", ok: true, input: "src/a.ts" } }));
     expect(without).toContain("Diff unavailable");
     expect(renderToStaticMarkup(createElement(ToolActivity, { tool: { name: "Bash", ok: true } }))).not.toContain("Diff unavailable");
+  });
+  it("puts the status right after the step, not at the far edge (S4)", () => {
+    const html = renderToStaticMarkup(createElement(ToolActivity, { tool: { name: "Grep", ok: false, input: "{\"pattern\":\"TODO\"}" } }));
+    const summary = html.slice(html.indexOf("<summary"), html.indexOf("</summary>"));
+    const status = summary.match(/<span[^>]*data-testid="tool-status"[^>]*>/)![0];
+    expect(status).not.toContain("ml-auto");
+    // the target no longer stretches to push the status away
+    expect(summary).not.toMatch(/data-testid="tool-target"[^>]*flex-1|flex-1[^>]*data-testid="tool-target"/);
+    expect(summary.indexOf("Grep")).toBeLessThan(summary.indexOf("Failed"));
   });
 });
