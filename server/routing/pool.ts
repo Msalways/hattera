@@ -7,9 +7,13 @@
 //   seen: `seed` for an engine with no entries yet, `catalog_new` for a new
 //   model of a known engine. An entry the owner removed stays removed.
 // - Admission (model facts): price never decides trust. Every new model is
-//   `offered` until the owner admits it, one by one or every offered model
-//   of an engine at once. Price only suggests a tier. Migration 0030 kept
-//   every entry an install had before this rule.
+//   `offered` until the owner admits it, one by one, every offered model of
+//   an engine at once, or through an admission rule they wrote: a rule names
+//   an engine instance, a tier, and generic facts (price basis, the price's
+//   source, sign-in need) a model must match. On every sync an offered model
+//   that matches a rule joins at the rule's tier. No rule is built in, and a
+//   rule never names a model or a provider. Removing a rule takes nothing out
+//   of the pool. Migrations 0030 and 0033 kept every entry an install had.
 // - Nothing is ever deleted. A model that leaves its catalog, or whose
 //   engine stops being ready, stays in the pool and reads as unavailable.
 // - A suggested tier comes from catalog data only (ModelPrice), never from a
@@ -30,24 +34,32 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { readyToRun, type DefaultSelectionContext, type SelectableInstance } from "../default-model-selection.ts";
 import { modelAuthOf } from "../../shared/routing.ts";
+import { MODEL_AUTH, POOL_RULE_PRICE_SOURCES } from "../../shared/routing.ts";
 import type {
+  ModelPrice,
   PoolAddedReason,
+  PoolAdmissionRule,
+  PoolAdmissionRuleInput,
   PoolEntry,
   PoolEntryStatus,
   PoolKey,
   PoolPatch,
   PoolResponse,
+  PoolRulePriceSource,
   PoolTierBasis,
   PoolTierSource,
   PoolVendorSource,
 } from "../../shared/routing.ts";
 import { inTransaction } from "./transaction.ts";
+import { ulid } from "../hdb/ulid.ts";
 
 /** Phase 1 has one place (phase-1-slices section 2). */
 const HOST_PLACE = "host";
 const MAX_TIER_LABEL = 40;
 const MAX_TIERS = 12;
 const MAX_VENDOR = 60;
+const MAX_RULES = 100;
+const PRICE_BASES: readonly ModelPrice["basis"][] = ["free", "subscription", "metered"];
 
 export type PoolContext = Pick<DefaultSelectionContext, "refusal">;
 
@@ -67,9 +79,9 @@ export interface PoolSyncResult {
 }
 
 export interface PoolStore {
-  /** Lists new models from every ready engine as offered and refreshes
-   * suggested tiers. Call it whenever catalogs
-   * may have changed. */
+  /** Lists new models from every ready engine as offered, admits the
+   * offered ones an owner's rule matches, and refreshes suggested tiers.
+   * Call it whenever catalogs may have changed. */
   sync(engines: readonly SelectableInstance[], context?: PoolContext): PoolSyncResult;
   /** Every entry, with whether it can run now on `engines`. */
   list(engines: readonly SelectableInstance[], context?: PoolContext): PoolResponse;
@@ -80,11 +92,14 @@ export interface PoolStore {
    * has no entry for it. Returns whether it was added. */
   addMigrated(key: PoolKey): boolean;
   /** Owner edits: tier labels, an entry's tier or vendor, removing or
-   * restoring one. A vendor of null hands the entry back to its engine's
-   * catalog; the next sync fills it in. */
+   * restoring one, admitting an engine's offered models, and admission
+   * rules. A vendor of null hands the entry back to its engine's catalog;
+   * the next sync fills it in. A new rule admits on the next sync. */
   patch(patch: PoolPatch): PoolResponse["version"];
   version(): number;
   tiers(): string[];
+  /** The owner's admission rules, oldest first. */
+  rules(): PoolAdmissionRule[];
   /** The owner's target share of premium runs (0 to 1), or null. */
   premiumTargetShare(): number | null;
   /** How many candidates the lead reads in route_preview. */
@@ -110,6 +125,16 @@ interface EntryRow {
   added_at: number;
   added_reason: PoolAddedReason;
   updated_at: number;
+}
+
+interface RuleRow {
+  id: string;
+  instance_id: string;
+  price_basis: ModelPrice["basis"] | null;
+  price_source: PoolRulePriceSource | null;
+  auth: PoolAdmissionRule["auth"];
+  tier: string;
+  created_at: number;
 }
 
 type CatalogOption = SelectableInstance["models"]["options"][number];
@@ -166,6 +191,60 @@ export function suggestTiers(options: readonly { key: string; option: CatalogOpt
   return suggestions;
 }
 
+function toRule(row: RuleRow): PoolAdmissionRule {
+  return {
+    id: row.id,
+    instanceId: row.instance_id,
+    priceBasis: row.price_basis,
+    priceSource: row.price_source,
+    auth: row.auth,
+    tier: row.tier,
+    createdAt: Number(row.created_at),
+  };
+}
+
+/** Where the catalog says a model's price came from, or null when it does
+ * not say: a price with no source is unknown. */
+function priceSourceOf(price: CatalogOption["price"]): PoolRulePriceSource | null {
+  const source = (price as { source?: unknown } | undefined)?.source;
+  return POOL_RULE_PRICE_SOURCES.includes(source as PoolRulePriceSource) ? source as PoolRulePriceSource : null;
+}
+
+/** Whether a rule admits a model one engine offers: same engine, and every
+ * fact the rule names is what the catalog reports. A fact the catalog does
+ * not report never matches. Only generic facts are read, never the model's
+ * id or a provider's name. */
+export function ruleMatches(rule: PoolAdmissionRule, instanceId: string, option: Pick<CatalogOption, "price" | "auth">): boolean {
+  if (rule.instanceId !== instanceId) return false;
+  if (rule.priceBasis !== null && option.price?.basis !== rule.priceBasis) return false;
+  if (rule.priceSource !== null && priceSourceOf(option.price) !== rule.priceSource) return false;
+  if (rule.auth !== null && modelAuthOf(option.auth) !== rule.auth) return false;
+  return true;
+}
+
+/** A rule the owner wrote, checked: one engine instance, a tier that
+ * exists, and only facts the pool knows. */
+function checkRule(value: unknown, labels: readonly string[]): Omit<PoolAdmissionRule, "id" | "createdAt"> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new PoolEditError(400, "a rule is { instanceId, tier, priceBasis?, priceSource?, auth? }");
+  const raw = value as Partial<Record<keyof PoolAdmissionRuleInput, unknown>>;
+  const instanceId = typeof raw.instanceId === "string" ? raw.instanceId.trim() : "";
+  if (!instanceId) throw new PoolEditError(400, "a rule names the engine instance it admits from");
+  const tier = typeof raw.tier === "string" ? raw.tier : "";
+  if (!labels.includes(tier)) throw new PoolEditError(400, `a rule admits at a tier; the tiers are ${labels.join(", ")}`);
+  const fact = <T extends string>(name: string, given: unknown, allowed: readonly T[]): T | null => {
+    if (given === undefined || given === null) return null;
+    if (!allowed.includes(given as T)) throw new PoolEditError(400, `${name} is one of ${allowed.join(", ")}, or null for any`);
+    return given as T;
+  };
+  return {
+    instanceId,
+    tier,
+    priceBasis: fact("priceBasis", raw.priceBasis, PRICE_BASES),
+    priceSource: fact("priceSource", raw.priceSource, POOL_RULE_PRICE_SOURCES),
+    auth: fact("auth", raw.auth, MODEL_AUTH),
+  };
+}
+
 /** An owner's vendor: a one-line label, kept as typed apart from the
  * surrounding space; null hands the entry back to its engine. */
 function checkVendor(value: unknown): string | null {
@@ -204,6 +283,23 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
   const tiers = () => JSON.parse(meta().tiers_json) as string[];
   const bump = (at: number) => db.prepare("UPDATE pool_meta SET version = version + 1, seeded_at = coalesce(seeded_at, ?) WHERE id = 1").run(at);
   const rows = () => db.prepare("SELECT * FROM pool_entries ORDER BY instance_id, model, variant").all() as unknown as EntryRow[];
+  // ULIDs sort by creation, so the oldest matching rule wins.
+  const rules = () => (db.prepare("SELECT * FROM pool_admission_rules ORDER BY id").all() as unknown as RuleRow[]).map(toRule);
+  const addRule = (input: unknown, labels: readonly string[], at: number): boolean => {
+    const rule = checkRule(input, labels);
+    const same = db.prepare(`SELECT id, tier FROM pool_admission_rules WHERE instance_id = ? AND price_basis IS ? AND price_source IS ? AND auth IS ?`)
+      .get(rule.instanceId, rule.priceBasis, rule.priceSource, rule.auth) as { id: string; tier: string } | undefined;
+    if (same) {
+      if (same.tier === rule.tier) return false;
+      db.prepare("UPDATE pool_admission_rules SET tier = ? WHERE id = ?").run(rule.tier, same.id);
+      return true;
+    }
+    const count = Number((db.prepare("SELECT count(*) AS n FROM pool_admission_rules").get() as { n: number }).n);
+    if (count >= MAX_RULES) throw new PoolEditError(409, `the pool keeps at most ${MAX_RULES} rules; remove one first`);
+    db.prepare(`INSERT INTO pool_admission_rules (id, instance_id, price_basis, price_source, auth, tier, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(ulid(at), rule.instanceId, rule.priceBasis, rule.priceSource, rule.auth, rule.tier, at);
+    return true;
+  };
   const row = (key: PoolKey) => db.prepare("SELECT * FROM pool_entries WHERE instance_id = ? AND model = ? AND variant = ?")
     .get(key.instanceId, key.model, key.variant) as EntryRow | undefined;
 
@@ -240,6 +336,8 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         const current = tiers();
         const found = offered(engines, context);
         const suggested = suggestTiers(found, current);
+        const admissionRules = rules();
+        const ruleFor = (instanceId: string, option: CatalogOption) => admissionRules.find((rule) => ruleMatches(rule, instanceId, option)) ?? null;
         const known = new Map(rows().map((entry) => [keyOf(entry.instance_id, entry.model, entry.variant), entry]));
         // An entry the v1 import added does not count as the engine's seed.
         const seededInstances = new Set([...known.values()].filter((entry) => entry.added_reason !== "migration").map((entry) => entry.instance_id));
@@ -251,12 +349,13 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           const entry = known.get(key);
           const vendor = option.vendor?.trim() || null;
           if (!entry) {
-            // Every new model is offered; only the owner puts it in the pool.
-            // Price only suggests a tier.
+            // Every new model is offered; only the owner, by hand or by a
+            // rule they wrote, puts it in the pool. Price only suggests a tier.
+            const rule = ruleFor(instanceId, option);
             db.prepare(`INSERT INTO pool_entries (instance_id, model, variant, vendor, tier, tier_source, tier_basis, status, place,
-              added_at, added_reason, updated_at) VALUES (?, ?, '', ?, ?, 'suggested', ?, 'offered', ?, ?, ?, ?)`).run(
-              instanceId, option.id, vendor, suggestion.tier, suggestion.basis, HOST_PLACE, at,
-              seededInstances.has(instanceId) ? "catalog_new" : "seed", at,
+              added_at, added_reason, updated_at) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+              instanceId, option.id, vendor, rule ? rule.tier : suggestion.tier, rule ? "owner" : "suggested", rule ? "owner" : suggestion.basis,
+              rule ? "in_pool" : "offered", HOST_PLACE, at, seededInstances.has(instanceId) ? "catalog_new" : "seed", at,
             );
             known.set(key, row({ instanceId, model: option.id, variant: "" })!);
             added.push({ instanceId, model: option.id, variant: "" });
@@ -266,7 +365,10 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           // only a price moves it.
           const tier = suggestion.tier ?? (entry.status === "in_pool" ? entry.tier : null);
           const retier = entry.tier_source === "suggested" && (entry.tier !== tier || entry.tier_basis !== suggestion.basis);
-          if (retier) retiered.push({ instanceId, model: option.id, variant: "" });
+          // An offered model that an owner's rule matches joins the pool at
+          // the rule's tier, unless the owner already gave it one.
+          const rule = entry.status === "offered" ? ruleFor(instanceId, option) : null;
+          if (retier || rule) retiered.push({ instanceId, model: option.id, variant: "" });
           // The engine's vendor follows its catalog, also back to unknown;
           // the owner's is never touched.
           const revendor = entry.vendor_source === "engine" && vendor !== entry.vendor;
@@ -276,6 +378,11 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
               tier_basis = CASE WHEN tier_source = 'suggested' THEN ? ELSE tier_basis END,
               vendor = CASE WHEN vendor_source = 'engine' THEN ? ELSE vendor END, updated_at = ?
               WHERE instance_id = ? AND model = ? AND variant = ''`).run(tier, suggestion.basis, vendor, at, instanceId, option.id);
+          }
+          if (rule) {
+            db.prepare(`UPDATE pool_entries SET status = 'in_pool',
+              tier = CASE WHEN tier_source = 'owner' THEN tier ELSE ? END, tier_source = 'owner', tier_basis = 'owner', updated_at = ?
+              WHERE instance_id = ? AND model = ? AND variant = ''`).run(rule.tier, at, instanceId, option.id);
           }
         }
         if (added.length || retiered.length || revendored) bump(at);
@@ -289,6 +396,7 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
         tiers: tiers(),
         premiumTargetShare: premiumTargetShare(),
         leadListCap: leadListCap(),
+        rules: rules(),
         entries: rows().map((entry) => ({ ...toEntry(entry), ...availability(entry, byId, context), auth: authOf(entry, byId) })),
       };
     },
@@ -324,6 +432,8 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           if (orphaned.length) throw new PoolEditError(409, `entries still use ${orphaned.join(", ")}; move them to another tier first`);
           const named = (options.tiersNamedElsewhere?.() ?? []).filter((tier) => !next.includes(tier));
           if (named.length) throw new PoolEditError(409, `roles still name ${named.join(", ")}; change those roles first`);
+          const ruled = [...new Set(rules().map((rule) => rule.tier))].filter((tier) => !next.includes(tier));
+          if (ruled.length) throw new PoolEditError(409, `admission rules still name ${ruled.join(", ")}; change or remove those rules first`);
           if (JSON.stringify(next) !== JSON.stringify(labels)) {
             db.prepare("UPDATE pool_meta SET tiers_json = ? WHERE id = 1").run(JSON.stringify(next));
             labels = next;
@@ -386,6 +496,10 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           if (!waiting.length) throw new PoolEditError(404, `no model of ${instanceId} is waiting to be admitted`);
           const tier = patch.admitAll.tier;
           if (tier !== undefined && !labels.includes(tier)) throw new PoolEditError(400, `${tier} is not a tier; the tiers are ${labels.join(", ")}`);
+          if (patch.admitAll.remember !== undefined) {
+            if (tier === undefined) throw new PoolEditError(400, "give the tier the remembered rule admits new models at");
+            addRule({ ...patch.admitAll.remember, instanceId, tier }, labels, at);
+          }
           const untiered = waiting.filter((entry) => entry.tier === null).length;
           if (untiered && tier === undefined) {
             throw new PoolEditError(400, `${untiered} of them have no known price, so they have no tier yet: give the tier to admit them at`);
@@ -395,12 +509,21 @@ export function createPoolStore(hdb: { db: DatabaseSync }, now: () => number = D
           db.prepare("UPDATE pool_entries SET status = 'in_pool', updated_at = ? WHERE instance_id = ? AND status = 'offered'").run(at, instanceId);
           changed = true;
         }
+        if (patch.rules !== undefined) {
+          const { add = [], remove = [] } = patch.rules ?? {};
+          if (!Array.isArray(add) || !Array.isArray(remove)) throw new PoolEditError(400, "rules is { add?: rule[], remove?: id[] }");
+          for (const id of remove) {
+            if (!db.prepare("DELETE FROM pool_admission_rules WHERE id = ?").run(String(id)).changes) throw new PoolEditError(404, `the pool has no rule ${String(id)}`);
+          }
+          for (const rule of add) addRule(rule, labels, at);
+        }
         if (changed) bump(at);
         return version();
       });
     },
     version,
     tiers,
+    rules,
     premiumTargetShare,
     leadListCap,
     markUnavailableForAccount(key, reason) {

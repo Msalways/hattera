@@ -313,3 +313,132 @@ describe("model pool (P1-05)", () => {
     expect(pool.version()).toBe(2);
   });
 });
+
+// Model facts, lane B: the pool needs the owner. Rules match generic facts
+// only (engine instance, price basis, the price's source, sign-in need).
+describe("pool admission rules (model facts)", () => {
+  /** A price with the source a catalog gives it (lane A's field). */
+  const sourced = (basis: ModelPrice["basis"], source?: string): ModelPrice => ({ basis, ...(source ? { source } : {}) }) as ModelPrice;
+
+  it("admits nothing on its own: with no rule, a free model and one with an unknown price both wait as offered", () => {
+    const { pool } = openPool();
+    const engines = [engine("api", [{ id: "listed-free", price: sourced("free", "provider-listed") }, "unknown-price"])];
+    pool.sync(engines);
+    pool.sync(engines);
+    expect(pool.list(engines).entries.map((entry) => [entry.model, entry.status])).toEqual([["listed-free", "offered"], ["unknown-price", "offered"]]);
+    expect(pool.rules()).toEqual([]);
+  });
+
+  it("admits a new model at the rule's tier only when every fact the rule names matches; a missing source never matches one", () => {
+    const { pool } = openPool();
+    pool.patch({ rules: { add: [{ instanceId: "api", priceBasis: "free", priceSource: "provider-listed", tier: "economy" }] } });
+    const engines = [
+      engine("api", [
+        { id: "listed-free", price: sourced("free", "provider-listed") },
+        { id: "observed-free", price: sourced("free", "observed") },
+        { id: "sourceless-free", price: sourced("free") },
+        { id: "listed-metered", price: sourced("metered", "provider-listed") },
+        "unknown-price",
+      ]),
+      engine("other", [{ id: "other-free", price: sourced("free", "provider-listed") }]),
+    ];
+    const before = pool.version();
+    pool.sync(engines);
+    const status = Object.fromEntries(pool.list(engines).entries.map((entry) => [entry.model, entry.status]));
+    expect(status).toEqual({
+      "listed-free": "in_pool", "observed-free": "offered", "sourceless-free": "offered", "listed-metered": "offered", "unknown-price": "offered", "other-free": "offered",
+    });
+    expect(pool.get(key("api", "listed-free"))).toMatchObject({ tier: "economy", tierSource: "owner", tierBasis: "owner", check: false });
+    expect(pool.version()).toBe(before + 1);
+  });
+
+  it("matches a rule's sign-in fact against the model's own, and a rule with no facts takes every model of its engine", () => {
+    const { pool } = openPool();
+    pool.patch({ rules: { add: [{ instanceId: "mixed", auth: "none", tier: "standard" }, { instanceId: "all", tier: "premium" }] } });
+    const engines = [
+      engine("mixed", [{ id: "open", auth: "none" }, { id: "keyed", auth: "missing" }, "covered"]),
+      engine("all", ["a-one", { id: "a-two", price: sourced("metered") }]),
+    ];
+    pool.sync(engines);
+    const status = Object.fromEntries(pool.list(engines).entries.map((entry) => [entry.model, [entry.status, entry.tier]]));
+    expect(status).toEqual({
+      open: ["in_pool", "standard"], keyed: ["offered", null], covered: ["offered", null], "a-one": ["in_pool", "premium"], "a-two": ["in_pool", "premium"],
+    });
+  });
+
+  it("admits already offered models that a new rule matches on the next sync, never a removed one; removing the rule takes nothing out", () => {
+    const { pool } = openPool();
+    const engines = [engine("api", [{ id: "f-one", price: sourced("free", "provider-listed") }, { id: "f-two", price: sourced("free", "provider-listed") }])];
+    pool.sync(engines);
+    pool.patch({ entries: [{ instanceId: "api", model: "f-two", status: "removed_by_owner" }] });
+    pool.patch({ rules: { add: [{ instanceId: "api", priceBasis: "free", tier: "standard" }] } });
+    // The rule waits for a sync, which knows the catalogs.
+    expect(pool.get(key("api", "f-one"))).toMatchObject({ status: "offered" });
+    pool.sync(engines);
+    expect(pool.get(key("api", "f-one"))).toMatchObject({ status: "in_pool", tier: "standard", tierSource: "owner" });
+    expect(pool.get(key("api", "f-two"))).toMatchObject({ status: "removed_by_owner" });
+    const [rule] = pool.rules();
+    pool.patch({ rules: { remove: [rule!.id] } });
+    expect(pool.rules()).toEqual([]);
+    pool.sync([engine("api", [{ id: "f-one", price: sourced("free", "provider-listed") }, { id: "f-three", price: sourced("free", "provider-listed") }])]);
+    expect(pool.get(key("api", "f-one"))).toMatchObject({ status: "in_pool" });
+    expect(pool.get(key("api", "f-three"))).toMatchObject({ status: "offered" });
+  });
+
+  it("remembers Admit all as a rule for the same engine at the given tier; remembering it again replaces the tier", () => {
+    const { pool } = openPool();
+    pool.sync([engine("api", [{ id: "f-one", price: sourced("free", "provider-listed") }])]);
+    expect(() => pool.patch({ admitAll: { instanceId: "api", remember: {} } })).toThrow(/give the tier the remembered rule admits/);
+    expect(pool.rules()).toEqual([]);
+    pool.patch({ admitAll: { instanceId: "api", tier: "economy", remember: { priceBasis: "free", priceSource: "provider-listed" } } });
+    expect(pool.get(key("api", "f-one"))).toMatchObject({ status: "in_pool" });
+    expect(pool.rules()).toEqual([expect.objectContaining({ instanceId: "api", priceBasis: "free", priceSource: "provider-listed", auth: null, tier: "economy" })]);
+    pool.sync([engine("api", [{ id: "f-one", price: sourced("free", "provider-listed") }, { id: "f-two", price: sourced("free", "provider-listed") }])]);
+    expect(pool.get(key("api", "f-two"))).toMatchObject({ status: "in_pool", tier: "economy" });
+    // A metered model the rule does not match waits; admitting it with the
+    // same remembered rule replaces that rule's tier instead of adding one.
+    pool.sync([engine("api", [{ id: "m-one", price: sourced("metered", "provider-listed") }])]);
+    expect(pool.get(key("api", "m-one"))).toMatchObject({ status: "offered" });
+    pool.patch({ admitAll: { instanceId: "api", tier: "standard", remember: { priceBasis: "free", priceSource: "provider-listed" } } });
+    expect(pool.rules()).toEqual([expect.objectContaining({ tier: "standard" })]);
+  });
+
+  it("checks a rule's engine, tier and facts, refuses an unknown rule id, and keeps a tier a rule names", () => {
+    const { pool } = openPool();
+    const status = (run: () => unknown) => {
+      try {
+        run();
+      } catch (cause) {
+        if (cause instanceof PoolEditError) return cause.status;
+        throw cause;
+      }
+      return 200;
+    };
+    expect(status(() => pool.patch({ rules: { add: [{ instanceId: " ", tier: "economy" }] } }))).toBe(400);
+    expect(status(() => pool.patch({ rules: { add: [{ instanceId: "api", tier: "gold" }] } }))).toBe(400);
+    expect(status(() => pool.patch({ rules: { add: [{ instanceId: "api", tier: "economy", priceBasis: "cheap" as never }] } }))).toBe(400);
+    expect(status(() => pool.patch({ rules: { add: [{ instanceId: "api", tier: "economy", priceSource: "guessed" as never }] } }))).toBe(400);
+    expect(status(() => pool.patch({ rules: { add: [{ instanceId: "api", tier: "economy", auth: "maybe" as never }] } }))).toBe(400);
+    expect(status(() => pool.patch({ rules: { remove: ["no-such-rule"] } }))).toBe(404);
+    expect(pool.rules()).toEqual([]);
+    pool.patch({ rules: { add: [{ instanceId: "api", tier: "premium" }] } });
+    expect(() => pool.patch({ tiers: ["economy", "standard"] })).toThrow(/admission rules still name premium/);
+    expect(pool.tiers()).toEqual(["economy", "standard", "premium"]);
+  });
+
+  it("starts an existing install with no rules and its pool as it was", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-pool-rules-migrate-"));
+    const old = openHdb({ dataDir, appVersion: "9.9.8", migrations: HDB_MIGRATIONS.filter((migration) => migration.number < 33) });
+    old.db.prepare(`INSERT INTO pool_entries (instance_id, model, variant, vendor, tier, tier_source, tier_basis, status, place, added_at, added_reason, updated_at)
+      VALUES ('no-login', 'n-one', '', NULL, 'economy', 'suggested', 'free', 'in_pool', 'host', 1, 'seed', 1)`).run();
+    const before = old.db.prepare("SELECT * FROM pool_entries").all();
+    old.close();
+    const hdb = openHdb({ dataDir, appVersion: "9.9.9" });
+    opened.push(hdb);
+    expect(hdb.db.prepare("SELECT * FROM pool_entries").all()).toEqual(before);
+    const pool = createPoolStore(hdb);
+    expect(pool.rules()).toEqual([]);
+    pool.sync([engine("no-login", [{ id: "n-one", price: free }])]);
+    expect(pool.get(key("no-login", "n-one"))).toMatchObject({ status: "in_pool", tier: "economy" });
+  });
+});

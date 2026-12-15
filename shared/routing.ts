@@ -112,7 +112,8 @@ export function modelAuthOf(value: unknown): ModelAuth | null {
 export type PoolTierBasis = "free" | "price" | "no_price" | "owner";
 export type PoolTierSource = "suggested" | "owner";
 /** `offered`: the engine offers the model, but it is not in the pool until
- * the owner admits it. Price never admits a model on its own. */
+ * the owner admits it, by hand or through an admission rule they wrote.
+ * Price never admits a model on its own. */
 export type PoolEntryStatus = "in_pool" | "offered" | "removed_by_owner";
 export type PoolAddedReason = "seed" | "catalog_new" | "migration";
 /** Who set an entry's vendor: the engine's catalog (refreshed on every
@@ -155,6 +156,38 @@ export interface PoolEntry extends PoolKey {
   auth: ModelAuth | null;
 }
 
+/** Where a price fact came from, as the pool's admission rules name it:
+ * the engine's own catalog or API (`provider-listed`), a real run
+ * (`observed`), Hattera's own check (`probed`), or the owner (`owner`). A
+ * price with no source is unknown and never matches a rule that names one.
+ * The catalog carries it as the price's `source`; the pool reads it there. */
+export type PoolRulePriceSource = "provider-listed" | "observed" | "probed" | "owner";
+export const POOL_RULE_PRICE_SOURCES: readonly PoolRulePriceSource[] = ["provider-listed", "observed", "probed", "owner"];
+
+/** An owner's admission rule: a model one engine instance offers joins the
+ * pool on its own, at `tier`, when every fact the rule names matches what
+ * the engine's catalog says now. A null fact matches anything; a fact the
+ * catalog does not report never matches a rule that names it. Rules match
+ * generic facts only, never a model's id or a provider's name. */
+export interface PoolAdmissionRule {
+  id: string;
+  instanceId: string;
+  priceBasis: ModelPrice["basis"] | null;
+  priceSource: PoolRulePriceSource | null;
+  auth: ModelAuth | null;
+  tier: string;
+  createdAt: number;
+}
+
+/** A rule as the owner writes it; absent facts match anything. */
+export interface PoolAdmissionRuleInput {
+  instanceId: string;
+  priceBasis?: ModelPrice["basis"] | null;
+  priceSource?: PoolRulePriceSource | null;
+  auth?: ModelAuth | null;
+  tier: string;
+}
+
 /** GET /api/routing/pool */
 export interface PoolResponse {
   version: number;
@@ -168,6 +201,9 @@ export interface PoolResponse {
   /** How many candidates the lead reads in route_preview (top N by rank).
    * Absent only in records built without the store (12 then). */
   leadListCap?: number;
+  /** The owner's admission rules, oldest first. Absent only in records
+   * built without the store. */
+  rules?: PoolAdmissionRule[];
 }
 
 /** PATCH /api/routing/pool: owner edits. Each entry change names its key.
@@ -179,8 +215,14 @@ export interface PoolPatch {
    * one with no tier needs `tier` in the same edit. */
   entries?: Array<Partial<Pick<PoolKey, "variant">> & Pick<PoolKey, "instanceId" | "model"> & { tier?: string; status?: Exclude<PoolEntryStatus, "offered">; vendor?: string | null }>;
   /** Admit every offered entry of one engine instance; those with no tier
-   * take `tier`, which is then required. */
-  admitAll?: { instanceId: string; tier?: string };
+   * take `tier`, which is then required. `remember` also stores an
+   * admission rule for the same engine at `tier` (then required), matching
+   * the facts it names, so later models that match join on their own. */
+  admitAll?: { instanceId: string; tier?: string; remember?: Omit<PoolAdmissionRuleInput, "instanceId" | "tier"> };
+  /** Add admission rules (one with the same engine and facts as a stored
+   * rule replaces its tier) and remove rules by id. Removing a rule never
+   * takes a model out of the pool. */
+  rules?: { add?: PoolAdmissionRuleInput[]; remove?: string[] };
   /** The target share of premium runs, 0 to 1; null clears it. */
   premiumTargetShare?: number | null;
   /** How many candidates the lead reads, 1 to 50. */
