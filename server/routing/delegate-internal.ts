@@ -16,7 +16,7 @@ import type { RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import { turnAudience } from "../knowledge/audience.ts";
 import type { BotRecord, TaskRecord } from "../store.ts";
-import { briefText, checkRedo, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type EngineFacts } from "./delegate.ts";
+import { briefText, checkRedo, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type DelegateRequest, type EngineFacts } from "./delegate.ts";
 import { parsePreviewAsk, previewRoute, relatedRunOf } from "./lead-routing.ts";
 import { pickRoleBot, runsTodayOf } from "./role-target.ts";
 import { checkDelegateSource, startLine } from "./room-thread-runs.ts";
@@ -94,6 +94,20 @@ export interface DelegateInternalDeps<C extends DelegateCaller, O extends Delega
   /** The engine instance's driver mounts the agents MCP (submit_result). */
   canSubmit(instanceId: string): boolean;
   openHandoff(caller: C, from: BotRecord, fromThreadId: string, owner: O, target: BotRecord, opts: DelegateHandoffOptions): DelegateInternalReply;
+  /** The run's knowledge section (knowledge K-12), built once for its first
+   * message under the run's own audience and role; "" for none. */
+  knowledgeEnvelope?(input: KnowledgeEnvelopeInput): string;
+}
+
+/** What the run's knowledge section is built from. */
+export interface KnowledgeEnvelopeInput {
+  runId: string;
+  roleId: string | undefined;
+  audience: readonly string[];
+  request: DelegateRequest;
+  /** The delegating conversation, whose session short ids the brief may use. */
+  fromBotId: string;
+  fromThreadId: string;
 }
 
 const reply = (status: number, body: Record<string, unknown>): DelegateInternalReply => ({ status, body });
@@ -167,6 +181,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     // a delegated run's own audience, else the people in its thread.
     const audience = (caller.delegatedRunId ? spine.runs.audience(caller.delegatedRunId) : null) ?? turnAudience(deps.threadSenders(fromThreadId));
     let runId = "";
+    let runRole: string | undefined;
     const opened = deps.openHandoff(caller, from, fromThreadId, owner, target, {
       title: request.title,
       oneWay: false,
@@ -174,12 +189,14 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       onThreadCreated: (task) => {
         const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
         const roleId = routed.value.roleId ?? request.role;
+        runRole = roleId;
         runId = spine.delegations.open({ botId: target.id, threadId: task.threadId, requested: selection, selectionSource: routed.value.source, audience,
           ...(decision ? { routeDecisionId: decision.id } : {}), ...(roleId ? { roleId } : {}), ...(request.reason ? { reason: request.reason } : {}),
           request, ...(redo?.value ? { previousRunId: redo.value.run.id } : {}) }).id;
         if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);
       },
-      message: () => briefText(request, runId, canSubmit),
+      message: () => briefText(request, runId, canSubmit,
+        deps.knowledgeEnvelope?.({ runId, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId }) ?? ""),
       ...(roomThreadId ? { roomThreadStart: () => startLine(target.name, runId) } : {}),
       onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
     });

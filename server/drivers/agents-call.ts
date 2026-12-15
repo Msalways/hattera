@@ -782,12 +782,12 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     const body: Record<string, unknown> = {
       fromBotId: BOT_ID, fromThreadId: THREAD_ID, depth: DEPTH,
       title: args.title,
-      brief: { goal: brief.goal, scopeIn: brief.scope_in, scopeOut: brief.scope_out, files: brief.files, doneCheck: brief.done_check },
+      brief: { goal: brief.goal, scopeIn: brief.scope_in, scopeOut: brief.scope_out, files: brief.files, doneCheck: brief.done_check, facts: brief.facts },
       ...(typeof args.bot_id === "string" ? { toBotId: args.bot_id } : {}),
       ...(selection ? { selection: { id: selection.id, instanceId: selection.instance_id, model: selection.model, variant: selection.variant } } : {}),
       ...(typeof args.high_risk === "boolean" ? { highRisk: args.high_risk } : {}),
     };
-    for (const key of ["role", "tier", "complexity", "effort", "reason"] as const) if (typeof args[key] === "string") body[key] = args[key];
+    for (const key of ["role", "tier", "complexity", "effort", "reason", "project"] as const) if (typeof args[key] === "string") body[key] = args[key];
     if (typeof args.previous_run === "string") body.previousRun = args.previous_run;
     if (typeof args.related_run === "string") body.relatedRun = args.related_run;
     const { ok, body: r } = await apiResponse("/api/internal/delegate", { method: "POST", body: JSON.stringify(body) });

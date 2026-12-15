@@ -6,12 +6,13 @@
 // refuses SQL on the knowledge tables outside the store, retrieve() and the
 // import and extraction writers, so a new reader has to come through here.
 //
-// A slice that adds a read path adds it here (K-11 pinned core: added, K-12
-// run envelope, K-13 tools, K-19 vectors).
+// A slice that adds a read path adds it here (K-11 pinned core and K-12 run
+// envelope: added; K-13 tools, K-19 vectors).
 import type { DatabaseSync } from "node:sqlite";
 
 import { roleScopes } from "./audience.ts";
 import { renderFact } from "./pack.ts";
+import { buildEnvelope } from "./envelope.ts";
 import { createPinnedMemory } from "./pinned.ts";
 import { knowledgeGet, pinnedFacts, retrieve, type RetrievalBudget, type RetrievalMoment, type RetrievalRun } from "./retrieve.ts";
 import { createKnowledgeStore } from "./store.ts";
@@ -100,16 +101,6 @@ export const KNOWLEDGE_READ_PATHS: readonly ReadPath[] = [
     },
   },
   {
-    id: "retrieval-receipts",
-    where: "retrieval_receipt rows written for the run (migration 0052)",
-    showsText: false,
-    read: (probe) => {
-      const rows = probe.db.prepare("SELECT * FROM retrieval_receipt WHERE subject_kind = ? AND subject_id = ? ORDER BY id")
-        .all(probe.run.kind, probe.run.id) as { lists_json: string; served_json: string; decisions_json: string }[];
-      return { text: JSON.stringify(rows), refs: [...new Set(rows.flatMap(receiptRefs))] };
-    },
-  },
-  {
     id: "pinned-facts",
     where: "server/knowledge/retrieve.ts pinnedFacts(), the pinned core's candidates (K-11)",
     showsText: true,
@@ -135,6 +126,35 @@ export const KNOWLEDGE_READ_PATHS: readonly ReadPath[] = [
       const served = (probe.db.prepare("SELECT fact_id FROM session_served WHERE session_id = ?").all(core.sessionId) as { fact_id: number }[])
         .map((row) => `f:${row.fact_id}`);
       return { text, refs: [...new Set([...refsIn(text), ...served, ...(change?.changed ?? []).map((id) => `f:${id}`)])] };
+    },
+  },
+  {
+    id: "run-envelope",
+    where: "server/knowledge/envelope.ts buildEnvelope(), a delegated run's knowledge section as the role the run serves (a lead as the run it delegates), with the brief naming every fact id (K-12)",
+    showsText: true,
+    read: (probe) => {
+      const facts = probe.refs.filter((ref) => ref.startsWith("f:"));
+      // The run as the role it serves. The lead gets no envelope of its own:
+      // it is the one that delegates, so it is read as the personal-role run
+      // it would hand work to, which inherits its audience (K-09).
+      const role = probe.run.role === "lead" ? "general" : probe.run.role;
+      const envelopes = probe.queries.map((query) => buildEnvelope(probe.db, {
+        runId: probe.run.id, role, audience: probe.run.audience, ...(probe.run.project ? { project: probe.run.project } : {}),
+        asOf: probe.run.asOf, brief: { goal: query, facts },
+      }, { now: probe.now }));
+      const text = envelopes.map((envelope) => envelope.text).join("\n");
+      return { text, refs: [...new Set([...refsIn(text), ...envelopes.flatMap((envelope) => [...envelope.served, ...envelope.overflow])])] };
+    },
+  },
+  {
+    // After every path that writes receipts, so it reads all of them.
+    id: "retrieval-receipts",
+    where: "retrieval_receipt rows written for the run (migration 0052)",
+    showsText: false,
+    read: (probe) => {
+      const rows = probe.db.prepare("SELECT * FROM retrieval_receipt WHERE subject_kind = ? AND subject_id = ? ORDER BY id")
+        .all(probe.run.kind, probe.run.id) as { lists_json: string; served_json: string; decisions_json: string }[];
+      return { text: JSON.stringify(rows), refs: [...new Set(rows.flatMap(receiptRefs))] };
     },
   },
   {

@@ -756,7 +756,8 @@ import { createKnowledgeStatusRoutes } from "./routes/knowledge-status.ts";
 import { createKnowledgeIntake, type KnowledgeTurn } from "./knowledge/episodes.ts";
 import { createKnowledgeJobs } from "./knowledge/jobs.ts";
 import { turnAudience } from "./knowledge/audience.ts";
-import { conversationRole, createPinnedMemory, withPinnedCore, type PinnedChange, type PinnedCore } from "./knowledge/pinned.ts";
+import { conversationRole, createPinnedMemory, sessionShortIds, withPinnedCore, type PinnedChange, type PinnedCore } from "./knowledge/pinned.ts";
+import { buildEnvelope } from "./knowledge/envelope.ts";
 import { importLegacyMemory, importLegacyMemoryOnce, type LegacyImportReport, type LegacySources } from "./knowledge/import-legacy.ts";
 import { recordSpineFailure, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
@@ -19174,6 +19175,18 @@ const delegateInternal = createDelegateInternal({
   threadSenders: (threadId) => store.messagesFor(threadId).filter((message) => message.role === "user" && !message.peerAsk)
     .map((message) => (message.sender ? message.sender.id ?? "" : null)),
   leadSelection: (bot, threadId) => leadOwnSelection(bot, threadId),
+  // K-12: after the owner's switch, a delegated run's first message carries
+  // its knowledge section, built under the run's own audience and role.
+  knowledgeEnvelope: ({ runId, roleId, audience, request, fromBotId, fromThreadId }) => {
+    if (!knowledgeSpine?.knowledge || !knowledgeMemorySwitched(cfg)) return "";
+    const db = knowledgeSpine.hdb.db;
+    return buildEnvelope(db, {
+      runId, role: roleId ?? "general", audience, ...(request.project ? { project: request.project } : {}), asOf: Date.now(),
+      brief: { goal: request.brief.goal, ...(request.brief.scopeIn ? { scopeIn: request.brief.scopeIn } : {}), ...(request.brief.files ? { files: request.brief.files } : {}),
+        ...(request.brief.facts ? { facts: request.brief.facts } : {}) },
+      shortId: sessionShortIds(db, fromBotId, fromThreadId),
+    }).text;
+  },
   runApprovalMode: (from, threadId, target) => delegatedRunLevel(from, threadId, target),
   roomThreads: roomThreadHost,
   leadBots: roomLeadBots,

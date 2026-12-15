@@ -49,6 +49,10 @@ export interface DelegateBrief {
   scopeOut?: string;
   files?: string[];
   doneCheck: string;
+  /** Facts from the lead's memory the run should know, by id (`f:12`, or a
+   * short id of the lead's session such as `f3`), never by text (knowledge
+   * R7): the run's envelope turns them into text under its own audience. */
+  facts?: string[];
 }
 
 export interface DelegateRequest {
@@ -56,6 +60,9 @@ export interface DelegateRequest {
   role?: string;
   title: string;
   brief: DelegateBrief;
+  /** The project the slice works on, for a role's project memory
+   * (knowledge K-09's `project:{project}` scopes, K-12). */
+  project?: string;
   /** A candidate id from route_preview, or an instance and model. */
   selection?: PickInput;
   tier?: string;
@@ -112,6 +119,11 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
   if ([goal, doneCheck, scopeIn, scopeOut].some((field) => field.length > MAX_BRIEF_FIELD)) return { ok: false, error: `each brief field is at most ${MAX_BRIEF_FIELD} characters` };
   const files = list(briefRaw.files, "brief.files");
   if (!files.ok) return files;
+  const facts = list(briefRaw.facts, "brief.facts");
+  if (!facts.ok) return facts;
+  if (facts.value.some((ref) => !/^f:?[1-9]\d*$/.test(ref))) return { ok: false, error: "brief.facts names facts by id only, such as f:12 or f3" };
+  const project = text(raw.project);
+  if (project.length > MAX_TITLE || /[\s:*]/.test(project)) return { ok: false, error: `project is one project id of at most ${MAX_TITLE} characters, without spaces, colons or stars` };
   let selection: DelegateRequest["selection"];
   if (raw.selection !== undefined) {
     const sel = raw.selection as Record<string, unknown>;
@@ -129,7 +141,9 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
     ok: true,
     value: {
       title,
-      brief: { goal, doneCheck, ...(scopeIn ? { scopeIn } : {}), ...(scopeOut ? { scopeOut } : {}), ...(files.value.length ? { files: files.value } : {}) },
+      brief: { goal, doneCheck, ...(scopeIn ? { scopeIn } : {}), ...(scopeOut ? { scopeOut } : {}), ...(files.value.length ? { files: files.value } : {}),
+        ...(facts.value.length ? { facts: [...new Set(facts.value)] } : {}) },
+      ...(project ? { project } : {}),
       ...(selection ? { selection } : {}),
       ...(text(raw.toBotId) ? { toBotId: text(raw.toBotId) } : {}),
       ...optional("role"),
@@ -324,9 +338,10 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
   return { ok: true, value: { selection: frozen.value, source: selectionSourceOf(decided.decision), roleId: policy.value.roleId, decision: decided.decision } };
 }
 
-/** The worker's first message: the brief, and how to report back when the
- * worker's engine can mount the tool. */
-export function briefText(request: DelegateRequest, runId: string, canSubmit: boolean): string {
+/** The worker's first message: the brief, the run's knowledge section when
+ * it has one (knowledge K-12, frozen with this message), and how to report
+ * back when the worker's engine can mount the tool. */
+export function briefText(request: DelegateRequest, runId: string, canSubmit: boolean, knowledge = ""): string {
   const { brief } = request;
   return [
     `[Delegated run ${runId}: ${request.title}]`,
@@ -335,6 +350,7 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
     ...(brief.scopeOut ? [`Out of scope: ${brief.scopeOut}`] : []),
     ...(brief.files?.length ? [`Files: ${brief.files.join(", ")}`] : []),
     `Done when: ${brief.doneCheck}`,
+    ...(knowledge ? ["", knowledge] : []),
     "",
     canSubmit
       ? `When you finish, call submit_result once: status (done, partial, blocked, too_big or failed), a summary of at most ${RESULT_SUMMARY_LIMIT} characters, the artifacts you produced, open questions, and a proposed split if the task is too big. Only that result goes back; this thread keeps your full work.`

@@ -56,7 +56,7 @@ export interface RetrievalRun {
   asOf: number;
 }
 
-export type RetrievalList = "fts" | "entity" | "walk" | "legacy";
+export type RetrievalList = "fts" | "entity" | "walk" | "legacy" | "brief";
 
 export interface KnowledgeSlice {
   /** The packed lines joined by newlines: what a prompt or a tool result
@@ -79,6 +79,12 @@ export interface RetrieveOptions {
   /** Facts at most this many hops from a named entity (1 or 2; default 2). */
   hops?: 1 | 2;
   now?: () => number;
+  /** Fact ids a brief named (R7, K-12): served first when the run may see
+   * them, dropped silently when it may not. The receipt counts the dropped
+   * ones without naming them, so a hidden id never reaches a receipt. */
+  include?: readonly number[];
+  /** Brief refs that named no fact at all; counted with the dropped ones. */
+  unresolved?: number;
 }
 
 /** The principal id of the owner. */
@@ -487,7 +493,10 @@ export function retrieve(db: DatabaseSync, run: RetrievalRun, query: string, mom
   const fts = ftsList(db, visible, terms);
   const { entity, walk } = entityLists(db, visible, seeds, hops);
   const legacy = legacyList(db, visible, terms);
-  const candidates = { fts: fts.map((r) => r.id), entity: entity.map((r) => r.id), walk: walk.map((r) => r.id), legacy: legacy.map((r) => r.id) };
+  const asked = [...new Set(options.include ?? [])].filter((id) => Number.isSafeInteger(id) && id > 0);
+  const briefRows = factRows(db, visible, asked);
+  const brief = asked.filter((id) => briefRows.has(id));
+  const candidates = { fts: fts.map((r) => r.id), entity: entity.map((r) => r.id), walk: walk.map((r) => r.id), legacy: legacy.map((r) => r.id), brief };
 
   const factIds = [...new Set([...candidates.fts, ...candidates.entity, ...candidates.walk])];
   const facts = factRows(db, visible, factIds);
@@ -509,7 +518,9 @@ export function retrieve(db: DatabaseSync, run: RetrievalRun, query: string, mom
     if (row?.confirmed) entry.score *= CONFIRMED_BOOST;
     if (row?.pinned) entry.score *= PINNED_BOOST;
   }
-  const ranked = [...fused.values()].filter((entry) => (entry.kind === "fact" ? facts.has(entry.id) : episodes.has(entry.id))).sort(compareCandidates);
+  const briefSet = new Set(brief);
+  const ranked = [...fused.values()]
+    .filter((entry) => (entry.kind === "fact" ? facts.has(entry.id) && !briefSet.has(entry.id) : episodes.has(entry.id))).sort(compareCandidates);
 
   const seedNames = new Map<number, string[]>();
   if (seeds.length > 0) {
@@ -527,32 +538,36 @@ export function retrieve(db: DatabaseSync, run: RetrievalRun, query: string, mom
   const lists = {
     fts: fts.map((r) => [r.id, round(r.score)]), entity: entity.map((r) => [r.id, r.score]), walk: walk.map((r) => [r.id, r.score]),
     legacy: legacy.map((r) => [r.id, round(r.score)]), fused: ranked.map((entry) => [entry.ref, round(entry.score)]),
+    ...(options.include ? { brief } : {}),
   };
   const decisions: Record<string, unknown> = {
     gate: terms.length === 0 && seeds.length === 0 ? "no_terms" : "searched",
     speed: "fast", hops, scopes: visible.patterns, audience: visible.audience, budget, bestEvidence: round(best),
+    ...(options.include ? { briefDropped: asked.length - brief.length + (options.unresolved ?? 0) } : {}),
   };
+  const weak = ranked.length === 0 || best < ABSTAIN_BELOW;
 
-  if (ranked.length === 0 || best < ABSTAIN_BELOW) {
+  if (weak && brief.length === 0) {
     const line = abstainLine(visible.patterns);
     const tokens = estimateTokens(line);
     const receiptId = writeReceipt(db, now(), run, moment, query, { lists, served: [], decisions: { ...decisions, abstain: true, cut: null, overflow: [] }, tokens });
     return { text: line, lines: [line], served: [], overflow: [], abstained: true, tokens, receiptId, candidates };
   }
 
-  const cut = adaptiveCut(ranked.map((entry) => entry.score));
-  const kept = cut ? ranked.slice(0, cut.at) : ranked;
-  const items: PackItem[] = kept.map((entry) => {
+  // A weak search keeps only what the brief named.
+  const cut = weak ? null : adaptiveCut(ranked.map((entry) => entry.score));
+  const kept = weak ? [] : cut ? ranked.slice(0, cut.at) : ranked;
+  const items: PackItem[] = [...brief.map((id) => toPackFact(db, visible, briefRows.get(id)!)), ...kept.map((entry) => {
     if (entry.kind === "fact") return toPackFact(db, visible, facts.get(entry.id)!);
     const row = episodes.get(entry.id)!;
     return { kind: "episode", id: row.id, date: row.occurred_at, text: row.text } satisfies PackEpisode;
-  });
+  })];
   const packed = packItems(items, budget);
   const served = packed.served.map(itemRef);
   const overflow = packed.overflow.map(itemRef);
   const receiptId = writeReceipt(db, now(), run, moment, query, {
     lists, served,
-    decisions: { ...decisions, abstain: false, cut: cut ? { ...cut, dropped: ranked.slice(cut.at).map((entry) => entry.ref) } : null, overflow },
+    decisions: { ...decisions, abstain: false, weak, cut: cut ? { ...cut, dropped: ranked.slice(cut.at).map((entry) => entry.ref) } : null, overflow },
     tokens: packed.tokens,
   });
   return { text: packed.lines.join("\n"), lines: packed.lines, served, overflow, abstained: false, tokens: packed.tokens, receiptId, candidates };

@@ -56,6 +56,14 @@ describe("delegate input (P1-08)", () => {
     expect(parseDelegateRequest({ title: "T", brief: { goal: "g", doneCheck: "d" }, selection: { model: "m" } })).toMatchObject({ ok: false });
   });
 
+  it("takes the brief's facts by id only, and one project id (knowledge K-12)", () => {
+    expect(parseDelegateRequest({ title: "T", role: "builder", project: "harbor", brief: { goal: "g", doneCheck: "d", facts: ["f:12", "f3", "f:12"] } }))
+      .toEqual({ ok: true, value: { title: "T", role: "builder", project: "harbor", brief: { goal: "g", doneCheck: "d", facts: ["f:12", "f3"] } } });
+    expect(parseDelegateRequest({ title: "T", brief: { goal: "g", doneCheck: "d", facts: ["The owner's accountant is Sam."] } }))
+      .toEqual({ ok: false, error: "brief.facts names facts by id only, such as f:12 or f3" });
+    expect(parseDelegateRequest({ title: "T", project: "personal:*", brief: { goal: "g", doneCheck: "d" } })).toMatchObject({ ok: false });
+  });
+
   it("names a bot, or a role for Hattera to pick a bot for (P1-15)", () => {
     expect(checkTarget(request())).toEqual({ ok: true, value: { botId: "worker" } });
     expect(checkTarget(request({ toBotId: undefined, role: "builder" }))).toEqual({ ok: true, value: { role: "builder" } });
@@ -194,6 +202,11 @@ describe("results (P1-08)", () => {
   it("tells the worker to submit only when its engine can mount the tool", () => {
     expect(briefText(request(), "RUN", true)).toContain("call submit_result");
     expect(briefText(request(), "RUN", false)).not.toContain("submit_result");
+    // K-12: the run's knowledge section sits after the brief, before how to report.
+    const withKnowledge = briefText(request(), "RUN", true, "Knowledge for this run (...):\n[f:1] fact");
+    expect(withKnowledge.indexOf("Knowledge for this run")).toBeGreaterThan(withKnowledge.indexOf("Done when: tests pass"));
+    expect(withKnowledge.indexOf("Knowledge for this run")).toBeLessThan(withKnowledge.indexOf("call submit_result"));
+    expect(briefText(request(), "RUN", true, "")).toBe(briefText(request(), "RUN", true));
   });
 });
 

@@ -430,6 +430,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
       properties: {
         bot_id: { type: "string", description: "The teammate's id from list_bots. Omit it to let Hattera pick a free teammate that serves role." },
         role: { type: "string", description: "The role the run serves; routes the model, and picks the teammate when bot_id is omitted. Required when bot_id serves no role or several." },
+        project: { type: "string", description: "Optional project id the slice works on; the run gets that project's memory." },
         title: { type: "string", description: "The run's thread title: one short line, at most 80 characters." },
         brief: {
           type: "object",
@@ -441,6 +442,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
             scope_out: { type: "string", description: "What must not be touched." },
             files: { type: "array", items: { type: "string" }, description: "Files and interfaces involved." },
             done_check: { type: "string", description: "How to check it is done: the tests or command that must pass." },
+            facts: { type: "array", items: { type: "string" }, description: "Facts from your memory the run needs, by id only (f:12 or f3); the run gets their text under its own audience." },
           },
           required: ["goal", "done_check"],
         },

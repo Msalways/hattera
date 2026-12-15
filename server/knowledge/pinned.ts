@@ -244,6 +244,21 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
   };
 }
 
+/** A conversation's session short ids (`f3`) as fact ids, read from its
+ * latest session's served set; null for an id it never served. A brief may
+ * name facts this way (K-12). */
+export function sessionShortIds(db: DatabaseSync, botId: string, threadId: string): (ref: string) => number | null {
+  const prefix = `${botId}/${threadId}/`.replace(/[\\%_]/g, (char) => `\\${char}`);
+  const session = db.prepare("SELECT id FROM knowledge_session WHERE session_key LIKE ? ESCAPE '\\' ORDER BY started_at DESC, epoch DESC, id DESC LIMIT 1")
+    .get(`${prefix}%`) as { id: string } | undefined;
+  return (ref) => {
+    const short = /^f([1-9]\d*)$/.exec(ref);
+    if (!session || !short) return null;
+    const row = db.prepare("SELECT fact_id FROM session_served WHERE session_id = ? AND short_id = ?").get(session.id, Number(short[1])) as { fact_id: number } | undefined;
+    return row?.fact_id ?? null;
+  };
+}
+
 /** The prompt parts with the pinned core in place of v1 memory: the core
  * where "About the user" was, and no MEMORY.md. With no core (before the
  * owner's switch) the parts are returned as they are, so v1's prompt is
