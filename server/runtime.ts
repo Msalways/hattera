@@ -2233,18 +2233,6 @@ const browserCleanup: BrowserCleanupCoordinator = new BrowserCleanupCoordinator(
   },
 });
 const phoneSecrets = new PhoneSecretBridge(postDesktopPrivateMessage);
-utilityParentPort?.on("message", (event) => {
-  const message = event?.data;
-  try {
-    if (applyDesktopMutationTokenMessage(message)) return;
-    if (handleDesktopTrustedApprovalMessage(message)) return;
-    if (browserCleanup.receive(message)) return;
-    if (phoneSecrets.receive(message)) return;
-    composio.applyManagedBrokerMessage(message);
-  } catch (error) {
-    console.error(`[desktop-sync] rejected private parent message: ${error instanceof Error ? error.message : String(error)}`);
-  }
-});
 
 const bus = new EventBus();
 bus.attach(registry.instances());
@@ -28884,6 +28872,27 @@ restoreChannelMessages();
   }
   if (movedAutoPins) console.log(`Works on: moved ${movedAutoPins} auto-pinned thread(s) to their bot's current Works on`);
 }
+
+// The private parent channel opens only once this module has finished
+// initializing. Its handlers reach bindings declared further down (the room
+// trusted-approval handler, among others), and the top-level awaits above
+// yield to the event loop: a listener attached earlier let the desktop's
+// first messages (the mutation token, the phone-secret key) run into those
+// bindings before their declarations and be dropped. Electron's parentPort
+// queues messages until a listener is attached, so nothing is lost by
+// attaching it here.
+utilityParentPort?.on("message", (event) => {
+  const message = event?.data;
+  try {
+    if (applyDesktopMutationTokenMessage(message)) return;
+    if (handleDesktopTrustedApprovalMessage(message)) return;
+    if (browserCleanup.receive(message)) return;
+    if (phoneSecrets.receive(message)) return;
+    composio.applyManagedBrokerMessage(message);
+  } catch (error) {
+    console.error(`[desktop-sync] rejected private parent message: ${error instanceof Error ? error.message : String(error)}`);
+  }
+});
 
 server.listen(PORT, "127.0.0.1", async () => {
   const clearRuntimeDiscovery = publishLocalRuntime(DATA_DIR, PORT, ENVIRONMENT_ID);
