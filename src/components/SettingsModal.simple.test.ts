@@ -132,6 +132,15 @@ describe("Settings in Simple mode", () => {
     expect(blocks(html)).toEqual(["general"]);
   });
 
+  // F8: the card's accent border is red in the Hattera skin and read as an error.
+  it("frames the Advanced mode card in a neutral hairline, not the accent", () => {
+    const html = render();
+    const card = html.slice(0, html.indexOf('aria-label="Advanced mode"'));
+    const frame = card.slice(card.lastIndexOf("rounded-2xl border"));
+    expect(frame).toMatch(/^rounded-2xl border border-hairline\/60 /);
+    expect(frame).not.toContain("accent");
+  });
+
   it("stacks Model providers, API keys and Decision model on AI, each under its heading", () => {
     fixture.section = "engines";
     const html = render();

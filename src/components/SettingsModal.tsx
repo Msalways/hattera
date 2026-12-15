@@ -485,10 +485,13 @@ function SendKeyRow() {
   );
 }
 
+/** The Simple / Advanced switch, set apart as a card. Its frame is a
+ * neutral hairline (F8): the accent border is red in the Hattera skin and
+ * read as an error. */
 function AdvancedModeRow() {
   const enabled = useAdvancedMode();
   return (
-    <SettingRow className="rounded-2xl border border-accent-border/40 bg-raised-hover/40 py-4" title={t("settings.advancedMode.title")} subtitle={t("settings.advancedMode.subtitle")}>
+    <SettingRow className="rounded-2xl border border-hairline/60 bg-raised-hover/40 py-4" title={t("settings.advancedMode.title")} subtitle={t("settings.advancedMode.subtitle")}>
       <Switch
         checked={enabled}
         aria-label={t("settings.advancedMode.title")}
