@@ -34,11 +34,12 @@ const PRICE: Record<NonNullable<NeedsYouSetupItem["subject"]["became"]>, LocaleK
 
 /** The line the owner reads for one setup item. */
 export function setupNoticeText(item: NeedsYouSetupItem): string {
-  const { engine, model = "", became, check } = item.subject;
+  const { engine, model = "", became, check, recheck } = item.subject;
   switch (item.kind) {
     case "price_change":
       return t(PRICE[became ?? "unknown"], { model, engine });
     case "permission_check":
+      if (recheck !== undefined) return t("needsYou.setup.check.recheck", { engine, version: recheck });
       return t(check === "fail" ? "needsYou.setup.check.fail" : "needsYou.setup.check.error", { engine });
     case "sign_in_blocked":
       return t("needsYou.setup.signIn", { model, engine });

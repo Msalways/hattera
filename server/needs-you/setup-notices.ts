@@ -11,7 +11,9 @@
 //   or the check could not tell, and the owner has not decided for it, so
 //   its models are kept out of roles that write code (the same engines
 //   Settings names as kept out). It leaves when a check passes or the owner
-//   vouches for the engine or keeps it out.
+//   vouches for the engine or keeps it out. An engine updated since the
+//   owner decided for it (Re-check needed: the choice does not carry over)
+//   and not passing yet is told too, checked or not.
 // - sign_in_blocked: a model in the pool whose sign-in a run (`observed`) or
 //   Hattera's sign-in check (`probed`) found refused. A catalog's own word is
 //   not a refusal. It leaves when a run or a sign-in check gets through.
@@ -104,10 +106,13 @@ export function setupNotices(facts: SetupFacts): NeedsYouOpen[] {
 
   for (const engine of facts.engines) {
     const probe = engine.probe;
-    if (!engine.ready || engine.owner || !probe || probe.result === "pass") continue;
-    items.push(item("permission_check", `${engine.instanceId}:${engine.engineVersion ?? ""}:${probe.result}`,
-      { instanceId: engine.instanceId, engine: engine.displayName, check: probe.result },
-      settingsSpot.enforcement(engine.instanceId), probe.checkedAt, false, probe.detail));
+    if (!engine.ready || engine.owner || probe?.result === "pass") continue;
+    const recheck = engine.recheck ?? null;
+    if (!probe && !recheck) continue;
+    const result = probe?.result ?? "unchecked";
+    items.push(item("permission_check", `${engine.instanceId}:${engine.engineVersion ?? ""}:${result}`,
+      { instanceId: engine.instanceId, engine: engine.displayName, ...(probe ? { check: probe.result } : {}), ...(recheck ? { recheck: recheck.version } : {}) },
+      settingsSpot.enforcement(engine.instanceId), probe?.checkedAt ?? recheck!.at, false, probe?.detail));
   }
   return items;
 }

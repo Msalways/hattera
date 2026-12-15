@@ -38,9 +38,10 @@ export type NeedsYouBotKind = (typeof NEEDS_YOU_BOT_KINDS)[number];
  *   is not any more; it leaves when it is listed free again or the owner
  *   keeps or removes it.
  * - `permission_check`: an engine that can run did not pass its permission
- *   check (it acted without asking, or the check could not tell), so its
- *   models are kept out of roles that write code; it leaves when a check
- *   passes or the owner decides for the engine.
+ *   check (it acted without asking, or the check could not tell), or was
+ *   updated since the owner decided for it and has not passed since
+ *   (Re-check needed), so its models are kept out of roles that write code;
+ *   it leaves when a check passes or the owner decides for the engine.
  * - `sign_in_blocked`: a model in the pool that a run or Hattera's sign-in
  *   check found refused for a missing or bad key or sign-in; it leaves when
  *   a run or a sign-in check gets through on it. */
@@ -110,8 +111,11 @@ export interface NeedsYouSubject {
   /** `price_change`: what the free price became. */
   became?: PoolPriceChange["to"];
   /** `permission_check`: it acted without asking (`fail`), or the check
-   * could not tell (`error`). */
+   * could not tell (`error`); absent when it has not been checked yet. */
   check?: Exclude<EnforcementResult, "pass">;
+  /** `permission_check`: the version the owner decided for before the
+   * engine was updated; that choice does not carry over (Re-check needed). */
+  recheck?: string;
 }
 
 /** Owner-only, whole: about the owner's own setup, never a bot. */
@@ -158,6 +162,7 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
       model: z.string().optional(),
       became: z.enum(["metered", "subscription", "unknown", "gone"]).optional(),
       check: z.enum(["fail", "error"]).optional(),
+      recheck: z.string().optional(),
     }),
   }),
 ]);

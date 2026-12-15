@@ -2093,6 +2093,7 @@
   "needsYou.setup.price.gone": "{model} on {engine} was free and is no longer offered.",
   "needsYou.setup.check.fail": "{engine} acted without asking in its permission check, so it takes no role that writes code.",
   "needsYou.setup.check.error": "{engine}'s permission check could not tell, so it takes no role that writes code.",
+  "needsYou.setup.check.recheck": "{engine} was updated. Your choice for version {version} does not carry over, so it takes no role that writes code until it passes its check or you decide again.",
   "needsYou.setup.signIn": "{model} on {engine} was refused for a missing or bad key or sign-in.",
   "attention.title": "Active Threads",
   "attention.titleCount": "Active Threads, {count}",

@@ -80,10 +80,17 @@ describe("setup notices", () => {
       // The owner decided, either way.
       engineView({ instanceId: "vouched", probe: { result: "fail", detail: "", checkedAt: 900 }, owner: { enforces: true, at: 990 } }),
       engineView({ instanceId: "kept", probe: { result: "error", detail: "", checkedAt: 900 }, owner: { enforces: false, at: 990 } }),
+      // Updated since the owner vouched: Re-check needed, checked or not.
+      engineView({ instanceId: "updated", engineVersion: "2.0.0", recheck: { version: "1.0.0", enforces: true, at: 800 } }),
+      engineView({ instanceId: "updated-failed", engineVersion: "2.0.0", probe: { result: "fail", detail: "wrote", checkedAt: 990 }, recheck: { version: "1.0.0", enforces: true, at: 800 } }),
+      // Updated and passed since: nothing to decide.
+      engineView({ instanceId: "updated-passed", engineVersion: "2.0.0", probe: { result: "pass", detail: "held", checkedAt: 990 }, recheck: { version: "1.0.0", enforces: true, at: 800 } }),
     ]));
     expect(items.map((item) => [item.id, item.subject, item.link, item.createdAt, item.blocking, item.text])).toEqual([
       ["setup:permission_check:pi:1.0.0:fail", { instanceId: "pi", engine: "Engine pi", check: "fail" }, "/?settings=routing#routing-enforcement-pi", 900, false, "wrote native.txt"],
       ["setup:permission_check:oc::error", { instanceId: "oc", engine: "Engine oc", check: "error" }, "/?settings=routing#routing-enforcement-oc", 950, false, "no tool call"],
+      ["setup:permission_check:updated:2.0.0:unchecked", { instanceId: "updated", engine: "Engine updated", recheck: "1.0.0" }, "/?settings=routing#routing-enforcement-updated", 800, false, undefined],
+      ["setup:permission_check:updated-failed:2.0.0:fail", { instanceId: "updated-failed", engine: "Engine updated-failed", check: "fail", recheck: "1.0.0" }, "/?settings=routing#routing-enforcement-updated-failed", 990, false, "wrote"],
     ]);
   });
 

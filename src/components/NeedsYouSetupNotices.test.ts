@@ -42,6 +42,7 @@ const approval: NeedsYouBotItem = {
 const price = setup("setup:price_change:oc:beta:4", "price_change", { instanceId: "oc", engine: "OpenCode", model: "beta", became: "metered" }, "/?settings=routing#routing-pool-oc%2Fbeta");
 const check = setup("setup:permission_check:pi:1:fail", "permission_check", { instanceId: "pi", engine: "pi", check: "fail" }, "/?settings=routing#routing-enforcement-pi");
 const checkError = setup("setup:permission_check:oc::error", "permission_check", { instanceId: "oc", engine: "OpenCode", check: "error" }, "/?settings=routing#routing-enforcement-oc");
+const recheck = setup("setup:permission_check:cl:2.0.0:unchecked", "permission_check", { instanceId: "cl", engine: "Claude", recheck: "1.0.0" }, "/?settings=routing#routing-enforcement-cl");
 const signIn = setup("setup:sign_in_blocked:oc:paid:7", "sign_in_blocked", { instanceId: "oc", engine: "OpenCode", model: "paid" }, "/?settings=routing#routing-pool-oc%2Fpaid");
 const dismissed = setup("setup:price_change:oc:old:2", "price_change", { instanceId: "oc", engine: "OpenCode", model: "old", became: "gone" }, "/?settings=routing", { read: "seen" });
 
@@ -92,12 +93,13 @@ describe("Needs you setup notices", () => {
   });
 
   it("says each notice in words, with the engine and the model", async () => {
-    await render([approval, price, check, checkError, signIn, dismissed]);
+    await render([approval, price, check, checkError, recheck, signIn, dismissed]);
     expect(host.querySelector("[data-needs-you-setup]")!.textContent).toContain("Needs you");
     expect(rows().map((row) => [row.dataset.needsYouItem, row.querySelector("button")!.textContent])).toEqual([
       ["price_change", "beta on OpenCode is no longer free: it is now paid per use."],
       ["permission_check", "pi acted without asking in its permission check, so it takes no role that writes code."],
       ["permission_check", "OpenCode's permission check could not tell, so it takes no role that writes code."],
+      ["permission_check", "Claude was updated. Your choice for version 1.0.0 does not carry over, so it takes no role that writes code until it passes its check or you decide again."],
       ["sign_in_blocked", "paid on OpenCode was refused for a missing or bad key or sign-in."],
     ]);
   });
