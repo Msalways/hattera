@@ -26,7 +26,11 @@ export async function launchCdpBrowser(executable: string, directory: string) {
     APPDATA: join(directory, "AppData/Roaming"), LOCALAPPDATA: join(directory, "AppData/Local"), TEMP: join(directory, "tmp"), TMP: join(directory, "tmp") };
   for (const path of [env.APPDATA!, env.LOCALAPPDATA!, env.TEMP!]) await mkdir(path, { recursive: true });
   for (const [key, value] of Object.entries(process.env)) if (["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "LANG", "LC_ALL", "TZ"].includes(key.toUpperCase())) env[key] = value;
-  const child = spawn(executable, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${directory}`, "about:blank"], { env, windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+  // --use-mock-keychain: a test browser never touches the macOS keychain. With
+  // HOME pointed at this empty profile there is no login keychain to find,
+  // and the cookie store's first use then blocked the first navigation on
+  // macOS runners (Page.navigate never committed). Elsewhere it is ignored.
+  const child = spawn(executable, ["--headless=new", "--use-mock-keychain", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${directory}`, "about:blank"], { env, windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
   let error: Error | undefined, diagnostics = "";
   child.on("error", value => { error = value; });
   child.stderr.on("data", chunk => { diagnostics = (diagnostics + chunk).slice(-4000); });

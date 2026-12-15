@@ -8,7 +8,7 @@ import { resolve, join, sep } from 'node:path';
 const [url, executable] = process.argv.slice(2);
 if (!url || !executable || new URL(url).hostname !== '127.0.0.1') throw new Error('Pass an isolated loopback preview and a browser executable');
 const profile = await mkdtemp(join(tmpdir(), 'hattera-pair-browser-'));
-const browser = spawn(executable, ['--headless=new', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore', windowsHide: true });
+const browser = spawn(executable, ['--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore', windowsHide: true });
 let socket;
 try {
   let port;

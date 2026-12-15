@@ -11,8 +11,10 @@ const base = new URL(previewUrl);
 const screenshotRoot = resolve(process.env.OMB_E2E_ARTIFACT_DIR ? join(process.env.OMB_E2E_ARTIFACT_DIR, 'app-screenshots') : 'output/playwright');
 if (base.hostname !== '127.0.0.1') throw new Error('Only an isolated loopback preview is allowed');
 const profile = await mkdtemp(join(tmpdir(), 'hattera-ui-smoke-'));
+// --use-mock-keychain keeps this test browser off the macOS keychain (see
+// scripts/testing/cdp-browser.ts); other platforms ignore it.
 const chrome = spawn(chromePath, [
-  '--headless=new', '--disable-gpu', '--no-sandbox', '--no-first-run',
+  '--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-sandbox', '--no-first-run',
   '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank',
 ], { stdio: 'ignore', windowsHide: true });
 let socket;
