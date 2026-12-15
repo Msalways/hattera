@@ -113,7 +113,11 @@ try {
   // The colours below are the selected row's: measure once the row says it
   // is the one being browsed, not while the click is still being applied.
   await until(() => evaluate('document.querySelector("[data-simple-provider=opencodeGo]")?.getAttribute("aria-pressed") === "true"'), 10_000, 'OpenCode provider selection');
-  const providerColors = await evaluate('(() => { const button = document.querySelector("[data-simple-provider=opencodeGo]"); return { text: getComputedStyle(button).color, background: getComputedStyle(button).backgroundColor }; })()');
+  // Report what was measured, not only the colours: which rows match, whether
+  // the measured one is pressed, and the classes it carries.
+  const providerState = () => evaluate('(() => { const rows = [...document.querySelectorAll("[data-simple-provider=opencodeGo]")]; const button = rows[0]; return { rows: rows.length, pressed: button.getAttribute("aria-pressed"), className: button.className, text: getComputedStyle(button).color, background: getComputedStyle(button).backgroundColor }; })()');
+  let providerColors = await providerState();
+  for (let i = 0; i < 10 && contrastOf(providerColors) < 4.5; i++) { await pause(500); providerColors = await providerState(); }
   if (contrastOf(providerColors) < 4.5) throw new Error(`Selected OpenCode provider is unreadable: ${JSON.stringify(providerColors)}`);
   await mkdir(screenshotRoot, { recursive: true });
   const pickerScreenshot = join(screenshotRoot, 'hattera-opencode-picker.png');
@@ -406,7 +410,10 @@ try {
   const pairShot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   await writeFile(pairScreenshot, Buffer.from(pairShot.data, 'base64'));
   await evaluate('Array.from(document.querySelectorAll("form button[type=submit]")).find(button => button.textContent?.trim() === "Connect").click()');
-  await until(() => evaluate('location.pathname === "/" && !!document.querySelector("textarea[aria-label^=Message]")'), 20_000, 'paired remote chat');
+  // Pairing leaves /pair for the app; its router then writes the chat it
+  // opened (/bot/<id>/thread/<id>) into the address bar, so any path off
+  // /pair with the composer shown is the paired chat.
+  await until(() => evaluate('!location.pathname.startsWith("/pair") && !!document.querySelector("textarea[aria-label^=Message]")'), 20_000, 'paired remote chat');
   await evaluate('Array.from(document.querySelectorAll("[data-sidebar] button[aria-haspopup=menu]")).at(-1).click()');
   await until(() => evaluate('!!document.querySelector("[data-menu-key=settings]")'), 10_000, 'paired Settings menu');
   await evaluate('document.querySelector("[data-menu-key=settings]").click()');
