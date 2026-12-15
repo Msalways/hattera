@@ -80,6 +80,21 @@ describe("enforcement store", () => {
     expect(store.get(identity({ driverKind: "openaiCompat", cli: "", version: "", harness: "" }))?.owner).toEqual({ enforces: true, at: 7 });
   });
 
+  it("finds the owner's latest word on another version of the same engine", () => {
+    const store = openStore();
+    expect(store.ownerOnOtherVersion(identity())).toBeNull();
+    store.setOwner(identity({ version: "1.0.0" }), false, 3);
+    store.setOwner(identity({ version: "2.0.0" }), true, 5);
+    store.setOwner(identity({ cli: "/opt/other/claude", version: "9" }), true, 9);
+    expect(store.ownerOnOtherVersion(identity({ version: "3.0.0" }))).toEqual({ version: "2.0.0", enforces: true, at: 5 });
+    expect(store.ownerOnOtherVersion(identity({ version: "2.0.0" }))).toEqual({ version: "1.0.0", enforces: false, at: 3 });
+    // An engine with no version of its own: Hattera's version tells them apart.
+    const chat = identity({ driverKind: "openaiCompat", cli: "", version: "", harness: "9.9.9" });
+    store.setOwner(chat, true, 11);
+    expect(store.ownerOnOtherVersion({ ...chat, harness: "10.0.0" })).toEqual({ version: "9.9.9", enforces: true, at: 11 });
+    expect(store.ownerOnOtherVersion(chat)).toBeNull();
+  });
+
   it("reads a check that could not tell as unknown, a pass as yes", () => {
     const store = openStore();
     store.recordProbe(identity(), { result: "error", detail: "timed out", checkedAt: 1, instanceId: "claude" });
@@ -207,6 +222,23 @@ describe("enforcement checks", () => {
     expect(probed).toEqual(["chat:m", "claude:m", "chat:m"]);
     expect(checks.fact(harnessRun)).toBe(true);
     expect((await checks.view()).engines.find((one) => one.instanceId === "chat")?.engineVersion).toBeNull();
+  });
+
+  it("marks an owner's vouch for the previous version as needing a re-check, instead of dropping it silently", async () => {
+    const engines = [engine("claude")];
+    const { checks, probed } = setup(engines, { claude: { result: "fail", detail: "wrote it" } }, { automatic: false });
+    expect(await checks.setOwner("claude", true)).toMatchObject({ source: "owner", recheck: null });
+    const upgraded = engine("claude", { snapshot: { state: "available", authenticated: true, version: "2.2.0" } });
+    engines[0] = upgraded;
+    // The vouch does not carry over: routing reads the new version as unknown.
+    expect(checks.fact(upgraded)).toBeNull();
+    const view = (await checks.view()).engines[0]!;
+    expect(view).toMatchObject({ engineVersion: "2.2.0", owner: null, source: null, recheck: { version: "2.1.0", enforces: true, at: 42 } });
+    // A check of the new version settles it; the old vouch stays reported
+    // until the owner decides for the version it runs now.
+    await checks.check("claude");
+    expect(probed).toEqual(["claude:m"]);
+    expect(await checks.setOwner("claude", false)).toMatchObject({ source: "owner", recheck: null });
   });
 
   it("runs nothing by itself while automatic checks are off; Check again still does", async () => {

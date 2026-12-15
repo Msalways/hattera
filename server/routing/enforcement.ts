@@ -59,6 +59,10 @@ export interface EnforcementStore {
   recordProbe(identity: EngineIdentity, probe: ProbeRecord): void;
   /** `null` removes the owner's word; the probe's result stays. */
   setOwner(identity: EngineIdentity, enforces: boolean | null, at?: number): void;
+  /** The owner's latest word on another version of the same engine (same
+   * kind and command): a vouch the new version does not inherit, shown as
+   * needing a re-check rather than lost without a word. */
+  ownerOnOtherVersion(identity: EngineIdentity): { version: string; enforces: boolean; at: number } | null;
 }
 
 /** The fact routing reads from a record. */
@@ -94,6 +98,14 @@ export function createEnforcementStore(db: DatabaseSync, now: () => number = Dat
   };
   return {
     get,
+    ownerOnOtherVersion(identity) {
+      // Another version: the engine's own, or Hattera's for an engine with none.
+      const row = db.prepare(`SELECT engine_version, engine_harness, owner_enforces, owner_at FROM engine_enforcement
+        WHERE engine_kind = ? AND engine_cli = ? AND NOT (engine_version = ? AND engine_harness = ?) AND owner_enforces IS NOT NULL AND owner_at IS NOT NULL
+        ORDER BY owner_at DESC LIMIT 1`).get(identity.driverKind, identity.cli, identity.version, identity.harness) as
+        { engine_version: string; engine_harness: string; owner_enforces: number; owner_at: number } | undefined;
+      return row ? { version: row.engine_version || row.engine_harness, enforces: row.owner_enforces === 1, at: row.owner_at } : null;
+    },
     recordProbe(identity, probe) {
       db.prepare(`INSERT INTO engine_enforcement (engine_kind, engine_cli, engine_version, engine_harness, probe_result, probe_detail, probed_at, probed_instance)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)

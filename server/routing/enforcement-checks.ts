@@ -87,6 +87,9 @@ export function createEnforcementChecks(deps: EnforcementCheckDeps): Enforcement
       owner: record?.owner ?? null,
       perCallEnforcement: fact.enforces,
       source: fact.source,
+      // A vouch for the version the engine ran before does not carry over;
+      // until the owner decides for this one it is reported, not dropped.
+      recheck: record?.owner ? null : deps.store()?.ownerOnOtherVersion(identity) ?? null,
     };
   };
 

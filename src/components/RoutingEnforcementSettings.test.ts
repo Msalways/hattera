@@ -122,6 +122,16 @@ describe("Permission checks settings", () => {
     expect(row("engine-fail").textContent).toContain("Did not pass on");
   });
 
+  it("marks a vouch for the version an engine ran before as needing a re-check", async () => {
+    state.engines = [engine({ instanceId: "engine-updated", engineVersion: "2.0.0", recheck: { version: "1.0.0", enforces: true, at: 1_000 } })];
+    await act(async () => root.render(createElement(ServerCacheContext.Provider, { value: createServerCache() }, createElement(RoutingEnforcementSettings))));
+    const note = row("engine-updated").querySelector("[data-enforcement-recheck]")!;
+    expect(note.getAttribute("data-enforcement-recheck")).toBe("1.0.0");
+    expect(note.textContent).toContain("Re-check needed");
+    expect(note.textContent).toContain("version 1.0.0");
+    expect(row("engine-pass")).toBeNull();
+  });
+
   it("says when automatic checks are off", async () => {
     state.automatic = false;
     await act(async () => root.render(createElement(ServerCacheContext.Provider, { value: createServerCache() }, createElement(RoutingEnforcementSettings))));

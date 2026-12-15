@@ -106,6 +106,7 @@ const engineEnforcement: z.ZodType<EngineEnforcementView> = z.object({
   owner: nullable(z.object({ enforces: z.boolean(), at: z.number() })),
   perCallEnforcement: nullable(z.boolean()),
   source: nullable(z.enum(["probed", "owner"])),
+  recheck: nullable(z.object({ version: z.string(), enforces: z.boolean(), at: z.number() })).optional(),
 });
 const enforcement: z.ZodType<EnforcementResponse> = z.object({ automatic: z.boolean(), engines: z.array(engineEnforcement) });
 const oneEnforcement = z.object({ engine: engineEnforcement });

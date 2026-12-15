@@ -946,6 +946,9 @@ export interface EngineEnforcementView {
   perCallEnforcement: boolean | null;
   /** Null while nothing decides it. */
   source: EnforcementSource | null;
+  /** The owner vouched for another version of this engine (the one it ran
+   * before an update) and not yet for this one: re-check needed. */
+  recheck?: { version: string; enforces: boolean; at: number } | null;
 }
 
 /** GET /api/routing/enforcement */

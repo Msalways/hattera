@@ -920,6 +920,8 @@
   "settings.routing.enforcement.trustWarning": "{engine} has not passed the check. If you trust it anyway, its models can take roles that write code, and it may change files or run commands without asking first. This holds for its current version only.",
   "settings.routing.enforcement.trustConfirm": "Trust it anyway",
   "settings.routing.enforcement.removeOverride": "Remove my choice",
+  "settings.routing.enforcement.recheckYes": "Re-check needed: you vouched that version {version} asks before acting. That does not carry over to the version it runs now.",
+  "settings.routing.enforcement.recheckNo": "Re-check needed: you said version {version} does not ask before acting. That does not carry over to the version it runs now.",
   "settings.routing.enforcement.ownerWarning": "You vouched for this engine although it has not passed the check. It may act without asking.",
   "settings.routing.priceList.line": "Model prices from {source}, as of {time}.",
   "settings.routing.priceList.none": "No model price list is available.",

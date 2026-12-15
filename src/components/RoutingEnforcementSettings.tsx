@@ -108,6 +108,11 @@ export function RoutingEnforcementSettings() {
                   <div data-enforcement-status={engine.source ?? "none"} className={TONE[shown.tone]}>{shown.text}</div>
                   {engine.probe?.detail && <div className="mt-0.5 break-words text-ink-secondary">{engine.probe.detail}</div>}
                   {!engine.ready && <div className="mt-0.5 text-ink-secondary">{t("settings.routing.enforcement.notReady")}</div>}
+                  {engine.recheck && (
+                    <div data-enforcement-recheck={engine.recheck.version} className="mt-0.5 text-warning">
+                      {t(engine.recheck.enforces ? "settings.routing.enforcement.recheckYes" : "settings.routing.enforcement.recheckNo", { version: engine.recheck.version })}
+                    </div>
+                  )}
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button type="button" disabled={working || !engine.ready} onClick={() => void check(engine.instanceId)} className="ui-button ui-button-sm rounded-lg">
