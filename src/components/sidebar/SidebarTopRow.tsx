@@ -69,7 +69,8 @@ export function renderSidebarTopRow(s: SidebarController) {
           aria-label={density === "icons" ? t("sidebar.density.expand") : t("sidebar.density.collapseAria")}
           className={cn(
             "flex items-center justify-center text-ink-secondary hover:bg-raised hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus",
-            density === "icons" ? "size-[46px] shrink-0 rounded-xl" : "size-8 rounded-md",
+            // In the phone drawer folding means nothing: the drawer closes.
+            density === "icons" ? "size-[46px] shrink-0 rounded-xl" : "size-8 rounded-md max-md:hidden",
           )}
           title={density === "icons" ? t("sidebar.density.expand") : t("sidebar.density.collapse")}
         >

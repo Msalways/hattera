@@ -272,12 +272,13 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
     }
   };
 
+  // Buttons reach a 44px touch height on a phone (plan 3.11).
   const row = (item: NeedsYouItem, index: number, later: boolean) => {
     const action = mainAction(item);
     const bot = item.botId ? botNames[item.botId] ?? "" : "";
     const tone = kindTone(item);
     const pending = busy.has(item.id);
-    const quiet = "rounded-full px-2.5 py-1 text-[12px] text-ink-secondary hover:bg-raised hover:text-ink disabled:opacity-50";
+    const quiet = "rounded-full px-2.5 py-1 max-md:min-h-11 text-[12px] text-ink-secondary hover:bg-raised hover:text-ink disabled:opacity-50";
     return (
       <li key={item.id} data-needs-you-item={item.kind} data-read={item.read}
         className="group rounded-lg px-3 py-2.5 hover:bg-raised/50 focus-within:bg-raised/50">
@@ -304,13 +305,13 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
         )}
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
           <button type="button" data-needs-you-main="" disabled={pending} onClick={() => act(item, index)}
-            className="rounded-full bg-accent px-3 py-1 text-[12.5px] font-medium text-accent-ink hover:brightness-110 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus">
+            className="rounded-full bg-accent px-3 py-1 max-md:min-h-11 max-md:px-4 text-[12.5px] font-medium text-accent-ink hover:brightness-110 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus">
             {t(MAIN_LABEL[action.kind])}
           </button>
           {action.kind === "decide" && (
             <button type="button" data-needs-you-deny="" disabled={pending}
               onClick={() => { lastIndex.current = index; decide(item, action.threadId, action.requestId, "deny"); }}
-              className="rounded-full border border-danger/40 px-2.5 py-1 text-[12px] text-danger hover:bg-danger/10 disabled:opacity-50">
+              className="rounded-full border border-danger/40 px-2.5 py-1 max-md:min-h-11 max-md:px-4 text-[12px] text-danger hover:bg-danger/10 disabled:opacity-50">
               {t("needsYou.action.deny")}
             </button>
           )}
