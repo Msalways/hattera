@@ -6,13 +6,13 @@ import { parse } from "yaml";
 const workflow = parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
 const requiredRuntimeJobs = ["vitest", "behavior-evals", "packaged-server", "windows-cua", "electron-smokes"];
 
-function runGate(needs: Record<string, unknown>) {
+function runGate(needs: Record<string, unknown>, event = "pull_request") {
   // Execute the actual gate, not a duplicate of its success/failure logic.
   const command = workflow.jobs.gate.steps[0].run as string;
   const script = command.match(/node --input-type=module -e '([\s\S]+)'/);
   expect(script).not.toBeNull();
   const check = spawnSync(process.execPath, ["--input-type=module", "-e", script![1]], {
-    env: { ...process.env, NEEDS: JSON.stringify(needs) },
+    env: { ...process.env, NEEDS: JSON.stringify(needs), EVENT_NAME: event },
     encoding: "utf8",
     timeout: 5_000,
   });
@@ -20,9 +20,9 @@ function runGate(needs: Record<string, unknown>) {
   return check;
 }
 
-function gateNeeds(runtime: string) {
+function gateNeeds(runtime: string, vitestScope = "full") {
   return {
-    static: { result: "success", outputs: { runtime } },
+    static: { result: "success", outputs: { runtime, vitest_scope: vitestScope } },
     ...Object.fromEntries(requiredRuntimeJobs.map((job) => [job, { result: runtime === "true" ? "success" : "skipped" }])),
   };
 }
@@ -69,9 +69,9 @@ describe("CI concurrency", () => {
     expect(workflow.jobs.gate.strategy).toBeUndefined();
     expect(workflow.permissions).toEqual({ contents: "read" });
     expect(workflow.jobs.vitest.strategy.matrix).toEqual({
-      os: "${{ fromJSON(needs.static.outputs.vitest_os) }}", shard: [1, 2, 3, 4],
+      os: "${{ fromJSON(needs.static.outputs.vitest_os) }}", shard: [1, 2, 3, 4, 5, 6, 7, 8],
     });
-    expect(workflow.jobs.vitest["timeout-minutes"]).toBe("${{ matrix.os == 'ubuntu-latest' && 30 || 35 }}");
+    expect(workflow.jobs.vitest["timeout-minutes"]).toBe("${{ matrix.os == 'ubuntu-latest' && 20 || 30 }}");
   });
 
   it("keeps each PR to one macOS job", () => {
@@ -121,14 +121,16 @@ describe("CI concurrency", () => {
   it("reports every known flaky test that needed a retry in the vitest job summary", () => {
     const steps = workflow.jobs.vitest.steps as { name?: string; run?: string; if?: string; env?: Record<string, string> }[];
     const tests = steps.findIndex((step) => step.name === "Run tests");
+    const related = steps.findIndex((step) => step.name === "Run the tests related to this stacked PR's change");
     const report = steps.findIndex((step) => step.run === "node scripts/testing/ci-retry-summary.mjs");
-    expect(report).toBe(tests + 1);
+    expect([related, report]).toEqual([tests + 1, tests + 2]);
     expect(steps[report]!.if).toBe("${{ !cancelled() }}");
     // The runner context exists only at step level, never in a job's env.
     expect(workflow.jobs.vitest.env).toBeUndefined();
     for (const step of [steps[tests]!, steps[report]!]) {
       expect(step.env).toEqual({ OMB_VITEST_RETRY_LOG: "${{ runner.temp }}/vitest-retries.jsonl" });
     }
+    expect(steps[related]!.env).toMatchObject({ OMB_VITEST_RETRY_LOG: "${{ runner.temp }}/vitest-retries.jsonl" });
     expect(readFileSync(new URL("../vite.config.ts", import.meta.url), "utf8")).toContain('runner: "./scripts/testing/ci-retry-runner.ts"');
   });
 
@@ -162,9 +164,11 @@ describe("CI concurrency", () => {
     expect(workflow.jobs.static.outputs).toEqual({
       runtime: "${{ steps.scope.outputs.runtime }}",
       vitest_os: "${{ steps.scope.outputs.vitest_os }}",
+      vitest_scope: "${{ steps.scope.outputs.vitest_scope }}",
+      vitest_related: "${{ steps.scope.outputs.vitest_related }}",
     });
     expect(workflow.jobs.static.steps.some((step: { run?: string }) =>
-      step.run === "pnpm exec vitest run scripts/ci-scope.test.ts scripts/ci-workflow.test.ts scripts/release-workflows.test.ts scripts/testing/verification-docs.test.ts",
+      step.run === "pnpm exec vitest run scripts/ci-scope.test.ts scripts/ci-workflow.test.ts scripts/release-workflows.test.ts scripts/testing/verification-docs.test.ts scripts/testing/vitest-related.test.ts",
     )).toBe(true);
     for (const [name, job] of Object.entries(workflow.jobs) as [string, { needs?: string | string[]; if?: string }][]) {
       if (["static", "gate"].includes(name)) continue;
@@ -187,6 +191,68 @@ describe("CI concurrency", () => {
       expect(job.if).toBe("needs.static.outputs.runtime == 'true'");
     }
   });
+
+  it("runs eight full shards unless the selection is explicitly changed-only", () => {
+    const steps = workflow.jobs.vitest.steps as { name?: string; run?: string; if?: string; env?: Record<string, string> }[];
+    const full = steps.find((step) => step.name === "Run tests")!;
+    const related = steps.find((step) => step.name === "Run the tests related to this stacked PR's change")!;
+    // a missing or unexpected selection falls to the full suite, never to no tests
+    expect(full.if).toBe("needs.static.outputs.vitest_scope != 'changed'");
+    expect(full.run).toBe("pnpm exec vitest run --shard=${{ matrix.shard }}/8 --reporter=default --reporter=github-actions");
+    expect(related.if).toBe("needs.static.outputs.vitest_scope == 'changed'");
+    // the PR's paths reach vitest through the environment, never the shell
+    expect(related.run).toBe("node scripts/testing/vitest-related.mjs ${{ matrix.shard }}/8");
+    expect(related.env).toEqual({
+      OMB_VITEST_RETRY_LOG: "${{ runner.temp }}/vitest-retries.jsonl",
+      OMB_VITEST_RELATED: "${{ needs.static.outputs.vitest_related }}",
+      OMB_PR_BASE_REF: "${{ github.base_ref }}",
+    });
+    for (const step of steps) expect(step.run ?? "", step.name).not.toContain("vitest_related");
+    // a changed-only shard says so in its name (scripts/release-ci.mjs reads it)
+    expect(workflow.jobs.vitest.name).toBe(
+      "vitest (${{ matrix.os }}, shard ${{ matrix.shard }}/8${{ needs.static.outputs.vitest_scope == 'changed' && ', changed only' || '' }})",
+    );
+  });
+
+  it("passes a changed-only run only for a pull request, through the same gate", () => {
+    expect(runGate(gateNeeds("true", "changed")).status).toBe(0);
+    for (const event of ["push", "merge_group", "workflow_dispatch"]) {
+      expect(runGate(gateNeeds("true", "changed"), event).status, event).toBe(1);
+      expect(runGate(gateNeeds("true", "full"), event).status, event).toBe(0);
+    }
+    for (const job of requiredRuntimeJobs) {
+      expect(runGate({ ...gateNeeds("true", "changed"), [job]: { result: "failure" } }).status, job).toBe(1);
+    }
+    for (const scope of ["", "all", "CHANGED"]) expect(runGate(gateNeeds("true", scope)).status, scope).toBe(1);
+    expect(runGate({ ...gateNeeds("true"), static: { result: "success", outputs: { runtime: "true" } } }).status).toBe(1);
+  });
+
+  it("starts the full suite on a stacked PR retargeted to main", () => {
+    const retarget = parse(readFileSync(new URL("../.github/workflows/ci-retarget.yml", import.meta.url), "utf8"));
+    expect(retarget.on).toEqual({ pull_request: { types: ["edited"] } });
+    expect(retarget.permissions).toEqual({});
+    const job = retarget.jobs["full-ci"];
+    expect(job.permissions).toEqual({ actions: "write" });
+    expect(job.if).toContain("github.event.changes.base.ref.from != ''");
+    expect(job.if).toContain("github.event.pull_request.base.ref == github.event.repository.default_branch");
+    expect(job.if).toContain("github.event.pull_request.head.repo.full_name == github.repository");
+    const [dispatch] = job.steps;
+    // a manual run always runs the full suite (scripts/ci-scope.mjs)
+    expect(dispatch.run).toContain('gh workflow run ci.yml --repo "$REPO" --ref "$HEAD_REF"');
+    expect(dispatch.env.HEAD_REF).toBe("${{ github.event.pull_request.head.ref }}");
+    expect(dispatch.run).not.toContain("${{");
+  });
+
+  it.each(["docker", "private-network", "browser-vendor-windows", "docs"])(
+    "cancels a PR's older %s run on a new push and never cancels main",
+    (name) => {
+      const other = parse(readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8"));
+      expect(other.concurrency).toEqual({
+        group: `${name}-\${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}`,
+        "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+      });
+    },
+  );
 
   it("keeps the redundant Windows workflow available only for manual debugging", () => {
     const smoke = parse(readFileSync(new URL("../.github/workflows/shared-terminal-smoke.yml", import.meta.url), "utf8"));

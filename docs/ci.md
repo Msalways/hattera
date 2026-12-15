@@ -24,6 +24,50 @@ skipped runtime job only when static validation passed and explicitly selected
 the docs-only path. Failures, cancellations, missing selection and unexpected
 skips fail the gate. Existing advisory jobs remain advisory.
 
+## Stacked PRs
+
+A PR whose base is another PR's branch (not main) runs only the Vitest files
+related to its own change. Everything else runs the full suite: a PR into
+main, the merge queue, pushes to main and manual runs. Typecheck, lint, the
+guard scripts and every other job always run in full.
+
+`scripts/ci-scope.mjs` takes the PR's merge-base diff and picks the full suite
+anyway when any changed path:
+
+- changes how tests run: any `package.json`, `pnpm-lock.yaml`,
+  `pnpm-workspace.yaml`, `.npmrc`, `.nvmrc`, `.node-version`, a vite or vitest
+  config, any `tsconfig*.json`, anything under a `testing/` folder (setup,
+  fakes, fixtures, the shard sequencer and retry runner), `.github/`, or
+  `scripts/ci-scope.mjs` itself;
+- is not a module the import graph can follow: anything but a JS or TS
+  module or `src/locales/*.json` (docs Markdown aside), such as an SVG, a Go
+  fake, a JSON fixture or a Markdown prompt that a test reads from disk;
+- no longer exists (deleted, or the old side of a rename);
+- would make the list longer than Windows lets one variable or command be.
+
+Otherwise each Vitest shard runs `vitest related <paths> --shard=n/8`
+(`scripts/testing/vitest-related.mjs`), which runs every test file that is,
+or imports, a changed path. `vitest related` and `--changed <base>` walk the
+same graph (each test's vite transform, static and dynamic imports), but
+`related` takes the exact list the full-suite rules above were checked
+against, and it can add what the graph cannot see. Many e2e files start the
+harness server as a child process (`node server/index.ts`), so when the
+change touches `server/`, `shared/`, `enterprise/` or any file the server's
+entry points reach through relative imports, the test files and test helpers
+that name `server/index.ts` are added to the list. An empty selection passes
+with a notice. The changed-only shards are named `..., changed only)` and go
+through the same `CI` gate, which refuses a changed-only run on anything but
+a pull request; `scripts/release-ci.mjs` never counts one as proof.
+
+When a stacked PR's base becomes main (the PR below it merged), nothing new is
+pushed, so `ci-retarget.yml` starts ci.yml on the PR's branch as a manual run:
+the full suite, reported as the same `CI` check on the same head commit.
+
+What changed-only can miss: a test that reaches changed code only through a
+child process other than the harness server, a path built at run time, or a
+file read from disk under a module extension. Those still run in full on the
+PR into main (after a retarget too), in the merge queue and on main.
+
 The separate shared-terminal smoke workflow is manual-only: its tests already
 run in the Windows Vitest/Electron jobs.
 
@@ -34,7 +78,7 @@ up. Vitest's own `--shard` deals out equal numbers of files, and in October
 2026 that put three of the four slowest e2e files in one shard: about 24
 minutes of tests on Windows against 13 to 16 for the others, and every PR
 waited for it. `scripts/testing/duration-sequencer.ts` deals the files out by
-recorded time instead, slowest first, each to the shard with the least time so
+recorded time instead (eight shards per platform), slowest first, each to the shard with the least time so
 far. The times are `scripts/testing/vitest-shard-weights.json`: each file's
 median seconds on the Windows runners, for every file over five seconds and
 every e2e file. A file not in it counts one second, or the median e2e time if
@@ -55,7 +99,7 @@ only after one is a real ordering dependency between test files.
 ## macOS runners
 
 The account runs at most five macOS jobs at a time, and a PR used to queue
-seven (four Vitest shards, two smokes, the iOS job with its hour-long
+seven (then four Vitest shards, two smokes, the iOS job with its hour-long
 simulator suite). With 25 open PRs the macOS jobs waited a median of six and a
 half hours. Now:
 
@@ -64,6 +108,11 @@ half hours. Now:
   macOS-only.
 - Every PR's macOS checks are one job: the packaged-server smoke and the
   Electron smokes.
+- A new push to a PR cancels that PR's older run of ci.yml, and of the docker,
+  end-to-end acceptance, Windows browser vendor and docs workflows. Their
+  groups are named by the PR number; every other run gets a group of its own
+  (or main's one-running, one-waiting lane in ci.yml), so nothing on main is
+  cancelled.
 - `ci-stop-closed.yml` cancels a PR's CI run when the PR is merged or closed. PR runs share a group named by the PR number (`ci-pr-<n>`), never by `github.ref`: a merged PR's closed event reports the base branch as `github.ref`, which made every merge cancel main's CI (fixed Oct 3 2026).
 
 ## Main and releases
