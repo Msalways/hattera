@@ -7,30 +7,43 @@ import {
   shouldOpenKeyboardShortcuts,
   shortcutKeysForPlatform,
 } from "./keyboard-shortcuts";
+import { t } from "./i18n";
+import en from "@/locales/en.json";
 
 describe("keyboard-shortcuts", () => {
   it("defines unique IDs and non-empty key lists for all shortcuts", () => {
     const ids = new Set<string>();
 
     for (const group of SHORTCUT_GROUPS) {
-      expect(group.category.length).toBeGreaterThan(0);
+      expect(t(group.categoryKey).length).toBeGreaterThan(0);
       expect(group.items.length).toBeGreaterThan(0);
 
       for (const item of group.items) {
         expect(ids.has(item.id)).toBe(false);
         ids.add(item.id);
 
-        expect(item.description.length).toBeGreaterThan(0);
+        expect(t(item.labelKey).length).toBeGreaterThan(0);
         expect(item.macKeys.length).toBeGreaterThan(0);
         expect(item.winKeys.length).toBeGreaterThan(0);
       }
     }
   });
 
+  // F17: the sheet was hard-coded English while the rest of the app reads
+  // the language pack.
+  it("names every shortcut and section through the language pack", () => {
+    const keys = SHORTCUT_GROUPS.flatMap((group) => [group.categoryKey, ...group.items.map((item) => item.labelKey)]);
+    for (const key of keys) {
+      expect(key).toMatch(/^shortcuts\./);
+      expect(Object.hasOwn(en, key)).toBe(true);
+    }
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
   it("resolves correct keys for Mac and Windows", () => {
     const sampleItem = {
       id: "test",
-      description: "Test shortcut",
+      labelKey: "shortcuts.item.commandPalette" as const,
       macKeys: ["⌘", "K"],
       winKeys: ["Ctrl", "K"],
     };
@@ -73,7 +86,7 @@ describe("keyboard-shortcuts", () => {
     expect(row(mod, "new-line")).toMatchObject({ macKeys: ["Return"], winKeys: ["Enter"] });
     for (const groups of [shift, mod]) {
       expect(row(groups, "save-bulletin")).toBe(row(SHORTCUT_GROUPS, "save-bulletin"));
-      expect(row(groups, "send-message").description).toBe("Send message");
+      expect(t(row(groups, "send-message").labelKey)).toBe("Send message");
       expect(groups.map((group) => group.items.map((item) => item.id))).toEqual(SHORTCUT_GROUPS.map((group) => group.items.map((item) => item.id)));
     }
   });

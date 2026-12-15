@@ -10,6 +10,8 @@ vi.mock("@/lib/send-key", async (importOriginal) => ({
 }));
 
 import { KeyboardShortcutsModal } from "./KeyboardShortcutsModal";
+import { setLocale } from "@/lib/i18n";
+import { locales } from "@/locales";
 
 /** The keycaps drawn beside a row. */
 function keys(html: string, description: string): string[] {
@@ -26,6 +28,25 @@ describe("KeyboardShortcutsModal", () => {
     expect(html).toContain("Done");
     expect(html).not.toContain("Double-click");
     expect(html).not.toContain("from anywhere");
+  });
+
+  // F17: rows, headings and the sheet's own words come from the language pack.
+  it("shows the sheet in the app's language", () => {
+    const german = locales.de!;
+    locales.de = { ...german, "shortcuts.title": "Tastenkürzel", "shortcuts.item.sendMessage": "Nachricht senden", "shortcuts.group.navigation": "Navigation (de)", "shortcuts.openHint": "Drücke {key} zum Öffnen" };
+    try {
+      setLocale("de");
+      const html = renderToStaticMarkup(createElement(KeyboardShortcutsModal, { open: true, onClose: vi.fn() }));
+      expect(html).toContain(">Tastenkürzel<");
+      expect(html).toContain(">Nachricht senden</span>");
+      expect(html).toContain(">Navigation (de)<");
+      expect(html).toMatch(/Drücke <kbd[^>]*>\?<\/kbd> zum Öffnen/);
+      // untranslated rows fall back to English
+      expect(html).toContain(">Find in conversation</span>");
+    } finally {
+      locales.de = german;
+      setLocale("en");
+    }
   });
 
   it.each([
