@@ -1660,6 +1660,7 @@
   "sidebar.newChat.createBot": "Create new bot",
   "sidebar.newChat.createGroup": "Create room",
   "sidebar.newChat.start": "New chat",
+  "sidebar.preview.draft": "Draft:",
   "sidebar.recent.aria": "{name}'s recent threads",
   "sidebar.newChat.open": "Open",
   "sidebar.newChat.noMatch": "No bot matches “{query}”",

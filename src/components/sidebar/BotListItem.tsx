@@ -18,12 +18,14 @@ import { useLiveMedia } from "@/lib/live-call-media";
 import { liveBadgeFor } from "../LiveCallPill";
 import { BotThreadList } from "./BotThreadList";
 import { RecentConversations } from "./RecentConversations";
+import { useHasDraft } from "@/lib/drafts";
 import { type BotRowProps, useVisibleMessages } from "./botRow";
 import { lastTurnFailure, openBotContextMenu, preview } from "./shared";
 
 export const BotListItem = memo(function BotListItem(props: BotRowProps) {
   const { bot, selected, deleting, mascotMotion, reveal, pendingQueued, instances, liveCall, density, quiet, query, dispatch, onMenu } = props;
   const showThreads = useShowThreads();
+  const draft = useHasDraft(`bot:${bot.id}:${bot.threadId}`);
   const liveMedia = useLiveMedia();
   const remoteClient = typeof window !== "undefined" && window.ogb?.remoteClient?.active === true;
   const [renaming, setRenaming] = useState(false);
@@ -193,7 +195,11 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
                   <span className="sr-only">{t("sidebar.preview.working")}</span>
                 </span>
               ) : (
-                <span dir="auto" className="truncate">{waiting ? t("sidebar.preview.waiting") : teammateWait ? t("sidebar.preview.waitingOnTeammate") : queued ? t("task.queued") : preview(bot, visible, instances)}</span>
+                <span dir="auto" className="truncate">
+                  {/* Unsent words wait in this chat (C8); not while it is on screen. */}
+                  {draft && !selected && !waiting && !teammateWait && !queued && <span data-sidebar-draft="" className="font-medium text-accent-text">{t("sidebar.preview.draft")} </span>}
+                  {waiting ? t("sidebar.preview.waiting") : teammateWait ? t("sidebar.preview.waitingOnTeammate") : queued ? t("task.queued") : preview(bot, visible, instances)}
+                </span>
               )}
             </span>
           )}
