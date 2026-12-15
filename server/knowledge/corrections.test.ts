@@ -2,9 +2,10 @@
 // hattera.db in a temporary data folder (the legacy files in the test's
 // throwaway home). The extraction model is a script; nothing leaves this
 // process.
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
@@ -121,6 +122,18 @@ describe("corrections on active knowledge (K-15)", () => {
 });
 
 describe("privacy delete (K-15)", () => {
+  it("says plainly what it does not reach: earlier backups, the v1 memory files and the chat history", () => {
+    expect(PRIVACY_DELETE_NOTICE).toMatch(/Backups of hattera\.db taken before now still hold them/);
+    expect(PRIVACY_DELETE_NOTICE).toContain("MEMORY.md");
+    expect(PRIVACY_DELETE_NOTICE).toContain("About me");
+    expect(PRIVACY_DELETE_NOTICE).toContain("team memory");
+    expect(PRIVACY_DELETE_NOTICE).toContain("chat history (messages.db)");
+    expect(PRIVACY_DELETE_NOTICE).toMatch(/this delete does not touch them/);
+    // The Settings text says the same next to the confirm button.
+    const en = JSON.parse(readFileSync(fileURLToPath(new URL("../../src/locales/en.json", import.meta.url)), "utf8")) as Record<string, string>;
+    expect(en["settings.knowledge.deleteOutside"]).toMatch(/MEMORY\.md.*chat history.*does not touch them/);
+  });
+
   it("leaves the words in no table, no FTS index and no ledger row, and the fact found nowhere", async () => {
     const { hdb, store, corrections } = setup();
     const text = "Zara Quill keeps the Brightwater trust papers for me.";

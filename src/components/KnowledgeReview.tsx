@@ -210,6 +210,7 @@ function KnowledgeCorrections() {
                   <div role="alertdialog" className="rounded-md border border-danger/40 p-2 text-[12px] text-ink">
                     <p>{t("settings.knowledge.deleteWhat", { facts: deleting.facts, episodes: deleting.episodes })}</p>
                     <p className="mt-1 text-ink-secondary">{deleting.notice}</p>
+                    <p className="mt-1 text-ink-secondary">{t("settings.knowledge.deleteOutside")}</p>
                     <div className="mt-1 flex gap-1">
                       <button type="button" className={button} disabled={busy}
                         onClick={() => void run(async () => {

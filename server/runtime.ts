@@ -754,6 +754,7 @@ import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { createRoutingHealthRoutes } from "./routes/routing-health.ts";
 import { createKnowledgeStatusRoutes } from "./routes/knowledge-status.ts";
 import { createKnowledgeReviewRoutes } from "./routes/knowledge-review.ts";
+import { createKnowledgeToolsRoutes } from "./routes/knowledge-tools.ts";
 import { reviewCount } from "./knowledge/review.ts";
 import { createKnowledgeIntake, type KnowledgeTurn } from "./knowledge/episodes.ts";
 import { createKnowledgeJobs, type ExtractContext } from "./knowledge/jobs.ts";
@@ -18813,6 +18814,8 @@ ROUTES.push(createBotMemoryRoutes({
 }));
 ROUTES.push(createDeciderRoutes({ decider }));
 ROUTES.push(createBotCapabilitiesRoutes({ previewBot: computerPreviewBot, capabilities: botCapabilities }));
+// Knowledge K-13: the bot's knowledge tools (server/routes/knowledge-tools.ts).
+INTERNAL_ROUTES.push(createKnowledgeToolsRoutes({ tools: () => (knowledgeTools && knowledgeToolsOn() ? knowledgeTools : null) }));
 INTERNAL_ROUTES.push(createChiefThreadControlRoutes({
   store, roomHandoffs, threadBusy,
   interruptDirectThread: (botId, threadId, options) => interruptDirectThread(botId, threadId, options),
@@ -20218,19 +20221,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return result.ok
           ? json(res, 201, { messageId: result.messageId })
           : json(res, result.status, { error: result.error });
-      }
-      // Knowledge K-13: the tools answer in the calling conversation's
-      // session, under the audience it started with.
-      if (method === "POST" && path.startsWith("/api/internal/knowledge/")) {
-        if (!knowledgeTools || !knowledgeToolsOn()) return json(res, 409, { error: "Knowledge is off; use the memory tools you were given." });
-        const body = await readInternalBody();
-        const tool = path.slice("/api/internal/knowledge/".length);
-        const result = tool === "search" ? knowledgeTools.search(internalSender.id, internalCapability.threadId, body?.query)
-          : tool === "get" ? knowledgeTools.get(internalSender.id, internalCapability.threadId, body?.ref)
-          : tool === "note" ? knowledgeTools.note(internalSender.id, internalCapability.threadId, body?.text, body?.keep)
-          : null;
-        if (!result) return json(res, 404, { error: "no such knowledge tool" });
-        return result.ok ? json(res, 200, { text: result.text }) : json(res, result.status, { error: result.error });
       }
       // Notes written from a room fewer people can see than this bot would
       // carry that room's words to everyone who can see the bot.

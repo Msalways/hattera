@@ -18,7 +18,8 @@
 //   The v1 files and transcripts are not hattera.db and are not touched;
 //   the legacy import keeps its content hash, so a re-import does not bring
 //   a deleted line back. Backups taken earlier are not reached (design
-//   question 12): the confirmation says so.
+//   question 12), nor are the v1 memory files and the chat history
+//   (messages.db): the confirmation says both.
 import type { DatabaseSync } from "node:sqlite";
 
 import type { ReviewSource } from "../../shared/knowledge.ts";
@@ -31,7 +32,9 @@ const OWNER: KnowledgeActor = "owner";
 
 export const PRIVACY_DELETE_NOTICE =
   "Deleted from Hattera's memory: the words, the facts learned only from them, their search index and their review items. " +
-  "Backups of hattera.db taken before now still hold them until those backups are removed; this delete does not reach them.";
+  "Backups of hattera.db taken before now still hold them until those backups are removed; this delete does not reach them. " +
+  "Your old memory files (each bot's MEMORY.md and memory folder, About me, team memory) and your chat history (messages.db) " +
+  "still hold the words too: this delete does not touch them, so remove the words there yourself.";
 
 export class KnowledgeCorrectionError extends Error {
   readonly code: "not_found" | "invalid";

@@ -1316,6 +1316,7 @@
   "settings.knowledge.delete": "Delete for privacy",
   "settings.knowledge.deleteWhat": "This deletes {facts} facts and the words of {episodes} conversations they came from.",
   "settings.knowledge.deleteConfirm": "Delete for good",
+  "settings.knowledge.deleteOutside": "Your old memory files (MEMORY.md, memory folders, About me, team memory) and your chat history still hold these words. This delete does not touch them.",
   "settings.skin.title": "Skin",
   "settings.skin.subtitle": "Applies instantly and is remembered on this machine.",
   "settings.font.title": "Interface font",
