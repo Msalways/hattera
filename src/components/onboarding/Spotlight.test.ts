@@ -1,7 +1,7 @@
 // F7: the tour's spotlight follows the corners of what it lights. A square
 // cutout and ring around the round message box read as another control.
 import { describe, expect, it } from "vitest";
-import { cutout, litRect } from "./Spotlight";
+import { cardPlacement, cutout, litRect } from "./Spotlight";
 
 describe("spotlight shape", () => {
   it("rounds the lit area like the anchor, grown by the padding", () => {
@@ -25,5 +25,22 @@ describe("spotlight shape", () => {
     expect(cutout(null, 800, 600)).toBe('path("M0 0 H800 V600 H0 Z")');
     const shape = (clip: string) => clip.replace(/-?\d+(\.\d+)?/g, "n");
     expect(shape(cutout({ x: 60, y: 45, w: 0, h: 0, r: 0 }, 800, 600))).toBe(shape(cutout({ x: 10, y: 20, w: 100, h: 50, r: 12 }, 800, 600)));
+  });
+});
+
+describe("tip card placement", () => {
+  it("sits inside a panel that fills the window at its bottom right, clear of the title at its top (F14)", () => {
+    // the Apps dialog: 780 x 770 in a 1280 x 860 window
+    const panel = litRect({ left: 250, top: 50, width: 780, height: 770 }, 24);
+    const { transform, below } = cardPlacement(panel, "below", 1280, 860, 320);
+    expect(below).toBe(false);
+    expect(transform).toBe(`translate3d(${panel.x + panel.w - 320 - 24}px, calc(${panel.y + panel.h - 24}px - 100%), 0)`);
+  });
+
+  it("keeps a small anchor's card beside, below or above it", () => {
+    const composer = litRect({ left: 400, top: 760, width: 800, height: 82 }, 24);
+    expect(cardPlacement(composer, "above", 1280, 860, 320).transform).toBe(`translate3d(${Math.min(composer.x, 1280 - 320 - 12)}px, calc(${composer.y - 12}px - 100%), 0)`);
+    const row = litRect({ left: 8, top: 680, width: 300, height: 40 }, 12);
+    expect(cardPlacement(row, "right", 1280, 860, 320).beside).toBe(true);
   });
 });
