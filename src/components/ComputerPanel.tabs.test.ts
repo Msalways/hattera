@@ -90,7 +90,7 @@ afterEach(() => {
 describe("Computer panel tab", () => {
   it("stays on Data through a model change and follows a conversation change", async () => {
     await open(makeBot());
-    expect(pressed()).toBe("Computer");
+    expect(pressed()).toBe("Screen");
     flushSync(() => tab("Data").click());
     await settle();
     expect(pressed()).toBe("Data");
@@ -103,6 +103,6 @@ describe("Computer panel tab", () => {
 
     // Another conversation is a new target: the panel follows it once.
     await open(makeBot({ threadId: "thread-2", tasks: [{ threadId: "thread-2", title: "Second", createdAt: 2, approvalMode: "ask" }] } as Partial<Bot>));
-    expect(pressed()).toBe("Computer");
+    expect(pressed()).toBe("Screen");
   });
 });

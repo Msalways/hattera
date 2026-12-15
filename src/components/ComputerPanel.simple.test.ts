@@ -214,9 +214,9 @@ describe("Computer panel tabs", () => {
     }
   });
 
-  it("shows Computer, Browser and Data in Simple mode; Files is the right panel's Library tab", () => {
+  it("shows Screen, Browser and Data in Simple mode; Files is the right panel's Library tab", () => {
     fixture.android = true;
-    expect(tabs(render(makeBot()))).toEqual(["Computer", "Browser", "Data"]);
+    expect(tabs(render(makeBot()))).toEqual(["Screen", "Browser", "Data"]);
   });
 
   it("reads a stored Files view as the Computer tab", () => {
@@ -233,12 +233,12 @@ describe("Computer panel tabs", () => {
   it("keeps the Advanced tabs unchanged", () => {
     fixture.advanced = true;
     fixture.android = true;
-    expect(tabs(render(makeBot()))).toEqual(["Computer", "Routines", "Android", "Browser", "Data"]);
+    expect(tabs(render(makeBot()))).toEqual(["Screen", "Routines", "Android", "Browser", "Data"]);
     fixture.config = {};
     fixture.android = false;
     // The Browser tab now stays in Advanced too, with its own switch; Data
     // is in both modes.
-    expect(tabs(render(makeBot()))).toEqual(["Computer", "Routines", "Browser", "Data"]);
+    expect(tabs(render(makeBot()))).toEqual(["Screen", "Routines", "Browser", "Data"]);
   });
 
   it("reads a Routines view stored by Advanced as the Computer tab in Simple", () => {
