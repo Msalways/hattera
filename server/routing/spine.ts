@@ -5,6 +5,7 @@
 // the boot pass. While it is not started, currentRoutingSpine() is null and
 // every hook is a no-op.
 import { openHdb, type Hdb } from "../hdb/open.ts";
+import { createKnowledgeStore, type KnowledgeStore } from "../knowledge/store.ts";
 import type { PlanUsageReport } from "../plan-usage.ts";
 import { actualModelOf, type ActualModel, type SessionStartedModel } from "./actual-model.ts";
 import { createDelegations, type Delegations, type EngineSignedOut, type Settled, type WorkerOutcome } from "./delegate.ts";
@@ -73,6 +74,9 @@ export interface RoutingSpine {
   /** What Hattera's sign-in checks showed per model (model facts, rule 3),
    * read beside the runs' own sign-in outcomes. */
   readonly authChecks: AuthCheckStore;
+  /** The knowledge store (K-01), or null while features.knowledge was off
+   * when the spine started (config.ts knowledgeEnabled). */
+  readonly knowledge: KnowledgeStore | null;
   /** Runtime hook for every session.started: keeps the engine's answer for
    * the bot's session in the thread and writes it to that bot's live run.
    * Returns the run it wrote to, if any. */
@@ -96,7 +100,7 @@ let allowanceReader: AllowanceReader | null = null;
  * to be signed out. `readAllowance` reads every account's allowance
  * (plan-usage's loadPlanUsage); without one, the quota ledger learns only
  * from limit errors. `v1Models` is what v1 holds, imported once per choice
- * (P1-09). */
+ * (P1-09). `knowledge` creates the knowledge store (features.knowledge). */
 export function startRoutingSpine(options: {
   dataDir: string;
   appVersion: string;
@@ -104,6 +108,7 @@ export function startRoutingSpine(options: {
   readAllowance?: () => Promise<PlanUsageReport>;
   allowanceMinGapMs?: number;
   v1Models?: () => V1ModelState;
+  knowledge?: boolean;
   now?: () => number;
 }): RoutingSpine {
   if (current) throw new Error("The routing spine is already started.");
@@ -139,7 +144,8 @@ export function startRoutingSpine(options: {
       askStarted: (askNodeId, runId) => roomAsks.noteStarted(askNodeId, runId) });
     const sessionModels = createSessionModels({ db: hdb.db, decisions: routeDecisions, ledger: modelChanges, ...(options.now ? { now: options.now } : {}) });
     current = createSpine(hdb, runs, pool, roles, routeDecisions, delegations, quota, modelChanges, createRunWaiter(options.now), roomTurns, createRoomThreads(hdb.db, options.now), roomAsks,
-      createRoomDiscussions(hdb.db, roomAsks, options.now), sessionModels);
+      createRoomDiscussions(hdb.db, roomAsks, options.now), sessionModels,
+      options.knowledge ? createKnowledgeStore(hdb.db, options.now ? { now: options.now } : {}) : null);
     if (options.v1Models) {
       // The import is bookkeeping: a failure leaves the choices unimported
       // (the next start tries again), never the spine off.
@@ -484,7 +490,7 @@ export function stopRoutingSpine(): void {
   spine?.hdb.close();
 }
 
-function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, waiter: RunWaiter, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels): RoutingSpine {
+function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, waiter: RunWaiter, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.
@@ -511,6 +517,7 @@ function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore
     sessionModels,
     enforcement: createEnforcementStore(hdb.db),
     authChecks: createAuthCheckStore(hdb.db, { written: noteRoutingFactsChanged }),
+    knowledge,
     onSessionStarted(event) {
       const actual = actualModelOf(event);
       sessions.set(key(event.threadId, event.botId), actual);

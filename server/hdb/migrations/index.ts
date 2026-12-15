@@ -27,6 +27,7 @@ import { migration0036PoolPriceChanges } from "./0036_pool_price_changes.ts";
 import { migration0037EngineEnforcementHarness } from "./0037_engine_enforcement_harness.ts";
 import { migration0040OwnProviders } from "./0040_own_providers.ts";
 import { migration0041PoolModelChanges } from "./0041_pool_model_changes.ts";
+import { migration0047KnowledgeCore } from "./0047_knowledge_core.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -54,4 +55,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0037EngineEnforcementHarness,
   migration0040OwnProviders,
   migration0041PoolModelChanges,
+  migration0047KnowledgeCore,
 ];

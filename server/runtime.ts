@@ -221,6 +221,7 @@ import {
   authAutoCheckEnabled,
   modelCatalogRefreshSetting,
   taskThreadsEnabled,
+  knowledgeEnabled,
   legacyBotLockEnabled,
   EVENTS_DIR,
   NATIVE_DIR,
@@ -749,6 +750,7 @@ import {
 } from "./routing/room-asks.ts";
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { createRoutingHealthRoutes } from "./routes/routing-health.ts";
+import { createKnowledgeStatusRoutes } from "./routes/knowledge-status.ts";
 import { recordSpineFailure, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
 import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts";
@@ -4353,7 +4355,8 @@ if (routingSpineEnabled(cfg)) {
       const engine = threadEngine(instanceId);
       return engine ? signedOut(engine) : false;
     }, readAllowance: () => loadPlanUsage({ accounts: planAccountsFromInstances(instanceConfigs(cfg)), refresh: true }),
-    v1Models: () => ({ bots: store.bots, workspaceDefault: cfg.defaultModelSelection, newBotDefault: cfg.newBotDefaults?.profile.modelSelection }) });
+    v1Models: () => ({ bots: store.bots, workspaceDefault: cfg.defaultModelSelection, newBotDefault: cfg.newBotDefaults?.profile.modelSelection }),
+    knowledge: knowledgeEnabled(cfg) });
   } catch (error) {
     console.error(`[routing-spine] not started: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -19095,6 +19098,8 @@ const delegateInternal = createDelegateInternal({
 ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createRoutingHealthRoutes({ health: spineHealthIfOn,
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+ROUTES.push(createKnowledgeStatusRoutes({ store: () => (knowledgeEnabled(cfg) ? currentRoutingSpine()?.knowledge ?? null : null),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createRoutingReportRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range), chiefBotIds,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));

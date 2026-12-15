@@ -1,0 +1,266 @@
+// The knowledge store (K-01): the only code that writes episodes, entities
+// and facts in hattera.db (migration 0047_knowledge_core). Each write is one
+// transaction (inTransaction) that also appends its knowledge_ledger row, so
+// a change and its record commit or roll back together (K-3).
+//
+// K-1 is checked here: a fact needs at least one source episode whose text
+// holds the quoted span at the given offsets (UTF-16 code units, as JS
+// strings index), unless the owner wrote it. Ledger rows carry ids and
+// metadata only, never episode text, statements, names or terms, so the
+// owner's privacy delete (K-15) leaves no copy behind in the append-only
+// ledger.
+//
+// Statements are prepared per call: the store reads nothing until it is
+// asked, so a spine with knowledge off never touches these tables.
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+
+import { FACT_STATUSES, isKnowledgeScope, KNOWLEDGE_TRUST, type FactStatus, type KnowledgeScopeCounts, type KnowledgeTrust } from "../../shared/knowledge.ts";
+import { inTransaction } from "../routing/transaction.ts";
+
+/** Who made a change: the owner, a part of Hattera, a bot or a peer. */
+export type KnowledgeActor = "owner" | `system:${string}` | `bot:${string}` | `peer:${string}`;
+
+export type EpisodeKind = "message" | "run_result" | "document" | "owner_edit" | "import" | "code_scan";
+export type EntityKind = "person" | "principal" | "project" | "component" | "file" | "symbol" | "feature" | "requirement" | "decision" | "place" | "org" | "topic";
+export type FactSensitivity = "normal" | "personal" | "health" | "secret-ref";
+
+export interface NewEpisode {
+  kind: EpisodeKind;
+  /** Facts about the episode that depend on its kind, such as a legacy line
+   * marked superseded (K-02). Stored as a JSON object. */
+  kindData?: Record<string, unknown>;
+  /** Where it came from: a message id, run id or path@sha. */
+  sourceRef?: string | null;
+  /** Who said it. */
+  principal: string;
+  trust: KnowledgeTrust;
+  scope: string;
+  occurredAt: number;
+  text: string;
+  /** The principals who may see it; at least one. */
+  audience: readonly string[];
+}
+
+export interface NewEntity {
+  kind: EntityKind;
+  name: string;
+  scope: string;
+  aliases?: readonly { alias: string; source: string }[];
+}
+
+export interface NewFact {
+  subjectEntityId: number;
+  predicate: string;
+  object: { entityId: number } | { literal: string };
+  /** One self-contained plain sentence. */
+  statement: string;
+  scope: string;
+  /** The principals who may see it; at least one. */
+  audience: readonly string[];
+  validFrom?: number | null;
+  validTo?: number | null;
+  /** A new fact is proposed (the default) or active. */
+  status?: "proposed" | "active";
+  confidence: number;
+  pinned?: boolean;
+  sensitivity?: FactSensitivity;
+  trust: KnowledgeTrust;
+  tier?: "hot" | "cold";
+  /** Save-time enrichment (search material only), stored one term per line;
+   * whitespace inside a term collapses to one space. */
+  terms?: { extractorVersion: string; terms: readonly string[] };
+}
+
+export interface FactSource {
+  episodeId: number;
+  /** Exactly the episode's text from `start` to `end`. */
+  quotedSpan: string;
+  start: number;
+  end: number;
+}
+
+export interface StatusChange {
+  /** Required for `superseded`: the fact that replaces this one. */
+  supersededBy?: number;
+  /** Closes the fact's validity (supersession, K-06). */
+  validTo?: number;
+}
+
+export interface KnowledgeCounts {
+  totals: { episodes: number; facts: Record<FactStatus, number> };
+  scopes: KnowledgeScopeCounts[];
+}
+
+export type KnowledgeStoreErrorCode = "invalid" | "no_source" | "span_mismatch" | "not_found";
+
+export class KnowledgeStoreError extends Error {
+  readonly code: KnowledgeStoreErrorCode;
+  constructor(code: KnowledgeStoreErrorCode, message: string) {
+    super(message);
+    this.name = "KnowledgeStoreError";
+    this.code = code;
+  }
+}
+
+export interface KnowledgeStore {
+  addEpisode(episode: NewEpisode, actor: KnowledgeActor): number;
+  addEntity(entity: NewEntity, actor: KnowledgeActor): number;
+  /** Refuses an empty source list unless `actor` is the owner (K-1). */
+  addFact(fact: NewFact, sources: readonly FactSource[], actor: KnowledgeActor): number;
+  setStatus(factId: number, status: FactStatus, actor: KnowledgeActor, change?: StatusChange): void;
+  /** Episodes and facts per scope, and facts per status. */
+  counts(): KnowledgeCounts;
+}
+
+/** Retired statuses stamp retired_at; a fact made live again clears it. */
+const RETIRED: ReadonlySet<FactStatus> = new Set(["superseded", "retracted", "stale", "orphaned"]);
+
+/** NFC, lower case, single spaces: the form names and aliases are matched in. */
+export function normaliseName(name: string): string {
+  return name.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => number } = {}): KnowledgeStore {
+  const now = options.now ?? Date.now;
+
+  const ledger = (at: number, actor: KnowledgeActor, action: string, targetKind: string, targetId: number, detail: Record<string, unknown>) => {
+    db.prepare("INSERT INTO knowledge_ledger (at, actor, action, target_kind, target_id, detail_json) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(at, actor, action, targetKind, String(targetId), JSON.stringify(detail));
+  };
+  const insert = (sql: string, ...values: SQLInputValue[]) => Number(db.prepare(sql).run(...values).lastInsertRowid);
+  const addAudience = (table: "episode_audience" | "fact_audience", column: string, id: number, audience: readonly string[]) => {
+    const statement = db.prepare(`INSERT INTO ${table} (${column}, principal) VALUES (?, ?)`);
+    for (const principal of new Set(audience)) statement.run(id, principal);
+  };
+
+  return {
+    addEpisode(episode, actor) {
+      checkScope(episode.scope);
+      checkTrust(episode.trust);
+      const audience = checkAudience(episode.audience);
+      return inTransaction(db, () => {
+        const at = now();
+        const id = insert(
+          "INSERT INTO episode (kind, kind_data_json, source_ref, principal, trust, scope, occurred_at, recorded_at, text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          episode.kind, JSON.stringify(episode.kindData ?? {}), episode.sourceRef ?? null, episode.principal, episode.trust, episode.scope, episode.occurredAt, at, episode.text,
+        );
+        addAudience("episode_audience", "episode_id", id, audience);
+        ledger(at, actor, "episode.add", "episode", id, { kind: episode.kind, scope: episode.scope, trust: episode.trust, principal: episode.principal, audience });
+        return id;
+      });
+    },
+
+    addEntity(entity, actor) {
+      checkScope(entity.scope);
+      const normalised = normaliseName(entity.name);
+      if (!normalised) throw new KnowledgeStoreError("invalid", "An entity needs a name.");
+      return inTransaction(db, () => {
+        const at = now();
+        const id = insert("INSERT INTO entity (kind, canonical_name, normalised_name, scope, created_at) VALUES (?, ?, ?, ?, ?)", entity.kind, entity.name.trim(), normalised, entity.scope, at);
+        const alias = db.prepare("INSERT OR IGNORE INTO entity_alias (entity_id, alias, normalised_alias, source) VALUES (?, ?, ?, ?)");
+        for (const entry of entity.aliases ?? []) {
+          const normalisedAlias = normaliseName(entry.alias);
+          if (!normalisedAlias) throw new KnowledgeStoreError("invalid", "An alias needs text.");
+          alias.run(id, entry.alias.trim(), normalisedAlias, entry.source);
+        }
+        ledger(at, actor, "entity.add", "entity", id, { kind: entity.kind, scope: entity.scope, aliases: entity.aliases?.length ?? 0 });
+        return id;
+      });
+    },
+
+    addFact(fact, sources, actor) {
+      if (sources.length === 0 && actor !== "owner") {
+        throw new KnowledgeStoreError("no_source", "A fact needs at least one source episode with a quoted span, unless the owner wrote it.");
+      }
+      checkScope(fact.scope);
+      checkTrust(fact.trust);
+      const audience = checkAudience(fact.audience);
+      const status = fact.status ?? "proposed";
+      if (status !== "proposed" && status !== "active") throw new KnowledgeStoreError("invalid", `A new fact is proposed or active, not ${status}.`);
+      return inTransaction(db, () => {
+        const at = now();
+        const object = "entityId" in fact.object ? { entityId: fact.object.entityId, literal: null } : { entityId: null, literal: fact.object.literal };
+        const id = insert(
+          `INSERT INTO fact (subject_entity_id, predicate, object_entity_id, object_literal, statement, scope, valid_from, valid_to, recorded_at, status, confidence, pinned, sensitivity, trust, tier)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          fact.subjectEntityId, fact.predicate, object.entityId, object.literal, fact.statement, fact.scope, fact.validFrom ?? null, fact.validTo ?? null, at, status,
+          fact.confidence, fact.pinned ? 1 : 0, fact.sensitivity ?? "normal", fact.trust, fact.tier ?? "hot",
+        );
+        addAudience("fact_audience", "fact_id", id, audience);
+        const episodeText = db.prepare("SELECT text FROM episode WHERE id = ?");
+        const source = db.prepare("INSERT INTO fact_source (fact_id, episode_id, quoted_span, span_start, span_end) VALUES (?, ?, ?, ?, ?)");
+        for (const entry of sources) {
+          const row = episodeText.get(entry.episodeId) as { text: string } | undefined;
+          if (!row) throw new KnowledgeStoreError("not_found", `Source episode ${entry.episodeId} does not exist.`);
+          if (!entry.quotedSpan || row.text.slice(entry.start, entry.end) !== entry.quotedSpan) {
+            throw new KnowledgeStoreError("span_mismatch", `The quoted span is not the text of episode ${entry.episodeId} at ${entry.start} to ${entry.end}.`);
+          }
+          source.run(id, entry.episodeId, entry.quotedSpan, entry.start, entry.end);
+        }
+        const terms = [...new Set((fact.terms?.terms ?? []).map((term) => term.replace(/\s+/g, " ").trim()).filter(Boolean))];
+        if (fact.terms && terms.length > 0) {
+          db.prepare("INSERT INTO fact_terms (fact_id, extractor_version, terms) VALUES (?, ?, ?)").run(id, fact.terms.extractorVersion, terms.join("\n"));
+        }
+        ledger(at, actor, "fact.add", "fact", id, {
+          scope: fact.scope, status, predicate: fact.predicate, subject: fact.subjectEntityId, trust: fact.trust, audience,
+          sources: sources.map((entry) => entry.episodeId), ownerEdit: sources.length === 0,
+        });
+        return id;
+      });
+    },
+
+    setStatus(factId, status, actor, change = {}) {
+      if (!(FACT_STATUSES as readonly string[]).includes(status)) throw new KnowledgeStoreError("invalid", `Unknown fact status ${status}.`);
+      if (status === "superseded" && change.supersededBy === undefined) throw new KnowledgeStoreError("invalid", "A superseded fact names the fact that replaces it.");
+      inTransaction(db, () => {
+        const current = db.prepare("SELECT status, retired_at, superseded_by, valid_to FROM fact WHERE id = ?").get(factId) as
+          { status: FactStatus; retired_at: number | null; superseded_by: number | null; valid_to: number | null } | undefined;
+        if (!current) throw new KnowledgeStoreError("not_found", `Fact ${factId} does not exist.`);
+        const at = now();
+        const retiredAt = RETIRED.has(status) ? (RETIRED.has(current.status) ? current.retired_at : at) : null;
+        const supersededBy = status === "superseded" ? change.supersededBy! : current.superseded_by;
+        const validTo = change.validTo ?? current.valid_to;
+        db.prepare("UPDATE fact SET status = ?, retired_at = ?, superseded_by = ?, valid_to = ? WHERE id = ?").run(status, retiredAt, supersededBy, validTo, factId);
+        ledger(at, actor, "fact.status", "fact", factId, {
+          from: current.status, to: status,
+          ...(status === "superseded" ? { supersededBy } : {}),
+          ...(change.validTo !== undefined ? { validTo } : {}),
+        });
+      });
+    },
+
+    counts() {
+      const zero = () => Object.fromEntries(FACT_STATUSES.map((status) => [status, 0])) as Record<FactStatus, number>;
+      const scopes = new Map<string, KnowledgeScopeCounts>();
+      const entry = (scope: string) => {
+        let found = scopes.get(scope);
+        if (!found) scopes.set(scope, (found = { scope, episodes: 0, facts: zero() }));
+        return found;
+      };
+      const totals = { episodes: 0, facts: zero() };
+      for (const row of db.prepare("SELECT scope, count(*) AS n FROM episode GROUP BY scope").all() as { scope: string; n: number }[]) {
+        entry(row.scope).episodes = row.n;
+        totals.episodes += row.n;
+      }
+      for (const row of db.prepare("SELECT scope, status, count(*) AS n FROM fact GROUP BY scope, status").all() as { scope: string; status: FactStatus; n: number }[]) {
+        entry(row.scope).facts[row.status] = row.n;
+        totals.facts[row.status] += row.n;
+      }
+      return { totals, scopes: [...scopes.values()].sort((a, b) => (a.scope < b.scope ? -1 : a.scope > b.scope ? 1 : 0)) };
+    },
+  };
+}
+
+function checkScope(scope: string): void {
+  if (!isKnowledgeScope(scope)) throw new KnowledgeStoreError("invalid", `${JSON.stringify(scope)} is not a knowledge scope.`);
+}
+
+function checkTrust(trust: string): void {
+  if (!(KNOWLEDGE_TRUST as readonly string[]).includes(trust)) throw new KnowledgeStoreError("invalid", `Unknown trust ${JSON.stringify(trust)}.`);
+}
+
+function checkAudience(audience: readonly string[]): string[] {
+  const principals = [...new Set(audience)];
+  if (principals.length === 0 || principals.some((principal) => !principal)) throw new KnowledgeStoreError("invalid", "An audience names at least one principal.");
+  return principals;
+}
