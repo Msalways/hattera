@@ -9,6 +9,7 @@ import type { PoolResponse } from "../../shared/routing";
 import { useRoutingPool, useRoutingRoles } from "@/state/routing-reads";
 import { ModelPoolSettings, errorText } from "./ModelPoolSettings";
 import { LeadSelectionSettings, RoutingRolesSettings } from "./RoutingRolesSettings";
+import { RoutingEnforcementSettings } from "./RoutingEnforcementSettings";
 import { RoutingHealthNotice } from "./RoutingHealthNotice";
 import { RoutingRunsSettings } from "./RoutingRunsSettings";
 import { Card } from "./SettingsPrimitives";
@@ -48,6 +49,7 @@ function RunningModelRoutingSettings() {
     <div className="space-y-4">
       <RoutingHealthNotice />
       {error && <p role="alert" className="text-[12px] text-danger">{t("settings.routing.loadError", { error })}</p>}
+      <RoutingEnforcementSettings />
       <ModelPoolSettings pool={pool} onChange={poolChanged} />
       <RoutingRolesSettings roles={roles} onChange={rolesRead.set} />
       <LeadSelectionSettings roles={roles} pool={pool} onChange={rolesRead.set} />

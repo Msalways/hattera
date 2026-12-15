@@ -105,6 +105,7 @@ function fakeServer(path: string, method: string, body: any): unknown {
   if (path.startsWith("/api/routing/runs")) return runs;
   if (path.startsWith("/api/routing/report")) return report;
   if (path === "/api/routing/health" && method === "GET") return health;
+  if (path === "/api/routing/enforcement" && method === "GET") return { automatic: true, engines: [] };
   throw new Error(`unexpected ${method} ${path}`);
 }
 
