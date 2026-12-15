@@ -1037,11 +1037,17 @@ const registry = new ProviderRegistry(BUILT_IN_DRIVERS, {
   // A fact an own provider stated about one of its models (its output cap)
   // is kept with the provider's settings. Only the file changes: the live
   // instance already uses it, and a turn in flight keeps running.
+  // Provider settings are written by read-modify-write steps on the live
+  // `cfg` that never wait in between (this one, the icon route, and the
+  // Add provider routes, which resolve addresses before reading), so no
+  // write can drop another.
   observeModelFact: (instanceId, model, fact) => {
     const instances = persistableInstanceConfigs(cfg);
     const entry = instances[instanceId];
     if (!entry?.customProvider) return;
-    instances[instanceId] = withObservedModelFact(entry, model, fact);
+    const next = withObservedModelFact(entry, model, fact);
+    if (next === entry) return;
+    instances[instanceId] = next;
     try {
       saveConfig({ instances }, { replaceInstances: true });
       cfg.instances = instances;

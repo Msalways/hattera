@@ -10,7 +10,7 @@ import { z } from "zod";
 
 import { customProviderInputSchema } from "../../shared/custom-provider.ts";
 import type { InstanceConfigMap } from "../contracts.ts";
-import { CustomProviderError, customProviderEntry, testCustomProvider } from "../custom-providers.ts";
+import { CustomProviderError, customProviderEntryAt, resolveProviderAddress, testCustomProvider, type ResolvedProviderAddress } from "../custom-providers.ts";
 import type { HostResolver } from "../provider-transport.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
@@ -22,6 +22,8 @@ export interface CustomProviderRouteDeps {
   hosted: boolean;
   instances(): InstanceConfigMap;
   describe(): Promise<unknown[]>;
+  /** Saves the providers. Writes them before its first wait, so what the
+   * route read and built is saved in the same step. */
   persist(id: string, entries: InstanceConfigMap): Promise<void>;
   exclusive<T>(work: () => Promise<T>): Promise<T> | null;
   /** Why this instance cannot change now (a running turn, a bot or default
@@ -61,12 +63,22 @@ export function createCustomProviderRoutes(deps: CustomProviderRouteDeps): Route
     if (!(path === "/api/custom-providers" && method === "POST") && !(one && (method === "PATCH" || method === "DELETE"))) return PASS;
     const body = method === "DELETE" ? null : customProviderInputSchema.safeParse(await readBody(req, 256 * 1024));
     if (body && !body.success) return json(res, 400, { error: invalid(body.error) });
+    // Resolving the address waits on the network: done before the lock, and
+    // checked against the settings again inside it.
+    let address: ResolvedProviderAddress | null = null;
+    if (body) {
+      try { address = await resolveProviderAddress(body.data!, deps.resolve); }
+      catch (error) { if (error instanceof CustomProviderError) return json(res, error.status, { error: error.message }); throw error; }
+    }
 
+    // Each write reads the stored providers after its last wait and builds
+    // and saves the entry in one step, so it never saves over a change made
+    // meanwhile (a fact a running provider learned, runtime.ts).
     const answer = deps.exclusive(async () => {
-      const entries = deps.instances();
       if (!one) {
+        const entries = deps.instances();
         const instanceId = `custom-${randomUUID()}`;
-        try { entries[instanceId] = await customProviderEntry(body!.data!, undefined, deps.resolve); }
+        try { entries[instanceId] = customProviderEntryAt(body!.data!, undefined, address); }
         catch (error) { if (error instanceof CustomProviderError) return json(res, error.status, { error: error.message }); throw error; }
         if (entries[instanceId].accountProfile === "isolated") mkdirSync(join(deps.dataDir, "providers", "accounts", instanceId, "home"), { recursive: true, mode: 0o700 });
         await deps.persist(instanceId, entries);
@@ -74,15 +86,18 @@ export function createCustomProviderRoutes(deps: CustomProviderRouteDeps): Route
         return json(res, 201, { instanceId, instances: await deps.describe() });
       }
       const instanceId = one[1]!;
-      if (!Object.hasOwn(entries, instanceId) || !entries[instanceId]!.customProvider) return json(res, 404, { error: "This provider is no longer available. Refresh and try again." });
+      const known = (entries: ReturnType<typeof deps.instances>) => Object.hasOwn(entries, instanceId) && Boolean(entries[instanceId]!.customProvider);
+      if (!known(deps.instances())) return json(res, 404, { error: "This provider is no longer available. Refresh and try again." });
       const reason = await deps.blocked(instanceId, method === "DELETE");
       if (reason) return json(res, 409, { error: reason });
+      const entries = deps.instances();
+      if (!known(entries)) return json(res, 404, { error: "This provider is no longer available. Refresh and try again." });
       if (method === "DELETE") {
         delete entries[instanceId];
         await deps.persist(instanceId, entries);
         return json(res, 200, { instances: await deps.describe() });
       }
-      try { entries[instanceId] = await customProviderEntry(body!.data!, entries[instanceId], deps.resolve); }
+      try { entries[instanceId] = customProviderEntryAt(body!.data!, entries[instanceId], address); }
       catch (error) { if (error instanceof CustomProviderError) return json(res, error.status, { error: error.message }); throw error; }
       await deps.persist(instanceId, entries);
       deps.saved(instanceId);

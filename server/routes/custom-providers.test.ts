@@ -45,13 +45,16 @@ const NAMES: Record<string, string[]> = {
   "llm.localhost": ["127.0.0.1", "::1"],
   "dev-box.internal": ["127.0.0.1"],
 };
+/** A lookup the test holds open, to change the settings while an edit waits on it. */
+let holdLookup: Promise<void> | null = null;
 const fakeResolver: HostResolver = async (hostname) => {
-  const addresses = NAMES[hostname];
+  if (hostname === "slow.lan" && holdLookup) await holdLookup;
+  const addresses = hostname === "slow.lan" ? ["192.168.7.7"] : NAMES[hostname];
   if (!addresses) throw new Error(`not found: ${hostname}`);
   return addresses.map((address) => ({ address, family: address.includes(":") ? 6 : 4 }));
 };
 
-async function serve(options: { scopes?: string[]; blocked?: string | null } = {}) {
+async function serve(options: { scopes?: string[]; blocked?: string | null; beforeBlocked?: () => Promise<void> } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), "omb-custom-providers-"));
   dirs.push(dataDir);
   let entries: InstanceConfigMap = { claude: { driver: "claudeAgent" } };
@@ -62,7 +65,7 @@ async function serve(options: { scopes?: string[]; blocked?: string | null } = {
     persist: async (_id, next) => { entries = structuredClone(next); },
     describe: async () => [],
     exclusive: (work) => work(),
-    blocked: async () => options.blocked ?? null,
+    blocked: async () => { await options.beforeBlocked?.(); return options.blocked ?? null; },
     saved: (id) => saved.push(id),
     testCwd: () => dataDir,
     resolve: fakeResolver,
@@ -80,7 +83,7 @@ async function serve(options: { scopes?: string[]; blocked?: string | null } = {
   /** What the icon route (PATCH /api/instances/:id/icon) does to an instance. */
   const setIcon = (id: string, icon: NonNullable<InstanceConfigMap[string]["icon"]>) => { entries[id] = { ...entries[id]!, icon }; };
   /** What the server keeps when a running provider states a model's output cap. */
-  const learn = (id: string, model: string, maxOutputTokens: number) => { entries[id] = withObservedModelFact(entries[id]!, model, { maxOutputTokens }, 1000); };
+  const learn = (id: string, model: string, maxOutputTokens: number) => { entries[id] = withObservedModelFact(entries[id]!, model, { maxOutputTokens, address: String((entries[id]!.config as { url: string }).url) }, 1000); };
   return { call, entries: () => entries, saved, dataDir, setIcon, learn };
 }
 
@@ -154,6 +157,39 @@ describe("Add provider routes", () => {
     await api.call("PATCH", `/api/custom-providers/${id}`, openai({ kind: "messages", url: "https://other.example.test", auth: { scheme: "header", header: "x-api-key" } }));
     expect(api.entries()[id]!.config).not.toHaveProperty("observedModels");
     expect(customProviderSettings(api.entries()[id]!)).not.toHaveProperty("learned");
+  });
+
+  it("never saves an edit over an output limit learned while the edit waited", async () => {
+    let releaseBlocked = () => {};
+    let waitBlocked: Promise<void> | null = null;
+    const api = await serve({ beforeBlocked: () => waitBlocked ?? Promise.resolve() });
+    const url = "http://slow.lan:8000/v1";
+    const id = (await api.call("POST", "/api/custom-providers", openai({ kind: "messages", url, allowInsecureHttp: true, auth: { scheme: "header", header: "x-api-key" } }))).body.instanceId as string;
+    api.learn(id, "small", 4096);
+
+    // The edit waits on the address lookup (before the lock), and then on the
+    // in-use check (inside it); a provider learns a cap during each wait.
+    let releaseLookup = () => {};
+    holdLookup = new Promise((resolve) => { releaseLookup = resolve; });
+    waitBlocked = new Promise((resolve) => { releaseBlocked = resolve; });
+    const edit = api.call("PATCH", `/api/custom-providers/${id}`, openai({ kind: "messages", url, allowInsecureHttp: true, displayName: "Renamed", auth: { scheme: "header", header: "x-api-key" } }));
+    await new Promise((settle) => setTimeout(settle, 20));
+    api.learn(id, "during-lookup", 2000);
+    releaseLookup();
+    holdLookup = null;
+    await new Promise((settle) => setTimeout(settle, 20));
+    api.learn(id, "during-check", 3000);
+    releaseBlocked();
+    expect((await edit).status).toBe(200);
+
+    // Both kept: the edit, and every learned limit.
+    const entry = api.entries()[id]!;
+    expect(entry.displayName).toBe("Renamed");
+    expect((entry.config as { observedModels: Array<{ id: string; maxOutputTokens: number }> }).observedModels.map((fact) => [fact.id, fact.maxOutputTokens]))
+      .toEqual([["small", 4096], ["during-lookup", 2000], ["during-check", 3000]]);
+    // A limit learned at an address the provider no longer has is not kept.
+    const before = api.entries()[id]!;
+    expect(withObservedModelFact(before, "late", { maxOutputTokens: 1, address: "http://elsewhere.lan/v1" })).toBe(before);
   });
 
   it("refuses removal while the provider is in use, and anyone but the administrator", async () => {

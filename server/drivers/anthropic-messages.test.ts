@@ -393,7 +393,7 @@ describe("a turn through a fake Anthropic-compatible gateway", () => {
     bodies.length = 0;
     expect(await turn(first, "small")).toMatchObject({ ok: true });
     expect(bodies.map((body) => body.max_tokens)).toEqual([64000, 4096]);
-    expect(observed).toEqual([["small", { maxOutputTokens: 4096 }]]);
+    expect(observed).toEqual([["small", { maxOutputTokens: 4096, address: `http://127.0.0.1:${address.port}` }]]);
     bodies.length = 0;
     expect(await turn(first, "small")).toMatchObject({ ok: true });
     expect(bodies.map((body) => body.max_tokens)).toEqual([4096]);

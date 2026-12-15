@@ -25,7 +25,7 @@ import {
 import type { InstanceConfig, ObservedModelFact } from "./contracts.ts";
 import { anthropicBaseUrl, ANTHROPIC_VERSION } from "./drivers/anthropic-messages.ts";
 import { checkAcpLaunch } from "./drivers/acp/custom.ts";
-import { plainHttpScope, ProviderAddressError, providerFetch, systemResolver, type HostResolver } from "./provider-transport.ts";
+import { plainHttpScope, ProviderAddressError, providerFetch, systemResolver, type HostResolver, type PlainHttpReach } from "./provider-transport.ts";
 
 /** The instance environment variable that holds an API provider's key. */
 export const PROVIDER_KEY_ENV = "HATTERA_PROVIDER_KEY";
@@ -47,27 +47,42 @@ const URL_ERRORS = {
   "public-http": "Plain HTTP is allowed only for this computer and private networks (LAN, Tailscale). Use HTTPS for this host.",
 } as const;
 
-/** The checked base address. Plain HTTP is refused for a host with any
- * public address; to this computer it needs nothing more, since nothing
- * leaves the machine; to the owner's network it needs the warning
- * confirmed. A name is judged by every address it resolves to now, and the
- * connection checks them again each time (provider-transport.ts).
- * `insecure`: the owner confirmed plain HTTP on their network. */
-async function checkedUrl(input: ApiProviderInput, resolve: HostResolver): Promise<{ url: string; insecure: boolean }> {
+/** Where a provider's base address leads, found before its settings are
+ * built: `reach` is null for HTTPS, else where plain HTTP to it goes, from
+ * every address its host resolves to now (the connection checks them again
+ * each time, provider-transport.ts). Resolving waits on the network, so it
+ * runs before the settings lock is taken; what it found is checked against
+ * the settings inside the lock (customProviderEntryAt). */
+export interface ResolvedProviderAddress { url: string; reach: PlainHttpReach | null }
+
+export async function resolveProviderAddress(input: CustomProviderInput, resolve: HostResolver = systemResolver): Promise<ResolvedProviderAddress | null> {
+  if (input.kind === "acp") return null;
   const checked = checkProviderUrl(input.url);
   if (!checked.ok) throw new CustomProviderError(URL_ERRORS[checked.error]);
-  if (!checked.insecure) return { url: checked.url, insecure: false };
-  let reach;
+  if (!checked.insecure) return { url: checked.url, reach: null };
   try {
-    reach = await plainHttpScope(new URL(checked.url).hostname, resolve);
+    return { url: checked.url, reach: await plainHttpScope(new URL(checked.url).hostname, resolve) };
   } catch (error) {
     if (error instanceof ProviderAddressError) throw new CustomProviderError(error.message);
     throw error;
   }
-  if (reach === "private" && input.allowInsecureHttp !== true) {
+}
+
+/** The checked base address. Plain HTTP is refused for a host with any
+ * public address; to this computer it needs nothing more, since nothing
+ * leaves the machine; to the owner's network it needs the warning
+ * confirmed. `insecure`: the owner confirmed plain HTTP on their network. */
+function checkedUrl(input: ApiProviderInput, address: ResolvedProviderAddress | null): { url: string; insecure: boolean } {
+  const checked = checkProviderUrl(input.url);
+  if (!checked.ok) throw new CustomProviderError(URL_ERRORS[checked.error]);
+  // What was resolved must be this very address.
+  if (!address || address.url !== checked.url || (address.reach === null) !== !checked.insecure) {
+    throw new CustomProviderError("The provider's address changed while it was being checked. Save again.");
+  }
+  if (address.reach === "private" && input.allowInsecureHttp !== true) {
     throw new CustomProviderError("This address uses plain HTTP: the key and every message travel unencrypted on your network. Confirm the warning to use it.");
   }
-  return { url: checked.url, insecure: input.allowInsecureHttp === true };
+  return { url: checked.url, insecure: checked.insecure && input.allowInsecureHttp === true };
 }
 
 const record = (value: unknown): Record<string, any> =>
@@ -99,8 +114,8 @@ function learnedAt(previous: InstanceConfig | undefined, url: string): ObservedM
   return parsed.success ? parsed.data : [];
 }
 
-async function apiEntry(input: ApiProviderInput, previous: InstanceConfig | undefined, resolve: HostResolver): Promise<InstanceConfig> {
-  const { url, insecure } = await checkedUrl(input, resolve);
+function apiEntry(input: ApiProviderInput, previous: InstanceConfig | undefined, address: ResolvedProviderAddress | null): InstanceConfig {
+  const { url, insecure } = checkedUrl(input, address);
   const headers = keptSecrets(input.headers, storedHeader(previous), "header");
   const key = input.key ?? previous?.environment?.[PROVIDER_KEY_ENV] ?? "";
   const learned = learnedAt(previous, url);
@@ -149,16 +164,24 @@ function acpEntry(input: AcpProviderInput, previous: InstanceConfig | undefined)
   };
 }
 
-/** The instance a provider's settings save as. `previous` is the stored
- * entry on an edit: its secrets are kept where the edit leaves them out,
- * and its kind cannot change. `resolve` finds a plain-HTTP host's
- * addresses. */
-export async function customProviderEntry(input: CustomProviderInput, previous?: InstanceConfig, resolve: HostResolver = systemResolver): Promise<InstanceConfig> {
+/** The instance a provider's settings save as, with its address already
+ * resolved (resolveProviderAddress). `previous` is the stored entry on an
+ * edit: its secrets and learned facts are kept where the edit leaves them
+ * out, and its kind cannot change. Synchronous, so a caller that reads the
+ * stored entries, builds this and writes them back in one step can never
+ * write over a change made in between (a learned fact, withObservedModelFact). */
+export function customProviderEntryAt(input: CustomProviderInput, previous: InstanceConfig | undefined, address: ResolvedProviderAddress | null): InstanceConfig {
   if (previous && previous.customProvider !== input.kind) throw new CustomProviderError("A provider's kind cannot change. Add a new provider instead.");
-  const entry = input.kind === "acp" ? acpEntry(input, previous) : await apiEntry(input, previous, resolve);
+  const entry = input.kind === "acp" ? acpEntry(input, previous) : apiEntry(input, previous, address);
   // An icon the owner uploaded through the icon route stays unless replaced.
   if (input.icon === undefined && previous?.icon) entry.icon = previous.icon;
   return entry;
+}
+
+/** customProviderEntryAt with the address resolved first: for a check that
+ * saves nothing (Test connection). */
+export async function customProviderEntry(input: CustomProviderInput, previous?: InstanceConfig, resolve: HostResolver = systemResolver): Promise<InstanceConfig> {
+  return customProviderEntryAt(input, previous, await resolveProviderAddress(input, resolve));
 }
 
 /** A saved provider's settings for its edit form; a secret only says
@@ -190,9 +213,11 @@ export function customProviderSettings(entry: InstanceConfig): CustomProviderSet
 }
 
 /** A saved provider with one more fact its provider stated about a model
- * (source `observed`), replacing an earlier one for the same model. */
+ * (source `observed`), replacing an earlier one for the same model. A fact
+ * stated at an address the provider no longer has changes nothing. */
 export function withObservedModelFact(entry: InstanceConfig, model: string, fact: ObservedModelFact, now: number = Date.now()): InstanceConfig {
   const config = record(entry.config);
+  if (config.url !== fact.address) return entry;
   const kept = learnedAt(entry, String(config.url ?? "")).filter((one) => one.id !== model);
   const next = observedModelSchema.parse({ id: model, maxOutputTokens: fact.maxOutputTokens, observedAt: now });
   return { ...entry, config: { ...config, observedModels: [...kept, next].slice(-200) } };

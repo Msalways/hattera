@@ -265,7 +265,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       owner: (model: string) => ownerFacts.get(model)?.maxOutputTokens,
       learned: (model: string, limit: number) => {
         learnedOutput.set(model, limit);
-        input.observeModelFact?.(model, { maxOutputTokens: limit });
+        input.observeModelFact?.(model, { maxOutputTokens: limit, address: config.url });
       },
     };
     const seeded = own ? { default: ownerOptions[0]?.id ?? "", options: ownerOptions } : seededModels(config);

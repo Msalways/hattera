@@ -603,6 +603,9 @@ export function qualifiedModelLabel(
 export interface ObservedModelFact {
   /** The most tokens one answer may have, as the provider stated it. */
   maxOutputTokens: number;
+  /** The base address that stated it: a fact from an address the instance
+   * no longer has is not kept. */
+  address: string;
 }
 
 export interface DriverCreateInput<Config> {
