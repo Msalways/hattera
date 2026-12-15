@@ -66,4 +66,11 @@ describe("the inline edit box", () => {
     expect(onSubmit).toHaveBeenCalledWith("first try");
     expect(document.activeElement).toBe(box);
   });
+
+  it("says what Send does: answers again from here, the later replies kept as a version (C16)", () => {
+    const { editor } = open();
+    const hint = container.querySelector("[data-edit-hint]")!;
+    expect(hint.textContent).toBe("Sends again from here. The replies below stay as an earlier version.");
+    expect(editor.getAttribute("aria-describedby")).toBe(hint.id);
+  });
 });

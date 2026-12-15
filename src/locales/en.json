@@ -1861,6 +1861,7 @@
   "chat.inspector": "Inspector",
   "chat.inspectorHint": "Inspector — runtime events and raw protocol for this thread",
   "chat.more": "More",
+  "chat.edit.hint": "Sends again from here. The replies below stay as an earlier version.",
   "chat.fullAccess.banner": "Full access is on. {name} will not ask before commands, edits, pushes or emails.",
   "chat.fullAccess.switchBack": "Switch back to {mode}",
   "chat.fullAccess.switchBackBusy": "{name} is working. Switch back once it finishes.",

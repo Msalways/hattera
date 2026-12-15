@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Pencil, RefreshCw, Webhook } from "lucide-react";
 import { ACTION_ICON, MESSAGE_ROW, MessageActions, messageActionClass } from "@/components/MessageActions";
 import { useBotMessageMenu, userMessageMenu } from "@/components/message-menu";
@@ -41,6 +41,7 @@ export function BubbleEditor({
   onSubmit: (text: string) => void;
 }) {
   const [draft, setDraft] = useState(initial);
+  const hintId = useId();
   const sendKey = useSendKey();
   const ref = useRef<HTMLTextAreaElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -77,10 +78,14 @@ export function BubbleEditor({
           }
           if (e.key === "Escape") cancel();
         }}
+        aria-describedby={hintId}
         rows={Math.min(10, Math.max(2, draft.split("\n").length))}
         className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-ink focus:outline-none"
       />
       <div className="mt-2 flex items-center justify-end gap-2">
+        {/* What Send does (C16): the bot answers again from here, and the
+            replies below stay reachable with the version arrows. */}
+        <span id={hintId} data-edit-hint="" className="mr-auto text-[12px] text-ink-secondary">{t("chat.edit.hint")}</span>
         <button
           onClick={cancel}
           className="rounded-full px-3 py-1 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink"
