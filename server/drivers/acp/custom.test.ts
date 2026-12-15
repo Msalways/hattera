@@ -1,7 +1,7 @@
 // Contract tests for the bring-your-own ACP driver. The scripted fake ACP
 // CLI stands in for "any agent that speaks ACP over stdio" — exactly the
 // promise the driver makes to users.
-import { chmodSync, mkdtempSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ensureDirs } from "../../config.ts";
 import type { ProviderInstance } from "../../contracts.ts";
 import { recordEvents, type EventRecorder } from "../../testing/events.ts";
-import { CustomAcpDriver } from "./custom.ts";
+import { checkAcpLaunch, CustomAcpDriver } from "./custom.ts";
 import { removeTempDir } from "../../testing/cleanup.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "testing", "fake-acp-cli.ts");
@@ -125,5 +125,70 @@ describe("CustomAcpDriver turns (fake CLI)", () => {
     await create();
     const snapshot = await instance.snapshot();
     expect(snapshot).toMatchObject({ state: "available" });
+  });
+});
+
+describe("an owner's own agent (Add provider)", () => {
+  let scratch: string;
+  beforeEach(() => {
+    ensureDirs();
+    chmodSync(FAKE_CLI, 0o755);
+    scratch = mkdtempSync(join(tmpdir(), "omb-custom-acp-own-"));
+  });
+  afterEach(async () => {
+    delete process.env.FAKE_ACP_DUMP;
+    await removeTempDir(scratch);
+  });
+
+  it("keeps the command, its arguments and its version command apart", () => {
+    expect(CustomAcpDriver.decodeConfig({ cli: "/opt/My Agent/agent", args: ["acp", "--flag value"], version: { command: "agent-version", args: [] } }))
+      .toMatchObject({ cli: "/opt/My Agent/agent", args: ["acp", "--flag value"], version: { command: "agent-version", args: [] } });
+    expect(() => CustomAcpDriver.decodeConfig({ cli: "a", args: "acp" })).toThrow(/list of strings/);
+    expect(() => CustomAcpDriver.decodeConfig({ cli: "a", version: { command: "" , args: [] } })).toThrow(/version command/);
+  });
+
+  it("never runs the agent's command line with --version: with no version command it only looks the command up", async () => {
+    const dump = join(scratch, "dump.json");
+    const instance = await CustomAcpDriver.create({ instanceId: "own-a", displayName: "Own", enabled: true,
+      environment: { FAKE_ACP_DUMP: dump }, config: CustomAcpDriver.decodeConfig({ cli: FAKE_CLI, args: ["acp"] }) });
+    try {
+      expect(await instance.snapshot()).toEqual({ state: "available", version: null, authenticated: true });
+      expect(existsSync(dump)).toBe(false);
+    } finally { await instance.dispose(); }
+    const missing = await CustomAcpDriver.create({ instanceId: "own-b", displayName: "Own", enabled: true, environment: {},
+      config: CustomAcpDriver.decodeConfig({ cli: join(scratch, "no-such-agent"), args: ["acp"] }) });
+    try { expect(await missing.snapshot()).toMatchObject({ state: "unavailable", reason: expect.stringContaining("isn't installed") }); }
+    finally { await missing.dispose(); }
+  });
+
+  it("asks its version through the version command it was given", async () => {
+    const instance = await CustomAcpDriver.create({ instanceId: "own-c", displayName: "Own", enabled: true, environment: {},
+      config: CustomAcpDriver.decodeConfig({ cli: FAKE_CLI, args: ["acp"], version: { command: FAKE_CLI, args: ["--version"] } }) });
+    try { expect(await instance.snapshot()).toMatchObject({ state: "available", version: "fake-acp 1.0.0" }); }
+    finally { await instance.dispose(); }
+  });
+
+  it("runs turns with its own arguments and in the folder the owner fixed", async () => {
+    const dump = join(scratch, "dump.json");
+    const instance = await CustomAcpDriver.create({ instanceId: "own-d", displayName: "Own", enabled: true, environment: { FAKE_ACP_DUMP: dump },
+      config: CustomAcpDriver.decodeConfig({ cli: FAKE_CLI, args: ["acp", "two words"], workspace: scratch }) });
+    const recorder = recordEvents(instance.adapter);
+    try {
+      await instance.adapter.sendTurn({ threadId: "t-own", text: "hi", cwd: tmpdir() });
+      expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: true });
+      const seen = JSON.parse(readFileSync(dump, "utf8")) as { argv: string[]; cwd?: string };
+      expect(seen.argv).toEqual(["acp", "two words"]);
+    } finally { recorder.stop(); await instance.dispose(); }
+  });
+
+  it("Test launch reports the agent's ACP initialize answer and stops it", async () => {
+    expect(await checkAcpLaunch({ command: FAKE_CLI, args: ["acp"], cwd: scratch, environment: { FAKE_ACP_AGENT_NAME: "Fixture agent", FAKE_ACP_AGENT_VERSION: "2.3.4" } }))
+      .toEqual({ ok: true, agent: { name: "Fixture agent", version: "2.3.4" }, protocolVersion: 1, authMethods: ["cached_token"] });
+    expect(await checkAcpLaunch({ command: FAKE_CLI, args: [], cwd: scratch, environment: { FAKE_ACP_MODE: "exit-early" } }))
+      .toMatchObject({ ok: false, error: expect.stringContaining("exited") });
+    expect(await checkAcpLaunch({ command: FAKE_CLI, args: [], cwd: scratch, environment: { FAKE_ACP_MODE: "hang-initialize" }, timeoutMs: 500 }))
+      .toMatchObject({ ok: false, error: expect.stringContaining("did not answer") });
+    expect(await checkAcpLaunch({ command: join(scratch, "missing"), args: [], cwd: scratch, environment: {} }))
+      .toMatchObject({ ok: false, error: expect.stringContaining("isn't installed") });
   });
 });

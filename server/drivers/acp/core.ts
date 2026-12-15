@@ -376,6 +376,9 @@ export interface AcpSupport {
     config: AcpConfig,
     instanceId: string,
   ): Promise<{ command: string; args?: string[]; env?: Record<string, string | undefined> }>;
+  /** A folder every turn runs in, over the conversation's own (an owner's
+   * own agent set to one folder). Undefined: the conversation's folder. */
+  fixedCwd?(config: AcpConfig): string | undefined;
   /** Snapshot override for agents whose binary has no conventional --version. */
   snapshot?(
     env: Record<string, string | undefined>,
@@ -618,6 +621,29 @@ function sanitizeAcpToolMessage(message: any): unknown {
   return sanitizeToolLogValue(message, { nodes: 512, text: TOOL_LOG_TEXT_LIMIT });
 }
 
+/** The environment an ACP agent process starts with: this server's, the
+ * instance's own, and the augmented PATH, without any credential the driver
+ * does not name. */
+export function acpChildEnv(environment: Record<string, string>, credentialEnv: readonly string[] = []): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    ...environment,
+    PATH: augmentedPath(),
+  };
+  const allowedCredentials = new Set(credentialEnv);
+  // two lists, one rule: foreign PROVIDER keys must not flip a CLI's
+  // billing off its own login, and WORKSPACE credentials (boat token,
+  // voice key, …) are the harness's secrets: riding along in
+  // `...process.env` is not a grant. A driver keeps only what its
+  // credentialEnv allowlist names.
+  for (const key of [...PROVIDER_CREDENTIAL_ENV, ...WORKSPACE_CREDENTIAL_ENV]) {
+    if (!allowedCredentials.has(key)) delete env[key];
+  }
+  // The operator's own secrets are outside any driver's allowlist.
+  stripControlPlaneEnv(env);
+  return env;
+}
+
 function decodeAcpConfig(defaultCli: string) {
   return (raw: unknown): AcpConfig => {
     const o = (raw ?? {}) as Record<string, unknown>;
@@ -720,22 +746,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
     async create(input: DriverCreateInput<AcpConfig>): Promise<ProviderInstance> {
       const { instanceId, config } = input;
       const childEnv = (activeConfig = config) => {
-        const env: Record<string, string | undefined> = {
-          ...process.env,
-          ...input.environment,
-          PATH: augmentedPath(),
-        };
-        const allowedCredentials = new Set(support.credentialEnv ?? []);
-        // two lists, one rule: foreign PROVIDER keys must not flip a CLI's
-        // billing off its own login, and WORKSPACE credentials (boat token,
-        // voice key, …) are the harness's secrets — riding along in
-        // `...process.env` is not a grant. A driver keeps only what its
-        // credentialEnv allowlist names.
-        for (const key of [...PROVIDER_CREDENTIAL_ENV, ...WORKSPACE_CREDENTIAL_ENV]) {
-          if (!allowedCredentials.has(key)) delete env[key];
-        }
-        // The operator's own secrets are outside any driver's allowlist.
-        stripControlPlaneEnv(env);
+        const env = acpChildEnv(input.environment, support.credentialEnv);
         support.transformEnv?.(env, activeConfig, instanceId, input.environment);
         return env;
       };
@@ -1675,7 +1686,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           throw new Error("local computer control requires interactive provider approvals");
         }
         const turnId = newId();
-        const cwd = turn.cwd ?? turnConfig.workspace ?? homedir();
+        const cwd = support.fixedCwd?.(turnConfig) ?? turn.cwd ?? turnConfig.workspace ?? homedir();
         const env = childEnv(turnConfig);
         if (
           support.requireAuthenticationBeforeSpawn
