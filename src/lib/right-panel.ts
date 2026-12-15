@@ -28,15 +28,18 @@ export function isPanelTab(value: unknown): value is PanelTab {
 export const PANEL_PARAM = "panel";
 export const DEFAULT_PANEL_TAB: PanelTab = "details";
 
-/** Cmd 1 to 5 (Ctrl on Windows and Linux) pick a tab while the panel is
- * open; with it closed the digits keep jumping to bots. Null when the key
- * is not a panel shortcut, or names a tab this mode does not show. */
+/** Cmd Shift 1 to 5 (Ctrl Shift on Windows and Linux) open the panel on a
+ * tab beside a bot's chat, open or not (P2): a chord of its own, so Cmd 1
+ * to 9 always jump to bots. The digit is read from the key's position
+ * (`code`), since Shift turns it into a symbol. Null when the key is not a
+ * panel shortcut, no bot chat is on screen, or the tab is not in this mode. */
 export function panelTabForShortcut(
-  event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
-  panelOpen: boolean,
+  event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
+  besideBot: boolean,
   mode: "personal" | "code" = "personal",
 ): PanelTab | null {
-  if (!panelOpen || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return null;
-  if (!/^[1-5]$/.test(event.key)) return null;
-  return panelTabsFor(mode)[Number(event.key) - 1] ?? null;
+  if (!besideBot || !(event.metaKey || event.ctrlKey) || event.altKey || !event.shiftKey) return null;
+  const digit = /^Digit([1-5])$/.exec(event.code)?.[1];
+  if (!digit) return null;
+  return panelTabsFor(mode)[Number(digit) - 1] ?? null;
 }

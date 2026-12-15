@@ -52,15 +52,15 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       },
       {
         id: "jump-bot",
-        description: "Jump to bot 1–9 in the roster (side panel closed)",
+        description: "Jump to bot 1–9 in the roster",
         macKeys: ["⌘", "1–9"],
         winKeys: ["Ctrl", "1–9"],
       },
       {
         id: "panel-tab",
-        description: "Pick a side panel tab while the panel is open: Details, Library, Computer",
-        macKeys: ["⌘", "1–3"],
-        winKeys: ["Ctrl", "1–3"],
+        description: "Open the side panel on a tab: Details, Library, Computer, Changes",
+        macKeys: ["⌘", "⇧", "1–4"],
+        winKeys: ["Ctrl", "Shift", "1–4"],
       },
       {
         id: "switch-bot",

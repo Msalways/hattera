@@ -94,22 +94,24 @@ describe("right panel", () => {
   });
 });
 
-describe("panel tab shortcuts", () => {
-  const key = (k: string, extra: Partial<KeyboardEvent> = {}) => ({ key: k, metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, ...extra });
+describe("panel tab shortcuts (P2)", () => {
+  const key = (digit: string, extra: Partial<KeyboardEvent> = {}) =>
+    ({ key: "!", code: `Digit${digit}`, metaKey: true, ctrlKey: false, altKey: false, shiftKey: true, ...extra });
 
-  it("picks a tab with Cmd or Ctrl 1 to 3 while the panel is open", () => {
+  it("opens a tab with Cmd or Ctrl Shift 1 to 4 beside a bot, read from the key's position", () => {
     expect(panelTabForShortcut(key("1"), true)).toBe("details");
     expect(panelTabForShortcut(key("2", { metaKey: false, ctrlKey: true }), true)).toBe("library");
     expect(panelTabForShortcut(key("3"), true)).toBe("computer");
+    expect(panelTabForShortcut(key("4"), true)).toBe("changes");
   });
 
-  it("opens Changes with Cmd 4, leaves 5 to Code mode, and the digits to bot jumps with the panel closed", () => {
+  it("leaves Cmd 1 to 9 to bot jumps, 5 to Code mode, and does nothing without a bot chat", () => {
+    expect(panelTabForShortcut(key("1", { shiftKey: false, key: "1" }), true)).toBeNull();
     expect(panelTabForShortcut(key("1"), false)).toBeNull();
-    expect(panelTabForShortcut(key("4"), true)).toBe("changes");
     expect(panelTabForShortcut(key("5"), true)).toBeNull();
-    expect(panelTabForShortcut(key("4"), true, "code")).toBe("changes");
     expect(panelTabForShortcut(key("5"), true, "code")).toBe("terminal");
-    expect(panelTabForShortcut(key("1", { shiftKey: true }), true)).toBeNull();
     expect(panelTabForShortcut(key("1", { metaKey: false }), true)).toBeNull();
+    expect(panelTabForShortcut(key("1", { altKey: true }), true)).toBeNull();
+    expect(panelTabForShortcut(key("6"), true, "code")).toBeNull();
   });
 });

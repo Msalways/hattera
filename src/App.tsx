@@ -129,7 +129,6 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   // or a sheet over the chat and leaves the sidebar alone.
   const sidePanelOpen = Boolean(bot) && (state.settingsOpen || (state.computerOpen && rightPanelInline) || state.inspectorOpen || state.activityOpen);
   const collapseSidebar = sidePanelOpen && !sidebarAndPanelFit;
-  const panelShown = Boolean(bot) && !group && state.activeView === "chat" && state.computerOpen;
   const calendarFocus = state.activeView === "routines";
   // Turning Advanced mode off closes the inspector it no longer offers.
   const advanced = useAdvancedMode();
@@ -158,7 +157,7 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   const cloudJobWaiting = Boolean(viewer?.cloudHome && viewer.canSave && cloudIntent.pending);
 
   // App-wide shortcuts: ⌘N new thread with the open bot · ⌘⇧N new bot · ⌘1–9 jump to bot · ⌘⇧[ / ⌘⇧] prev/next · ⌘/ or ? shortcuts cheat sheet.
-  // While the right panel is open beside a bot, ⌘1–5 pick its tab instead.
+  // ⌘⇧1–5 open the right panel on a tab beside a bot (P2).
   // Kept deliberately small; every panel already closes on Esc.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -172,7 +171,7 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
       const bots = state.bots.filter((b) => !b.hidden);
-      const panelTab = panelTabForShortcut(e, panelShown);
+      const panelTab = panelTabForShortcut(e, Boolean(bot) && !group && state.activeView === "chat");
       if (panelTab) {
         e.preventDefault();
         dispatch({ type: "togglePanel", open: true, tab: panelTab });
@@ -201,7 +200,7 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [state.bots, state.selectedId, state.shortcutsOpen, state.activeView, bot, group, showThreads, dispatch, panelShown]);
+  }, [state.bots, state.selectedId, state.shortcutsOpen, state.activeView, bot, group, showThreads, dispatch]);
 
   useEffect(() => {
     window.ogb?.setUnreadCount?.(unreadCount);
