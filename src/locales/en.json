@@ -2163,6 +2163,7 @@
   "needsYou.setup.price.subscription": "{model} on {engine} is no longer free: it now needs a subscription.",
   "needsYou.setup.price.unknown": "{model} on {engine} is no longer listed as free, and its price is unknown.",
   "needsYou.setup.price.gone": "{model} on {engine} was free and is no longer offered.",
+  "needsYou.setup.modelChange": "{model} on {engine} now runs {runs}, not {ran} as when you admitted it.",
   "needsYou.setup.check.fail": "{engine} acted without asking in its permission check, so it takes no role that writes code.",
   "needsYou.setup.check.error": "{engine}'s permission check could not tell, so it takes no role that writes code.",
   "needsYou.setup.check.recheck": "{engine} was updated. Your choice for version {version} does not carry over, so it takes no role that writes code until it passes its check or you decide again.",

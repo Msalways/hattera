@@ -322,7 +322,7 @@ describe("what a teammate sees", () => {
 });
 
 describe("setup items (model facts)", () => {
-  const priced = { instanceId: "oc", model: "beta", variant: "", status: "in_pool", priceChange: { from: "free", to: "metered", at: 4_000 },
+  const priced = { instanceId: "oc", model: "beta", variant: "", status: "in_pool", priceChange: { from: "free", to: "metered", at: 4_000 }, modelChange: null,
     auth: { value: "unknown", source: "unknown" }, updatedAt: 1 } as unknown as PoolEntry;
   const failing: EngineEnforcementView = { instanceId: "pi", driverKind: "piAgent", displayName: "pi", engineVersion: "1.0.0", ready: true, checking: false,
     probe: { result: "fail", detail: "wrote native.txt", checkedAt: 5_000 }, owner: null, perCallEnforcement: false, source: "probed" };

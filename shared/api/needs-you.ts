@@ -44,8 +44,11 @@ export type NeedsYouBotKind = (typeof NEEDS_YOU_BOT_KINDS)[number];
  *   it leaves when a check passes or the owner decides for the engine.
  * - `sign_in_blocked`: a model in the pool that a run or Hattera's sign-in
  *   check found refused for a missing or bad key or sign-in; it leaves when
- *   a run or a sign-in check gets through on it. */
-export const NEEDS_YOU_SETUP_KINDS = ["price_change", "permission_check", "sign_in_blocked"] as const;
+ *   a run or a sign-in check gets through on it.
+ * - `model_change`: a model the owner admitted by hand now runs another
+ *   model under the same name, by what its engine says (an alias an update
+ *   moved); it leaves when the owner keeps, retiers or removes it. */
+export const NEEDS_YOU_SETUP_KINDS = ["price_change", "permission_check", "sign_in_blocked", "model_change"] as const;
 export type NeedsYouSetupKind = (typeof NEEDS_YOU_SETUP_KINDS)[number];
 
 export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS] as const;
@@ -106,10 +109,14 @@ export interface NeedsYouSubject {
   instanceId: string;
   /** The engine's name, as Settings shows it. */
   engine: string;
-  /** The model, for `price_change` and `sign_in_blocked`. */
+  /** The model, for `price_change`, `sign_in_blocked` and `model_change`. */
   model?: string;
   /** `price_change`: what the free price became. */
   became?: PoolPriceChange["to"];
+  /** `model_change`: what the model's name ran and runs now, in its
+   * engine's own words. */
+  ran?: string;
+  runs?: string;
   /** `permission_check`: it acted without asking (`fail`), or the check
    * could not tell (`error`); absent when it has not been checked yet. */
   check?: Exclude<EnforcementResult, "pass">;
@@ -161,6 +168,8 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
       engine: z.string(),
       model: z.string().optional(),
       became: z.enum(["metered", "subscription", "unknown", "gone"]).optional(),
+      ran: z.string().optional(),
+      runs: z.string().optional(),
       check: z.enum(["fail", "error"]).optional(),
       recheck: z.string().optional(),
     }),

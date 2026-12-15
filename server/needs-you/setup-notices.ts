@@ -7,6 +7,10 @@
 //   not any more (PoolEntry.priceChange, kept only on entries in the pool).
 //   It leaves when the model is listed free again, or the owner keeps it
 //   (Keep at this price) or removes it: each clears the entry's priceChange.
+// - model_change: a model the owner admitted by hand now runs another model
+//   under the same name, by what its engine says (PoolEntry.modelChange, an
+//   alias an update moved). It leaves when the owner keeps it, gives it a
+//   tier or removes it: each clears the entry's modelChange.
 // - permission_check: an engine that can run now failed its permission check
 //   or the check could not tell, and the owner has not decided for it, so
 //   its models are kept out of roles that write code (the same engines
@@ -92,6 +96,15 @@ export function setupNotices(facts: SetupFacts): NeedsYouOpen[] {
     const change = first.priceChange!;
     items.push(item("price_change", `${first.instanceId}:${first.model}:${change.at}`,
       { instanceId: first.instanceId, engine: facts.engineName(first.instanceId), model: first.model, became: change.to },
+      settingsSpot.poolModel(first.instanceId, first.model), change.at, true));
+  }
+
+  for (const entries of byModel(inPool.filter((entry) => entry.modelChange !== null))) {
+    // The variant whose model changed first stands for the model.
+    const first = entries.reduce((a, b) => (b.modelChange!.at < a.modelChange!.at ? b : a));
+    const change = first.modelChange!;
+    items.push(item("model_change", `${first.instanceId}:${first.model}:${change.at}`,
+      { instanceId: first.instanceId, engine: facts.engineName(first.instanceId), model: first.model, ran: change.from, runs: change.to },
       settingsSpot.poolModel(first.instanceId, first.model), change.at, true));
   }
 

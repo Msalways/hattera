@@ -10,7 +10,7 @@ function poolEntry(overrides: Partial<PoolEntry> & Pick<PoolEntry, "instanceId" 
   return {
     variant: "", vendor: null, vendorSource: "engine", tier: "economy", tierSource: "owner", tierBasis: "owner", check: false,
     status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null,
-    auth: { value: "unknown", source: "unknown" }, admittedByRule: null, priceChange: null, ...overrides,
+    auth: { value: "unknown", source: "unknown" }, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
   } as PoolEntry;
 }
 
@@ -51,6 +51,33 @@ describe("setup notices", () => {
       durable: true,
     }]);
     expect(items[0]).not.toHaveProperty("botId");
+  });
+
+  it("a hand-admitted model whose name now runs another model: one item per model, linked to its pool entry, gone once the owner acts", () => {
+    const changed = { from: "Fixture One", to: "Fixture Two", at: 600 };
+    const items = setupNotices(facts([
+      poolEntry({ instanceId: "cc", model: "alias", modelChange: changed }),
+      poolEntry({ instanceId: "cc", model: "alias", variant: "high", modelChange: { ...changed, at: 650 } }),
+      // A rule's entry the change sent back to offered waits on the pool page.
+      poolEntry({ instanceId: "cc", model: "by-rule", status: "offered", modelChange: changed }),
+      poolEntry({ instanceId: "cc", model: "steady" }),
+    ]));
+    expect(items).toEqual([{
+      id: "setup:model_change:cc:alias:600",
+      kind: "model_change",
+      where: null,
+      subject: { instanceId: "cc", engine: "Engine cc", model: "alias", ran: "Fixture One", runs: "Fixture Two" },
+      link: "/?settings=routing#routing-pool-cc%2Falias",
+      createdAt: 600,
+      mode: "both",
+      blocking: true,
+      durable: true,
+    }]);
+    // Keep, a tier or removal clears the entry's modelChange (pool.ts).
+    expect(setupNotices(facts([poolEntry({ instanceId: "cc", model: "alias" })]))).toEqual([]);
+    // Moved again later: a new item, not the one the owner saw.
+    expect(setupNotices(facts([poolEntry({ instanceId: "cc", model: "alias", modelChange: { from: "Fixture Two", to: "Fixture Three", at: 900 } })]))
+      .map((item) => item.id)).toEqual(["setup:model_change:cc:alias:900"]);
   });
 
   it("a model whose sign-in a run or a check refused: one item per model; a catalog's own word is not a refusal", () => {
