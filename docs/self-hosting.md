@@ -525,8 +525,8 @@ What this changes about the trust model: the server still binds loopback
 and still trusts loopback as the owner. A **paired session** is the second
 way in: a bearer token or the cookie, same-origin only, with a scope (`admin`
 by default, `--client` for a device that may chat but not change settings or
-pair others). Five bad codes from one address lock that address out for ten
-minutes. Over plain HTTP (a LAN address without TLS) the cookie is not
+pair others). Ten bad codes in a minute from one address lock that address
+out for a minute. Over plain HTTP (a LAN address without TLS) the cookie is not
 marked `Secure` and travels in clear: use the Docker stack, Tailscale, or
 another TLS front for anything beyond a trusted private network.
 

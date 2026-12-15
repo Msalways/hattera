@@ -7,7 +7,7 @@
 // session token (`omb_sess_…`, 256 bits) that lives 30 days, renewed on use
 // up to 180 days from pairing (`renew`); only its sha256 is stored. A stream ticket is a 5-minute single-use credential for the SSE
 // endpoint, because EventSource cannot set headers. Failed exchanges are
-// counted per source: five in a minute lock that source out for ten.
+// counted per source: ten in a minute lock that source out for a minute.
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
