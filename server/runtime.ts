@@ -584,7 +584,7 @@ import { routerWorld } from "./routing/lead-routing.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
 import { createEnforcementChecks, type EnforcementChecks } from "./routing/enforcement-checks.ts";
 import { createAuthChecks, type AuthChecks } from "./routing/auth-check.ts";
-import type { EngineIdentity } from "./routing/enforcement.ts";
+import { engineIdentity, type EngineIdentity } from "./routing/enforcement.ts";
 import { createRoutingEnforcementRoutes } from "./routes/routing-enforcement.ts";
 import { createRoutingPriceListRoutes } from "./routes/routing-price-list.ts";
 import { catalogModelLookup } from "./model-catalog/catalog.ts";
@@ -18690,9 +18690,10 @@ sharedExecution = new CollaborationExecution({ dataDir: DATA_DIR, service: colla
 ROUTES.push(createCollaborationRoutes(collaboration, collaborationGroups, store, collaborationAllowed, sharedExecution));
 ROUTES.push(createAwarenessRoutes({ describe: () => registry.describe(), allowance: (refresh) => loadPlanUsage({ accounts: planAccountsFromInstances(instanceConfigs(cfg)), refresh }) }));
 /** The engine an instance runs, as its per-call enforcement fact is keyed:
- * driver kind, command and reported version. */
+ * driver kind, command and reported version, and Hattera's own version for
+ * an engine that reports none (enforcement.ts engineIdentity). */
 function engineIdentityOf(engine: SelectableInstance): EngineIdentity {
-  return { driverKind: engine.driverKind, cli: registry.cliTarget(engine.instanceId)?.cli ?? "", version: engine.snapshot.version ?? "" };
+  return engineIdentity({ driverKind: engine.driverKind, cli: registry.cliTarget(engine.instanceId)?.cli, version: engine.snapshot.version }, serverVersion());
 }
 enforcementChecks = createEnforcementChecks({
   store: () => currentRoutingSpine()?.enforcement ?? null,

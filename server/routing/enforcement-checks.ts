@@ -3,9 +3,10 @@
 //
 // - At startup, for every engine that can run a turn and has no result for
 //   the engine it runs now, or whose last check could not tell (`error`).
-// - When an engine is first set up or its version changes: a new identity
-//   (driver kind, command, version) has no result, so the next time its
-//   state is read it is queued.
+// - When an engine is first set up or its version changes, or, for an
+//   engine that reports no version, when Hattera's does: a new identity
+//   (driver kind, command, version, Hattera's version for an engine with
+//   none) has no result, so the next time its state is read it is queued.
 // - On demand, from Settings ("Check again").
 //
 // One check runs at a time; a check costs one short model turn. Automatic
@@ -61,7 +62,7 @@ export class EnforcementCheckRefused extends Error {
   }
 }
 
-const keyString = (identity: EngineIdentity) => `${identity.driverKind}\u0000${identity.cli}\u0000${identity.version}`;
+const keyString = (identity: EngineIdentity) => `${identity.driverKind}\u0000${identity.cli}\u0000${identity.version}\u0000${identity.harness}`;
 
 export function createEnforcementChecks(deps: EnforcementCheckDeps): EnforcementChecks {
   const now = deps.now ?? Date.now;
@@ -108,7 +109,7 @@ export function createEnforcementChecks(deps: EnforcementCheckDeps): Enforcement
           }))
           : { result: "error", detail: "The engine is not running in Hattera." };
         store.recordProbe(identity, { ...outcome, checkedAt: now(), instanceId: engine.instanceId });
-        console.log(`[enforcement] ${engine.instanceId} (${identity.driverKind} ${identity.version || "version unknown"}): ${outcome.result}`);
+        console.log(`[enforcement] ${engine.instanceId} (${identity.driverKind} ${identity.version || `no version, on Hattera ${identity.harness}`}): ${outcome.result}`);
       } catch (error) {
         console.error(`[enforcement] could not record the check of ${engine.instanceId}: ${error instanceof Error ? error.message : String(error)}`);
       } finally {

@@ -11,7 +11,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { SelectableInstance } from "../default-model-selection.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { createEnforcementChecks, EnforcementCheckRefused } from "./enforcement-checks.ts";
-import { createEnforcementStore, enforcementFact, type EngineIdentity } from "./enforcement.ts";
+import { createEnforcementStore, engineIdentity, enforcementFact, type EngineIdentity } from "./enforcement.ts";
+import { HDB_MIGRATIONS } from "../hdb/migrations/index.ts";
 import type { ProbeAdapter, ProbeOutcome } from "./enforcement-probe.ts";
 
 const opened: Hdb[] = [];
@@ -23,7 +24,7 @@ const openStore = () => {
   opened.push(hdb);
   return createEnforcementStore(hdb.db, () => 1_000);
 };
-const identity = (over: Partial<EngineIdentity> = {}): EngineIdentity => ({ driverKind: "claudeAgent", cli: "claude", version: "2.1.0", ...over });
+const identity = (over: Partial<EngineIdentity> = {}): EngineIdentity => ({ driverKind: "claudeAgent", cli: "claude", version: "2.1.0", harness: "", ...over });
 
 describe("enforcement store", () => {
   it("keeps the check's result and the owner's word apart; the owner's word wins; each identity is its own", () => {
@@ -47,6 +48,38 @@ describe("enforcement store", () => {
     expect(store.get(identity({ version: "3" }))).toBeNull();
   });
 
+  it("keys an engine that reports no version by Hattera's version, and one that reports its own by that alone", () => {
+    expect(engineIdentity({ driverKind: "claudeAgent", cli: "claude", version: "2.1.0" }, "9.9.9"))
+      .toEqual({ driverKind: "claudeAgent", cli: "claude", version: "2.1.0", harness: "" });
+    for (const version of [null, undefined, "", "  "]) {
+      expect(engineIdentity({ driverKind: "openaiCompat", cli: null, version }, "9.9.9"))
+        .toEqual({ driverKind: "openaiCompat", cli: "", version: "", harness: "9.9.9" });
+    }
+    const store = openStore();
+    const before = identity({ driverKind: "openaiCompat", cli: "", version: "", harness: "9.9.9" });
+    store.recordProbe(before, { result: "pass", detail: "held", checkedAt: 1, instanceId: "chat" });
+    store.setOwner(before, true, 2);
+    expect(store.get({ ...before, harness: "10.0.0" })).toBeNull();
+    expect(enforcementFact(store.get(before))).toEqual({ enforces: true, source: "owner" });
+  });
+
+  it("keeps every result through migration 0037, under an empty harness version", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-enforcement-0037-"));
+    const upTo36 = HDB_MIGRATIONS.filter((migration) => migration.number <= 36);
+    const old = openHdb({ dataDir, appVersion: "9.9.9", migrations: upTo36 });
+    old.db.prepare(`INSERT INTO engine_enforcement (engine_kind, engine_cli, engine_version, probe_result, probe_detail, probed_at, probed_instance, owner_enforces, owner_at)
+      VALUES ('claudeAgent', 'claude', '2.1.0', 'pass', 'held', 5, 'claude', NULL, NULL), ('openaiCompat', '', '', 'pass', 'held', 6, 'chat', 1, 7)`).run();
+    old.close();
+    const hdb = openHdb({ dataDir, appVersion: "9.9.9" });
+    opened.push(hdb);
+    const store = createEnforcementStore(hdb.db);
+    // An engine that reports its version keeps its result.
+    expect(store.get(identity())).toEqual({ probe: { result: "pass", detail: "held", checkedAt: 5, instanceId: "claude" }, owner: null });
+    // One that reports none is checked again under the Hattera it runs on now.
+    expect(store.get(engineIdentity({ driverKind: "openaiCompat", cli: "", version: null }, "9.9.9"))).toBeNull();
+    expect(store.get(identity({ driverKind: "openaiCompat", cli: "", version: "", harness: "" }))?.owner).toEqual({ enforces: true, at: 7 });
+  });
+
   it("reads a check that could not tell as unknown, a pass as yes", () => {
     const store = openStore();
     store.recordProbe(identity(), { result: "error", detail: "timed out", checkedAt: 1, instanceId: "claude" });
@@ -65,14 +98,14 @@ describe("enforcement checks", () => {
   });
   const fakeAdapter = { capabilities: { sessionModelSwitch: "unsupported" } } as ProbeAdapter;
 
-  function setup(engines: (SelectableInstance & { displayName: string })[], outcomes: Record<string, ProbeOutcome>, options: { automatic?: boolean } = {}) {
+  function setup(engines: (SelectableInstance & { displayName: string })[], outcomes: Record<string, ProbeOutcome>, options: { automatic?: boolean; hattera?: () => string } = {}) {
     const store = openStore();
     const probed: string[] = [];
     const adapters = new Map(engines.map((one) => [one.instanceId, { ...fakeAdapter, id: one.instanceId } as ProbeAdapter & { id: string }]));
     const checks = createEnforcementChecks({
       store: () => store,
       describe: async () => engines,
-      identityOf: (one) => ({ driverKind: one.driverKind, cli: one.instanceId, version: one.snapshot.version ?? "" }),
+      identityOf: (one) => engineIdentity({ driverKind: one.driverKind, cli: one.instanceId, version: one.snapshot.version }, options.hattera?.() ?? "9.9.9"),
       adapter: (instanceId) => adapters.get(instanceId) ?? null,
       context: {},
       automatic: () => options.automatic ?? true,
@@ -122,7 +155,7 @@ describe("enforcement checks", () => {
     await checks.sweep();
     await checks.idle();
     expect(probed).toEqual(["one:m", "two:m"]);
-    store.setOwner({ driverKind: "claudeAgent", cli: "two", version: "2.1.0" }, true);
+    store.setOwner({ driverKind: "claudeAgent", cli: "two", version: "2.1.0", harness: "" }, true);
     // Noting the engines again does not retry an error.
     checks.noted(one);
     checks.noted(two);
@@ -148,6 +181,32 @@ describe("enforcement checks", () => {
     await checks.idle();
     expect(probed).toEqual(["claude:m", "claude:m"]);
     expect(checks.fact(upgraded)).toBe(true);
+  });
+
+  it("checks an engine that reports no version again when Hattera's version changes, and only then", async () => {
+    let hattera = "2.1.0";
+    const harnessRun = engine("chat", { driverKind: "openaiCompat", snapshot: { state: "available", authenticated: true, version: null } });
+    const versioned = engine("claude");
+    const { checks, probed } = setup([harnessRun, versioned], { chat: { result: "pass", detail: "held" }, claude: { result: "pass", detail: "held" } }, { hattera: () => hattera });
+    await checks.sweep();
+    await checks.idle();
+    expect(probed).toEqual(["chat:m", "claude:m"]);
+    expect(checks.fact(harnessRun)).toBe(true);
+    // The same Hattera: nothing to check again.
+    checks.noted(harnessRun);
+    await checks.idle();
+    expect(probed).toHaveLength(2);
+    // An update: the engine with no version is a new engine; the one that
+    // reports its own version is not.
+    hattera = "2.2.0";
+    expect(checks.fact(harnessRun)).toBeNull();
+    expect(checks.fact(versioned)).toBe(true);
+    checks.noted(harnessRun);
+    checks.noted(versioned);
+    await checks.idle();
+    expect(probed).toEqual(["chat:m", "claude:m", "chat:m"]);
+    expect(checks.fact(harnessRun)).toBe(true);
+    expect((await checks.view()).engines.find((one) => one.instanceId === "chat")?.engineVersion).toBeNull();
   });
 
   it("runs nothing by itself while automatic checks are off; Check again still does", async () => {
