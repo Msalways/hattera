@@ -50,9 +50,12 @@ posixOnly("mid-turn steering e2e", () => {
    * theirs when they finally reach the transcript. */
   // `id` is the opaque person key the server derives from the session.
   const PAIRED = { name: "Safari on Mac", id: expect.stringMatching(/^p_[\w-]{22}$/) };
-  const asPairedPerson = async () => {
+  // Paired once, in beforeAll, before any bot works: while one does, a bare
+  // local request may not mint a pairing code (it could be that bot's shell).
+  let pairedSession: { token: string; session: { label: string } } | undefined;
+  const pairDevice = async () => {
     const opened = await api("POST", "/api/auth/pairing", {});
-    expect(opened.status).toBe(200);
+    expect(opened.status, JSON.stringify(opened.body)).toBe(200);
     const paired = await fetch(`${BASE}/api/auth/pair`, {
       method: "POST",
       headers: { "content-type": "application/json", "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) Safari/605.1" },
@@ -60,6 +63,11 @@ posixOnly("mid-turn steering e2e", () => {
     });
     const session = await paired.json() as any;
     expect(paired.status).toBe(200);
+    expect(session.session.label).toBe(PAIRED.name);
+    pairedSession = session;
+  };
+  const asPairedPerson = async () => {
+    const session = pairedSession!;
     expect(session.session.label).toBe(PAIRED.name);
     return async (method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
       const res = await fetch(`${BASE}${path}`, {
@@ -156,6 +164,7 @@ posixOnly("mid-turn steering e2e", () => {
       if (child.exitCode !== null) throw new Error(`server exited ${child.exitCode}. stderr:\n${stderr}`);
       await new Promise((r) => setTimeout(r, 150));
     }
+    await pairDevice();
   }, 30_000);
 
   afterAll(async () => {
