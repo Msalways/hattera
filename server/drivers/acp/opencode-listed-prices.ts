@@ -39,6 +39,13 @@
 // non-negative numbers is metered at that many US dollars per million
 // tokens.
 //
+// The owner's own price comes first: a `cost` the owner set for a model in
+// their OpenCode config (provider.<providerID>.models.<modelID>.cost, the
+// shape OpenCode reads), from every config OpenCode reads, in its order and
+// merged as it merges them (opencode-config.ts). That price is the owner's
+// (source `owner`), wins over both listed sources, and carries no date, so a
+// free price the owner set never expires.
+//
 // Nothing is guessed. A model neither source lists, a file that is missing,
 // unreadable, too large or not shaped as models.dev's catalog, and a model
 // whose cost is absent or malformed all give no price (unknown). The model's
@@ -48,6 +55,7 @@ import { readFileSync, statSync } from "node:fs";
 import type { ModelPrice } from "../../../shared/routing.ts";
 import { CATALOG_MAX_BYTES, openCodeCatalogCachePath, type ModelCatalog as ModelsDevCatalog } from "../../model-catalog/catalog.ts";
 import { processModelCatalog } from "../../model-catalog/process-catalog.ts";
+import { openCodeConfigs } from "./opencode-config.ts";
 
 /** OpenCode's price for one model it offers, by its `providerID/modelID`
  * reference; undefined when OpenCode's catalog file does not say. */
@@ -170,6 +178,37 @@ export function openCodeListedPrices(env: Record<string, string | undefined>): O
     return cost.input === 0 && cost.output === 0
       ? { basis: "free", source: "provider-listed", asOf }
       : { basis: "metered", usdPerMTok: { input: cost.input, output: cost.output }, source: "provider-listed", asOf };
+  };
+}
+
+/** The prices the owner set in their OpenCode config for an OpenCode
+ * process run with `env` in `cwd` (`projectConfig` false when project config
+ * is off): per `providerID/modelID`, the model's `cost` from every config
+ * OpenCode reads, later ones overriding earlier ones field by field. A cost
+ * missing input or output, or with a value that is not a non-negative
+ * number, gives no price. Source `owner`, undated: it never expires. Read
+ * again on every call. */
+export function openCodeOwnerPrices(env: Record<string, string | undefined>, cwd: string, projectConfig: boolean): OpenCodeListedPrice {
+  const costs = new Map<string, Record<string, unknown>>();
+  for (const config of openCodeConfigs(env, cwd, projectConfig)) {
+    if (!isRecord(config) || !isRecord(config.provider)) continue;
+    for (const [providerId, provider] of Object.entries(config.provider)) {
+      if (providerId.includes("/") || !isRecord(provider) || !isRecord(provider.models)) continue;
+      for (const [modelId, model] of Object.entries(provider.models)) {
+        if (!isRecord(model) || !isRecord(model.cost)) continue;
+        const id = `${providerId}/${modelId}`;
+        costs.set(id, { ...costs.get(id), ...model.cost });
+      }
+    }
+  }
+  return (id) => {
+    const cost = costs.get(id);
+    const input = price(cost?.input);
+    const output = price(cost?.output);
+    if (input === undefined || output === undefined) return undefined;
+    return input === 0 && output === 0
+      ? { basis: "free", source: "owner" }
+      : { basis: "metered", usdPerMTok: { input, output }, source: "owner" };
   };
 }
 

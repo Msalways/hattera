@@ -4,7 +4,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
+import { isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
 
 import { ATTACHMENTS_DIR } from "../../attachments.ts";
 import { cloudHomeConfigured } from "../../cloud-home.ts";
@@ -12,7 +12,8 @@ import { DATA_DIR, OPENCODE_PROVIDER_ENV } from "../../config.ts";
 import { hostedWorkspaceConfigured } from "../../enterprise.ts";
 import { decodeInjectId, hostApiKey, localHost, mergeLocalInject } from "../local-inject.ts";
 import { createAcpDriver, offeredModels, type AccountErrorCode, type AcpSupport } from "./core.ts";
-import { hatteraModelsDevCatalog, openCodeListedPrices, resetOpenCodeListedPrices, type OpenCodeListedPrice } from "./opencode-listed-prices.ts";
+import { opencodeConfigDir, openCodeConfigs, parseJsonc, readText } from "./opencode-config.ts";
+import { hatteraModelsDevCatalog, openCodeListedPrices, openCodeOwnerPrices, resetOpenCodeListedPrices, type OpenCodeListedPrice } from "./opencode-listed-prices.ts";
 import { modelPriceOf } from "../../../shared/routing.ts";
 import type { ModelCatalog, ProviderErrorCode } from "../../contracts.ts";
 import { titleCaseModelId } from "../../contracts.ts";
@@ -76,11 +77,16 @@ export function isFreeOpenCodeModel(id: string): boolean {
   return freeModels.has(id);
 }
 
-/** Whether a model is free as OpenCode lists it, from either listing: its
- * V1 `models --verbose` record, or its catalog file (`listed`), whose free
- * price expires with the file's age (modelPriceOf). */
-function freeCheck(listed: OpenCodeListedPrice): (id: string) => boolean {
-  return (id) => isFreeOpenCodeModel(id) || (!paidModels.has(id) && modelPriceOf(listed(id)).basis === "free");
+/** Whether a model is free: the owner's own price in their OpenCode config
+ * (`owner`) when they set one, else as OpenCode lists it, from either
+ * listing: its V1 `models --verbose` record, or its catalog file (`listed`),
+ * whose free price expires with the file's age (modelPriceOf). */
+function freeCheck(listed: OpenCodeListedPrice, owner: OpenCodeListedPrice = () => undefined): (id: string) => boolean {
+  return (id) => {
+    const own = owner(id);
+    if (own) return own.basis === "free";
+    return isFreeOpenCodeModel(id) || (!paidModels.has(id) && modelPriceOf(listed(id)).basis === "free");
+  };
 }
 
 /** A model OpenCode listed free among `offered`, OpenCode's own pick
@@ -218,13 +224,20 @@ function rememberPrices(parsed: Pick<ParsedModels, "free" | "paid" | "prices">) 
   }
 }
 
-/** What each model costs, as OpenCode listed it (provider-listed): its V1
- * `models --verbose` record (free, or metered with Zen's price when it
- * printed one), else its catalog data (`listed`, dated; a free price
- * already too old to count is left off). A model nothing says anything
- * about carries no price, so its price is unknown. */
-function withPrices(options: ModelCatalog["options"], listed: OpenCodeListedPrice = () => undefined): ModelCatalog["options"] {
+/** What each model costs: the owner's own price in their OpenCode config
+ * (`owner`, source `owner`) when they set one; else as OpenCode listed it
+ * (provider-listed): its V1 `models --verbose` record (free, or metered with
+ * Zen's price when it printed one), else its catalog data (`listed`, dated;
+ * a free price already too old to count is left off). A model nothing says
+ * anything about carries no price, so its price is unknown. */
+function withPrices(
+  options: ModelCatalog["options"],
+  listed: OpenCodeListedPrice = () => undefined,
+  owner: OpenCodeListedPrice = () => undefined,
+): ModelCatalog["options"] {
   return options.map((option) => {
+    const own = owner(option.id);
+    if (own) return { ...option, price: own };
     if (freeModels.has(option.id)) return { ...option, price: { basis: "free" as const, source: "provider-listed" as const } };
     if (!paidModels.has(option.id)) {
       const price = listed(option.id);
@@ -238,11 +251,14 @@ function withPrices(options: ModelCatalog["options"], listed: OpenCodeListedPric
 /** The `models --verbose` inventory as a catalog (V1). Discovery prefers the
  * ACP session's own list and uses this only for metadata; it remains the
  * catalog when the ACP probe cannot answer. */
-export function parseOpenCodeModelsOutput(stdout: string): ModelCatalog | null {
+export function parseOpenCodeModelsOutput(stdout: string, owner: OpenCodeListedPrice = () => undefined): ModelCatalog | null {
   const parsed = parseOpenCodeModels(stdout);
   if (!parsed.options.length) return null;
   rememberPrices(parsed);
-  return { default: preferredOpenCodeModel(parsed.options.map((option) => option.id)), options: withPrices(parsed.options) };
+  return {
+    default: preferredOpenCodeModel(parsed.options.map((option) => option.id), null, freeCheck(() => undefined, owner)),
+    options: withPrices(parsed.options, () => undefined, owner),
+  };
 }
 
 /** The catalog OpenCode itself offers a session, from the `model` select in
@@ -448,20 +464,23 @@ export async function discoverOpenCodeModels(
 ): Promise<ModelCatalog> {
   let live: ReturnType<typeof catalogFromOpenCodeSession> = null;
   let timedOut = false;
+  const folder = await discoveryDirectory();
   try {
-    live = catalogFromOpenCodeSession(await probeOpenCodeSession(cli, environment));
+    live = catalogFromOpenCodeSession(await probeOpenCodeSession(cli, environment, folder));
   } catch (error) {
     timedOut = (error as { timedOut?: boolean } | null)?.timedOut === true;
   }
+  // The owner's own prices, from the configs OpenCode read for this session.
+  const owner = openCodeOwnerPrices(environment, folder, environment.OPENCODE_DISABLE_PROJECT_CONFIG !== "1");
   // The ACP list has no prices: OpenCode's catalog file and Hattera's
   // models.dev catalog, read again on every refresh, say them.
   const listed = live ? openCodeListedPrices(environment) : () => undefined;
   let catalog: ModelCatalog | null = live && {
-    default: preferredOpenCodeModel(live.options.map((option) => option.id), live.current, freeCheck(listed)),
-    options: withPrices(live.options, listed),
+    default: preferredOpenCodeModel(live.options.map((option) => option.id), live.current, freeCheck(listed, owner)),
+    options: withPrices(live.options, listed, owner),
   };
   if (!catalog && !timedOut) {
-    try { catalog = parseOpenCodeModelsOutput(await runOpenCodeModelsVerbose(cli, environment)); } catch { /* reported below */ }
+    try { catalog = parseOpenCodeModelsOutput(await runOpenCodeModelsVerbose(cli, environment), owner); } catch { /* reported below */ }
   }
   // No answer is a failed probe, said as such (P1-19): the driver keeps the
   // instance's last usable list and shows why it could not refresh it. The
@@ -527,11 +546,6 @@ function withholdProviderKeysWhenManaged(
   for (const key of OPENCODE_PROVIDER_ENV) {
     if (!Object.hasOwn(instanceEnvironment, key)) delete env[key];
   }
-}
-
-function opencodeConfigDir(env: Record<string, string | undefined>): string {
-  const home = env.HOME || env.USERPROFILE || homedir();
-  return join(env.XDG_CONFIG_HOME || join(home, ".config"), "opencode");
 }
 
 /** Upsert an openai-compatible provider so OpenCode can select host/model. */
@@ -720,43 +734,6 @@ export function openCodeOwnedDirectories(botId?: string, cwd?: string): string[]
   return cwd ? directories.filter((directory) => !withinFolder(cwd, directory)) : directories;
 }
 
-/** JSON with comments and trailing commas, as OpenCode reads its config. */
-function parseJsonc(text: string): unknown {
-  let plain = "";
-  let inString = false;
-  for (let index = 0; index < text.length; index += 1) {
-    const character = text[index]!;
-    if (inString) {
-      plain += character;
-      if (character === "\\") plain += text[++index] ?? "";
-      else if (character === '"') inString = false;
-    } else if (character === '"') {
-      inString = true;
-      plain += character;
-    } else if (character === "/" && text[index + 1] === "/") {
-      while (index < text.length && text[index] !== "\n") index += 1;
-      plain += "\n";
-    } else if (character === "/" && text[index + 1] === "*") {
-      index += 2;
-      while (index < text.length && !(text[index] === "*" && text[index + 1] === "/")) index += 1;
-      index += 1;
-    } else plain += character;
-  }
-  try {
-    return JSON.parse(plain.replace(/,(\s*[}\]])/gu, "$1"));
-  } catch {
-    return undefined;
-  }
-}
-
-function readText(path: string): string | undefined {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return undefined;
-  }
-}
-
 /** The folder rule the person's own OpenCode config ends with, when it is a
  * single action ("deny", "ask" or "allow") rather than a folder map.
  * OPENCODE_PERMISSION is merged over the config and an object replaces a
@@ -771,41 +748,15 @@ export function configuredOpenCodeFolderAction(
   projectConfig: boolean,
 ): string | undefined {
   let rule: unknown;
-  const apply = (raw: string | undefined) => {
-    if (!raw) return;
-    const config = parseJsonc(raw) as { permission?: unknown } | undefined;
-    const permission = config && typeof config === "object" ? config.permission : undefined;
-    if (!permission || typeof permission !== "object" || Array.isArray(permission)) return;
+  for (const config of openCodeConfigs(env, cwd, projectConfig)) {
+    const permission = config && typeof config === "object" ? (config as { permission?: unknown }).permission : undefined;
+    if (!permission || typeof permission !== "object" || Array.isArray(permission)) continue;
     const value = (permission as Record<string, unknown>).external_directory;
     if (typeof value === "string") rule = value;
     else if (value && typeof value === "object" && !Array.isArray(value)) {
       rule = rule && typeof rule === "object" ? { ...rule as object, ...value } : value;
     }
-  };
-  const global = opencodeConfigDir(env);
-  for (const name of ["config.json", "opencode.json", "opencode.jsonc"]) apply(readText(join(global, name)));
-  if (env.OPENCODE_CONFIG) apply(readText(env.OPENCODE_CONFIG));
-  const projectFolders: string[] = [];
-  if (projectConfig) {
-    // Up to the git root, or the top of the disk outside git.
-    for (let folder = resolvePath(cwd); ; folder = dirname(folder)) {
-      projectFolders.push(folder);
-      if (existsSync(join(folder, ".git")) || dirname(folder) === folder) break;
-    }
-    for (const folder of [...projectFolders].reverse()) {
-      for (const name of ["opencode.json", "opencode.jsonc"]) apply(readText(join(folder, name)));
-    }
   }
-  const home = env.HOME || env.USERPROFILE || homedir();
-  const configFolders = [
-    ...projectFolders.map((folder) => join(folder, ".opencode")),
-    join(home, ".opencode"),
-    ...(env.OPENCODE_CONFIG_DIR ? [env.OPENCODE_CONFIG_DIR] : []),
-  ];
-  for (const folder of configFolders) {
-    for (const name of ["opencode.json", "opencode.jsonc"]) apply(readText(join(folder, name)));
-  }
-  apply(env.OPENCODE_CONFIG_CONTENT);
   return typeof rule === "string" ? rule : undefined;
 }
 
@@ -924,13 +875,15 @@ const support = (loadCatalog: OpenCodeCatalogLoader): AcpSupport => ({
   credentialEnv: ["OPENCODE_API_KEY", ...OPENCODE_PROVIDER_ENV],
   selectModel: { configId: "model" },
   // A retired id (x-preview-f-free, the Ox Alpha preview) or none at all: a
-  // model OpenCode lists free now (its catalog file as this process reads
-  // it), else the catalog default when this session offers it, else the
+  // model free now (the owner's own price in the OpenCode config this
+  // session reads, else as OpenCode lists it in its catalog file as this
+  // process reads it), else the catalog default when this session offers it, else the
   // session's own. The catalog default may be older than the prices.
-  fallbackModel: (sessionConfig, catalogDefault, environment) => {
+  fallbackModel: (sessionConfig, catalogDefault, environment, cwd) => {
     const offered = offeredModels(sessionConfig, "model");
     const current = catalogFromOpenCodeSession(sessionConfig)?.current;
-    const free = freeOpenCodeModel(offered, current, freeCheck(openCodeListedPrices(environment)));
+    const owner = openCodeOwnerPrices(environment, cwd, environment.OPENCODE_DISABLE_PROJECT_CONFIG !== "1");
+    const free = freeOpenCodeModel(offered, current, freeCheck(openCodeListedPrices(environment), owner));
     if (free) return free;
     if (catalogDefault && offered.includes(catalogDefault)) return catalogDefault;
     return preferredOpenCodeModel(offered, current) || null;

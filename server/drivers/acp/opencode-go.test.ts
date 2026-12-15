@@ -24,7 +24,7 @@ import {
   resetOpenCodeModelCache,
   setOpenCodeProviderKeyPolicy,
 } from "./opencode-go.ts";
-import { openCodeListedPrices, openCodeModelsPath, setOpenCodeModelsDevSource } from "./opencode-listed-prices.ts";
+import { openCodeListedPrices, openCodeModelsPath, openCodeOwnerPrices, setOpenCodeModelsDevSource } from "./opencode-listed-prices.ts";
 import { trimModelsDevCatalog } from "../../model-catalog/trim.ts";
 import { modelPriceOf } from "../../../shared/routing.ts";
 import { ATTACHMENTS_DIR } from "../../attachments.ts";
@@ -1516,5 +1516,103 @@ describe("OpenCode 2 prices from OpenCode's own catalog file", () => {
     const again = await discover(dir);
     expect(again.options[1]?.price).toMatchObject({ basis: "metered", usdPerMTok: { input: 0.5, output: 2 } });
     expect(again.default).toBe("opencode/claude-sonnet-5-5");
+  });
+});
+
+describe("OpenCode prices the owner set in their OpenCode config", () => {
+  const scratches: string[] = [];
+  const scratch = () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "omb-opencode-owner-")));
+    scratches.push(dir);
+    return dir;
+  };
+  afterEach(async () => {
+    resetOpenCodeModelCache();
+    for (const dir of scratches.splice(0)) await removeTempDir(dir);
+  });
+  const write = (path: string, text: string) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    return path;
+  };
+  const costs = (entries: Record<string, Record<string, Record<string, unknown>>>) => JSON.stringify({
+    provider: Object.fromEntries(Object.entries(entries).map(([provider, models]) => [provider, {
+      models: Object.fromEntries(Object.entries(models).map(([model, cost]) => [model, { cost }])),
+    }])),
+  });
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it("reads every config OpenCode reads, in its order, later ones overriding field by field; source owner, undated", () => {
+    const home = scratch();
+    const project = join(scratch(), "repo");
+    mkdirSync(join(project, ".git"), { recursive: true });
+    const cwd = join(project, "app");
+    mkdirSync(cwd, { recursive: true });
+    write(join(home, ".config", "opencode", "opencode.jsonc"), `{
+      // global, with comments and a trailing comma
+      "provider": { "lab": { "models": { "a": { "cost": { "input": 1, "output": 2 } }, "b": { "cost": { "input": 0, "output": 0 } }, } } },
+    }`);
+    const custom = write(join(home, "custom.json"), costs({ lab: { c: { input: 5, output: 5 } } }));
+    write(join(project, "opencode.json"), costs({ lab: { a: { output: 0 } } }));
+    write(join(cwd, "opencode.json"), costs({ lab: { a: { input: 0 } } }));
+    write(join(cwd, ".opencode", "opencode.json"), costs({ lab: { d: { input: 0.5, output: 1 } } }));
+    const env = { HOME: home, OPENCODE_CONFIG: custom, OPENCODE_CONFIG_CONTENT: costs({ lab: { c: { output: 0, input: 0 } } }) };
+    const owner = openCodeOwnerPrices(env, cwd, true);
+    // Global 1/2, then the project root's output 0, then the folder's input 0.
+    expect(owner("lab/a")).toEqual({ basis: "free", source: "owner" });
+    expect(owner("lab/b")).toEqual({ basis: "free", source: "owner" });
+    // OPENCODE_CONFIG_CONTENT is read last.
+    expect(owner("lab/c")).toEqual({ basis: "free", source: "owner" });
+    expect(owner("lab/d")).toEqual({ basis: "metered", usdPerMTok: { input: 0.5, output: 1 }, source: "owner" });
+    expect(owner("lab/none")).toBeUndefined();
+    // Project config off: only the global, custom and inline configs (and
+    // the home .opencode folder) count.
+    const global = openCodeOwnerPrices(env, cwd, false);
+    expect(global("lab/a")).toEqual({ basis: "metered", usdPerMTok: { input: 1, output: 2 }, source: "owner" });
+    expect(global("lab/d")).toBeUndefined();
+    // Undated: the owner's free price never expires.
+    expect(modelPriceOf(owner("lab/b"), Date.now() + 365 * DAY)).toEqual({ basis: "free", source: "owner" });
+  });
+
+  it("gives no price for a cost missing a side or with a value that is not a non-negative number", () => {
+    const home = scratch();
+    write(join(home, ".config", "opencode", "opencode.json"), costs({ lab: {
+      half: { input: 0 }, text: { input: "0", output: 0 }, negative: { input: -1, output: 0 },
+    } }));
+    const owner = openCodeOwnerPrices({ HOME: home }, home, false);
+    for (const id of ["lab/half", "lab/text", "lab/negative"]) expect(owner(id), id).toBeUndefined();
+  });
+
+  const discover = (dir: string, extra: Record<string, string> = {}) => discoverOpenCodeModels({
+    ...process.env, HOME: dir, XDG_CACHE_HOME: join(dir, "cache"), FAKE_ACP_MODELS_LIST: "v2",
+    FAKE_ACP_MODELS: "opencode/claude-sonnet-5-5,opencode/longcat-2.5-preview-free,opencode/absent-free", ...extra,
+  }, FAKE_CLI);
+
+  it("wins over the prices OpenCode's catalog file lists, both ways", async () => {
+    const dir = scratch();
+    writeOpenCodeCatalog(join(dir, "cache"), ZEN_CATALOG);
+    write(join(dir, ".config", "opencode", "opencode.json"), costs({ opencode: {
+      "claude-sonnet-5-5": { input: 0, output: 0 },
+      "longcat-2.5-preview-free": { input: 0.25, output: 1 },
+    } }));
+    const found = await discover(dir);
+    expect(found.options.map((option) => [option.id, option.price])).toEqual([
+      ["opencode/claude-sonnet-5-5", { basis: "free", source: "owner" }],
+      ["opencode/longcat-2.5-preview-free", { basis: "metered", usdPerMTok: { input: 0.25, output: 1 }, source: "owner" }],
+      ["opencode/absent-free", undefined],
+    ]);
+    expect(found.default).toBe("opencode/claude-sonnet-5-5");
+  });
+
+  it("wins over Hattera's models.dev catalog and OpenCode 1's models --verbose", async () => {
+    const dir = scratch();
+    setOpenCodeModelsDevSource(() => ({ updatedAt: new Date().toISOString(), providers: trimModelsDevCatalog({ opencode: { id: "opencode", name: "Zen", env: [], models: {
+      "absent-free": { id: "absent-free", name: "x", tool_call: true, modalities: { input: ["text"], output: ["text"] }, cost: { input: 0, output: 0 } },
+    } } }) }));
+    write(join(dir, ".config", "opencode", "opencode.json"), costs({ opencode: { "absent-free": { input: 2, output: 4 } } }));
+    expect((await discover(dir)).options[2]?.price).toEqual({ basis: "metered", usdPerMTok: { input: 2, output: 4 }, source: "owner" });
+    const owner = openCodeOwnerPrices({ HOME: dir }, dir, false);
+    const v1 = parseOpenCodeModelsOutput(["opencode/absent-free", JSON.stringify({ cost: { input: 0, output: 0 } })].join("\n"), owner);
+    expect(v1?.options[0]?.price).toEqual({ basis: "metered", usdPerMTok: { input: 2, output: 4 }, source: "owner" });
   });
 });

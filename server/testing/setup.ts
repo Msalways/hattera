@@ -23,6 +23,13 @@ delete process.env.HERMES_HOME;
 // them it sits in the throwaway home, never the developer's own cache.
 delete process.env.XDG_CACHE_HOME;
 delete process.env.OPENCODE_MODELS_PATH;
+// OpenCode's config (its folder rules and the owner's own model prices)
+// resolves from these: without them it is read from the throwaway home and
+// a test's own fixtures, never the developer's own config.
+delete process.env.XDG_CONFIG_HOME;
+delete process.env.OPENCODE_CONFIG;
+delete process.env.OPENCODE_CONFIG_DIR;
+delete process.env.OPENCODE_CONFIG_CONTENT;
 // No test reaches models.dev: a server a test starts reads the bundled
 // catalog. Tests of the refresh inject their own fetch and policy.
 process.env.OMB_DISABLE_MODEL_CATALOG_FETCH = "1";
