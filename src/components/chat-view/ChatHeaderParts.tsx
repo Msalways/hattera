@@ -60,8 +60,10 @@ export function PinnedBanner({
   );
 }
 
-/** The chat header's bot pill: the model chip's shape and tint. */
-export const CHATHEAD_PILL = "flex min-w-0 items-center gap-2 rounded-full border border-hairline/40 bg-control/60 py-0.5 pl-1.5 text-ink";
+/** The chat header's bot pill: the bot's face and name as one quiet
+ * control, with no frame of its own, so the title row reads the same in
+ * every skin (F10). */
+export const CHATHEAD_PILL = "flex min-w-0 items-center gap-2 rounded-full py-0.5 pl-1.5 text-ink";
 
 export function chiefOfStaffBadge(bot: Bot) {
   if (!bot.chiefOfStaff) return null;

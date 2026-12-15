@@ -18,6 +18,10 @@ export function renderChatViewDock(s: ChatViewController) {
   } = s;
   return (
     <div ref={composerDockRef} className="pointer-events-none absolute inset-x-0 bottom-0 z-[2]">
+    {/* The transcript's reading column (M15), plus the 1.25rem gutters
+        the dock's rows keep on each side, so the message box lines up with
+        the bubbles above it. */}
+    <div className="mx-auto w-full max-w-[calc(var(--container-chat)+2.5rem)]">
     {/* The bot's run in this ask as a checklist, once it is worth one (a
         verified step, or more than one command). Save fills this thread's
         composer with the run and the person's request and hands the caret
@@ -70,6 +74,7 @@ export function renderChatViewDock(s: ChatViewController) {
       onAdd={(citation) => appendDraftAttachments(`bot:${citation.source.ownerId}:${citation.source.threadId}`, [citation])}
     />
     )}
+    </div>
     </div>
   );
 }

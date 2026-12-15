@@ -32,7 +32,7 @@ export function renderGroupViewTranscript(s: GroupViewController) {
       ) : (
       <div
         ref={transcriptRef}
-        className="glass-scroller-content flex w-full flex-col gap-3"
+        className="glass-scroller-content mx-auto flex w-full max-w-chat flex-col gap-3"
         style={{ paddingBottom: composerDock.pad }}
         role="log"
         // off, as in ChatView: TranscriptAnnouncer speaks once per reply
@@ -124,6 +124,8 @@ export function renderGroupViewDock(s: GroupViewController) {
   } = s;
   return (
     <div ref={composerDockRef} className="absolute inset-x-0 bottom-0 z-[2]">
+    {/* The transcript's reading column (M15), as in a bot's chat. */}
+    <div className="mx-auto w-full max-w-[calc(var(--container-chat)+2.5rem)]">
     {group.sharedGroupId && <GroupExecution key={group.id} group={group} onRemote={setRemoteExecutionComposer} />}
     {!remoteExecutionComposer && <Composer
       key={group.threadId}
@@ -140,6 +142,7 @@ export function renderGroupViewDock(s: GroupViewController) {
       viewportRef={scrollRef}
       onAdd={(citation) => appendDraftAttachments(`group:${citation.source.ownerId}:${citation.source.threadId}`, [citation])}
     />
+    </div>
     </div>
   );
 }

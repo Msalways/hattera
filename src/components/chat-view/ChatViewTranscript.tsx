@@ -40,7 +40,7 @@ export function renderChatViewTranscript(s: ChatViewController) {
         ref={transcriptRef}
         onFocusCapture={focusAcrossRegroup.onFocusCapture}
         onBlurCapture={focusAcrossRegroup.onBlurCapture}
-        className="glass-scroller-content flex w-full flex-col gap-3"
+        className="glass-scroller-content mx-auto flex w-full max-w-chat flex-col gap-3"
         style={{ paddingBottom: composerDock.pad }}
         role="log"
         // off: a polite log re-reads every tick and chip while the bot

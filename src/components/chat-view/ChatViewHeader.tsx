@@ -26,26 +26,20 @@ export function renderChatViewHeader(s: ChatViewController) {
       {...headerDragProps}
       data-hattera-chat-header
       className={cn(
-        // @container so the chips on the right can fold to icon bubbles
-        // when the column is narrow (side panel open, small window). A
-        // container query never matches the container itself, so the row
-        // that has to wrap is the child below, not this element.
+        // @container so the badges in the row (Chief of Staff) can fold to
+        // icons when the column is narrow (side panel open, small window).
         "@container/chathead px-5 py-3",
         // Room for the drawer button, which overlays this corner below md.
         "pl-11 md:pl-5",
       )}
     >
-      {/* The chip group does not shrink, so in a narrow column (a phone,
-          or a panel beside the chat) the name truncated to nothing and the
-          rename pencil landed under the export button. Below 30rem the
-          header wraps: name line on top, chips underneath on the right.
-          From 30rem the bot sits in the middle of the header: three
-          columns, the left one empty, so the name is centred on the chat
-          itself. The controls' column never goes below their own width;
-          when room is short it takes it from the empty side, which slides
-          the name left rather than under the controls. */}
-      <div data-chathead-row className="flex items-center justify-between @max-[30rem]/chathead:flex-wrap @max-[30rem]/chathead:gap-y-1 @min-[30rem]/chathead:grid @min-[30rem]/chathead:grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(max-content,1fr)]">
-      <div data-chathead-identity className="flex min-w-0 items-center gap-2 @max-[30rem]/chathead:basis-full @min-[30rem]/chathead:col-start-2 @min-[30rem]/chathead:justify-self-center" style={headerNoDragStyle}>
+      {/* One row at every width and in every skin (F10, F11): the bot's
+          face and name on the left, taking the free width and truncating,
+          then the panel button and More, which never wrap or shrink. The
+          header holds nothing else (UI-12), so there is never a second
+          line to wrap onto; a skin changes colours, not this layout. */}
+      <div data-chathead-row className="flex min-h-12 min-w-0 items-center gap-2 max-md:min-h-[42px]">
+      <div data-chathead-identity className="flex min-w-0 flex-1 items-center gap-2" style={headerNoDragStyle}>
         {/* The bot as one pill, the same shape as the model chip across the
             header: avatar and name together, opening the bot's settings.
             Simple mode makes the whole pill that one button; Advanced keeps
@@ -140,7 +134,7 @@ export function renderChatViewHeader(s: ChatViewController) {
       </div>
       <div
         data-chathead-controls
-        className="flex shrink-0 items-center gap-2 @max-[30rem]/chathead:ml-auto @max-[30rem]/chathead:flex-wrap @max-[30rem]/chathead:justify-end @min-[30rem]/chathead:col-start-3 @min-[30rem]/chathead:justify-self-end"
+        className="flex shrink-0 items-center gap-2 max-md:gap-1"
         // The caption buttons sit over the header's right end; drop this
         // icon row 16px (visual only — the header keeps its height) so the
         // buttons clear the 26px overlay while the rest of the layout stays.
