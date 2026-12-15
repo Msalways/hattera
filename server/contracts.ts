@@ -555,6 +555,11 @@ export interface ModelCatalog {
      * models). Absent, or `unknown`, when nothing says; the engine's own
      * sign-in state covers an engine that signs in once for every model. */
     auth?: import("../shared/routing.ts").ModelAuth;
+    /** Whether the model calls tools and reads images, with the source
+     * that said so (today the owner, for a provider they added). Absent
+     * when nobody said. */
+    tools?: import("../shared/routing.ts").ModelCapabilityFact;
+    images?: import("../shared/routing.ts").ModelCapabilityFact;
   }>;
 }
 

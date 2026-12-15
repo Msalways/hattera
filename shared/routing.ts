@@ -145,6 +145,13 @@ export function modelPriceOf(value: unknown, now: number = Date.now()): ModelPri
   };
 }
 
+/** A yes or no about one model (it calls tools, it reads images), with
+ * where that came from. Absent when nobody said. */
+export interface ModelCapabilityFact {
+  value: boolean;
+  source: FactSource;
+}
+
 /** Whether one model can run without a sign-in, per model and from
  * evidence (model-facts rule 3): `none` runs with no key or sign-in at all
  * (the provider said so, or a run succeeded with no credential); `present`

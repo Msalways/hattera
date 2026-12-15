@@ -435,6 +435,63 @@ describe("OpenAICompatDriver", () => {
     }
   });
 
+  describe("an owner's own provider", () => {
+    const own = (extra: Record<string, unknown>) => OpenAICompatDriver.decodeConfig({
+      url: "http://192.168.1.20:8080/v1", apiKeyEnv: "HATTERA_PROVIDER_KEY", provider: "", auth: { scheme: "bearer" }, ...extra,
+    });
+
+    it("runs with no key, sends no key header, and lists only the owner's models with their facts", async () => {
+      process.env.OPENAI_COMPAT_MODEL = "workspace/model";
+      const calls: Array<{ url: string; headers: Record<string, string> }> = [];
+      vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        calls.push({ url: String(url), headers: { ...(init?.headers as Record<string, string>) } });
+        return new Response('data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n', { status: 200, headers: { "content-type": "text/event-stream" } });
+      }));
+      const inst = await OpenAICompatDriver.create({
+        instanceId: "custom-a", displayName: "LAN box", enabled: true,
+        environment: { HATTERA_PROVIDER_KEY: "", HATTERA_PROVIDER_HEADER_0: "abc" },
+        config: own({ listModels: false, headers: [{ name: "x-tenant", env: "HATTERA_PROVIDER_HEADER_0" }],
+          ownerModels: [{ id: "qwen-local", contextWindow: 32768, tools: false, images: false, price: { input: 0, output: 0 } }, { id: "big" }] }),
+      });
+      try {
+        delete process.env.OPENAI_COMPAT_MODEL;
+        expect(await inst.snapshot()).toMatchObject({ state: "available" });
+        expect(inst.models).toEqual({ default: "qwen-local", options: [
+          { id: "qwen-local", label: "qwen-local", custom: true, contextWindow: 32768, tools: { value: false, source: "owner" }, images: { value: false, source: "owner" }, price: { basis: "free", source: "owner" } },
+          { id: "big", label: "big", custom: true },
+        ] });
+        // Plain HTTP on the LAN: text only, no screenshots or attachments.
+        expect(inst.adapter.capabilities?.images).toBeUndefined();
+        const recorder = recordEvents(inst.adapter);
+        await inst.adapter.sendTurn({ threadId: "t", text: "hello" });
+        expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: true });
+        recorder.stop();
+        expect(calls).toHaveLength(1);
+        expect(calls[0]!.url).toBe("http://192.168.1.20:8080/v1/chat/completions");
+        expect(calls[0]!.headers).toEqual({ "x-tenant": "abc", "content-type": "application/json" });
+      } finally { await inst.dispose(); }
+    });
+
+    it("sends the key in the header the provider names, and lists the endpoint's models beside the owner's", async () => {
+      const calls: Array<{ url: string; headers: Record<string, string>; redirect?: string }> = [];
+      vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        calls.push({ url: String(url), headers: { ...(init?.headers as Record<string, string>) }, redirect: init?.redirect });
+        return new Response(JSON.stringify({ data: [{ id: "listed" }, { id: "described" }] }), { status: 200 });
+      }));
+      const inst = await OpenAICompatDriver.create({
+        instanceId: "custom-b", displayName: "Gateway", enabled: true,
+        environment: { HATTERA_PROVIDER_KEY: "k-123" },
+        config: own({ url: "https://gw.example.test/v1", auth: { scheme: "header", header: "api-key" }, ownerModels: [{ id: "described", contextWindow: 1000 }, { id: "unlisted" }] }),
+      });
+      try {
+        await inst.refreshModels?.();
+        expect(calls.at(-1)).toEqual({ url: "https://gw.example.test/v1/models", headers: { "api-key": "k-123" }, redirect: "error" });
+        expect(inst.models.default).toBe("described");
+        expect(inst.models.options.map((option) => [option.id, option.contextWindow])).toEqual([["listed", undefined], ["described", 1000], ["unlisted", undefined]]);
+      } finally { await inst.dispose(); }
+    });
+  });
+
   it("pins the OpenRouter upstream provider in the request body", async () => {
     let sentBody: any = null;
     vi.stubGlobal(

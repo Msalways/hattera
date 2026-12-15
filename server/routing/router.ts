@@ -107,7 +107,10 @@ export function catalogModelFacts(engines: readonly SelectableInstance[], verifi
     const known = vendor && lookup ? lookup(vendor, option.id.startsWith(`${vendor}/`) ? option.id.slice(vendor.length + 1) : option.id) : undefined;
     return {
       price: modelPriceOf(option.price), contextWindow: option.contextWindow ?? null, verified: verified(key), auth: effectiveModelAuth(modelAuthOf(option.auth), seen(key)),
-      tools: known ? known.tools : null, reasoning: known ? known.reasoning : null, images: known ? known.images : null,
+      // A fact the engine's catalog states (the owner's, for their own
+      // provider) comes before the shared catalog's.
+      tools: option.tools?.value ?? (known ? known.tools : null), reasoning: known ? known.reasoning : null,
+      images: option.images?.value ?? (known ? known.images : null),
     };
   };
 }

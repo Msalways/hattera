@@ -108,6 +108,16 @@ interface RuntimeOptions<Config> {
   apiUrl: string;
   /** A native provider transport that preserves this runtime's tool/approval contract. */
   fetch?: typeof fetch;
+  /** The request headers that carry the key and the provider's own
+   * settings, in place of `Authorization: Bearer <apiKey>`. */
+  headers?: Readonly<Record<string, string>>;
+  /** The endpoint takes requests with no key (a local or private server). */
+  keyless?: boolean;
+  /** More values never written to a tool preview or an error: header values
+   * that are secrets. */
+  secrets?: readonly string[];
+  /** Whether a model may be offered tools (default: every model may). */
+  toolsFor?: (model: string) => boolean;
   models: () => ModelCatalog;
   requestBody(model: string, messages: OpenAIChatMessage[], stream: boolean): Record<string, unknown>;
   httpErrorLabel: string;
@@ -389,7 +399,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       const response = await (options.fetch ?? fetch)(`${options.apiUrl}/chat/completions`, {
         method: "POST",
         ...(messages.some(message => Array.isArray(message.content) && message.content.some(part => part.type === "image_url")) ? { redirect: "error" as const } : {}),
-        headers: { authorization: `Bearer ${options.apiKey}`, "content-type": "application/json" },
+        headers: { ...(options.headers ?? { authorization: `Bearer ${options.apiKey}` }), "content-type": "application/json" },
         body: JSON.stringify({
           ...options.requestBody(model, messages, stream),
           ...(tools.length ? { tools } : {}),
@@ -594,7 +604,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
   };
 
   const sendTurn = async (turn: SendTurnInput) => {
-    if (!options.apiKey) throw new Error(options.missingKeyError);
+    if (!options.apiKey && !options.keyless) throw new Error(options.missingKeyError);
     // The turn's loop, abort and asks belong to its session key, so two keys
     // on one thread run side by side and stop separately.
     const key = sessionKeyOf(turn);
@@ -607,7 +617,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     const retainImages = chatImageBudget();
     for (const message of messages) retainImages(message.content);
     const model = turn.model || options.models().default;
-    const secrets = [options.apiKey].filter((value): value is string => Boolean(value));
+    const secrets = [options.apiKey, ...options.secrets ?? []].filter((value): value is string => Boolean(value));
     for (const integration of Object.values(turn.integrations ?? {})) {
       const entries = object(integration);
       const specs = entries && "command" in entries ? [entries] : Object.values(entries ?? {}).map(object);
@@ -682,8 +692,10 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         const parsed = parseToolScope(turn.toolScope);
         if (!parsed.ok) throw new Error(parsed.error);
         const scope = parsed.scope;
-        tools = await mountChatTools(options.tools === false ? undefined : turn.integrations, abort.signal, options.computerUse, scope, turn.mcpCallTimeoutMs);
-        const questionAllowed = options.tools !== false && allowsTool(scope, { kind: "native", name: ASK_USER_TOOL });
+        // A model its provider says cannot call tools gets none, ask_user included.
+        const toolsOn = options.tools !== false && (options.toolsFor?.(model) ?? true);
+        tools = await mountChatTools(toolsOn ? turn.integrations : undefined, abort.signal, options.computerUse, scope, turn.mcpCallTimeoutMs);
+        const questionAllowed = toolsOn && allowsTool(scope, { kind: "native", name: ASK_USER_TOOL });
         let optionalQuestionOnly = questionAllowed && tools.definitions.length === 0;
         // The runtime's one built-in tool rides the same list: ask_user is
         // how a chat-completions engine reaches a person. An MCP server that
@@ -989,7 +1001,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     },
     ...(options.refreshModels ? { refreshModels: options.refreshModels } : {}),
     snapshot: async () => {
-      if (!options.apiKey) return { state: "unavailable", reason: options.unavailableReason };
+      if (!options.apiKey && !options.keyless) return { state: "unavailable", reason: options.unavailableReason };
       if (keyRejected(options.apiUrl, options.apiKey)) return { state: "available", authenticated: false, reason: KEY_REJECTED_REASON, version: null };
       return { state: "available", authenticated: true, version: null, ...(options.billing ? { billing: options.billing } : {}) };
     },
@@ -1054,7 +1066,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     // request body; the caller's signal and a timeout of its own abort it.
     reviewPermission: async (prompt, signal) => {
       if (signal?.aborted) throw reviewAborted(options.httpErrorLabel);
-      if (!options.apiKey) throw new Error(options.missingKeyError);
+      if (!options.apiKey && !options.keyless) throw new Error(options.missingKeyError);
       const stop = AbortSignal.any([AbortSignal.timeout(REVIEW_TIMEOUT_MS), ...(signal ? [signal] : [])]);
       let reply: Completion;
       try {
