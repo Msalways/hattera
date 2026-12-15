@@ -7,6 +7,11 @@ import {
   ROOM_THREAD_KINDS,
   RUN_STATUSES,
   WRITER_CLASSES,
+  MODEL_AUTH,
+  POOL_RULE_PRICE_SOURCES,
+  type PoolAdmissionRule,
+  type PoolRulePriceSource,
+  type ModelAuth,
   type CatalogState,
   type EngineCapabilitiesResponse,
   type EngineCapability,
@@ -95,7 +100,16 @@ const poolEntry: z.ZodType<PoolEntry> = z.object({
   unavailableReason: nullable(z.string()),
   auth: nullable(z.enum(["none", "present", "missing"])),
 });
-const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), tiers: z.array(z.string()), entries: z.array(poolEntry), premiumTargetShare: nullable(z.number()).optional(), leadListCap: z.number().optional() });
+const poolAdmissionRule: z.ZodType<PoolAdmissionRule> = z.object({
+  id: z.string(),
+  instanceId: z.string(),
+  priceBasis: nullable(z.enum(["free", "subscription", "metered"])),
+  priceSource: nullable(z.enum(POOL_RULE_PRICE_SOURCES as [PoolRulePriceSource, ...PoolRulePriceSource[]])),
+  auth: nullable(z.enum(MODEL_AUTH as [ModelAuth, ...ModelAuth[]])),
+  tier: z.string(),
+  createdAt: z.number(),
+});
+const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), tiers: z.array(z.string()), entries: z.array(poolEntry), premiumTargetShare: nullable(z.number()).optional(), leadListCap: z.number().optional(), rules: z.array(poolAdmissionRule).optional() });
 
 // ── roles and the lead ──
 const leadSelection: z.ZodType<LeadSelection> = z.object({ instanceId: z.string(), model: z.string(), variant: z.string().optional(), effort: z.enum(EFFORT_LEVELS).optional() });
