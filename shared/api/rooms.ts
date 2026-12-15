@@ -29,6 +29,9 @@ export interface RespondRequest {
   requestId: string;
   behavior: "allow" | "deny" | "answer";
   message?: string;
+  /** With a denial: the person's own words, sent to the bot as the reason
+   * and kept on the card. */
+  note?: string;
   reviewedSha256?: string;
   /** Each flag counts only when true; false is the same as absent. */
   always?: boolean;

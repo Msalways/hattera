@@ -692,6 +692,9 @@ export type Action =
       requestId: string;
       behavior: "allow" | "deny" | "answer";
       message?: string;
+      /** The person's words with a denial: the bot reads them as the reason
+       * and the card keeps them (F4). */
+      note?: string;
       /** Exact proposal hash displayed by a current learned-skill client. */
       reviewedSha256?: string;
       /** remember this exact grant (the server's allowKey) for the bot */
@@ -3016,6 +3019,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 requestId: action.requestId,
                 behavior: action.behavior,
                 message: action.message,
+                note: action.note,
                 reviewedSha256: action.reviewedSha256,
                 always: action.always,
                 rememberCommand: action.rememberCommand,

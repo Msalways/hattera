@@ -48,6 +48,13 @@ describe("ApprovalCard decided by voice", () => {
     expect(renderToStaticMarkup(createElement(ApprovalCard, { message: bash("deny", "call") }))).toMatch(/Denied.*by voice/);
   });
 
+  it("keeps the words a person denied it with", () => {
+    const denied = bash("deny");
+    const html = renderToStaticMarkup(createElement(ApprovalCard, { message: { ...denied, card: { ...denied.card!, answeredText: "use rm -rf dist/cache only" } } }));
+    expect(html).toContain("Denied");
+    expect(html).toContain("“use rm -rf dist/cache only”");
+  });
+
   it("says nothing extra for a tap", () => {
     expect(renderToStaticMarkup(createElement(ApprovalCard, { message: bash("allow") }))).not.toContain("by voice");
   });

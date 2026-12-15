@@ -261,7 +261,7 @@ export function approvalDecision(
   threadId: string,
   bot: Bot | undefined,
   behavior: "allow" | "deny",
-  { always = false, rememberCommand = false }: { always?: boolean; rememberCommand?: boolean } = {},
+  { always = false, rememberCommand = false, note }: { always?: boolean; rememberCommand?: boolean; note?: string } = {},
 ): Action {
   const reviewedSha256 = pending.message.card?.skillRequest
     ? reviewedSkillSha256(pending.message.card.skillRequest)
@@ -272,6 +272,8 @@ export function approvalDecision(
     requestId: pending.requestId,
     behavior,
     message: behavior === "deny" ? "Denied by the user." : undefined,
+    // the person's own words with a denial: the bot reads them as the reason
+    note: behavior === "deny" && note ? note : undefined,
     reviewedSha256: behavior === "allow" ? reviewedSha256 : undefined,
     // a harness-native card (peer comms) remembers a grant on the bot; a
     // provider's card hands the allow to the provider for its session

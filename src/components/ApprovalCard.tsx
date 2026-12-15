@@ -369,6 +369,10 @@ export function ApprovalCard({
         {outcome ? (
           <>
             {settled === "allow" && !expired ? <Check size={14} className="text-success" /> : <X size={14} />} {outcome}
+            {/* the words the person denied it with (F4), which the bot was given */}
+            {settled === "deny" && card.answeredText && (
+              <span className="min-w-0 break-words text-ink" data-testid="approval-note">{t("approval.status.withNote", { note: card.answeredText })}</span>
+            )}
             {byVoice}
           </>
         ) : (

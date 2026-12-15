@@ -101,3 +101,67 @@ describe("answering an approval from the keyboard", () => {
     expect(decisions()).toEqual([expect.objectContaining({ threadId: asking.threadId, requestId: "req-1", behavior: "deny" })]);
   });
 });
+
+describe("denying with a note from the message box (F4)", () => {
+  let root: Root;
+  let container: HTMLDivElement;
+  afterEach(() => {
+    flushSync(() => root.unmount());
+    container.remove();
+    restoreComposerDraft(draftId, { text: "", attachments: [] });
+    vi.clearAllMocks();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  function mount(card: Partial<NonNullable<Message["card"]>> = {}) {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
+    asking.messages[1] = { ...ask, card: { ...ask.card!, ...card } };
+    restoreComposerDraft(draftId, { text: "", attachments: [] });
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    flushSync(() => root.render(createElement(Composer, { bot: asking })));
+    return container.querySelector("textarea")!;
+  }
+  const press = (input: HTMLTextAreaElement, key: string) => {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    flushSync(() => input.dispatchEvent(event));
+    return event;
+  };
+  const dispatched = () => fixture.dispatch.mock.calls.map(([action]) => action);
+
+  it("keeps the box live and says what a note does", () => {
+    const input = mount();
+    expect(input.disabled).toBe(false);
+    expect(input.placeholder).toBe("Answer above, or type what to do instead to deny with a note");
+  });
+
+  it("denies with the typed words on Enter, clears the box and sends no message", () => {
+    const input = mount();
+    flushSync(() => restoreComposerDraft(draftId, { text: "  only clear dist/cache  ", attachments: [] }));
+    press(input, "Enter");
+    expect(dispatched().filter((action) => action.type === "decideRequest"))
+      .toEqual([expect.objectContaining({ requestId: "req-1", behavior: "deny", note: "only clear dist/cache" })]);
+    expect(dispatched().some((action) => action.type === "send")).toBe(false);
+    expect(input.value).toBe("");
+  });
+
+  it("answers nothing on Enter in an empty box", () => {
+    const input = mount();
+    press(input, "Enter");
+    expect(dispatched().filter((action) => action.type === "decideRequest" || action.type === "send")).toEqual([]);
+  });
+
+  it("denies on Esc in the box instead of stopping the turn", () => {
+    const input = mount();
+    expect(press(input, "Escape").defaultPrevented).toBe(true);
+    expect(dispatched().filter((action) => action.type === "decideRequest")).toEqual([expect.objectContaining({ behavior: "deny", note: undefined })]);
+    expect(dispatched().some((action) => action.type === "interrupt")).toBe(false);
+  });
+
+  it("keeps the box locked for a lasting proposal, which no one would read a note for", () => {
+    const input = mount({ routineRequest: { operation: { action: "pause", routineId: "r" } } as never });
+    expect(input.disabled).toBe(true);
+  });
+});

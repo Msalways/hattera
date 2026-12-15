@@ -61,7 +61,7 @@ import {
 } from "@/lib/composer-attachments";
 import { normalizeState } from "@/lib/mascot";
 import { goalCoordinatorForComposer, groupComposerHint, jevRoomRoutingOn, openTaskWorking, roomRespondersForComposer } from "@/lib/group-routing";
-import { approvalDecision, PendingApprovalActions, PendingApprovalPanel, pendingApprovals, pendingIsDestructive } from "./PendingApproval";
+import { approvalDecision, isDurableApproval, PendingApprovalActions, PendingApprovalPanel, pendingApprovals, pendingIsDestructive } from "./PendingApproval";
 import { CallButton } from "./CallView";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
 import { ComposerReplyStrip } from "./ReplyQuote";
@@ -185,6 +185,18 @@ export function Composer({
     if (active && active !== document.body) return;
     approvalRef.current?.querySelector<HTMLButtonElement>(approvalDestructive ? "[data-approval-deny]" : "[data-approval-primary]:not(:disabled)")?.focus();
   }, [approvalRequestId, approvalDestructive]);
+  // While a live tool ask waits, the message box stays live (F4): what you
+  // type is a note, and sending it denies the ask with your words, so you
+  // can tell the bot what to do instead. A lasting proposal (a routine, a
+  // skill, a profile, a team setup) has no one to read a note: it keeps
+  // the box locked until it is answered above.
+  const noteApproval = approval && !isDurableApproval(approval) ? approval : undefined;
+  const denyWithNote = () => {
+    const note = text.trim();
+    if (!noteApproval || !note) return;
+    dispatch(approvalDecision(noteApproval, threadId, approvalBot, "deny", { note }));
+    setText("");
+  };
   const busyName = group
     ? (members?.find((b) => b.id === groupBusyBotId)?.name ??
       (groupWorking ? t("composer.busy.team") : t("composer.busy.aBot")))
@@ -1138,6 +1150,19 @@ export function Composer({
               return;
             }
             // the chosen send key sends; any other Enter is a new line
+            if (sendsMessage(e.nativeEvent, sendKey) && noteApproval) {
+              // with an ask waiting, the words deny it as the reason (F4);
+              // an empty box sends nothing, never an answer
+              e.preventDefault();
+              denyWithNote();
+              return;
+            }
+            if (e.key === "Escape" && noteApproval && !recording && !e.defaultPrevented) {
+              // Esc answers the waiting ask before it would stop the turn
+              e.preventDefault();
+              dispatch(approvalDecision(noteApproval, threadId, approvalBot, "deny"));
+              return;
+            }
             if (sendsMessage(e.nativeEvent, sendKey)) {
               e.preventDefault();
               // The second Enter of the gesture: the chip above is waiting,
@@ -1169,11 +1194,13 @@ export function Composer({
           // drops keyboard focus and never gets it back, so the writer had to
           // click the input again after every pasted image (#1014). send()
           // already refuses while an attachment is pending.
-          disabled={Boolean(approval) || locked}
+          disabled={(Boolean(approval) && !noteApproval) || locked}
           aria-busy={bot?.awaitingThreadSnapshot || undefined}
           placeholder={
             setupLocked
               ? t("composer.placeholder.locked")
+              : noteApproval
+              ? t("composer.placeholder.approvalNote")
               : approval
               ? t("composer.placeholder.approval")
               : attachmentPending
@@ -1304,17 +1331,21 @@ export function Composer({
         {bot && !group && !hasContent && <CallButton bot={bot} placement="composer" />}
         {hasContent && !locked && (
           <button
-            onClick={send}
+            onClick={noteApproval ? denyWithNote : send}
             disabled={attachmentPending}
             aria-label={
-              busy && canSteer
+              noteApproval
+                ? t("composer.send.denyWithNote")
+                : busy && canSteer
                   ? t("composer.send.steer")
                   : busy
                     ? t("composer.send.queue")
                     : t("composer.send.message")
             }
             title={
-              busy && canSteer
+              noteApproval
+                ? t("composer.send.denyWithNote")
+                : busy && canSteer
                   ? t("composer.send.steer")
                   : busy
                     ? t("composer.send.queueHint")

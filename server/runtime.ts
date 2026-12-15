@@ -7181,6 +7181,13 @@ type CardRespondResult = { ok: true } | { ok: false; status: number; error: stri
  * proposals (skill, routine, profile, default model, team setup)
  * are not handled here; they are reviewed on screen (liveDecisionRefusal).
  * Mirrors POST /api/threads/:id/respond. */
+/** The longest note a denial carries to the bot. */
+const DENIAL_NOTE_CHARS = 4000;
+/** What the bot reads when the person denies an ask with a note. */
+function denialWithNote(note: string): string {
+  return `The user denied this and said: ${note}`;
+}
+
 async function respondToCard(input: {
   auth: RequestAuth;
   threadId: string;
@@ -26268,7 +26275,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
         if (!owner && !pending) return json(res, 404, { error: "nothing is waiting on an answer in this conversation" });
         const requestOwner = owner ? botForThread(owner.id, threadId) : null;
-        const outcome = await answerRequest(threadId, requestOwner?.modelSelection.instanceId ?? "", requestId, behavior, body.message, owner ? { id: owner.id, name: owner.name } : undefined, body.always === true, body.rememberCommand === true);
+        // A denial may carry the person's own words (F4): the bot reads them
+        // as the reason, and the card keeps them once the bot has them.
+        const note = behavior === "deny" && typeof body.note === "string" ? body.note.trim().slice(0, DENIAL_NOTE_CHARS) : "";
+        const message = note ? denialWithNote(note) : body.message;
+        const outcome = await answerRequest(threadId, requestOwner?.modelSelection.instanceId ?? "", requestId, behavior, message, owner ? { id: owner.id, name: owner.name } : undefined, body.always === true, body.rememberCommand === true);
+        if (note && outcome === "rejected" && pending?.card) {
+          const settled = store.messagesFor(threadId).find((m) => m.id === pending.id)?.card;
+          if (settled) store.patchMessage(threadId, pending.id, { card: { ...settled, answeredText: note } });
+        }
         if (outcome === "unavailable" && isPersistentQuestionCard(pending?.card) && behavior === "answer") {
           if (!pending?.card) return json(res, 404, { error: "this question is no longer available" });
           const answer = typeof body.message === "string" ? body.message.trim() : "";
