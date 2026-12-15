@@ -99,8 +99,9 @@ export function ChatHeaderMenu({ bot, messages, findOpen, onFind, onRoute, conve
 }) {
   const state = useAppSelector((store) => ({ activityOpen: store.activityOpen, inspectorOpen: store.inspectorOpen, config: store.config }), shallowEqual);
   const { dispatch } = useStoreActions();
-  // Tool steps: shown as event lines, or hidden (UI-13 moved the switch here
-  // from Settings). The server keeps the choice for every chat and room.
+  // Tool steps: every step as event lines, or one summary line per turn that
+  // opens to them (UI-13 moved the switch here from Settings). The server
+  // keeps the choice for every chat and room.
   const toolSteps = showToolCallsEnabled(state.config);
   const [savingToolSteps, setSavingToolSteps] = useState(false);
   const toggleToolSteps = () => {

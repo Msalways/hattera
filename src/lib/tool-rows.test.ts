@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "@/state/store";
-import { digestsCoveredByHeader, segmentToolRun, shownDurationMs, toolCountsByTurn, toolDiff, toolKind, toolStatus, toolTarget, toolTurnStates } from "./tool-rows";
+import { digestsCoveredByHeader, segmentToolRun, shownDurationMs, toolCountsByTurn, toolDiff, toolKind, toolStatus, toolTarget, toolTurns, toolTurnStates } from "./tool-rows";
 
 const tool = (id: string, name: string, ok?: boolean): Message => ({ id, role: "bot", kind: "activity", at: 1, tool: { name, ok } });
 const user = (id: string): Message => ({ id, role: "user", kind: "text", text: "hi", at: 1 });
@@ -42,6 +42,14 @@ describe("tool rows", () => {
   it("counts tools per turn and anchors the count on the turn's first row, not its first tool", () => {
     const counts = toolCountsByTurn([user("u1"), text("t0"), tool("a", "Read", true), text("t"), tool("b", "Bash", true), user("u2"), text("x"), user("u3"), tool("c", "Bash", true)]);
     expect([...counts]).toEqual([["t0", 2], ["c", 1]]);
+  });
+});
+
+describe("toolTurns", () => {
+  it("counts each turn's failed steps and maps every row of a tool turn to its head", () => {
+    const { steps, headOf } = toolTurns([user("u1"), text("t0"), tool("a", "Read", true), tool("b", "Grep", false), user("u2"), text("x")]);
+    expect([...steps]).toEqual([["t0", { count: 2, failed: 1 }]]);
+    expect([...headOf]).toEqual([["t0", "t0"], ["a", "t0"], ["b", "t0"]]);
   });
 });
 

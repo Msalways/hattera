@@ -1,4 +1,4 @@
-import { Fragment, memo, useMemo, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useMemo, useState, type ReactNode } from "react";
 import { type InstanceInfo, type Message } from "@/state/store";
 import { failedTurnCause } from "@/lib/failed-turn";
 import { isPureLeakedSystemHarnessMessage } from "../../../shared/system-message-guard.ts";
@@ -18,7 +18,7 @@ import { StatusActivityRow } from "@/components/StatusActivityRow";
 import { CancelledTurnRow } from "../CancelledTurnRow";
 import { ActivityRun } from "../ActivityRun";
 import { TurnToolsHeader } from "../TurnToolsHeader";
-import { digestsCoveredByHeader, toolCountsByTurn, toolTurnStates } from "@/lib/tool-rows";
+import { digestsCoveredByHeader, toolTurns, toolTurnStates } from "@/lib/tool-rows";
 import { ThoughtSlot } from "../ThoughtBlock";
 import { TurnNarrationRun } from "../TurnNarrationRun";
 import { NewMessagesDivider } from "../NewMessagesDivider";
@@ -96,7 +96,17 @@ export const MessagesList = memo(function MessagesList({
   const toolStates = useMemo(() => toolTurnStates(messages, busy), [messages, busy]);
   const coveredDigests = useMemo(() => digestsCoveredByHeader(messages), [messages]);
   const newestMessageId = messages.at(-1)?.id;
-  const toolCounts = useMemo(() => toolCountsByTurn(messages), [messages]);
+  const turns = useMemo(() => toolTurns(messages), [messages]);
+  // The quiet transcript (tool steps off, the default) keeps one line per
+  // turn ("4 steps, 1 failed") that opens to its steps. Only finished,
+  // successful steps and the turn's progress narration fold away: a failed or
+  // unfinished step is always drawn. With every step on, nothing folds.
+  const [openTurns, setOpenTurns] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleTurn = useCallback((head: string) => setOpenTurns((open) => {
+    const next = new Set(open);
+    if (!next.delete(head)) next.add(head);
+    return next;
+  }), []);
   let newestUserMessageId: string | undefined;
   for (let i = messages.length - 1; i >= 0 && !newestUserMessageId; i--) {
     if (messages[i]!.role === "user") newestUserMessageId = messages[i]!.id;
@@ -104,6 +114,19 @@ export const MessagesList = memo(function MessagesList({
   // A search hit inside a folded run has to open it: the fold keeps the
   // row out of the DOM, and there is nothing for the scroll to land on.
   const focusedId = focus && !focus.consumed ? focus.messageId : null;
+  const focusedHead = focusedId ? turns.headOf.get(focusedId) : undefined;
+  /** Whether a message's turn has its finished steps folded away. */
+  const folded = (id: string) => {
+    if (showToolCalls) return false;
+    const head = turns.headOf.get(id);
+    return head !== undefined && !openTurns.has(head) && head !== focusedHead;
+  };
+  const header = (head: Message) => {
+    const steps = turns.steps.get(head.id)!;
+    return showToolCalls
+      ? <TurnToolsHeader count={steps.count} />
+      : <TurnToolsHeader count={steps.count} failed={steps.failed} open={!folded(head.id)} onToggle={() => toggleTurn(head.id)} />;
+  };
   const unreadIds = useMemo(() => unreadMessageIds(messages, unreadDividerId), [messages, unreadDividerId]);
   let dividerPlaced = false;
   const dividerAbove = (rows: readonly Message[]) => {
@@ -118,7 +141,7 @@ export const MessagesList = memo(function MessagesList({
   const hoistedHeaders = new Set<string>();
   const headerOf = (item: (typeof items)[number] | undefined) => {
     const head = item && (item.kind === "message" ? item.message : item.messages[0]);
-    return head && showToolCalls && toolCounts.get(head.id) ? head : undefined;
+    return head && turns.steps.get(head.id) ? head : undefined;
   };
   const thoughtsAfter = (item: (typeof items)[number], node: ReactNode, next?: (typeof items)[number]) => {
     const ids = item.kind === "message" ? [item.message.id] : item.messages.map((message) => message.id);
@@ -129,7 +152,7 @@ export const MessagesList = memo(function MessagesList({
     return (
       <Fragment key={item.kind === "message" ? item.message.id : item.id}>
         {node}
-        {head && <TurnToolsHeader count={toolCounts.get(head.id)!} />}
+        {head && header(head)}
         {here.map((id) => <ThoughtSlot key={`${threadId}:${id}`} threadId={threadId} afterId={id} resolveAnchor={resolveThoughtAnchorFor} />)}
       </Fragment>
     );
@@ -142,8 +165,33 @@ export const MessagesList = memo(function MessagesList({
         const first = item.kind === "message" ? item.message : item.messages[0];
         const newDay = !prev || localDay(prev.at) !== localDay(first.at);
         const divider = dividerAbove(item.kind === "message" ? [item.message] : item.messages);
-        const toolsHeader = headerOf(item) && !hoistedHeaders.has(first.id) ? <TurnToolsHeader count={toolCounts.get(first.id)!} /> : null;
+        const toolsHeader = headerOf(item) && !hoistedHeaders.has(first.id) ? header(first) : null;
         if (item.kind === "turn") {
+          // A turn that used tools has its own step line: the narration
+          // opens and folds with it, so one turn never shows two disclosures.
+          if (turns.headOf.has(first.id)) {
+            return (
+              <div key={item.id} className="contents">
+                {newDay && <DaySeparator at={first.at} today={today} />}
+                {divider}
+                {toolsHeader}
+                {!folded(first.id) && item.messages.map((message) => (
+                  <div key={message.id} className="contents" data-mid={message.id}>
+                    <Bubble
+                      message={message}
+                      editing={false}
+                      pinned={message.id === pinnedMessageId}
+                      onStartEdit={onStartEdit}
+                      onCancelEdit={onCancelEdit}
+                      onSubmitEdit={onSubmitEdit}
+                      replyTarget={lookups.replyTarget(message)}
+                      onReply={onReply}
+                    />
+                  </div>
+                ))}
+              </div>
+            );
+          }
           return (
             <div key={item.id} className="contents">
               {newDay && <DaySeparator at={first.at} today={today} />}
@@ -171,8 +219,9 @@ export const MessagesList = memo(function MessagesList({
           );
         }
         if (item.kind === "run") {
-          // Hidden steps still carry the divider: the reply under them is new.
-          if (!showToolCalls) return divider && <div key={item.id} className="contents">{divider}</div>;
+          // Folded steps still carry the divider (the reply under them is
+          // new) and the turn's step line.
+          if (folded(first.id)) return (divider || toolsHeader) && <div key={item.id} className="contents">{divider}{toolsHeader}</div>;
           return (
             <div key={item.id} className="contents">
               {newDay && <DaySeparator at={first.at} today={today} />}
@@ -228,7 +277,7 @@ export const MessagesList = memo(function MessagesList({
               // a failed turn is an error, not a tool run — render it as one.
               // bot⇄bot comm chips and opened-thread chips stay because they
               // link to another conversation.
-              // plain tool runs stay out unless Settings → Tool calls is on.
+              // a finished, successful step folds into its turn's step line.
               if (m.tool && failedTurnCause(m.tool.name) !== null) {
                 return (
                   <FailedTurnRow
@@ -240,7 +289,7 @@ export const MessagesList = memo(function MessagesList({
                   />
                 );
               }
-              if (!showToolCalls && !m.comm && !m.threadRef && !m.dataResult) return null;
+              if (!m.comm && !m.threadRef && (m.tool ? m.tool.ok === true && folded(m.id) : !showToolCalls)) return null;
               return <ActivityChip message={m} place={place} turnState={toolStates.get(m.id) ?? "unknown"} />;
             }
             case "digest":

@@ -170,18 +170,42 @@ function countedTool(message: Message): boolean {
  * identity (see `turnIndexes`), so a steered message in the middle of one turn
  * does not make a second header. A turn with no counted tool has no entry. */
 export function toolCountsByTurn(messages: readonly Message[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const [head, steps] of toolTurns(messages).steps) counts.set(head, steps.count);
+  return counts;
+}
+
+/** What a turn's step summary says: how many counted tools, how many failed. */
+export type TurnSteps = { count: number; failed: number };
+
+/**
+ * The turns that used tools, keyed by the turn's first row (as
+ * `toolCountsByTurn`), with their failed count; and, for every message of
+ * such a turn, the head it belongs to. The quiet transcript folds a turn's
+ * finished steps behind its head and needs to know which turn a row is in.
+ */
+export function toolTurns(messages: readonly Message[]): { steps: Map<string, TurnSteps>; headOf: Map<string, string> } {
   const turns = turnIndexes(messages);
   const headOfTurn = new Map<number, string>();
-  const tools = new Map<number, number>();
+  const tools = new Map<number, TurnSteps>();
   messages.forEach((message, i) => {
     const turn = turns[i];
     if (turn === undefined) return;
     if (!headOfTurn.has(turn)) headOfTurn.set(turn, message.id);
-    if (countedTool(message)) tools.set(turn, (tools.get(turn) ?? 0) + 1);
+    if (!countedTool(message)) return;
+    const steps = tools.get(turn) ?? { count: 0, failed: 0 };
+    steps.count += 1;
+    if (message.tool!.ok === false) steps.failed += 1;
+    tools.set(turn, steps);
   });
-  const counts = new Map<string, number>();
-  for (const [turn, count] of tools) counts.set(headOfTurn.get(turn)!, count);
-  return counts;
+  const steps = new Map<string, TurnSteps>();
+  for (const [turn, value] of tools) steps.set(headOfTurn.get(turn)!, value);
+  const headOf = new Map<string, string>();
+  messages.forEach((message, i) => {
+    const turn = turns[i];
+    if (turn !== undefined && tools.has(turn)) headOf.set(message.id, headOfTurn.get(turn)!);
+  });
+  return { steps, headOf };
 }
 
 /** Digest rows whose turn already shows its tool count in the turn header.
