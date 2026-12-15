@@ -1,0 +1,123 @@
+// What the Needs you tray (UI-22, plan 3.3) makes of the server's list: which
+// items show and in what group, what the badge counts, and each item's chip,
+// line and one main action. Pure, so the rules are tested without a screen.
+//
+// Read state is the owner's, stored on the server (UI-07):
+// - "later": put aside. The item moves to the Later group (with its count, so
+//   nothing is hidden without one) and leaves the badge until it is brought
+//   back or answered.
+// - "seen": for an item that only informs (a failed routine, a restart
+//   notice, a setup notice) it is the owner's Dismiss, and the tray no longer
+//   lists it; its condition coming back is a new item. A blocking item stays
+//   listed once seen (it waits on the owner until answered); seen only drops
+//   its New mark.
+import { t } from "@/lib/i18n";
+import type { LocaleKey } from "@/locales";
+import { isNeedsYouSetupKind, type NeedsYouItem, type NeedsYouKind, type NeedsYouSetupItem } from "../../../shared/api/needs-you";
+
+export const isSetupItem = (item: NeedsYouItem): item is NeedsYouSetupItem => isNeedsYouSetupKind(item.kind);
+
+export interface TrayGroups {
+  /** Newest first, as the server sends them. */
+  open: NeedsYouItem[];
+  later: NeedsYouItem[];
+  /** The badge: blocking items not put aside. */
+  count: number;
+}
+
+/** Whether the tray lists the item at all. */
+export function trayListed(item: NeedsYouItem): boolean {
+  return item.blocking || item.read !== "seen";
+}
+
+export function trayGroups(items: readonly NeedsYouItem[] | null): TrayGroups {
+  const open: NeedsYouItem[] = [];
+  const later: NeedsYouItem[] = [];
+  for (const item of items ?? []) {
+    if (!trayListed(item)) continue;
+    (item.read === "later" ? later : open).push(item);
+  }
+  return { open, later, count: open.filter((item) => item.blocking).length };
+}
+
+const CHIP: Record<NeedsYouKind, LocaleKey> = {
+  approval: "needsYou.kind.approval",
+  lead_review: "needsYou.kind.approval",
+  question: "needsYou.kind.question",
+  discussion: "needsYou.kind.question",
+  routine_failed: "needsYou.kind.failed",
+  closed_by_restart: "needsYou.kind.closed",
+  price_change: "needsYou.kind.setup",
+  permission_check: "needsYou.kind.setup",
+  sign_in_blocked: "needsYou.kind.setup",
+  model_change: "needsYou.kind.setup",
+};
+
+export const kindChip = (item: NeedsYouItem): string => t(CHIP[item.kind]);
+
+/** Tone of the chip: an ask, a failure, or a note. */
+export function kindTone(item: NeedsYouItem): "ask" | "failed" | "note" {
+  if (item.kind === "routine_failed") return "failed";
+  return item.blocking ? "ask" : "note";
+}
+
+const PRICE: Record<NonNullable<NeedsYouSetupItem["subject"]["became"]>, LocaleKey> = {
+  metered: "needsYou.setup.price.metered",
+  subscription: "needsYou.setup.price.subscription",
+  unknown: "needsYou.setup.price.unknown",
+  gone: "needsYou.setup.price.gone",
+};
+
+/** The line the owner reads for one setup item. */
+export function setupNoticeText(item: NeedsYouSetupItem): string {
+  const { engine, model = "", became, check, recheck, ran = "", runs = "" } = item.subject;
+  switch (item.kind) {
+    case "price_change":
+      return t(PRICE[became ?? "unknown"], { model, engine });
+    case "permission_check":
+      if (recheck !== undefined) return t("needsYou.setup.check.recheck", { engine, version: recheck });
+      return t(check === "fail" ? "needsYou.setup.check.fail" : "needsYou.setup.check.error", { engine });
+    case "sign_in_blocked":
+      return t("needsYou.setup.signIn", { model, engine });
+    case "model_change":
+      return t("needsYou.setup.modelChange", { model, engine, ran, runs });
+  }
+}
+
+/** The item's first line, in words. A bot item's owner-only text (the
+ * command, the question, the error) is its detail, shown under it. */
+export function itemLine(item: NeedsYouItem, botName: string): string {
+  if (isSetupItem(item)) return setupNoticeText(item);
+  const bot = botName || t("needsYou.unknownBot");
+  switch (item.kind) {
+    case "approval": return t("needsYou.line.approval", { bot });
+    case "lead_review": return t("needsYou.line.leadReview", { bot });
+    case "question": return t("needsYou.line.question", { bot });
+    case "discussion": return t("needsYou.line.discussion", { bot });
+    case "routine_failed": return t("needsYou.line.routineFailed", { bot });
+    case "closed_by_restart": return t("needsYou.line.closedByRestart", { bot });
+  }
+}
+
+/** Whether the detail is a command (shown in monospace). */
+export const detailIsCommand = (item: NeedsYouItem): boolean => item.kind === "approval" || item.kind === "closed_by_restart";
+
+/** The one main action. `decide` answers the card through its request, as
+ * its thread's card does; `open` goes to the item's place (an answer to a
+ * question or a room discussion is given there, on its own card). */
+export type MainAction =
+  | { kind: "decide"; threadId: string; requestId: string }
+  | { kind: "runAgain"; routineId: string; runId: string }
+  | { kind: "answer" }
+  | { kind: "settings" }
+  | { kind: "open" };
+
+export function mainAction(item: NeedsYouItem): MainAction {
+  if (isSetupItem(item)) return { kind: "settings" };
+  if ((item.kind === "approval" || item.kind === "lead_review") && item.requestId && item.where) {
+    return { kind: "decide", threadId: item.where.threadId, requestId: item.requestId };
+  }
+  if (item.kind === "routine_failed" && item.routine) return { kind: "runAgain", ...item.routine };
+  if (item.kind === "question" || item.kind === "discussion") return { kind: "answer" };
+  return { kind: "open" };
+}
