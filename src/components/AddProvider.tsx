@@ -32,7 +32,7 @@ const KIND_KEYS: Record<CustomProviderKind, { title: LocaleKey; body: LocaleKey 
 };
 
 type Tri = "" | "yes" | "no";
-interface ModelRow { id: string; context: string; tools: Tri; images: Tri; input: string; output: string }
+interface ModelRow { id: string; context: string; maxOutput: string; tools: Tri; images: Tri; input: string; output: string }
 interface Pair { name: string; value: string; stored: boolean }
 
 interface FormState {
@@ -79,7 +79,7 @@ export function initialState(kind: CustomProviderKind, saved?: CustomProviderSet
     scheme: saved.auth.scheme, authHeader: saved.auth.scheme === "header" ? saved.auth.header : "",
     headers: saved.headers.map((header) => ({ name: header.name, value: "", stored: header.stored })),
     listModels: saved.listModels,
-    models: saved.models.map((model) => ({ id: model.id, context: model.contextWindow?.toString() ?? "", tools: tri(model.tools), images: tri(model.images),
+    models: saved.models.map((model) => ({ id: model.id, context: model.contextWindow?.toString() ?? "", maxOutput: model.maxOutputTokens?.toString() ?? "", tools: tri(model.tools), images: tri(model.images),
       input: model.price?.input.toString() ?? "", output: model.price?.output.toString() ?? "" })) };
 }
 
@@ -103,9 +103,9 @@ export function inputOf(form: FormState): CustomProviderInput {
     headers: secrets(form.headers),
     listModels: form.listModels,
     models: form.models.filter((model) => model.id.trim()).map((model) => {
-      const contextWindow = number(model.context), input = number(model.input), output = number(model.output);
+      const contextWindow = number(model.context), maxOutputTokens = number(model.maxOutput), input = number(model.input), output = number(model.output);
       const tools = flag(model.tools), images = flag(model.images);
-      return { id: model.id.trim(), ...(contextWindow !== undefined ? { contextWindow } : {}), ...(tools !== undefined ? { tools } : {}),
+      return { id: model.id.trim(), ...(contextWindow !== undefined ? { contextWindow } : {}), ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}), ...(tools !== undefined ? { tools } : {}),
         ...(images !== undefined ? { images } : {}), ...(input !== undefined || output !== undefined ? { price: { input: input ?? 0, output: output ?? 0 } } : {}) };
     }),
   };
@@ -219,14 +219,15 @@ function ProviderForm({ kind, instance, onDone }: { kind: CustomProviderKind; in
           return <div key={index} data-owner-model className="grid gap-2 rounded-lg border border-hairline/40 p-2 sm:grid-cols-3">
             <label className={label + " sm:col-span-2"}>{t("customProvider.model.id")}<input required value={model.id} disabled={disabled} onChange={(event) => update({ id: event.target.value })} className={field + " font-mono"} /></label>
             <label className={label}>{t("customProvider.model.context")}<input inputMode="numeric" pattern="[0-9]*" value={model.context} disabled={disabled} onChange={(event) => update({ context: event.target.value })} className={field} /></label>
+            <label className={label}>{t("customProvider.model.maxOutput")}<input inputMode="numeric" pattern="[0-9]*" value={model.maxOutput} disabled={disabled} onChange={(event) => update({ maxOutput: event.target.value })} className={field} /></label>
             {triSelect(model.tools, "customProvider.model.tools", (tools) => update({ tools }))}
             {triSelect(model.images, "customProvider.model.images", (images) => update({ images }))}
-            <div className="flex items-end justify-end"><button type="button" disabled={disabled} onClick={() => set({ models: form.models.filter((_, at) => at !== index) })} className="ui-button">{t("customProvider.removeRow")}</button></div>
             <label className={label}>{t("customProvider.model.input")}<input inputMode="decimal" value={model.input} disabled={disabled} onChange={(event) => update({ input: event.target.value })} className={field} /></label>
             <label className={label}>{t("customProvider.model.output")}<input inputMode="decimal" value={model.output} disabled={disabled} onChange={(event) => update({ output: event.target.value })} className={field} /></label>
+            <div className="flex items-end justify-end"><button type="button" disabled={disabled} onClick={() => set({ models: form.models.filter((_, at) => at !== index) })} className="ui-button">{t("customProvider.removeRow")}</button></div>
           </div>;
         })}
-        <button type="button" disabled={disabled} onClick={() => set({ models: [...form.models, { id: "", context: "", tools: "", images: "", input: "", output: "" }] })} className="ui-button flex items-center gap-1.5"><Plus size={13} />{t("customProvider.addModel")}</button>
+        <button type="button" disabled={disabled} onClick={() => set({ models: [...form.models, { id: "", context: "", maxOutput: "", tools: "", images: "", input: "", output: "" }] })} className="ui-button flex items-center gap-1.5"><Plus size={13} />{t("customProvider.addModel")}</button>
       </fieldset>
     </> : <>
       <label className={label}>{t("customProvider.command")}<input required value={form.command} disabled={disabled} placeholder="my-agent" onChange={(event) => set({ command: event.target.value })} className={field + " font-mono"} /></label>
@@ -247,7 +248,7 @@ function ProviderForm({ kind, instance, onDone }: { kind: CustomProviderKind; in
 
     {tested && <TestResult result={tested} />}
     {fetchedModels.length > 0 && <button type="button" className="ui-button" disabled={disabled}
-      onClick={() => set({ models: [...form.models, ...fetchedModels.map((id) => ({ id, context: "", tools: "" as Tri, images: "" as Tri, input: "", output: "" }))] })}>
+      onClick={() => set({ models: [...form.models, ...fetchedModels.map((id) => ({ id, context: "", maxOutput: "", tools: "" as Tri, images: "" as Tri, input: "", output: "" }))] })}>
       {t("customProvider.useFetched", { count: fetchedModels.length })}</button>}
     {error && <p role="alert" className="text-[12px] text-danger">{error}</p>}
     <div className="flex flex-wrap items-center justify-between gap-2">

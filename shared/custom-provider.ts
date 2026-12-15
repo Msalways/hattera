@@ -110,6 +110,9 @@ const usdPerMTok = z.number().finite().min(0).max(100_000);
 export const ownerModelSchema = z.object({
   id: modelId,
   contextWindow: z.number().int().min(1).max(100_000_000).optional(),
+  /** The most tokens one answer may have (the model's output cap). An
+   * Anthropic-compatible request must name a limit, and uses this one. */
+  maxOutputTokens: z.number().int().min(1).max(10_000_000).optional(),
   tools: z.boolean().optional(),
   images: z.boolean().optional(),
   /** US dollars per million tokens, as the provider bills them. */

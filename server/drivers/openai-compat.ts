@@ -2,7 +2,7 @@
 // other endpoints that speak the OpenAI chat-completions contract.
 import type { ModelCatalog, ProviderDriver } from "../contracts.ts";
 import { ownerModelSchema, providerAuthSchema, type OwnerModel, type ProviderAuth } from "../../shared/custom-provider.ts";
-import { anthropicBaseUrl, anthropicMessagesFetch, ANTHROPIC_VERSION } from "./anthropic-messages.ts";
+import { anthropicBaseUrl, anthropicMaxTokens, anthropicMessagesFetch, ANTHROPIC_VERSION } from "./anthropic-messages.ts";
 import { bedrockConverseFetch } from "./bedrock-converse.ts";
 import { assertImageTransport } from "./chat-images.ts";
 import { createOpenAIChatRuntime } from "./openai-chat.ts";
@@ -239,6 +239,10 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
     } : undefined;
     const ownerOptions = (config.ownerModels ?? []).map(ownerModelOption);
     const ownerFacts = new Map((config.ownerModels ?? []).map((model) => [model.id, model]));
+    /** Output caps the provider's own model list gives (an Anthropic-compatible
+     * list says `max_tokens`); the owner's fact wins over it. */
+    const listedOutput = new Map<string, number>();
+    const outputLimit = (model: string) => ownerFacts.get(model)?.maxOutputTokens ?? listedOutput.get(model);
     const seeded = own ? { default: ownerOptions[0]?.id ?? "", options: ownerOptions } : seededModels(config);
     let catalog: ModelCatalog = withCatalogVendor(config.managedModels
       ? { default: config.managedModels[0], options: config.managedModels.map(id => ({ id, label: id })) }
@@ -265,7 +269,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
           ...(own ? { redirect: "error" as const } : {}),
         });
         if (!response.ok) return;
-        type Row = { id?: unknown; name?: unknown; display_name?: unknown; created?: unknown };
+        type Row = { id?: unknown; name?: unknown; display_name?: unknown; created?: unknown; max_tokens?: unknown };
         const json = await response.json() as { data?: Row[] } | Row[];
         let rows = Array.isArray(json) ? json : Array.isArray(json.data) ? json.data : [];
         // OpenAI lists its catalog unordered and mixed with non-chat models:
@@ -281,6 +285,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
           const id = typeof row.id === "string" ? row.id : "";
           if (!id || seen.has(id)) continue;
           seen.add(id);
+          if (anthropic && typeof row.max_tokens === "number" && Number.isSafeInteger(row.max_tokens) && row.max_tokens > 0) listedOutput.set(id, row.max_tokens);
           const name = typeof row.name === "string" && row.name.trim() ? row.name : typeof row.display_name === "string" && row.display_name.trim() ? row.display_name : id;
           // The owner's facts about a listed model are kept.
           const described = ownerFacts.get(id);
@@ -310,7 +315,7 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
       driverKind: DRIVER_KIND,
       apiKey: config.catalog === "bedrock" && !config.model ? "" : apiKey,
       apiUrl,
-      ...(config.catalog === "bedrock" ? { fetch: bedrockConverseFetch } : anthropic ? { fetch: anthropicMessagesFetch } : {}),
+      ...(config.catalog === "bedrock" ? { fetch: bedrockConverseFetch } : anthropic ? { fetch: anthropicMessagesFetch() } : {}),
       ...(own ? {
         headers: requestHeaders,
         keyless: true,
@@ -328,6 +333,8 @@ export const OpenAICompatDriver: ProviderDriver<OpenAICompatConfig> = {
         messages,
         stream,
         stream_options: stream ? { include_usage: true } : undefined,
+        // The Messages API needs an output limit on every request.
+        ...(anthropic ? { max_tokens: anthropicMaxTokens(outputLimit(model), stream) } : {}),
         ...(config.provider && isOpenRouterUrl(config.url)
           ? { provider: { order: [config.provider], allow_fallbacks: false } }
           : {}),
