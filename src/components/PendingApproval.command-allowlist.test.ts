@@ -78,7 +78,7 @@ describe("remembering exact command approvals", () => {
   it("keeps Allow once and Deny from saving a grant", () => {
     for (const [label, behavior] of [["Allow once", "allow"], ["Deny", "deny"]]) {
       fixture.dispatch.mockClear();
-      view().buttons.find((button) => button.props.children === label)!.props.onClick!();
+      view().buttons.find((button) => [button.props.children].flat()[0] === label)!.props.onClick!();
       expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         behavior, rememberCommand: undefined, alwaysAllow: undefined, always: undefined,
       }));

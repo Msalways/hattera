@@ -8,7 +8,7 @@
 // (it scrolls instead), and the buttons ordered least-destructive-last so
 // the primary action sits under your thumb.
 import { memo } from "react";
-import { type Bot, type Message } from "@/state/store";
+import { type Action, type Bot, type Message } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { t, tFromServer } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
@@ -248,6 +248,41 @@ export const PendingApprovalPanel = memo(function PendingApprovalPanel({
   );
 });
 
+/** Whether the ask is a lasting proposal (a routine, skill, profile or team
+ * setup) rather than one live tool call. */
+export function isDurableApproval(pending: Pending): boolean {
+  return isRoutineApproval(pending) || isSkillApproval(pending) || isProfileApproval(pending) || Boolean(pending.message.card?.teamSetupRequest);
+}
+
+/** The store action that answers the ask: Deny, or one of the Allow
+ * choices. Shared by the buttons and the keys (Esc denies). */
+export function approvalDecision(
+  pending: Pending,
+  threadId: string,
+  bot: Bot | undefined,
+  behavior: "allow" | "deny",
+  { always = false, rememberCommand = false }: { always?: boolean; rememberCommand?: boolean } = {},
+): Action {
+  const reviewedSha256 = pending.message.card?.skillRequest
+    ? reviewedSkillSha256(pending.message.card.skillRequest)
+    : undefined;
+  return {
+    type: "decideRequest",
+    threadId,
+    requestId: pending.requestId,
+    behavior,
+    message: behavior === "deny" ? "Denied by the user." : undefined,
+    reviewedSha256: behavior === "allow" ? reviewedSha256 : undefined,
+    // a harness-native card (peer comms) remembers a grant on the bot; a
+    // provider's card hands the allow to the provider for its session
+    alwaysAllow: always && bot && pending.allowKey ? { botId: bot.id, key: pending.allowKey } : undefined,
+    always: always && !pending.allowKey && pending.allowSession ? true : undefined,
+    rememberCommand: rememberCommand || undefined,
+  };
+}
+
+const KEY_HINT = "rounded border border-current/30 px-1 font-sans text-[10.5px] leading-4 opacity-80";
+
 export function PendingApprovalActions({
   pending,
   threadId,
@@ -267,25 +302,13 @@ export function PendingApprovalActions({
   const isProfileRequest = isProfileApproval(pending);
   const isTeamSetup = Boolean(pending.message.card?.teamSetupRequest);
   const isSuggestion = Boolean(pending.message.card?.teamSetupRequest?.suggestion);
-  const durableRequest = isRoutineRequest || isSkillRequest || isProfileRequest || isTeamSetup;
+  const durableRequest = isDurableApproval(pending);
   const canRememberCommand = ownerOrAdmin === true && !durableRequest && !pending.allowKey && Boolean(pending.commandAllowlist);
   const reviewedSha256 = pending.message.card?.skillRequest
     ? reviewedSkillSha256(pending.message.card.skillRequest)
     : undefined;
   const decide = (behavior: "allow" | "deny", always = false, rememberCommand = false) =>
-    dispatch({
-      type: "decideRequest",
-      threadId,
-      requestId: pending.requestId,
-      behavior,
-      message: behavior === "deny" ? "Denied by the user." : undefined,
-      reviewedSha256: behavior === "allow" ? reviewedSha256 : undefined,
-      // a harness-native card (peer comms) remembers a grant on the bot; a
-      // provider's card hands the allow to the provider for its session
-      alwaysAllow: always && bot && pending.allowKey ? { botId: bot.id, key: pending.allowKey } : undefined,
-      always: always && !pending.allowKey && pending.allowSession ? true : undefined,
-      rememberCommand: rememberCommand || undefined,
-    });
+    dispatch(approvalDecision(pending, threadId, bot, behavior, { always, rememberCommand }));
 
   const base = "rounded-full px-3.5 py-1.5 text-[13.5px] transition-colors";
   return (
@@ -298,9 +321,12 @@ export function PendingApprovalActions({
       <button
         onClick={() => decide("deny")}
         autoFocus={isTeamSetup}
+        aria-keyshortcuts="Escape"
+        data-approval-deny
         className={cn(base, "border border-danger/40 text-danger hover:bg-danger/10")}
       >
         {isSuggestion ? t("approval.action.notNow") : isRoutineRequest || isProfileRequest || isTeamSetup ? t("approval.action.cancel") : t("approval.action.deny")}
+        <kbd className={cn(KEY_HINT, "ms-1.5")} aria-hidden="true">Esc</kbd>
       </button>
       {!durableRequest && bot && pending.allowKey && (
         <button
@@ -332,9 +358,11 @@ export function PendingApprovalActions({
       <button
         onClick={() => decide("allow")}
         disabled={isSkillRequest && !reviewedSha256}
+        data-approval-primary
+        aria-keyshortcuts="Enter"
         className={cn(
           base,
-          "bg-accent font-medium text-white hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40",
+          "group/primary bg-accent font-medium text-white hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40",
         )}
       >
         {isTeamSetup ? pending.message.card?.options[0] : isSkillRequest
@@ -344,6 +372,8 @@ export function PendingApprovalActions({
           : isRoutineRequest || isProfileRequest
             ? t("approval.action.confirm")
             : t("approval.action.allowOnce")}
+        {/* Enter answers with the button that has focus: shown while it is this one */}
+        <kbd className={cn(KEY_HINT, "ms-1.5 hidden group-focus/primary:inline")} aria-hidden="true">Enter</kbd>
       </button>
     </div>
   );

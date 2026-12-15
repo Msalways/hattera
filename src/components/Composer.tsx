@@ -61,7 +61,7 @@ import {
 } from "@/lib/composer-attachments";
 import { normalizeState } from "@/lib/mascot";
 import { goalCoordinatorForComposer, groupComposerHint, jevRoomRoutingOn, openTaskWorking, roomRespondersForComposer } from "@/lib/group-routing";
-import { PendingApprovalActions, PendingApprovalPanel, pendingApprovals, pendingIsDestructive } from "./PendingApproval";
+import { approvalDecision, PendingApprovalActions, PendingApprovalPanel, pendingApprovals, pendingIsDestructive } from "./PendingApproval";
 import { CallButton } from "./CallView";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
 import { ComposerReplyStrip } from "./ReplyQuote";
@@ -172,6 +172,19 @@ export function Composer({
     ? members?.find((member) => member.id === approval?.message.from?.botId) ??
       members?.find((member) => member.id === groupBusyBotId)
     : bot;
+  // An approval that arrives while nothing has focus takes it, so Enter and
+  // Esc answer without reaching for the mouse (F3): on Allow once, or on
+  // Deny for a command that cannot be undone, so a stray Enter never runs
+  // one. Focus the reader put somewhere (the message box included) stays.
+  const approvalRef = useRef<HTMLDivElement>(null);
+  const approvalRequestId = approval?.requestId;
+  const approvalDestructive = approval ? pendingIsDestructive(approval) : false;
+  useEffect(() => {
+    if (!approvalRequestId) return;
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    approvalRef.current?.querySelector<HTMLButtonElement>(approvalDestructive ? "[data-approval-deny]" : "[data-approval-primary]:not(:disabled)")?.focus();
+  }, [approvalRequestId, approvalDestructive]);
   const busyName = group
     ? (members?.find((b) => b.id === groupBusyBotId)?.name ??
       (groupWorking ? t("composer.busy.team") : t("composer.busy.aBot")))
@@ -968,7 +981,16 @@ export function Composer({
         {/* An approval takes over the composer: you answer it before you
             can type again, so a waiting bot is impossible to miss. */}
         {approval && (
-          <div className={cn("mb-2 overflow-hidden rounded-2xl border bg-card", pendingIsDestructive(approval) ? "border-warning/60" : "border-accent/40")}>
+          <div
+            ref={approvalRef}
+            className={cn("mb-2 overflow-hidden rounded-2xl border bg-card", approvalDestructive ? "border-warning/60" : "border-accent/40")}
+            onKeyDown={(event) => {
+              // Esc anywhere in the approval denies it (Cancel for a proposal)
+              if (event.key !== "Escape" || event.defaultPrevented) return;
+              event.preventDefault();
+              dispatch(approvalDecision(approval, threadId, approvalBot, "deny"));
+            }}
+          >
             {/* locale: the panel is memoized and its other props do not
                 change with the language — see MessagesList in ChatView */}
             <PendingApprovalPanel
