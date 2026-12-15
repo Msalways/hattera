@@ -261,6 +261,11 @@ beforeAll(async () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   // The owner admits the engines' models (model facts: price admits none).
+  // The no-login engine lists no price (a `-free` id is not one), so its
+  // models get no suggested tier: the owner admits them at economy, the
+  // cheap tier the routing tests below route within.
+  const admitted = await api("PATCH", "/api/routing/pool", { admitAll: { instanceId: "opencode", tier: "economy" } });
+  expect(admitted.status, JSON.stringify(admitted.body)).toBe(200);
   await admitOfferedModels(base);
   // Writer roles go only to engines that passed the permission check.
   expect(await runEnforcementChecks(base, ["gated", "flaky"])).toEqual({ gated: "pass", flaky: "pass" });
@@ -312,11 +317,11 @@ posixOnly("delegate (P1-08)", () => {
     release(lead.threadId);
     await expect.poll(async () => [(await taskOf(worker.id, a.threadId))?.busy, (await taskOf(worker.id, b.threadId))?.busy], { timeout: 20_000 }).toEqual([true, true]);
     expect(runsOf(worker.id).map((run) => run.status)).toEqual(["running", "running"]);
-    // Each engine process was started on its run's model.
-    await expect.poll(() => dumpOf(a.threadId)?.argv, { timeout: 15_000 }).toBeTruthy();
+    // Each engine process was started on its run's model. A run is busy
+    // before its engine reads the first prompt and dumps its launch, so wait
+    // for both launches, not only the first.
     const modelArg = (argv: string[] | undefined) => argv?.[argv.indexOf("--model") + 1];
-    expect(modelArg(dumpOf(a.threadId)?.argv)).toBe(modelA);
-    expect(modelArg(dumpOf(b.threadId)?.argv)).toBe(modelB);
+    await expect.poll(() => [modelArg(dumpOf(a.threadId)?.argv), modelArg(dumpOf(b.threadId)?.argv)], { timeout: 15_000 }).toEqual([modelA, modelB]);
 
     // A worker sees only submit_result: it cannot delegate further.
     expect(await toolNames(a.threadId)).toEqual(["submit_result"]);
