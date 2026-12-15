@@ -23,7 +23,7 @@ import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import type { PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import { engineCapability, type CapabilityContext, type DeclaredCapabilities } from "./capabilities.ts";
 import { candidates, catalogModelFacts, isComplexity, tierRefusal, type CatalogLookup, type Complexity, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
-import { observedAuth, withObservedAuth } from "./model-auth.ts";
+import { observedAuth, withObservedAuth, type AuthCheckRecord } from "./model-auth.ts";
 import type { Run, SelectionSource } from "./runs.ts";
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -134,10 +134,12 @@ export function routerWorld(input: {
   catalog?: CatalogLookup;
   /** Runs whose sign-in outcomes count (model-auth.ts); `runs` when absent. */
   authRuns?: readonly Run[];
+  /** What Hattera's sign-in checks showed (auth-check-store.ts). */
+  authChecks?: readonly AuthCheckRecord[];
 }): RouterWorld {
-  const seen = observedAuth(input.authRuns ?? input.runs);
+  const seen = observedAuth(input.authRuns ?? input.runs, input.authChecks);
   return {
-    // Each entry's sign-in fact as runs observed it, the same one the
+    // Each entry's sign-in fact as runs and sign-in checks observed it, the same one the
     // router's needs-auth reads, so an explicit pick is held to it too.
     pool: withObservedAuth(input.pool, seen),
     engines: input.engines.map((engine) => engineCapability(engine, input.declared(engine.instanceId), input.context)),

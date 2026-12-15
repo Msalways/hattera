@@ -186,6 +186,54 @@ export interface PoolEntry extends PoolKey {
   /** Whether this model needs a key or sign-in (ModelAuth), with its
    * source; null when the catalog no longer lists it. */
   auth: ModelAuth | null;
+  /** What runs and Hattera's sign-in checks showed of it, for the pool
+   * page. Absent where nothing reads it (the router's own view), and when
+   * `auth` is null. */
+  authEvidence?: ModelAuthEvidence;
+}
+
+// ── Sign-in checks (model facts, rule 3) ──
+
+/** What one sign-in check of a model showed: the engine answered on it
+ * (`signed-in`), refused it for a missing or bad key or sign-in
+ * (`refused`), or the check could not tell (`error`: the turn failed for
+ * another reason, did not start, or ran out of time). Only the first two
+ * change the model's sign-in fact. */
+export type AuthCheckOutcome = "signed-in" | "refused" | "error";
+export const AUTH_CHECK_OUTCOMES = ["signed-in", "refused", "error"] as const satisfies readonly AuthCheckOutcome[];
+
+export interface ModelAuthCheck {
+  outcome: AuthCheckOutcome;
+  detail: string;
+  checkedAt: number;
+  /** Hattera ran it on its own (the engine's credentials may have changed),
+   * not the owner from the pool page. */
+  automatic: boolean;
+}
+
+export interface ModelAuthEvidence {
+  /** When a run or a check last refused the model's sign-in, while that is
+   * the latest word on it; null otherwise. */
+  refusedAt: number | null;
+  /** The last sign-in check of the model, whatever it showed. */
+  lastCheck: ModelAuthCheck | null;
+  /** A check of the model is queued or running. */
+  checking: boolean;
+}
+
+/** POST /api/routing/pool/auth-check: check one model's sign-in now. The
+ * variant does not matter (sign-in is per model) and is accepted so a pool
+ * key can be sent as it is. */
+export interface AuthCheckRequest {
+  instanceId: string;
+  model: string;
+  variant?: string;
+}
+
+export interface AuthCheckResponse {
+  check: ModelAuthCheck;
+  /** The pool after the check, with the model's sign-in fact as it now reads. */
+  pool: PoolResponse;
 }
 
 /** Where a price fact came from, as the pool's admission rules name it: one
@@ -241,6 +289,10 @@ export interface PoolResponse {
   /** The owner's admission rules, oldest first. Absent only in records
    * built without the store. */
   rules?: PoolAdmissionRule[];
+  /** False when the owner turned automatic sign-in checks off
+   * (features.authAutoCheck): blocked models are checked only on demand.
+   * Absent where nothing reads it. */
+  authAutoCheck?: boolean;
 }
 
 /** PATCH /api/routing/pool: owner edits. Each entry change names its key.

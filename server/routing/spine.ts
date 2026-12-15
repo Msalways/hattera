@@ -12,6 +12,7 @@ import { createRoomDiscussions, type RoomDiscussions } from "./discussions.ts";
 import { createRunWaiter, type RunWaiter } from "./failures.ts";
 import { createLeadTurns, type LeadTurn, type LeadTurns } from "./lead.ts";
 import { createEnforcementStore, type EnforcementStore } from "./enforcement.ts";
+import { createAuthCheckStore, type AuthCheckStore } from "./auth-check-store.ts";
 import { createModelChangeLedger, type ModelChangeLedger, type V1ModelState } from "./model-changes.ts";
 import { createPoolStore, type PoolStore } from "./pool.ts";
 import { createAllowanceReader, createQuotaLedger, isQuotaFailure, routerHeadroom, type AllowanceReader, type QuotaLedger } from "./quota.ts";
@@ -69,6 +70,9 @@ export interface RoutingSpine {
   /** Per-call enforcement facts per engine: the permission check's result
    * and the owner's word (model facts, rule 5). */
   readonly enforcement: EnforcementStore;
+  /** What Hattera's sign-in checks showed per model (model facts, rule 3),
+   * read beside the runs' own sign-in outcomes. */
+  readonly authChecks: AuthCheckStore;
   /** Runtime hook for every session.started: keeps the engine's answer for
    * the bot's session in the thread and writes it to that bot's live run.
    * Returns the run it wrote to, if any. */
@@ -480,6 +484,7 @@ function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore
     roomDiscussions,
     sessionModels,
     enforcement: createEnforcementStore(hdb.db),
+    authChecks: createAuthCheckStore(hdb.db),
     onSessionStarted(event) {
       const actual = actualModelOf(event);
       sessions.set(key(event.threadId, event.botId), actual);

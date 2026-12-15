@@ -35,7 +35,7 @@ describe("observed sign-in per model", () => {
 
   it("an engine-reported run on the model gets through; other failures say nothing about sign-in", () => {
     const reported: Seen = { ...run("acct", "a", 2, "failed", "worker_reported"), actualSource: "engine_reported", actualModel: "a" };
-    expect(observedAuth([run("acct", "a", 1, "failed", "auth"), reported])({ instanceId: "acct", model: "a" })).toEqual({ outcome: "signed-in", at: 2 });
+    expect(observedAuth([run("acct", "a", 1, "failed", "auth"), reported])({ instanceId: "acct", model: "a" })).toEqual({ outcome: "signed-in", at: 2, by: "run" });
     expect(observedAuth([run("acct", "a", 1, "failed", "quota"), run("acct", "a", 2, "cancelled")])({ instanceId: "acct", model: "a" })).toBeNull();
   });
 

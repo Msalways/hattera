@@ -322,11 +322,11 @@ function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, fac
   if (engine.catalog?.models === 0) return { code: "no-models", detail: noModelsDetail(engine) };
   if (!entry.available) return { code: "no-models", detail: entry.unavailableReason ?? `engine ${entry.instanceId} does not offer ${entry.model}` };
   // Sign-in is per model: this one needs a key or sign-in its engine does
-  // not have, as its catalog said or a run on it showed. Only a fact says
-  // so: an unknown one does not exclude. A later run on it that gets
-  // through clears an observed refusal (model-auth.ts).
+  // not have, as its catalog said or a run or sign-in check on it showed.
+  // Only a fact says so: an unknown one does not exclude. A later run or
+  // sign-in check on it that gets through clears a refusal (model-auth.ts).
   if (facts?.auth?.value === "missing") {
-    return { code: "needs-auth", detail: "the model needs a key or sign-in the engine does not have; a run that succeeds on it clears this" };
+    return { code: "needs-auth", detail: "the model needs a key or sign-in the engine does not have; a run or sign-in check that gets through on it clears this" };
   }
   if (constraints.avoid?.signInModels?.some((model) => model.instanceId === entry.instanceId && model.model === entry.model)) {
     return { code: "needs-auth", detail: "an earlier attempt of this work failed to sign in on this model; the account's other models stay" };
