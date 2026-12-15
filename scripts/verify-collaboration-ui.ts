@@ -28,13 +28,16 @@ async function phoneWidth(page: Page) {
   await new Promise(done => setTimeout(done, 300));
   const fit = await page.evaluate(`(() => {
     const limit = ${PHONE_WIDTH} + 0.5;
-    const name = (item) => item.tagName.toLowerCase() + (item.id ? "#" + item.id : "") + (typeof item.className === "string" && item.className ? "." + item.className.trim().split(/\\s+/).slice(0, 6).join(".") : "")
-      + Array.from(item.attributes).filter(attribute => attribute.name.startsWith("data-") || attribute.name === "aria-label").map(attribute => "[" + attribute.name + (attribute.value ? "=" + attribute.value.slice(0, 40) : "") + "]").join("");
+    // The class attribute, not className: an svg's className is not a string.
+    const name = (item) => item.tagName.toLowerCase() + (item.getAttribute("class") ? "." + item.getAttribute("class").trim().split(/\\s+/).slice(0, 8).join(".") : "")
+      + Array.from(item.attributes).filter(attribute => attribute.name.startsWith("data-") || attribute.name === "aria-label" || attribute.name === "role").map(attribute => "[" + attribute.name + (attribute.value ? "=" + attribute.value.slice(0, 40) : "") + "]").join("");
     const wide = Array.from(document.querySelectorAll("body *")).filter(item => { const box = item.getBoundingClientRect(); return box.width > 0 && box.right > limit; });
-    // The innermost offenders: elements past the edge with no child past it.
+    // The innermost offenders, each with the chain of ancestors that carries
+    // it past the edge, so the element that sets the width can be named.
     const innermost = wide.filter(item => !Array.from(item.children).some(child => wide.includes(child)));
+    const chain = (item) => { const steps = []; for (let at = item; at && at !== document.body && steps.length < 10; at = at.parentElement) { const box = at.getBoundingClientRect(); steps.push({ element: name(at).slice(0, 220), left: Math.round(box.left), right: Math.round(box.right), width: Math.round(box.width) }); } return steps; };
     return { innerWidth, scrollWidth: document.documentElement.scrollWidth,
-      offenders: innermost.slice(0, 12).map(item => { const box = item.getBoundingClientRect(); return { element: name(item), left: Math.round(box.left), right: Math.round(box.right), width: Math.round(box.width) }; }) };
+      offenders: innermost.slice(0, 4).map(item => ({ element: name(item).slice(0, 220), chain: chain(item) })) };
   })()`);
   assert.ok(fit.innerWidth <= PHONE_WIDTH && fit.scrollWidth <= PHONE_WIDTH && fit.offenders.length === 0, `The page does not fit a ${PHONE_WIDTH}px phone: ${JSON.stringify(fit)}`);
 }
