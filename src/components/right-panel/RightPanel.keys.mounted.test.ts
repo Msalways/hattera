@@ -18,6 +18,8 @@ vi.mock("./ChangesTab", () => ({ ChangesTab: () => null }));
 vi.mock("@/components/lazy-screens", () => ({ ComputerPanel: () => null, RemoteDesktopPanel: () => null, TerminalTab: () => createElement("p", null, "terminal body") }));
 
 const { RightPanel, usePanelToggleShortcut } = await import("./RightPanel");
+// The Code side of the switch (UI-21), where Terminal lives.
+const { setWorkMode } = await import("@/lib/work-mode");
 
 const changes = { state: { status: "loading" as const }, reload: () => {} };
 const bot = { id: "pepper", threadId: "t1", name: "Pepper", messages: [], modelSelection: { instanceId: "x", model: "m" } } as unknown as Bot;
@@ -43,6 +45,7 @@ const press = (init: KeyboardEventInit, target: EventTarget = document.body) =>
   act(() => { target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })); });
 
 beforeEach(() => {
+  setWorkMode("code");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   host = document.createElement("div");
   document.body.append(host);

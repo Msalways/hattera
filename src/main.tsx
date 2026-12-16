@@ -10,6 +10,7 @@ import { applySkinChoice, followSystemScheme, readSkinChoice } from "./lib/skins
 import { applyFont, readFont } from "./lib/fonts";
 import { trackKeyboardInset } from "./lib/keyboard-inset";
 import { settleAdvancedModeDefault } from "./lib/interface-mode";
+import { settleWorkModeDefault } from "./lib/work-mode";
 import { BrowserSignInPage } from "./pair/BrowserSignInPage";
 import { PairPage } from "./pair/PairPage";
 import "./styles.css";
@@ -21,6 +22,7 @@ import "./styles.css";
 // Simple vs Advanced is decided first: applySkin below writes omb-skin, which
 // would otherwise make every fresh install look like an existing one.
 settleAdvancedModeDefault();
+settleWorkModeDefault();
 if (!window.ogb?.platform) document.documentElement.dataset.browserBrand = "hattera";
 applySkinChoice(readSkinChoice());
 followSystemScheme();

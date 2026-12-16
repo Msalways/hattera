@@ -6,11 +6,16 @@
 // (threadPanelMode). The tab is part of the URL (?panel=details); the width
 // is this device's preference.
 
+import type { WorkMode } from "../../shared/shows-in";
+
 export const PANEL_TABS = ["details", "library", "computer", "changes", "terminal"] as const;
 export type PanelTab = (typeof PANEL_TABS)[number];
 
-/** The tabs a mode shows, in shortcut order. */
-export function panelTabsFor(mode: "personal" | "code"): readonly PanelTab[] {
+/** The tabs a chat shows, in shortcut order. `mode` is the thread's own
+ * (threadPanelMode); `workMode` is the app's Personal / Code switch (UI-21):
+ * in Personal, Changes and Terminal are hidden whatever the thread is. */
+export function panelTabsFor(mode: "personal" | "code", workMode: WorkMode = "code"): readonly PanelTab[] {
+  if (workMode === "personal") return PANEL_TABS.slice(0, 3);
   return mode === "code" ? PANEL_TABS : PANEL_TABS.slice(0, 4);
 }
 
@@ -39,11 +44,12 @@ export function panelTabForShortcut(
   event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
   besideBot: boolean,
   mode: "personal" | "code" = "personal",
+  workMode: WorkMode = "code",
 ): PanelTab | null {
   if (!besideBot || !(event.metaKey || event.ctrlKey) || event.altKey || !event.shiftKey) return null;
   const digit = /^Digit([1-5])$/.exec(event.code)?.[1];
   if (!digit) return null;
-  return panelTabsFor(mode)[Number(digit) - 1] ?? null;
+  return panelTabsFor(mode, workMode)[Number(digit) - 1] ?? null;
 }
 
 type ShortcutKey = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "defaultPrevented" | "isComposing">;
@@ -68,8 +74,8 @@ export function isTerminalToggleShortcut(event: ShortcutKey): boolean {
 /** What Ctrl+` does: open the panel on Terminal, or close it when Terminal
  * is what it shows. Null where there is no terminal (not beside a bot's
  * chat, or a Personal thread). */
-export function terminalToggle(open: boolean, tab: PanelTab, besideBot: boolean, mode: "personal" | "code"): { open: true; tab: "terminal" } | { open: false } | null {
-  if (!besideBot || mode !== "code") return null;
+export function terminalToggle(open: boolean, tab: PanelTab, besideBot: boolean, mode: "personal" | "code", workMode: WorkMode = "code"): { open: true; tab: "terminal" } | { open: false } | null {
+  if (!besideBot || mode !== "code" || workMode !== "code") return null;
   return open && tab === "terminal" ? { open: false } : { open: true, tab: "terminal" };
 }
 

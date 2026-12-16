@@ -26,6 +26,7 @@ import { requestSettingsSpot, splitSpot } from "@/lib/settings-spot";
 import { popoverClosesOnKey, popoverClosesOnPointer } from "@/hooks/use-popover-dismiss";
 import { shallowEqual, useAppSelector, useStoreActions } from "@/state/app-store";
 import { useNeedsYou, useSetNeedsYouRead } from "@/state/resources";
+import { useWorkMode } from "@/lib/work-mode";
 import type { NeedsYouItem, NeedsYouRead } from "../../../shared/api/needs-you";
 import { threadUpdatedLabel, useRelativeNow } from "../SidebarThreadRow";
 import { detailIsCommand, itemLine, kindChip, kindTone, mainAction, trayGroups, type MainAction } from "./needs-you-items";
@@ -126,13 +127,15 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
 }) {
   const { dispatch } = useStoreActions();
   const setRead = useSetNeedsYouRead();
-  const groups = useMemo(() => trayGroups(items), [items]);
+  const workMode = useWorkMode();
+  const groups = useMemo(() => trayGroups(items, workMode), [items, workMode]);
   const botNames = useAppSelector((state) => Object.fromEntries(state.bots.map((bot) => [bot.id, bot.name])), shallowEqual);
   const working = useAppSelector((state) => Object.values(state.presence).filter((presence) => presence.state === "working").length);
   const now = useRelativeNow();
   const trayRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const [laterOpen, setLaterOpen] = useState(false);
+  const [otherOpen, setOtherOpen] = useState(false);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState("");
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
@@ -164,7 +167,7 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
     const ids = [...shownNew.current];
     if (ids.length) void setRead(ids, "seen").catch(() => { /* a New mark that stays is harmless */ });
   }, [setRead]);
-  for (const item of groups.open) if (item.blocking && item.read === "new") shownNew.current.add(item.id);
+  for (const item of [...groups.open, ...(otherOpen ? groups.other : [])]) if (item.blocking && item.read === "new") shownNew.current.add(item.id);
 
   // Beside the sidebar from md up, level with the row; a sheet below.
   useLayoutEffect(() => {
@@ -332,6 +335,8 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
   // under their counted Later group instead.
   const empty = groups.open.length === 0;
   const Chevron = laterOpen ? ChevronDown : ChevronRight;
+  const OtherChevron = otherOpen ? ChevronDown : ChevronRight;
+  const otherMode = workMode === "code" ? "personal" : "code";
   return createPortal(
     <div
       ref={trayRef}
@@ -360,7 +365,7 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
       <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
         {items === null ? (
           <p className="px-3 py-6 text-center text-[13px] text-ink-secondary">{t("needsYou.loading")}</p>
-        ) : empty && groups.later.length > 0 ? null : empty ? (
+        ) : empty && (groups.later.length > 0 || groups.other.length > 0) ? null : empty ? (
           <div data-needs-you-empty="" className="px-3 py-6 text-center">
             <p className="text-[13.5px] font-medium">{t("needsYou.empty.title")}</p>
             <p className="mt-1 text-[12.5px] text-ink-secondary">
@@ -372,6 +377,23 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
             {groups.open.map((item, index) => row(item, index, false))}
           </ul>
         )}
+        {groups.other.length > 0 && (
+          // UI-21: the other mode's asks, after this mode's, behind a counted chip
+          <section data-needs-you-other={otherMode} className={cn("mt-1", groups.open.length > 0 && "border-t border-hairline/40 pt-1")}>
+            <button type="button" aria-expanded={otherOpen} onClick={() => setOtherOpen((value) => !value)}
+              className="flex w-full items-center gap-1.5 rounded-md px-3 py-1.5 text-left text-[12px] text-ink-secondary hover:bg-raised hover:text-ink">
+              <OtherChevron size={13} aria-hidden="true" />
+              <span data-needs-you-other-chip="" className="rounded border border-hairline/50 px-1.5 py-px">
+                {t("needsYou.otherMode", { mode: t(MODE_LABEL[otherMode]), count: groups.other.length })}
+              </span>
+            </button>
+            {otherOpen && (
+              <ul aria-label={t("needsYou.otherModeAria", { mode: t(MODE_LABEL[otherMode]) })} className="flex flex-col gap-0.5">
+                {groups.other.map((item, index) => row(item, groups.open.length + index, false))}
+              </ul>
+            )}
+          </section>
+        )}
         {groups.later.length > 0 && (
           <section data-needs-you-later="" className="mt-1 border-t border-hairline/40 pt-1">
             <button type="button" aria-expanded={laterOpen} onClick={() => setLaterOpen((value) => !value)}
@@ -381,7 +403,7 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
             </button>
             {laterOpen && (
               <ul aria-label={t("needsYou.later.aria")} className="flex flex-col gap-0.5">
-                {groups.later.map((item, index) => row(item, groups.open.length + index, true))}
+                {groups.later.map((item, index) => row(item, groups.open.length + (otherOpen ? groups.other.length : 0) + index, true))}
               </ul>
             )}
           </section>

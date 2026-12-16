@@ -31,7 +31,7 @@ export interface Place {
 
 /** What the sources read from the store. */
 export interface PlaceStore {
-  bot(botId: string): { id: string; hidden?: boolean } | null | undefined;
+  bot(botId: string): { id: string; hidden?: boolean; showsIn?: unknown } | null | undefined;
   botByThread(threadId: string): { id: string; hidden?: boolean } | null | undefined;
   groupByThread(threadId: string): { id: string } | null | undefined;
 }
@@ -43,8 +43,8 @@ export interface Places {
   mode(botId: string, roomId: string | undefined): NeedsYouMode;
 }
 
-/** `mode` reads a bot's or room's Personal or Code tag; until SV-10 adds
- * that tag, every one is "both". */
+/** `mode` reads a bot's or room's Personal or Code tag (SV-10; server.ts
+ * passes it). Without one, every item is "both". */
 export function createPlaces(store: PlaceStore, mode: Places["mode"] = () => "both"): Places {
   return {
     place(threadId) {

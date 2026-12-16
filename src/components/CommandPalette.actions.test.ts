@@ -18,6 +18,7 @@ vi.mock("@/lib/thread-preferences", () => ({ useShowThreads: () => false }));
 
 const { CommandPalette, openCommandPalette } = await import("./CommandPalette");
 const { paletteActions } = await import("@/lib/palette-actions");
+const { readWorkMode, setWorkMode } = await import("@/lib/work-mode");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -67,6 +68,17 @@ describe("palette actions", () => {
     await act(async () => openCommandPalette());
     await act(async () => rows()[0]!.click());
     expect(fixture.dispatch).toHaveBeenCalledWith({ type: "newTask", botId: "pepper" });
+  });
+
+  it("switches Personal / Code, named for where it goes (UI-21)", async () => {
+    setWorkMode("personal");
+    await act(async () => openCommandPalette());
+    await type("code");
+    expect(rows().map((row) => row.textContent)).toEqual([expect.stringMatching(/^Switch to Code/)]);
+    await act(async () => rows()[0]!.click());
+    expect(readWorkMode()).toBe("code");
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(paletteActions("personal", { botOpen: false, workMode: "code" }).map((action) => action.label)).toEqual(["Switch to Personal"]);
   });
 
   it("leaves out New thread with no bot on screen", () => {

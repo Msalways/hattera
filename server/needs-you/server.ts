@@ -13,11 +13,17 @@ import { createCardSource, createDiscussionSource, createPlaces, createRoutineSo
 import { createLeadReviewSource } from "../lead-review/needs-you.ts";
 import { createSetupSource, SETUP_SOURCE, type SetupFacts } from "./setup-notices.ts";
 import { createMemorySource, MEMORY_SOURCE } from "./memory-notice.ts";
+import { showsInOf, type ShowsIn } from "../../shared/shows-in.ts";
 
 export { createNeedsYouRoutes } from "../routes/needs-you.ts";
 
+/** What the Personal / Code tag (SV-10) is read from. */
+interface TaggedStore {
+  group(groupId: string): { id: string; showsIn?: unknown } | null | undefined;
+}
+
 export interface ServerNeedsYouDeps {
-  store: PlaceStore & { onChange(listener: (change: StoreChange) => void): unknown };
+  store: PlaceStore & TaggedStore & { onChange(listener: (change: StoreChange) => void): unknown };
   /** The read state file. */
   file: string;
   /** Request cards open in the transcripts now, read once at start. */
@@ -38,7 +44,11 @@ export interface ServerNeedsYouDeps {
 }
 
 export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
-  const places = createPlaces(deps.store);
+  // An item in a room takes the room's tag; one in a bot's own chat, the bot's.
+  const places = createPlaces(deps.store, (botId, roomId) =>
+    roomId ? showsInOf(deps.store.group(roomId)) : showsInOf(deps.store.bot(botId)));
+  // Bot changes are mostly busy and unread flips: only a new tag re-reads.
+  const botTags = new Map<string, ShowsIn>();
   const cards = createCardSource({ places, openAtStart: deps.openCardsAtStart() });
   const leadReviews = createLeadReviewSource({ places });
   const needsYou = createNeedsYou({
@@ -70,7 +80,14 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
         leadReviews.threadDeleted(change.threadId);
         needsYou.changed();
         break;
-      // A bot or room that went, or moved, takes its items' places with it.
+      case "bot": {
+        const tag = showsInOf(deps.store.bot(change.botId));
+        if ((botTags.get(change.botId) ?? "both") !== tag) needsYou.changed();
+        botTags.set(change.botId, tag);
+        break;
+      }
+      // A bot or room that went, or moved, takes its items' places with it
+      // (and a room's tag rides its group change).
       case "bot.deleted":
       case "group":
       case "group.deleted":

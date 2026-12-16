@@ -13,16 +13,21 @@
 //   its New mark.
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
+import type { WorkMode } from "../../../shared/shows-in";
 import { isNeedsYouMemoryKind, isNeedsYouSetupKind, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouSetupItem } from "../../../shared/api/needs-you";
 
 export const isSetupItem = (item: NeedsYouItem): item is NeedsYouSetupItem => isNeedsYouSetupKind(item.kind);
 export const isMemoryItem = (item: NeedsYouItem): item is NeedsYouMemoryItem => isNeedsYouMemoryKind(item.kind);
 
 export interface TrayGroups {
-  /** Newest first, as the server sends them. */
+  /** This mode's items and those in both, newest first as the server sends them. */
   open: NeedsYouItem[];
+  /** The other mode's open items (UI-21): listed after a counted chip, never
+   * hidden without one. Empty when no mode is given. */
+  other: NeedsYouItem[];
   later: NeedsYouItem[];
-  /** The badge: blocking items not put aside. */
+  /** The badge: blocking items not put aside, in either mode, so an ask in
+   * the other mode still counts. */
   count: number;
 }
 
@@ -31,14 +36,17 @@ export function trayListed(item: NeedsYouItem): boolean {
   return item.blocking || item.read !== "seen";
 }
 
-export function trayGroups(items: readonly NeedsYouItem[] | null): TrayGroups {
+export function trayGroups(items: readonly NeedsYouItem[] | null, mode?: WorkMode): TrayGroups {
   const open: NeedsYouItem[] = [];
+  const other: NeedsYouItem[] = [];
   const later: NeedsYouItem[] = [];
   for (const item of items ?? []) {
     if (!trayListed(item)) continue;
-    (item.read === "later" ? later : open).push(item);
+    if (item.read === "later") later.push(item);
+    else if (mode && item.mode !== "both" && item.mode !== mode) other.push(item);
+    else open.push(item);
   }
-  return { open, later, count: open.filter((item) => item.blocking).length };
+  return { open, other, later, count: [...open, ...other].filter((item) => item.blocking).length };
 }
 
 const CHIP: Record<NeedsYouKind, LocaleKey> = {

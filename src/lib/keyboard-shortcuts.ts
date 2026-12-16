@@ -84,6 +84,13 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
         winKeys: ["Ctrl", "Shift", "[ / ]"],
       },
       {
+        // UI-21. During a Live call the same chord mutes instead.
+        id: "switch-mode",
+        labelKey: "shortcuts.item.switchMode",
+        macKeys: ["⌘", "⇧", "M"],
+        winKeys: ["Ctrl", "Shift", "M"],
+      },
+      {
         id: "toggle-sidebar",
         labelKey: "shortcuts.item.toggleSidebar",
         macKeys: ["⌘", "B"],

@@ -17,7 +17,7 @@ const DAY = Date.UTC(2026, 11, 15, 12);
 
 function needsYouWith(count: () => number | null) {
   return createServerNeedsYou({
-    store: { bot: () => undefined, botByThread: () => undefined, groupByThread: () => undefined, onChange: () => undefined },
+    store: { bot: () => undefined, group: () => undefined, botByThread: () => undefined, groupByThread: () => undefined, onChange: () => undefined },
     file: join(mkdtempSync(join(tmpdir(), "omb-memory-notice-")), "needs-you.json"),
     openCardsAtStart: () => [], routineRuns: () => [], routineReportsTo: () => undefined, waitingOwner: () => [],
     setupFacts: () => null, onSetupFactsChanged: () => undefined, broadcast: () => undefined,
