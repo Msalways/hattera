@@ -76,6 +76,7 @@ import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin,
 import { CommandAllowlistStore, commandAllowlistCandidate } from "./command-allowlist.ts";
 import { createTurnApprovalRoutes } from "./routes/turn-approvals.ts";
 import { createContextRoutes } from "./routes/context.ts";
+import { createWhyModelRoutes } from "./routes/why-model.ts";
 import type { CommandAllowlistCandidate, CommandAllowlistResponse } from "../shared/command-allowlist.ts";
 import { updateClaudeCli } from "./claude-update.ts";
 import { configuredAccountDirectory, assertSeparateClaudeAccount, claudeAccountInfo, createClaudeAccountSchema, instanceSettingsSchema, newClaudeAccount } from "./claude-accounts.ts";
@@ -19419,6 +19420,37 @@ const delegateInternal = createDelegateInternal({
 });
 ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+// "Why this model" (SV-09): the run behind a conversation's model.
+ROUTES.push(createWhyModelRoutes({
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
+  cloudRefusal: cloudThreadRefusal,
+  input: (threadId, botId) => {
+    const room = store.groupByThread(threadId);
+    const bot = botId ? store.bot(botId) : store.botByThread(threadId);
+    if (!bot) return null;
+    const task = room ? undefined : store.taskByThread(bot.id, threadId);
+    if (!room && !task) return null;
+    if (room && !room.memberIds.includes(bot.id)) return null;
+    const spine = currentRoutingSpine();
+    const run = spine?.delegations.owning(threadId) ?? null;
+    const own = run && run.botId === bot.id ? run : null;
+    const routed = sessionModelsOf(bot.id, chiefBotIds());
+    const thread = routed?.routed ? routed.threads.get(threadId) ?? null : null;
+    const botModel = task?.modelSelection ?? bot.modelSelection;
+    return {
+      threadId, botId: bot.id, botModel, run: own, thread,
+      decision: (id) => spine?.routeDecisions.get(id) ?? null,
+      sessionModel: sessionModelByThread.get(threadId) ?? null,
+      usage: task?.usage,
+      cost: (selection, usage) => {
+        const priced = ledgerCost({ driverKind: registry.get(selection.instanceId)?.driverKind ?? "unknown", model: selection.model,
+          input: usage.input, output: usage.output, ...(typeof usage.cachedInput === "number" ? { cachedInput: usage.cachedInput } : {}),
+          costUsd: usage.costUsd }, operatorPrices());
+        return priced.costUsd === null || !priced.costSource ? null : { usd: priced.costUsd, source: priced.costSource };
+      },
+    };
+  },
+}));
 ROUTES.push(createRoutingHealthRoutes({ health: spineHealthIfOn,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 // Knowledge (features.knowledge, K-01/K-02): the v1 memory import reads
