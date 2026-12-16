@@ -38,6 +38,7 @@ import { migration0054SessionServed } from "./0054_session_served.ts";
 import { migration0057PrivacyDelete } from "./0057_privacy_delete.ts";
 import { migration0066RoleDefinitions } from "./0066_role_definitions.ts";
 import { migration0067Projects } from "./0067_projects.ts";
+import { migration0068Workspaces } from "./0068_workspaces.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -76,4 +77,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0057PrivacyDelete,
   migration0066RoleDefinitions,
   migration0067Projects,
+  migration0068Workspaces,
 ];

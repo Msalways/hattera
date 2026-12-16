@@ -24,7 +24,8 @@ import { createRoomThreads, type RoomThreads } from "./room-threads.ts";
 import { createRoomTurns, type LeadAsk, type RoomTurnPlan, type RoomTurns } from "./room-turns.ts";
 import { createRouteDecisionStore, type RouteDecisionStore } from "./route-decisions.ts";
 import type { QuotaHeadroom, RouterWorld } from "./router.ts";
-import { createRunStore, type Run, type RunStore } from "./runs.ts";
+import { createRunStore, runHasEnded, type Run, type RunStore } from "./runs.ts";
+import { createWorkspaceStore } from "../workspaces/workspaces.ts";
 import { createSessionModels, routeSession, type SessionModels, type ThreadSelection } from "./session-models.ts";
 import { inTransaction } from "./transaction.ts";
 import type { LeadSelection, PoolResponse, RolePolicy } from "../../shared/routing.ts";
@@ -126,6 +127,10 @@ export function startRoutingSpine(options: {
     const runs = createRunStore(hdb, undefined, { written: noteRoutingFactsChanged });
     const interrupted = runs.interruptStale();
     if (interrupted.length) console.log(`[routing-spine] ${interrupted.length} run(s) left unfinished by an earlier boot marked interrupted`);
+    // P2-18: a writer lease held or awaited by a run that has ended (the
+    // pass above ended every run an earlier boot left unfinished) is freed.
+    const leases = createWorkspaceStore(hdb, runHasEnded(runs), options.now).reconcile();
+    if (leases.length) console.log(`[routing-spine] ${leases.length} workspace lease(s) of ended runs released`);
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now);

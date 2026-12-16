@@ -583,7 +583,7 @@ import { checkOverride, endWhenStopped, RoomOverrideError, roomRunOutcome, TIMED
 import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
 import { resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
 import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
-import type { Run } from "./routing/runs.ts";
+import { runHasEnded, type Run } from "./routing/runs.ts";
 import type { EngineFacts, Recovery } from "./routing/delegate.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
@@ -748,6 +748,7 @@ import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { createProjectRoutes } from "./routes/projects.ts";
+import { createWorkspaceRoutes } from "./routes/workspaces.ts";
 import { createImportSetupRoutes } from "./routes/import-setup.ts";
 import { planImportSetup, type ImportSetupDeps } from "./import-setup.ts";
 import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-overrides.ts";
@@ -19218,6 +19219,9 @@ ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
   chiefBotIds: () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createProjectRoutes({ hdb: () => currentRoutingSpine()?.hdb ?? null,
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+ROUTES.push(createWorkspaceRoutes({
+  spine: () => { const spine = currentRoutingSpine(); return spine ? { hdb: spine.hdb, runEnded: runHasEnded(spine.runs) } : null; },
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 /** H-1: what an import's one confirmation reads and changes. */
 function importSetupDeps(): ImportSetupDeps {

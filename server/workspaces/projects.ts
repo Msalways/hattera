@@ -20,6 +20,7 @@ import { ulid } from "../hdb/ulid.ts";
 import { inTransaction } from "../routing/transaction.ts";
 import type { CommitIdentity, ComponentPatch, NewComponent, NewProject, ProjectCommand, ProjectComponentView, ProjectView } from "../../shared/projects.ts";
 import { hasBranch, isGitDir } from "./git.ts";
+import { relativeFolder } from "./paths.ts";
 
 /** The only place today: this machine. */
 export const HOST_PLACE = "host";
@@ -71,11 +72,9 @@ interface ComponentRow {
 
 /** A relative folder inside the component: not absolute, no `..` step. */
 export function checkRelative(path: string, what: string): string {
-  const cleaned = normalize(path === "" ? "." : path);
-  if (isAbsolute(path) || /^[A-Za-z]:/.test(path) || cleaned.split(/[\\/]/).includes("..")) {
-    throw new ProjectError(400, `${what} must be a folder inside the component, relative to its root; ${JSON.stringify(path)} is not`);
-  }
-  return cleaned === "." ? "" : cleaned.replaceAll("\\", "/").replace(/\/+$/, "");
+  const folder = relativeFolder(path);
+  if (folder === null) throw new ProjectError(400, `${what} must be a folder inside the component, relative to its root; ${JSON.stringify(path)} is not`);
+  return folder;
 }
 
 async function checkRepository(component: { componentId: string; path: string; gitDirName: string; defaultBranch: string; integrationBranch?: string | null }): Promise<string> {

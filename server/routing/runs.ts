@@ -175,6 +175,15 @@ const MOVES: Record<RunStatus, readonly RunStatus[]> = {
   interrupted: [],
 };
 const UNFINISHED: readonly RunStatus[] = ["queued", "running", "waiting"];
+
+/** Whether a run has ended: any status but queued, running or waiting, or
+ * no such run. The workspace lease core asks this (P2-18). */
+export function runHasEnded(runs: Pick<RunStore, "get">): (runId: string) => boolean {
+  return (runId) => {
+    const run = runs.get(runId);
+    return !run || !UNFINISHED.includes(run.status);
+  };
+}
 const UNFINISHED_SQL = UNFINISHED.map((status) => `'${status}'`).join(", ");
 const DETAIL_KEYS = new Set(["reason", "waitKind", "failureClass", "result"]);
 
