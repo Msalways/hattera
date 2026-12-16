@@ -23,6 +23,7 @@ import { useStoreActions } from "@/state/app-store";
 import { leadReviewLine } from "@/lib/lead-review-line";
 import { isDestructiveApproval } from "@/lib/approval-risk";
 import { TriangleAlert } from "lucide-react";
+import type { TurnEdits } from "@/lib/turn-edits";
 
 interface ApprovalLabels {
   [tool: string]: LocaleKey;
@@ -285,17 +286,43 @@ export function approvalDecision(
 
 const KEY_HINT = "rounded border border-current/30 px-1 font-sans text-[10.5px] leading-4 opacity-80";
 
+/** Which "Always allow this" a live ask offers, if any: a narrow grant the
+ * app keeps for a harness card (peer comms), the exact command for the bot
+ * (owner or admin), or the provider's own allow for its session. At most
+ * one, so the card always reads Allow once, one Always allow, Deny. */
+export function alwaysKind(pending: Pending, ownerOrAdmin: boolean | null, bot: Bot | undefined): "grant" | "command" | "session" | null {
+  if (isDurableApproval(pending)) return null;
+  if (bot && pending.allowKey) return "grant";
+  if (ownerOrAdmin === true && !pending.allowKey && pending.commandAllowlist) return "command";
+  if (!pending.allowKey && pending.allowSession) return "session";
+  return null;
+}
+
+/** One small line that says what each answer does (UI-14). */
+export function consequenceLine(pending: Pending, always: ReturnType<typeof alwaysKind>, name: string): string {
+  const parts = [t("approval.consequence.once")];
+  if (always === "grant") parts.push(t("approval.consequence.grant", { name, key: pending.allowKey ?? "" }));
+  if (always === "session") parts.push(t("approval.consequence.session"));
+  if (always === "command") parts.push(t("approval.consequence.command", { cwd: pending.commandAllowlist?.cwd ?? "" }));
+  parts.push(t("approval.consequence.deny", { name }));
+  return parts.join(" ");
+}
+
 export function PendingApprovalActions({
   pending,
   threadId,
   bot,
   onCancelTurn,
+  turnEdits,
 }: {
   pending: Pending;
   threadId: string;
   /** who asked — "always allow" is remembered against them */
   bot?: Bot;
   onCancelTurn: () => void;
+  /** The open edits of this ask's turn, when there are two or more: the dock
+   * offers Apply all in this turn and Skip all for exactly those (SV-06). */
+  turnEdits?: TurnEdits;
 }) {
   const { dispatch } = useStoreActions();
   const ownerOrAdmin = useOwnerOrAdmin();
@@ -305,78 +332,86 @@ export function PendingApprovalActions({
   const isTeamSetup = Boolean(pending.message.card?.teamSetupRequest);
   const isSuggestion = Boolean(pending.message.card?.teamSetupRequest?.suggestion);
   const durableRequest = isDurableApproval(pending);
-  const canRememberCommand = ownerOrAdmin === true && !durableRequest && !pending.allowKey && Boolean(pending.commandAllowlist);
+  const always = alwaysKind(pending, ownerOrAdmin, bot);
   const reviewedSha256 = pending.message.card?.skillRequest
     ? reviewedSkillSha256(pending.message.card.skillRequest)
     : undefined;
   const decide = (behavior: "allow" | "deny", always = false, rememberCommand = false) =>
     dispatch(approvalDecision(pending, threadId, bot, behavior, { always, rememberCommand }));
+  const turnIds = turnEdits?.cards.flatMap((card) => (card.card?.requestId ? [card.card.requestId] : [])) ?? [];
+  const answerTurn = (behavior: "allow" | "deny") => turnEdits &&
+    dispatch({ type: "answerTurn", threadId, turnId: turnEdits.turnId, behavior, requestIds: turnIds });
 
   const base = "rounded-full px-3.5 py-1.5 text-[13.5px] transition-colors";
   return (
-    <div className="flex flex-wrap items-center justify-end gap-2 px-2 py-2">
-      {!durableRequest && (
-        <button onClick={onCancelTurn} className={cn(base, "text-ink-secondary hover:bg-control hover:text-ink")}>
-          {t("approval.action.cancelTurn")}
-        </button>
-      )}
-      <button
-        onClick={() => decide("deny")}
-        autoFocus={isTeamSetup}
-        aria-keyshortcuts="Escape"
-        data-approval-deny
-        className={cn(base, "border border-danger/40 text-danger hover:bg-danger/10")}
-      >
-        {isSuggestion ? t("approval.action.notNow") : isRoutineRequest || isProfileRequest || isTeamSetup ? t("approval.action.cancel") : t("approval.action.deny")}
-        <kbd className={cn(KEY_HINT, "ms-1.5")} aria-hidden="true">Esc</kbd>
-      </button>
-      {!durableRequest && bot && pending.allowKey && (
-        <button
-          onClick={() => decide("allow", true)}
-          title={t("approval.action.stopAsking", { name: bot.name, key: pending.allowKey })}
-          className={cn(base, "border border-hairline/50 text-ink hover:bg-control")}
-        >
-          {t("approval.action.alwaysAllow")}
-        </button>
-      )}
-      {!durableRequest && !pending.allowKey && !canRememberCommand && pending.allowSession && (
-        <button
-          onClick={() => decide("allow", true)}
-          title={t("approval.action.alwaysAllowSessionHint")}
-          className={cn(base, "border border-hairline/50 text-ink hover:bg-control")}
-        >
-          {t("approval.action.alwaysAllowSession")}
-        </button>
-      )}
-      {canRememberCommand && pending.commandAllowlist && (
-        <button
-          onClick={() => decide("allow", false, true)}
-          title={t("approval.action.alwaysAllowCommandHint", { cwd: pending.commandAllowlist.cwd })}
-          className={cn(base, "border border-hairline/50 text-ink hover:bg-control")}
-        >
-          {t("approval.action.alwaysAllowCommand")}
-        </button>
-      )}
-      <button
-        onClick={() => decide("allow")}
-        disabled={isSkillRequest && !reviewedSha256}
-        data-approval-primary
-        aria-keyshortcuts="Enter"
-        className={cn(
-          base,
-          "group/primary bg-accent font-medium text-white hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40",
+    <div className="flex flex-col gap-1 px-2 py-2">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {!durableRequest && (
+          <button onClick={onCancelTurn} className={cn(base, "text-ink-secondary hover:bg-control hover:text-ink")}>
+            {t("approval.action.cancelTurn")}
+          </button>
         )}
-      >
-        {isTeamSetup ? pending.message.card?.options[0] : isSkillRequest
-          ? pending.message.card?.skillRequest?.action === "update"
-            ? t("approval.action.update")
-            : t("approval.action.enable")
-          : isRoutineRequest || isProfileRequest
-            ? t("approval.action.confirm")
-            : t("approval.action.allowOnce")}
-        {/* Enter answers with the button that has focus: shown while it is this one */}
-        <kbd className={cn(KEY_HINT, "ms-1.5 hidden group-focus/primary:inline")} aria-hidden="true">Enter</kbd>
-      </button>
+        {turnIds.length > 1 && (
+          <>
+            <button onClick={() => answerTurn("deny")} data-turn-edits-skip-all className={cn(base, "border border-hairline/50 text-ink hover:bg-control")}>
+              {t("turnEdits.skipAll")}
+            </button>
+            <button onClick={() => answerTurn("allow")} data-turn-edits-apply-all className={cn(base, "border border-hairline/50 text-ink hover:bg-control")}>
+              {t("turnEdits.applyAll")}
+            </button>
+          </>
+        )}
+        <button
+          onClick={() => decide("deny")}
+          autoFocus={isTeamSetup}
+          aria-keyshortcuts="Escape"
+          data-approval-deny
+          className={cn(base, "border border-danger/40 text-danger hover:bg-danger/10")}
+        >
+          {isSuggestion ? t("approval.action.notNow") : isRoutineRequest || isProfileRequest || isTeamSetup ? t("approval.action.cancel") : t("approval.action.deny")}
+          <kbd className={cn(KEY_HINT, "ms-1.5")} aria-hidden="true">Esc</kbd>
+        </button>
+        {always && (
+          <button
+            onClick={() => decide("allow", always !== "command", always === "command")}
+            data-always={always}
+            title={always === "grant" && bot
+              ? t("approval.action.stopAsking", { name: bot.name, key: pending.allowKey ?? "" })
+              : always === "command"
+                ? t("approval.action.alwaysAllowCommandHint", { cwd: pending.commandAllowlist?.cwd ?? "" })
+                : t("approval.action.alwaysAllowSessionHint")}
+            className={cn(base, "border border-hairline/50 text-ink hover:bg-control")}
+          >
+            {/* the translated labels already name what is kept */}
+            {t(always === "grant" ? "approval.action.alwaysAllow" : always === "command" ? "approval.action.alwaysAllowCommand" : "approval.action.alwaysAllowSession")}
+          </button>
+        )}
+        <button
+          onClick={() => decide("allow")}
+          disabled={isSkillRequest && !reviewedSha256}
+          data-approval-primary
+          aria-keyshortcuts="Enter"
+          className={cn(
+            base,
+            "group/primary bg-accent font-medium text-white hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40",
+          )}
+        >
+          {isTeamSetup ? pending.message.card?.options[0] : isSkillRequest
+            ? pending.message.card?.skillRequest?.action === "update"
+              ? t("approval.action.update")
+              : t("approval.action.enable")
+            : isRoutineRequest || isProfileRequest
+              ? t("approval.action.confirm")
+              : t("approval.action.allowOnce")}
+          {/* Enter answers with the button that has focus: shown while it is this one */}
+          <kbd className={cn(KEY_HINT, "ms-1.5 hidden group-focus/primary:inline")} aria-hidden="true">Enter</kbd>
+        </button>
+      </div>
+      {!durableRequest && (
+        <p className="text-end text-[12px] leading-5 text-ink-tertiary" data-approval-consequence>
+          {consequenceLine(pending, always, bot?.name ?? t("approval.someone"))}
+        </p>
+      )}
     </div>
   );
 }

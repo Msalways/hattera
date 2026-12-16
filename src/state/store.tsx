@@ -55,6 +55,7 @@ import { botRoutes, type MessagePage } from "../../shared/api/bots";
 import { configRoutes } from "../../shared/api/config";
 import { instanceRoutes } from "../../shared/api/instances";
 import { roomRoutes } from "../../shared/api/rooms";
+import { approvalRoutes } from "../../shared/api/approvals";
 import { routineRoutes } from "../../shared/api/routines";
 import { presenceRoutes, type Presence } from "../../shared/api/presence";
 import type { NeedsYouItem } from "../../shared/api/needs-you";
@@ -706,6 +707,9 @@ export type Action =
       /** Local UI recovery hook for voice flows. Never sent to the server. */
       onError?: (message: string) => void;
     }
+  /** "Apply all in this turn" or "Skip all" (SV-06): exactly the open
+   * edit cards of one turn the person saw when they clicked. */
+  | { type: "answerTurn"; threadId: string; turnId: string; behavior: "allow" | "deny"; requestIds: string[] }
   | { type: "newTask"; botId: string; projectId?: string; cwd?: string; onCreated?: () => void; onError?: (message: string) => void }
   /** `whole`: the whole thread, not its newest page (a search hit can be older). */
   | { type: "switchTask"; botId: string; threadId: string; whole?: true }
@@ -1329,6 +1333,7 @@ export function reducer(state: AppState, action: Action): AppState {
       if (action.groupId) return patchGroupCard(state, action.groupId, action.messageId, { dismissed: true });
       return patchCard(state, action.botId, action.messageId, { dismissed: true });
     case "decideRequest":
+    case "answerTurn":
       return state; // the server's request.resolved patch settles the card
     case "botAdded":
       return withMascotMotion({
@@ -3054,6 +3059,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               showError(error);
               action.onError?.(error instanceof Error ? error.message : String(error));
             });
+          break;
+        }
+        case "answerTurn": {
+          void waitForExecutionSettings(executionBotsBeforeAction, action.threadId)
+            .then(() => request(approvalRoutes.answerTurn, {
+              params: { threadId: action.threadId },
+              body: { turnId: action.turnId, behavior: action.behavior, requestIds: action.requestIds },
+            }))
+            .then((answer) => {
+              // A card the person may not answer says why; a card that was
+              // settled meanwhile needs no word.
+              const refused = answer.skipped.find((skip) => skip.reason === "refused");
+              if (refused?.message) showError(new Error(refused.message));
+            })
+            .catch(showError);
           break;
         }
         case "answerCard": {

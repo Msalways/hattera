@@ -13,6 +13,8 @@ import { SecretRequestCard } from "../SecretRequestCard";
 import { ScreenFrame } from "../ScreenFrame";
 import { CompactionChip, DigestChip } from "../DigestChip";
 import { CarriedOverLine } from "./CarriedOverLine";
+import { TurnEditCard } from "./TurnEditCard";
+import { openTurnEdits } from "@/lib/turn-edits";
 import { type EffectivePlace } from "@/lib/place";
 import { groupTranscript, isStatusActivity, splitRunsAtThoughts } from "@/lib/activity-runs";
 import { StatusActivityRow } from "@/components/StatusActivityRow";
@@ -98,6 +100,7 @@ export const MessagesList = memo(function MessagesList({
   );
   const toolStates = useMemo(() => toolTurnStates(messages, busy), [messages, busy]);
   const currentPlans = useMemo(() => currentPlanIds(messages), [messages]);
+  const turnEdits = useMemo(() => openTurnEdits(messages), [messages]);
   const coveredDigests = useMemo(() => digestsCoveredByHeader(messages), [messages]);
   const newestMessageId = messages.at(-1)?.id;
   const turns = useMemo(() => toolTurns(messages), [messages]);
@@ -258,6 +261,16 @@ export const MessagesList = memo(function MessagesList({
               // Cards are bot-authored and persisted, so one that will not
               // draw must fall back to its text on every open, not take the
               // whole page down every time this chat is selected.
+              // Two or more open edits of one turn read as one card, drawn
+              // where the first was asked (UI-14).
+              const edits = turnEdits.get(m.id);
+              if (edits) {
+                return edits.cards[0]!.id === m.id ? (
+                  <MessageBoundary fallbackText={m.card?.subtitle || m.card?.title || ""}>
+                    <TurnEditCard group={edits} threadId={threadId} bot={{ name: botName }} />
+                  </MessageBoundary>
+                ) : null;
+              }
               const card = m.card?.requestId && m.card.questionRequest ? (
                 <QuestionCard threadId={threadId} bot={{ name: botName }} message={m} />
               ) : m.card?.requestId && m.card.tool ? (
