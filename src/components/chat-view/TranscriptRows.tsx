@@ -15,9 +15,7 @@ import { t } from "@/lib/i18n";
 import { type ToolTurnState } from "@/lib/tool-rows";
 import { useChatRows } from "./rows";
 import { useAppSelector, useStoreActions } from "@/state/app-store";
-import { emptyChatSuggestions } from "@/lib/empty-chat";
-import { appendComposerDraft } from "@/lib/drafts";
-import { focusMessageBox } from "@/lib/message-box-focus";
+import { emptyChatSuggestions, takeSuggestion } from "@/lib/empty-chat";
 
 /** Who wrote a relayed line and how it arrived, above the bubble — the
  * same shape as a room's cluster label. Looked up by id, then by name for
@@ -132,10 +130,7 @@ export function EmptyChat({ bot }: { bot: Bot }) {
             key={suggestion.label}
             type="button"
             className="ui-pill"
-            onClick={() => {
-              appendComposerDraft(`bot:${bot.id}:${bot.threadId}`, suggestion.text);
-              requestAnimationFrame(() => focusMessageBox());
-            }}
+            onClick={() => takeSuggestion(`bot:${bot.id}:${bot.threadId}`, suggestion)}
           >
             {suggestion.label}
           </button>

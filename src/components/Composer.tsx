@@ -1,6 +1,6 @@
 import { track } from "@/lib/analytics";
-import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from "react";
-import { ArrowUp, BookOpen, Clock, Mic, Paperclip, Sparkles, Square, Target, Users, X, Zap } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type SetStateAction } from "react";
+import { ArrowUp, BookOpen, Clock, FileText, Mic, Paperclip, Sparkles, Square, Target, Users, X, Zap } from "lucide-react";
 import { useStore, visibleMessages, currentTaskBot, type Bot, type Group, type Message } from "@/state/store";
 import { sendAwaitingTurn } from "@/lib/turn-tail";
 import { request } from "@/lib/api";
@@ -50,6 +50,7 @@ import {
   composeMessage,
   dataContextFor,
   composerShouldRefocus,
+  fileAttachment,
   composerTakesFocusOnOpen,
   imageAttachmentFromFile,
   replyTargetTakesFocus,
@@ -88,6 +89,11 @@ import {
   type ComposerSlashCommand,
 } from "@/lib/composer-commands";
 import { useSlashSkills } from "@/lib/use-slash-skills";
+import { fileQueryOf, useWorkingFiles } from "@/lib/use-working-files";
+import { WORKING_FILES_QUERY_MAX, type WorkingFileEntry } from "../../shared/api/working-files";
+import { nextPromptSuggestion } from "@/lib/next-prompt";
+import { lastNonReceipt } from "@/lib/receipts";
+import { takeSuggestion } from "@/lib/empty-chat";
 
 /** The active @mention query at the caret: the text between an `@` that
  * starts a word and the caret. null = no mention being typed. */
@@ -97,11 +103,26 @@ function mentionQueryAt(text: string, caret: number): { start: number; query: st
   if (at === -1) return null;
   if (at > 0 && !/\s/.test(upto[at - 1])) return null; // user@host, not a tag
   const query = upto.slice(at + 1);
-  if (query.length > 24 || query.includes("@") || query.includes("\n")) return null;
+  if (query.includes("@") || query.includes("\n")) return null;
+  // A bot's name may hold spaces and stays short; a file path (C14) holds
+  // no spaces and may run longer.
+  if (query.length > (/\s/.test(query) ? 24 : WORKING_FILES_QUERY_MAX)) return null;
   return { start: at, query };
 }
 
-type MentionChoice = { id: string; name: string; bot?: Bot };
+/** One row of the "@" list: a bot (or @everyone) to tag, or a file from the
+ * working folder to attach (C14). */
+type BotChoice = { kind: "bot"; id: string; name: string; bot?: Bot };
+type FileChoice = { kind: "file"; id: string; name: string; file: WorkingFileEntry };
+type MentionChoice = BotChoice | FileChoice;
+
+const mentionGroupHeading = "px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.08em] text-ink-secondary";
+
+/** "src/lib/api.ts" -> "src/lib": the second line of a file row. */
+function fileFolder(path: string): string {
+  const slash = path.lastIndexOf("/");
+  return slash === -1 ? "" : path.slice(0, slash);
+}
 
 interface ComposerDraftSnapshot extends ComposerSendSnapshot {
   reply: Message | null;
@@ -327,6 +348,7 @@ export function Composer({
     return () => cancelAnimationFrame(frame);
   }, [replyToId]);
   const mentionListRef = useRef<HTMLDivElement>(null);
+  const listId = useId();
   const commandListRef = useRef<HTMLDivElement>(null);
   // what was typed before the mic went on — partials append after it
   const baseText = useRef("");
@@ -407,18 +429,29 @@ export function Composer({
 
   // Tag another bot; the agent reaches it via ask_bot.
   const mention = mentionQueryAt(text, caret);
-  const candidates = useMemo(() => {
-    if (!mention || mention.start === dismissedAt) return [];
-    const pool: MentionChoice[] = group
+  const mentionQuery = mention && mention.start !== dismissedAt ? mention.query : null;
+  const botChoices = useMemo<BotChoice[]>(() => {
+    if (mentionQuery === null) return [];
+    const pool: BotChoice[] = group
       ? [
-          ...(!group.dm ? [{ id: "__everyone__", name: "everyone" }] : []),
-          ...(members ?? []).map((member) => ({ id: member.id, name: member.name, bot: member })),
+          ...(!group.dm ? [{ kind: "bot" as const, id: "__everyone__", name: "everyone" }] : []),
+          ...(members ?? []).map((member) => ({ kind: "bot" as const, id: member.id, name: member.name, bot: member })),
         ]
       : state.bots
           .filter((member) => member.id !== bot?.id && !member.hidden)
-          .map((member) => ({ id: member.id, name: member.name, bot: member }));
-    return mentionChoicesForQuery(pool, mention.query);
-  }, [mention, dismissedAt, state.bots, bot?.id, group, members]);
+          .map((member) => ({ kind: "bot" as const, id: member.id, name: member.name, bot: member }));
+    return mentionChoicesForQuery(pool, mentionQuery);
+  }, [mentionQuery, state.bots, bot?.id, group, members]);
+  // Files from the working folder (C14), grouped after the bots: picking
+  // one attaches it, as the paperclip and a drop do.
+  const workingFiles = useWorkingFiles(threadId, mentionQuery !== null && !locked ? fileQueryOf(mentionQuery) : null);
+  const fileChoices = useMemo<FileChoice[]>(() => workingFiles.map((file) => ({
+    kind: "file",
+    id: `file:${file.path}`,
+    name: file.path.slice(file.path.lastIndexOf("/") + 1),
+    file,
+  })), [workingFiles]);
+  const candidates = useMemo<MentionChoice[]>(() => [...botChoices, ...fileChoices], [botChoices, fileChoices]);
   // @everyone reaches the room's visible bots. Hidden members stay out of
   // the count so the line matches who the server will actually answer.
   const mentionEveryoneCount = (members ?? []).filter((member) => !member.hidden).length;
@@ -445,6 +478,12 @@ export function Composer({
       ?.scrollIntoView({ block: "nearest" });
   }, [highlight, commandPickerOpen]);
 
+  // files arrive after the list opens, and a later answer can be shorter
+  useEffect(() => {
+    if (!mentionPickerOpen) return;
+    setHighlight((current) => Math.min(current, candidates.length - 1));
+  }, [candidates.length, mentionPickerOpen]);
+
   useEffect(() => {
     if (!mentionPickerOpen) return;
     mentionListRef.current
@@ -452,9 +491,25 @@ export function Composer({
       ?.scrollIntoView({ block: "nearest" });
   }, [highlight, mentionPickerOpen]);
 
-  const pickMention = (peer: MentionChoice) => {
-    if (!mention) return;
+  const pickMention = (peer: MentionChoice | undefined) => {
+    if (!mention || !peer) return;
     const after = text.slice(caret);
+    if (peer.kind === "file") {
+      // The typed "@query" was only the way to the file: it goes, and the
+      // file becomes an attachment chip, the same one a drop makes.
+      const next = `${text.slice(0, mention.start)}${after}`;
+      editText(next);
+      setCaret(mention.start);
+      const { absolutePath, size } = peer.file;
+      if (!attachments.some((attachment) => attachment.kind === "file" && attachment.path === absolutePath)) {
+        addAttachments([fileAttachment(peer.name, absolutePath, size)]);
+      }
+      requestAnimationFrame(() => {
+        inputRef.current?.focus();
+        inputRef.current?.setSelectionRange(mention.start, mention.start);
+      });
+      return;
+    }
     const next = `${text.slice(0, mention.start)}@${peer.name} ${after}`;
     editText(next);
     const newCaret = mention.start + peer.name.length + 2;
@@ -659,6 +714,18 @@ export function Composer({
     refocusInput();
   };
   const hasContent = Boolean(effectiveText.trim()) || attachments.length > 0;
+  // K2: after a reply that ends on an offer, the offer as a request is a
+  // ghost in the empty box (the placeholder): Tab or Right arrow puts it in
+  // the box, typing anything hides it, nothing sends it. Worked out from the
+  // reply on screen (lib/next-prompt.ts), so it costs no model call. 1:1
+  // chats only: in a room the words would go to whoever answers next.
+  // The reply, past the turn's receipts (its work digest, a compaction),
+  // which are the last rows of an idle chat.
+  const newestMessage = !group && bot ? lastNonReceipt(visibleMessages(bot)) : undefined;
+  const nextPrompt = useMemo(() => nextPromptSuggestion(newestMessage), [newestMessage]);
+  const ghost = nextPrompt && !text && attachments.length === 0 && !busy && !starting && !approval && !locked
+    && !recording && !replyTo && !attachmentPending ? nextPrompt : null;
+  const ghostHintId = useId();
   // In the send slot Stop is the accent button Send is; beside Send it is quiet.
   const stopButton = (slot: boolean) => (
     <button
@@ -989,37 +1056,73 @@ export function Composer({
             aria-label={t("composer.mention.aria")}
             className={cn("absolute bottom-full start-2 z-20 mb-2 max-h-72 w-72 overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl border border-hairline/40 bg-raised shadow-lg", mentionMotion.className)} {...mentionMotion.exitProps}
           >
-            {candidates.map((peer, i) => {
-              const description = mentionRowDescription(peer.bot
-                ? { kind: "bot", title: peer.bot.title }
-                : { kind: "everyone", count: mentionEveryoneCount });
-              return (
-                <ComposerMenuRow
-                  key={peer.id}
-                  id={`composer-mention-${peer.id}`}
-                  data-mention-index={i}
-                  role="option"
-                  aria-selected={i === highlight}
-                  onClick={() => pickMention(peer)}
-                  onMouseEnter={() => setHighlight(i)}
-                  selected={i === highlight}
-                  icon={peer.bot ? (
-                    <BotAvatar
-                      bot={peer.bot}
-                      state={normalizeState(peer.bot.mascotExpression) ?? "happy"}
-                      size={24}
+            {botChoices.length > 0 && (
+              <div role="group" aria-labelledby={`${listId}-bots`}>
+                <div id={`${listId}-bots`} className={mentionGroupHeading}>{t("composer.mention.bots")}</div>
+                {botChoices.map((peer, i) => {
+                  const description = mentionRowDescription(peer.bot
+                    ? { kind: "bot", title: peer.bot.title }
+                    : { kind: "everyone", count: mentionEveryoneCount });
+                  return (
+                    <ComposerMenuRow
+                      key={peer.id}
+                      id={`composer-mention-${peer.id}`}
+                      data-mention-index={i}
+                      role="option"
+                      aria-selected={i === highlight}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => pickMention(peer)}
+                      onMouseEnter={() => setHighlight(i)}
+                      selected={i === highlight}
+                      icon={peer.bot ? (
+                        <BotAvatar
+                          bot={peer.bot}
+                          state={normalizeState(peer.bot.mascotExpression) ?? "happy"}
+                          size={24}
+                        />
+                      ) : (
+                        <span className="flex size-6 items-center justify-center rounded-full bg-raised text-ink-secondary">
+                          <Users size={14} aria-hidden="true" />
+                        </span>
+                      )}
+                      name={peer.name}
+                      description={description || undefined}
+                      kind={peer.bot ? t("composer.mention.agent") : t("composer.mention.channel")}
                     />
-                  ) : (
-                    <span className="flex size-6 items-center justify-center rounded-full bg-raised text-ink-secondary">
-                      <Users size={14} aria-hidden="true" />
-                    </span>
-                  )}
-                  name={peer.name}
-                  description={description || undefined}
-                  kind={peer.bot ? t("composer.mention.agent") : t("composer.mention.channel")}
-                />
-              );
-            })}
+                  );
+                })}
+              </div>
+            )}
+            {fileChoices.length > 0 && (
+              <div role="group" aria-labelledby={`${listId}-files`} className={cn(botChoices.length > 0 && "border-t border-hairline/20")}>
+                <div id={`${listId}-files`} className={mentionGroupHeading}>{t("composer.mention.files")}</div>
+                {fileChoices.map((choice, fileIndex) => {
+                  const i = botChoices.length + fileIndex;
+                  const folder = fileFolder(choice.file.path);
+                  return (
+                    <ComposerMenuRow
+                      key={choice.id}
+                      data-mention-index={i}
+                      role="option"
+                      aria-selected={i === highlight}
+                      title={choice.file.path}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => pickMention(choice)}
+                      onMouseEnter={() => setHighlight(i)}
+                      selected={i === highlight}
+                      icon={(
+                        <span className="flex size-6 items-center justify-center rounded-md bg-raised text-ink-secondary">
+                          <FileText size={14} aria-hidden="true" />
+                        </span>
+                      )}
+                      name={choice.name}
+                      description={folder || undefined}
+                      kind={t("composer.mention.file")}
+                    />
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
         {/* An approval takes over the composer: you answer it before you
@@ -1096,7 +1199,17 @@ export function Composer({
             onPendingChange={(pending) => changeDraftAttachmentPending(draftId, pending)}
             uploadImage={uploadImage}
           />
-        <div data-composer-row className="flex flex-col gap-1">
+        <div data-composer-row className="relative flex flex-col gap-1">
+          {/* The ghost's key, at the end of its line; the full hint is the
+              box's description for screen readers. */}
+          {ghost && (
+            <>
+              <kbd aria-hidden="true" className="pointer-events-none absolute end-1 top-1.5 rounded-md border border-hairline/40 px-1.5 font-sans text-[11px] leading-5 text-ink-secondary">
+                {t("composer.suggestion.key")}
+              </kbd>
+              <span id={ghostHintId} className="sr-only">{t("composer.suggestion.hint")}</span>
+            </>
+          )}
           <input
             ref={fileInput}
             type="file"
@@ -1175,6 +1288,14 @@ export function Composer({
               onClearReply();
               return;
             }
+            // Tab or Right arrow takes the suggested next prompt (K2) into
+            // the box; only while it shows, so Tab moves focus otherwise
+            if (ghost && (e.key === "Tab" || e.key === "ArrowRight") && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+              e.preventDefault();
+              takeSuggestion(draftId, ghost);
+              setCaret(ghost.text.length);
+              return;
+            }
             // an empty composer + ArrowUp = edit your last message (like a chat app)
             if (e.key === "ArrowUp" && !hasContent && onEditLast) {
               e.preventDefault();
@@ -1228,8 +1349,11 @@ export function Composer({
           // already refuses while an attachment is pending.
           disabled={(Boolean(approval) && !noteApproval) || locked}
           aria-busy={bot?.awaitingThreadSnapshot || undefined}
+          aria-describedby={ghost ? ghostHintId : undefined}
           placeholder={
-            setupLocked
+            ghost
+              ? ghost.label
+              : setupLocked
               ? t("composer.placeholder.locked")
               : noteApproval
               ? t("composer.placeholder.approvalNote")
@@ -1269,7 +1393,7 @@ export function Composer({
                 : t("composer.busyHint.queue", { name: busyName })
             : undefined}
           aria-label={t("composer.placeholder.bot", { name: group ? group.name : (bot?.name ?? "") })}
-            className="block max-h-[max(9rem,40vh)] min-h-6 w-full resize-none overflow-y-auto bg-transparent px-1 py-1 text-[15px] leading-6 placeholder:text-ink-secondary focus:outline-none"
+            className={cn("block max-h-[max(9rem,40vh)] min-h-6 w-full resize-none overflow-y-auto bg-transparent px-1 py-1 text-[15px] leading-6 placeholder:text-ink-secondary focus:outline-none", ghost && "pe-12")}
           />
           <div data-composer-footer className="flex items-end gap-1">
           {!locked && (

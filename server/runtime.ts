@@ -112,6 +112,8 @@ import { createFileSnapshotStore } from "./file-snapshots.ts";
 import { createFileShares, readSavedFileEvents, type SavedFileEvent } from "./file-shares.ts";
 import { createMessageFileRoutes } from "./routes/message-files.ts";
 import { createTurnChangesRoutes, turnFileChanges } from "./routes/turn-changes.ts";
+import { createWorkingFilesRoutes } from "./routes/working-files.ts";
+import { conversationWorkingFolder } from "./working-files.ts";
 import { createTurnChanges, turnKey } from "./turn-changes.ts";
 import {
   avatarGenerationRequestSchema,
@@ -9071,6 +9073,32 @@ ROUTES.push(createTurnChangesRoutes({
     const what = paths.length === 1 ? paths[0]! : `${paths.length} files`;
     store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `Undid the changes to ${what} from an earlier turn`, ok: true },
       ...(bot ? { from: { botId: bot.id, name: bot.name, color: bot.color } } : {}) });
+  },
+}));
+
+// The message box's "@" files (C14): the folder the next turn works in,
+// as the dispatch pins it (see the bot turn and the room member turn).
+ROUTES.push(createWorkingFilesRoutes({
+  workingFolder: (threadId) => {
+    const bot = store.botByThread(threadId);
+    if (bot) {
+      const instance = registry.get(bot.modelSelection.instanceId);
+      const keepsFolder = Boolean(instance && supportsWorkspaceFiles(instance.driverKind));
+      return conversationWorkingFolder({
+        pinned: store.taskByThread(bot.id, threadId)?.cwd,
+        // A Cloud home's guest conversation is pinned to its own folder.
+        configured: cloudGuestOpened(threadId) ? undefined : bot.cwd,
+        ...(keepsFolder ? { privateFolder: taskWorkspacePath(bot.id, threadId) } : {}),
+      });
+    }
+    const group = store.groupByThread(threadId);
+    if (!group) return undefined;
+    // null = each member works in its own folder: no one folder to list.
+    const task = store.groupTaskByThread(group.id, threadId);
+    return conversationWorkingFolder({
+      pinned: task ? task.pinnedCwd : roomOwnsThread(group, threadId) ? group.pinnedCwd : undefined,
+      configured: group.cwd,
+    });
   },
 }));
 
