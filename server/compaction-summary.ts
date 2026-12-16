@@ -71,3 +71,13 @@ export async function draftSummary(history: readonly ReplayEntry[], options: {
   if (!model?.trim()) return fallback;
   return boundedContextText(`Model-written historical summary (may be incomplete):\n${boundedContextText(model.trim(), 2_600)}\n\n${deterministicSummary(history, 3_200)}`, MAX_SUMMARY_BYTES);
 }
+
+/** What the context holds after a fold, estimated (SV-07): the reading
+ * before, less the folded messages, plus the summary that replaces them,
+ * at about four bytes a token. Never below the summary itself. */
+export function compactedTokens(tokensBefore: number, folded: readonly ReplayEntry[], summary: string): number {
+  const tokens = (bytes: number) => Math.ceil(bytes / 4);
+  const foldedTokens = tokens(folded.reduce((sum, entry) => sum + Buffer.byteLength(entry.text), 0));
+  const summaryTokens = tokens(Buffer.byteLength(summary));
+  return Math.max(summaryTokens, tokensBefore - foldedTokens + summaryTokens);
+}

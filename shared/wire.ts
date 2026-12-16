@@ -463,8 +463,19 @@ export interface WireMessage {
     firstKeptId: string;
     foldedThroughId: string;
     tokensBefore: number;
+    /** An estimate of what the context holds after the fold: the reading
+     * before, less the folded messages, plus the summary (SV-07). Absent on
+     * records written before it existed. */
+    tokensAfter?: number;
+    /** The model's window when the fold was made, when known, so the line
+     * can say "62% to 18%". */
+    window?: number;
     by: "person" | "harness";
   };
+  /** The first line of a fresh thread (SV-07): `text` is a short summary of
+   * the conversation it continues, which the bot reads as history, and this
+   * names that conversation so the line links back. */
+  carriedFrom?: { botId: string; threadId: string; title: string };
   /** Durable provider output stored by the harness; renderers receive only
    * the allowlisted /api/attachments URL. `file` entries are documents, audio
    * and video a bot attached with attach_file; they are opened through the

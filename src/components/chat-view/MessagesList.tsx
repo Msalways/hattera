@@ -12,6 +12,7 @@ import { ConnectorCard } from "../ConnectorCard";
 import { SecretRequestCard } from "../SecretRequestCard";
 import { ScreenFrame } from "../ScreenFrame";
 import { CompactionChip, DigestChip } from "../DigestChip";
+import { CarriedOverLine } from "./CarriedOverLine";
 import { type EffectivePlace } from "@/lib/place";
 import { groupTranscript, isStatusActivity, splitRunsAtThoughts } from "@/lib/activity-runs";
 import { StatusActivityRow } from "@/components/StatusActivityRow";
@@ -306,6 +307,8 @@ export const MessagesList = memo(function MessagesList({
             case "screen":
               return <ScreenFrame threadId={threadId} message={m} />;
             default: {
+              // a fresh thread's carried summary (SV-07): a line, not a reply
+              if (m.carriedFrom) return <CarriedOverLine message={m} botName={botName} />;
               const peer = peerLine(m) ?? peerRequest(m, botId);
               const user = m.role === "user" && !peer;
               if (!user && isPureLeakedSystemHarnessMessage(m.text) && !m.attachments?.length) {

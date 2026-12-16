@@ -24,7 +24,8 @@ import { authorizeExternalRuntime, externalRuntimeIsActive, type ExternalRuntime
 
 import { z } from "zod";
 import { selectReplay, DEFAULT_REBUILD_BYTES, MAX_SUMMARY_BYTES } from "./context-rebuild.ts";
-import { draftSummary, foldPoint } from "./compaction-summary.ts";
+import { compactedTokens, draftSummary, foldPoint } from "./compaction-summary.ts";
+import { carriedSummaryText } from "./fresh-thread.ts";
 import { compactBudget, contextWindowFor, shouldCompact } from "./context-budget.ts";
 import { autoCompactWindow } from "./drivers/claude.ts";
 import { provenRequestPerson, SharedComputers, sharedComputerOperation, sharedComputerRegistration } from "./shared-computers.ts";
@@ -74,6 +75,7 @@ import { createRoomTrustedApproval, memberApprovals, roomApprovalMode, roomMembe
 import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, delegatedRunApprovalMode, levelChangeVerdict } from "./auto-approve.ts";
 import { CommandAllowlistStore, commandAllowlistCandidate } from "./command-allowlist.ts";
 import { createTurnApprovalRoutes } from "./routes/turn-approvals.ts";
+import { createContextRoutes } from "./routes/context.ts";
 import type { CommandAllowlistCandidate, CommandAllowlistResponse } from "../shared/command-allowlist.ts";
 import { updateClaudeCli } from "./claude-update.ts";
 import { configuredAccountDirectory, assertSeparateClaudeAccount, claudeAccountInfo, createClaudeAccountSchema, instanceSettingsSchema, newClaudeAccount } from "./claude-accounts.ts";
@@ -2980,6 +2982,10 @@ const directTurnBots = new Map<string, BotRecord>();
  * books them next to its token usage: stable bytes ride the cacheable
  * prefix, volatile bytes are the part that legitimately changes. */
 const turnPromptBytes = new Map<string, PromptBytes>();
+/** The last turn's system prompt by section, by thread, for "What is in it"
+ * (SV-07, server/context-breakdown.ts). In memory: unknown after a restart
+ * until the conversation's next turn. */
+const lastPromptSections = new Map<string, Array<{ id: string; bytes: number }>>();
 let providerFleetReloading = false;
 const turnResources = new TurnResources();
 const sharedComputerControl = new SharedComputerControl(turnResources, () => store.bots.some(bot => botComputerControlSnapshot(bot.id).held));
@@ -9083,6 +9089,38 @@ ROUTES.push(createTurnApprovalRoutes({
     return outcome;
   },
 }));
+// "What is in it" and Fresh thread (SV-07).
+ROUTES.push(createContextRoutes({
+  conversation: (threadId) => {
+    const bot = store.botByThread(threadId);
+    const task = bot ? store.taskByThread(bot.id, threadId) : undefined;
+    const room = bot ? undefined : store.groupByThread(threadId);
+    if (!task && !room) return null;
+    return {
+      ...(bot ? { botId: bot.id } : {}),
+      title: task?.title ?? room?.tasks?.find((entry) => entry.threadId === threadId)?.title ?? room?.name ?? "",
+      ...(task?.projectId ? { projectId: task.projectId } : {}),
+      messages: store.activePath(threadId),
+      sections: lastPromptSections.get(threadId),
+      // The same reading the meter shows.
+      measured: task?.usage?.context,
+    };
+  },
+  refusal: cloudThreadRefusal,
+  summarize: async (threadId) => {
+    const bot = store.botByThread(threadId)!;
+    const history = directContext(bot, threadId, store.activePath(threadId)).filter((entry) => entry.text);
+    const instance = registry.get((store.taskByThread(bot.id, threadId)?.modelSelection ?? bot.modelSelection).instanceId);
+    return draftSummary(history, { signal: AbortSignal.timeout(30_000), generateText: instance?.generateText?.bind(instance) });
+  },
+  openThread: (auth, botId, title, projectId) => {
+    const task = store.createTask(botId, title, true, projectId);
+    // Who opened it decides who may answer its cards on a shared workspace.
+    if (task && auth.kind === "session") threadStarters.set(task.threadId, actorKey(auth));
+    return task?.threadId ?? null;
+  },
+  append: (threadId, message) => { store.appendMessage(threadId, message); },
+}));
 ROUTES.push(createTurnChangesRoutes({
   folderStatus: (threadId) => {
     const project = threadProjectFolder(threadId);
@@ -10532,6 +10570,7 @@ function directContext(bot: BotRecord, threadId: string, messages: Message[]): C
   return messages.filter(isContextMessage).map(m => ({
     id: m.id, role: m.role === "user" ? "user" : "assistant",
     text: m.kind === "compaction" ? ""
+      : m.carriedFrom ? carriedSummaryText(m.carriedFrom.title, m.text ?? "")
       : m.roomRequest?.phase === "result" ? teammateReportContext(m.roomRequest.id, bot.id)
         : m.kind === "digest" && m.digest ? digestPromptLine(m.digest, m.from?.name ?? bot.name)
           : m.peerAsk ? peerLineText(m.peerAsk.name, m.text ?? "", "delivered")
@@ -10608,10 +10647,11 @@ async function compactConversation(input: {
       if (manual) throw new Error("the conversation changed during summarization — please retry");
       return;
     }
+    const tokensBefore = measurement?.tokens ?? Math.ceil(bytes / 4);
     store.appendMessage(threadId, {
       role: "bot", kind: "compaction",
-      compaction: { summary, firstKeptId: fold.firstKeptId, foldedThroughId,
-        tokensBefore: measurement?.tokens ?? Math.ceil(bytes / 4), by: manual ? "person" : "harness" },
+      compaction: { summary, firstKeptId: fold.firstKeptId, foldedThroughId, tokensBefore,
+        tokensAfter: compactedTokens(tokensBefore, fold.folded, summary), ...(window ? { window } : {}), by: manual ? "person" : "harness" },
     }, { kind: "compaction.append", key: `${threadId}:${messages.at(-1)?.id}:${fold.firstKeptId}` });
   } finally {
     if (compactionControllers.get(threadId)?.generation === generation) compactionControllers.delete(threadId);
@@ -13369,6 +13409,7 @@ async function startTurn(
       // never in the frozen prefix (K-11, KS8).
       const memoryChange = pendingPinnedChange(pinnedCore);
       turnPromptBytes.set(threadId, { stable: Buffer.byteLength(prompt.stable), volatile: Buffer.byteLength(prompt.volatile) });
+      lastPromptSections.set(threadId, prompt.sections.map(({ id, bytes }) => ({ id, bytes })));
       // Automatic recall rides in front of THIS turn's message, never in the
       // system prompt: the volatile half is re-sent whole whenever any part of
       // it changes, and recall changes nearly every turn.

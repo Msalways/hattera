@@ -1,6 +1,7 @@
 import { ClipboardList, Layers } from "lucide-react";
 
 import { t } from "@/lib/i18n";
+import { windowPercentText } from "@/lib/usage";
 import type { Message } from "@/state/store";
 import { QUIET_LINE } from "./EventLine";
 
@@ -33,6 +34,16 @@ export function DigestChip({ message }: { message: Message }) {
   );
 }
 
+/** "Compacted: 62% to 18%. Pepper kept a summary." when the record knows
+ * the window (SV-07); the plain line for records written before it did. */
+export function compactionLabel(record: NonNullable<Message["compaction"]>, botName?: string): string {
+  if (record.window && record.tokensAfter !== undefined) {
+    const shares = { before: windowPercentText(record.tokensBefore, record.window), after: windowPercentText(record.tokensAfter, record.window) };
+    return botName ? t("eventLine.compactedShare", { ...shares, name: botName }) : t("chat.compactionShare", shares);
+  }
+  return botName ? t("eventLine.compacted", { name: botName }) : t("chat.compactionTitle");
+}
+
 /** Context changes are visible even when ordinary tool chips are hidden:
  * one quiet line (UI-13) that opens to the summary the bot kept. */
 export function CompactionChip({ message, botName }: { message: Message; botName?: string }) {
@@ -41,7 +52,7 @@ export function CompactionChip({ message, botName }: { message: Message; botName
     <details className="group/event w-full max-w-[600px] text-[13px]" data-testid="compaction-chip">
       <summary className={QUIET_LINE}>
         <Layers size={13} aria-hidden="true" className="shrink-0" />
-        <span className="min-w-0">{botName ? t("eventLine.compacted", { name: botName }) : t("chat.compactionTitle")}</span>
+        <span className="min-w-0">{compactionLabel(message.compaction, botName)}</span>
       </summary>
       <div className="mb-1.5 ms-8 mt-1 text-[12px] text-ink-secondary">
         <p>{t("chat.compactionHint")}</p>
