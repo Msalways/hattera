@@ -10,7 +10,9 @@
 //       its parent, the parent's proof by (a) or (b). A parent run that is
 //       still going is waited for; a red or missing one never counts.
 // A run counts only when its `CI` job passed AND every vitest job ran and
-// passed, so a docs-only or version-only run (vitest skipped) is no proof.
+// passed, so a docs-only or version-only run (vitest skipped) is no proof,
+// and neither is a stacked PR's changed-only run (its vitest jobs are named
+// "changed only"; only pull_request runs can be one, and those are not read).
 //
 // Main keeps at most one CI run going and one waiting, and each merge
 // replaces the waiting one, so the release commit's own push run can be
@@ -37,13 +39,16 @@ export const MAX_WAIT_MS = 170 * 60_000;
 /** @typedef {{ id: number, event: string, status: string, head_branch: string, head_sha?: string, created_at: string, run_attempt?: number, head_commit?: { tree_id?: string } | null }} Run */
 
 const isVitestJob = (job) => job.name === "vitest" || job.name.startsWith("vitest (");
+/** ci.yml names a stacked PR's changed-only vitest shards ", changed only)" at the end. */
+const isFullVitestJob = (job) => !job.name.endsWith(", changed only)");
 /** A job that never started a step never got a runner: GitHub gave up acquiring one. */
 const neverStarted = (job) => !(job.steps ?? []).some((step) => step.conclusion != null || step.status === "in_progress");
 
 /**
  * What one finished CI run proves.
  * - "green": the gate passed and every vitest job ran and passed.
- * - "scoped": the gate passed but vitest did not run (docs- or version-only).
+ * - "scoped": the gate passed but vitest did not run (docs- or version-only),
+ *   or ran only a stacked PR's related tests.
  * - "runner-lost": the gate failed, and every other failed job never started.
  * - "red": the gate failed for any other reason.
  * - anything else: the gate's own conclusion, or "no gate job".
@@ -54,7 +59,7 @@ export function judgeRun(jobs) {
   if (!gate) return "no gate job";
   if (gate.conclusion === "success") {
     const vitest = jobs.filter(isVitestJob);
-    return vitest.length > 0 && vitest.every((job) => job.conclusion === "success") ? "green" : "scoped";
+    return vitest.length > 0 && vitest.every((job) => job.conclusion === "success" && isFullVitestJob(job)) ? "green" : "scoped";
   }
   if (gate.conclusion === "failure") {
     const failed = jobs.filter((job) => job !== gate && !["success", "skipped", "neutral"].includes(job.conclusion ?? ""));

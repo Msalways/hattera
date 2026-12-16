@@ -1,4 +1,4 @@
-// CI runs the suite as four shards per platform, one file at a time, so the
+// CI runs the suite as eight shards per platform, one file at a time, so the
 // slowest shard sets how long every PR waits. These pin that the configured
 // sequencer splits by recorded seconds, still runs every file exactly once,
 // and that its weights stay keyed to files that exist.
@@ -21,8 +21,8 @@ const keyOf = (spec: TestSpecification) => weightKey(ROOT, spec.moduleId);
 // charged exactly as the sequencer charges it, unlisted e2e files included
 const seconds = (file: string) => planShards([file], WEIGHTS, 1).loads[0];
 
-function context(index: number, count: number, log: (line: string) => void = () => {}) {
-  return { config: { root: ROOT, shard: { index, count } }, logger: { log } } as unknown as Vitest;
+function context(index: number, count: number, log: (line: string) => void = () => {}, related?: string[]) {
+  return { config: { root: ROOT, shard: { index, count }, related }, logger: { log } } as unknown as Vitest;
 }
 
 async function split(Sequencer: TestSequencerConstructor, files: readonly string[], count: number) {
@@ -40,14 +40,14 @@ afterEach(() => {
 describe("vitest shard balance", () => {
   it("gives no CI shard much more recorded time than the others", async () => {
     const Sequencer = viteConfig.test?.sequence?.sequencer ?? BaseSequencer;
-    const loads = (await split(Sequencer, FILES, 4)).map((shard) => shard.reduce((sum, file) => sum + seconds(file), 0));
+    const loads = (await split(Sequencer, FILES, 8)).map((shard) => shard.reduce((sum, file) => sum + seconds(file), 0));
     const mean = loads.reduce((sum, load) => sum + load, 0) / loads.length;
     // equal file counts put three of the four slowest e2e files in one shard: ~1.4x the mean
     expect(Math.max(...loads) / mean, `recorded seconds per shard: ${loads.join(", ")}`).toBeLessThan(1.05);
   });
 
-  it("runs every test file in exactly one shard for one to six shards", async () => {
-    for (let count = 1; count <= 6; count++) {
+  it("runs every test file in exactly one shard for one to eight shards", async () => {
+    for (let count = 1; count <= 8; count++) {
       const shards = await split(DurationSequencer, FILES, count);
       expect(shards.flat().sort(), `${count} shards`).toEqual(FILES);
     }
@@ -55,7 +55,7 @@ describe("vitest shard balance", () => {
 
   it("never puts two of the slowest files in one shard while a shard is free", async () => {
     const slowest = Object.entries(WEIGHTS).sort(([, a], [, b]) => b - a).map(([file]) => file);
-    for (let count = 2; count <= 6; count++) {
+    for (let count = 2; count <= 8; count++) {
       const shards = await split(DurationSequencer, FILES, count);
       const owners = slowest.slice(0, count).map((file) => shards.findIndex((shard) => shard.includes(file)));
       expect(new Set(owners).size, `${count} shards: ${slowest.slice(0, count).join(", ")}`).toBe(count);
@@ -64,8 +64,8 @@ describe("vitest shard balance", () => {
 
   it("plans the same split whatever order the files arrive in", () => {
     const shuffled = [...FILES].reverse();
-    const forward = planShards(FILES, WEIGHTS, 4).shardOf;
-    const backward = planShards(shuffled, WEIGHTS, 4).shardOf;
+    const forward = planShards(FILES, WEIGHTS, 8).shardOf;
+    const backward = planShards(shuffled, WEIGHTS, 8).shardOf;
     expect(shuffled.map((file) => forward[FILES.indexOf(file)])).toEqual(backward);
   });
 
@@ -98,6 +98,14 @@ describe("vitest shard balance", () => {
     const elsewhere = FILES.map((file) => ({ moduleId: path.join(ROOT, "..", "elsewhere", file) }) as TestSpecification);
     await new DurationSequencer(context(1, 4, (line) => lines.push(line))).shard(elsewhere);
     expect(lines[1]).toMatch(/^::warning title=duration-sequencer::Only 0 of \d+ weighted test files were found/);
+  });
+
+  it("names a stacked PR's related subset and does not call its absent files a path mismatch", async () => {
+    vi.stubEnv("GITHUB_ACTIONS", "true");
+    const lines: string[] = [];
+    const subset = FILES.slice(0, 3);
+    await new DurationSequencer(context(1, 8, (line) => lines.push(line), [path.join(ROOT, "server/index.ts")])).shard(specs(subset));
+    expect(lines).toEqual([expect.stringMatching(/^duration-sequencer: shard 1\/8 runs \d+ of 3 files related to this change, ~\d+s recorded; \d+ of \d+ weighted files found$/)]);
   });
 });
 
