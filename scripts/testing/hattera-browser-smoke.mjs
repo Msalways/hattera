@@ -11,8 +11,10 @@ const base = new URL(previewUrl);
 const screenshotRoot = resolve(process.env.OMB_E2E_ARTIFACT_DIR ? join(process.env.OMB_E2E_ARTIFACT_DIR, 'app-screenshots') : 'output/playwright');
 if (base.hostname !== '127.0.0.1') throw new Error('Only an isolated loopback preview is allowed');
 const profile = await mkdtemp(join(tmpdir(), 'hattera-ui-smoke-'));
+// --use-mock-keychain keeps this test browser off the macOS keychain (see
+// scripts/testing/cdp-browser.ts); other platforms ignore it.
 const chrome = spawn(chromePath, [
-  '--headless=new', '--disable-gpu', '--no-sandbox', '--no-first-run',
+  '--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-sandbox', '--no-first-run',
   '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank',
 ], { stdio: 'ignore', windowsHide: true });
 let socket;
@@ -395,8 +397,17 @@ try {
   await send('Emulation.setDeviceMetricsOverride', { ...pairingViewport, deviceScaleFactor: 1, mobile: pairingViewport.width < 680 });
   await evaluate('document.querySelector(".hattera-pair").scrollTop = 0');
   for (const skin of ['hattera', 'midnight', 'atelier', 'foundry', 'lagoon', 'graphite', 'linen', 'dusk', 'daylight', 'meadow']) {
-    const colors = await evaluate(`(() => {
-      document.documentElement.dataset.skin = ${JSON.stringify(skin)};
+    stage = `pairing text contrast in ${skin}`;
+    // Read the skin as it renders, not in the same task that switched it.
+    // The root crossfades the registered accent tokens for 180ms; reading
+    // computed styles before a frame has run measured a mix of skins on
+    // macOS (Hattera ink on the Graphite panel while Linen was set). Let two
+    // frames pass and the root's transitions finish, then measure.
+    const colors = await evaluate(`(async () => {
+      const root = document.documentElement;
+      root.dataset.skin = ${JSON.stringify(skin)};
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await Promise.all(root.getAnimations().map(animation => animation.finished));
       const card = document.querySelector('.hattera-pair-card');
       const field = card.querySelector('input');
       return [card.querySelector('h2'), card.querySelector('p'), card.querySelector('label')].map(element => ({
