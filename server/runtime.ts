@@ -405,7 +405,7 @@ import { createLiveSession, liveAttachUrl, LiveSessionError, type LiveBot, type 
 import { LiveCallController, LiveCallSignedOutError, type LiveSocket } from "./live-call-controller.ts";
 import { narrateTool, toUtterances } from "./tts/speech-text.ts";
 import { turnStartLogLine } from "./turn-log.ts";
-import { makeCapContinuationSubscriber } from "./turn-continuation.ts";
+import { makeCapContinuationSubscriber, turnOwedToRequester } from "./turn-continuation.ts";
 import { TurnStops, stoppedTurnOutcome } from "./turn-outcome.ts";
 import { buildRecoveryText, buildTurnContext, engineIsFresh, NATIVELY_REPLAYING_DRIVER_KINDS } from "./turn-context.ts";
 import { Handoffs, handedStateUsable, recordHanded, renderUnseen, sessionStart, unseenMessages, withUnseenMessages, type ContextMessage } from "./delta-context.ts";
@@ -10601,29 +10601,15 @@ const handoffs = new Handoffs({
 });
 
 /** Whether another bot awaits the result of the turn in flight on this
- * thread, and is handed it when the turn ends: a teammate's coordinated
- * assignment (its assigner resumes), a delegation whose requester is woken
- * or polls its receipt (a room task thread's lead too, wakeRoomThreadLead),
- * or an ask_bot caller still waiting. A one-way send hands the work over,
- * any other delegation made from a room or a group DM only lands in that
- * transcript (no one turn there is woken), and a Chief's resume answers its
- * person: each is owned like work a person started. */
+ * thread (turn-continuation.ts turnOwedToRequester, which says who does). */
 function reportsToRequester(threadId: string): boolean {
-  const watched = delegationWatch.get(threadId);
-  return Boolean(watched && (delegationReportsBack(watched) || reportsToRoomThread(threadId, watched)))
-    || [...awaitedAsks].some(ask => ask.threadId === threadId)
-    || [...roomHandoffs.nodes.values()].some(node => node.status === "running" && node.threadId === threadId && node.parentId !== undefined);
-}
-
-/** finalizeDelegationWatch's rule for who hears a delegation's end: an
- * external runtime polls its receipt, and a requester's own conversation is
- * woken with it (wakeDelegationSource). */
-function delegationReportsBack(watched: NonNullable<ReturnType<typeof delegationWatch.get>>): boolean {
-  if (watched.oneWay) return false;
-  if (watched.completionOwner === "external") return true;
-  const sourceId = watched.sourceBotId ?? (watched.sourceThreadId ? store.botByThread(watched.sourceThreadId)?.id : undefined);
-  return Boolean(sourceId && watched.sourceThreadId && !store.groupByThread(watched.sourceThreadId)
-    && store.taskByThread(sourceId, watched.sourceThreadId));
+  return turnOwedToRequester(threadId, {
+    store,
+    watch: (id) => delegationWatch.get(id),
+    awaitedAsks: () => awaitedAsks,
+    roomHandoffs: () => roomHandoffs.nodes.values(),
+    reportsToRoomThread,
+  });
 }
 
 /** The delegated run in `threadId` was started from the room task thread
