@@ -26,7 +26,11 @@ export async function launchCdpBrowser(executable: string, directory: string) {
     APPDATA: join(directory, "AppData/Roaming"), LOCALAPPDATA: join(directory, "AppData/Local"), TEMP: join(directory, "tmp"), TMP: join(directory, "tmp") };
   for (const path of [env.APPDATA!, env.LOCALAPPDATA!, env.TEMP!]) await mkdir(path, { recursive: true });
   for (const [key, value] of Object.entries(process.env)) if (["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "LANG", "LC_ALL", "TZ"].includes(key.toUpperCase())) env[key] = value;
-  const child = spawn(executable, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${directory}`, "about:blank"], { env, windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+  // --use-mock-keychain: a test browser never touches the macOS keychain. With
+  // HOME pointed at this empty profile there is no login keychain to find,
+  // and the cookie store's first use then blocked the first navigation on
+  // macOS runners (Page.navigate never committed). Elsewhere it is ignored.
+  const child = spawn(executable, ["--headless=new", "--use-mock-keychain", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${directory}`, "about:blank"], { env, windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
   let error: Error | undefined, diagnostics = "";
   child.on("error", value => { error = value; });
   child.stderr.on("data", chunk => { diagnostics = (diagnostics + chunk).slice(-4000); });
@@ -67,7 +71,17 @@ export async function launchCdpBrowser(executable: string, directory: string) {
       };
       const hit = async (expression: string, label: string) => {
         await send("Page.bringToFront");
-        const point = await wait(() => evaluate(`(() => { const item = ${expression}; if (!item || item.disabled || !item.getClientRects().length) return null; item.scrollIntoView({block:'center',inline:'center'}); const box = item.getBoundingClientRect(); const x = box.left + box.width/2, y = box.top + box.height/2; if (x < 0 || x >= innerWidth || y < 0 || y >= innerHeight || !item.contains(document.elementFromPoint(x,y))) return null; return {x,y}; })()`), label);
+        // Press only where the element has stopped moving: the same point on
+        // two consecutive reads. Content that loads in above it (a sheet's
+        // sections) can shift it between the read and the press, and the
+        // press then lands on its neighbour.
+        let last: { x: number; y: number } | null = null;
+        const point = await wait(async () => {
+          const next = await evaluate(`(() => { const item = ${expression}; if (!item || item.disabled || !item.getClientRects().length) return null; item.scrollIntoView({block:'center',inline:'center'}); const box = item.getBoundingClientRect(); const x = box.left + box.width/2, y = box.top + box.height/2; if (x < 0 || x >= innerWidth || y < 0 || y >= innerHeight || !item.contains(document.elementFromPoint(x,y))) return null; return {x,y}; })()`) as { x: number; y: number } | null;
+          const settled = next && last && next.x === last.x && next.y === last.y ? next : null;
+          last = next;
+          return settled;
+        }, label);
         await send("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", clickCount: 1 });
         await send("Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", clickCount: 1 });
       };

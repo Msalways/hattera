@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { removeTempDir } from "../testing/cleanup.ts";
+import { useTempDir } from "../testing/temp-env.ts";
 import { inReviewFolder, REVIEW_FOLDER_PREFIX, REVIEW_MAX_CHARS, reviewAnswer, reviewModel, reviewModelCost } from "./review-call.ts";
 
 const metered = (input: number, output: number) => ({ basis: "metered" as const, usdPerMTok: { input, output }, source: "provider-listed" as const });
@@ -33,15 +34,14 @@ describe("reviewModel", () => {
 
 describe("inReviewFolder and reviewAnswer", () => {
   let scratch: string;
-  const saved = process.env.TMPDIR;
+  let restoreTemp: () => void;
   beforeEach(() => {
     scratch = mkdtempSync(join(tmpdir(), "omb-review-call-test-"));
     mkdirSync(join(scratch, "tmp"));
-    process.env.TMPDIR = join(scratch, "tmp");
+    restoreTemp = useTempDir(join(scratch, "tmp"));
   });
   afterEach(async () => {
-    if (saved === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = saved;
+    restoreTemp();
     await removeTempDir(scratch);
   });
 

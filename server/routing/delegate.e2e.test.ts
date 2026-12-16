@@ -317,9 +317,10 @@ posixOnly("delegate (P1-08)", () => {
     release(lead.threadId);
     await expect.poll(async () => [(await taskOf(worker.id, a.threadId))?.busy, (await taskOf(worker.id, b.threadId))?.busy], { timeout: 20_000 }).toEqual([true, true]);
     expect(runsOf(worker.id).map((run) => run.status)).toEqual(["running", "running"]);
-    // Each engine process was started on its run's model. A run is busy
-    // before its engine reads the first prompt and dumps its launch, so wait
-    // for both launches, not only the first.
+    // Each engine process was started on its run's model. Both processes
+    // start together but write their dumps independently, and a run is busy
+    // before its engine dumps its launch, so wait for each: B's can land after A's.
+    await expect.poll(() => Boolean(dumpOf(a.threadId)?.argv && dumpOf(b.threadId)?.argv), { timeout: 15_000 }).toBe(true);
     const modelArg = (argv: string[] | undefined) => argv?.[argv.indexOf("--model") + 1];
     await expect.poll(() => [modelArg(dumpOf(a.threadId)?.argv), modelArg(dumpOf(b.threadId)?.argv)], { timeout: 15_000 }).toEqual([modelA, modelB]);
 

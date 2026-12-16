@@ -60,7 +60,12 @@ it("three isolated application processes share existing groups, continue without
     const lineCount = readFileSync(join(homes[0]!, "collaboration", `${shared}.jsonl`), "utf8").split("\n").length;
     await api(1, `/api/groups/${groups[1]!.id}/messages`, { text: "Blocked after removal", sendId: "peer-fixture-removed" });
     await expect.poll(async () => (await api(1, "/api/collaboration")).groups[0]?.error, { timeout: 20_000 }).toMatch(/not accepted/);
-    expect(readFileSync(join(homes[0]!, "collaboration", `${shared}.jsonl`), "utf8").split("\n")).toHaveLength(lineCount);
+    // Nothing Bob sends after his removal is accepted. Chris is still a
+    // member, so a record of his may still land after the revoke; the log is
+    // checked for Bob's records, not for a fixed length.
+    const afterRevoke = readFileSync(join(homes[0]!, "collaboration", `${shared}.jsonl`), "utf8").split("\n").slice(lineCount - 1).filter(Boolean)
+      .map((line) => JSON.parse(line) as { grantId?: string; payload?: { text?: string } });
+    expect(afterRevoke.filter((record) => record.grantId === bob.grantId || record.payload?.text === "Blocked after removal")).toEqual([]);
     const denied = await fetch(urls[0] + "/api/collaboration", { headers: { "x-forwarded-for": "100.65.0.2" } }); expect([401, 403]).toContain(denied.status);
     const forged = await fetch(urls[0] + "/api/collaboration/peer", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ groupId: shared }) }); expect(forged.status).toBe(403);
     expect(JSON.stringify(await api(0, "/api/collaboration"))).not.toContain(invitation);

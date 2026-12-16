@@ -11,8 +11,10 @@ const base = new URL(previewUrl);
 const screenshotRoot = resolve(process.env.OMB_E2E_ARTIFACT_DIR ? join(process.env.OMB_E2E_ARTIFACT_DIR, 'app-screenshots') : 'output/playwright');
 if (base.hostname !== '127.0.0.1') throw new Error('Only an isolated loopback preview is allowed');
 const profile = await mkdtemp(join(tmpdir(), 'hattera-ui-smoke-'));
+// --use-mock-keychain keeps this test browser off the macOS keychain (see
+// scripts/testing/cdp-browser.ts); other platforms ignore it.
 const chrome = spawn(chromePath, [
-  '--headless=new', '--disable-gpu', '--no-sandbox', '--no-first-run',
+  '--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-sandbox', '--no-first-run',
   '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank',
 ], { stdio: 'ignore', windowsHide: true });
 let socket;
@@ -110,7 +112,14 @@ try {
     return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
   };
   if (contrastOf(modelColors) < 4.5) throw new Error(`OpenCode model text is unreadable: ${JSON.stringify(modelColors)}`);
-  const providerColors = await evaluate('(() => { const button = document.querySelector("[data-simple-provider=opencodeGo]"); return { text: getComputedStyle(button).color, background: getComputedStyle(button).backgroundColor }; })()');
+  // The colours below are the selected row's: measure once the row says it
+  // is the one being browsed, not while the click is still being applied.
+  await until(() => evaluate('document.querySelector("[data-simple-provider=opencodeGo]")?.getAttribute("aria-pressed") === "true"'), 10_000, 'OpenCode provider selection');
+  // Report what was measured, not only the colours: which rows match, whether
+  // the measured one is pressed, and the classes it carries.
+  const providerState = () => evaluate('(() => { const rows = [...document.querySelectorAll("[data-simple-provider=opencodeGo]")]; const button = rows[0]; return { rows: rows.length, pressed: button.getAttribute("aria-pressed"), className: button.className, text: getComputedStyle(button).color, background: getComputedStyle(button).backgroundColor }; })()');
+  let providerColors = await providerState();
+  for (let i = 0; i < 10 && contrastOf(providerColors) < 4.5; i++) { await pause(500); providerColors = await providerState(); }
   if (contrastOf(providerColors) < 4.5) throw new Error(`Selected OpenCode provider is unreadable: ${JSON.stringify(providerColors)}`);
   await mkdir(screenshotRoot, { recursive: true });
   const pickerScreenshot = join(screenshotRoot, 'hattera-opencode-picker.png');
@@ -226,7 +235,14 @@ try {
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   await evaluate(`document.querySelector(${JSON.stringify('button[aria-label="Close settings"]')}).click()`);
   await until(() => evaluate('!document.querySelector("[role=dialog] [data-settings-page=ai]")'), 10_000, 'Settings closure');
+  // The header button opens the right panel on the tab it last showed
+  // (Details, Library, Computer; UI-11). The browser is the Computer tab's
+  // Browser view.
   await evaluate('document.querySelector("button[data-tour=computer]").click()');
+  await until(() => evaluate('!!document.querySelector("[data-panel-tab=computer]")'), 10_000, 'right panel');
+  await evaluate('document.querySelector("[data-panel-tab=computer]").click()');
+  await until(() => evaluate('!!document.querySelector("[data-tour=computer-browser]")'), 10_000, 'Computer tab');
+  await evaluate('document.querySelector("[data-tour=computer-browser]").click()');
   await until(() => evaluate('!!document.querySelector("input[aria-label^=Browser]") || document.body.innerText.includes("Browser engine not installed")'), 20_000, 'browser panel');
   const installedError = await evaluate('document.body.innerText.includes("Browser engine not installed")');
   if (installedError) throw new Error('Browser panel still reports that the engine is not installed');
@@ -355,21 +371,43 @@ try {
   for (const [width, height] of [[1280, 600], [640, 360], [390, 360]]) {
     await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 680 });
     await evaluate('document.querySelector(".hattera-pair").scrollTop = 0');
-    await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: width / 2, y: height / 2, deltaX: 0, deltaY: 2000 });
-    await until(() => evaluate(`(() => {
+    // Scroll the way a person does, with the wheel. One wheel event sent
+    // right after the resize can land before the new layout settles and be
+    // lost, so scroll again on each check: the controls still have to come
+    // into view by scrolling, within the viewport and without overflow.
+    const reachable = `(() => {
       const page = document.querySelector('.hattera-pair');
       return page.clientHeight <= innerHeight && page.scrollWidth <= innerWidth
         && ['#pair-code', '.hattera-pair-card button[type="submit"]'].every(selector => {
           const box = document.querySelector(selector).getBoundingClientRect();
           return box.height > 0 && box.top >= 0 && box.bottom <= innerHeight;
         });
-    })()`), 10_000, `pairing controls reachable at ${width}x${height}`);
+    })()`;
+    try {
+      await until(async () => {
+        if (await evaluate(reachable)) return true;
+        await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: width / 2, y: height / 2, deltaX: 0, deltaY: 2000 });
+        return false;
+      }, 10_000, `pairing controls reachable at ${width}x${height}`);
+    } catch (error) {
+      const layout = await evaluate(`(() => { const page = document.querySelector('.hattera-pair'); const box = (selector) => { const rect = document.querySelector(selector)?.getBoundingClientRect(); return rect && { top: rect.top, bottom: rect.bottom, height: rect.height }; }; return { innerWidth, innerHeight, scrollTop: page.scrollTop, scrollHeight: page.scrollHeight, clientHeight: page.clientHeight, scrollWidth: page.scrollWidth, code: box('#pair-code'), submit: box('.hattera-pair-card button[type="submit"]') }; })()`);
+      throw new Error(`${error.message}\nPairing layout: ${JSON.stringify(layout)}`, { cause: error });
+    }
   }
   await send('Emulation.setDeviceMetricsOverride', { ...pairingViewport, deviceScaleFactor: 1, mobile: pairingViewport.width < 680 });
   await evaluate('document.querySelector(".hattera-pair").scrollTop = 0');
   for (const skin of ['hattera', 'midnight', 'atelier', 'foundry', 'lagoon', 'graphite', 'linen', 'dusk', 'daylight', 'meadow']) {
-    const colors = await evaluate(`(() => {
-      document.documentElement.dataset.skin = ${JSON.stringify(skin)};
+    stage = `pairing text contrast in ${skin}`;
+    // Read the skin as it renders, not in the same task that switched it.
+    // The root crossfades the registered accent tokens for 180ms; reading
+    // computed styles before a frame has run measured a mix of skins on
+    // macOS (Hattera ink on the Graphite panel while Linen was set). Let two
+    // frames pass and the root's transitions finish, then measure.
+    const colors = await evaluate(`(async () => {
+      const root = document.documentElement;
+      root.dataset.skin = ${JSON.stringify(skin)};
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await Promise.all(root.getAnimations().map(animation => animation.finished));
       const card = document.querySelector('.hattera-pair-card');
       const field = card.querySelector('input');
       return [card.querySelector('h2'), card.querySelector('p'), card.querySelector('label')].map(element => ({
@@ -396,7 +434,10 @@ try {
   const pairShot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   await writeFile(pairScreenshot, Buffer.from(pairShot.data, 'base64'));
   await evaluate('Array.from(document.querySelectorAll("form button[type=submit]")).find(button => button.textContent?.trim() === "Connect").click()');
-  await until(() => evaluate('location.pathname === "/" && !!document.querySelector("textarea[aria-label^=Message]")'), 20_000, 'paired remote chat');
+  // Pairing leaves /pair for the app; its router then writes the chat it
+  // opened (/bot/<id>/thread/<id>) into the address bar, so any path off
+  // /pair with the composer shown is the paired chat.
+  await until(() => evaluate('!location.pathname.startsWith("/pair") && !!document.querySelector("textarea[aria-label^=Message]")'), 20_000, 'paired remote chat');
   await evaluate('Array.from(document.querySelectorAll("[data-sidebar] button[aria-haspopup=menu]")).at(-1).click()');
   await until(() => evaluate('!!document.querySelector("[data-menu-key=settings]")'), 10_000, 'paired Settings menu');
   await evaluate('document.querySelector("[data-menu-key=settings]").click()');
@@ -459,12 +500,13 @@ try {
     const feedback = await evaluate('document.querySelector("[data-engine-card=cline] [data-engine-runtime-removal]")?.innerText');
     throw new Error(`Uninstall did not remove software and preserve the account: ${JSON.stringify(afterRemoval)}; feedback: ${feedback}`);
   }
+  // Settings is a route (?settings=<section>, src/lib/router/routes.ts), so
+  // the reload reopens it where it was. Opening it again from the menu would
+  // toggle it closed.
+  if (!(await evaluate('new URLSearchParams(location.search).has("settings")'))) throw new Error('Open Settings is missing from the address bar');
   await send('Page.reload');
   await until(() => evaluate('!!document.querySelector("[data-sidebar] button[aria-haspopup=menu]")'), 15_000, 'chat after reload');
-  await evaluate('Array.from(document.querySelectorAll("[data-sidebar] button[aria-haspopup=menu]")).at(-1).click()');
-  await until(() => evaluate('!!document.querySelector("[data-menu-key=settings]")'), 10_000, 'Settings menu after reload');
-  await evaluate('document.querySelector("[data-menu-key=settings]").click()');
-  await until(() => evaluate('!!document.querySelector("[data-settings-page=ai]")'), 10_000, 'Settings after reload');
+  await until(() => evaluate('!!document.querySelector("[role=dialog] [data-settings-page=ai]")'), 10_000, 'Settings after reload');
   await evaluate('document.querySelector("[data-settings-page=ai]").click()');
   await until(() => evaluate('!!document.querySelector("[data-engine-card=cline]")'), 15_000, 'provider card after reload');
   if (!await evaluate('document.querySelector("[data-engine-card=cline]").innerText.includes("Removed")')) throw new Error('Removed state was lost on reload');
@@ -506,11 +548,15 @@ try {
   const sharingGroup = (await sharingResponse.json()).group;
   await until(() => evaluate(`!!document.querySelector('[data-sidebar-group-row="${sharingGroup.id}"]')`), 10_000, 'shared group in existing sidebar');
   await evaluate(`document.querySelector('[data-sidebar-group-row="${sharingGroup.id}"]').click()`);
-  await until(() => evaluate('!!document.querySelector(\'button[aria-label="Share this group"]\')'), 10_000, 'group sharing control');
-  await evaluate('document.querySelector(\'button[aria-label="Share this group"]\').click()');
-  const sharingPanel = 'section[aria-label="Share this group"]';
+  // Sharing moved into the room setup sheet, which the room's name opens, and
+  // a group is a room in the UI now (6fb743d5): "Share this room".
+  await until(() => evaluate('!!document.querySelector("[data-roomhead-control=name]")'), 10_000, 'room name');
+  await evaluate('document.querySelector("[data-roomhead-control=name]").click()');
+  await until(() => evaluate('!!document.querySelector(\'button[aria-label="Share this room"]\')'), 10_000, 'group sharing control');
+  await evaluate('document.querySelector(\'button[aria-label="Share this room"]\').click()');
+  const sharingPanel = 'section[aria-label="Share this room"]';
   await until(() => evaluate(`!!document.querySelector(${JSON.stringify(`${sharingPanel} input[autocomplete=name]`)})`), 10_000, 'group sharing setup');
-  const startSharingState = await evaluate(`(() => { const panel = document.querySelector(${JSON.stringify(sharingPanel)}); const button = Array.from(panel.querySelectorAll('button')).find(item => item.textContent.trim() === 'Start sharing this group'); return { disabled: button?.disabled, history: panel.querySelector('input[type=checkbox]')?.checked, privateNotice: panel.innerText.includes('credentials') }; })()`);
+  const startSharingState = await evaluate(`(() => { const panel = document.querySelector(${JSON.stringify(sharingPanel)}); const button = Array.from(panel.querySelectorAll('button')).find(item => item.textContent.trim() === 'Start sharing this room'); return { disabled: button?.disabled, history: panel.querySelector('input[type=checkbox]')?.checked, privateNotice: panel.innerText.includes('credentials') }; })()`);
   if (!startSharingState.disabled || startSharingState.history !== false || !startSharingState.privateNotice) throw new Error(`Sharing ignored consent or network state: ${JSON.stringify(startSharingState)}`);
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await pause(300);
@@ -521,7 +567,7 @@ try {
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
   await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
   await until(() => evaluate(`!document.querySelector(${JSON.stringify(sharingPanel)})`), 10_000, 'sharing panel keyboard closure');
-  if (!(await evaluate('document.activeElement?.getAttribute("aria-label") === "Share this group"'))) throw new Error('Closing group sharing did not return keyboard focus to its trigger');
+  if (!(await evaluate('document.activeElement?.getAttribute("aria-label") === "Share this room"'))) throw new Error('Closing group sharing did not return keyboard focus to its trigger');
   console.log(JSON.stringify({ ok: true, checks: ['group-sharing-consent-network-mobile', 'independent-account-create-rename-remove', 'all-account-reporting', 'packaged-private-network-controls', 'chat-reply', 'opencode-model-picker', 'opencode-acp-reply', 'opencode-provider-card', 'minimax-setup-card', 'qwen-setup-card', 'codex-auth-choices', 'cline-browser-server-install', 'cline-browser-device-auth', 'engine-removal-sign-in-guard', 'engine-uninstall-cancel', 'engine-uninstall-reinstall-account-preserved', 'external-engine-disable-restore', 'bedrock-provider-setup', 'browser-navigation', 'browser-release', 'bot-settings-navigation', 'bot-browser-permission', 'bot-creation', 'bot-identity-edit', 'bot-memory-edit', 'bot-tool-selection', 'bot-skill-authoring', 'bot-approval-level', 'mobile-chat-layout', 'pairing-skin-contrast', 'remote-browser-pairing'], previewUrl: base.href, testPage, screenshots: [sharingScreenshot, profileScreenshot, accountScreenshot, mobileAccountScreenshot, networkScreenshot, mobileNetworkScreenshot, pickerScreenshot, providerScreenshot, miniMaxScreenshot, qwenScreenshot, codexScreenshot, codexCodeScreenshot, output, mobileScreenshot, darkPairScreenshot, pairScreenshot, clineAuthScreenshot] }));
 } catch (error) {
   throw new Error(`Browser check failed during ${stage}: ${error.message}`, { cause: error });

@@ -383,8 +383,12 @@ describe("the owner's browser sign-in", () => {
     const targets: string[] = [];
     expect(await openSignInLink(link, dataDir, { open: async (target) => {
       targets.push(target);
-      expect(statSync(target).mode & 0o777).toBe(0o600);
-      expect(statSync(join(dataDir, "browser-signin")).mode & 0o777).toBe(0o700);
+      // Windows has no POSIX permission bits (stat reports 0o666 and 0o777);
+      // there the private data folder's ACL keeps the page to its owner.
+      if (process.platform !== "win32") {
+        expect(statSync(target).mode & 0o777).toBe(0o600);
+        expect(statSync(join(dataDir, "browser-signin")).mode & 0o777).toBe(0o700);
+      }
       const page = readFileSync(target, "utf8");
       expect(page).toContain(`location.replace(${JSON.stringify(link.url)})`);
       expect(page).toContain('<meta name="referrer" content="no-referrer">');

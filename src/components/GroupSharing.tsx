@@ -36,8 +36,12 @@ export function GroupSharing({ group }: { group: Group }) {
   useEffect(() => { setOpen(false); setStatus(null); setCode(""); setInvitation(""); setError(""); }, [group.id]);
   useEffect(() => {
     if (!open) return;
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
-    document.addEventListener("keydown", escape); return () => document.removeEventListener("keydown", escape);
+    // Escape closes this panel only. It sits inside the room setup sheet,
+    // whose own document listener was registered first and would close the
+    // whole sheet (unmounting the trigger focus returns to). Handle it in the
+    // capture phase and mark it handled: the sheet then stays open.
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); close(); } };
+    document.addEventListener("keydown", escape, true); return () => document.removeEventListener("keydown", escape, true);
   }, [open, close]);
   const act = async (action: string, body: unknown) => {
     setBusy(true); setError("");

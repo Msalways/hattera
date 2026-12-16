@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
 import type { ChildProcess } from "node:child_process";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -109,7 +110,19 @@ describe("default VPS command runner", () => {
     const master = realSpawn(process.execPath, ["-e", idle], { detached: true, stdio: "ignore" });
     const masterClosed = new Promise<void>((resolve) => master.once("close", () => resolve()));
     let helper = 0;
-    const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    // Once Docker dies its helper is reparented, and on Linux a reaped-later
+    // helper lingers as a zombie: kill(pid, 0) still finds it, though it can
+    // no longer run. killCliTree counts such a zombie as stopped (see the
+    // /proc scan in procs.ts), so this check reads the same state it does.
+    const alive = (pid: number) => {
+      try { process.kill(pid, 0); } catch { return false; }
+      if (process.platform !== "linux") return true;
+      try {
+        const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+        const state = stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/)[0];
+        return state !== "Z" && state !== "X";
+      } catch { return false; }
+    };
     const result = defaultRunner(["info"], { timeoutMs: failure === "timeout" ? 1_000 : 20_000 });
     const rejected = expect(result).rejects.toThrow(failure === "timeout" ? "command timed out" : "stdin failed");
     try {

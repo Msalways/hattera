@@ -31,6 +31,10 @@ for (const name of process.argv.slice(2).length ? process.argv.slice(2) : Object
   const instance = (await api("GET", "/api/instances")).instances.find(row => row.instanceId === id);
   assert(instance?.authentication, `${id}: missing in-app sign-in`);
   assert.equal(instance.snapshot.authenticated, false, `${id}: not an empty credential home`);
+  // A "browser" sign-in (Antigravity's Google account) ends in a callback URL
+  // the person pastes back; the provider has no status to poll, and the
+  // server answers 404 for one. The other methods are polled while waiting.
+  const pollable = instance.authentication.method !== "browser";
   for (let attempt = 1; attempt <= 2; attempt++) {
     const { auth } = await api("POST", `/api/instances/${id}/auth/start`, provider.method ? { method: provider.method } : {});
     try {
@@ -44,13 +48,17 @@ for (const name of process.argv.slice(2).length ? process.argv.slice(2) : Object
       }
       // A missing desktop browser launcher must not crash a headless login.
       await new Promise(resolve => setTimeout(resolve, 6000));
-      const status = await api("GET", `/api/instances/${id}/auth/status?flowId=${encodeURIComponent(auth.flowId)}`);
-      assert.equal(status.auth.phase, "waiting", `${id}: login died after publishing its challenge`);
+      if (pollable) {
+        const status = await api("GET", `/api/instances/${id}/auth/status?flowId=${encodeURIComponent(auth.flowId)}`);
+        assert.equal(status.auth.phase, "waiting", `${id}: login died after publishing its challenge`);
+      }
     } finally {
       await api("POST", `/api/instances/${id}/auth/cancel`, { flowId: auth.flowId });
     }
-    const status = await api("GET", `/api/instances/${id}/auth/status?flowId=${encodeURIComponent(auth.flowId)}`);
-    assert.equal(status.auth.phase, "cancelled");
+    if (pollable) {
+      const status = await api("GET", `/api/instances/${id}/auth/status?flowId=${encodeURIComponent(auth.flowId)}`);
+      assert.equal(status.auth.phase, "cancelled");
+    }
     console.log(`PASS ${name}: real challenge, wait, cancel (attempt ${attempt})`);
   }
   const after = (await api("GET", "/api/instances")).instances.find(row => row.instanceId === id);
