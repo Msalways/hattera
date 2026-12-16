@@ -11,6 +11,7 @@ import {
   ROOM_THREAD_KINDS,
   RUN_STATUSES,
   WRITER_CLASSES,
+  OUTPUT_SCHEMAS,
   POOL_RULE_AUTH,
   POOL_RULE_PRICE_BASES,
   POOL_RULE_PRICE_SOURCES,
@@ -45,6 +46,7 @@ import {
   type ReportSuccess,
   type RolePolicy,
   type RolesPatch,
+  type RoleVersionsResponse,
   type RolesResponse,
   type RoomDiscussionState,
   type RoomOverridesResponse,
@@ -186,7 +188,10 @@ const leadSelectionView: z.ZodType<LeadSelectionView> = z.object({
 const rolePolicy: z.ZodType<RolePolicy> = z.object({
   roleId: z.string(),
   defaultTier: z.string(),
+  version: z.number(),
   writerClass: z.enum(WRITER_CLASSES),
+  mayDelegate: z.boolean(),
+  outputSchema: z.enum(OUTPUT_SCHEMAS),
   allowedTiers: z.array(z.string()),
   highRiskTiers: z.array(z.string()),
   diversity: z.array(z.object({ differentFrom: z.string(), level: z.enum(["vendor", "account", "model"]), required: z.boolean() })),
@@ -195,6 +200,18 @@ const rolePolicy: z.ZodType<RolePolicy> = z.object({
   botsSource: z.enum(["owner", "default", "none"]),
   source: z.enum(["seed", "owner"]),
   updatedAt: z.number(),
+});
+const roleVersions: z.ZodType<RoleVersionsResponse> = z.object({
+  roleId: z.string(),
+  versions: z.array(z.object({
+    roleId: z.string(),
+    version: z.number(),
+    writerClass: z.enum(WRITER_CLASSES),
+    mayDelegate: z.boolean(),
+    outputSchema: z.enum(OUTPUT_SCHEMAS),
+    createdAt: z.number(),
+    createdBy: z.enum(["seed", "owner"]),
+  })),
 });
 const roles: z.ZodType<RolesResponse> = z.object({
   tiers: z.array(z.string()),
@@ -371,6 +388,7 @@ export const routingRoutes = {
   checkPoolAuth: route<AuthCheckRequest>()("POST", "/api/routing/pool/auth-check", authCheck),
   roles: route()("GET", "/api/routing/roles", roles),
   patchRoles: route<RolesPatch>()("PATCH", "/api/routing/roles", roles),
+  roleVersions: route()("GET", "/api/routing/roles/:roleId/versions", roleVersions),
   runs: route<undefined, RunsQuery>()("GET", "/api/routing/runs", runs),
   report: route<undefined, ReportQuery>()("GET", "/api/routing/report", report),
   roomOverrides: route()("GET", "/api/routing/rooms/:threadId/overrides", overrides),

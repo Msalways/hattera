@@ -6,6 +6,12 @@
 // Every status change writes one append-only run_transitions row in the same
 // transaction. A boot pass marks runs an earlier boot left unfinished as
 // interrupted (reason restart).
+//
+// A run with a role records the role's definition version it starts with
+// (P2-16, role_definitions), read in the same transaction as the insert, so
+// an edit of the role applies from the next run. A redo (retryWith) keeps
+// the version of the run it redoes: it is the same work on another
+// selection.
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
@@ -78,6 +84,9 @@ export interface Run {
   kind: RunKind;
   botId: string | null;
   roleId: string | null;
+  /** The role definition version the run started with (P2-16); null
+   * without a role. */
+  roleVersion: number | null;
   threadId: string | null;
   sessionKey: string | null;
   principalId: string;
@@ -178,6 +187,7 @@ export interface RunRow {
   kind: RunKind;
   bot_id: string | null;
   role_id: string | null;
+  role_version: number | null;
   thread_id: string | null;
   session_key: string | null;
   principal_id: string;
@@ -215,6 +225,7 @@ export function toRun(row: RunRow): Run {
     kind: row.kind,
     botId: row.bot_id,
     roleId: row.role_id,
+    roleVersion: row.role_version === null ? null : Number(row.role_version),
     threadId: row.thread_id,
     sessionKey: row.session_key,
     principalId: row.principal_id,
@@ -281,13 +292,20 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     return rows.length ? rows.map((row) => row.principal) : null;
   }
 
+  /** The role's current definition version; null for a role id with no
+   * definition (a run may name a role the owner has not defined). */
+  function currentRoleVersion(roleId: string): number | null {
+    const found = db.prepare("SELECT max(version) AS version FROM role_definitions WHERE role_id = ?").get(roleId) as { version: number | null };
+    return found.version === null ? null : Number(found.version);
+  }
+
   function liveOnSession(sessionKey: string): Run | null {
     const row = db.prepare(`SELECT * FROM runs WHERE session_key = ? AND status IN (${UNFINISHED_SQL}) ORDER BY created_at, id LIMIT 1`)
       .get(sessionKey) as RunRow | undefined;
     return row ? toRun(row) : null;
   }
 
-  function insert(input: NewRun, previousRunId: string | null, rootOverride?: string): Run {
+  function insert(input: NewRun, previousRunId: string | null, rootOverride?: string, keptRoleVersion?: number | null): Run {
     const requested = freeze(input.requested);
     if (input.ownSession && input.sessionKey !== undefined) throw new Error("A run on its own session takes no other session key.");
     return inTransaction(db, () => {
@@ -303,12 +321,14 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       if (audience && (audience.length === 0 || audience.some((principal) => typeof principal !== "string" || !principal))) {
         throw new Error("A run's audience names at least one principal.");
       }
+      const roleId = input.roleId ?? null;
+      const roleVersion = roleId === null ? null : keptRoleVersion !== undefined ? keptRoleVersion : currentRoleVersion(roleId);
       db.prepare(`INSERT INTO runs (
-        id, parent_run_id, root_run_id, previous_run_id, kind, bot_id, role_id, thread_id, session_key,
+        id, parent_run_id, root_run_id, previous_run_id, kind, bot_id, role_id, role_version, thread_id, session_key,
         principal_id, place_id, requested_json, route_decision_id, selection_source, actual_source,
         status, boot_id, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?)`).run(
-        id, parent?.id ?? null, rootRunId, previousRunId, input.kind, input.botId ?? null, input.roleId ?? null,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?)`).run(
+        id, parent?.id ?? null, rootRunId, previousRunId, input.kind, input.botId ?? null, roleId, roleVersion,
         input.threadId ?? null, sessionKey, OWNER_PRINCIPAL, HOST_PLACE, JSON.stringify(requested),
         input.routeDecisionId ?? null, input.selectionSource, bootId, at, at,
       );
@@ -427,7 +447,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
           ...(ownSession ? { ownSession: true } : {}),
           ...(next.routeDecisionId ? { routeDecisionId: next.routeDecisionId } : {}),
           ...(next.reason ? { reason: next.reason } : {}),
-        }, previous.id, previous.rootRunId);
+        }, previous.id, previous.rootRunId, previous.roleVersion);
       });
     },
     audience: audienceOf,

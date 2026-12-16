@@ -426,16 +426,38 @@ export interface RoleRequirements {
 
 /** The routing part of a role (phase 1): tiers, never a model. Tiers are the
  * pool's own labels. */
-/** What a role's runs do to code (P2-23; P2-16 makes it versioned):
- * `writer` changes it, `reader` only reads it, `none` does no code work. A
- * writer run goes only to an engine with per-call enforcement. */
+/** What a role's runs do to code (P2-23; versioned by P2-16): `writer`
+ * changes it, `reader` only reads it, `none` does no code work. A writer run
+ * goes only to an engine with per-call enforcement. */
 export const WRITER_CLASSES = ["writer", "reader", "none"] as const;
 export type WriterClass = (typeof WRITER_CLASSES)[number];
+
+/** The result shapes a role's runs may return (P2-16). Phase 2 has one:
+ * the shape `submit_result` takes. */
+export const OUTPUT_SCHEMAS = ["submit_result"] as const;
+export type OutputSchema = (typeof OUTPUT_SCHEMAS)[number];
+
+/** One version of a role's definition (P2-16). Versions are append-only;
+ * the current one is the highest, and a run records the version it started
+ * with, so an edit applies from the next run. */
+export interface RoleDefinitionVersion {
+  roleId: string;
+  version: number;
+  writerClass: WriterClass;
+  mayDelegate: boolean;
+  outputSchema: OutputSchema;
+  createdAt: number;
+  createdBy: "seed" | "owner";
+}
 
 export interface RolePolicy {
   roleId: string;
   defaultTier: string;
+  /** The current definition's version and fields (P2-16). */
+  version: number;
   writerClass: WriterClass;
+  mayDelegate: boolean;
+  outputSchema: OutputSchema;
   /** Tiers the role may run on, cheapest first; includes the default. */
   allowedTiers: string[];
   /** Tiers allowed only for a run whose brief is marked high-risk. */
@@ -482,12 +504,22 @@ export interface RolesResponse {
 export interface RolePatch {
   roleId: string;
   defaultTier?: string;
+  /** A change of any of these three writes a new definition version. */
   writerClass?: WriterClass;
+  mayDelegate?: boolean;
+  outputSchema?: OutputSchema;
   allowedTiers?: string[];
   highRiskTiers?: string[];
   diversity?: DiversityRule[];
   required?: RoleRequirements;
   bots?: string[];
+}
+
+/** GET /api/routing/roles/:roleId/versions: every definition version,
+ * oldest first. */
+export interface RoleVersionsResponse {
+  roleId: string;
+  versions: RoleDefinitionVersion[];
 }
 
 /** PATCH /api/routing/roles: owner edits only. */

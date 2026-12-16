@@ -46,7 +46,7 @@ const world: RouterWorld = {
   quota: UNKNOWN_HEADROOM, now: 1,
 };
 const policy = (roleId: string, bots: string[] = []): RolePolicy => ({
-  roleId, defaultTier: "standard", writerClass: "none", allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {}, bots,
+  roleId, defaultTier: "standard", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {}, bots,
   botsSource: bots.length ? "owner" : "none", source: "seed", updatedAt: 1,
 });
 const roles = [policy("lead", ["lead"]), policy("builder", ["builder", "second"]), policy("reviewer", ["second"])];
