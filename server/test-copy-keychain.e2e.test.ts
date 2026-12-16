@@ -5,7 +5,7 @@
 // .credentials.json: exactly the state in which the owner's real server falls
 // back to the login keychain. The plan-usage and awareness routes read that
 // allowance; the copy must answer "sign in again" without running `security`.
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { startSpineHarness, type SpineHarness } from "./testing/spine-harness.ts";
 
@@ -22,9 +22,16 @@ afterAll(async () => {
 
 describe("a test copy and the macOS keychain", () => {
   it("reads Claude plan usage as a missing credential and never runs `security`", async () => {
-    const usage = await h.api("GET", "/api/plan-usage?refresh=1");
-    expect(usage.status).toBe(200);
-    const claude = usage.body.providers.find((row: { id: string }) => row.id === "gated");
+    // /api/plan-usage answers at once from its cache (a fresh server's rows
+    // are placeholders: ok, "unavailable") and reads the accounts in the
+    // background, saying so with `refreshing`. The first call starts that
+    // read; the row to judge is the one served once it has finished.
+    const claude = await vi.waitFor(async () => {
+      const usage = await h.api("GET", "/api/plan-usage?refresh=1");
+      expect(usage.status).toBe(200);
+      expect(usage.body.refreshing).toBe(false);
+      return usage.body.providers.find((row: { id: string }) => row.id === "gated");
+    }, { timeout: 15_000, interval: 100 });
     expect(claude).toMatchObject({ driver: "claudeAgent", ok: false, reporting: { status: "sign-in-required" } });
 
     const awareness = await h.api("GET", "/api/awareness?refresh=1");
