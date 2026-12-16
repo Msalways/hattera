@@ -41,6 +41,8 @@ const owner = {
   key,
   name,
   section: z.string().max(200).optional(),
+  /** SV-10: only a narrowed tag travels; absence is both sides. */
+  showsIn: z.enum(["personal", "code"]).optional(),
   activeTask: key,
   tasks: z.array(task).min(1).max(10_000),
 };

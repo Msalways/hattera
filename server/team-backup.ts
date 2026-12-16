@@ -1,5 +1,6 @@
 import { newId, type ModelSelection } from "./contracts.ts";
 import { botMascotBody } from "../shared/mascot-bodies.ts";
+import { narrowedShowsIn } from "../shared/shows-in.ts";
 import { takeImportName } from "../shared/import-name.ts";
 import { MAX_TEAM_BACKUP_BYTES, parseTeamBackup, type BackupTask, type TeamBackup } from "../shared/team-backup.ts";
 import type { BotVisibility } from "../shared/wire.ts";
@@ -92,7 +93,7 @@ export function createTeamBackup(store: Store, routines: Routine[], name: string
     const memberIds = group.memberIds.filter((id) => botIds.has(id));
     if (memberIds.length !== group.memberIds.length) warnings.push(`Room “${group.name}” contains deleted bots. Its conversation is included with the remaining members.`);
     return {
-      key: group.id, name: group.name, section: group.section, dm: Boolean(group.dm) && memberIds.length === 2,
+      key: group.id, name: group.name, section: group.section, ...narrowedShowsIn(group), dm: Boolean(group.dm) && memberIds.length === 2,
       bulletin: group.bulletin, memberIds,
       defaultResponder: group.defaultResponder.kind === "member" && !memberIds.includes(group.defaultResponder.botId)
         ? { kind: "mentions" as const }
@@ -117,7 +118,7 @@ export function createTeamBackup(store: Store, routines: Routine[], name: string
     warnings,
     bots: store.bots.map((bot) => ({
       key: bot.id, name: bot.name, title: bot.title, description: bot.description, soul: bot.soul,
-      section: bot.section, color: bot.color,
+      section: bot.section, ...narrowedShowsIn(bot), color: bot.color,
       mascotExpression: bot.mascotExpression ?? undefined, mascotBody: bot.mascotBody ?? undefined,
       chiefOfStaff: Boolean(bot.chiefOfStaff), hidden: Boolean(bot.hidden), playbooks: bot.playbooks ?? [],
       // Grants are workspace-private authority: they travel in this backup
@@ -194,7 +195,8 @@ export function importTeamBackup(store: Store, routines: RoutineManager, input: 
       bots.push(bot);
       botIds.set(source.key, bot.id);
       store.patchBot(bot.id, { composio: false, computer: "off", browser: false, approvalMode: "ask", autoApprove: false,
-        connectorTools: {}, toolScope: source.toolScope, hidden: source.hidden, chiefOfStaff: source.chiefOfStaff, playbooks: source.playbooks });
+        connectorTools: {}, toolScope: source.toolScope, hidden: source.hidden, chiefOfStaff: source.chiefOfStaff, playbooks: source.playbooks,
+        ...(source.showsIn ? { showsIn: source.showsIn } : {}) });
       if (source.memory) restoreMemory(bot.id, source.memory);
     }
     for (const source of backup.bots) {
@@ -234,6 +236,7 @@ export function importTeamBackup(store: Store, routines: RoutineManager, input: 
       store.patchGroup(group.id, {
         bulletin: source.bulletin,
         setupCompletedAt: Date.now(),
+        ...(source.showsIn && !source.dm ? { showsIn: source.showsIn } : {}),
         ...(source.dm && source.tasks[0]?.turnTimeoutMinutes != null
           ? { turnTimeoutMinutes: source.tasks[0].turnTimeoutMinutes }
           : {}),

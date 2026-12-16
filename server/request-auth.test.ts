@@ -143,6 +143,9 @@ describe("scopes", () => {
     expect(clientGroupPatchViolation({ name: "Ops", unread: false, turnTimeoutMinutes: 30 })).toBeNull();
     expect(clientGroupPatchViolation({ cwd: "/tmp" })).toBe("cwd");
     expect(clientGroupPatchViolation({ memberIds: [] })).toBe("memberIds");
+    // SV-10: which side of the Personal / Code switch is the owner's call.
+    expect(clientBotPatchViolation({ showsIn: "code" })).toBe("showsIn");
+    expect(clientGroupPatchViolation({ showsIn: "personal" })).toBe("showsIn");
   });
 });
 
