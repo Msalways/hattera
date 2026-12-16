@@ -42,11 +42,12 @@ if (edge) {
 }
 // Keep Caddy and the restart supervisor in one Node process. A separate
 // launcher costs tens of MB that OpenCode needs on a 512 MB Render instance.
-// A non-GitHub self-hosted install still needs its first pairing code. Reuse
-// serve's private stdin bootstrap rather than granting the browser local owner
-// access. GitHub/Render hosting keeps its existing direct server supervisor.
+// A non-GitHub self-hosted install pairs its first device with the one-time
+// setup code the server writes to its log while no owner device is paired
+// (server/setup-code.ts), so serve prints no pairing code of its own at every
+// restart (--no-pair). GitHub/Render hosting keeps its direct server supervisor.
 const entry = !onRender && !process.env.GITHUB_CLIENT_ID
-  ? ["/app/dist-server/hattera.js", "serve", "--no-open"]
+  ? ["/app/dist-server/hattera.js", "serve", "--no-open", "--no-pair"]
   : ["/app/dist-server/index.js"];
 const code = await superviseServer(() => spawn(process.execPath, entry, { stdio: "inherit" }));
 if (!stopping) stopEdge("SIGTERM");

@@ -177,9 +177,11 @@ jobs:
       - name: Run the tenant stack (server + Caddy) and pair like a browser would
         # deploy/docker-compose.yml is the product here: through TLS, prove that
         # nothing but the descriptor and the UI shell is served before pairing,
-        # that a code minted inside the container turns into a Secure cookie
-        # session, that the cookie is same-origin only, that the event stream is
-        # unbuffered, and that hooks stay reachable without a session.
+        # that a command inside the container is not the owner, that the
+        # one-time setup code the server logs (server/setup-code.ts) turns into
+        # a Secure owner cookie session once and only once, that the cookie is
+        # same-origin only, that the event stream is unbuffered, and that hooks
+        # stay reachable without a session.
         run: |
           set -euo pipefail
           docker rm -f omb >/dev/null
@@ -200,12 +202,19 @@ jobs:
           grep -q 'pair this device' <<<"$(body $H/api/bots)"
           grep -qi '<html' <<<"$(body $H/pair)"                                    # the UI shell is served so /pair can load
           test "$(code http://localhost/)" = 308                                   # HTTP redirects to HTTPS
-          pairing=$(docker compose -f deploy/docker-compose.yml exec -T omb node dist-server/pair-cli.js --label ci)
-          echo "$pairing"
-          pcode=$(grep -o 'code=[A-Z2-9-]*' <<<"$pairing" | head -1 | cut -d= -f2)
-          test -n "$pcode"
+          # Loopback stays untrusted: a command inside the container may not mint a code.
+          refused=$(docker compose -f deploy/docker-compose.yml exec -T omb node dist-server/pair-cli.js --label ci 2>&1 || true)
+          grep -q 'does not treat commands on this computer as its owner' <<<"$refused"
+          grep -q 'setup code' <<<"$refused"
+          # The first device pairs with the one-time setup code from the server log,
+          # written exactly once; the launcher prints no pairing code of its own.
+          logs=$(docker compose -f deploy/docker-compose.yml logs --no-log-prefix omb)
+          test "$(grep -c 'One-time setup code: ' <<<"$logs")" = 1
+          if grep -q 'pairing code:' <<<"$logs"; then echo "the launcher printed a pairing code"; exit 1; fi
+          pcode=$(grep -o 'setup code: [A-Z2-9-]*' <<<"$logs" | head -1 | cut -d' ' -f3)
+          test "${#pcode}" -eq 29                                                  # 24 symbols in six groups
           jar=$(mktemp)
-          paired=$(curl -sk --max-time 10 -c "$jar" -D - -X POST $H/api/auth/pair -H 'content-type: application/json' -d "{\"code\":\"$pcode\",\"cookie\":true}")
+          paired=$(curl -sk --max-time 10 -c "$jar" -D - -X POST $H/api/auth/pair -H 'content-type: application/json' -d "{\"code\":\"$pcode\",\"cookie\":true,\"label\":\"ci\"}")
           grep -qi 'set-cookie: omb_session_' <<<"$paired"                        # cookie session
           grep -qi 'Secure' <<<"$paired"                                          # over TLS the cookie is Secure
           grep -qi 'HttpOnly' <<<"$paired"
@@ -215,6 +224,9 @@ jobs:
           test "$(code -b "$jar" -H 'Origin: https://localhost' $H/api/auth/session)" = 200
           grep -q '"via":"cookie"' <<<"$(body -b "$jar" $H/api/auth/session)"
           grep -q '"label":"ci"' <<<"$(body -b "$jar" $H/api/auth/sessions)"        # listed for revocation
+          grep -q '"admin"' <<<"$(body -b "$jar" $H/api/auth/session)"              # the setup code pairs the owner
+          test "$(code -X POST $H/api/auth/pair -H 'content-type: application/json' -d "{\"code\":\"$pcode\"}")" = 401   # single use
+          if grep -qF "$pcode" <<<"$(body -b "$jar" $H/api/auth/pairing)$(body -b "$jar" $H/api/auth/sessions)"; then echo "an API returned the setup code"; exit 1; fi
           grep -q error <<<"$(body -X POST $H/hooks/wh_nope)"                      # hook path reaches the receiver without a session
           # The event stream never ends, so curl's own --max-time exit (28) is expected;
           # the proof is that bytes arrived within the window (a buffering proxy sends none).

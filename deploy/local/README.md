@@ -43,8 +43,10 @@ and `OMB_HTTPS_HOST` empty. GitHub's OAuth app Homepage URL can be
 database lives on the persistent `/data` volume.
 
 Open Hattera on the server computer at `http://127.0.0.1:8080` and sign in with
-GitHub. Without GitHub configuration, use the initial pairing link printed by
-`docker compose logs omb`. In
+GitHub. Without GitHub configuration, find the one-time setup code in
+`docker compose logs omb`, open `/pair` and enter it. It works once, for an
+hour, and only while no owner device is paired; restart the container for a
+new one. In
 **Settings → AI → Model providers and accounts**, expand a provider to install
 its CLI and complete the sign-in it supports. For another device, use
 **Settings → Remote access → Create pairing code** and open the pairing link on
@@ -63,7 +65,7 @@ For terminal-based setup or recovery, the equivalent commands are:
 
 ```sh
 docker compose exec omb codex login --device-auth
-docker compose logs omb  # initial pairing link when GitHub is not configured
+docker compose logs omb  # one-time setup code while no owner device is paired (no GitHub)
 ```
 
 On Windows, `./maus.ps1` forwards arguments to Compose using the repository
