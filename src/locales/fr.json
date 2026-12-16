@@ -500,7 +500,6 @@
   "composer.failed.dismissAria": "Ignorer le message en échec",
   "composer.commands.aria": "Commandes de la zone de saisie",
   "composer.commands.title": "Commandes",
-  "composer.mention.aria": "Mentionner un bot",
   "composer.mention.agent": "Agent",
   "composer.attach": "Joindre un fichier",
   "composer.goal.aria": "Terminer ensemble",

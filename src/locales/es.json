@@ -500,7 +500,6 @@
   "composer.failed.dismissAria": "Descartar el mensaje fallido",
   "composer.commands.aria": "Comandos del cuadro de mensaje",
   "composer.commands.title": "Comandos",
-  "composer.mention.aria": "Mencionar un bot",
   "composer.mention.agent": "Agente",
   "composer.attach": "Adjuntar un archivo",
   "composer.goal.aria": "Terminar en equipo",

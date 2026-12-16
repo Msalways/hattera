@@ -1266,7 +1266,6 @@
   "composer.failed.dismissAria": "關閉傳送失敗的訊息",
   "composer.commands.aria": "輸入區指令",
   "composer.commands.title": "指令",
-  "composer.mention.aria": "標記機器人",
   "composer.mention.agent": "機器人",
   "composer.attach": "附加檔案",
   "newBot.profileFailed": "你的機器人已建立，但無法完整套用其預設組態。請在設定中檢查其指示：{error}",

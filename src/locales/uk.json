@@ -643,7 +643,6 @@
   "composer.failed.dismissAria": "Приховати невдале повідомлення",
   "composer.commands.aria": "Команди композера",
   "composer.commands.title": "Команди",
-  "composer.mention.aria": "Тегнути бота",
   "composer.mention.agent": "Агент",
   "composer.attach": "Прикріпити файл",
   "newBot.profileFailed": "Бота створено, але його пресет не вдалося застосувати повністю. Перегляньте його інструкції в налаштуваннях: {error}",

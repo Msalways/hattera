@@ -500,7 +500,6 @@
   "composer.failed.dismissAria": "विफल संदेश हटाएँ",
   "composer.commands.aria": "संदेश बॉक्स के कमांड",
   "composer.commands.title": "कमांड",
-  "composer.mention.aria": "किसी बॉट को टैग करें",
   "composer.mention.agent": "एजेंट",
   "composer.attach": "फ़ाइल संलग्न करें",
   "composer.goal.aria": "साथ मिलकर पूरा करें",

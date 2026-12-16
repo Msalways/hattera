@@ -590,7 +590,6 @@
   "composer.failed.dismissAria": "Descartar a mensagem que falhou",
   "composer.commands.aria": "Comandos do campo de mensagem",
   "composer.commands.title": "Comandos",
-  "composer.mention.aria": "Marcar um bot",
   "composer.mention.agent": "Agente",
   "composer.attach": "Anexar um arquivo",
   "composer.goal.aria": "Concluir junto",

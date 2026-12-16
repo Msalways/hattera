@@ -1381,7 +1381,6 @@
   "composer.failed.dismissAria": "送信できなかったメッセージを閉じる",
   "composer.commands.aria": "入力欄のコマンド",
   "composer.commands.title": "コマンド",
-  "composer.mention.aria": "ボットをメンション",
   "composer.mention.agent": "エージェント",
   "composer.mention.everyoneOne": "このチャットにボット 1 体",
   "composer.mention.everyoneMany": "このチャットにボット {count} 体",
