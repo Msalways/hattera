@@ -747,6 +747,7 @@ import { createAwarenessRoutes } from "./routes/awareness.ts";
 import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
+import { createRoutingQuotaRoutes } from "./routes/routing-quota.ts";
 import { createImportSetupRoutes } from "./routes/import-setup.ts";
 import { planImportSetup, type ImportSetupDeps } from "./import-setup.ts";
 import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-overrides.ts";
@@ -4503,7 +4504,10 @@ for (const pending of startupCatalogs) {
   }, () => {});
 }
 store.seedIfEmpty();
-modelChanges.change({ source: "migration", actor: "hosted-reconcile", reason: "the hosted workspace assigns its own models" }, () => hostedModels?.reconcile(store));
+{
+  const hostedReconcile = { source: "migration", actor: "hosted-reconcile", reason: "the hosted workspace assigns its own models" } as const;
+  modelChanges.change(hostedReconcile, () => hostedModels?.reconcile(store, (botId, selection) => { modelChanges.patchBot(hostedReconcile, botId, { modelSelection: selection }); }));
+}
 // The hosted Claude tier pin is a model choice too: recorded while the spine
 // is on. A row that cannot be written is logged, as for every model change.
 const hostedPinSpine = currentRoutingSpine();
@@ -19197,6 +19201,8 @@ function spineSelectsTurn(botId: string, threadId: string): boolean {
  * in a room thread (1b-07), else the bot's. */
 const leadOwnSelection = (bot: BotRecord, threadId: string) =>
   store.taskByThread(bot.id, threadId)?.modelSelection ?? roomRunSelection(threadId, bot.id) ?? bot.modelSelection;
+ROUTES.push(createRoutingQuotaRoutes({ spine: () => currentRoutingSpine(),
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
   describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal,
   facts: (instanceId, model) => engineFactsOf(instanceId, model), botExists: (botId) => Boolean(store.bot(botId)),
@@ -24738,7 +24744,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const createdRoutines: Array<{ id: string; enabled: boolean }> = [];
       try {
         const { chiefOfStaff: _chief, managedSections: _managed, toolScope: _toolScope, ...ordinary } = settings;
-        store.patchBot(bot.id, {
+        // Through the model writer, though the selection is the one the bot
+        // was just created with: a template write records no change.
+        modelChanges.patchBot({ source: "person", actor: "person" }, bot.id, {
           // Store creation completes workspace defaults (including effort).
           // Applying the rest of the template must not undo that selection.
           ...ordinary, name: bot.name, section, modelSelection: bot.modelSelection,
@@ -24913,10 +24921,14 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // store listener above turns into the slim wire-format SSE broadcast.
       // Every thread that follows the bot moves with it; the selected thread
       // follows it from now on too, as if picked there.
-      const bot = store.patchBot(existing.id, { modelSelection: checked.selection });
+      // One ModelChange row per scope this moves, with the person as source.
+      const bot = modelChanges.change({ source: "person", actor: "person" }, () => {
+        const patched = modelChanges.patchBot({ source: "person", actor: "person" }, existing.id, { modelSelection: checked.selection });
+        if (patched) store.patchTask(patched.id, selected.threadId, { modelSelection: undefined,
+          ...hostedModels?.resetTask(selected.modelSelection, checked.selection) });
+        return patched;
+      });
       if (!bot) return json(res, 404, { error: "no such bot" });
-      store.patchTask(bot.id, selected.threadId, { modelSelection: undefined,
-        ...hostedModels?.resetTask(selected.modelSelection, checked.selection) });
       return json(res, 200, { bot: wireBot(bot) });
     }
     m = path.match(/^\/api\/bots\/([\w-]+)\/read$/);
@@ -25544,11 +25556,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // fail-closed semantics; atomically commit only the profile fields.
         const runtimePatch = { ...patch };
         for (const field of Object.keys(profile.patch)) delete runtimePatch[field];
-        if (Object.keys(runtimePatch).length) store.patchBot(m[1], runtimePatch);
+        // A new default model in the patch is a person's ModelChange.
+        if (Object.keys(runtimePatch).length) modelChanges.patchBot({ source: "person", actor: "person" }, m[1], runtimePatch);
         bot = store.patchBotProfile(m[1], profile.patch);
       } else {
         if (freshBrowserBot) assertTeamComputerChangeIdle(freshBrowserBot, { ...freshBrowserBot, ...patch } as BotRecord);
-        bot = store.patchBot(m[1], patch);
+        bot = modelChanges.patchBot({ source: "person", actor: "person" }, m[1], patch);
       }
       if (!bot) return json(res, 404, { error: "no such bot" });
       if (body.memoryUpkeep === false || body.memoryEnabled === false) memoryUpkeep.dropBot(bot.id);
@@ -25559,8 +25572,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (computerSpecified && requestedComputer !== undefined) store.clearAutoSurfacePins(m[1], requestedComputer);
       // A new bot model moves every thread that follows the bot; the selected
       // thread follows it from now on too.
-      if (normalizedSelection && selectedTask) store.patchTask(bot.id, selectedTask.threadId, { modelSelection: undefined,
-        ...hostedModels?.resetTask(selectedTask.modelSelection, normalizedSelection) });
+      const patchedBotId = bot.id;
+      if (normalizedSelection && selectedTask) modelChanges.change({ source: "person", actor: "person" }, () => store.patchTask(patchedBotId, selectedTask.threadId, { modelSelection: undefined,
+        ...hostedModels?.resetTask(selectedTask.modelSelection, normalizedSelection) }));
       if (existingBot && (bot.browserProfile !== beforeBrowserProfile || bot.browser !== beforeBrowserEnabled)) {
         browserLive.closeForBot(bot.id);
         if (beforeBrowserProfile === "guest" && (bot.browserProfile !== "guest" || bot.browser === false)) {
