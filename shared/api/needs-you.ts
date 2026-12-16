@@ -122,6 +122,10 @@ export interface NeedsYouBotItem extends NeedsYouItemBase {
    * card sends, so either place settles both. Absent on a restart notice:
    * its request is gone. */
   requestId?: string;
+  /** An `approval` to change a file (SV-06): the tray can answer it with the
+   * other open edits of its turn, "Apply all in this turn" or "Skip all"
+   * (POST /api/threads/:threadId/answer-turn with `turnId`). */
+  edit?: { turnId: string };
   /** `routine_failed`: the routine the tray runs again, and the failed or
    * missed run that answers. */
   routine?: { routineId: string; runId: string };
@@ -155,6 +159,7 @@ export interface NeedsYouSetupItem extends NeedsYouItemBase {
   where: null;
   subject: NeedsYouSubject;
   requestId?: undefined;
+  edit?: undefined;
   routine?: undefined;
 }
 
@@ -167,6 +172,7 @@ export interface NeedsYouMemoryItem extends NeedsYouItemBase {
   subject?: undefined;
   memory: { count: number };
   requestId?: undefined;
+  edit?: undefined;
   routine?: undefined;
 }
 
@@ -196,6 +202,7 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     botId: z.string(),
     where: z.object({ threadId: z.string(), roomId: z.string().optional() }).nullable(),
     requestId: z.string().optional(),
+    edit: z.object({ turnId: z.string() }).optional(),
     routine: z.object({ routineId: z.string(), runId: z.string() }).optional(),
   }),
   z.object({

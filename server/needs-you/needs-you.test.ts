@@ -147,6 +147,27 @@ describe("needs-you sources", () => {
   });
 });
 
+describe("edit approvals (SV-06)", () => {
+  it("name their turn, so the tray can apply or skip the turn's edits together; a command or a question does not", () => {
+    const f = fixture();
+    f.message("t-pepper", card("e1", { ...permission("r1", "Edit total.ts"), tool: "Edit" }, { turnId: "turn-1" }));
+    f.message("t-pepper", card("e2", { ...permission("r2", "Write total.test.ts"), tool: "Write" }, { turnId: "turn-1" }));
+    f.message("t-pepper", card("c1", permission("r3", "pnpm test"), { turnId: "turn-1" }));
+    f.message("t-pepper", card("q1", question("r4", "Which file?"), { turnId: "turn-1" }));
+    f.message("t-pepper", card("old", { ...permission("r5", "Edit a.ts"), tool: "Edit" }));
+    const edits = Object.fromEntries(f.needsYou.list().map((item) => [item.requestId, item.edit]));
+    expect(edits).toEqual({ r1: { turnId: "turn-1" }, r2: { turnId: "turn-1" }, r3: undefined, r4: undefined, r5: undefined });
+  });
+
+  it("only what the provider left: an edit its mode accepted never opens a card, so it is never listed", () => {
+    const f = fixture();
+    // In Auto-accept edits the engine applies the edit and raises no request:
+    // the transcript holds an activity line, not a card.
+    f.message("t-pepper", { id: "applied", role: "bot", kind: "activity", at: 1_000, turnId: "turn-1", tool: { name: "Edited total.ts", ok: true } } as WireMessage);
+    expect(f.needsYou.list()).toEqual([]);
+  });
+});
+
 describe("lead review (SV-12)", () => {
   const unsure = (requestId: string): OptionCardData => ({ ...permission(requestId, "pnpm add lodash"),
     leadReview: { outcome: "unsure", leadId: "pepper", leadName: "Pepper", recommendation: "deny", reason: "a large new dependency" } });

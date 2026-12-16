@@ -73,6 +73,7 @@ import type { LeadReviewNote } from "../shared/lead-review.ts";
 import { createRoomTrustedApproval, memberApprovals, roomApprovalMode, roomMemberLevel, roomTurnLevel } from "./room-approval.ts";
 import { HELD_NOTE, approvalHeldNote, approvalHeldReason, approvalModeForOrigin, autoVerdict, deliverFullAccessApproval, delegatedApprovalMode, delegatedRunApprovalMode, levelChangeVerdict } from "./auto-approve.ts";
 import { CommandAllowlistStore, commandAllowlistCandidate } from "./command-allowlist.ts";
+import { createTurnApprovalRoutes } from "./routes/turn-approvals.ts";
 import type { CommandAllowlistCandidate, CommandAllowlistResponse } from "../shared/command-allowlist.ts";
 import { updateClaudeCli } from "./claude-update.ts";
 import { configuredAccountDirectory, assertSeparateClaudeAccount, claudeAccountInfo, createClaudeAccountSchema, instanceSettingsSchema, newClaudeAccount } from "./claude-accounts.ts";
@@ -9060,6 +9061,28 @@ function threadProjectFolder(threadId: string): { botId: string; folder: string 
   if (!folder || folder === taskWorkspacePath(bot.id, threadId)) return "private";
   return { botId: bot.id, folder };
 }
+// "Apply all in this turn" and "Skip all" (SV-06): each card answered the
+// way POST /api/threads/:threadId/respond answers a permission card.
+ROUTES.push(createTurnApprovalRoutes({
+  messagesFor: (threadId) => store.messagesFor(threadId),
+  refusal: cardAnswerRefusal,
+  answer: async (auth, threadId, requestId, behavior) => {
+    let outcome: RequestOutcome = "unavailable";
+    await answeringCardAs(auth, threadId, requestId, async () => {
+      const pending = store.messagesFor(threadId).find((message) => message.card?.requestId === requestId);
+      // A room's card belongs to the member speaking now, else the one that
+      // raised it; a bot's own thread, to that bot.
+      const speaker = groupSpeakers.get(threadId);
+      const owner = store.groupByThread(threadId)
+        ? (speaker ? store.bot(speaker.botId) : undefined) ?? (pending?.from ? store.bot(pending.from.botId) : undefined)
+        : store.botByThread(threadId);
+      const requestOwner = owner ? botForThread(owner.id, threadId) : null;
+      outcome = await answerRequest(threadId, requestOwner?.modelSelection.instanceId ?? "", requestId, behavior,
+        undefined, owner ? { id: owner.id, name: owner.name } : undefined);
+    });
+    return outcome;
+  },
+}));
 ROUTES.push(createTurnChangesRoutes({
   folderStatus: (threadId) => {
     const project = threadProjectFolder(threadId);
@@ -9633,6 +9656,9 @@ bus.subscribe((event: RuntimeEvent) => {
         const message = pushMessage({
           role: "bot",
           kind: "options",
+          // The turn that asked: "Apply all in this turn" answers the open
+          // edit cards of one turn (SV-06, server/turn-approvals.ts).
+          ...(event.turnId ? { turnId: event.turnId } : {}),
           card: {
             title:
               permission && event.approvalScope === "local-computer"
