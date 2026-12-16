@@ -498,9 +498,9 @@ export interface RolesPatch {
 
 // ── Runs, read by the owner (phase 1 follow-up for P1-20) ──────────────
 
-export type RunKindView = "delegation" | "room_turn" | "lead_turn";
-export type RunStatusView = "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "interrupted";
-export const RUN_STATUSES: readonly RunStatusView[] = ["queued", "running", "waiting", "succeeded", "failed", "cancelled", "interrupted"];
+export type RunKindView = "delegation" | "room_turn" | "lead_turn" | "migration" | "onboard" | "knowledge" | "integration";
+export type RunStatusView = "queued" | "running" | "waiting" | "suspended" | "paused_by_human" | "succeeded" | "completed_with_held" | "failed" | "cancelled" | "interrupted";
+export const RUN_STATUSES: readonly RunStatusView[] = ["queued", "running", "waiting", "suspended", "paused_by_human", "succeeded", "completed_with_held", "failed", "cancelled", "interrupted"];
 export type RunSelectionSource = "lead" | "router_top" | "owner_override" | "bot_default" | "recovery";
 /** Where the actual model came from; `unknown` when the engine did not say,
  * never a copy of the requested one. */

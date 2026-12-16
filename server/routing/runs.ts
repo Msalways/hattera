@@ -16,13 +16,19 @@ import type { ActualModel } from "./actual-model.ts";
 import { createSegmentStore, type SegmentStore } from "./segments.ts";
 import { inTransaction } from "./transaction.ts";
 
-export type RunKind = "delegation" | "room_turn" | "lead_turn";
-export type RunStatus = "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "interrupted";
+// The plan's whole run vocabulary (P2-07, migration 0058). Values no slice
+// produces yet are here so that one table rebuild serves all of phase 2.
+export type RunKind = "delegation" | "room_turn" | "lead_turn" | "migration" | "onboard" | "knowledge" | "integration";
+export type RunStatus = "queued" | "running" | "waiting" | "suspended" | "paused_by_human" | "succeeded" | "completed_with_held" | "failed" | "cancelled" | "interrupted";
 export type SelectionSource = "lead" | "router_top" | "owner_override" | "bot_default" | "recovery";
 /** rnd/spikes/SP-3-actual-model.md: never a copy of the request. */
 export type ActualSource = "engine_reported" | "switch_acknowledged" | "unknown";
-/** Phase 1 waits only on quota. */
-export type WaitKind = "quota";
+/** What a waiting run waits on. Phase 1 uses only `quota`. */
+export type WaitKind = "decision" | "quota" | "budget" | "schedule" | "lease" | "child" | "storage";
+/** Why a run was interrupted, when that is known (P2-11, P2-14, P2-15). */
+export type InterruptReason = "crash" | "upgrade" | "restored" | "computer_lost" | "place_changed" | "workspace_missing";
+/** What a run does when its parent is cancelled (P2-13). */
+export type OnParentCancel = "cancel" | "finish" | "detach";
 
 export interface RequestedSelection {
   instanceId: string;
@@ -98,6 +104,13 @@ export interface Run {
   bootId: string;
   createdAt: number;
   updatedAt: number;
+  interruptReason: InterruptReason | null;
+  onParentCancel: OnParentCancel;
+  cancelRequestedAt: number | null;
+  cancelRequestedBy: string | null;
+  /** No foreign key until workspaces exist (P2-18). */
+  workspaceId: string | null;
+  roleVersion: number | null;
 }
 
 export interface RunTransition {
@@ -162,17 +175,28 @@ export interface RunStore {
 const OWNER_PRINCIPAL = "owner";
 const HOST_PLACE = "host";
 
+// A suspended run was stopped by Hattera and goes on later (it can wait
+// again first); a run paused by a person goes back to the queue or runs
+// again. `completed_with_held` is done with some of its output held for
+// the owner, and ends the run like the other final statuses.
 const MOVES: Record<RunStatus, readonly RunStatus[]> = {
-  queued: ["running", "failed", "cancelled", "interrupted"],
-  running: ["waiting", "succeeded", "failed", "cancelled", "interrupted"],
-  waiting: ["running", "failed", "cancelled", "interrupted"],
+  queued: ["running", "paused_by_human", "failed", "cancelled", "interrupted"],
+  running: ["waiting", "suspended", "paused_by_human", "succeeded", "completed_with_held", "failed", "cancelled", "interrupted"],
+  waiting: ["running", "suspended", "paused_by_human", "failed", "cancelled", "interrupted"],
+  suspended: ["running", "waiting", "failed", "cancelled", "interrupted"],
+  paused_by_human: ["queued", "running", "failed", "cancelled", "interrupted"],
   succeeded: [],
+  completed_with_held: [],
   failed: [],
   cancelled: [],
   interrupted: [],
 };
-const UNFINISHED: readonly RunStatus[] = ["queued", "running", "waiting"];
+/** Not ended: such a run holds its session, and nothing redoes it. */
+const UNFINISHED: readonly RunStatus[] = (Object.keys(MOVES) as RunStatus[]).filter((status) => MOVES[status].length > 0);
 const UNFINISHED_SQL = UNFINISHED.map((status) => `'${status}'`).join(", ");
+/** What the boot pass marks interrupted. A suspended or paused run is
+ * meant to outlast a restart; P2-11's reconciler decides those. */
+const CUT_BY_RESTART: readonly RunStatus[] = ["queued", "running", "waiting"];
 const DETAIL_KEYS = new Set(["reason", "waitKind", "failureClass", "result"]);
 
 /** A runs row as SQLite returns it; toRun reads it. */
@@ -200,6 +224,12 @@ export interface RunRow {
   boot_id: string;
   created_at: number;
   updated_at: number;
+  interrupt_reason: InterruptReason | null;
+  on_parent_cancel: OnParentCancel;
+  cancel_requested_at: number | null;
+  cancel_requested_by: string | null;
+  workspace_id: string | null;
+  role_version: number | null;
 }
 
 interface TransitionRow {
@@ -237,6 +267,12 @@ export function toRun(row: RunRow): Run {
     bootId: row.boot_id,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
+    interruptReason: row.interrupt_reason,
+    onParentCancel: row.on_parent_cancel,
+    cancelRequestedAt: row.cancel_requested_at === null ? null : Number(row.cancel_requested_at),
+    cancelRequestedBy: row.cancel_requested_by,
+    workspaceId: row.workspace_id,
+    roleVersion: row.role_version === null ? null : Number(row.role_version),
   };
 }
 
@@ -444,9 +480,9 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     audience: audienceOf,
     interruptStale() {
       return inTransaction(db, () => {
-        const marks = UNFINISHED.map(() => "?").join(", ");
+        const marks = CUT_BY_RESTART.map(() => "?").join(", ");
         const stale = db.prepare(`SELECT id FROM runs WHERE status IN (${marks}) AND boot_id != ? ORDER BY created_at, id`)
-          .all(...UNFINISHED, bootId) as { id: string }[];
+          .all(...CUT_BY_RESTART, bootId) as { id: string }[];
         return stale.map((row) => transition(row.id, "interrupted", { reason: "restart" }));
       });
     },

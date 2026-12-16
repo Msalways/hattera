@@ -208,7 +208,7 @@ const runView: z.ZodType<RunView> = z.object({
   rootRunId: z.string(),
   parentRunId: nullable(z.string()),
   previousRunId: nullable(z.string()),
-  kind: z.enum(["delegation", "room_turn", "lead_turn"]),
+  kind: z.enum(["delegation", "room_turn", "lead_turn", "migration", "onboard", "knowledge", "integration"]),
   botId: nullable(z.string()),
   roleId: nullable(z.string()),
   requested: requestedModel,
