@@ -20,7 +20,8 @@ import {
   preloadScreens, RemoteAgentSettingsPanel, RoutinesPage, SettingsModal, TeamMapPage, TriggersPanel,
 } from "@/components/lazy-screens";
 import { RightPanel } from "@/components/right-panel/RightPanel";
-import { panelTabForShortcut } from "@/lib/right-panel";
+import { isTerminalToggleShortcut, panelTabForShortcut, terminalToggle, threadPanelMode } from "@/lib/right-panel";
+import { useThreadChanges } from "@/state/changes";
 import { WorkspaceBackupRecovery } from "@/components/WorkspaceBackupSettings";
 import { UpdateBanner } from "@/components/UpdateBanner";
 import { AppNotices } from "@/components/AppNotices";
@@ -122,6 +123,12 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   const calendarOriginRef = useRef<"chat" | "team-map">("chat");
   const group = state.groups.find((g) => g.id === state.selectedId);
   const bot = group ? undefined : (state.bots.find((b) => b.id === state.selectedId) ?? state.bots[0]);
+  // The open bot chat's Changes: the panel's Changes tab lists them, and
+  // whether the chat works in a project folder decides its mode (Terminal
+  // and Cmd Shift 5 are Code mode's).
+  const besideBot = Boolean(bot) && !group && state.activeView === "chat";
+  const threadChanges = useThreadChanges(besideBot && bot ? bot.threadId : null);
+  const panelMode = threadPanelMode(threadChanges.state.status === "ready" ? threadChanges.state.changes : null);
   // A side panel beside the full sidebar leaves the default 1100px window a
   // ~330px chat. Fold the sidebar to its avatar rail for as long as a panel
   // is open and the window is not wide enough for all three.
@@ -157,7 +164,8 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   const cloudJobWaiting = Boolean(viewer?.cloudHome && viewer.canSave && cloudIntent.pending);
 
   // App-wide shortcuts: ⌘N new thread with the open bot · ⌘⇧N new bot · ⌘1–9 jump to bot · ⌘⇧[ / ⌘⇧] prev/next · ⌘/ or ? shortcuts cheat sheet.
-  // ⌘⇧1–5 open the right panel on a tab beside a bot (P2).
+  // ⌘⇧1–5 open the right panel on a tab beside a bot (P2); 5 is Terminal, in Code mode.
+  // Ctrl+` shows or hides the Terminal tab (K4).
   // Kept deliberately small; every panel already closes on Esc.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -170,8 +178,16 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
 
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
+      if (isTerminalToggleShortcut(e)) {
+        // Ctrl+` (K4): the Terminal tab, in a Code mode chat only.
+        const toggle = terminalToggle(state.computerOpen, state.panelTab, besideBot, panelMode);
+        if (!toggle) return;
+        e.preventDefault();
+        dispatch({ type: "togglePanel", ...toggle });
+        return;
+      }
       const bots = state.bots.filter((b) => !b.hidden);
-      const panelTab = panelTabForShortcut(e, Boolean(bot) && !group && state.activeView === "chat");
+      const panelTab = panelTabForShortcut(e, besideBot, panelMode);
       if (panelTab) {
         e.preventDefault();
         dispatch({ type: "togglePanel", open: true, tab: panelTab });
@@ -200,7 +216,7 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [state.bots, state.selectedId, state.shortcutsOpen, state.activeView, bot, group, showThreads, dispatch]);
+  }, [state.bots, state.selectedId, state.shortcutsOpen, state.activeView, state.computerOpen, state.panelTab, besideBot, panelMode, bot, group, showThreads, dispatch]);
 
   useEffect(() => {
     window.ogb?.setUnreadCount?.(unreadCount);
@@ -408,7 +424,7 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
           : <BotSettingsDialog key={`settings:${bot.id}`} bot={bot} overlay={(state.inspectorOpen || state.computerOpen) && !twoSidePanelsFit} />
       )}
       {state.computerOpen && bot && (
-        <RightPanel bot={bot} remoteClient={remoteClient} onOpenVmWorkspace={openLocalVmWorkspace} />
+        <RightPanel bot={bot} remoteClient={remoteClient} onOpenVmWorkspace={openLocalVmWorkspace} changes={threadChanges} mode={panelMode} />
       )}
       {!remoteClient && state.inspectorOpen && bot && <InspectorPanel key={bot.threadId} bot={bot} />}
       {!remoteClient && state.activityOpen && bot && <ActivityPanel key={`activity:${bot.id}`} bot={bot} />}

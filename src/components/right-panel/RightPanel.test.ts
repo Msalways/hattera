@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { BotEditorStore, initialState, type AppState, type Bot, type useStore } from "@/state/store";
-import { panelTabForShortcut } from "@/lib/right-panel";
+import { isTerminalToggleShortcut, panelTabForShortcut, terminalToggle, threadPanelMode } from "@/lib/right-panel";
 
 vi.hoisted(() => {
   vi.stubGlobal("window", {});
@@ -17,23 +17,21 @@ vi.mock("@/components/DesktopCapabilities", async (importOriginal) => ({
 vi.mock("./DetailsTab", () => ({ DetailsTab: () => createElement("p", null, "details body") }));
 vi.mock("./LibraryTab", () => ({ LibraryTab: () => createElement("p", null, "library body") }));
 vi.mock("./ChangesTab", () => ({ ChangesTab: () => createElement("p", null, "changes body") }));
-const changes = vi.hoisted(() => ({ tracked: false }));
-vi.mock("@/state/changes", () => ({
-  useThreadChanges: () => ({ state: { status: "ready", changes: { tracked: changes.tracked, turns: [] } }, reload: () => {} }),
-}));
 vi.mock("@/components/lazy-screens", () => ({
   ComputerPanel: () => createElement("p", null, "computer body"),
   RemoteDesktopPanel: () => createElement("p", null, "remote computer body"),
+  TerminalTab: () => createElement("p", null, "terminal body"),
 }));
 
 const { RightPanel } = await import("./RightPanel");
 
 const bot = { id: "pepper", threadId: "t1", name: "Pepper", messages: [], modelSelection: { instanceId: "x", model: "m" } } as unknown as Bot;
 
-function render(state: Partial<AppState>, remoteClient = false) {
+function render(state: Partial<AppState>, remoteClient = false, mode: "personal" | "code" = "personal", tracked = false) {
   const dispatch = vi.fn();
   const value = { state: { ...initialState, computerOpen: true, ...state }, dispatch } as unknown as ReturnType<typeof useStore>;
-  const html = renderToStaticMarkup(createElement(BotEditorStore, { value, children: createElement(RightPanel, { bot, remoteClient }) }));
+  const changes = { state: { status: "ready" as const, changes: { tracked, turns: [] } }, reload: () => {} };
+  const html = renderToStaticMarkup(createElement(BotEditorStore, { value, children: createElement(RightPanel, { bot, remoteClient, changes, mode }) }));
   return { html, dispatch };
 }
 
@@ -56,16 +54,22 @@ describe("right panel", () => {
 
   it("always shows Changes fourth; without a project folder its body says why it is empty (P4)", () => {
     for (const tracked of [true, false]) {
-      changes.tracked = tracked;
-      expect(tabsIn(render({ panelTab: "details" }).html)).toEqual(["details", "library", "computer", "changes"]);
+      expect(tabsIn(render({ panelTab: "details" }, false, "personal", tracked).html)).toEqual(["details", "library", "computer", "changes"]);
     }
     expect(render({ panelTab: "changes" }).html).toContain("changes body");
   });
 
-  it("opens Details for a Code mode tab while every panel is a Personal one", () => {
+  it("opens Details for Terminal in a Personal chat, which has no Terminal tab", () => {
     const { html } = render({ panelTab: "terminal" });
     expect(html).toContain("details body");
     expect(tabsIn(html)).not.toContain("terminal");
+  });
+
+  it("adds Terminal fifth in a Code mode chat and shows it (K4)", () => {
+    const { html } = render({ panelTab: "terminal" }, false, "code", true);
+    expect(tabsIn(html)).toEqual(["details", "library", "computer", "changes", "terminal"]);
+    expect(html).toMatch(/aria-selected="true"[^>]*data-panel-tab="terminal"/);
+    expect(html).toContain("terminal body");
   });
 
   it("is a resizable column from 1024 up, an icon strip below 1440, a drawer on a tablet and a sheet on a phone", () => {
@@ -119,5 +123,44 @@ describe("panel tab shortcuts (P2)", () => {
     expect(panelTabForShortcut(key("1", { metaKey: false }), true)).toBeNull();
     expect(panelTabForShortcut(key("1", { altKey: true }), true)).toBeNull();
     expect(panelTabForShortcut(key("6"), true, "code")).toBeNull();
+  });
+});
+
+describe("Code mode and the Terminal shortcut (K4)", () => {
+  it("is Code mode only in a chat with a project folder", () => {
+    expect(threadPanelMode(null)).toBe("personal");
+    expect(threadPanelMode({ tracked: true })).toBe("code");
+    expect(threadPanelMode({ tracked: false, reason: "protected_folder" })).toBe("code");
+    expect(threadPanelMode({ tracked: false, reason: "no_project_folder" })).toBe("personal");
+    expect(threadPanelMode({ tracked: false, reason: "room" })).toBe("personal");
+  });
+
+  const key = (extra: Partial<KeyboardEvent> = {}) => ({
+    key: "`", code: "Backquote", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, defaultPrevented: false, isComposing: false, ...extra,
+  });
+
+  it("is Ctrl+` on every system, read from the key's position", () => {
+    expect(isTerminalToggleShortcut(key())).toBe(true);
+    // A layout where the key types something else still has it in the same place.
+    expect(isTerminalToggleShortcut(key({ key: "^" }))).toBe(true);
+    expect(isTerminalToggleShortcut(key({ ctrlKey: false, metaKey: true }))).toBe(false);
+    expect(isTerminalToggleShortcut(key({ shiftKey: true }))).toBe(false);
+    expect(isTerminalToggleShortcut(key({ altKey: true }))).toBe(false);
+    expect(isTerminalToggleShortcut(key({ code: "Backslash", key: "\\" }))).toBe(false);
+    expect(isTerminalToggleShortcut(key({ defaultPrevented: true }))).toBe(false);
+    expect(isTerminalToggleShortcut(key({ isComposing: true }))).toBe(false);
+  });
+
+  it("does not collide with the panel toggle or the panel tab chords", () => {
+    const backquote = { key: "`", code: "Backquote", metaKey: true, ctrlKey: false, altKey: false, shiftKey: true };
+    expect(panelTabForShortcut(backquote, true, "code")).toBeNull();
+  });
+
+  it("opens the panel on Terminal, or closes it when Terminal is showing, in a Code mode chat only", () => {
+    expect(terminalToggle(false, "details", true, "code")).toEqual({ open: true, tab: "terminal" });
+    expect(terminalToggle(true, "changes", true, "code")).toEqual({ open: true, tab: "terminal" });
+    expect(terminalToggle(true, "terminal", true, "code")).toEqual({ open: false });
+    expect(terminalToggle(false, "details", true, "personal")).toBeNull();
+    expect(terminalToggle(false, "details", false, "code")).toBeNull();
   });
 });

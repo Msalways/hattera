@@ -518,6 +518,10 @@ function mutatingPublicRoute(method: string, path: string): boolean {
   // Remote viewer config and its WebSocket upgrade hand out a desktop's VNC
   // password and control. Native owners open the direct viewer instead.
   if (path.startsWith("/api/desktop-viewer/")) return true;
+  // The Terminal tab's ticket and its WebSocket start a shell as the owner.
+  // A bot's shell is a loopback caller too: without the desktop app's
+  // capability neither answers it.
+  if (path === "/api/terminal/socket" || /^\/api\/threads\/[\w-]+\/terminal\//.test(path)) return true;
   if (["GET", "HEAD", "OPTIONS"].includes(upper)) return false;
   // Agent integrations have their own high-entropy, per-boot authorization
   // and narrower route semantics. Pairing-code exchange is intentionally

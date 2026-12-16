@@ -1430,7 +1430,9 @@ function installDesktopMutationHeader() {
     let ownsTarget = false;
     try {
       const target = new URL(details.url);
-      ownsTarget = serverReady && target.protocol === "http:" &&
+      // ws: too: the Terminal tab's socket needs the owner capability
+      // (server/routes/terminal.ts), and Chromium reports its upgrade here.
+      ownsTarget = serverReady && (target.protocol === "http:" || target.protocol === "ws:") &&
         target.hostname === "127.0.0.1" &&
         Number(target.port || 80) === SERVER_PORT;
     } catch {}

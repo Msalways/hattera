@@ -15,10 +15,12 @@ supportedArchitectures:
 allowBuilds:
   electron: true # postinstall downloads the Electron dist
   esbuild: true # postinstall validates the platform binary
+  node-pty: true # install script: bundled prebuild, else node-gyp
   electron-winstaller: false # unused — Windows builds ship NSIS
 onlyBuiltDependencies:
   - electron
   - esbuild
+  - node-pty
 # mermaid 12.1 still allows dompurify 3.4.13. Force the patched release.
 overrides:
   dompurify: 3.4.16

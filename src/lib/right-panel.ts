@@ -1,9 +1,10 @@
 // The right panel (UI-11): one panel beside a conversation, with tabs.
 // Details, Library and Computer in both modes. Changes (SV-04) is the fourth
 // in both, always in the strip (P4): in a thread with no project folder it
-// says why it has nothing and how to get changes there. Terminal joins in Code mode (UI-41), so its slot and Cmd 5 are
-// reserved here. The tab is part of the URL (?panel=details); the width is
-// this device's preference.
+// says why it has nothing and how to get changes there. Terminal (K4, UI-41)
+// is the fifth, in Code mode only: a thread that works in a project folder
+// (threadPanelMode). The tab is part of the URL (?panel=details); the width
+// is this device's preference.
 
 export const PANEL_TABS = ["details", "library", "computer", "changes", "terminal"] as const;
 export type PanelTab = (typeof PANEL_TABS)[number];
@@ -11,6 +12,15 @@ export type PanelTab = (typeof PANEL_TABS)[number];
 /** The tabs a mode shows, in shortcut order. */
 export function panelTabsFor(mode: "personal" | "code"): readonly PanelTab[] {
   return mode === "code" ? PANEL_TABS : PANEL_TABS.slice(0, 4);
+}
+
+/** A thread is in Code mode when it works in a project folder: Changes
+ * lists it (tracked) or it is a folder snapshots skip (home, Desktop,
+ * Documents, Downloads). A thread working in its own private folder, or a
+ * room, is a Personal one. Until Changes has answered, Personal. */
+export function threadPanelMode(changes: { tracked: boolean; reason?: string } | null): "personal" | "code" {
+  if (!changes) return "personal";
+  return changes.tracked || changes.reason === "protected_folder" ? "code" : "personal";
 }
 
 export function isPanelTab(value: unknown): value is PanelTab {
@@ -45,6 +55,22 @@ export function isPanelToggleShortcut(event: ShortcutKey): boolean {
   if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return false;
   if (!(event.metaKey || event.ctrlKey)) return false;
   return event.key === "\\" || event.code === "Backslash";
+}
+
+/** K4: Ctrl+` (on every system, macOS included, where Cmd+` already cycles
+ * windows) shows or hides the Terminal tab. Read from the key's position
+ * (`code`), so it works on layouts where ` needs another key. */
+export function isTerminalToggleShortcut(event: ShortcutKey): boolean {
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey || event.metaKey) return false;
+  return event.ctrlKey && event.code === "Backquote";
+}
+
+/** What Ctrl+` does: open the panel on Terminal, or close it when Terminal
+ * is what it shows. Null where there is no terminal (not beside a bot's
+ * chat, or a Personal thread). */
+export function terminalToggle(open: boolean, tab: PanelTab, besideBot: boolean, mode: "personal" | "code"): { open: true; tab: "terminal" } | { open: false } | null {
+  if (!besideBot || mode !== "code") return null;
+  return open && tab === "terminal" ? { open: false } : { open: true, tab: "terminal" };
 }
 
 /** P1: Esc closes the panel where it covers the chat, as it closes any

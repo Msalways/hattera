@@ -12,22 +12,29 @@ export type ChangesState =
   | { status: "ready"; changes: ChangesResponse }
   | { status: "failed" };
 
-export function useThreadChanges(threadId: string) {
-  const frames = useAppSelector((state) => state.turnChanges[threadId]);
-  const [state, setState] = useState<ChangesState>({ status: "loading" });
+/** Null: no bot chat on screen (a room, another view); nothing is asked.
+ * An answer for another thread is never returned as this one's: after a
+ * switch the state is loading until this thread's answer arrives. */
+export function useThreadChanges(threadId: string | null) {
+  const frames = useAppSelector((state) => (threadId ? state.turnChanges[threadId] : undefined));
+  const [answer, setAnswer] = useState<{ threadId: string; state: ChangesState } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const generation = useRef(0);
   useEffect(() => {
     const id = ++generation.current;
+    if (!threadId) return;
     const controller = new AbortController();
     request(changesRoutes.list, { params: { threadId }, signal: controller.signal })
-      .then((changes) => { if (generation.current === id) setState({ status: "ready", changes }); })
-      .catch(() => { if (!controller.signal.aborted && generation.current === id) setState({ status: "failed" }); });
+      .then((changes) => { if (generation.current === id) setAnswer({ threadId, state: { status: "ready", changes } }); })
+      .catch(() => { if (!controller.signal.aborted && generation.current === id) setAnswer({ threadId, state: { status: "failed" } }); });
     return () => controller.abort();
   }, [threadId, frames, attempt]);
   const reload = useCallback(() => setAttempt((n) => n + 1), []);
+  const state: ChangesState = answer && answer.threadId === threadId ? answer.state : LOADING;
   return { state, reload };
 }
+
+const LOADING: ChangesState = { status: "loading" };
 
 /** The newest turn that changed the file an edit line names, and that file's
  * path as the turn lists it. The line may spell it absolute or relative to

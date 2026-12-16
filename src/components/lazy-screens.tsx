@@ -102,6 +102,9 @@ export const RoutinesPage = lazyScreen("RoutinesPage", async () => (await import
 export const SettingsModal = lazyScreen("SettingsModal", async () => (await import("./SettingsModal")).SettingsModal);
 export const TeamMapPage = lazyScreen("TeamMapPage", async () => (await import("./TeamMapPage")).TeamMapPage);
 export const TriggersPanel = lazyScreen("TriggersPanel", async () => (await import("./TriggersPanel")).TriggersPanel);
+// The terminal emulator is fetched when the Terminal tab first opens, never
+// at launch: most people never open it, so it is not in SCREENS below.
+export const TerminalTab = lazyScreen("TerminalTab", async () => (await import("./right-panel/TerminalTab")).TerminalTab);
 
 const SCREENS = [
   ActivityPanel, BotSettingsDialog, ComputerPanel, InspectorPanel, KeyboardShortcutsModal, LocalVmWorkspace, NewBotDialog,
