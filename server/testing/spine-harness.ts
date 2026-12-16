@@ -15,6 +15,7 @@ import { expect } from "vitest";
 
 import { removeTempDir, waitForExit } from "./cleanup.ts";
 import { runEnforcementChecks } from "./enforcement-checks.ts";
+import { installFakeSecurity, pathWithFakeSecurity } from "./fake-security.ts";
 import { admitOfferedModels } from "./pool-admission.ts";
 import { freePortBlock } from "./ports.ts";
 import { waitForServerReady } from "./server-ready.ts";
@@ -41,6 +42,10 @@ export interface SpineHarness {
   pool(): Promise<any>;
   /** Rows of hattera.db, read-only. */
   query(sql: string, ...values: (string | number)[]): any[];
+  /** Calls the server made to the fake macOS `security` first on its PATH
+   * (always empty off macOS). A test copy never reads the keychain. */
+  securityCalls(): string[];
+  /** Stops the server; throws if it ever ran `security`. */
   stop(): Promise<void>;
 }
 
@@ -135,13 +140,18 @@ export async function startSpineHarness(options: {
     features: { routingSpine: true, enforcementAutoCheck: false, authAutoCheck: false, ...options.features },
     instances,
   }));
+  // The server is a test copy by its temporary HOME (server/test-copy.ts) and
+  // never reads the macOS keychain; a fake `security` first on its PATH
+  // catches it if it does, and stop() fails the suite.
+  const fakeSecurity = installFakeSecurity(home);
+  const path = pathWithFakeSecurity(fakeSecurity, process.env.PATH);
   const port = await freePortBlock([0, 1]);
   const base = `http://127.0.0.1:${port}`;
   let stderr = "";
   const child: ChildProcess = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
     cwd: ROOT,
     env: {
-      ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+      ...(path ? { PATH: path } : {}),
       HOME: home,
       USERPROFILE: home,
       OMB_PORT: String(port),
@@ -239,9 +249,14 @@ export async function startSpineHarness(options: {
         db.close();
       }
     },
+    securityCalls: () => fakeSecurity?.calls() ?? [],
     async stop() {
       await waitForExit(child, { signal: "SIGTERM" });
-      await removeTempDir(home);
+      try {
+        fakeSecurity?.assertNeverCalled("The spine-harness server");
+      } finally {
+        await removeTempDir(home);
+      }
     },
   };
 
