@@ -574,7 +574,7 @@ import {
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
-  currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteSessionStarted, noteTurnError, settleDelegatedRun,
+  currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, stopRoutingSpine, type RoutingSpine,
   endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText,
   chooseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute,
@@ -9429,7 +9429,7 @@ bus.subscribe((event: RuntimeEvent) => {
         store.setResumeCursor(bot.id, event.providerInstanceId, event.sessionId, event.threadId);
       }
       if (typeof event.model === "string" && event.model) sessionModelByThread.set(event.threadId, event.model);
-      noteSessionStarted({ threadId: event.threadId, botId: bot?.id ?? speaker?.botId, model: event.model, modelSource: event.modelSource });
+      noteSessionStarted({ threadId: event.threadId, botId: bot?.id ?? speaker?.botId, model: event.model, modelSource: event.modelSource, engineRef: event.sessionId });
       break;
     case "item.completed":
       if (event.itemType === "assistant_text") {
@@ -9510,6 +9510,9 @@ bus.subscribe((event: RuntimeEvent) => {
           turnId: liveTurnId,
         });
         if (event.itemId) toolMessageByItem.set(`${event.threadId}:${event.itemId}`, message.id);
+        // The call counts on its run's turn (P2-08), with the files it writes.
+        const caller = bot?.id ?? speaker?.botId;
+        if (caller) noteRunToolCall(event.threadId, caller, event.tool);
       }
       break;
     case "request.opened": {

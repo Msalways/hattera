@@ -4,12 +4,16 @@
 // requested_json, and a trigger refuses it in SQL as well.
 //
 // Every status change writes one append-only run_transitions row in the same
-// transaction. A boot pass marks runs an earlier boot left unfinished as
+// transaction. Moving into running opens the run's next segment (one engine
+// turn, P2-08: `initial` from queued, `resume` from waiting) and moving out
+// of running ends it, in that same transaction, so a segment is on disk
+// before its turn is dispatched. A boot pass marks runs an earlier boot left unfinished as
 // interrupted (reason restart).
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
 import type { ActualModel } from "./actual-model.ts";
+import { createSegmentStore, type SegmentStore } from "./segments.ts";
 import { inTransaction } from "./transaction.ts";
 
 export type RunKind = "delegation" | "room_turn" | "lead_turn";
@@ -127,6 +131,8 @@ export interface RunFilter {
 }
 
 export interface RunStore {
+  /** Each run's engine turns (P2-08), opened and ended by `transition`. */
+  readonly segments: SegmentStore;
   create(input: NewRun): Run;
   get(id: string): Run | null;
   list(filter: RunFilter): Run[];
@@ -255,6 +261,7 @@ export interface RunStoreOptions {
 
 export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: () => number = Date.now, options: RunStoreOptions = {}): RunStore {
   const { db, bootId } = hdb;
+  const segments = createSegmentStore(hdb, now);
   const written = <T>(result: T): T => {
     options.written?.();
     return result;
@@ -340,6 +347,8 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         details.result === undefined ? null : JSON.stringify(details.result), bootId, at, id,
       );
       writeTransition(id, run.status, to, details.reason ?? null, at);
+      if (run.status === "running") segments.end(id, to === "interrupted" ? "interrupted" : "ended", to);
+      if (to === "running") segments.begin(run, run.status === "waiting" ? "resume" : "initial");
       return mustGet(id);
     });
   }
@@ -352,6 +361,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
   }
 
   return {
+    segments,
     create(input) {
       if (!input.previousRunId) return insert(input, null);
       return inTransaction(db, () => {
@@ -393,6 +403,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         const run = mustGet(id);
         if (run.status !== "running" && run.status !== "waiting") throw new Error(`Run ${id} is ${run.status}; only a live run records the model it runs on.`);
         db.prepare("UPDATE runs SET actual_model = ?, actual_source = ?, updated_at = ? WHERE id = ?").run(actual.actualModel, actual.actualSource, now(), id);
+        segments.noteActual(id, actual);
         return mustGet(id);
       }));
     },

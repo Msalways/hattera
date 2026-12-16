@@ -483,8 +483,9 @@ export interface Delegations {
   abandon(runId: string, why: string): void;
   /** The delegation run that owns this thread, in any status. */
   owning(threadId: string): Run | null;
-  /** The worker's turn is about to start (a queued run, or a waiting one
-   * resuming). */
+  /** The worker's turn is about to start: a queued run starts, a waiting
+   * one resumes (returned), and a running one opens a continuation segment
+   * (null: its status does not change). */
   starting(threadId: string): Run | null;
   /** The live run of this worker in this thread, if any. */
   live(threadId: string, botId: string): Run | null;
@@ -600,6 +601,9 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       const run = owning(threadId);
       if (run?.status === "queued") return runs.transition(run.id, "running", { reason: "dispatched" });
       if (run?.status === "waiting") return runs.transition(run.id, "running", { reason: "resumed after the quota reset" });
+      // Another turn of a run that is still running: its own segment, written
+      // before the turn is dispatched (P2-08).
+      if (run?.status === "running") runs.segments.next(run, "continuation");
       return null;
     },
     live(threadId, botId) {

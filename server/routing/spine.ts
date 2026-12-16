@@ -25,15 +25,19 @@ import { createRoomTurns, type LeadAsk, type RoomTurnPlan, type RoomTurns } from
 import { createRouteDecisionStore, type RouteDecisionStore } from "./route-decisions.ts";
 import type { QuotaHeadroom, RouterWorld } from "./router.ts";
 import { createRunStore, type Run, type RunStore } from "./runs.ts";
+import { writtenFilesOf } from "./segments.ts";
 import { createSessionModels, routeSession, type SessionModels, type ThreadSelection } from "./session-models.ts";
 import { inTransaction } from "./transaction.ts";
 import type { LeadSelection, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
+import type { ToolFacts } from "../../shared/tool-events.ts";
 import { recordSpineFailure, recordSpineStarted, recordSpineStartFailed, recordSpineStopped, recordSpineSuccess, resetSpineHealth, type SpineFailureKind, type SpineOperation } from "./spine-health.ts";
 
 /** What a usage row records about the model that ran (P1-06). */
 export interface UsageRunFields extends ActualModel {
   runId?: string;
+  /** The run's turn the row belongs to (P2-08). */
+  segmentId?: string;
 }
 
 export interface RoutingSpine {
@@ -80,7 +84,10 @@ export interface RoutingSpine {
   /** Runtime hook for every session.started: keeps the engine's answer for
    * the bot's session in the thread and writes it to that bot's live run.
    * Returns the run it wrote to, if any. */
-  onSessionStarted(event: SessionStartedModel & { threadId: string; botId?: string }): Run | null;
+  onSessionStarted(event: SessionStartedModel & { threadId: string; botId?: string; engineRef?: string | null }): Run | null;
+  /** Runtime hook for each tool call a bot starts: counted on its live
+   * run's open segment, with the files the call writes (P2-08). */
+  onToolCall(threadId: string, botId: string, facts?: ToolFacts): void;
   /** The run id and actual model for a usage row of this bot's turn in the
    * thread; null when nothing is known about it. */
   usageFields(threadId: string, botId?: string): UsageRunFields | null;
@@ -124,6 +131,10 @@ export function startRoutingSpine(options: {
   resetSpineHealth();
   try {
     const runs = createRunStore(hdb, undefined, { written: noteRoutingFactsChanged });
+    // Turns an earlier boot left running were cut by a crash or a kill; the
+    // boot pass below ends them with their runs (P2-11 decides reruns).
+    const cut = runs.segments.cut();
+    if (cut.length) console.log(`[routing-spine] ${cut.length} engine turn(s) left running by an earlier boot (${cut.filter((segment) => segment.toolCalls === 0).length} without a tool call)`);
     const interrupted = runs.interruptStale();
     if (interrupted.length) console.log(`[routing-spine] ${interrupted.length} run(s) left unfinished by an earlier boot marked interrupted`);
     const quota = createQuotaLedger(hdb);
@@ -223,8 +234,17 @@ function guarded<T>(kind: SpineFailureKind, operation: SpineOperation, what: str
 
 /** Runtime hook for session.started. May: the record only names the model
  * that already runs (and books it later); it never chooses one. */
-export function noteSessionStarted(event: SessionStartedModel & { threadId: string; botId?: string }): void {
+export function noteSessionStarted(event: SessionStartedModel & { threadId: string; botId?: string; engineRef?: string | null }): void {
   guarded("may", "session-started", `could not record the model of thread ${event.threadId}`, null, (spine) => spine.onSessionStarted(event));
+}
+
+/** Runtime hook for a tool call a bot starts. May: the call is already
+ * running in the engine, so failing here would stop nothing; the count is
+ * bookkeeping on the turn's segment. A missed count reads as fewer calls:
+ * crash recovery (P2-11) must not rerun a turn on a count written while
+ * this operation was failing. */
+export function noteRunToolCall(threadId: string, botId: string, facts?: ToolFacts): void {
+  guarded("may", "run-tool-call", `could not count a tool call of thread ${threadId}`, undefined, (spine) => spine.onToolCall(threadId, botId, facts));
 }
 
 /** Fields for a usage row: none while the spine is off or nothing is known.
@@ -522,7 +542,15 @@ function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore
       const actual = actualModelOf(event);
       sessions.set(key(event.threadId, event.botId), actual);
       const run = event.botId ? runs.liveRunFor(event.threadId, event.botId) : null;
-      return run ? runs.recordActual(run.id, actual) : null;
+      if (!run) return null;
+      return inTransaction(hdb.db, () => {
+        if (event.engineRef) runs.segments.noteEngineRef(run.id, event.engineRef);
+        return runs.recordActual(run.id, actual);
+      });
+    },
+    onToolCall(threadId, botId, facts) {
+      const run = runs.liveRunFor(threadId, botId);
+      if (run) runs.segments.noteToolCall(run.id, writtenFilesOf(facts));
     },
     forgetRoom(groupId, threadIds) {
       inTransaction(hdb.db, () => {
@@ -536,7 +564,10 @@ function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore
     },
     usageFields(threadId, botId) {
       const run = botId ? runs.liveRunFor(threadId, botId) : null;
-      if (run) return { runId: run.id, actualModel: run.actualModel, actualSource: run.actualSource };
+      if (run) {
+        const segment = runs.segments.open(run.id);
+        return { runId: run.id, ...(segment ? { segmentId: segment.id } : {}), actualModel: run.actualModel, actualSource: run.actualSource };
+      }
       const session = sessions.get(key(threadId, botId));
       return session ? { ...session } : null;
     },
