@@ -59,6 +59,7 @@ import { CompanyBackupSettings } from "./CompanyBackupSettings";
 import { cn } from "@/lib/cn";
 import { glassPopupFrameStyle } from "@/lib/glass-popup";
 import { setNotificationSounds, useNotificationSounds } from "@/lib/notification-preferences";
+import { setNotifyNews, useNotifyNews } from "@/lib/notify-news-preference";
 import { setPinnedCircles, setUniversalPins, usePinnedCircles, useUniversalPins } from "@/lib/sidebar-preferences";
 import { setShowThreads, useShowThreadsChoice } from "@/lib/thread-preferences";
 import { setAdvancedMode, useAdvancedMode } from "@/lib/interface-mode";
@@ -441,6 +442,19 @@ function NotificationSoundsRow() {
         checked={enabled}
         aria-label={t("settings.notificationSounds.play")}
         onClick={() => setNotificationSounds(!enabled)}
+      />
+    </SettingRow>
+  );
+}
+
+function NotifyNewsRow() {
+  const enabled = useNotifyNews();
+  return (
+    <SettingRow title={t("settings.notifyNews.title")} subtitle={t("settings.notifyNews.subtitle")}>
+      <Switch
+        checked={enabled}
+        aria-label={t("settings.notifyNews.title")}
+        onClick={() => setNotifyNews(!enabled)}
       />
     </SettingRow>
   );
@@ -1000,6 +1014,7 @@ export function SettingsModal() {
             <PinnedCirclesRow />
             <UniversalPinsRow />
             <NotificationSoundsRow />
+            <NotifyNewsRow />
             {!remoteActive && <ToolCallsRow />}
             <RunCardRow />
           </>
