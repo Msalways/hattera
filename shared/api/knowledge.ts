@@ -3,7 +3,10 @@
 // Every POST answers the list as it is after the change.
 import { z } from "zod";
 
-import { FACT_STATUSES, KNOWLEDGE_TRUST, type KnowledgeReviewResponse, type KnowledgeSearchResponse, type KnowledgeWhyResponse, type PrivacyDeleteResponse } from "../knowledge.ts";
+import {
+  EMBEDDING_COMPONENT_KINDS, FACT_STATUSES, KNOWLEDGE_TRUST,
+  type EmbeddingComponentsAcceptance, type EmbeddingComponentsResponse, type KnowledgeReviewResponse, type KnowledgeSearchResponse, type KnowledgeWhyResponse, type PrivacyDeleteResponse,
+} from "../knowledge.ts";
 import { route } from "./contract.ts";
 
 const fact = z.object({
@@ -37,6 +40,32 @@ const whySchema: z.ZodType<KnowledgeWhyResponse> = z.object({ statement: z.strin
 const deleteSchema: z.ZodType<PrivacyDeleteResponse> = z.object({ deleted: z.boolean(), facts: z.number(), episodes: z.number(), notice: z.string() });
 const ok = z.object({ ok: z.literal(true) });
 
+const componentKind = z.enum(EMBEDDING_COMPONENT_KINDS);
+const embeddingComponentsSchema: z.ZodType<EmbeddingComponentsResponse> = z.object({
+  plan: z.object({
+    platform: z.string(),
+    ready: z.boolean(),
+    blockers: z.array(z.string()),
+    totalBytes: z.number(),
+    components: z.array(z.object({
+      kind: componentKind,
+      title: z.string(),
+      version: z.string(),
+      bytes: z.number(),
+      supported: z.boolean(),
+      installed: z.boolean(),
+      licences: z.array(z.object({ id: z.string(), name: z.string(), terms: z.string(), version: z.string(), url: z.string(), notice: z.string().optional() })),
+    })),
+  }),
+  job: z.discriminatedUnion("state", [
+    z.object({ state: z.literal("idle") }),
+    z.object({ state: z.literal("downloading"), kind: componentKind, bytes: z.number() }),
+    z.object({ state: z.literal("done"), at: z.number() }),
+    z.object({ state: z.literal("failed"), kind: componentKind, error: z.string() }),
+  ]),
+  removed: z.array(componentKind).optional(),
+});
+
 export const knowledgeRoutes = {
   // K-15: corrections on active knowledge.
   search: route<undefined, { q: string }>()("GET", "/api/knowledge/search", searchSchema),
@@ -46,6 +75,10 @@ export const knowledgeRoutes = {
   unmerge: route()("POST", "/api/knowledge/entities/:id/unmerge", ok),
   privacyDelete: route<{ factIds?: number[]; episodeIds?: number[]; confirm?: boolean }>()("POST", "/api/knowledge/privacy-delete", deleteSchema),
   review: route()("GET", "/api/knowledge/review", knowledgeReviewSchema),
+  // K-17: the vector search add-on's components, shown and accepted before any download.
+  embeddingComponents: route()("GET", "/api/knowledge/embeddings/components", embeddingComponentsSchema),
+  acceptEmbeddingComponents: route<EmbeddingComponentsAcceptance>()("POST", "/api/knowledge/embeddings/components/accept", embeddingComponentsSchema),
+  removeEmbeddingComponents: route()("DELETE", "/api/knowledge/embeddings/components", embeddingComponentsSchema),
   acceptFact: route()("POST", "/api/knowledge/review/facts/:id/accept", knowledgeReviewSchema),
   rejectFact: route()("POST", "/api/knowledge/review/facts/:id/reject", knowledgeReviewSchema),
   editFact: route<{ statement: string; object?: string }>()("POST", "/api/knowledge/review/facts/:id/edit", knowledgeReviewSchema),

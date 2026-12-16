@@ -763,6 +763,9 @@ import {
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { createRoutingHealthRoutes } from "./routes/routing-health.ts";
 import { createKnowledgeStatusRoutes } from "./routes/knowledge-status.ts";
+import { createKnowledgeEmbeddingsRoutes } from "./routes/knowledge-embeddings.ts";
+import { createComponentInstaller, createComponentLedger, type ComponentInstaller } from "./knowledge/components/download.ts";
+import { SHIPPED_COMPONENT_MANIFEST } from "./knowledge/components/manifest.ts";
 import { createKnowledgeReviewRoutes } from "./routes/knowledge-review.ts";
 import { createKnowledgeToolsRoutes } from "./routes/knowledge-tools.ts";
 import { reviewCount } from "./knowledge/review.ts";
@@ -19357,6 +19360,20 @@ const legacyImport = (): LegacyImportReport | null => {
   const knowledge = knowledgeStore();
   return spine && knowledge ? importLegacyMemory(spine.hdb.db, knowledge, legacyMemorySources()) : null;
 };
+// K-17: one installer per routing spine, so a download in progress keeps
+// its state for the sheet; its ledger is that spine's hattera.db.
+let componentInstaller: { hdb: unknown; installer: ComponentInstaller } | null = null;
+const embeddingComponents = (): ComponentInstaller | null => {
+  const spine = knowledgeStore() ? currentRoutingSpine() : null;
+  if (!spine) return null;
+  if (componentInstaller?.hdb !== spine.hdb) {
+    componentInstaller = { hdb: spine.hdb, installer: createComponentInstaller({ root: join(DATA_DIR, "components"), platform: process.platform, arch: process.arch,
+      manifest: SHIPPED_COMPONENT_MANIFEST, ledger: createComponentLedger(spine.hdb.db) }) };
+  }
+  return componentInstaller.installer;
+};
+ROUTES.push(createKnowledgeEmbeddingsRoutes({ installer: embeddingComponents,
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createKnowledgeStatusRoutes({ store: knowledgeStore, reimport: legacyImport,
   jobs: () => knowledgeJobs?.status() ?? null,
   proposeImported: () => (knowledgeJobs && knowledgeSpine ? queueImportedEpisodes(knowledgeSpine.hdb.db, knowledgeJobs) : null),
