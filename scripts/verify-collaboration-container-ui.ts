@@ -41,7 +41,7 @@ try {
     await page.wait(() => page.evaluate('!document.querySelector("[data-tour-card]")&&!document.querySelector(".welcome-card")'), "onboarding dismissed");
     await page.wait(() => page.evaluate('document.querySelector("[data-chat-route]")?.textContent.includes("Next request: this server")&&!!Array.from(document.querySelectorAll("[data-chat-route] button")).find(item=>item.textContent.includes("OpenCode container team"))'), "local account route and team shortcut");
     await page.button("Open team: OpenCode container team", "[data-chat-route]");
-    await page.wait(() => page.evaluate('!!document.querySelector(\'button[aria-label="Share this group"]\')'), "group controls");
+    await page.wait(() => page.evaluate('!!document.querySelector("[data-roomhead-control=name]")'), "room controls");
     // The existing feature walkthrough can start after the brand welcome tour.
     // Dismiss visible controls and wait for its delayed hydration before capture.
     for (let attempt = 0; attempt < 14; attempt++) {
@@ -50,11 +50,18 @@ try {
       await new Promise(done => setTimeout(done, 400));
     }
     await page.wait(() => page.evaluate('!Array.from(document.querySelectorAll("button")).some(item=>item.textContent.trim()==="Skip tour"&&item.getClientRects().length)'), "all first-visit guides dismissed");
-    await page.click('button[aria-label="Share this group"]');
-    await page.wait(() => page.evaluate('(() => {const text=document.querySelector(\'section[aria-label="Share this group"]\')?.innerText; return ["Alice","Bob","Chris"].every(name=>text?.includes(name));})()'), "three real group memberships");
+    // Sharing lives in the room setup sheet, which the room's name opens; a
+    // group is a room in the UI (6fb743d5).
+    await page.click("[data-roomhead-control=name]");
+    await page.wait(() => page.evaluate('!!document.querySelector(\'[data-testid="room-setup-sheet"] button[aria-label="Share this room"]\')'), "room sharing control");
+    await page.click('[data-testid="room-setup-sheet"] button[aria-label="Share this room"]');
+    await page.wait(() => page.evaluate('(() => {const text=document.querySelector(\'section[aria-label="Share this room"]\')?.innerText; return ["Alice","Bob","Chris"].every(name=>text?.includes(name));})()'), "three real group memberships");
     const people = join(report.directory, `${person.toLowerCase()}-people.png`);
     await page.screenshot(people); screenshots.push(people);
-    await page.click('section[aria-label="Share this group"] button[aria-label="Close"]');
+    await page.click('section[aria-label="Share this room"] button[aria-label="Close"]');
+    await page.evaluate('(() => { const sheet = document.querySelector(\'[data-testid="room-setup-sheet"]\'); Array.from(sheet?.querySelectorAll(\'button[aria-label="Close"]\') ?? []).find(item => !item.closest("section"))?.setAttribute("data-verify-sheet-close", ""); })()');
+    await page.click("[data-verify-sheet-close]");
+    await page.wait(() => page.evaluate('!document.querySelector(\'[data-testid="room-setup-sheet"]\')'), "room setup closed");
     await page.wait(() => page.evaluate('document.querySelector(\'select[aria-label="Run with"]\')?.options.length>=3'), "two colleague provider choices", 45_000);
     assert.equal(await page.evaluate('document.querySelector("[data-execution-route]")?.textContent.includes("this server")'), true);
     const owner = ["Bob", "Chris", "Alice"][index]!;

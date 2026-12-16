@@ -8,12 +8,39 @@ const executable = process.env.OMB_VERIFY_BROWSER_CHROME;
 if (!executable || !existsSync(executable)) throw new Error("Run npm run test:e2e to prepare the isolated browser first.");
 const artifacts = resolve(process.env.OMB_E2E_ARTIFACT_DIR ?? "output/e2e/collaboration-ui");
 const fixture = await createCollaborationFixture();
-const panel = 'section[aria-label="Share this group"]';
+// Sharing lives in the room setup sheet, which the room's name opens; a
+// group is a room in the UI (6fb743d5).
+const panel = 'section[aria-label="Share this room"]';
+const sheet = '[data-testid="room-setup-sheet"]';
+const shareTrigger = `${sheet} button[aria-label="Share this room"]`;
 const checks: string[] = [], screenshots: string[] = [];
 let browser: Awaited<ReturnType<typeof launchCdpBrowser>> | undefined;
 const pages: Awaited<ReturnType<NonNullable<typeof browser>["page"]>>[] = [];
 let stage = "startup";
 const checkpoint = (name: string) => { stage = name; console.error(`Collaboration browser: ${name}`); };
+// The phone width the checks emulate. Under mobile emulation a page wider
+// than the screen widens the layout viewport (innerWidth) and is shown zoomed
+// out, so fitting is judged against this width, never against innerWidth.
+const PHONE_WIDTH = 390;
+type Page = Awaited<ReturnType<NonNullable<typeof browser>["page"]>>;
+async function phoneWidth(page: Page) {
+  await page.send("Emulation.setDeviceMetricsOverride", { width: PHONE_WIDTH, height: 844, deviceScaleFactor: 1, mobile: true });
+  await new Promise(done => setTimeout(done, 300));
+  const fit = await page.evaluate(`(() => {
+    const limit = ${PHONE_WIDTH} + 0.5;
+    // The class attribute, not className: an svg's className is not a string.
+    const name = (item) => item.tagName.toLowerCase() + (item.getAttribute("class") ? "." + item.getAttribute("class").trim().split(/\\s+/).slice(0, 8).join(".") : "")
+      + Array.from(item.attributes).filter(attribute => attribute.name.startsWith("data-") || attribute.name === "aria-label" || attribute.name === "role").map(attribute => "[" + attribute.name + (attribute.value ? "=" + attribute.value.slice(0, 40) : "") + "]").join("");
+    const wide = Array.from(document.querySelectorAll("body *")).filter(item => { const box = item.getBoundingClientRect(); return box.width > 0 && box.right > limit; });
+    // The innermost offenders, each with the chain of ancestors that carries
+    // it past the edge, so the element that sets the width can be named.
+    const innermost = wide.filter(item => !Array.from(item.children).some(child => wide.includes(child)));
+    const chain = (item) => { const steps = []; for (let at = item; at && at !== document.body && steps.length < 10; at = at.parentElement) { const box = at.getBoundingClientRect(); steps.push({ element: name(at).slice(0, 220), left: Math.round(box.left), right: Math.round(box.right), width: Math.round(box.width) }); } return steps; };
+    return { innerWidth, scrollWidth: document.documentElement.scrollWidth,
+      offenders: innermost.slice(0, 4).map(item => ({ element: name(item).slice(0, 220), chain: chain(item) })) };
+  })()`);
+  assert.ok(fit.innerWidth <= PHONE_WIDTH && fit.scrollWidth <= PHONE_WIDTH && fit.offenders.length === 0, `The page does not fit a ${PHONE_WIDTH}px phone: ${JSON.stringify(fit)}`);
+}
 
 try {
   const groups: Array<{ id: string; name: string }> = [];
@@ -35,10 +62,31 @@ try {
       await new Promise(done => setTimeout(done, 400));
     }
     await page.click(`[data-sidebar-group-row="${groups[index]!.id}"]`);
-    await page.wait(() => page.evaluate('!!document.querySelector(\'button[aria-label="Share this group"]\')'), "sharing control");
+    await page.wait(() => page.evaluate('!!document.querySelector("[data-roomhead-control=name]")'), "room setup control");
   }
-  const open = async (index: number) => { await pages[index]!.click('button[aria-label="Share this group"]'); await pages[index]!.wait(() => pages[index]!.evaluate(`!!document.querySelector(${JSON.stringify(panel)})`), "sharing panel"); };
-  const close = async (index: number) => { await pages[index]!.click(`${panel} button[aria-label="Close"]`); };
+  const open = async (index: number) => {
+    const page = pages[index]!;
+    if (!await page.evaluate(`!!document.querySelector(${JSON.stringify(sheet)})`)) await page.click("[data-roomhead-control=name]");
+    await page.wait(() => page.evaluate(`!!document.querySelector(${JSON.stringify(shareTrigger)})`), "sharing control");
+    if (!await page.evaluate(`!!document.querySelector(${JSON.stringify(panel)})`)) await page.click(shareTrigger);
+    try {
+      await page.wait(() => page.evaluate(`!!document.querySelector(${JSON.stringify(panel)})`), "sharing panel");
+    } catch (error) {
+      // Say where the press went, not only that the panel is missing.
+      const state = await page.evaluate(`(() => { const trigger = document.querySelector(${JSON.stringify(shareTrigger)}); const view = visualViewport; return { triggers: document.querySelectorAll(${JSON.stringify(shareTrigger)}).length, expanded: trigger?.getAttribute("aria-expanded"), openMenus: Array.from(document.querySelectorAll('[aria-expanded="true"]')).map(item => item.getAttribute("aria-label") || item.textContent?.trim()), viewport: { innerWidth, innerHeight, offsetLeft: view?.offsetLeft, offsetTop: view?.offsetTop, scale: view?.scale } }; })()`);
+      throw new Error(`${error instanceof Error ? error.message : String(error)}\nSharing state: ${JSON.stringify(state)}`, { cause: error });
+    }
+  };
+  // Close the sharing panel, then the setup sheet around it, so the room's
+  // composer and execution panel are reachable again.
+  const close = async (index: number) => {
+    const page = pages[index]!;
+    await page.click(`${panel} button[aria-label="Close"]`);
+    await page.wait(() => page.evaluate(`!document.querySelector(${JSON.stringify(panel)})`), "sharing panel closed");
+    await page.evaluate(`(() => { const sheet = document.querySelector(${JSON.stringify(sheet)}); const button = sheet && Array.from(sheet.querySelectorAll('button[aria-label="Close"]')).find(item => !item.closest('section')); button?.setAttribute('data-verify-sheet-close', ''); })()`);
+    await page.click("[data-verify-sheet-close]");
+    await page.wait(() => page.evaluate(`!document.querySelector(${JSON.stringify(sheet)})`), "room setup closed");
+  };
   const waitMember = async (index: number, name: string) => pages[index]!.wait(async () => {
     const status = (await fixture.api(index, "/api/collaboration")).groups.find((value: { localGroupId: string }) => value.localGroupId === groups[index]!.id);
     return status && !status.joining && status.members.some((member: { name: string; active: boolean }) => member.name === name && member.active);
@@ -48,7 +96,7 @@ try {
   await pages[0]!.wait(() => pages[0]!.evaluate(`!!document.querySelector('${panel} input[autocomplete=name]')`), "sharing form");
   assert.equal(await pages[0]!.evaluate(`document.querySelector('${panel} input[type=checkbox]').checked`), false);
   await pages[0]!.fill(`${panel} input[autocomplete=name]`, "Alice");
-  await pages[0]!.button("Start sharing this group", panel);
+  await pages[0]!.button("Start sharing this room", panel);
   await waitMember(0, "Alice"); checks.push("share-ui-history-consent");
   await pages[0]!.wait(() => pages[0]!.evaluate(`!!Array.from(document.querySelectorAll('${panel} button')).find(item => item.textContent.trim() === 'Create invitation')`), "invitation controls");
   await pages[0]!.click(`${panel} input[type=checkbox]`);
@@ -117,20 +165,20 @@ try {
   assert.equal(existsSync(join(fixture.homes[2]!, "native-claude.json")), true, "Owner's native provider never ran");
   await manage(1);
   await pages[1]!.wait(() => pages[1]!.evaluate(`document.querySelector('${execution}')?.innerText.includes('Remote link fixture')`), "remote result rendered", 30_000);
-  await pages[1]!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await phoneWidth(pages[1]!);
   await pages[1]!.evaluate(`Array.from(document.querySelectorAll('${execution} [role=status]')).find(item=>item.textContent==='Completed').closest('li').scrollIntoView({block:'center'})`);
   const executionPhone = join(artifacts, "shared-provider-result-phone.png"); await pages[1]!.screenshot(executionPhone); screenshots.push(executionPhone);
-  assert.equal(await pages[1]!.evaluate(`(() => { const node=document.querySelector('${execution}'), box=node.getBoundingClientRect(); return box.left>=0 && box.right<=innerWidth && node.scrollWidth<=node.clientWidth+1 && document.documentElement.scrollWidth<=innerWidth+1; })()`), true);
+  assert.equal(await pages[1]!.evaluate(`(() => { const node=document.querySelector('${execution}'), box=node.getBoundingClientRect(); return box.left>=0 && box.right<=${PHONE_WIDTH} && node.scrollWidth<=node.clientWidth+1 && document.documentElement.scrollWidth<=${PHONE_WIDTH}; })()`), true);
   checks.push("owner-approval-native-execution-result-and-phone-ui");
   // Returning to the local option must restore the ordinary group composer.
   await pages[1]!.evaluate(`(() => { const select=document.querySelector('${execution} select[aria-label="Run with"]'); select.value=''; select.dispatchEvent(new Event('change',{bubbles:true})); })()`);
   await pages[1]!.wait(() => pages[1]!.evaluate('!!document.querySelector(\'textarea[aria-label^="Message"]\')'), "local composer restored");
   await pages[1]!.click(`${execution} summary`);
   checkpoint("phone shared roster and bot profiles");
-  await pages[1]!.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true }); await open(1);
+  await phoneWidth(pages[1]!); await open(1);
   await pages[1]!.wait(() => pages[1]!.evaluate(`document.querySelector(${JSON.stringify(panel)})?.innerText.includes('Chris')`), "shared roster");
   await pages[1]!.wait(() => pages[1]!.evaluate(`document.querySelector(${JSON.stringify(panel)})?.innerText.includes('Local browser bot 2')`), "peer bot profile");
-  assert.equal(await pages[1]!.evaluate(`(() => { const node = document.querySelector(${JSON.stringify(panel)}); const box = node.getBoundingClientRect(); return box.left >= 0 && box.right <= innerWidth && node.scrollWidth <= node.clientWidth + 1; })()`), true);
+  assert.equal(await pages[1]!.evaluate(`(() => { const node = document.querySelector(${JSON.stringify(panel)}); const box = node.getBoundingClientRect(); return box.left >= 0 && box.right <= ${PHONE_WIDTH} && node.scrollWidth <= node.clientWidth + 1; })()`), true);
   const phone = join(artifacts, "shared-group-phone.png"); await pages[1]!.screenshot(phone); screenshots.push(phone); checks.push("phone-roster-and-bot-profiles");
   await close(1);
   checkpoint("restart and browser reconnect");
