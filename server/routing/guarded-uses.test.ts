@@ -42,6 +42,9 @@ const CLASSIFIED: Record<string, "must" | "may"> = {
   "session-models-read": "may",
   "session-model-set": "must",
   "run-tool-call": "may",
+  "process-register": "may",
+  "process-facts": "may",
+  "process-exit": "may",
 };
 
 afterEach(() => {

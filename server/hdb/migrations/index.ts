@@ -38,6 +38,7 @@ import { migration0054SessionServed } from "./0054_session_served.ts";
 import { migration0057PrivacyDelete } from "./0057_privacy_delete.ts";
 import { migration0058RunVocabulary } from "./0058_run_vocabulary.ts";
 import { migration0059RunSegments } from "./0059_run_segments.ts";
+import { migration0060RunProcesses } from "./0060_run_processes.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -76,4 +77,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0057PrivacyDelete,
   migration0058RunVocabulary,
   migration0059RunSegments,
+  migration0060RunProcesses,
 ];
