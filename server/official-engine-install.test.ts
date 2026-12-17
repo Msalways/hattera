@@ -61,10 +61,16 @@ it.each(["cursor", "hermes"] as const)("runs the official %s installer in the se
   if (vendor === "hermes") expect(managedHermesHome(base)).not.toBeNull();
 });
 
-it.skipIf(process.platform === "win32")("says how the installed command failed its --version check and what it printed", async () => {
+it("says how the installed command failed its --version check and what it printed", async () => {
   const base = mkdtempSync(join(tmpdir(), "hattera-official-broken-"));
   scratch.push(base);
-  const script = [
+  // Windows has no #! scripts: the broken command is a node script behind a
+  // .cmd launcher, which the CLI resolver runs as `node <script>`.
+  const script = process.platform === "win32" ? [
+    '$dir = Join-Path $env:HERMES_HOME "bin"; New-Item -ItemType Directory -Force $dir | Out-Null',
+    'Set-Content -LiteralPath (Join-Path $dir "hermes.js") -Encoding ascii -Value \'process.stderr.write("no module named hermes\\n"); process.exit(3);\'',
+    'Set-Content -LiteralPath (Join-Path $dir "hermes.cmd") -Encoding ascii -Value \'@echo off\', \'node "%~dp0\\hermes.js" %*\'',
+  ].join("\r\n") : [
     'home="$HERMES_HOME"; dir=""',
     'while [ $# -gt 0 ]; do case "$1" in --hermes-home) home="$2"; shift 2 ;; --dir) dir="$2"; shift 2 ;; *) shift ;; esac; done',
     'bin="${dir:-$home/hermes-agent}/.hermes/bin"',

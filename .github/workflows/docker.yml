@@ -109,7 +109,10 @@ jobs:
           set -euo pipefail
           # A separate container gets a disposable /data volume. Build-time
           # ENGINES is empty here, so baked-in CLIs cannot make this pass.
-          trap 'docker logs omb-install 2>&1 | tail -200; docker rm -fv omb-install >/dev/null 2>&1 || true' EXIT
+          # Each group removes its container when it passes, so the trap acts
+          # only on one still there. errexit and pipefail hold inside the trap:
+          # `docker logs` of a removed container failed a fully green step.
+          trap 'if docker container inspect omb-install >/dev/null 2>&1; then docker logs omb-install 2>&1 | tail -200 || true; docker rm -fv omb-install >/dev/null 2>&1 || true; fi' EXIT
           for group in npm vendor; do
             # The verifier drives Settings' admin routes over the container's
             # loopback. A self-hosted server gives a session-less local request
