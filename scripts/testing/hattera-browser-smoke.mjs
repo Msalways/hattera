@@ -406,8 +406,12 @@ try {
     const colors = await evaluate(`(async () => {
       const root = document.documentElement;
       root.dataset.skin = ${JSON.stringify(skin)};
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      await Promise.all(root.getAnimations().map(animation => animation.finished));
+      const settled = (async () => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        await Promise.all(root.getAnimations().map(animation => animation.finished));
+      })();
+      // A page that renders no frames would never settle: say so, do not hang.
+      await Promise.race([settled, new Promise((_, reject) => setTimeout(() => reject(new Error('the skin did not finish rendering within 5s')), 5000))]);
       const card = document.querySelector('.hattera-pair-card');
       const field = card.querySelector('input');
       return [card.querySelector('h2'), card.querySelector('p'), card.querySelector('label')].map(element => ({
