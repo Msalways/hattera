@@ -19,6 +19,8 @@ import {
   PRICE_LIST_REFRESH_OFF,
   PRICE_LIST_SOURCES,
   type PriceListStatus,
+  type QuotaPolicyPatch,
+  type QuotaPolicyView,
   type PoolAdmissionRule,
   type PoolRuleAuth,
   type PoolRulePriceBasis,
@@ -130,6 +132,16 @@ const priceList: z.ZodType<PriceListStatus> = z.object({
   lastSuccessAt: nullable(z.number()),
   lastFailure: nullable(z.object({ at: z.number(), reason: z.string() })),
   nextAt: nullable(z.number()),
+});
+
+// ── quota thresholds ──
+const quotaPolicy: z.ZodType<QuotaPolicyView> = z.object({
+  avoidAbovePercent: z.number(),
+  waitWithinMinutes: z.number(),
+  leadReservePercent: z.number(),
+  version: z.number(),
+  updatedAt: nullable(z.number()),
+  updatedBy: nullable(z.string()),
 });
 
 // ── pool ──
@@ -409,6 +421,8 @@ export const routingRoutes = {
   setEnforcementOverride: route<EnforcementOverrideRequest>()("PUT", "/api/routing/enforcement/:instanceId/override", oneEnforcement),
   priceList: route()("GET", "/api/routing/price-list", priceList),
   refreshPriceList: route()("POST", "/api/routing/price-list/refresh", priceList),
+  quotaPolicy: route()("GET", "/api/routing/quota-policy", quotaPolicy),
+  patchQuotaPolicy: route<QuotaPolicyPatch>()("PATCH", "/api/routing/quota-policy", quotaPolicy),
   pool: route()("GET", "/api/routing/pool", pool),
   patchPool: route<PoolPatch>()("PATCH", "/api/routing/pool", pool),
   checkPoolAuth: route<AuthCheckRequest>()("POST", "/api/routing/pool/auth-check", authCheck),

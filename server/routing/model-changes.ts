@@ -4,10 +4,12 @@
 // escalation, heal, a migration or a policy).
 //
 // This module is the single writer. The store's thread model setters
-// (switchTaskModel, followBotModel) are called from here only, and every
+// (switchTaskModel, followBotModel) are called from here only, a bot
+// default written through `patchBot` goes through `patchBot` here, and every
 // other model setter runs inside `change`, which compares the selections
 // before and after and records one row per scope that changed: never zero,
-// never two. A test fails when another file calls those setters.
+// never two. A test fails when another file calls those setters, or hands
+// the store's patchBot a modelSelection.
 //
 // While the routing spine is off there is no hattera.db: the setters run
 // exactly as before and nothing is recorded. The store write comes first; a
@@ -190,7 +192,7 @@ export function createModelChangeLedger(hdb: { db: DatabaseSync }, now: () => nu
 }
 
 /** The store's model setters this module wraps, and what it reads. */
-export type ModelStore = Pick<Store, "bots" | "switchTaskModel" | "followBotModel">;
+export type ModelStore = Pick<Store, "bots" | "switchTaskModel" | "followBotModel" | "patchBot">;
 
 export interface ModelChanges {
   /** Runs `apply`, which must be synchronous, and records one row per
@@ -200,6 +202,9 @@ export interface ModelChanges {
   switchThreadModel(origin: ChangeOrigin, ...args: Parameters<Store["switchTaskModel"]>): ReturnType<Store["switchTaskModel"]>;
   /** Store.followBotModel, recorded. */
   followBot(origin: ChangeOrigin, ...args: Parameters<Store["followBotModel"]>): ReturnType<Store["followBotModel"]>;
+  /** Store.patchBot, recorded: the one way to write a bot's default model
+   * with a patch (a bot PATCH from a person, the hosted reconcile). */
+  patchBot(origin: ChangeOrigin, ...args: Parameters<Store["patchBot"]>): ReturnType<Store["patchBot"]>;
 }
 
 type Snapshot = Map<string, { scope: ModelChangeScope; scopeId: string; selection: RecordedSelection | null }>;
@@ -262,5 +267,6 @@ export function createModelChanges(deps: {
     change,
     switchThreadModel: (origin, ...args) => change(origin, () => store.switchTaskModel(...args)),
     followBot: (origin, ...args) => change(origin, () => store.followBotModel(...args)),
+    patchBot: (origin, ...args) => change(origin, () => store.patchBot(...args)),
   };
 }

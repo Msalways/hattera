@@ -1,13 +1,11 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import vm from "node:vm";
-import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { taskThreadsEnabled } from "./config.ts";
 import type { RuntimeEvent } from "./contracts.ts";
-import { classifyContinuable, makeCapContinuationSubscriber, writeTurnHandoff } from "./turn-continuation.ts";
+import type { RoomHandoff } from "./room-handoffs.ts";
+import { classifyContinuable, makeCapContinuationSubscriber, turnOwedToRequester, writeTurnHandoff, type RequesterView, type RequesterWatch } from "./turn-continuation.ts";
 
 let temp: string | undefined;
 afterEach(() => {
@@ -201,40 +199,66 @@ describe("makeCapContinuationSubscriber", () => {
   });
 });
 
-// Which turns are their requester's to recover (runtime.ts reportsToRequester),
-// run without starting a server. Only a requester that is handed the outcome
-// can decide what to send next; where none is, the step cap continues the
-// work on its own as before, rather than leaving it stopped with no one told.
-describe("the harness's reportsToRequester", () => {
-  const source = readFileSync(new URL("./runtime.ts", import.meta.url), "utf8");
-  const from = source.indexOf("\nfunction reportsToRequester("), to = source.indexOf("\n/** Consume one delegated-turn watch");
-  if (from < 0 || to <= from) throw new Error("reportsToRequester section moved");
-  const code = ts.transpileModule(source.slice(from, to), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-  function owed(watch: Record<string, unknown>, rooms: string[] = []): boolean {
-    const context = vm.createContext({
-      delegationWatch: new Map([["work", watch]]), awaitedAsks: new Set(), roomHandoffs: { nodes: new Map() },
-      // Task threads off (the default): no room thread's lead is woken with
-      // a run's card (1b-07), so a room's delegation reports to no one.
-      taskThreadsEnabled, cfg: {},
+// Which turns are their requester's to recover (runtime.ts reportsToRequester
+// reads the harness's live state through turnOwedToRequester). Only a
+// requester that is handed the outcome can decide what to send next; where
+// none is, the step cap continues the work on its own as before, rather than
+// leaving it stopped with no one told.
+describe("turnOwedToRequester", () => {
+  type Watch = RequesterWatch & { run?: string };
+  function view(options: {
+    watch?: Watch; rooms?: string[]; asks?: string[];
+    handoffs?: Array<{ status: RoomHandoff["status"]; threadId: string; parentId?: string }>;
+    roomThreadRuns?: string[];
+  } = {}): RequesterView<Watch> {
+    return {
       store: {
         botByThread: (threadId: string) => threadId === "chief-dm" ? { id: "chief" } : undefined,
-        groupByThread: (threadId: string) => rooms.includes(threadId) ? { id: `group-${threadId}` } : undefined,
+        groupByThread: (threadId: string) => options.rooms?.includes(threadId) ? { id: `group-${threadId}` } : undefined,
         taskByThread: (botId: string, threadId: string) => botId === "chief" && threadId === "chief-dm" ? { threadId } : undefined,
-      },
-    });
-    vm.runInContext(code, context, { filename: "runtime.ts (reportsToRequester fixture)" });
-    return context.reportsToRequester("work") as boolean;
+      } as unknown as RequesterView["store"],
+      watch: (threadId) => threadId === "work" ? options.watch : undefined,
+      awaitedAsks: () => (options.asks ?? []).map((threadId) => ({ threadId })),
+      roomHandoffs: () => options.handoffs ?? [],
+      reportsToRoomThread: (_threadId, watched) => Boolean(watched.run && options.roomThreadRuns?.includes(watched.run)),
+    };
   }
+  const owed = (options: Parameters<typeof view>[0]) => turnOwedToRequester("work", view(options));
 
   it("owes a delegation's step cap to a requester that is woken or polls, not to a room's transcript", () => {
     // a Chief's own conversation is woken with the outcome
-    expect(owed({ sourceBotId: "chief", sourceThreadId: "chief-dm" })).toBe(true);
-    expect(owed({ sourceThreadId: "chief-dm" })).toBe(true);
+    expect(owed({ watch: { sourceBotId: "chief", sourceThreadId: "chief-dm" } })).toBe(true);
+    expect(owed({ watch: { sourceThreadId: "chief-dm" } })).toBe(true);
     // an external runtime polls the receipt
-    expect(owed({ sourceBotId: "chief", sourceThreadId: "room", completionOwner: "external" }, ["room"])).toBe(true);
+    expect(owed({ watch: { sourceBotId: "chief", sourceThreadId: "room", completionOwner: "external" }, rooms: ["room"] })).toBe(true);
     // a room or group DM wakes no one: the work continues on its own
-    expect(owed({ sourceBotId: "chief", sourceThreadId: "room" }, ["room"])).toBe(false);
-    // a one-way send hands the work over
-    expect(owed({ sourceBotId: "chief", sourceThreadId: "chief-dm", oneWay: true })).toBe(false);
+    expect(owed({ watch: { sourceBotId: "chief", sourceThreadId: "room" }, rooms: ["room"] })).toBe(false);
+    // a one-way send hands the work over, even to an external runtime
+    expect(owed({ watch: { sourceBotId: "chief", sourceThreadId: "chief-dm", oneWay: true } })).toBe(false);
+    expect(owed({ watch: { sourceThreadId: "chief-dm", oneWay: true, completionOwner: "external" } })).toBe(false);
+    // a requester with no conversation of its own to wake
+    expect(owed({ watch: { sourceBotId: "chief", sourceThreadId: "elsewhere" } })).toBe(false);
+  });
+
+  it("owes a room delegation to the room thread's lead when that lead is woken with the run's card", () => {
+    const watch = { sourceBotId: "chief", sourceThreadId: "room", run: "run-1" };
+    expect(owed({ watch, rooms: ["room"], roomThreadRuns: ["run-1"] })).toBe(true);
+    expect(owed({ watch, rooms: ["room"], roomThreadRuns: ["run-2"] })).toBe(false);
+  });
+
+  it("owes the turn to an ask_bot caller still waiting on it", () => {
+    expect(owed({ asks: ["work"] })).toBe(true);
+    expect(owed({ asks: ["other"] })).toBe(false);
+  });
+
+  it("owes a running coordinated assignment to its assigner, not a top-level or finished one", () => {
+    expect(owed({ handoffs: [{ status: "running", threadId: "work", parentId: "lead" }] })).toBe(true);
+    expect(owed({ handoffs: [{ status: "running", threadId: "work" }] })).toBe(false);
+    expect(owed({ handoffs: [{ status: "completed", threadId: "work", parentId: "lead" }] })).toBe(false);
+    expect(owed({ handoffs: [{ status: "running", threadId: "other", parentId: "lead" }] })).toBe(false);
+  });
+
+  it("owes nothing for a thread no one awaits", () => {
+    expect(owed({})).toBe(false);
   });
 });

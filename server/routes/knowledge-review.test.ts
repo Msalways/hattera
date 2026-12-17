@@ -10,9 +10,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { KnowledgeReviewResponse } from "../../shared/knowledge.ts";
 import { json, readBody } from "../harness/http.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
+import { FAKE_MODEL_ID, fakeEmbed } from "../knowledge/embedder/fake.ts";
+import { bruteForceIndex } from "../knowledge/vector-index.ts";
 import { createKnowledgeStore, type KnowledgeStore } from "../knowledge/store.ts";
 import { requiredScope, type RequestAuth } from "../request-auth.ts";
-import { createKnowledgeReviewRoutes } from "./knowledge-review.ts";
+import { type KnowledgeReviewDeps, createKnowledgeReviewRoutes } from "./knowledge-review.ts";
 import { KNOWLEDGE_OFF } from "./knowledge-status.ts";
 import { dispatchRoutes } from "./table.ts";
 
@@ -25,10 +27,12 @@ afterEach(async () => {
 
 const ADMIN = { kind: "loopback", scopes: ["admin"] } as unknown as RequestAuth;
 
-async function serve(knowledge: { hdb: Hdb; store: KnowledgeStore } | null, auth: RequestAuth = ADMIN): Promise<string> {
+async function serve(knowledge: { hdb: Hdb; store: KnowledgeStore } | null, auth: RequestAuth = ADMIN,
+  vectors: Pick<KnowledgeReviewDeps, "queryVector" | "forgetVectors"> = {}): Promise<string> {
   const routes = [createKnowledgeReviewRoutes({
     knowledge: () => (knowledge ? { db: knowledge.hdb.db, store: knowledge.store } : null),
     fromBot: (req) => req.headers.authorization === "Bearer bot-capability",
+    ...vectors,
   })];
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -90,5 +94,28 @@ describe("knowledge review routes (K-14)", () => {
     expect((await call(base, "POST", `/api/knowledge/review/facts/${k.fact}/accept`)).status).toBe(409);
     expect((await call(base, "POST", "/api/knowledge/review/facts/9999/accept")).status).toBe(404);
     expect((await call(base, "POST", "/api/knowledge/review/items/1/accept", {})).status).toBe(400);
+  });
+});
+
+describe("the owner's search and privacy delete with vector search on (K-19)", () => {
+  it("searches with the query's vector and forgets a deleted fact's vectors", async () => {
+    const k = knowledge();
+    k.store.setStatus(k.fact, "active", "owner");
+    const index = bruteForceIndex(k.hdb.db);
+    index.upsert([{ factId: k.fact, scope: "personal:owner", vector: fakeEmbed("Sam Okafor is the owner's accountant.") }], FAKE_MODEL_ID, 1);
+    const asked: string[] = [];
+    const forgotten: number[][] = [];
+    const base = await serve(k, ADMIN, {
+      queryVector: async (query) => { asked.push(query); return { index, vector: fakeEmbed("Sam Okafor is the owner's accountant."), modelId: FAKE_MODEL_ID }; },
+      forgetVectors: (ids) => { forgotten.push([...ids]); },
+    });
+    const search = await call(base, "GET", "/api/knowledge/search?q=who%20handles%20my%20books");
+    expect(search.status).toBe(200);
+    expect(asked).toEqual(["who handles my books"]);
+    expect(JSON.stringify(search.body)).toContain(`f:${k.fact}`);
+    const deleted = await call(base, "POST", "/api/knowledge/privacy-delete", { factIds: [k.fact], confirm: true });
+    expect(deleted.status).toBe(200);
+    expect(forgotten).toEqual([[k.fact]]);
+    expect(k.hdb.db.prepare("SELECT count(*) AS n FROM fact_embedding").get()).toEqual({ n: 0 });
   });
 });

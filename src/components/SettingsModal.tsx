@@ -49,6 +49,7 @@ import { RoomTurnTimeoutSettings } from "./RoomTurnTimeoutSettings";
 import { ApproveForMeEverywhere } from "./ApproveForMeEverywhere";
 import { McpCallTimeoutSettings } from "./McpCallTimeoutSettings";
 import { AboutMeSettings } from "./AboutMeSettings";
+import { EmbeddingsAddOn } from "./EmbeddingsAddOn";
 import { KnowledgeReview } from "./KnowledgeReview";
 import { ThreadConcurrencySettings } from "./ThreadConcurrencySettings";
 import { AutomaticRecoverySettings } from "./AutomaticRecoverySettings";
@@ -213,6 +214,7 @@ function ProfileFields() {
       />
       <AboutMeSettings />
       <KnowledgeReview />
+      <EmbeddingsAddOn />
     </div>
   );
 }

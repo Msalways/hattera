@@ -45,6 +45,26 @@ describe("nextPromptFromReply", () => {
     // too long for a one-line prompt
     expect(nextPromptFromReply(`Want me to ${"refactor the module ".repeat(8)}?`)).toBeNull();
   });
+
+  it("offers nothing, never a wrong request, for an offer in another language", () => {
+    // The patterns are English only until the release locale pass adds
+    // others; until then a reply in another language gets no suggestion.
+    for (const reply of [
+      "Der Parser ist repariert.\n\nSoll ich einen Test dafür hinzufügen?",
+      "Voulez-vous que j'ajoute un test pour cela ?",
+      "¿Quieres que añada una prueba para esto?",
+      "Wil je dat ik hier een test voor toevoeg?",
+      "Quer que eu abra um pull request?",
+      "Vuoi che esegua tutti i test?",
+      "Хотите, чтобы я добавил тест?",
+      "テストを追加しましょうか？",
+      "要我为此添加一个测试吗？",
+      "이 테스트를 추가할까요?",
+    ]) {
+      expect(nextPromptFromReply(reply), reply).toBeNull();
+      expect(nextPromptSuggestion({ role: "bot", kind: "text", text: reply }), reply).toBeNull();
+    }
+  });
 });
 
 describe("nextPromptSuggestion", () => {

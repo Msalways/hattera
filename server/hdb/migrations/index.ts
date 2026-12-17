@@ -35,6 +35,8 @@ import { migration0051Predicates } from "./0051_predicates.ts";
 import { migration0052RetrievalReceipts } from "./0052_retrieval_receipts.ts";
 import { migration0053ScopeRecipes } from "./0053_scope_recipes.ts";
 import { migration0054SessionServed } from "./0054_session_served.ts";
+import { migration0055Embeddings } from "./0055_embeddings.ts";
+import { migration0056ComponentDownloads } from "./0056_component_downloads.ts";
 import { migration0057PrivacyDelete } from "./0057_privacy_delete.ts";
 import { migration0058RunVocabulary } from "./0058_run_vocabulary.ts";
 import { migration0059RunSegments } from "./0059_run_segments.ts";
@@ -48,6 +50,7 @@ import { migration0067Projects } from "./0067_projects.ts";
 import { migration0068Workspaces } from "./0068_workspaces.ts";
 import { migration0069WorkspaceAuthority } from "./0069_workspace_authority.ts";
 import { migration0070Evidence } from "./0070_evidence.ts";
+import { migration0071QuotaPolicyVersions } from "./0071_quota_policy_versions.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -83,6 +86,8 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0052RetrievalReceipts,
   migration0053ScopeRecipes,
   migration0054SessionServed,
+  migration0055Embeddings,
+  migration0056ComponentDownloads,
   migration0057PrivacyDelete,
   migration0058RunVocabulary,
   migration0059RunSegments,
@@ -96,4 +101,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0068Workspaces,
   migration0069WorkspaceAuthority,
   migration0070Evidence,
+  migration0071QuotaPolicyVersions,
 ];

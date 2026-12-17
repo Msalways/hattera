@@ -40,6 +40,27 @@ export interface QuotaPolicy {
   leadReservePercent: number;
 }
 
+/** The thresholds in force, with the version every edit raises (migration
+ * 0071) and who set them; null author and time for the version found at
+ * migration. */
+export interface QuotaPolicyState {
+  policy: QuotaPolicy;
+  version: number;
+  updatedAt: number | null;
+  updatedBy: string | null;
+}
+
+/** An edit the ledger refuses: 400 for a value out of range, 409 for an
+ * edit made against an older version. */
+export class QuotaPolicyError extends Error {
+  readonly status: 400 | 409;
+  constructor(status: 400 | 409, message: string) {
+    super(message);
+    this.name = "QuotaPolicyError";
+    this.status = status;
+  }
+}
+
 /** A vendor reading older than this says nothing about now: three missed
  * scheduled reads. */
 export const READING_STALE_MS = 30 * 60_000;
@@ -89,7 +110,11 @@ export interface QuotaLedger {
   lastObservedAt(): number | null;
   reservations(account: string): Reservation[];
   policy(): QuotaPolicy;
-  setPolicy(patch: Partial<QuotaPolicy>): QuotaPolicy;
+  policyState(): QuotaPolicyState;
+  /** Applies the edit and records it as a new version. `expectedVersion`,
+   * when given, must be the current version (else 409). Read live by
+   * `headroom`, so the router uses it from its next call. */
+  setPolicy(patch: Partial<QuotaPolicy>, options?: { actor?: string; expectedVersion?: number }): QuotaPolicy;
 }
 
 interface StateRow {
@@ -111,6 +136,12 @@ export function readPolicy(db: DatabaseSync): QuotaPolicy {
   const row = db.prepare("SELECT avoid_above_percent, wait_within_minutes, lead_reserve_percent FROM quota_policy WHERE id = 1").get() as
     { avoid_above_percent: number; wait_within_minutes: number; lead_reserve_percent: number };
   return { avoidAbovePercent: row.avoid_above_percent, waitWithinMinutes: row.wait_within_minutes, leadReservePercent: row.lead_reserve_percent };
+}
+
+export function readPolicyState(db: DatabaseSync): QuotaPolicyState {
+  const row = db.prepare("SELECT version, updated_at, updated_by FROM quota_policy WHERE id = 1").get() as
+    { version: number | bigint; updated_at: number | bigint | null; updated_by: string | null };
+  return { policy: readPolicy(db), version: Number(row.version), updatedAt: row.updated_at === null ? null : Number(row.updated_at), updatedBy: row.updated_by };
 }
 
 const liveReservations = (db: DatabaseSync, account: string): number =>
@@ -229,15 +260,27 @@ export function createQuotaLedger(hdb: { db: DatabaseSync }, now: () => number =
         { run_id: string; account: string; reserved_at: number }[]).map((row) => ({ runId: row.run_id, account: row.account, reservedAt: Number(row.reserved_at) }));
     },
     policy: () => readPolicy(db),
-    setPolicy(patch) {
-      const next = { ...readPolicy(db), ...patch };
-      for (const key of ["avoidAbovePercent", "leadReservePercent"] as const) {
-        if (!Number.isFinite(next[key]) || next[key] < 0 || next[key] > 100) throw new Error(`${key} is a percentage from 0 to 100.`);
-      }
-      if (!Number.isFinite(next.waitWithinMinutes) || next.waitWithinMinutes < 0) throw new Error("waitWithinMinutes is a number of minutes, 0 or more.");
-      db.prepare("UPDATE quota_policy SET avoid_above_percent = ?, wait_within_minutes = ?, lead_reserve_percent = ?, updated_at = ? WHERE id = 1")
-        .run(next.avoidAbovePercent, next.waitWithinMinutes, next.leadReservePercent, now());
-      return readPolicy(db);
+    policyState: () => readPolicyState(db),
+    setPolicy(patch, options = {}) {
+      return inTransaction(db, () => {
+        const current = readPolicyState(db);
+        if (options.expectedVersion !== undefined && options.expectedVersion !== current.version) {
+          throw new QuotaPolicyError(409, `The quota thresholds changed since you read them (now version ${current.version}). Reload them and try again.`);
+        }
+        const next = { ...current.policy, ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) };
+        for (const key of ["avoidAbovePercent", "leadReservePercent"] as const) {
+          if (!Number.isFinite(next[key]) || next[key] < 0 || next[key] > 100) throw new QuotaPolicyError(400, `${key} is a percentage from 0 to 100.`);
+        }
+        if (!Number.isFinite(next.waitWithinMinutes) || next.waitWithinMinutes < 0) throw new QuotaPolicyError(400, "waitWithinMinutes is a number of minutes, 0 or more.");
+        const at = now();
+        const version = current.version + 1;
+        const actor = options.actor ?? null;
+        db.prepare("UPDATE quota_policy SET avoid_above_percent = ?, wait_within_minutes = ?, lead_reserve_percent = ?, updated_at = ?, updated_by = ?, version = ? WHERE id = 1")
+          .run(next.avoidAbovePercent, next.waitWithinMinutes, next.leadReservePercent, at, actor, version);
+        db.prepare("INSERT INTO quota_policy_versions (version, avoid_above_percent, wait_within_minutes, lead_reserve_percent, set_at, set_by) VALUES (?, ?, ?, ?, ?, ?)")
+          .run(version, next.avoidAbovePercent, next.waitWithinMinutes, next.leadReservePercent, at, actor);
+        return readPolicy(db);
+      });
     },
   };
 }

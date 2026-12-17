@@ -158,7 +158,7 @@ export interface KnowledgeStore {
    * episodes lose their text and kind data, every quoted span that names
    * either goes, and so do the facts' enrichment terms (and with them their
    * FTS rows); entities left with no live fact lose their names and
-   * aliases; open review items naming any of them are settled; a frozen
+   * aliases; their vectors (K-19) go; open review items naming any of them are settled; a frozen
    * session core that served a deleted fact (K-11's knowledge_session,
    * where that table exists) is cleared; `neverInfer` rows are written.
    * One ledger row records the ids, never the words. */
@@ -422,6 +422,8 @@ export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => nu
           db.prepare("INSERT OR IGNORE INTO never_infer (fingerprint, scope, reason, created_at) VALUES (?, ?, 'Deleted by the owner for privacy', ?)").run(row.fingerprint, row.scope, at);
         }
         db.prepare(`DELETE FROM fact_terms WHERE ${inFacts("fact_id")}`).run(factList);
+        // K-19: the facts' vectors go too (the vec0 mirror follows, embeddings.ts forget()).
+        db.prepare(`DELETE FROM fact_embedding WHERE ${inFacts("fact_id")}`).run(factList);
         db.prepare(`DELETE FROM fact_source WHERE ${inFacts("fact_id")} OR ${inFacts("episode_id")}`).run(factList, episodeList);
         // A live fact waiting on a deleted successor keeps serving, unlinked.
         db.prepare(`UPDATE fact SET superseded_by = NULL WHERE ${inFacts("superseded_by")} AND status = 'active' AND valid_to IS NULL`).run(factList);

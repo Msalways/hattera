@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import type { RuntimeEvent } from "./contracts.ts";
+import type { RoomHandoff } from "./room-handoffs.ts";
 import type { Store } from "./store.ts";
 
 /**
@@ -115,6 +116,54 @@ const CAP_STOP = /^(?:stopped after \d+ [a-z ]+ without a final answer|model-cal
  * denial, and a new unattended thread would retry what was refused. */
 export function classifyContinuable(_stopReason: string | null | undefined, failure: string | undefined): "cap" | null {
   return failure && CAP_STOP.test(failure) ? "cap" : null;
+}
+
+/** The parts of a delegated turn's watch (runtime.ts delegationWatch) that
+ * say who hears its end. */
+export interface RequesterWatch {
+  sourceThreadId?: string;
+  sourceBotId?: string;
+  /** Cross-bot send: the work is handed over. */
+  oneWay?: boolean;
+  /** An external runtime polls the receipt. */
+  completionOwner?: "external";
+}
+
+/** What the harness knows about the turns in flight, read when asked. */
+export interface RequesterView<W extends RequesterWatch = RequesterWatch> {
+  store: Pick<Store, "botByThread" | "groupByThread" | "taskByThread">;
+  watch: (threadId: string) => W | undefined;
+  /** ask_bot callers still waiting on a thread's turn. */
+  awaitedAsks: () => Iterable<{ threadId: string }>;
+  roomHandoffs: () => Iterable<Pick<RoomHandoff, "status" | "threadId" | "parentId">>;
+  /** A room task thread's lead is woken with this delegated run's card. */
+  reportsToRoomThread: (threadId: string, watched: W) => boolean;
+}
+
+/** finalizeDelegationWatch's rule for who hears a delegation's end: an
+ * external runtime polls its receipt, and a requester's own conversation is
+ * woken with it (wakeDelegationSource). */
+export function delegationReportsBack(watched: RequesterWatch, store: RequesterView["store"]): boolean {
+  if (watched.oneWay) return false;
+  if (watched.completionOwner === "external") return true;
+  const sourceId = watched.sourceBotId ?? (watched.sourceThreadId ? store.botByThread(watched.sourceThreadId)?.id : undefined);
+  return Boolean(sourceId && watched.sourceThreadId && !store.groupByThread(watched.sourceThreadId)
+    && store.taskByThread(sourceId, watched.sourceThreadId));
+}
+
+/** Whether another bot awaits the result of the turn in flight on this
+ * thread, and is handed it when the turn ends: a teammate's coordinated
+ * assignment (its assigner resumes), a delegation whose requester is woken
+ * or polls its receipt (a room task thread's lead too, wakeRoomThreadLead),
+ * or an ask_bot caller still waiting. A one-way send hands the work over,
+ * any other delegation made from a room or a group DM only lands in that
+ * transcript (no one turn there is woken), and a Chief's resume answers its
+ * person: each is owned like work a person started. */
+export function turnOwedToRequester<W extends RequesterWatch>(threadId: string, view: RequesterView<W>): boolean {
+  const watched = view.watch(threadId);
+  return Boolean(watched && (delegationReportsBack(watched, view.store) || view.reportsToRoomThread(threadId, watched)))
+    || [...view.awaitedAsks()].some((ask) => ask.threadId === threadId)
+    || [...view.roomHandoffs()].some((node) => node.status === "running" && node.threadId === threadId && node.parentId !== undefined);
 }
 
 export interface CapContinuationDeps {

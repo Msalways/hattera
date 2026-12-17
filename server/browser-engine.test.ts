@@ -27,6 +27,7 @@ import {
   resolveAgentBrowserBinary,
   setBrowserViewport,
 } from "./browser-engine.ts";
+import { loginAccountHome } from "./test-copy.ts";
 import { AGENT_BROWSER_VERSION, agentBrowserReleaseUrl, agentBrowserReleaseVersion, resolveAgentBrowserReleaseAsset } from "./browser-engine-release.ts";
 import { browserBundlePaths, browserBundleSpec, SUPPORTED_BROWSER_TARGETS } from "./browser-bundle-release.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
@@ -624,12 +625,29 @@ describe("what a bot gets", () => {
       AGENT_BROWSER_CONFIG: expect.stringContaining("omb-managed-config.json"),
       AGENT_BROWSER_HEADLESS: "1", AGENT_BROWSER_HEADED: "0", PATH: "/usr/bin",
       AGENT_BROWSER_EXECUTABLE_PATH: "/opt/process-chrome/chrome",
+      // The Vitest process is a test copy (temporary HOME, server/testing/setup.ts).
+      AGENT_BROWSER_ARGS: "--use-mock-keychain",
     });
     for (const env of [{}, { AGENT_BROWSER_EXECUTABLE_PATH: "" }]) {
       const explicit = agentBrowserIntegration({ binaryPath: "/x", session: "s", encryptionKey: "k", env });
       expect(explicit.env.AGENT_BROWSER_EXECUTABLE_PATH).toBeUndefined();
       expect(explicit.env.PRIVATE_WORKSPACE_SECRET).toBeUndefined();
     }
+  });
+
+  it("launches a test copy's Chrome on a mock keychain and leaves the owner's own launch alone", () => {
+    const launch = (env: NodeJS.ProcessEnv) => agentBrowserIntegration({ binaryPath: "/x/agent-browser", session: "bot-1", encryptionKey: "k", env }).env;
+    const accountHome = loginAccountHome();
+    expect(accountHome).toBeTruthy();
+    // The owner's own server: their account's HOME and no harness flag.
+    expect(launch({ HOME: accountHome!, PATH: "/usr/bin" })).not.toHaveProperty("AGENT_BROWSER_ARGS");
+    // A copy marked by the harness flag, and a copy marked by a temporary HOME.
+    expect(launch({ HOME: accountHome!, OMB_TEST_HARNESS: "1" }).AGENT_BROWSER_ARGS).toBe("--use-mock-keychain");
+    const copyHome = mkdtempSync(join(tmpdir(), "omb-copy-home-"));
+    scratch.push(copyHome);
+    expect(launch({ HOME: copyHome }).AGENT_BROWSER_ARGS).toBe("--use-mock-keychain");
+    // A caller's own launch arguments never reach the engine, copy or not.
+    expect(launch({ HOME: accountHome!, AGENT_BROWSER_ARGS: "--no-sandbox" })).not.toHaveProperty("AGENT_BROWSER_ARGS");
   });
 
   it("forwards AGENT_BROWSER_CDP only when the caller passes attachCdpUrl explicitly, never from the ambient process environment", () => {

@@ -1183,6 +1183,26 @@ export type PriceListSource = (typeof PRICE_LIST_SOURCES)[number];
 export const PRICE_LIST_REFRESH_OFF = ["env", "setting", "hosted-workspace", "cloud-home", "organisation-managed", "enterprise"] as const;
 export type PriceListRefreshOff = (typeof PRICE_LIST_REFRESH_OFF)[number];
 
+/** GET /api/routing/quota-policy, and the answer to its PATCH: the quota
+ * thresholds the router applies (P2-06). */
+export interface QuotaPolicyView {
+  /** A worker run avoids an account above this share of its 5-hour window. */
+  avoidAbovePercent: number;
+  /** A limited account whose reset is this close is waited for. */
+  waitWithinMinutes: number;
+  /** The last share of the lead's account window kept for the lead. */
+  leadReservePercent: number;
+  /** Raised by every edit; send it back in a PATCH to refuse a stale edit. */
+  version: number;
+  /** Epoch milliseconds; null for the thresholds found at migration. */
+  updatedAt: number | null;
+  updatedBy: string | null;
+}
+
+/** Body of PATCH /api/routing/quota-policy: any of the thresholds, and
+ * optionally the version the edit was made against. */
+export type QuotaPolicyPatch = Partial<Pick<QuotaPolicyView, "avoidAbovePercent" | "waitWithinMinutes" | "leadReservePercent">> & { version?: number };
+
 /** GET /api/routing/price-list, and the answer to its refresh. Times are
  * epoch milliseconds. */
 export interface PriceListStatus {

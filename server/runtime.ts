@@ -19,7 +19,7 @@ import { writeFileAtomic } from "./atomic.ts";
 import { rm as removeDirectory } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { ToolResults, TOOL_RESULT_MAX_CHARS } from "./tool-results.ts";
-import { extname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 import { authorizeExternalRuntime, externalRuntimeIsActive, type ExternalRuntimeGrant } from "./external-runtime.ts";
 
 import { z } from "zod";
@@ -406,7 +406,7 @@ import { createLiveSession, liveAttachUrl, LiveSessionError, type LiveBot, type 
 import { LiveCallController, LiveCallSignedOutError, type LiveSocket } from "./live-call-controller.ts";
 import { narrateTool, toUtterances } from "./tts/speech-text.ts";
 import { turnStartLogLine } from "./turn-log.ts";
-import { makeCapContinuationSubscriber } from "./turn-continuation.ts";
+import { makeCapContinuationSubscriber, turnOwedToRequester } from "./turn-continuation.ts";
 import { TurnStops, stoppedTurnOutcome } from "./turn-outcome.ts";
 import { buildRecoveryText, buildTurnContext, engineIsFresh, NATIVELY_REPLAYING_DRIVER_KINDS } from "./turn-context.ts";
 import { Handoffs, handedStateUsable, recordHanded, renderUnseen, sessionStart, unseenMessages, withUnseenMessages, type ContextMessage } from "./delta-context.ts";
@@ -759,6 +759,7 @@ import { createChatWorktreeRoutes } from "./routes/workspaces-chat.ts";
 import { ensureChatWorktree } from "./workspaces/chat-worktree.ts";
 import { deliveredNotices } from "./workspaces/notices.ts";
 import { createWorktreeTurns, type WorktreeTurns } from "./workspaces/turn-checkpoints.ts";
+import { createRoutingQuotaRoutes } from "./routes/routing-quota.ts";
 import { createImportSetupRoutes } from "./routes/import-setup.ts";
 import { planImportSetup, type ImportSetupDeps } from "./import-setup.ts";
 import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-overrides.ts";
@@ -778,6 +779,13 @@ import {
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { createRoutingHealthRoutes } from "./routes/routing-health.ts";
 import { createKnowledgeStatusRoutes } from "./routes/knowledge-status.ts";
+import { createKnowledgeEmbeddingsRoutes } from "./routes/knowledge-embeddings.ts";
+import { componentFolder, createComponentInstaller, createComponentLedger, type ComponentInstaller } from "./knowledge/components/download.ts";
+import { SHIPPED_COMPONENT_MANIFEST } from "./knowledge/components/manifest.ts";
+import { createEmbeddings, type Embeddings } from "./knowledge/embeddings.ts";
+import { createEmbedderClient, forkEmbedder } from "./knowledge/embedder/client.ts";
+import { EMBEDDER_ENV } from "./knowledge/embedder/protocol.ts";
+import { openVectorIndex } from "./knowledge/vector-index.ts";
 import { createKnowledgeReviewRoutes } from "./routes/knowledge-review.ts";
 import { createKnowledgeToolsRoutes } from "./routes/knowledge-tools.ts";
 import { reviewCount } from "./knowledge/review.ts";
@@ -4519,7 +4527,10 @@ for (const pending of startupCatalogs) {
   }, () => {});
 }
 store.seedIfEmpty();
-modelChanges.change({ source: "migration", actor: "hosted-reconcile", reason: "the hosted workspace assigns its own models" }, () => hostedModels?.reconcile(store));
+{
+  const hostedReconcile = { source: "migration", actor: "hosted-reconcile", reason: "the hosted workspace assigns its own models" } as const;
+  modelChanges.change(hostedReconcile, () => hostedModels?.reconcile(store, (botId, selection) => { modelChanges.patchBot(hostedReconcile, botId, { modelSelection: selection }); }));
+}
 // The hosted Claude tier pin is a model choice too: recorded while the spine
 // is on. A row that cannot be written is logged, as for every model change.
 const hostedPinSpine = currentRoutingSpine();
@@ -7737,7 +7748,11 @@ async function runKnowledgeExtraction(spine: RoutingSpine, context: ExtractConte
       onUsage: (usage) => context.spent({ input: usage.input ?? 0, output: usage.output ?? 0, paid: usage.paid, routeDecisionId: usage.routeDecisionId,
         ...(usage.estimated ? { estimated: true } : {}) }),
     })).text,
+    // K-19: the embedding tier of entity resolution, while the add-on is on.
+    nameVectors: async (names) => (await vectorSearch()?.nameVectors(names)) ?? null,
   }, { episodeIds: job.episodeIds, jobId: job.id });
+  // New facts get their vectors soon; until then keyword search finds them.
+  vectorSearch()?.poke();
 }
 const knowledgeIntake = knowledgeJobs && knowledgeSpine?.knowledge
   ? createKnowledgeIntake({ db: knowledgeSpine.hdb.db, store: knowledgeSpine.knowledge, jobs: knowledgeJobs, quietMs: () => captureQuietMs(cfg), log: (line) => console.log(line) })
@@ -10651,29 +10666,15 @@ const handoffs = new Handoffs({
 });
 
 /** Whether another bot awaits the result of the turn in flight on this
- * thread, and is handed it when the turn ends: a teammate's coordinated
- * assignment (its assigner resumes), a delegation whose requester is woken
- * or polls its receipt (a room task thread's lead too, wakeRoomThreadLead),
- * or an ask_bot caller still waiting. A one-way send hands the work over,
- * any other delegation made from a room or a group DM only lands in that
- * transcript (no one turn there is woken), and a Chief's resume answers its
- * person: each is owned like work a person started. */
+ * thread (turn-continuation.ts turnOwedToRequester, which says who does). */
 function reportsToRequester(threadId: string): boolean {
-  const watched = delegationWatch.get(threadId);
-  return Boolean(watched && (delegationReportsBack(watched) || reportsToRoomThread(threadId, watched)))
-    || [...awaitedAsks].some(ask => ask.threadId === threadId)
-    || [...roomHandoffs.nodes.values()].some(node => node.status === "running" && node.threadId === threadId && node.parentId !== undefined);
-}
-
-/** finalizeDelegationWatch's rule for who hears a delegation's end: an
- * external runtime polls its receipt, and a requester's own conversation is
- * woken with it (wakeDelegationSource). */
-function delegationReportsBack(watched: NonNullable<ReturnType<typeof delegationWatch.get>>): boolean {
-  if (watched.oneWay) return false;
-  if (watched.completionOwner === "external") return true;
-  const sourceId = watched.sourceBotId ?? (watched.sourceThreadId ? store.botByThread(watched.sourceThreadId)?.id : undefined);
-  return Boolean(sourceId && watched.sourceThreadId && !store.groupByThread(watched.sourceThreadId)
-    && store.taskByThread(sourceId, watched.sourceThreadId));
+  return turnOwedToRequester(threadId, {
+    store,
+    watch: (id) => delegationWatch.get(id),
+    awaitedAsks: () => awaitedAsks,
+    roomHandoffs: () => roomHandoffs.nodes.values(),
+    reportsToRoomThread,
+  });
 }
 
 /** The delegated run in `threadId` was started from the room task thread
@@ -19383,7 +19384,8 @@ ROUTES.push(createBotMemoryRoutes({
 ROUTES.push(createDeciderRoutes({ decider }));
 ROUTES.push(createBotCapabilitiesRoutes({ previewBot: computerPreviewBot, capabilities: botCapabilities }));
 // Knowledge K-13: the bot's knowledge tools (server/routes/knowledge-tools.ts).
-INTERNAL_ROUTES.push(createKnowledgeToolsRoutes({ tools: () => (knowledgeTools && knowledgeToolsOn() ? knowledgeTools : null) }));
+INTERNAL_ROUTES.push(createKnowledgeToolsRoutes({ tools: () => (knowledgeTools && knowledgeToolsOn() ? knowledgeTools : null),
+  queryVector: (query) => queryVector(query) }));
 INTERNAL_ROUTES.push(createChiefThreadControlRoutes({
   store, roomHandoffs, threadBusy,
   interruptDirectThread: (botId, threadId, options) => interruptDirectThread(botId, threadId, options),
@@ -19702,6 +19704,8 @@ function spineSelectsTurn(botId: string, threadId: string): boolean {
  * in a room thread (1b-07), else the bot's. */
 const leadOwnSelection = (bot: BotRecord, threadId: string) =>
   store.taskByThread(bot.id, threadId)?.modelSelection ?? roomRunSelection(threadId, bot.id) ?? bot.modelSelection;
+ROUTES.push(createRoutingQuotaRoutes({ spine: () => currentRoutingSpine(),
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
   describe: async () => selectableInstances(await registry.describe()), refusal: selectionContext.refusal,
   facts: (instanceId, model) => engineFactsOf(instanceId, model), botExists: (botId) => Boolean(store.bot(botId)),
@@ -19907,6 +19911,62 @@ const legacyImport = (): LegacyImportReport | null => {
   const knowledge = knowledgeStore();
   return spine && knowledge ? importLegacyMemory(spine.hdb.db, knowledge, legacyMemorySources()) : null;
 };
+// K-17: one installer per routing spine, so a download in progress keeps
+// its state for the sheet; its ledger is that spine's hattera.db.
+let componentInstaller: { hdb: unknown; installer: ComponentInstaller } | null = null;
+const embeddingComponents = (): ComponentInstaller | null => {
+  const spine = knowledgeStore() ? currentRoutingSpine() : null;
+  if (!spine) return null;
+  if (componentInstaller?.hdb !== spine.hdb) {
+    componentInstaller = { hdb: spine.hdb, installer: createComponentInstaller({ root: join(DATA_DIR, "components"), platform: process.platform, arch: process.arch,
+      manifest: SHIPPED_COMPONENT_MANIFEST, ledger: createComponentLedger(spine.hdb.db) }) };
+  }
+  return componentInstaller.installer;
+};
+// K-18, K-19: the embedder child (started on demand, only once the add-on
+// is on) and the add-on's switch, one per routing spine like the installer.
+const COMPONENTS_TARGET = { root: join(DATA_DIR, "components"), platform: process.platform, arch: process.arch };
+const embedderClient = createEmbedderClient({
+  spawn: () => forkEmbedder(SPAWNED_PROXIES.embedder, {
+    [EMBEDDER_ENV.runtime]: componentFolder(COMPONENTS_TARGET, SHIPPED_COMPONENT_MANIFEST.runtime),
+    [EMBEDDER_ENV.model]: componentFolder(COMPONENTS_TARGET, SHIPPED_COMPONENT_MANIFEST.model),
+  }),
+});
+let embeddingsService: { hdb: unknown; service: Embeddings } | null = null;
+const vectorSearch = (): Embeddings | null => {
+  const spine = knowledgeStore() ? currentRoutingSpine() : null;
+  const installer = embeddingComponents();
+  if (!spine || !installer) return null;
+  if (embeddingsService?.hdb !== spine.hdb) {
+    void embeddingsService?.service.close();
+    const db = spine.hdb.db;
+    const service = createEmbeddings({
+      db, embedder: embedderClient,
+      components: {
+        blockers: () => {
+          const plan = installer.plan();
+          return plan.ready ? plan.components.filter((item) => !item.installed).map((item) => `${item.kind}: not downloaded yet`) : plan.blockers;
+        },
+        remove: (actor) => installer.remove(actor),
+      },
+      openIndex: (modelId) => openVectorIndex(db, { components: COMPONENTS_TARGET, spec: SHIPPED_COMPONENT_MANIFEST["sqlite-vec"], modelId, dataDir: dirname(spine.hdb.file) }),
+    });
+    service.start();
+    embeddingsService = { hdb: spine.hdb, service };
+  }
+  return embeddingsService.service;
+};
+const queryVector = async (query: string) => (await vectorSearch()?.queryVector(query)) ?? null;
+ROUTES.push(createKnowledgeEmbeddingsRoutes({ installer: embeddingComponents, embeddings: vectorSearch,
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+// Resume a backfill after a restart while the add-on is on.
+setImmediate(() => {
+  try {
+    vectorSearch();
+  } catch (error) {
+    console.error(`[knowledge] the vector search add-on did not resume (search uses keywords): ${error instanceof Error ? error.message : String(error)}`);
+  }
+});
 ROUTES.push(createKnowledgeStatusRoutes({ store: knowledgeStore, reimport: legacyImport,
   jobs: () => knowledgeJobs?.status() ?? null,
   proposeImported: () => (knowledgeJobs && knowledgeSpine ? queueImportedEpisodes(knowledgeSpine.hdb.db, knowledgeJobs) : null),
@@ -19918,7 +19978,9 @@ ROUTES.push(createKnowledgeReviewRoutes({
     return spine && knowledge ? { db: spine.hdb.db, store: knowledge } : null;
   },
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
-  changed: () => needsYou.memoryChanged() }));
+  changed: () => needsYou.memoryChanged(),
+  queryVector,
+  forgetVectors: (factIds) => vectorSearch()?.forget(factIds) }));
 setImmediate(() => {
   const spine = currentRoutingSpine();
   const knowledge = knowledgeStore();
@@ -25300,7 +25362,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const createdRoutines: Array<{ id: string; enabled: boolean }> = [];
       try {
         const { chiefOfStaff: _chief, managedSections: _managed, toolScope: _toolScope, ...ordinary } = settings;
-        store.patchBot(bot.id, {
+        // Through the model writer, though the selection is the one the bot
+        // was just created with: a template write records no change.
+        modelChanges.patchBot({ source: "person", actor: "person" }, bot.id, {
           // Store creation completes workspace defaults (including effort).
           // Applying the rest of the template must not undo that selection.
           ...ordinary, name: bot.name, section, modelSelection: bot.modelSelection,
@@ -25475,10 +25539,14 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // store listener above turns into the slim wire-format SSE broadcast.
       // Every thread that follows the bot moves with it; the selected thread
       // follows it from now on too, as if picked there.
-      const bot = store.patchBot(existing.id, { modelSelection: checked.selection });
+      // One ModelChange row per scope this moves, with the person as source.
+      const bot = modelChanges.change({ source: "person", actor: "person" }, () => {
+        const patched = modelChanges.patchBot({ source: "person", actor: "person" }, existing.id, { modelSelection: checked.selection });
+        if (patched) store.patchTask(patched.id, selected.threadId, { modelSelection: undefined,
+          ...hostedModels?.resetTask(selected.modelSelection, checked.selection) });
+        return patched;
+      });
       if (!bot) return json(res, 404, { error: "no such bot" });
-      store.patchTask(bot.id, selected.threadId, { modelSelection: undefined,
-        ...hostedModels?.resetTask(selected.modelSelection, checked.selection) });
       return json(res, 200, { bot: wireBot(bot) });
     }
     m = path.match(/^\/api\/bots\/([\w-]+)\/read$/);
@@ -26106,11 +26174,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // fail-closed semantics; atomically commit only the profile fields.
         const runtimePatch = { ...patch };
         for (const field of Object.keys(profile.patch)) delete runtimePatch[field];
-        if (Object.keys(runtimePatch).length) store.patchBot(m[1], runtimePatch);
+        // A new default model in the patch is a person's ModelChange.
+        if (Object.keys(runtimePatch).length) modelChanges.patchBot({ source: "person", actor: "person" }, m[1], runtimePatch);
         bot = store.patchBotProfile(m[1], profile.patch);
       } else {
         if (freshBrowserBot) assertTeamComputerChangeIdle(freshBrowserBot, { ...freshBrowserBot, ...patch } as BotRecord);
-        bot = store.patchBot(m[1], patch);
+        bot = modelChanges.patchBot({ source: "person", actor: "person" }, m[1], patch);
       }
       if (!bot) return json(res, 404, { error: "no such bot" });
       if (body.memoryUpkeep === false || body.memoryEnabled === false) memoryUpkeep.dropBot(bot.id);
@@ -26121,8 +26190,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (computerSpecified && requestedComputer !== undefined) store.clearAutoSurfacePins(m[1], requestedComputer);
       // A new bot model moves every thread that follows the bot; the selected
       // thread follows it from now on too.
-      if (normalizedSelection && selectedTask) store.patchTask(bot.id, selectedTask.threadId, { modelSelection: undefined,
-        ...hostedModels?.resetTask(selectedTask.modelSelection, normalizedSelection) });
+      const patchedBotId = bot.id;
+      if (normalizedSelection && selectedTask) modelChanges.change({ source: "person", actor: "person" }, () => store.patchTask(patchedBotId, selectedTask.threadId, { modelSelection: undefined,
+        ...hostedModels?.resetTask(selectedTask.modelSelection, normalizedSelection) }));
       if (existingBot && (bot.browserProfile !== beforeBrowserProfile || bot.browser !== beforeBrowserEnabled)) {
         browserLive.closeForBot(bot.id);
         if (beforeBrowserProfile === "guest" && (bot.browserProfile !== "guest" || bot.browser === false)) {

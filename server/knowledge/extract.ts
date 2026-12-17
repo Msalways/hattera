@@ -32,7 +32,7 @@ import { extractionHead, extractionPrompt, parseAnswer, type AnswerFact, type Pr
 import { EXTRACTOR_VERSION, type KnowledgeJobs } from "./jobs.ts";
 import { applyDecisions, conflictPairs, conflictPrompt, parseDecisions, type ConflictReport } from "./conflicts.ts";
 import { factFingerprint, readPredicates } from "./predicates.ts";
-import { findEntity, isPrincipalName, resolveEntity } from "./resolve.ts";
+import { findEntity, isPrincipalName, resolveEntity, type NameVectors } from "./resolve.ts";
 import { normaliseName, type EntityKind, type KnowledgeActor, type KnowledgeStore } from "./store.ts";
 
 export const EXTRACT_ACTOR: KnowledgeActor = "system:knowledge-extract";
@@ -74,7 +74,13 @@ export interface ExtractDeps {
    * at most two: the extraction, and the conflict check when one is due. */
   call(prompt: string): Promise<string>;
   now?: () => number;
+  /** K-19: vectors of entity names for the embedding tier of resolution,
+   * when the vector search add-on is on (null otherwise). */
+  nameVectors?: (names: readonly string[]) => Promise<NameVectors | null>;
 }
+
+/** Live entity names a job's names may resolve to, per scope, at most. */
+const NAME_TIER_LIMIT = 1_000;
 
 interface EpisodeRow {
   id: number;
@@ -245,13 +251,23 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
   }
 
   const payload = createHash("sha256").update(JSON.stringify(accepted)).digest("hex");
+  // K-19: names to embed for the resolution tier: the job's own, and the
+  // live entities of the same kinds in its scope.
+  // A principal is never resolved by similarity (step 1).
+  const refs = accepted.flatMap((fact) => [fact.subject, ...("kind" in fact.object ? [fact.object] : [])]).filter((ref) => ref.kind !== "principal");
+  const kinds = [...new Set(refs.map((ref) => ref.kind))];
+  const names = deps.nameVectors && kinds.length
+    ? await deps.nameVectors([...refs.map((ref) => ref.name), ...(db.prepare(`SELECT canonical_name AS name FROM entity
+        WHERE scope = ? AND kind IN (SELECT value FROM json_each(?)) AND merged_into IS NULL ORDER BY id DESC LIMIT ${NAME_TIER_LIMIT}`)
+        .all(scope, JSON.stringify(kinds)) as { name: string }[]).map((row) => row.name)])
+    : null;
   const committed = inTransaction(db, (): ExtractionResult => {
     const raced = recorded();
     if (raced) {
       if (raced.payload_hash !== payload) throw new ExtractionConflictError(key);
       return { factIds: JSON.parse(raced.fact_ids_json) as number[], report: JSON.parse(raced.report_json) as ExtractionReport, replayed: true };
     }
-    const entity = (kind: EntityKind, name: string) => resolveEntity(db, deps.store, { kind, name, scope }, EXTRACT_ACTOR).id;
+    const entity = (kind: EntityKind, name: string) => resolveEntity(db, deps.store, { kind, name, scope }, EXTRACT_ACTOR, names ?? undefined).id;
     const factIds = accepted.map((fact) => deps.store.addFact({
       subjectEntityId: entity(fact.subject.kind, fact.subject.name),
       predicate: fact.predicate,

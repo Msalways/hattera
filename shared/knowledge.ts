@@ -118,3 +118,77 @@ export interface PrivacyDeleteResponse {
   /** Says that backups taken earlier still hold the words. */
   notice: string;
 }
+
+/** K-17: the vector search add-on's downloadable components. */
+export const EMBEDDING_COMPONENT_KINDS = ["sqlite-vec", "runtime", "model"] as const;
+export type EmbeddingComponentKind = (typeof EMBEDDING_COMPONENT_KINDS)[number];
+
+export interface EmbeddingComponentLicence {
+  id: string;
+  name: string;
+  terms: string;
+  /** The version shown, recorded when the owner accepts. */
+  version: string;
+  url: string;
+  notice?: string;
+}
+
+/** What the turn-on sheet shows before anything is fetched. */
+export interface EmbeddingComponentsPlan {
+  platform: string;
+  /** Every component is pinned and built for this platform. */
+  ready: boolean;
+  blockers: string[];
+  /** Bytes still to fetch. */
+  totalBytes: number;
+  components: Array<{
+    kind: EmbeddingComponentKind;
+    title: string;
+    version: string;
+    bytes: number;
+    supported: boolean;
+    installed: boolean;
+    licences: EmbeddingComponentLicence[];
+  }>;
+}
+
+export type EmbeddingComponentsJob =
+  | { state: "idle" }
+  | { state: "downloading"; kind: EmbeddingComponentKind; bytes: number }
+  | { state: "done"; at: number }
+  | { state: "failed"; kind: EmbeddingComponentKind; error: string };
+
+/** GET /api/knowledge/embeddings/components and the answers to its changes. */
+export interface EmbeddingComponentsResponse {
+  plan: EmbeddingComponentsPlan;
+  job: EmbeddingComponentsJob;
+  /** The components a DELETE removed. */
+  removed?: EmbeddingComponentKind[];
+}
+
+/** Body of POST /api/knowledge/embeddings/components/accept: exactly what
+ * the sheet showed. */
+export interface EmbeddingComponentsAcceptance {
+  totalBytes: number;
+  licences: Array<{ id: string; version: string }>;
+}
+
+/** K-19: GET /api/knowledge/embeddings, and the answer to turning the
+ * vector search add-on on or off. */
+export interface EmbeddingsStatusResponse {
+  enabled: boolean;
+  modelId: string | null;
+  /** Facts search can see, and how many of them have a vector. */
+  facts: number;
+  embedded: number;
+  backfilling: boolean;
+  index: "vec0" | "brute-force" | null;
+  /** Why the index is the slower built-in scan, when it is. */
+  notice: string | null;
+  embedder: { state: string; reason?: string };
+  error: string | null;
+  /** Why it cannot be turned on now (unpinned, not downloaded). */
+  blockers: string[];
+  /** The components an off with deleteComponents removed. */
+  removed?: EmbeddingComponentKind[];
+}

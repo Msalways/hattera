@@ -47,6 +47,8 @@ export const SPAWNED_PROXIES = {
   mcpRemote: resolveProxy("mcp-remote-proxy"),
   phone: resolveProxy("drivers/phone-proxy"),
   hook: resolveProxy("hooks/hattera-hook"),
+  // K-18: the embedder child process of the vector search add-on.
+  embedder: resolveProxy("knowledge/embedder/process"),
   // Loaded by the external `pi` process via `-e`, not by this server — but
   // resolved through the same single source of truth so the packaged layout
   // check can assert it ships.

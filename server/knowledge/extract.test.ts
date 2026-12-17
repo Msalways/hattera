@@ -12,7 +12,8 @@ import { extractionHead } from "./extract-prompt.ts";
 import { cleanTerms, extractEpisodes, extractionKey, ExtractionConflictError, findSpan, IMPORT_BATCH, queueImportedEpisodes } from "./extract.ts";
 import { createKnowledgeJobs, EXTRACTOR_VERSION } from "./jobs.ts";
 import { factFingerprint, readPredicates } from "./predicates.ts";
-import { createKnowledgeStore, type KnowledgeStore, type NewEpisode } from "./store.ts";
+import { createKnowledgeStore, normaliseName, type KnowledgeStore, type NewEpisode } from "./store.ts";
+import { fakeEmbed } from "./embedder/fake.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
@@ -207,5 +208,30 @@ describe("extraction (K-05)", () => {
     expect(hdb.db.prepare("SELECT source_id, json_array_length(episode_ids_json) AS n, status FROM knowledge_job ORDER BY id").all()).toEqual([
       { source_id: "import:legacy:bot-a", n: IMPORT_BATCH, status: "queued" }, { source_id: "import:legacy:bot-a", n: 3, status: "queued" },
     ]);
+  });
+});
+
+describe("the embedding tier of resolution in extraction (K-19)", () => {
+  it("resolves a reworded name to the existing entity when the add-on gives name vectors, and to a new one without", async () => {
+    const run = async (withVectors: boolean) => {
+      const { hdb, store } = setup();
+      const known = store.addEntity({ kind: "person", name: "Okafor Sam", scope: "personal:owner" }, "system:test");
+      const said = episode(store, OWNER, "My accountant is Sam Okafor");
+      const asked: string[][] = [];
+      const nameVectors = async (names: readonly string[]) => {
+        asked.push([...names]);
+        // A stand-in for the model: word order does not change a name's vector.
+        return new Map(names.map((name) => [normaliseName(name), fakeEmbed(name)]));
+      };
+      const result = await extractEpisodes({ db: hdb.db, store, call: script([accountantFact(said)]).call, ...(withVectors ? { nameVectors } : {}) }, { episodeIds: [said] });
+      const subject = (hdb.db.prepare("SELECT subject_entity_id AS id FROM fact WHERE id = ?").get(result.factIds[0]!) as { id: number }).id;
+      return { known, subject, asked };
+    };
+    const tiered = await run(true);
+    expect(tiered.subject).toBe(tiered.known);
+    // The job's own names and the scope's live entities of the same kinds.
+    expect(tiered.asked).toEqual([["Sam Okafor", "Okafor Sam"]]);
+    const plain = await run(false);
+    expect(plain.subject).not.toBe(plain.known);
   });
 });
