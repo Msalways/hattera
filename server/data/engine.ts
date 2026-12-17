@@ -233,10 +233,19 @@ function failureFrom(error: unknown, sql: string, interrupted: InterruptCause | 
   return new DataFailure({ code: "sql_error", message, sql, line });
 }
 
+/** DuckDB clears a connection's interrupt when a statement begins on its
+ * worker thread, so an interrupt that lands after run() has handed the
+ * statement over but before a worker begins it is lost (a busy libuv pool or
+ * a loaded machine widens that window; seen on Windows CI). An interrupted
+ * lane therefore repeats the interrupt until its work settles. */
+export const INTERRUPT_REPEAT_MS = 50;
+
+interface Running { interrupted: InterruptCause | null; repeat?: NodeJS.Timeout }
+
 /** One connection, one statement at a time, with the interrupt aimed at it. */
 export class Lane {
   private queue: Promise<unknown> = Promise.resolve();
-  private running: { interrupted: InterruptCause | null } | null = null;
+  private running: Running | null = null;
 
   readonly connection: DuckDB.DuckDBConnection;
   constructor(connection: DuckDB.DuckDBConnection) { this.connection = connection; }
@@ -250,15 +259,10 @@ export class Lane {
   private async execute<T>(sql: string, options: { timeoutMs?: number; signal?: AbortSignal }, work: (connection: DuckDB.DuckDBConnection) => Promise<T>): Promise<T> {
     const timeoutMs = options.timeoutMs ?? DATA_LIMITS.sqlTimeoutMs;
     if (options.signal?.aborted) throw new DataFailure({ code: "cancelled", message: "Cancelled before it ran.", sql });
-    const state: { interrupted: InterruptCause | null } = { interrupted: null };
+    const state: Running = { interrupted: null };
     this.running = state;
-    const interrupt = (cause: InterruptCause) => {
-      if (state.interrupted) return;
-      state.interrupted = cause;
-      this.connection.interrupt();
-    };
-    const timer = setTimeout(() => interrupt("timeout"), timeoutMs);
-    const onAbort = () => interrupt("cancelled");
+    const timer = setTimeout(() => this.stop(state, "timeout"), timeoutMs);
+    const onAbort = () => this.stop(state, "cancelled");
     options.signal?.addEventListener("abort", onAbort, { once: true });
     try {
       return await work(this.connection);
@@ -266,15 +270,22 @@ export class Lane {
       throw failureFrom(error, sql, state.interrupted, timeoutMs);
     } finally {
       clearTimeout(timer);
+      clearInterval(state.repeat);
       options.signal?.removeEventListener("abort", onAbort);
       this.running = null;
     }
   }
 
   interrupt(): void {
-    if (!this.running) return;
-    this.running.interrupted ??= "cancelled";
+    if (this.running) this.stop(this.running, "cancelled");
+  }
+
+  private stop(state: Running, cause: InterruptCause): void {
+    if (state.interrupted) return;
+    state.interrupted = cause;
     this.connection.interrupt();
+    // Unref'd: a statement DuckDB never stops must not keep the process alive.
+    state.repeat = setInterval(() => this.connection.interrupt(), INTERRUPT_REPEAT_MS).unref();
   }
 }
 

@@ -2,6 +2,7 @@
 // app loads it: from a tree outside node_modules named by OMB_DUCKDB_DIR.
 // Every database lives in a throwaway folder; nothing touches DATA_DIR.
 import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { pbkdf2 } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { cpus, tmpdir, totalmem } from "node:os";
@@ -527,6 +528,29 @@ describe("cancellation", () => {
     early.abort();
     expect((await failure(db.run("SELECT 1", { ...bot, signal: early.signal }))).error.code).toBe("cancelled");
   });
+
+  it("cancels a statement whose abort lands before DuckDB's worker thread has begun it", async () => {
+    // DuckDB clears a connection's interrupt when a statement begins. With the
+    // libuv pool busy, run() has handed the statement over but no worker has
+    // begun it when the abort lands, so a single interrupt was lost and the
+    // statement ran on (a Windows runner's routes test waited on one).
+    const db = await engine().forBot("late-worker");
+    await db.run("SELECT 1", panel);
+    const poolSize = Number(process.env.UV_THREADPOOL_SIZE) || 4;
+    const busy = Array.from({ length: poolSize }, () => new Promise((done) => pbkdf2("x", "y", 1_000_000, 32, "sha512", done)));
+    const controller = new AbortController();
+    const long = db.run(LONG_QUERY, { ...panel, signal: controller.signal });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    controller.abort();
+    const settled = await Promise.race([
+      long.then(() => "finished", (error: unknown) => error),
+      new Promise((resolve) => setTimeout(() => resolve("still running"), 5_000)),
+    ]);
+    await Promise.all(busy);
+    if (settled === "still running") db.interrupt("panel");
+    expect(settled).toBeInstanceOf(DataFailure);
+    expect((settled as DataFailure).error.code).toBe("cancelled");
+  }, 20_000);
 
   it("interrupts one connection while the other keeps working, and queued statements still run", async () => {
     const db = await engine().forBot("two-lanes");
