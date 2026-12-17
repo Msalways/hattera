@@ -7,8 +7,11 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot } from "@/state/store";
+import { BotEditorStore, initialState, type AppState, type Bot, type useStore } from "@/state/store";
 import { getDraft } from "@/lib/drafts";
+import type { TerminalHistoryResponse } from "../../../shared/api/terminal";
+import type { NeedsYouBotItem } from "../../../shared/api/needs-you";
+import type { ToolEvent } from "../../../shared/tool-events";
 
 const terms = vi.hoisted(() => [] as FakeTerminal[]);
 interface FakeTerminal {
@@ -77,6 +80,27 @@ let host: HTMLDivElement;
 const network = vi.fn<typeof fetch>();
 const bot = { id: "pepper", threadId: "t1", name: "Pepper", messages: [], modelSelection: { instanceId: "x", model: "m" } } as unknown as Bot;
 const settle = async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); }); };
+const dispatch = vi.fn();
+const builder = { ...bot, id: "builder", threadId: "t-builder", name: "Builder" } as unknown as Bot;
+
+/** The tab inside a store fixture: the bots, their tool events and Needs you. */
+function render(app: Partial<AppState> = {}) {
+  const value = { state: { ...initialState, bots: [bot, builder], ...app }, dispatch } as unknown as ReturnType<typeof useStore>;
+  act(() => root.render(createElement(BotEditorStore, { value, children: createElement(TerminalTab, { bot }) })));
+}
+
+const NO_HISTORY: TerminalHistoryResponse = { workspaceId: null, entries: [], lease: null };
+let history: TerminalHistoryResponse = NO_HISTORY;
+/** The ticket and history routes; POSTs to take over or hand back answer `lease`. */
+function serve(lease?: TerminalHistoryResponse["lease"]) {
+  network.mockImplementation(async (url) => {
+    const path = String(url);
+    if (path.endsWith("/terminal/history")) return new Response(JSON.stringify(history));
+    if (path.endsWith("/terminal/take-over") || path.endsWith("/terminal/hand-back")) return new Response(JSON.stringify(lease));
+    return ticket();
+  });
+}
+const calls = (suffix: string) => network.mock.calls.filter(([url]) => String(url).endsWith(suffix));
 
 beforeEach(() => {
   setWorkMode("code");
@@ -85,6 +109,8 @@ beforeEach(() => {
   vi.stubGlobal("WebSocket", FakeSocket);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   network.mockReset();
+  dispatch.mockReset();
+  history = NO_HISTORY;
   terms.length = 0;
   FakeSocket.all = [];
   host = document.createElement("div");
@@ -95,9 +121,9 @@ afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(
 
 const ticket = () => new Response(JSON.stringify({ ticket: "tkt", folder: "/work/shop", socketPath: "/api/terminal/socket" }));
 
-async function mountOpen() {
-  network.mockImplementation(async () => ticket());
-  act(() => root.render(createElement(TerminalTab, { bot })));
+async function mountOpen(app: Partial<AppState> = {}) {
+  serve();
+  render(app);
   await settle();
   const socket = FakeSocket.all[0]!;
   socket.open();
@@ -108,7 +134,7 @@ async function mountOpen() {
 describe("the Terminal tab", () => {
   it("asks for its own thread's ticket at the terminal's size and opens the socket with it", async () => {
     const { socket } = await mountOpen();
-    const [url, init] = network.mock.calls[0]!;
+    const [url, init] = calls("/terminal/ticket")[0]!;
     expect(String(url)).toBe("/api/threads/t1/terminal/ticket");
     expect(JSON.parse(String(init!.body))).toEqual({ cols: 80, rows: 24 });
     expect(socket.url).toBe(`ws://${location.host}/api/terminal/socket?ticket=tkt`);
@@ -139,16 +165,15 @@ describe("the Terminal tab", () => {
     const { socket } = await mountOpen();
     act(() => socket.frame({ type: "end", reason: "exit", exitCode: 2 }));
     expect(host.querySelector('[data-terminal-status="exit"]')!.textContent).toContain("The shell exited with code 2.");
-    network.mockImplementation(async () => ticket());
     await act(() => (host.querySelector('[data-terminal-status] button') as HTMLButtonElement).click());
     await settle();
-    expect(network).toHaveBeenCalledTimes(2);
+    expect(calls("/terminal/ticket")).toHaveLength(2);
     expect(FakeSocket.all).toHaveLength(2);
   });
 
   it("explains a refusal in words", async () => {
     network.mockImplementation(async () => new Response(JSON.stringify({ error: "no", code: "not_owner" }), { status: 403 }));
-    act(() => root.render(createElement(TerminalTab, { bot })));
+    render();
     await settle();
     expect(host.querySelector('[data-terminal-status="not_owner"]')!.textContent).toContain("Only the owner can open a terminal");
     expect(FakeSocket.all).toHaveLength(0);
@@ -174,3 +199,76 @@ describe("the Terminal tab", () => {
     expect(getDraft(localStorage, "bot:pepper:t1")).toBe("From my terminal:\n```\nFAIL src/total.test.ts\n```");
   });
 });
+
+const WORKSPACE = "ws-1";
+const entry = (command: string, exitCode: number | null, at: number, extra: Partial<TerminalHistoryResponse["entries"][number]> = {}) =>
+  ({ by: { kind: "bot" as const, botId: "builder", threadId: "t-builder" }, command, exitCode, at, ...extra });
+const waitingItem = (id: string): NeedsYouBotItem => ({
+  id, kind: "approval", botId: "builder", where: { threadId: "t1" }, link: "/bot/pepper/thread/t1",
+  createdAt: 1, mode: "both", blocking: true, durable: false, read: "new", requestId: `r-${id}`, text: "rm -rf dist",
+});
+
+describe("the Terminal tab in a workspace (UI-41)", () => {
+  it("lists the bots' commands in the folder with who ran them and their exit codes, folded to the newest", async () => {
+    history = { workspaceId: WORKSPACE, lease: { workspaceId: WORKSPACE, holder: "free", writable: true },
+      entries: [entry("pnpm build", 0, 1), entry("pnpm test cart", 1, 2, { tail: "1 failed", failureLines: ["src/total.ts:14 expected 3"] })] };
+    await mountOpen();
+    const toggle = host.querySelector("[data-terminal-history-toggle]")!;
+    expect(toggle.textContent).toBe("Bots' commands (2)Builder: pnpm test cart, exit 1");
+    expect(host.querySelector("[data-terminal-entry]")).toBeNull();
+    // A free workspace shows no lease line.
+    expect(host.querySelector("[data-terminal-lease]")).toBeNull();
+    await act(() => (toggle as HTMLButtonElement).click());
+    const rows = [...host.querySelectorAll("[data-terminal-entry]")];
+    expect(rows.map((row) => [row.querySelector("[data-terminal-entry-by]")!.textContent, row.querySelector("code")!.textContent, row.querySelector("[data-terminal-entry-exit]")!.textContent]))
+      .toEqual([["Builder", "$ pnpm build", "exit 0"], ["Builder", "$ pnpm test cart", "exit 1"]]);
+    expect(rows[1]!.querySelector("[data-terminal-failures]")!.textContent).toBe("src/total.ts:14 expected 3");
+    expect(rows[1]!.textContent).toContain("1 failed");
+  });
+
+  it("is read only while a run holds the lease; Take over makes it the owner's, Hand back gives it back", async () => {
+    history = { workspaceId: WORKSPACE, entries: [], lease: { workspaceId: WORKSPACE, holder: "run", runId: "run-1", writable: false } };
+    const { term } = await mountOpen();
+    expect(host.querySelector('[data-terminal-lease="run"]')!.textContent).toContain("so the terminal is read only");
+    expect((term as unknown as { options: Record<string, unknown> }).options.disableStdin).toBe(true);
+    serve({ workspaceId: WORKSPACE, holder: "owner", writable: true });
+    await act(() => (host.querySelector("[data-terminal-take-over]") as HTMLButtonElement).click());
+    await settle();
+    expect(calls("/terminal/take-over").map(([url, init]) => [String(url), init?.method])).toEqual([["/api/threads/t1/terminal/take-over", "POST"]]);
+    expect(host.querySelector('[data-terminal-lease="owner"]')!.textContent).toContain("You have this worktree");
+    expect((term as unknown as { options: Record<string, unknown> }).options.disableStdin).toBe(false);
+    serve({ workspaceId: WORKSPACE, holder: "free", writable: true });
+    await act(() => (host.querySelector("[data-terminal-hand-back]") as HTMLButtonElement).click());
+    await settle();
+    expect(calls("/terminal/hand-back")).toHaveLength(1);
+    expect(host.querySelector("[data-terminal-lease]")).toBeNull();
+  });
+
+  it("a lease frame from the shell turns it read only when a run takes the workspace", async () => {
+    history = { workspaceId: WORKSPACE, entries: [], lease: { workspaceId: WORKSPACE, holder: "free", writable: true } };
+    const { socket, term } = await mountOpen();
+    act(() => socket.frame({ type: "lease", workspaceId: WORKSPACE, holder: "run", runId: "run-2", writable: false }));
+    expect(host.querySelector('[data-terminal-lease="run"]')).not.toBeNull();
+    expect((term as unknown as { options: Record<string, unknown> }).options.disableStdin).toBe(true);
+  });
+
+  it("a command waiting for the owner is answered here as in the chat", async () => {
+    await mountOpen({ needsYou: [waitingItem("one")] });
+    const row = host.querySelector('[data-terminal-approval="r-one"]')!;
+    expect(row.textContent).toContain("Builder wants to run");
+    expect(row.textContent).toContain("rm -rf dist");
+    act(() => (row.querySelector("[data-terminal-allow]") as HTMLButtonElement).click());
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "decideRequest", threadId: "t1", requestId: "r-one", behavior: "allow" }));
+    expect((row.querySelector("[data-terminal-allow]") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("reads the history again when a bot's command in this chat finishes", async () => {
+    const running: ToolEvent = { id: "c1", type: "command", command: "pnpm test", status: "running", startedAt: 1 } as ToolEvent;
+    await mountOpen({ toolEvents: { t1: [running] } });
+    expect(calls("/terminal/history")).toHaveLength(1);
+    render({ toolEvents: { t1: [{ ...running, status: "done", exitCode: 0 } as ToolEvent] } });
+    await settle();
+    expect(calls("/terminal/history")).toHaveLength(2);
+  });
+});
+

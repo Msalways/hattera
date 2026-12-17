@@ -1,8 +1,11 @@
 // The right panel's Terminal tab (K4, UI-41): an interactive shell in the
-// chat's project folder, for the owner at this computer. The server decides
-// everything that matters (who may open it, which folder, which shell, what
-// environment); this tab asks for a single-use ticket, opens the socket with
-// it and draws what the shell prints. Server side: server/routes/terminal.ts.
+// chat's project folder, for the owner at this computer. In a workspace
+// (SV-05) it shows the writer lease (read-only while a run holds it, Take
+// over and Hand back), commands waiting for the owner, and the commands the
+// bots ran there with their exit codes (../terminal/TerminalRows.tsx). The
+// server decides everything that matters (who may open it, which folder,
+// which shell, what environment); this tab asks for a single-use ticket,
+// opens the socket with it and draws what the shell prints. Server side: server/routes/terminal.ts.
 //
 // The shell ends when this tab unmounts: another tab, the panel closed, the
 // chat switched or the window gone. Nothing it prints goes into a message
@@ -12,14 +15,18 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { MessageSquarePlus, RotateCcw } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   terminalRoutes,
   type TerminalClientFrame,
   type TerminalEndReason,
+  type TerminalHistoryEntry,
+  type TerminalLease,
   type TerminalRefusal,
   type TerminalServerFrame,
 } from "../../../shared/api/terminal";
+import { useThreadToolEvents } from "@/state/resources";
+import { BotCommands, LeaseBar, WaitingRows } from "../terminal/TerminalRows";
 import type { Bot } from "@/state/store";
 import { request } from "@/lib/api";
 import { appendComposerDraft } from "@/lib/drafts";
@@ -73,12 +80,55 @@ function themeFrom(element: Element): ITheme {
   };
 }
 
+/** How many of the thread's bot commands have finished: the history is read
+ * again when it grows. */
+function finishedCommands(events: ReturnType<typeof useThreadToolEvents>): number {
+  return (events ?? []).filter((event) => event.type === "command" && event.status !== "running").length;
+}
+
 export function TerminalTab({ bot }: { bot: Bot }) {
   const host = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<Status>({ kind: "connecting" });
   const [hasSelection, setHasSelection] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const terminal = useRef<Terminal | null>(null);
+  // SV-05: the workspace's writer lease and the bots' commands in this folder.
+  const [lease, setLease] = useState<TerminalLease | null>(null);
+  const [history, setHistory] = useState<TerminalHistoryEntry[]>([]);
+  const [leasePending, setLeasePending] = useState(false);
+  const [leaseError, setLeaseError] = useState(false);
+  const events = useThreadToolEvents(bot.threadId);
+  const finished = useMemo(() => finishedCommands(events), [events]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    request(terminalRoutes.history, { params: { threadId: bot.threadId }, signal: controller.signal })
+      .then((answer) => {
+        setHistory(answer.entries);
+        setLease(answer.lease);
+      })
+      // No history (not the owner, no folder): the shell's own status says why.
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [bot.threadId, finished]);
+
+  // Typing reaches the shell only while the lease allows it; the server
+  // holds input back anyway, this keeps the keys from looking accepted.
+  useEffect(() => {
+    if (terminal.current) terminal.current.options.disableStdin = lease !== null && !lease.writable;
+  }, [lease, status]);
+
+  const changeLease = async (route: typeof terminalRoutes.takeOver | typeof terminalRoutes.handBack) => {
+    setLeasePending(true);
+    setLeaseError(false);
+    try {
+      setLease(await request(route, { params: { threadId: bot.threadId } }));
+    } catch {
+      setLeaseError(true);
+    } finally {
+      setLeasePending(false);
+    }
+  };
 
   useEffect(() => {
     const element = host.current;
@@ -136,6 +186,10 @@ export function TerminalTab({ bot }: { bot: Bot }) {
             setStatus({ kind: "open", folder: frame.folder });
             // The panel may have been resized while the shell started.
             send({ type: "resize", cols: term.cols, rows: term.rows });
+          }
+          else if (frame.type === "lease") {
+            const { type: _type, ...next } = frame;
+            setLease(next);
           }
           else if (frame.type === "end") {
             ended = true;
@@ -203,6 +257,10 @@ export function TerminalTab({ bot }: { bot: Bot }) {
           {t("terminal.sendToChat")}
         </button>
       </div>
+      <LeaseBar lease={lease} pending={leasePending} onTakeOver={() => void changeLease(terminalRoutes.takeOver)} onHandBack={() => void changeLease(terminalRoutes.handBack)} />
+      {leaseError && <p role="alert" className="shrink-0 border-b border-hairline/40 px-3 py-1.5 text-[12px] text-danger">{t("terminal.lease.failed")}</p>}
+      <WaitingRows threadId={bot.threadId} />
+      <BotCommands entries={history} />
       {(status.kind === "ended" || status.kind === "refused") && (
         <div role="status" className="flex shrink-0 items-start gap-2 border-b border-hairline/40 bg-panel px-3 py-2 text-[12.5px] text-ink-secondary" data-terminal-status={status.kind === "ended" ? status.reason : status.code}>
           <p className="min-w-0 flex-1">

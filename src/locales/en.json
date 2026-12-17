@@ -5547,5 +5547,18 @@
   "changes.branch.purpose.chat": "chat",
   "changes.branch.purpose.work": "work",
   "changes.branch.purpose.review": "review",
-  "changes.branch.purpose.integration": "merging"
+  "changes.branch.purpose.integration": "merging",
+  "terminal.lease.run": "A run is working in this worktree, so the terminal is read only. Take over to type; the run pauses after its current turn.",
+  "terminal.lease.owner": "You have this worktree. Runs that need it wait until you hand it back.",
+  "terminal.lease.takeOver": "Take over",
+  "terminal.lease.handBack": "Hand back",
+  "terminal.lease.failed": "That did not work. The worktree's holder is as it was.",
+  "terminal.waiting.title": "A command waits for you",
+  "terminal.waiting.wants": "{name} wants to run",
+  "terminal.history.title": "Bots' commands ({count})",
+  "terminal.history.aria": "Commands the bots ran in this folder",
+  "terminal.history.last": "{name}: {command}, {exit}",
+  "terminal.history.exit": "exit {code}",
+  "terminal.history.noExit": "no exit code",
+  "terminal.history.aBot": "A bot"
 }

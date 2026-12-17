@@ -5,26 +5,18 @@
 // code and the last lines it printed; and above them, any command waiting for
 // the owner, with Allow once and Deny sending the same answer as its card in
 // the thread and the Needs you tray (decideRequest through the request).
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { SquareTerminal } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import type { Bot } from "@/state/store";
-import { useStoreActions } from "@/state/app-store";
 import { useNeedsYou, useThreadToolEvents } from "@/state/resources";
 import type { NeedsYouItem } from "../../../shared/api/needs-you";
 import type { ToolEvent } from "../../../shared/tool-events";
-import { mainAction } from "../needs-you/needs-you-items";
+import { useWaitingCommands, waitingCommands, type WaitingCommand } from "../terminal/waiting-commands";
 
 export type CommandEvent = Extract<ToolEvent, { type: "command" }>;
-
-/** A command waiting for the owner in this thread. */
-export interface WaitingCommand {
-  itemId: string;
-  threadId: string;
-  requestId: string;
-  text: string;
-}
+export type { WaitingCommand };
 
 /** What the phone's Terminal shows for one thread: the approvals waiting in
  * it, oldest first, and the commands its bots ran, newest first. */
@@ -33,15 +25,10 @@ export function phoneTerminalRows(
   events: readonly ToolEvent[] | undefined,
   items: readonly NeedsYouItem[] | null,
 ): { waiting: WaitingCommand[]; commands: CommandEvent[] } {
-  const waiting = (items ?? []).flatMap((item): WaitingCommand[] => {
-    const action = mainAction(item);
-    if (action.kind !== "decide" || action.threadId !== threadId) return [];
-    return [{ itemId: item.id, threadId: action.threadId, requestId: action.requestId, text: item.text ?? "" }];
-  }).reverse();
   const commands = (events ?? [])
     .filter((event): event is CommandEvent => event.type === "command")
     .sort((a, b) => b.startedAt - a.startedAt);
-  return { waiting, commands };
+  return { waiting: waitingCommands(threadId, items), commands };
 }
 
 function commandState(event: CommandEvent): { label: string; tone: "quiet" | "ok" | "failed" } {
@@ -52,28 +39,10 @@ function commandState(event: CommandEvent): { label: string; tone: "quiet" | "ok
 }
 
 export function PhoneTerminal({ bot }: { bot: Bot }) {
-  const { dispatch } = useStoreActions();
   const events = useThreadToolEvents(bot.threadId);
   const items = useNeedsYou();
-  const { waiting, commands } = useMemo(() => phoneTerminalRows(bot.threadId, events, items), [bot.threadId, events, items]);
-  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
-  const [error, setError] = useState("");
-
-  const decide = (row: WaitingCommand, behavior: "allow" | "deny") => {
-    setError("");
-    setBusy((current) => new Set(current).add(row.itemId));
-    dispatch({
-      type: "decideRequest",
-      threadId: row.threadId,
-      requestId: row.requestId,
-      behavior,
-      message: behavior === "deny" ? "Denied by the user." : undefined,
-      onError: (message) => {
-        setBusy((current) => { const next = new Set(current); next.delete(row.itemId); return next; });
-        setError(message);
-      },
-    });
-  };
+  const { commands } = useMemo(() => phoneTerminalRows(bot.threadId, events, items), [bot.threadId, events, items]);
+  const { waiting, busy, error, decide } = useWaitingCommands(bot.threadId);
 
   return (
     <div data-phone-terminal className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3">

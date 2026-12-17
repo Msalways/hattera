@@ -42,7 +42,7 @@ describe("phoneTerminalRows", () => {
     expect(rows.commands.map((event) => event.id)).toEqual(["b", "a"]);
     // the list is newest first; the rows read oldest first
     expect(rows.waiting.map((row) => row.itemId)).toEqual(["two", "one"]);
-    expect(rows.waiting[0]).toEqual({ itemId: "two", threadId: "t-pepper", requestId: "r-two", text: "pnpm test cart" });
+    expect(rows.waiting[0]).toMatchObject({ itemId: "two", threadId: "t-pepper", requestId: "r-two", text: "pnpm test cart" });
     expect(phoneTerminalRows("t-pepper", undefined, null)).toEqual({ waiting: [], commands: [] });
   });
 });
