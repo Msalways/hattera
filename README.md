@@ -22,13 +22,13 @@
 
 ## What's new
 
-### Available now ? npm 2.0.0
+### Available now · npm 2.0.0
 
 Start Hattera locally, connect supported model providers, and use bots, rooms and routines from the published package.
 
-### On main ? not yet in the npm package
+### On main · not yet in the npm package
 
-The next release includes a revised chat screen with model and mode controls near the composer, a Library for shared files, and a Changes tab for reviewing and undoing a turn?s changes. Main also adds model-by-model readiness and sign-in checks.
+The next release includes a revised chat screen with model and mode controls near the composer, a Library for shared files, and a Changes tab for reviewing and undoing a turn’s changes. Main also adds model-by-model readiness and sign-in checks.
 
 The npm 2.0.0 command below runs the published package; it does not include these main-branch changes. [Read the changelog](https://github.com/Msalways/hattera/blob/main/CHANGELOG.md).
 
