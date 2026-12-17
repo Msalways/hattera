@@ -70,7 +70,8 @@ function contextLevel(share: ContextShare): string {
 function ContextRing({ share }: { share: ContextShare }) {
   const radius = 5.5;
   const length = 2 * Math.PI * radius;
-  const filled = share?.percent !== undefined ? Math.min(100, Math.max(0, share.percent)) / 100 : 0;
+  // Something in the context always shows as a sliver, never an empty ring.
+  const filled = share?.percent !== undefined ? Math.max(0.03, Math.min(100, share.percent) / 100) : 0;
   const tone = share?.tone === "danger" ? "text-danger" : share?.tone === "warning" ? "text-warning" : "text-success";
   return (
     <svg data-context-ring width={14} height={14} viewBox="0 0 14 14" aria-hidden className={cn("shrink-0 -rotate-90", tone)}>
@@ -92,8 +93,8 @@ export function ContextOccupancy({ usage, numbers }: { usage: TaskUsage | undefi
   return (
     <div className="flex flex-col gap-2">
       {numbers ? <div className="flex items-baseline justify-between gap-3">
-        <span className={cn("text-[15px] font-semibold tabular-nums", tone)}>{share.percent !== undefined ? `${share.percent}%` : contextChip(usage)}</span>
-        <span className="text-[12px] text-ink-secondary">{share.percent !== undefined ? t("chat.usage.contextUsed", { percent: String(share.percent) }) : contextDetail(usage)}</span>
+        <span className={cn("text-[15px] font-semibold tabular-nums", tone)}>{share.percentText !== undefined ? `${share.percentText}%` : contextChip(usage)}</span>
+        <span className="text-[12px] text-ink-secondary">{share.percentText !== undefined ? t("chat.usage.contextUsed", { percent: share.percentText }) : contextDetail(usage)}</span>
       </div> : <div className="flex items-baseline justify-between gap-3">
         <span className={cn("text-[14px] font-semibold", tone)}>{contextLevel(share)}</span>
         {/* the level alone over a near-empty bar says nothing: the size too */}
@@ -247,8 +248,8 @@ export function ChatUsageEntry({ bot, instances, compact: ring = false, onOpenDe
   const usage = taskUsageForThread(bot);
   const share = usage ? contextShare(usage) : null;
   const hasUsage = Boolean(usage && (usage.turns > 0 || usage.input + usage.output > 0));
-  const compact = share?.percent !== undefined
-    ? t("chat.usage.contextShort", { value: `${share.percent}%` })
+  const compact = share?.percentText !== undefined
+    ? t("chat.usage.contextShort", { value: `${share.percentText}%` })
     : share
       ? contextChip(usage!)
       : hasUsage
@@ -259,7 +260,7 @@ export function ChatUsageEntry({ bot, instances, compact: ring = false, onOpenDe
   const level = contextLevel(share);
 
   if (ring) {
-    const figure = advanced && share?.percent !== undefined ? t("chat.usage.contextUsed", { percent: String(share.percent) }) : level;
+    const figure = advanced && share?.percentText !== undefined ? t("chat.usage.contextUsed", { percent: share.percentText }) : level;
     // The ring opens the right panel's Details tab, where the context sits
     // with its actions and the usage (UI-16).
     return (

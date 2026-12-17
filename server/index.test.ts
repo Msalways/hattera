@@ -3196,6 +3196,23 @@ describe("harness HTTP API", () => {
     const roomSectionEmpty = await api("PATCH", `/api/groups/${sectionRoom.id}`, { section: "   " });
     expect(roomSectionEmpty.status).toBe(200);
     expect(roomSectionEmpty.body.group).not.toHaveProperty("section");
+    // SV-10: the Personal / Code tag on bots and rooms. Absent is both;
+    // "both" and null clear it so it never lingers on the record.
+    const botCode = await api("PATCH", `/api/bots/${bot.id}`, { showsIn: "code" });
+    expect(botCode.status).toBe(200);
+    expect(botCode.body.bot).toMatchObject({ showsIn: "code" });
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { showsIn: "work" })).status).toBe(400);
+    expect((await api("GET", "/api/bots?messages=0")).body.bots.find((b: { id: string }) => b.id === bot.id).showsIn).toBe("code");
+    const botBoth = await api("PATCH", `/api/bots/${bot.id}`, { showsIn: "both" });
+    expect(botBoth.status).toBe(200);
+    expect(botBoth.body.bot).not.toHaveProperty("showsIn");
+    const roomPersonal = await api("PATCH", `/api/groups/${sectionRoom.id}`, { showsIn: "personal" });
+    expect(roomPersonal.status).toBe(200);
+    expect(roomPersonal.body.group).toMatchObject({ showsIn: "personal" });
+    expect((await api("PATCH", `/api/groups/${sectionRoom.id}`, { showsIn: 3 })).status).toBe(400);
+    const roomCleared = await api("PATCH", `/api/groups/${sectionRoom.id}`, { showsIn: null });
+    expect(roomCleared.status).toBe(200);
+    expect(roomCleared.body.group).not.toHaveProperty("showsIn");
     expect((await api("DELETE", `/api/groups/${sectionRoom.id}`)).status).toBe(200);
     expect(gated.body.bot.composio).toBe(false);
     expect((await api("PATCH", `/api/bots/${bot.id}`, { composio: true })).body.bot.composio).toBe(true);

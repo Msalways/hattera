@@ -27,11 +27,11 @@ import type { EngineEnforcementView, PoolEntry } from "../../shared/routing.ts";
 
 // Pepper everyone sees; Scout only Ada. Pepper's own room is open to all;
 // the cart room holds Scout, so only Ada sees it.
-const bots = [
+const bots: Array<{ id: string; threadId: string; tasks: Array<{ threadId: string }>; visibility?: { people: string[] }; showsIn?: "personal" | "code" }> = [
   { id: "pepper", threadId: "t-pepper", tasks: [{ threadId: "t-pepper" }, { threadId: "t-pepper-2" }] },
   { id: "scout", threadId: "t-scout", visibility: { people: ["ada@example.test"] }, tasks: [{ threadId: "t-scout" }] },
 ];
-const groups = [
+const groups: Array<{ id: string; threadId: string; memberIds: string[]; tasks: Array<{ threadId: string }>; showsIn?: "personal" | "code" }> = [
   { id: "room-home", threadId: "t-home", memberIds: ["pepper"], tasks: [{ threadId: "t-home-task" }] },
   { id: "room-cart", threadId: "t-cart", memberIds: ["pepper", "scout"], tasks: [{ threadId: "t-cart-task" }] },
 ];
@@ -61,6 +61,7 @@ function fixture(options: { dir?: string; openAtStart?: Array<{ threadId: string
   const needsYou = createServerNeedsYou({
     store: {
       bot: (id) => bots.find((bot) => bot.id === id),
+      group: (id) => groups.find((group) => group.id === id),
       botByThread: owners,
       groupByThread: (threadId) => groups.find((group) => group.threadId === threadId || group.tasks.some((task) => task.threadId === threadId)),
       onChange: (listener) => listeners.push(listener),
@@ -96,7 +97,44 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(10_000);
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  for (const record of [...bots, ...groups]) delete record.showsIn;
+});
+
+describe("Personal / Code (SV-10, UI-21)", () => {
+  it("tags an item with its room's tag, or in a bot's own chat with the bot's, and re-announces when a tag changes", () => {
+    const f = fixture();
+    bots[0]!.showsIn = "code";
+    groups[0]!.showsIn = "personal";
+    f.message("t-pepper", card("own", permission("r1", "pnpm test")));
+    const from = { from: { botId: "pepper", name: "Pepper", color: "#000" } };
+    f.message("t-home-task", card("room", question("q1", "Which card?"), from));
+    f.message("t-cart-task", card("cart", question("q2", "Which price?"), from));
+    f.settle();
+    const mode = () => Object.fromEntries(f.needsYou.list().map((item) => [item.id, item.mode]));
+    expect(mode()).toEqual({ "card:t-pepper:own": "code", "card:t-home-task:room": "personal", "card:t-cart-task:cart": "both" });
+    f.frames.length = 0;
+
+    // a busy flip is not a new tag: no frame
+    f.change({ type: "bot", botId: "pepper" });
+    f.settle();
+    expect(f.needsYouFrames()).toEqual([]);
+    // Pepper back on both sides: its item says so, and a frame tells the app to read again
+    delete bots[0]!.showsIn;
+    f.change({ type: "bot", botId: "pepper" });
+    f.settle();
+    expect(mode()["card:t-pepper:own"]).toBe("both");
+    expect(f.needsYouFrames().map((frame) => [frame.itemId, frame.open])).toEqual([["card:t-pepper:own", true]]);
+    // a room's tag rides its group change
+    f.frames.length = 0;
+    groups[1]!.showsIn = "code";
+    f.change({ type: "group", groupId: "room-cart" });
+    f.settle();
+    expect(mode()["card:t-cart-task:cart"]).toBe("code");
+    expect(f.needsYouFrames().map((frame) => frame.itemId)).toEqual(["card:t-cart-task:cart"]);
+  });
+});
 
 describe("needs-you sources", () => {
   it("each source yields an item with a deep link the router opens", () => {
@@ -143,6 +181,27 @@ describe("needs-you sources", () => {
     f.message("t-pepper", card("answered", { ...permission("r1", "ls"), answered: "allow" }));
     f.message("t-pepper", card("expired", { ...permission("r2", "ls"), expired: true }));
     f.message("t-gone", card("orphan", permission("r3", "ls")));
+    expect(f.needsYou.list()).toEqual([]);
+  });
+});
+
+describe("edit approvals (SV-06)", () => {
+  it("name their turn, so the tray can apply or skip the turn's edits together; a command or a question does not", () => {
+    const f = fixture();
+    f.message("t-pepper", card("e1", { ...permission("r1", "Edit total.ts"), tool: "Edit" }, { turnId: "turn-1" }));
+    f.message("t-pepper", card("e2", { ...permission("r2", "Write total.test.ts"), tool: "Write" }, { turnId: "turn-1" }));
+    f.message("t-pepper", card("c1", permission("r3", "pnpm test"), { turnId: "turn-1" }));
+    f.message("t-pepper", card("q1", question("r4", "Which file?"), { turnId: "turn-1" }));
+    f.message("t-pepper", card("old", { ...permission("r5", "Edit a.ts"), tool: "Edit" }));
+    const edits = Object.fromEntries(f.needsYou.list().map((item) => [item.requestId, item.edit]));
+    expect(edits).toEqual({ r1: { turnId: "turn-1" }, r2: { turnId: "turn-1" }, r3: undefined, r4: undefined, r5: undefined });
+  });
+
+  it("only what the provider left: an edit its mode accepted never opens a card, so it is never listed", () => {
+    const f = fixture();
+    // In Auto-accept edits the engine applies the edit and raises no request:
+    // the transcript holds an activity line, not a card.
+    f.message("t-pepper", { id: "applied", role: "bot", kind: "activity", at: 1_000, turnId: "turn-1", tool: { name: "Edited total.ts", ok: true } } as WireMessage);
     expect(f.needsYou.list()).toEqual([]);
   });
 });

@@ -1,10 +1,12 @@
 // Needs you as the server runs it (UI-07): the sources over the store, the
 // routine scheduler, the room discussions, the approvals a lead was unsure
 // about (server/lead-review/needs-you.ts), the owner's setup (engines and
-// models, ./setup-notices.ts), memory to review (./memory-notice.ts) and
-// workspace notices (./workspace-notices.ts), the owner's read state in the data folder,
-// and the changes marking which source to read again.
-// server/runtime.ts builds it once and tells it when a routine run changes.
+// models, ./setup-notices.ts), memory to review (./memory-notice.ts), runs'
+// results and failures (./runs.ts), the routing spine's health
+// (./health.ts) and workspace notices (./workspace-notices.ts), the owner's read state in the data folder, and the changes
+// marking which source to read again. server/runtime.ts builds it once and
+// tells it when a routine run, a run, the spine's health or a workspace
+// notice changes.
 import type { RoutineRun } from "../../shared/routines.ts";
 import type { V2Frame, WireMessage } from "../../shared/wire.ts";
 import type { StoreChange } from "../store.ts";
@@ -14,13 +16,22 @@ import { createCardSource, createDiscussionSource, createPlaces, createRoutineSo
 import { createLeadReviewSource } from "../lead-review/needs-you.ts";
 import { createSetupSource, SETUP_SOURCE, type SetupFacts } from "./setup-notices.ts";
 import { createMemorySource, MEMORY_SOURCE } from "./memory-notice.ts";
+import { createRunSource, RUN_SOURCE, type RunReader } from "./runs.ts";
+import { createHealthSource, HEALTH_SOURCE, type SpineHealthFacts } from "./health.ts";
+import type { Run } from "../routing/runs.ts";
+import { showsInOf, type ShowsIn } from "../../shared/shows-in.ts";
 import { createWorkspaceNoticeSource, WORKSPACES_SOURCE } from "./workspace-notices.ts";
 import type { DeliveredNotice } from "../workspaces/notices.ts";
 
 export { createNeedsYouRoutes } from "../routes/needs-you.ts";
 
+/** What the Personal / Code tag (SV-10) is read from. */
+interface TaggedStore {
+  group(groupId: string): { id: string; showsIn?: unknown } | null | undefined;
+}
+
 export interface ServerNeedsYouDeps {
-  store: PlaceStore & { onChange(listener: (change: StoreChange) => void): unknown };
+  store: PlaceStore & TaggedStore & { onChange(listener: (change: StoreChange) => void): unknown };
   /** The read state file. */
   file: string;
   /** Request cards open in the transcripts now, read once at start. */
@@ -36,6 +47,13 @@ export interface ServerNeedsYouDeps {
   /** Knowledge items waiting for the owner's review, or null while
    * knowledge is off (memory-notice.ts). */
   memoryReviewCount?(): number | null;
+  /** The routing spine's runs, or null while the spine is off (runs.ts). */
+  runs?(): RunReader | null;
+  /** Why a run ended, as its last transition says. */
+  runEndReason?(run: Run): string | null;
+  /** The routing spine's health, or null while features.routingSpine is
+   * off (health.ts). */
+  spineHealth?(): SpineHealthFacts | null;
   /** Workspace notices the outbox delivered since `since`, or null while the
    * routing spine is off (workspace-notices.ts). */
   workspaceNotices?(since: number): readonly DeliveredNotice[] | null;
@@ -46,7 +64,11 @@ export interface ServerNeedsYouDeps {
 }
 
 export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
-  const places = createPlaces(deps.store);
+  // An item in a room takes the room's tag; one in a bot's own chat, the bot's.
+  const places = createPlaces(deps.store, (botId, roomId) =>
+    roomId ? showsInOf(deps.store.group(roomId)) : showsInOf(deps.store.bot(botId)));
+  // Bot changes are mostly busy and unread flips: only a new tag re-reads.
+  const botTags = new Map<string, ShowsIn>();
   const cards = createCardSource({ places, openAtStart: deps.openCardsAtStart() });
   const leadReviews = createLeadReviewSource({ places });
   const needsYou = createNeedsYou({
@@ -57,6 +79,8 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
       createDiscussionSource({ places, waitingOwner: deps.waitingOwner }),
       createSetupSource({ facts: deps.setupFacts }),
       createMemorySource({ count: deps.memoryReviewCount ?? (() => null) }),
+      createRunSource({ places, runs: deps.runs ?? (() => null), ...(deps.runEndReason ? { endReason: deps.runEndReason } : {}) }),
+      createHealthSource({ facts: deps.spineHealth ?? (() => null) }),
       createWorkspaceNoticeSource({ delivered: deps.workspaceNotices ?? (() => null), ...(deps.now ? { now: deps.now } : {}) }),
     ],
     readState: createNeedsYouReadState(deps.file),
@@ -79,7 +103,14 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
         leadReviews.threadDeleted(change.threadId);
         needsYou.changed();
         break;
-      // A bot or room that went, or moved, takes its items' places with it.
+      case "bot": {
+        const tag = showsInOf(deps.store.bot(change.botId));
+        if ((botTags.get(change.botId) ?? "both") !== tag) needsYou.changed();
+        botTags.set(change.botId, tag);
+        break;
+      }
+      // A bot or room that went, or moved, takes its items' places with it
+      // (and a room's tag rides its group change).
       case "bot.deleted":
       case "group":
       case "group.deleted":
@@ -94,6 +125,10 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
     routineRunChanged: () => needsYou.changed("routine"),
     /** What waits for memory review may have changed, or the day has. */
     memoryChanged: () => needsYou.changed(MEMORY_SOURCE),
+    /** A run was written (routing/spine.ts onRunChanged). */
+    runChanged: () => needsYou.changed(RUN_SOURCE),
+    /** The routing spine's health changed (spine-health.ts). */
+    healthChanged: () => needsYou.changed(HEALTH_SOURCE),
     /** The outbox delivered a workspace notice. */
     workspaceNoticesChanged: () => needsYou.changed(WORKSPACES_SOURCE),
   };

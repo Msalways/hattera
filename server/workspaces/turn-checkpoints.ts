@@ -8,14 +8,15 @@
 // listed and undone like an edit tool's.
 //
 // The conflict rule is SV-04a's: a file is put back only while it is still
-// exactly what the turn left; otherwise "changed", and nothing is touched.
+// exactly what the turn left (undo), or what an undo put back (redo);
+// otherwise "changed", and nothing is touched.
 // Undo writes the file only; the worktree's index and branch stay as they
 // are.
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
-import type { RestoreOutcome, TurnFileStat } from "../checkpoints.ts";
+import type { RestoreDirection, RestoreOutcome, TurnFileStat } from "../checkpoints.ts";
 import { parseTurnFiles, TURN_DIFF_MAX_BYTES } from "../checkpoints.ts";
 import { runGit, runGitBytes } from "./git.ts";
 import type { GitKind } from "./git-kind.ts";
@@ -75,8 +76,12 @@ export function createWorktreeTurns(gitKind: Pick<GitKind, "snapshot" | "gitDirs
     }
   }
 
-  async function same(workspaceId: string, turn: KeptEnds, path: string): Promise<boolean> {
-    const left = await entryAt(workspaceId, turn.after, path);
+  /** The commit a file must still match, and the one it is restored from. */
+  const sides = (turn: KeptEnds, direction: RestoreDirection) =>
+    direction === "undo" ? { expect: turn.after, restore: turn.before } : { expect: turn.before, restore: turn.after };
+
+  async function same(workspaceId: string, expect: string, path: string): Promise<boolean> {
+    const left = await entryAt(workspaceId, expect, path);
     const now = await currentBlob(workspaceId, path);
     return left === null ? now === null : now === left.oid;
   }
@@ -123,32 +128,33 @@ export function createWorktreeTurns(gitKind: Pick<GitKind, "snapshot" | "gitDirs
       }
     },
 
-    async check(workspaceId: string, turn: KeptEnds, paths: readonly string[]): Promise<Map<string, "same" | "changed"> | null> {
+    async check(workspaceId: string, turn: KeptEnds, paths: readonly string[], direction: RestoreDirection = "undo"): Promise<Map<string, "same" | "changed"> | null> {
       if (!COMMIT.test(turn.before) || !COMMIT.test(turn.after)) return null;
       try {
         const out = new Map<string, "same" | "changed">();
-        for (const path of paths) out.set(path, inside(workspaceId, path) && (await same(workspaceId, turn, path)) ? "same" : "changed");
+        for (const path of paths) out.set(path, inside(workspaceId, path) && (await same(workspaceId, sides(turn, direction).expect, path)) ? "same" : "changed");
         return out;
       } catch {
         return null;
       }
     },
 
-    async restore(workspaceId: string, turn: KeptEnds, path: string): Promise<RestoreOutcome> {
+    async restore(workspaceId: string, turn: KeptEnds, path: string, direction: RestoreDirection = "undo"): Promise<RestoreOutcome> {
       if (!COMMIT.test(turn.before) || !COMMIT.test(turn.after)) return { status: "unavailable", reason: "not a kept turn" };
       try {
         if (!inside(workspaceId, path)) return { status: "unavailable", reason: "the path is outside the workspace" };
-        if (!(await same(workspaceId, turn, path))) return { status: "changed" };
+        const { expect, restore } = sides(turn, direction);
+        if (!(await same(workspaceId, expect, path))) return { status: "changed" };
         const { path: root, admin, options } = git(workspaceId);
         const absolute = join(root, path);
-        const was = await entryAt(workspaceId, turn.before, path);
+        const was = await entryAt(workspaceId, restore, path);
         if (!was) {
           rmSync(absolute, { force: true });
           return { status: "restored" };
         }
         const bytes = await runGitBytes(admin, ["cat-file", "blob", was.oid], options);
         mkdirSync(dirname(absolute), { recursive: true });
-        const temp = `${absolute}.${process.pid}.undo.tmp`;
+        const temp = `${absolute}.${process.pid}.${direction}.tmp`;
         writeFileSync(temp, bytes, { mode: was.mode === "100755" ? 0o755 : 0o644 });
         renameSync(temp, absolute);
         return { status: "restored" };

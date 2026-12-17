@@ -10,6 +10,8 @@ import { SidebarAttentionPanel } from "../SidebarAttentionPanel";
 import { NeedsYouRow } from "../needs-you/NeedsYouTray";
 import { SidebarPinnedThreadsPanel } from "../SidebarPinnedThreadsPanel";
 import { PinnedBotRoster } from "./PinnedBots";
+import { SidebarHealthNotice } from "./SidebarHealthNotice";
+import { WorkModeSwitch } from "./WorkModeSwitch";
 import type { SidebarController } from "./useSidebarController";
 
 export function renderSidebarHeadPanels(s: SidebarController) {
@@ -22,6 +24,8 @@ export function renderSidebarHeadPanels(s: SidebarController) {
     <>
       {density === "icons" && <DesktopWorkspaceSwitcher compact cloudHome={state.config?.cloudHome === true} owner={cloudOwner} howTo={state.cloudHowTo} onMenuClosed={endHowTo} />}
       <OrganizationIdentity compact={density === "icons"} />
+      <SidebarHealthNotice density={density} />
+      <WorkModeSwitch density={density} />
       {/* Search */}
       <div className={cn("pt-1 pb-3", density === "icons" ? "hidden" : "px-3")}>
         <div className="flex items-center gap-2 rounded-md border border-hairline/40 bg-inset/40 px-2.5 py-1.5 focus-within:border-focus">

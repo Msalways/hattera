@@ -38,6 +38,7 @@ vi.mock("@/lib/settings-spot", async (importOriginal) => ({
 }));
 
 const { NeedsYouRow } = await import("./NeedsYouTray");
+const { setWorkMode } = await import("@/lib/work-mode");
 const { trayGroups } = await import("./needs-you-items");
 
 const NOW = 1_000_000;
@@ -102,6 +103,8 @@ const key = (target: Element, name: string) => act(async () => {
 const frame = (itemId: string) => act(async () => store.dispatch({ type: "needsYouClosed", itemId }));
 
 beforeEach(() => {
+  // the Code side of the switch (UI-21): Personal items wait behind its chip
+  setWorkMode("code");
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
   server.calls.length = 0;
@@ -121,6 +124,42 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   vi.useRealTimers();
+});
+
+describe("the tray by Personal / Code (UI-21)", () => {
+  const homeAsk = bot("card:t-home:p1", { kind: "question", requestId: "p1", text: "Which birthday card?", mode: "personal" });
+  const codeAsk = bot("card:t-cart:c1", { requestId: "c1", text: "pnpm test cart", mode: "code" });
+
+  it("lists this mode's items and those in both first, and the other mode's behind a chip with its count", async () => {
+    await render([homeAsk, codeAsk, approval, discussion]);
+    await openTray();
+    expect(items().map((item) => item.dataset.needsYouItem)).toEqual(["approval", "approval"]);
+    const chip = tray()!.querySelector("[data-needs-you-other-chip]")!;
+    expect(chip.textContent).toBe("Personal: 2");
+    expect(tray()!.querySelector("[data-needs-you-other]")!.getAttribute("data-needs-you-other")).toBe("personal");
+    await click(tray()!.querySelector<HTMLButtonElement>("[data-needs-you-other] button")!);
+    expect(items().map((item) => item.textContent)).toEqual([
+      expect.stringContaining("pnpm test cart"), expect.stringContaining("pnpm test cart"),
+      expect.stringContaining("Which birthday card?"), expect.stringContaining("CSV or JSON?"),
+    ]);
+  });
+
+  it("follows the switch: the other side's chip names Code once in Personal", async () => {
+    await render([homeAsk, codeAsk]);
+    await openTray();
+    expect(tray()!.querySelector("[data-needs-you-other-chip]")!.textContent).toBe("Personal: 1");
+    await act(async () => setWorkMode("personal"));
+    expect(tray()!.querySelector("[data-needs-you-other-chip]")!.textContent).toBe("Code: 1");
+    expect(items().map((item) => item.textContent)).toEqual([expect.stringContaining("Which birthday card?")]);
+  });
+
+  it("still counts the other mode's asks on the badge, and says All clear only when no mode waits", async () => {
+    await render([homeAsk]);
+    expect(host.querySelector("[data-needs-you-count]")!.textContent).toBe("1");
+    await openTray();
+    expect(tray()!.querySelector("[data-needs-you-empty]")).toBeNull();
+    expect(tray()!.querySelector("[data-needs-you-other-chip]")!.textContent).toBe("Personal: 1");
+  });
 });
 
 describe("the Needs you row", () => {
@@ -152,6 +191,8 @@ describe("the tray", () => {
     await openTray();
     expect(rowButton().getAttribute("aria-expanded")).toBe("true");
     expect(tray()!.getAttribute("role")).toBe("dialog");
+    // the Personal discussion waits behind its counted chip, after Code's items
+    await click(tray()!.querySelector<HTMLButtonElement>("[data-needs-you-other] button")!);
     expect(items().map((item) => [
       item.dataset.needsYouItem,
       item.querySelector("[data-needs-you-chip]")!.textContent,
@@ -161,10 +202,10 @@ describe("the tray", () => {
       ["approval", "Approval", null, "Allow once"],
       ["lead_review", "Approval", null, "Allow once"],
       ["question", "Question", "Code", "Answer"],
-      ["discussion", "Question", "Personal", "Answer"],
       ["routine_failed", "Failed", null, "Run again"],
       ["closed_by_restart", "Closed", null, "Open"],
       ["price_change", "Setup", null, "Open in Settings"],
+      ["discussion", "Question", "Personal", "Answer"],
     ]);
     const first = items()[0]!;
     expect(first.textContent).toContain("Pepper");
@@ -214,6 +255,7 @@ describe("the tray", () => {
   });
 
   it("Answer opens the question's place and closes the tray; the item is seen", async () => {
+    setWorkMode("personal");
     await render([question, discussion]);
     await openTray();
     await click(main(itemOf("discussion")));
@@ -242,6 +284,7 @@ describe("the tray", () => {
   it("a memory notice says how many items wait and opens the review in Settings, General", async () => {
     const memory: NeedsYouItem = { id: "memory:memory_review:2026-12-15", kind: "memory_review", where: null, memory: { count: 3 },
       link: "/?settings=general#knowledge-review", createdAt: Date.now() - 60_000, mode: "personal", blocking: false, durable: true, read: "new" };
+    setWorkMode("personal");
     await render([memory]);
     await openTray();
     expect(itemOf("memory_review").textContent).toContain("3 memory items to review");

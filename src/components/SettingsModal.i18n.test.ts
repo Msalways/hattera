@@ -42,7 +42,7 @@ describe("Settings → General", () => {
     expect(pt).toContain("Configurações");
     expect(pt).toContain("Provedores de modelos");
     expect(pt).toContain("Idioma do app");
-    expect(pt).toContain("Duração máxima do turno");
+    expect(pt).toContain(locales["pt-br"]["settings.profile.title"]!);
 
     // same module instance, no reload: a frozen label would still say
     // "Provedores de modelos" here
@@ -51,7 +51,6 @@ describe("Settings → General", () => {
     expect(ja).toContain("設定");
     expect(ja).toContain("モデルプロバイダー");
     for (const key of [
-      "settings.group.you", "settings.group.computers", "settings.group.account",
       "settings.section.appearance", "settings.section.backups", "settings.section.people",
       "settings.advancedMode.title",
     ] as const) {
@@ -67,7 +66,8 @@ describe("Settings → General", () => {
     const en = await renderSettings();
     expect(en).toContain("Settings");
     expect(en).toContain("Model providers");
-    expect(en).toContain("Maximum turn length");
+    expect(en).toContain("You and account");
+    expect(en).toContain("Send messages with");
   });
 
   it("offers a labeled compact section picker without removing desktop navigation", async () => {

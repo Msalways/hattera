@@ -107,13 +107,15 @@ describe("GET /api/routing/runs", () => {
       requested: { instanceId: "instance-a", model: "model-y" },
       actualModel: "model-y-2026", actualSource: "engine_reported",
       selectionSource: "router_top", chosenBy: "lead-override", routeReason: "needs the bigger context",
-      status: "succeeded", failureClass: null, tokens: { input: 105, output: 21 },
+      status: "succeeded", waitKind: null, failureClass: null, resultReady: true, tokens: { input: 105, output: 21 },
       createdAt: first.createdAt, updatedAt: expect.any(Number),
     });
     // Nothing reported: unknown, never the requested model.
     expect(body.runs[0]).toMatchObject({ actualModel: null, actualSource: "unknown", selectionSource: "bot_default", chosenBy: null, routeReason: null,
-      status: "failed", failureClass: "quota", tokens: null, roleId: null });
-    expect(JSON.stringify(body.runs[0])).not.toContain("result");
+      status: "failed", failureClass: "quota", resultReady: false, tokens: null, roleId: null });
+    // whether a result is in, never the result itself
+    for (const item of body.runs) expect(item).not.toHaveProperty("result");
+    expect(JSON.stringify(body.runs[1])).not.toContain("done");
   });
 
   it("filters by status, bot, role and root, and bounds the list with limit", async () => {

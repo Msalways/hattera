@@ -12,6 +12,9 @@ import { ConnectorCard } from "../ConnectorCard";
 import { SecretRequestCard } from "../SecretRequestCard";
 import { ScreenFrame } from "../ScreenFrame";
 import { CompactionChip, DigestChip } from "../DigestChip";
+import { CarriedOverLine } from "./CarriedOverLine";
+import { TurnEditCard } from "./TurnEditCard";
+import { openTurnEdits } from "@/lib/turn-edits";
 import { type EffectivePlace } from "@/lib/place";
 import { groupTranscript, isStatusActivity, splitRunsAtThoughts } from "@/lib/activity-runs";
 import { StatusActivityRow } from "@/components/StatusActivityRow";
@@ -57,6 +60,7 @@ export const MessagesList = memo(function MessagesList({
   onSubmitEdit,
   onRegenerate,
   onReply,
+  turnSummaries,
 }: {
   messages: Message[];
   /** Active-branch messages, including ones outside the mounted window. */
@@ -84,6 +88,9 @@ export const MessagesList = memo(function MessagesList({
   onSubmitEdit: (id: string, text: string) => void;
   onRegenerate: () => void;
   onReply: (message: Message) => void;
+  /** Changes in this turn (UI-15): the summary row drawn after the item
+   * holding each message id, the last of its turn on screen. */
+  turnSummaries?: ReadonlyMap<string, ReactNode>;
 }) {
   const { botId, threadId, botName, focus, showToolCalls, locale, busy } = useChatRows();
   // Finished tool chips become compact runs; settled assistant narration
@@ -97,6 +104,7 @@ export const MessagesList = memo(function MessagesList({
   );
   const toolStates = useMemo(() => toolTurnStates(messages, busy), [messages, busy]);
   const currentPlans = useMemo(() => currentPlanIds(messages), [messages]);
+  const turnEdits = useMemo(() => openTurnEdits(messages), [messages]);
   const coveredDigests = useMemo(() => digestsCoveredByHeader(messages), [messages]);
   const newestMessageId = messages.at(-1)?.id;
   const turns = useMemo(() => toolTurns(messages), [messages]);
@@ -160,9 +168,19 @@ export const MessagesList = memo(function MessagesList({
       </Fragment>
     );
   };
+  // The summary is a sibling with its own key, so the item's row keeps its
+  // identity (and its open state) when a settled turn's summary appears.
+  const withTurnSummary = (item: (typeof items)[number], node: ReactNode): ReactNode[] => {
+    if (!turnSummaries?.size) return [node];
+    const ids = item.kind === "message" ? [item.message.id] : item.messages.map((message) => message.id);
+    return [node, ...ids.flatMap((id) => {
+      const summary = turnSummaries.get(id);
+      return summary ? [<Fragment key={`turn-changes:${id}`}>{summary}</Fragment>] : [];
+    })];
+  };
   return (
     <>
-      {items.map((item, i) => thoughtsAfter(item, ((item: (typeof items)[number], i: number) => {
+      {items.flatMap((item, i) => withTurnSummary(item, thoughtsAfter(item, ((item: (typeof items)[number], i: number) => {
         const previous = items[i - 1];
         const prev = previous && (previous.kind === "message" ? previous.message : previous.messages.at(-1));
         const first = item.kind === "message" ? item.message : item.messages[0];
@@ -257,6 +275,16 @@ export const MessagesList = memo(function MessagesList({
               // Cards are bot-authored and persisted, so one that will not
               // draw must fall back to its text on every open, not take the
               // whole page down every time this chat is selected.
+              // Two or more open edits of one turn read as one card, drawn
+              // where the first was asked (UI-14).
+              const edits = turnEdits.get(m.id);
+              if (edits) {
+                return edits.cards[0]!.id === m.id ? (
+                  <MessageBoundary fallbackText={m.card?.subtitle || m.card?.title || ""}>
+                    <TurnEditCard group={edits} threadId={threadId} bot={{ name: botName }} />
+                  </MessageBoundary>
+                ) : null;
+              }
               const card = m.card?.requestId && m.card.questionRequest ? (
                 <QuestionCard threadId={threadId} bot={{ name: botName }} message={m} />
               ) : m.card?.requestId && m.card.tool ? (
@@ -306,6 +334,8 @@ export const MessagesList = memo(function MessagesList({
             case "screen":
               return <ScreenFrame threadId={threadId} message={m} />;
             default: {
+              // a fresh thread's carried summary (SV-07): a line, not a reply
+              if (m.carriedFrom) return <CarriedOverLine message={m} botName={botName} />;
               const peer = peerLine(m) ?? peerRequest(m, botId);
               const user = m.role === "user" && !peer;
               if (!user && isPureLeakedSystemHarnessMessage(m.text) && !m.attachments?.length) {
@@ -342,7 +372,7 @@ export const MessagesList = memo(function MessagesList({
             {row}
           </div>
         );
-      })(item, i), items[i + 1]))}
+      })(item, i), items[i + 1])))}
     </>
   );
 });

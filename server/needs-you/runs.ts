@@ -1,0 +1,100 @@
+// Needs you for runs (UI-07 over P2-07 and P2-11): work that ran out of the
+// owner's sight, a delegation and not a chat or room turn (those end in
+// their own conversation), ended in the last RUNS_WINDOW_MS.
+//
+// - result: the run ended done (succeeded, or done with some output held)
+//   with its worker's result kept on it (P2-11's durable results).
+// - run_failed: the run failed, or was interrupted (a crash, a restore),
+//   and no later run redoes it (its previous_run_id). A retry by the lead,
+//   the owner or recovery is the answer: the item leaves on its own.
+//
+// Only a run with no parent: a helper run's end goes to the run that asked
+// for it, which reports in turn. Both kinds inform (not blocking) and leave
+// once seen. Each links to the run's conversation, else the one that asked
+// for it, else the run in Settings, Model routing, Runs; it names the run so
+// the tray can say which. The owner-only text is the result's summary, or
+// the failure. The runtime marks the source changed on every run write
+// (routing/spine.ts onRunChanged).
+import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
+import type { Run, RunStatus } from "../routing/runs.ts";
+import { boundText } from "../live/tool-events.ts";
+import type { NeedsYouOpen, NeedsYouSource } from "./index.ts";
+import { NEEDS_YOU_TEXT_CHARS, type Places } from "./sources.ts";
+
+export const RUN_SOURCE = "run";
+
+/** How long an ended run stays in the list unless seen first. */
+export const RUNS_WINDOW_MS = 7 * 24 * 60 * 60_000;
+
+const DONE: readonly RunStatus[] = ["succeeded", "completed_with_held"];
+const FAILED: readonly RunStatus[] = ["failed", "interrupted"];
+/** Kinds that end in a conversation the owner is in. */
+const IN_SIGHT: ReadonlySet<Run["kind"]> = new Set(["room_turn", "lead_turn"]);
+
+export interface RunReader {
+  endedRoots(statuses: readonly RunStatus[], since: number): Array<{ run: Run; redoneBy: string | null }>;
+}
+
+const summaryOf = (result: unknown): string | undefined => {
+  const summary = result && typeof result === "object" ? (result as { summary?: unknown }).summary : undefined;
+  return typeof summary === "string" ? summary : undefined;
+};
+
+function failureOf(run: Run, reason: string | null): string | undefined {
+  if (run.status === "interrupted") return run.interruptReason ?? reason ?? undefined;
+  return [run.failureClass, reason].filter(Boolean).join(": ") || undefined;
+}
+
+/** The items for these ended runs (newest first, as endedRoots gives them). */
+export function runItems(
+  places: Places,
+  ended: ReturnType<RunReader["endedRoots"]>,
+  endReason: (run: Run) => string | null = () => null,
+): NeedsYouOpen[] {
+  return ended.flatMap(({ run, redoneBy }): NeedsYouOpen[] => {
+    if (IN_SIGHT.has(run.kind) || !run.botId || !places.botExists(run.botId)) return [];
+    const done = DONE.includes(run.status);
+    if (done ? run.result === null : redoneBy !== null) return [];
+    const place = (run.threadId ? places.place(run.threadId) : undefined)
+      ?? (run.requester?.threadId ? places.place(run.requester.threadId) : undefined);
+    const words = done ? summaryOf(run.result) : failureOf(run, endReason(run));
+    return [{
+      id: `${RUN_SOURCE}:${run.id}`,
+      kind: done ? "result" : "run_failed",
+      botId: run.botId,
+      where: place?.where ?? null,
+      link: place?.link ?? settingsPath("routing", settingsSpot.run(run.id)),
+      createdAt: run.updatedAt,
+      mode: places.mode(run.botId, place?.where.roomId),
+      blocking: false,
+      durable: true,
+      run: { runId: run.id },
+      ...(words?.trim() ? { text: boundText(words.trim(), NEEDS_YOU_TEXT_CHARS) } : {}),
+    }];
+  });
+}
+
+export function createRunSource(deps: {
+  places: Places;
+  /** The run store, or null while the routing spine is off. */
+  runs(): RunReader | null;
+  /** Why the run ended, as its last transition says. */
+  endReason?(run: Run): string | null;
+  now?: () => number;
+}): NeedsYouSource {
+  return {
+    name: RUN_SOURCE,
+    items() {
+      const runs = deps.runs();
+      if (!runs) return null;
+      const since = (deps.now ?? Date.now)() - RUNS_WINDOW_MS;
+      try {
+        return runItems(deps.places, runs.endedRoots([...DONE, ...FAILED], since), deps.endReason);
+      } catch (error) {
+        // Like a store that is off: its items are left out, their read state kept.
+        console.error(`[needs-you] could not read the ended runs: ${error instanceof Error ? error.message : String(error)}`);
+        return null;
+      }
+    },
+  };
+}

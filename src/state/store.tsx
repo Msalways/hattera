@@ -49,12 +49,14 @@ import { useChatErrorClear } from "./chat-error";
 import { createAppStore, fixedSource, StateSourceContext, StoreActionsContext, type StoreActions } from "./app-store";
 import { createGapRefetch } from "./gap-refetch";
 import { createServerCache, ServerCacheContext } from "./server-cache";
+import { ROUTING_HEALTH_KEY, RUNS_KEY_PREFIX } from "./routing-reads";
 import { presenceFromList, withPresence, withToolEvent, withTurnChanges, type PanelFileFocus, type TurnChangesFrame } from "./live-v2";
 import { api, ApiError, ContractError, request } from "@/lib/api";
 import { botRoutes, type MessagePage } from "../../shared/api/bots";
 import { configRoutes } from "../../shared/api/config";
 import { instanceRoutes } from "../../shared/api/instances";
 import { roomRoutes } from "../../shared/api/rooms";
+import { approvalRoutes } from "../../shared/api/approvals";
 import { routineRoutes } from "../../shared/api/routines";
 import { presenceRoutes, type Presence } from "../../shared/api/presence";
 import type { NeedsYouItem } from "../../shared/api/needs-you";
@@ -312,7 +314,11 @@ export type AppSettingsSection =
   | "activity"
   | "backups"
   | "workspaces"
-  | "skills";
+  | "skills"
+  | "newBots"
+  | "permissions"
+  | "apps"
+  | "advanced";
 
 export type BotSettingsSection =
   | "overview"
@@ -461,6 +467,9 @@ export interface AppState {
   dataResultFocus: { botId: string; id: string; requestId: number; consumed: boolean } | null;
   /** Only the currently mounted Data view, not the last Open in Data request. */
   dataView: import("@/lib/composer-attachments").DataViewContext | null;
+  /** The file the mounted Changes tab has open (UI-42): sent with the next
+   * message as a reference while the tab shows it. */
+  codeView: import("../../shared/data-context").CodeViewRecord | null;
   /** a search hit to scroll to once its thread is on screen; nonce lets the
    * same message be focused twice in a row */
   focusMessage: { threadId: string; messageId: string; matchText?: string; nonce: number; consumed: boolean } | null;
@@ -583,7 +592,8 @@ export type Action =
   | { type: "toolEvent"; threadId: string; event: ToolEvent }
   | { type: "turnChanges"; frame: TurnChangesFrame }
   /** Open the right panel on one file: Library or Changes. */
-  | { type: "focusPanelFile"; tab: "library" | "changes"; threadId: string; path: string; snapshotId?: string }
+  | { type: "focusPanelFile"; tab: "library" | "changes"; threadId: string; path: string; snapshotId?: string; line?: number }
+  | { type: "codeView"; view: AppState["codeView"] }
   | {
       type: "hydrate";
       bots: Bot[];
@@ -706,6 +716,9 @@ export type Action =
       /** Local UI recovery hook for voice flows. Never sent to the server. */
       onError?: (message: string) => void;
     }
+  /** "Apply all in this turn" or "Skip all" (SV-06): exactly the open
+   * edit cards of one turn the person saw when they clicked. */
+  | { type: "answerTurn"; threadId: string; turnId: string; behavior: "allow" | "deny"; requestIds: string[] }
   | { type: "newTask"; botId: string; projectId?: string; cwd?: string; onCreated?: () => void; onError?: (message: string) => void }
   /** `whole`: the whole thread, not its newest page (a search hit can be older). */
   | { type: "switchTask"; botId: string; threadId: string; whole?: true }
@@ -1221,6 +1234,8 @@ export function reducer(state: AppState, action: Action): AppState {
         ? fenced.groups.map((g) => (g.id === action.group.id ? {
             ...g, ...action.group,
             section: typeof action.group.threadId === "string" || Object.hasOwn(action.group, "section") ? action.group.section : g.section,
+            // SV-10: a complete frame omits the tag once the room shows in both modes.
+            showsIn: typeof action.group.threadId === "string" || Object.hasOwn(action.group, "showsIn") ? action.group.showsIn : g.showsIn,
             tasks: action.group.tasks ? mergeTaskStamps(g.tasks, action.group.tasks) : g.tasks,
             turnTimeoutMinutes: Object.hasOwn(action.group, "turnTimeoutMinutes")
               ? (action.group.turnTimeoutMinutes ?? undefined)
@@ -1254,7 +1269,8 @@ export function reducer(state: AppState, action: Action): AppState {
     case "turnChanges":
       return { ...state, turnChanges: withTurnChanges(state.turnChanges, action.frame) };
     case "focusPanelFile": {
-      const focus: PanelFileFocus = { threadId: action.threadId, path: action.path, at: Date.now(), ...(action.snapshotId ? { snapshotId: action.snapshotId } : {}) };
+      const focus: PanelFileFocus = { threadId: action.threadId, path: action.path, at: Date.now(), ...(action.snapshotId ? { snapshotId: action.snapshotId } : {}),
+        ...(action.line !== undefined ? { line: action.line } : {}) };
       const opened = reducer(state, { type: "togglePanel", open: true, tab: action.tab });
       return action.tab === "library" ? { ...opened, libraryFocus: focus } : { ...opened, changesFocus: focus };
     }
@@ -1329,6 +1345,7 @@ export function reducer(state: AppState, action: Action): AppState {
       if (action.groupId) return patchGroupCard(state, action.groupId, action.messageId, { dismissed: true });
       return patchCard(state, action.botId, action.messageId, { dismissed: true });
     case "decideRequest":
+    case "answerTurn":
       return state; // the server's request.resolved patch settles the card
     case "botAdded":
       return withMascotMotion({
@@ -1407,7 +1424,7 @@ export function reducer(state: AppState, action: Action): AppState {
         // The slim deletion broadcast can arrive before the full snapshot.
         // Finish that switch once, replaying any events received in between.
         // Later duplicate HTTP snapshots must not overwrite newer messages.
-        return reducer(switching, { type: "taskSwitched", bot: { ...before, ...action.bot, computer: action.bot.computer, section: action.bot.section, toolScope: action.bot.toolScope, messages: action.bot.messages, browserProfile: action.bot.browserProfile } });
+        return reducer(switching, { type: "taskSwitched", bot: { ...before, ...action.bot, computer: action.bot.computer, section: action.bot.section, showsIn: action.bot.showsIn, toolScope: action.bot.toolScope, messages: action.bot.messages, browserProfile: action.bot.browserProfile } });
       }
       const patched = updateBot(switching, action.bot.id, (b) => ({
         ...b,
@@ -1426,6 +1443,8 @@ export function reducer(state: AppState, action: Action): AppState {
         // A complete frame omits section after another client moves the bot
         // into General. Retaining the old label strands an empty team in UI.
         section: action.bot.section,
+        // SV-10: the frame omits the tag once the bot shows in both modes again.
+        showsIn: action.bot.showsIn,
         tasks: action.bot.tasks ? mergeTaskStamps(b.tasks, action.bot.tasks) : b.tasks,
         // Clear immediately on deletion: old approvals must never be sent
         // to the replacement thread while waiting for its transcript.
@@ -2118,6 +2137,8 @@ export function reducer(state: AppState, action: Action): AppState {
       };
     case "dataView":
       return { ...state, dataView: action.view };
+    case "codeView":
+      return { ...state, codeView: action.view };
     case "sendGroup": {
       if (!action.sendId) return state;
       const group = state.groups.find((candidate) => candidate.id === action.groupId);
@@ -2221,6 +2242,7 @@ export const initialState: AppState = {
   dataTables: {},
   dataResultFocus: null,
   dataView: null,
+  codeView: null,
   focusMessage: null,
   unreadDivider: null,
   connected: false,
@@ -3056,6 +3078,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             });
           break;
         }
+        case "answerTurn": {
+          void waitForExecutionSettings(executionBotsBeforeAction, action.threadId)
+            .then(() => request(approvalRoutes.answerTurn, {
+              params: { threadId: action.threadId },
+              body: { turnId: action.turnId, behavior: action.behavior, requestIds: action.requestIds },
+            }))
+            .then((answer) => {
+              // A card the person may not answer says why; a card that was
+              // settled meanwhile needs no word.
+              const refused = answer.skipped.find((skip) => skip.reason === "refused");
+              if (refused?.message) showError(new Error(refused.message));
+            })
+            .catch(showError);
+          break;
+        }
         case "answerCard": {
           const { host, card, inRoom } = cardTarget(action);
           void waitForExecutionSettings(executionBotsBeforeAction, action.threadId)
@@ -3671,12 +3708,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "turn.changes":
           rawDispatch({ type: "turnChanges", frame });
           break;
-        // No view reads these yet: each lands with the resource it names
-        // (runs after P2-07 and P2-11).
         case "run.changed":
+          // The runs list asks again; a burst of frames costs one request.
+          serverCache.invalidate((key) => key.startsWith(`${RUNS_KEY_PREFIX}:`));
+          break;
+        case "health.changed":
+          // The spine's health notice in Settings asks again (owner-only frame).
+          serverCache.invalidate((key) => key === ROUTING_HEALTH_KEY);
+          break;
+        // No view reads these yet: each lands with the resource it names.
         case "thread.changed":
         case "card.changed":
-        case "health.changed":
           break;
         case "sections":
           rawDispatch({ type: "sections", sections: frame.sections });

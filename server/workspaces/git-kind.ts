@@ -106,7 +106,10 @@ export interface GitKind {
   /** Resolves when the workspace's queued ref writes are done (the
    * dispatcher awaits this before an engine starts). */
   settled(workspaceId: string): Promise<void>;
-  diff(workspaceId: string, options?: { hunks?: boolean; maxHunkBytes?: number }): Promise<WorkspaceDiff>;
+  /** Against the merge base with the default branch, the worktree as it is
+   * now (uncommitted and untracked files too). `path` limits the hunks to
+   * one file (the Changes tab's branch diff, UI-40). */
+  diff(workspaceId: string, options?: { hunks?: boolean; maxHunkBytes?: number; path?: string }): Promise<WorkspaceDiff>;
   /** A read-only review checkout, detached at `sha` (P2-20). No lease. */
   createReview(input: NewReviewCheckout): Promise<Workspace>;
   /** The component's integration workspace on its integration branch: the
@@ -372,7 +375,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         };
         if (options.hunks) {
           const limit = options.maxHunkBytes ?? DEFAULT_HUNK_BYTES;
-          const text = await runGit(admin, ["diff", "--cached", "--no-renames", mergeBase], git);
+          const text = await runGit(admin, ["diff", "--cached", "--no-renames", mergeBase, ...(options.path ? ["--", `:(literal)${options.path}`] : [])], git);
           const bytes = Buffer.from(text, "utf8");
           result.hunks = bytes.length > limit ? { text: bytes.subarray(0, limit).toString("utf8"), truncated: true } : { text, truncated: false };
         }

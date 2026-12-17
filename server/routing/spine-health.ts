@@ -9,6 +9,11 @@
 // operation's last call failed, "recovered" once every one of them has
 // worked again, and "ok" when nothing has failed since the spine started.
 //
+// Listeners (onSpineHealthChanged) hear each failure and each change of the
+// status or the start state: Needs you lists a spine that did
+// not start or keeps failing (UI-07), and the owner's stream gets a
+// health.changed frame.
+//
 // It also keeps how the boot started the spine (A3): "off" while the flag is
 // off, "started", or "failed" with the reason when features.routingSpine is
 // on but hattera.db could not be opened or migrated. A failed start leaves
@@ -39,7 +44,29 @@ let first: Failure | null = null;
 let last: Failure | null = null;
 /** The operations whose last call failed, with when. */
 const failing = new Map<SpineOperation, number>();
+/** When the operations failing now began to fail: set by the first failure
+ * after none was failing, cleared once all worked again. */
+let failingSince: number | null = null;
 let recoveredAt: number | null = null;
+
+const listeners = new Set<() => void>();
+
+/** Calls `listener` after each failure, and each change of the spine's
+ * status or its start state. */
+export function onSpineHealthChanged(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function changed(): void {
+  for (const listener of listeners) {
+    try {
+      listener();
+    } catch (error) {
+      console.error(`[routing-spine] a health listener failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
 
 export function recordSpineFailure(operation: SpineOperation, kind: SpineFailureKind, message: string, now = Date.now()): void {
   const failure = { operation, kind, message: message.slice(0, 500), at: now };
@@ -48,17 +75,28 @@ export function recordSpineFailure(operation: SpineOperation, kind: SpineFailure
   last = failure;
   failing.set(operation, now);
   recoveredAt = null;
+  failingSince ??= now;
+  changed();
 }
 
 export function recordSpineSuccess(operation: SpineOperation, now = Date.now()): void {
   if (!failing.delete(operation)) return;
-  if (failing.size === 0) recoveredAt = now;
+  if (failing.size > 0) return;
+  recoveredAt = now;
+  failingSince = null;
+  changed();
+}
+
+/** When the operations failing now began to fail, or null when none is. */
+export function spineFailingSince(): number | null {
+  return failingSince;
 }
 
 let start: SpineStart = { state: "off" };
 
 export function recordSpineStarted(now = Date.now()): void {
   start = { state: "started", at: now };
+  changed();
 }
 
 /** The spine did not start: the reason, and where its database and the
@@ -75,11 +113,13 @@ export function recordSpineStartFailed(error: unknown, dataDir: string, now = Da
     backupsDir: join(dataDir, "backups"),
     backupFile: opened?.backupFile ?? null,
   };
+  changed();
 }
 
 /** A stopped spine is off again (shutdown, or a test's teardown). */
 export function recordSpineStopped(): void {
   start = { state: "off" };
+  changed();
 }
 
 export function spineStart(): SpineStart {
@@ -112,5 +152,8 @@ export function resetSpineHealth(): void {
   first = null;
   last = null;
   failing.clear();
+  const wasFailing = failingSince !== null;
+  failingSince = null;
   recoveredAt = null;
+  if (wasFailing) changed();
 }

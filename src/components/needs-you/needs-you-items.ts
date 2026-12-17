@@ -13,20 +13,26 @@
 //   its New mark.
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
+import type { WorkMode } from "../../../shared/shows-in";
 import {
-  isNeedsYouMemoryKind, isNeedsYouSetupKind, isNeedsYouWorkspaceKind, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouSetupItem,
-  type NeedsYouWorkspaceItem,
+  isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouSetupKind, isNeedsYouWorkspaceKind,
+  type NeedsYouHealthItem, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouSetupItem, type NeedsYouWorkspaceItem,
 } from "../../../shared/api/needs-you";
 
 export const isSetupItem = (item: NeedsYouItem): item is NeedsYouSetupItem => isNeedsYouSetupKind(item.kind);
 export const isMemoryItem = (item: NeedsYouItem): item is NeedsYouMemoryItem => isNeedsYouMemoryKind(item.kind);
+export const isHealthItem = (item: NeedsYouItem): item is NeedsYouHealthItem => isNeedsYouHealthKind(item.kind);
 export const isWorkspaceItem = (item: NeedsYouItem): item is NeedsYouWorkspaceItem => isNeedsYouWorkspaceKind(item.kind);
 
 export interface TrayGroups {
-  /** Newest first, as the server sends them. */
+  /** This mode's items and those in both, newest first as the server sends them. */
   open: NeedsYouItem[];
+  /** The other mode's open items (UI-21): listed after a counted chip, never
+   * hidden without one. Empty when no mode is given. */
+  other: NeedsYouItem[];
   later: NeedsYouItem[];
-  /** The badge: blocking items not put aside. */
+  /** The badge: blocking items not put aside, in either mode, so an ask in
+   * the other mode still counts. */
   count: number;
 }
 
@@ -35,14 +41,17 @@ export function trayListed(item: NeedsYouItem): boolean {
   return item.blocking || item.read !== "seen";
 }
 
-export function trayGroups(items: readonly NeedsYouItem[] | null): TrayGroups {
+export function trayGroups(items: readonly NeedsYouItem[] | null, mode?: WorkMode): TrayGroups {
   const open: NeedsYouItem[] = [];
+  const other: NeedsYouItem[] = [];
   const later: NeedsYouItem[] = [];
   for (const item of items ?? []) {
     if (!trayListed(item)) continue;
-    (item.read === "later" ? later : open).push(item);
+    if (item.read === "later") later.push(item);
+    else if (mode && item.mode !== "both" && item.mode !== mode) other.push(item);
+    else open.push(item);
   }
-  return { open, later, count: open.filter((item) => item.blocking).length };
+  return { open, other, later, count: [...open, ...other].filter((item) => item.blocking).length };
 }
 
 const CHIP: Record<NeedsYouKind, LocaleKey> = {
@@ -52,11 +61,14 @@ const CHIP: Record<NeedsYouKind, LocaleKey> = {
   discussion: "needsYou.kind.question",
   routine_failed: "needsYou.kind.failed",
   closed_by_restart: "needsYou.kind.closed",
+  result: "needsYou.kind.result",
+  run_failed: "needsYou.kind.failed",
   price_change: "needsYou.kind.setup",
   permission_check: "needsYou.kind.setup",
   sign_in_blocked: "needsYou.kind.setup",
   model_change: "needsYou.kind.setup",
   memory_review: "needsYou.kind.memory",
+  health: "needsYou.kind.health",
   workspace_notice: "needsYou.kind.workspace",
 };
 
@@ -64,7 +76,7 @@ export const kindChip = (item: NeedsYouItem): string => t(CHIP[item.kind]);
 
 /** Tone of the chip: an ask, a failure, or a note. */
 export function kindTone(item: NeedsYouItem): "ask" | "failed" | "note" {
-  if (item.kind === "routine_failed") return "failed";
+  if (item.kind === "routine_failed" || item.kind === "run_failed" || item.kind === "health") return "failed";
   return item.blocking ? "ask" : "note";
 }
 
@@ -96,6 +108,7 @@ export function setupNoticeText(item: NeedsYouSetupItem): string {
 export function itemLine(item: NeedsYouItem, botName: string): string {
   if (isSetupItem(item)) return setupNoticeText(item);
   if (isMemoryItem(item)) return t("needsYou.memory.review", { count: item.memory.count });
+  if (isHealthItem(item)) return t(item.health.status === "not_started" ? "needsYou.health.notStarted" : "needsYou.health.failing");
   // Written by the server in English, like a setup item's engine names.
   if (isWorkspaceItem(item)) return item.workspace.message;
   const bot = botName || t("needsYou.unknownBot");
@@ -106,6 +119,8 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
     case "discussion": return t("needsYou.line.discussion", { bot });
     case "routine_failed": return t("needsYou.line.routineFailed", { bot });
     case "closed_by_restart": return t("needsYou.line.closedByRestart", { bot });
+    case "result": return t("needsYou.line.result", { bot });
+    case "run_failed": return t("needsYou.line.runFailed", { bot });
   }
 }
 
@@ -123,7 +138,7 @@ export type MainAction =
   | { kind: "open" };
 
 export function mainAction(item: NeedsYouItem): MainAction {
-  if (isSetupItem(item) || isMemoryItem(item) || isWorkspaceItem(item)) return { kind: "settings" };
+  if (isSetupItem(item) || isMemoryItem(item) || isHealthItem(item) || isWorkspaceItem(item)) return { kind: "settings" };
   if ((item.kind === "approval" || item.kind === "lead_review") && item.requestId && item.where) {
     return { kind: "decide", threadId: item.where.threadId, requestId: item.requestId };
   }

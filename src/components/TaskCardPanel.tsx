@@ -117,8 +117,10 @@ function CardFields({ draft, onChange, disabled }: { draft: TaskCard; onChange: 
 const cleanCard = (draft: TaskCard): TaskCard => ({ brief: draft.brief.trim(), doneCheck: draft.doneCheck.trim(), openQuestions: linesOf(draft.openQuestions.join("\n")) });
 
 /** The active thread's card, above the messages. Shown for a thread whose
- * kind is not `overview`, or that is closed. */
-export function TaskCardPanel({ groupId, threadId, fields }: { groupId: string; threadId: string; fields: RoomThreadWireFields }) {
+ * kind is not `overview`, or that is closed. Mark done appears while the
+ * thread is open and its done check is met (`doneMet`, UI-31: the newest
+ * run that reported to the thread finished the work); it closes the thread. */
+export function TaskCardPanel({ groupId, threadId, fields, doneMet = false }: { groupId: string; threadId: string; fields: RoomThreadWireFields; doneMet?: boolean }) {
   const [view, setView] = useState<RoomThreadView | null>(null);
   const [editing, setEditing] = useState<TaskCard | null>(null);
   const [busy, setBusy] = useState(false);
@@ -163,6 +165,11 @@ export function TaskCardPanel({ groupId, threadId, fields }: { groupId: string; 
           <span className="flex-1" />
           {!closed && card && !editing && (
             <button type="button" className={BUTTON} disabled={busy} onClick={() => setEditing({ ...card })}>{t("room.threads.card.edit")}</button>
+          )}
+          {!closed && doneMet && !editing && (
+            <button type="button" data-mark-done="" title={t("room.threads.markDoneHint")} disabled={busy}
+              className="rounded-md bg-accent px-2 py-0.5 text-[12px] font-semibold text-white hover:brightness-110 disabled:opacity-40"
+              onClick={() => void send(() => request(routingRoutes.closeRoomThread, { params, body: {} }))}>{t("room.threads.markDone")}</button>
           )}
           {closed ? (
             <button type="button" className={BUTTON} disabled={busy} onClick={() => void send(() => request(routingRoutes.reopenRoomThread, { params }))}>{t("room.threads.reopen")}</button>

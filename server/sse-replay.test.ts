@@ -93,9 +93,10 @@ describe("frames a later one supersedes", () => {
   const presence = (botId: string, state: string) => ({ kind: "presence.changed", presence: { botId, state } });
   const step = (id: string, status: string) => ({ kind: "tool.event", threadId: "t", botId: "b", event: { id, status } });
 
-  it("keys presence by bot and a tool step by thread and id, nothing else", () => {
+  it("keys presence by bot, a tool step by thread and id, and a run by its id, nothing else", () => {
     expect(supersedeKey(presence("a", "idle"))).toBe("presence:a");
     expect(supersedeKey(step("c1", "done"))).toBe("tool:t:c1");
+    expect(supersedeKey({ kind: "run.changed", runId: "r1", status: "running", resultReady: false })).toBe("run:r1");
     expect(supersedeKey(durable(1))).toBeUndefined();
   });
 

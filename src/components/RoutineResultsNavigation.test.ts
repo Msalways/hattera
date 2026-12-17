@@ -102,8 +102,8 @@ afterAll(() => vi.unstubAllGlobals());
 describe("routine results navigation", () => {
   it("opens a historical run's source, not a destination configured after that run", () => {
     const { buttons, onClose } = details();
-    expect(buttons.has("Open results thread")).toBe(true);
-    buttons.get("Open results thread")!.onClick!();
+    expect(buttons.has("Open its thread")).toBe(true);
+    buttons.get("Open its thread")!.onClick!();
     expect(fixture.dispatch.mock.calls).toEqual([
       [{ type: "select", id: bot.id }],
       [{ type: "switchTask", botId: bot.id, threadId: "original-source" }],
@@ -112,25 +112,32 @@ describe("routine results navigation", () => {
   });
 
   it("uses the definition's destination only for a definition-only view", () => {
-    details(null).buttons.get("Open results thread")!.onClick!();
+    details(null).buttons.get("Open its thread")!.onClick!();
     expect(fixture.dispatch).toHaveBeenLastCalledWith({ type: "switchTask", botId: bot.id, threadId: "new-results" });
   });
 
   it("opens the bot's main thread for a definition with no thread of its own, never for a run", () => {
     const { resultsThreadId: _chosen, ...unchosen } = routine;
     fixture.state!.bots = [{ ...bot, mainThreadId: "original-source" }];
-    details(null, unchosen).buttons.get("Open results thread")!.onClick!();
+    details(null, unchosen).buttons.get("Open its thread")!.onClick!();
     expect(fixture.dispatch).toHaveBeenLastCalledWith({ type: "switchTask", botId: bot.id, threadId: "original-source" });
-    expect(details({ ...run, sourceThreadId: undefined }, unchosen).buttons.has("Open results thread")).toBe(false);
+    // a run never redirects to the main thread: its one button opens where it ran
+    fixture.dispatch.mockClear();
+    details({ ...run, sourceThreadId: undefined }, unchosen).buttons.get("Open its thread")!.onClick!();
+    expect(fixture.dispatch).toHaveBeenLastCalledWith({ type: "switchTask", botId: bot.id, threadId: "execution" });
   });
 
   it("does not redirect a deleted run destination to its source or the current definition", () => {
-    expect(details({ ...run, resultsThreadId: "deleted-destination" }).buttons.has("Open results thread")).toBe(false);
-    expect(details({ ...run, sourceThreadId: undefined }).buttons.has("Open results thread")).toBe(false);
+    // the one button then opens where the run ran, never the source or the definition's destination
+    for (const receipt of [{ ...run, resultsThreadId: "deleted-destination" }, { ...run, sourceThreadId: undefined }]) {
+      fixture.dispatch.mockClear();
+      details(receipt).buttons.get("Open its thread")!.onClick!();
+      expect(fixture.dispatch).toHaveBeenLastCalledWith({ type: "switchTask", botId: bot.id, threadId: "execution" });
+    }
   });
 
   it("opens the original group task from a historical run even when the definition has changed", () => {
-    details({ ...run, sourceThreadId: "original-room-source" }).buttons.get("Open results thread")!.onClick!();
+    details({ ...run, sourceThreadId: "original-room-source" }).buttons.get("Open its thread")!.onClick!();
     expect(fixture.dispatch.mock.calls).toEqual([
       [{ type: "select", id: group.id }],
       [{ type: "switchGroupTask", groupId: group.id, threadId: "original-room-source" }],
@@ -151,17 +158,18 @@ describe("routine results navigation", () => {
   it("with threads hidden opens the run's thread or its results by the switch alone, leaving the thread the bot was on unread", () => {
     fixture.showThreads = false;
     const { buttons } = details();
-    buttons.get("Open results thread")!.onClick!();
+    buttons.get("Open its thread")!.onClick!();
     expect(fixture.dispatch.mock.calls).toEqual([[{ type: "switchTask", botId: bot.id, threadId: "original-source" }]]);
     fixture.dispatch.mockClear();
-    // Open thread, from a run whose bot is on its results thread.
+    // UI-52: a run with no results thread opens where it ran, from the
+    // same one button; here the bot is on another thread.
     fixture.state!.bots = [{ ...bot, threadId: "new-results" }];
-    details().buttons.get("Open thread")!.onClick!();
+    details({ ...run, sourceThreadId: undefined }).buttons.get("Open its thread")!.onClick!();
     expect(fixture.dispatch.mock.calls).toEqual([[{ type: "switchTask", botId: bot.id, threadId: "execution" }]]);
     // With threads shown, as before.
     fixture.showThreads = true;
     fixture.dispatch.mockClear();
-    details().buttons.get("Open thread")!.onClick!();
+    details({ ...run, sourceThreadId: undefined }).buttons.get("Open its thread")!.onClick!();
     expect(fixture.dispatch.mock.calls).toEqual([
       [{ type: "select", id: bot.id }],
       [{ type: "switchTask", botId: bot.id, threadId: "execution" }],

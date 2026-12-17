@@ -422,6 +422,11 @@ distribution scope:
    approvals, badges, and a brief background grace period are in the app.
    Closed-app delivery still requires project-owned APNs credentials and a
    hosted relay; Tailscale cannot wake a terminated iOS process.
+   The proposed route (UI-62, waiting on the owner): the desktop seals a
+   short note per paired device and posts it to the control plane, which
+   holds the APNs key and keeps no copy; a Notification Service Extension
+   opens it on the phone, or shows a generic line. Approving still goes
+   through the companion to the awake computer.
 4. **Distribution:** signing, bundle ownership, privacy declarations,
    TestFlight, and App Store review material. Swift tests and an unsigned
    simulator build already run in the repository CI.

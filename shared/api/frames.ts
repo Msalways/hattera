@@ -12,7 +12,7 @@ import type { Routine, RoutineRun } from "../routines.ts";
 import type { RuntimeEvent } from "../runtime-events.ts";
 import type { WebhookAttempt, WebhookTrigger } from "../webhooks.ts";
 import type { LiveCallState, ServerFrame, WireBot, WireGroup, WireMessage } from "../wire.ts";
-import { RUN_STATUSES, type RunStatusView } from "../routing.ts";
+import { RUN_STATUSES, RUN_WAIT_KINDS, type RunStatusView, type RunWaitKindView } from "../routing.ts";
 import type { ToolEvent } from "../tool-events.ts";
 import { configStatusSchema } from "./config.ts";
 import { recordWith } from "./contract.ts";
@@ -67,7 +67,11 @@ const frameSchema = z.discriminatedUnion("kind", [
     files: z.array(turnFileChangeSchema),
   }),
   z.object({ kind: z.literal("needs_you.changed"), itemId: z.string(), botId: z.string().optional(), threadId: z.string().optional(), open: z.boolean() }),
-  z.object({ kind: z.literal("run.changed"), runId: z.string(), threadId: z.string().optional(), status: z.enum(RUN_STATUSES as [RunStatusView, ...RunStatusView[]]) }),
+  z.object({
+    kind: z.literal("run.changed"), runId: z.string(), threadId: z.string().optional(), botId: z.string().optional(),
+    status: z.enum(RUN_STATUSES as [RunStatusView, ...RunStatusView[]]),
+    waitKind: z.enum(RUN_WAIT_KINDS as [RunWaitKindView, ...RunWaitKindView[]]).optional(), resultReady: z.boolean(),
+  }),
   z.object({ kind: z.literal("thread.changed"), threadId: z.string(), botId: z.string().optional(), roomId: z.string().optional() }),
   z.object({ kind: z.literal("card.changed"), threadId: z.string(), messageId: z.string(), open: z.boolean() }),
   z.object({ kind: z.literal("health.changed"), component: z.string(), status: z.enum(["ok", "degraded", "down"]), detail: z.string().optional() }),

@@ -12,12 +12,25 @@ import { useBotEditor } from "./BotEditorContext";
 import { ProposalStatus } from "./ProposalStatus";
 import { ThreadModelsLine } from "../ThreadModelsLine";
 import { botModelRouted, RoutedModelNotice } from "../RoutedModelNotice";
+import { routingSpineRunning } from "@/lib/feature-flags";
+import { BotRolesCard } from "./BotRolesCard";
 
 export function ModelSection({ bot }: { bot: Bot }) {
   const { state, dispatch } = useStore();
   const { draft } = useBotEditor();
-  // Model routing picks each conversation's model (A6): no model to ask for.
-  if (botModelRouted(bot, state.config, Boolean(draft))) return <RoutedModelNotice name={bot.name} />;
+  // While the routing spine runs, the roles this bot serves are bound here
+  // too (UI-51); a bot not made yet has no id to bind.
+  const roles = !draft && routingSpineRunning(state.config) ? <BotRolesCard botId={bot.id} botName={bot.name} /> : null;
+  // Model routing picks each conversation's model (A6): no model to ask for,
+  // so the roles are the page's control.
+  if (botModelRouted(bot, state.config, Boolean(draft))) {
+    return (
+      <div className="flex flex-col gap-4">
+        <RoutedModelNotice name={bot.name} />
+        {roles}
+      </div>
+    );
+  }
   const modelVariants = state.instances.find((instance) => instance.instanceId === bot.modelSelection.instanceId)?.capabilities?.modelVariants;
   return (
     <div className="flex flex-col gap-4">
@@ -59,6 +72,7 @@ export function ModelSection({ bot }: { bot: Bot }) {
         }
       />
       {!draft && <FallbackChain bot={bot} onChange={(fallback) => dispatch({ type: "updateBot", botId: bot.id, patch: { fallback } })} />}
+      {roles}
     </div>
   );
 }

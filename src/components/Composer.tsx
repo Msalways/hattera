@@ -48,6 +48,7 @@ import {
   clipboardHasImages,
   clipboardImageFiles,
   composeMessage,
+  codeViewFor,
   dataContextFor,
   composerShouldRefocus,
   fileAttachment,
@@ -64,6 +65,7 @@ import {
 } from "@/lib/composer-attachments";
 import { normalizeState } from "@/lib/mascot";
 import { goalCoordinatorForComposer, groupComposerHint, jevRoomRoutingOn, openTaskWorking, roomRespondersForComposer } from "@/lib/group-routing";
+import { openTurnEdits } from "@/lib/turn-edits";
 import { approvalDecision, isDurableApproval, PendingApprovalActions, PendingApprovalPanel, pendingApprovals, pendingIsDestructive } from "./PendingApproval";
 import { CallButton } from "./CallView";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
@@ -190,8 +192,12 @@ export function Composer({
   const composerTask = profile?.tasks?.find((task) => task.threadId === threadId);
   // the VISIBLE branch only — an approval left on a branch you edited away
   // from must not keep blocking the composer
-  const approvals = pendingApprovals(group ? group.messages : bot ? visibleMessages(bot) : []);
+  const approvalSource = group ? group.messages : bot ? visibleMessages(bot) : [];
+  const approvals = pendingApprovals(approvalSource);
   const approval = approvals[0];
+  // Two or more open edits of the approval's turn: the dock offers Apply all
+  // in this turn and Skip all too (UI-14, SV-06).
+  const approvalTurnEdits = approval ? openTurnEdits(approvalSource).get(approval.message.id) : undefined;
   const approvalBot = group
     ? members?.find((member) => member.id === approval?.message.from?.botId) ??
       members?.find((member) => member.id === groupBusyBotId)
@@ -788,7 +794,11 @@ export function Composer({
     // The viewed Data result travels as its own field of the send, never in
     // the words: only for this bot's own thread, and never ahead of an
     // opening command the server parses first.
-    const dataContext = dataContextFor(body, state.computerOpen && state.panelTab === "computer" ? state.dataView : null, !group && bot ? { botId: bot.id, threadId } : undefined);
+    const recipient = !group && bot ? { botId: bot.id, threadId } : undefined;
+    // The Data result on screen, else the file open in Changes (UI-42): a
+    // reference sent beside the words, never pasted into them.
+    const dataContext = dataContextFor(body, state.computerOpen && state.panelTab === "computer" ? state.dataView : null, recipient)
+      ?? codeViewFor(body, state.computerOpen && state.panelTab === "changes" ? state.codeView : null, recipient);
     const sentDraft: ComposerDraftSnapshot = {
       draftId,
       revision: draftRevision(draftId),
@@ -1151,6 +1161,7 @@ export function Composer({
               threadId={threadId}
               bot={approvalBot}
               onCancelTurn={interruptTurn}
+              turnEdits={approvalTurnEdits}
             />
           </div>
         )}

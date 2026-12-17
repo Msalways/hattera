@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, Plus, Users } from "lucide-react";
-import { useStore, formatTime, type AppState, type Bot, type Group, type InstanceInfo } from "@/state/store";
+import { useStore, formatTime, type AppState, type Bot, type Group, type GroupTask, type InstanceInfo } from "@/state/store";
 import { BotAvatar } from "../Avatar";
 import { cn } from "@/lib/cn";
 import { searchMatchesThreads, useSearchDisclosure } from "@/lib/search-disclosure";
@@ -165,6 +165,27 @@ export function GroupListItem({
   );
 }
 
+/** Each of a room's threads with its own status dot (UI-20): working while a
+ * turn runs in that thread (the server's per-thread flag), needs you while
+ * its speaker waits on the owner or its discussion waits for their call.
+ * A server too old to send the per-thread flag marks only the open thread,
+ * from the room's own flags, as before. Unread stays the open thread's. */
+export function roomThreadStatuses(group: Group, bots: readonly Bot[]) {
+  const roomBusy = Boolean(group.working || group.busyBotId);
+  const waitsOnYou = (botId: string | null | undefined) => Boolean(botId) && bots.find((bot) => bot.id === botId)?.activity === "waiting-on-you";
+  const list: GroupTask[] = group.tasks ?? [{ threadId: group.threadId, title: group.name, createdAt: group.createdAt }];
+  return list.map((task) => {
+    const open = task.threadId === group.threadId;
+    const busy = task.working !== undefined ? task.working : open && roomBusy;
+    const speaker = task.busyBotId !== undefined ? task.busyBotId : open ? group.busyBotId : null;
+    const waiting = waitsOnYou(speaker) || task.discussion?.status === "waiting_owner";
+    return {
+      ...task, busy, unread: open && group.unread,
+      activity: waiting ? "waiting-on-you" as const : undefined,
+    };
+  });
+}
+
 /** Scroll the row of a thread the person asked to open into view, once the
  * switch has landed and that thread is the one on screen. `block: nearest`
  * keeps an already-visible row still. */
@@ -180,12 +201,7 @@ export function GroupThreadList({ group, selected, density = "comfortable", quer
   const { state, dispatch } = useStore();
   const now = useRelativeNow();
   const [showAll, setShowAll] = useState(false);
-  const busy = Boolean(group.working || group.busyBotId);
-  const waiting = state.bots.find((bot) => bot.id === group.busyBotId)?.activity === "waiting-on-you";
-  const tasks = (group.tasks ?? [{ threadId: group.threadId, title: group.name, createdAt: group.createdAt }]).map((task) => ({
-    ...task, busy: task.threadId === group.threadId && busy, unread: task.threadId === group.threadId && group.unread,
-    activity: task.threadId === group.threadId && waiting ? "waiting-on-you" as const : undefined,
-  }));
+  const tasks = roomThreadStatuses(group, state.bots);
   const visible = orderedThreadList(visibleSidebarThreads(tasks, group.threadId, query, [], showAll));
   useRevealedThreadRow(state.revealThread, selected ? group.threadId : null);
   // One set of row actions per room; they read the room as it is when used.

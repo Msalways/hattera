@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { DATA_CONTEXT_DRAFT_MAX_BYTES, parseDataContext } from "./data-context.ts";
+import { CODE_VIEW_PATH_MAX, DATA_CONTEXT_DRAFT_MAX_BYTES, parseDataContext } from "./data-context.ts";
 
 const refused = (value: unknown): number | undefined => {
   try {
@@ -28,6 +28,18 @@ describe("parseDataContext", () => {
       { cardId: "c_1", draftSql: "x".repeat(DATA_CONTEXT_DRAFT_MAX_BYTES + 1) },
       // one multi-byte character over the cap, though its length is under it
       { cardId: "c_1", draftSql: `${"x".repeat(DATA_CONTEXT_DRAFT_MAX_BYTES - 1)}é` },
+    ]) {
+      expect(refused(bad), JSON.stringify(bad).slice(0, 60)).toBe(400);
+    }
+  });
+
+  it("UI-42: accepts the file open in Changes, with an optional line, and refuses a malformed one", () => {
+    expect(parseDataContext({ file: { path: "src/total.ts" } })).toEqual({ file: { path: "src/total.ts" } });
+    expect(parseDataContext({ file: { path: "src/total.ts", line: 14 } })).toEqual({ file: { path: "src/total.ts", line: 14 } });
+    for (const bad of [
+      { file: { path: "" } }, { file: { path: "a\nb" } }, { file: { path: "x".repeat(CODE_VIEW_PATH_MAX + 1) } },
+      { file: { path: "a.ts", line: 0 } }, { file: { path: "a.ts", line: 1.5 } }, { file: { path: "a.ts", text: "contents" } },
+      { file: { path: "a.ts" }, cardId: "c_1" }, { file: "a.ts" },
     ]) {
       expect(refused(bad), JSON.stringify(bad).slice(0, 60)).toBe(400);
     }

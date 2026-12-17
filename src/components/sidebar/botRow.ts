@@ -4,6 +4,7 @@ import { llmThreadTitlesEnabled } from "@/lib/feature-flags";
 import { activeLocale } from "@/lib/i18n";
 import { type SidebarDensity } from "@/lib/sidebar-preferences";
 import { type MenuState } from "./shared";
+import type { Presence } from "../../../shared/api/presence";
 
 /** What a bot row shows besides its bot. The sidebar works these out once
  * per store event (botRowProps) and the row is memoized on them, so an event
@@ -27,6 +28,10 @@ export interface BotRowProps {
   /** Quiet rows: name and status only (see sidebar-preferences). */
   quiet: boolean;
   query: string;
+  /** The bot's live presence (SV-03), or null before its first report. The
+   * store keeps one object per bot until it changes, so the memoized row
+   * re-renders only for its own bot's frames. */
+  presence: Presence | null;
   dispatch: Dispatch<Action>;
   onMenu: (menu: MenuState) => void;
 }
@@ -52,6 +57,7 @@ export function botRowProps(
     liveCall: state.liveCall,
     locale: activeLocale(),
     generatedTitles: llmThreadTitlesEnabled(state.config),
+    presence: state.presence[bot.id] ?? null,
     dispatch,
   };
 }

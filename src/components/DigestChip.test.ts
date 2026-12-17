@@ -50,6 +50,16 @@ describe("DigestChip", () => {
     expect(html).toContain("&lt;script&gt;");
     expect(html).not.toContain("<script>");
   });
+  it("says how full the context was before and after, when the record knows the window (SV-07)", () => {
+    const compaction = { summary: "kept", firstKeptId: "", foldedThroughId: "old", tokensBefore: 124_000, tokensAfter: 36_000, window: 200_000, by: "person" as const };
+    const named = renderToStaticMarkup(createElement(CompactionChip, { message: { id: "c", role: "bot", kind: "compaction", at: 1, compaction }, botName: "Pepper" }));
+    expect(named).toContain("Compacted: 62% to 18%. Pepper kept a summary.");
+    const room = renderToStaticMarkup(createElement(CompactionChip, { message: { id: "c", role: "bot", kind: "compaction", at: 1, compaction } }));
+    expect(room).toContain("Earlier context summarized: 62% to 18%");
+    // A record from before the window was kept reads as it always did.
+    const old = renderToStaticMarkup(createElement(CompactionChip, { message: { id: "c", role: "bot", kind: "compaction", at: 1, compaction: { ...compaction, window: undefined } }, botName: "Pepper" }));
+    expect(old).toContain("Compacted earlier messages. Pepper kept a summary.");
+  });
   it("shows total counts rather than only the truncated sample", () => {
     const html = renderToStaticMarkup(createElement(DigestChip, { message }));
     expect(html).toContain("Did 19 tool calls · 5 files changed");

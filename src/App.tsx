@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAdvancedMode } from "@/lib/interface-mode";
+import { isWorkModeShortcut, toggleWorkMode, useWorkMode } from "@/lib/work-mode";
+import { isLiveCallRunning, liveMedia } from "@/lib/live-call-media";
 import { Loader2, Menu } from "lucide-react";
 import { CLOUD_LINK_SETTINGS, openBot, StoreProvider, useStore } from "@/state/store";
 import { useShowThreads } from "@/lib/thread-preferences";
@@ -21,7 +23,7 @@ import {
 } from "@/components/lazy-screens";
 import { RightPanel } from "@/components/right-panel/RightPanel";
 import { isTerminalToggleShortcut, panelTabForShortcut, terminalToggle, threadPanelMode } from "@/lib/right-panel";
-import { useThreadChanges } from "@/state/changes";
+import { ThreadChangesContext, useThreadChanges } from "@/state/changes";
 import { WorkspaceBackupRecovery } from "@/components/WorkspaceBackupSettings";
 import { UpdateBanner } from "@/components/UpdateBanner";
 import { AppNotices } from "@/components/AppNotices";
@@ -37,7 +39,7 @@ import { CloudSetup } from "@/components/CloudSetup";
 import { engineReady } from "@/components/EngineLibrary";
 import { CommandPalette } from "@/components/CommandPalette";
 import { setLocale } from "@/lib/i18n";
-import { shouldOpenKeyboardShortcuts } from "@/lib/keyboard-shortcuts";
+import { isMacPlatform, shouldOpenKeyboardShortcuts } from "@/lib/keyboard-shortcuts";
 import { effectiveLanguage, useLanguageChoice } from "@/lib/language-preference";
 import { botShowsUnread } from "@/lib/bot-unread";
 import { phonePairingSettingsAction, takePhonePairingRequest } from "@/lib/phone-pairing";
@@ -129,6 +131,7 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   const besideBot = Boolean(bot) && !group && state.activeView === "chat";
   const threadChanges = useThreadChanges(besideBot && bot ? bot.threadId : null);
   const panelMode = threadPanelMode(threadChanges.state.status === "ready" ? threadChanges.state.changes : null);
+  const workMode = useWorkMode();
   // A side panel beside the full sidebar leaves the default 1100px window a
   // ~330px chat. Fold the sidebar to its avatar rail for as long as a panel
   // is open and the window is not wide enough for all three.
@@ -136,7 +139,6 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   // or a sheet over the chat and leaves the sidebar alone.
   const sidePanelOpen = Boolean(bot) && (state.settingsOpen || (state.computerOpen && rightPanelInline) || state.inspectorOpen || state.activityOpen);
   const collapseSidebar = sidePanelOpen && !sidebarAndPanelFit;
-  const calendarFocus = state.activeView === "routines";
   // Turning Advanced mode off closes the inspector it no longer offers.
   const advanced = useAdvancedMode();
   useEffect(() => {
@@ -178,16 +180,23 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
 
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
+      // UI-21: Cmd Shift M switches Personal / Code, except while a Live
+      // call runs, where the same chord mutes (LiveCallHost).
+      if (isWorkModeShortcut(e, isMacPlatform()) && !isLiveCallRunning(liveMedia().phase)) {
+        e.preventDefault();
+        toggleWorkMode();
+        return;
+      }
       if (isTerminalToggleShortcut(e)) {
         // Ctrl+` (K4): the Terminal tab, in a Code mode chat only.
-        const toggle = terminalToggle(state.computerOpen, state.panelTab, besideBot, panelMode);
+        const toggle = terminalToggle(state.computerOpen, state.panelTab, besideBot, panelMode, workMode);
         if (!toggle) return;
         e.preventDefault();
         dispatch({ type: "togglePanel", ...toggle });
         return;
       }
       const bots = state.bots.filter((b) => !b.hidden);
-      const panelTab = panelTabForShortcut(e, besideBot, panelMode);
+      const panelTab = panelTabForShortcut(e, besideBot, panelMode, workMode);
       if (panelTab) {
         e.preventDefault();
         dispatch({ type: "togglePanel", open: true, tab: panelTab });
@@ -216,7 +225,7 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [state.bots, state.selectedId, state.shortcutsOpen, state.activeView, state.computerOpen, state.panelTab, besideBot, panelMode, bot, group, showThreads, dispatch]);
+  }, [state.bots, state.selectedId, state.shortcutsOpen, state.activeView, state.computerOpen, state.panelTab, besideBot, panelMode, workMode, bot, group, showThreads, dispatch]);
 
   useEffect(() => {
     window.ogb?.setUnreadCount?.(unreadCount);
@@ -339,12 +348,12 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   return (
     <div data-app-shell className="flex h-full flex-col">
       {/* fixed-position popup, bottom-left — outside the layout flow */}
-      <UpdateBanner sidebarIndicator={!calendarFocus && (sidebarInline || drawerOpen)} />
+      <UpdateBanner sidebarIndicator={sidebarInline || drawerOpen} />
       {/* The one bottom-left card at a time: the card after the update, the
           free trial's notice (here and on My Cloud), the My Cloud card, the star. */}
       <AppNotices quiet={paletteOpen || drawerOpen || Boolean(localVmWorkspaceBotId)} viewer={viewer} />
       <div className="relative flex min-h-0 flex-1" data-hattera-settings-open={state.settingsOpen && Boolean(bot) && !remoteClient && document.documentElement.dataset.browserBrand === "hattera" ? "" : undefined}>
-      {!calendarFocus && <button
+      <button
         type="button"
         ref={menuButtonRef}
         aria-label="Open bot list"
@@ -354,22 +363,22 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
         className="absolute left-3 top-3 z-30 rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink md:hidden"
       >
         <Menu size={18} />
-      </button>}
-      {drawerOpen && !calendarFocus && (
+      </button>
+      {drawerOpen && (
         <div
           aria-hidden
           onMouseDown={(e) => e.target === e.currentTarget && setDrawerOpen(false)}
           className="absolute inset-0 z-30 bg-black/50 md:hidden"
         />
       )}
-      {!calendarFocus && <Sidebar
+      <Sidebar
         collapseToIcons={collapseSidebar}
         open={drawerOpen}
         onClose={() => {
           setDrawerOpen(false);
           menuButtonRef.current?.focus();
         }}
-      />}
+      />
       {state.activeView === "team-map" ? (
         <TeamMapPage />
       ) : state.activeView === "routines" ? (
@@ -390,7 +399,9 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
       ) : group ? (
         <GroupView key={group.id} group={group} />
       ) : bot ? (
-        <ChatView bot={bot} />
+        <ThreadChangesContext.Provider value={threadChanges}>
+          <ChatView bot={bot} />
+        </ThreadChangesContext.Provider>
       ) : (
         <main className="relative flex h-full min-w-0 flex-1 flex-col items-center justify-center gap-3 bg-app text-ink-secondary">
           <WindowDragStrip />
@@ -451,12 +462,12 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
           drag region wins, so on a narrow window the header's drag region
           swallowed it. This no-drag twin, after the headers, cuts the
           button's corner back out. It paints nothing and takes no clicks. */}
-      {!calendarFocus && <span
+      <span
         aria-hidden
         data-drawer-button-no-drag
         style={captionChrome.noDragStyle}
         className="pointer-events-none absolute left-3 top-3 size-[30px] md:hidden"
-      />}
+      />
       </div>
       {/* Renderer-drawn caption buttons for the overlay-less frameless
           Windows window. Deliberately the LAST child of the shell: Blink

@@ -23,6 +23,7 @@ function NavRow({
   icon,
   active = false,
   attention = false,
+  note,
   iconsOnly,
   tourId,
   onClick,
@@ -32,6 +33,8 @@ function NavRow({
   icon: (active: boolean) => ReactNode;
   active?: boolean;
   attention?: boolean;
+  /** A few words after the label, such as "1 failed" (UI-20). */
+  note?: string;
   iconsOnly: boolean;
   tourId?: string;
   onClick: () => void;
@@ -42,8 +45,8 @@ function NavRow({
       data-tour={tourId}
       data-sidebar-nav={id}
       onClick={onClick}
-      aria-label={iconsOnly ? label : undefined}
-      title={iconsOnly ? label : undefined}
+      aria-label={iconsOnly ? [label, note].filter(Boolean).join(", ") : undefined}
+      title={iconsOnly ? [label, note].filter(Boolean).join(", ") : undefined}
       aria-current={active ? "page" : undefined}
       className={cn(
         "relative flex items-center rounded-xl transition-colors",
@@ -53,6 +56,7 @@ function NavRow({
     >
       {icon(active)}
       {!iconsOnly && <span className="flex-1 truncate text-[14px] font-medium leading-5">{label}</span>}
+      {!iconsOnly && note && <span data-testid="routines-note" className="shrink-0 text-[12px] text-ink-secondary">{note}</span>}
       {attention && (
         <span
           data-testid="routines-attention"
@@ -61,6 +65,18 @@ function NavRow({
       )}
     </button>
   );
+}
+
+/** "1 failed", "2 failed, 1 missed": the routine runs not looked at yet,
+ * said on the Routines row so the dot is not the only sign (UI-20). */
+export function routineProblemNote(runs: ReadonlyArray<{ status: string }>): string | undefined {
+  const failed = runs.filter((run) => run.status === "failed").length;
+  const missed = runs.filter((run) => run.status === "missed").length;
+  const parts = [
+    failed ? t("sidebar.nav.routinesFailed", { count: String(failed) }) : "",
+    missed ? t("sidebar.nav.routinesMissed", { count: String(missed) }) : "",
+  ].filter(Boolean);
+  return parts.length ? parts.join(", ") : undefined;
 }
 
 /** Apps, as a round icon button at the end of the profile row. */
@@ -99,7 +115,9 @@ export function SidebarFooterNav({
   const iconsOnly = density === "icons";
   const iconSize = iconsOnly ? 20 : 18;
   const tone = (active: boolean) => (active ? "text-accent" : "text-ink-secondary");
-  const routinesNeedYou = state.routineRuns.some((run) => isRoutineProblemRun(run) && !run.seenAt);
+  const unseenProblems = state.routineRuns.filter((run) => isRoutineProblemRun(run) && !run.seenAt);
+  const routinesNeedYou = unseenProblems.length > 0;
+  const routinesNote = routineProblemNote(unseenProblems);
   const rows = (
     <>
       <NavRow
@@ -109,6 +127,7 @@ export function SidebarFooterNav({
         iconsOnly={iconsOnly}
         active={state.activeView === "routines"}
         attention={routinesNeedYou}
+        note={routinesNote}
         icon={(active) => <CalendarDays size={iconSize} className={tone(active)} />}
         onClick={() => dispatch({ type: "showRoutines" })}
       />

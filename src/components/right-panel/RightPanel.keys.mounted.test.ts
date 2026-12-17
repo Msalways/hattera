@@ -18,6 +18,8 @@ vi.mock("./ChangesTab", () => ({ ChangesTab: () => null }));
 vi.mock("@/components/lazy-screens", () => ({ ComputerPanel: () => null, RemoteDesktopPanel: () => null, TerminalTab: () => createElement("p", null, "terminal body") }));
 
 const { RightPanel, usePanelToggleShortcut } = await import("./RightPanel");
+// The Code side of the switch (UI-21), where Terminal lives.
+const { setWorkMode } = await import("@/lib/work-mode");
 
 const changes = { state: { status: "loading" as const }, reload: () => {} };
 const bot = { id: "pepper", threadId: "t1", name: "Pepper", messages: [], modelSelection: { instanceId: "x", model: "m" } } as unknown as Bot;
@@ -43,6 +45,7 @@ const press = (init: KeyboardEventInit, target: EventTarget = document.body) =>
   act(() => { target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init })); });
 
 beforeEach(() => {
+  setWorkMode("code");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   host = document.createElement("div");
   document.body.append(host);
@@ -111,8 +114,8 @@ describe("⌘\\ toggles the panel", () => {
   });
 });
 
-describe("the Terminal tab on a phone (K4)", () => {
-  it("keeps its place in the strip and says the terminal is desktop-only instead of opening a shell", () => {
+describe("the Terminal tab on a phone (K4, UI-61)", () => {
+  it("keeps its place in the strip and shows the read-only phone terminal instead of opening a shell", () => {
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query === "(max-width: 767.98px)",
       addEventListener: () => {},
@@ -121,14 +124,18 @@ describe("the Terminal tab on a phone (K4)", () => {
     mount(createElement(RightPanel, { bot, remoteClient: false, changes, mode: "code" }), "terminal");
     expect([...host.querySelectorAll("[data-panel-tab]")].map((tab) => tab.getAttribute("data-panel-tab")))
       .toEqual(["details", "library", "computer", "changes", "terminal"]);
-    expect(host.querySelector("[data-terminal-desktop-only]")?.textContent).toContain("The terminal is desktop-only");
+    const phone = host.querySelector("[data-phone-terminal]");
+    expect(phone?.textContent).toContain("read only");
+    expect(phone?.querySelector("[data-phone-terminal-empty]")).not.toBeNull();
+    // no shell, and nothing to type into
     expect(host.textContent).not.toContain("terminal body");
+    expect(phone?.querySelector("input, textarea")).toBeNull();
   });
 
   it("opens the terminal itself on a larger screen", () => {
     stubWidth(true);
     mount(createElement(RightPanel, { bot, remoteClient: false, changes, mode: "code" }), "terminal");
-    expect(host.querySelector("[data-terminal-desktop-only]")).toBeNull();
+    expect(host.querySelector("[data-phone-terminal]")).toBeNull();
     expect(host.textContent).toContain("terminal body");
   });
 });

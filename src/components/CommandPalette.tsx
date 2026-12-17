@@ -2,11 +2,13 @@
 // /api/search. Self-contained — owns its open state and its global chord,
 // so App.tsx only mounts it.
 import { useEffect, useRef, useState } from "react";
-import { Bot as BotIcon, CalendarDays, Inbox, Keyboard, MessageSquarePlus, MessageSquare, Network, Search, Settings, Users, Zap } from "lucide-react";
+import { ArrowLeftRight, Bot as BotIcon, CalendarClock, CalendarDays, Inbox, Keyboard, MessageSquarePlus, MessageSquare, Minimize2, Network, Search, Settings, Users, Zap } from "lucide-react";
 import { openBot, useStore, type Bot, type Group } from "@/state/store";
+import type { Routine } from "../../shared/routines";
+import { botRoutes } from "../../shared/api/bots";
 import { request } from "@/lib/api";
 import { searchRoutes } from "../../shared/api/search";
-import { rankByName } from "@/lib/palette-rank";
+import { rankByName, rankRoutines } from "@/lib/palette-rank";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { cn } from "@/lib/cn";
 import type { SearchHit } from "@/lib/search-hit";
@@ -15,12 +17,15 @@ import { useReturnFocusToMessageBox } from "@/lib/message-box-focus";
 import { SearchHitName, SearchHitSnippet } from "./SearchHitParts";
 import { t } from "@/lib/i18n";
 import { paletteActions, type PaletteAction } from "@/lib/palette-actions";
+import { toggleWorkMode, useWorkMode } from "@/lib/work-mode";
 import { openNeedsYouTray } from "./needs-you/NeedsYouTray";
 import { ShortcutHint } from "./ShortcutHint";
 
 const ACTION_ICON: Record<PaletteAction["id"], React.ReactNode> = {
   "new-conversation": <MessageSquarePlus size={16} className="shrink-0 text-ink-secondary" />,
+  compact: <Minimize2 size={16} className="shrink-0 text-ink-secondary" />,
   "new-bot": <BotIcon size={16} className="shrink-0 text-ink-secondary" />,
+  "switch-mode": <ArrowLeftRight size={16} className="shrink-0 text-ink-secondary" />,
   "needs-you": <Inbox size={16} className="shrink-0 text-ink-secondary" />,
   routines: <CalendarDays size={16} className="shrink-0 text-ink-secondary" />,
   "team-map": <Network size={16} className="shrink-0 text-ink-secondary" />,
@@ -33,6 +38,7 @@ type PaletteEntry =
   | { kind: "action"; action: PaletteAction }
   | { kind: "bot"; bot: Bot }
   | { kind: "room"; group: Group }
+  | { kind: "routine"; routine: Routine }
   | { kind: "message"; hit: SearchHit };
 
 const OPEN_EVENT = "omb:open-command-palette";
@@ -45,6 +51,7 @@ export function openCommandPalette() {
 export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean) => void }) {
   const { state, dispatch } = useStore();
   const showThreads = useShowThreads();
+  const workMode = useWorkMode();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [messageHits, setMessageHits] = useState<SearchHit[]>([]);
@@ -118,13 +125,17 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   if (!open) return null;
 
   const openBotId = state.activeView === "chat" && state.bots.some((b) => b.id === state.selectedId) ? state.selectedId : null;
-  const actions = paletteActions(q, { botOpen: Boolean(openBotId) });
+  const openBotRecord = openBotId ? state.bots.find((b) => b.id === openBotId) : undefined;
+  const actions = paletteActions(q, { botOpen: Boolean(openBotRecord), botBusy: Boolean(openBotRecord?.busy), workMode });
   const bots = rankByName(state.bots.filter((b) => !b.hidden), q);
   const rooms = rankByName(state.groups, q);
+  const botName = (botId: string) => state.bots.find((b) => b.id === botId)?.name;
+  const routines = rankRoutines(state.routines, q, { botName, word: t("palette.routineWord") });
   const entries: PaletteEntry[] = [
     ...actions.map((action): PaletteEntry => ({ kind: "action", action })),
     ...bots.map((bot): PaletteEntry => ({ kind: "bot", bot })),
     ...rooms.map((group): PaletteEntry => ({ kind: "room", group })),
+    ...routines.map((routine): PaletteEntry => ({ kind: "routine", routine })),
     // message hits only make sense for a typed query; empty = switcher mode
     ...(q ? messageHits.map((hit): PaletteEntry => ({ kind: "message", hit })) : []),
   ];
@@ -144,7 +155,14 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
         case "new-conversation":
           if (openBotId) dispatch({ type: "newTask", botId: openBotId });
           break;
+        case "compact":
+          if (openBotRecord) {
+            void request(botRoutes.compact, { params: { botId: openBotRecord.id }, body: { threadId: openBotRecord.threadId } })
+              .catch((cause) => dispatch({ type: "error", message: cause instanceof Error ? cause.message : String(cause) }));
+          }
+          break;
         case "new-bot": dispatch({ type: "toggleNewBot", open: true }); break;
+        case "switch-mode": toggleWorkMode(); break;
         case "needs-you": openNeedsYouTray(); break;
         case "routines": dispatch({ type: "showRoutines" }); break;
         case "team-map": dispatch({ type: "showTeamMap" }); break;
@@ -152,6 +170,8 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
         case "appearance": dispatch({ type: "toggleAppSettings", open: true, section: "appearance" }); break;
         case "shortcuts": dispatch({ type: "toggleShortcuts", open: true }); break;
       }
+    } else if (entry.kind === "routine") {
+      dispatch({ type: "showRoutines", view: "list", routineId: entry.routine.id });
     } else if (entry.kind === "bot") {
       openBot(dispatch, entry.bot, showThreads);
     } else {
@@ -182,7 +202,8 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   // flat cursor across sections; each row needs its absolute index
   const botOffset = actions.length;
   const roomOffset = botOffset + bots.length;
-  const messageOffset = roomOffset + rooms.length;
+  const routineOffset = roomOffset + rooms.length;
+  const messageOffset = routineOffset + routines.length;
 
   const row = (key: string, index: number, onPick: () => void, children: React.ReactNode, twoLine = false) => (
     <button
@@ -282,6 +303,25 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
               <>
                 <Users size={16} className="shrink-0 text-ink-secondary" />
                 <span className="truncate text-[14px] text-ink">{group.name}</span>
+              </>,
+            ),
+          )}
+          {routines.length > 0 && (
+            <div className="px-3 pb-1 pt-2 text-[11px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
+              {t("palette.routines")}
+            </div>
+          )}
+          {routines.map((routine, i) =>
+            row(
+              `routine:${routine.id}`,
+              routineOffset + i,
+              () => void activate({ kind: "routine", routine }),
+              <>
+                <CalendarClock size={16} className="shrink-0 text-ink-secondary" />
+                <span className="truncate text-[14px] text-ink">{routine.name}</span>
+                <span className="min-w-0 truncate text-[12.5px] text-ink-secondary">
+                  {[botName(routine.botId), routine.enabled ? "" : t("palette.routinePaused")].filter(Boolean).join(" · ")}
+                </span>
               </>,
             ),
           )}
