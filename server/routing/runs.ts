@@ -9,7 +9,8 @@
 // of running ends it, in that same transaction, so a segment is on disk
 // before its turn is dispatched. The boot reconciler (reconcile.ts, P2-11)
 // decides what happens to runs an earlier boot left unfinished. A run that
-// stops waiting cancels its resume timer (P2-10) in the same transaction.
+// stops waiting cancels its resume timer (P2-10) in the same transaction,
+// and a run that leaves queued leaves the capacity queue (P2-12).
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
@@ -179,6 +180,10 @@ export interface RunStore {
   recordActual(id: string, actual: ActualModel): Run;
   /** A new run on another selection, after `previousId` ended. */
   retryWith(previousId: string, next: NextSelection): Run;
+  /** A queued run that waited without a bot or thread (P2-12) gets the bot
+   * that freed a slot and the thread its turn runs in. The bot may already
+   * be set (a run that waited on a named bot), never changed. */
+  assign(id: string, place: { botId: string; threadId: string; sessionKey: string }): Run;
   /** A live run's worker submitted its result (P2-11): kept on the run
    * before the worker is told, so a restart does not lose it. */
   recordResult(id: string, result: unknown): Run;
@@ -415,6 +420,9 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       writeTransition(id, run.status, to, details.reason ?? null, at);
       // A run that stops waiting, however it does, needs no resume (P2-10).
       if (run.status === "waiting") db.prepare("UPDATE timers SET state = 'cancelled' WHERE kind = 'run_resume' AND ref = ? AND state = 'pending'").run(id);
+      // A run that leaves queued, however it does, leaves the capacity
+      // queue (P2-12).
+      if (run.status === "queued") db.prepare("DELETE FROM run_queue WHERE entry_kind = 'run' AND ref = ?").run(id);
       if (run.status === "running") segments.end(id, to === "interrupted" ? "interrupted" : "ended", to);
       if (to === "running") segments.begin(run, run.status === "waiting" ? "resume" : "initial");
       return mustGet(id);
@@ -513,6 +521,18 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     },
     audience: audienceOf,
     atomic: (work) => inTransaction(db, work),
+    assign(id, { botId, threadId, sessionKey }) {
+      return inTransaction(db, () => {
+        const run = mustGet(id);
+        if (run.status !== "queued") throw new Error(`Run ${id} is ${run.status}; only a queued run gets its bot and thread.`);
+        if (run.threadId !== null) throw new Error(`Run ${id} already has thread ${run.threadId}.`);
+        if (run.botId !== null && run.botId !== botId) throw new Error(`Run ${id} waits on ${run.botId}, not ${botId}.`);
+        const holder = liveOnSession(sessionKey);
+        if (holder) throw new Error(`Session ${sessionKey} already has live run ${holder.id} (${holder.status}); a session holds one live run at a time.`);
+        db.prepare("UPDATE runs SET bot_id = ?, thread_id = ?, session_key = ?, updated_at = ? WHERE id = ?").run(botId, threadId, sessionKey, now(), id);
+        return mustGet(id);
+      });
+    },
     recordResult(id, result) {
       return inTransaction(db, () => {
         const run = mustGet(id);

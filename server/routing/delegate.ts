@@ -505,6 +505,12 @@ export interface Delegations {
   /** `requester` is the lead bot and the thread it delegated from, kept on
    * the run so a resume after a restart reports back there (P2-10). */
   open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester?: Requester }): Run;
+  /** A queued run that waits in the capacity queue (P2-12) on its role, or
+   * on a named bot, with no thread until a slot frees. */
+  openWaiting(input: { botId?: string; roleId?: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester: Requester }): Run;
+  /** A waiting run's slot freed: it gets the bot and the thread its turn
+   * runs in (a fresh thread is a fresh session). */
+  assign(runId: string, botId: string, threadId: string, request?: DelegateRequest): Run;
   /** The handoff that will start the run, so a handoff that never starts
    * ends its run. */
   bindHandoff(runId: string, handoffId: string): void;
@@ -616,6 +622,27 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(requester ? { requester } : {}),
         audience,
       });
+      if (request) requests.set(run.id, request);
+      return run;
+    },
+    openWaiting({ botId, roleId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester }) {
+      const run = runs.create({
+        kind: "delegation",
+        requested,
+        selectionSource: selectionSource ?? "lead",
+        ...(routeDecisionId ? { routeDecisionId } : {}),
+        ...(botId ? { botId } : {}),
+        ...(roleId ? { roleId } : {}),
+        ...(reason ? { reason } : {}),
+        ...(previousRunId ? { previousRunId } : {}),
+        requester,
+        audience,
+      });
+      if (request) requests.set(run.id, request);
+      return run;
+    },
+    assign(runId, botId, threadId, request) {
+      const run = runs.assign(runId, { botId, threadId, sessionKey: threadId });
       if (request) requests.set(run.id, request);
       return run;
     },

@@ -794,13 +794,22 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     if (!ok || r.error) return { text: `Couldn't delegate that: ${String(r.error ?? "unknown reason")}`, isError: true };
     const requested = (r.requested ?? {}) as Record<string, Json>;
     const approval = r.approvalRequired === true ? " The person must approve this handoff first; their card appears after your turn ends." : "";
+    const result = r.resultCard === true
+      ? " When it ends, its result card is posted in this thread, and you read it in your next turn here."
+      : " Its short result is delivered here automatically.";
+    if (r.state === "waiting") {
+      // P2-12: no slot was free, so the run waits in line without a thread.
+      const on = (r.waitingOn ?? {}) as Record<string, Json>;
+      const target = typeof on.role === "string" ? `the first bot of the role ${on.role} to free a slot` : `@${String(on.botName ?? r.botName ?? "that bot")} to free a slot`;
+      return {
+        text: `Delegated #${String(r.title)} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}]. Every slot is taken, so the run waits ${ordinal(Number(r.position) || 1)} in line for ${target}; its thread opens when it starts. It survives a restart.${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
+      };
+    }
     const timing = r.state === "queued"
       ? ` @${String(r.botName ?? "that bot")} can run ${Number(r.limit) || 0} threads at once and they are all spoken for, so it waits ${ordinal(Number(r.position) || 1)} in line after this turn ends.`
       : " It starts when this turn ends.";
     return {
-      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${timing}${approval}${r.resultCard === true
-        ? " When it ends, its result card is posted in this thread, and you read it in your next turn here."
-        : " Its short result is delivered here automatically."} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
+      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${timing}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
     };
   }
   if (name === "list_runs") {

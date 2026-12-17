@@ -550,7 +550,7 @@ posixOnly("delegate to a role (P1-15)", () => {
     }
   };
 
-  it("picks a free bound bot, queues when every one is at capacity and starts the run when a slot frees; an unbound role is refused", async () => {
+  it("picks a free bound bot; when every one is at capacity the run waits on the role and the first bot to free a slot takes it, first in first out; an unbound role is refused", async () => {
     const gatedDefault = (await pool()).entries.find((entry) => entry.instanceId === "gated")!.model;
     // Every run here holds on the gated engine until the test releases it.
     const held = { selection: { instance_id: "gated", model: gatedDefault }, reason: "the fixture engine that holds a run open" };
@@ -589,20 +589,45 @@ posixOnly("delegate to a role (P1-15)", () => {
     const toFreeAgain = await proxyCall(lead.threadId, "delegate", { role: "builder", title: "Free two", brief: brief("Build free two."), ...held });
     expect(runById(idsIn(toFreeAgain.text).runId)).toMatchObject({ bot_id: free.id });
 
-    // Both at capacity: the run is queued on the shortest line.
+    // Both at capacity: the run waits on the role (P2-12), with no bot and
+    // no thread yet, in the durable capacity queue. A second one waits
+    // behind it.
     const waiting = await proxyCall(lead.threadId, "delegate", { role: "builder", title: "Waiting", brief: brief("Build when a slot frees."), ...held });
     expect(waiting.isError, waiting.text).toBe(false);
-    expect(waiting.text).toContain("waits");
+    expect(waiting.text).toContain("waits 1st in line for the first bot of the role builder");
     const queued = idsIn(waiting.text);
-    const queuedRun = runById(queued.runId);
-    expect([busy.id, free.id]).toContain(queuedRun.bot_id);
+    expect(queued.threadId).toBe("");
+    expect(runById(queued.runId)).toMatchObject({ status: "queued", bot_id: null, thread_id: null, role_id: "builder" });
+    const behind = idsIn((await proxyCall(lead.threadId, "delegate", { role: "builder", title: "Behind", brief: brief("Build after Waiting."), ...held })).text);
+    const line = () => {
+      const db = new DatabaseSync(join(home, ".openmausbot", "hattera.db"), { readOnly: true });
+      try {
+        return db.prepare("SELECT ref, target_kind, target_id FROM run_queue ORDER BY seq").all();
+      } finally {
+        db.close();
+      }
+    };
+    expect(line()).toEqual([{ ref: queued.runId, target_kind: "role", target_id: "builder" }, { ref: behind.runId, target_kind: "role", target_id: "builder" }]);
     release(lead.threadId);
-    const holders = queuedRun.bot_id === busy.id ? filling.map(({ threadId }) => threadId) : [idsIn(toFree.text).threadId, idsIn(toFreeAgain.text).threadId];
-    await expect.poll(async () => Promise.all(holders.map(async (threadId) => (await taskOf(queuedRun.bot_id, threadId))?.busy)), { timeout: 20_000 }).toEqual([true, true]);
+    const freeHolders = [idsIn(toFree.text).threadId, idsIn(toFreeAgain.text).threadId];
+    await expect.poll(async () => Promise.all(freeHolders.map(async (threadId) => (await taskOf(free.id, threadId))?.busy)), { timeout: 20_000 }).toEqual([true, true]);
     expect(runById(queued.runId).status).toBe("queued");
 
-    // One of that bot's runs finishes: the queued run starts.
-    release(holders[0]!);
+    // The free builder frees a slot first: it takes the first queued run,
+    // first in, first out, in a fresh thread of its own.
+    release(freeHolders[0]!);
     await expect.poll(() => runById(queued.runId).status, { timeout: 20_000 }).toBe("running");
+    expect(runById(queued.runId).bot_id).toBe(free.id);
+    expect(runById(queued.runId).thread_id).toBeTruthy();
+    expect(runById(behind.runId)).toMatchObject({ status: "queued", bot_id: null });
+    expect(line()).toEqual([{ ref: behind.runId, target_kind: "role", target_id: "builder" }]);
+    // Then the busy builder frees one: the run behind starts there.
+    release(filling[0]!.threadId);
+    await expect.poll(() => runById(behind.runId).status, { timeout: 20_000 }).toBe("running");
+    expect(runById(behind.runId).bot_id).toBe(busy.id);
+    expect(line()).toEqual([]);
+    for (const runId of [queued.runId, behind.runId]) release(runById(runId).thread_id);
+    release(freeHolders[1]!);
+    release(filling[1]!.threadId);
   }, 120_000);
 });

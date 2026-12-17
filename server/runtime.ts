@@ -600,7 +600,7 @@ import { processModelCatalog, setProcessModelCatalogFetchPolicy } from "./model-
 import { ModelCatalogRefresher, modelCatalogRefreshPolicy } from "./model-catalog/refresher.ts";
 import { POOL_CATALOG_SCOPE, poolCatalogInstance, poolProposalRefusal } from "./routing/pool-gate.ts";
 import type { RouterWorld } from "./routing/router.ts";
-import type { LeadSelection } from "../shared/routing.ts";
+import type { LeadSelection, RolePolicy } from "../shared/routing.ts";
 import { createModelChanges } from "./routing/model-changes.ts";
 import { createCatalogRefresher, registryCatalogSource } from "./routing/catalog-refresh.ts";
 import type { LeadTurn } from "./routing/lead.ts";
@@ -756,11 +756,13 @@ import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-override
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
 import { roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
 import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
-import { createDelegateInternal, DELEGATED_RESULT_PATH } from "./routing/delegate-internal.ts";
+import { createDelegateInternal, DELEGATED_RESULT_PATH, failQueuedRun } from "./routing/delegate-internal.ts";
+import type { QueueEntry } from "./routing/queue.ts";
+import { runsTodayOf } from "./routing/role-target.ts";
 import { BUDGET_SPENT_LINE, discussionState, threadDecisionsFrom, type DiscussionHost } from "./routing/discussions.ts";
 import { LEAD_ROLE } from "./routing/roles.ts";
 import {
-  admitLeadAsk, askFailedText, askSelectionProblem, capacityWaitExpiredText, leadAskOf, parseAskRouting, ROUTING_OUTSIDE_ASK, type RoutedAsk,
+  admitLeadAsk, askFailedText, askSelectionProblem, leadAskOf, parseAskRouting, ROUTING_OUTSIDE_ASK, type RoutedAsk,
 } from "./routing/room-asks.ts";
 import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { createRoutingHealthRoutes } from "./routes/routing-health.ts";
@@ -5881,29 +5883,15 @@ function noteQueuedBehindPerson(node: RoomHandoff): void {
   });
 }
 
-/** 1b-04: when each lead's ask still queued began waiting for a free slot of
- * its bot (node id to time). In memory: like the handoff clocks, a wait
- * starts again after a restart. */
-const askCapacityWaits = new Map<string, number>();
 /** A lead's ask in a task thread waits only for its own thread and for a
  * free slot of its bot (with the per-session lock; the whole bot under the
- * old guard), never for other threads of the room (phase-1b fact 2). */
+ * old guard), never for other threads of the room (phase-1b fact 2). It
+ * waits in the capacity queue, in order, for as long as that takes (P2-12):
+ * the 30-minute cap and `capacity_wait_expired` are gone. */
 function askWaits(node: RoomHandoff): boolean {
   const bot = store.bot(node.botId);
-  if (bot && roomMemberBusy(bot)) {
-    if (!askCapacityWaits.has(node.id)) askCapacityWaits.set(node.id, Date.now());
-    return true;
-  }
-  askCapacityWaits.delete(node.id);
+  if (bot && askHeldByQueue(node, bot)) return true;
   return groupThreadIsWorking(node.groupId!, node.threadId);
-}
-/** An ask whose bot stayed busy past the room's wait cap goes back to the
- * lead as capacity_wait_expired (phase-1b open point 6). */
-function askWaitExpired(node: RoomHandoff): string | undefined {
-  const since = askCapacityWaits.get(node.id);
-  if (since === undefined || Date.now() - since < GROUP_GOAL_WAIT_MAX_MS) return undefined;
-  askCapacityWaits.delete(node.id);
-  return capacityWaitExpiredText(store.bot(node.botId)?.name ?? "The asked teammate", Math.max(1, Math.round(GROUP_GOAL_WAIT_MAX_MS / 60_000)));
 }
 
 const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
@@ -5926,7 +5914,9 @@ const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
     noteQueuedBehindPerson(n);
     return true;
   },
-  expired: n => askWaitExpired(n),
+  // An ask waiting in the capacity queue is not held to the queue window
+  // (P2-12); the tree's hard cap still bounds it.
+  waitsForCapacity: n => Boolean(n.ask && currentRoutingSpine()?.queue.get("room_ask", n.id)),
   changed: (groupIds, directThreadIds) => {
     for (const id of groupIds) {
       const group = store.group(id);
@@ -5944,7 +5934,7 @@ const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
     if (directThreadIds.size > 0) drainQueuedSends();
   },
   report: (child, parent) => {
-    askCapacityWaits.delete(child.id);
+    if (child.ask) askLeftQueue(child.id);
     // A root a restart ended has no requester to tell but the person: its
     // own conversation says why it stopped.
     if (!parent) {
@@ -6000,6 +5990,7 @@ const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
     }
   },
   run: async (node, resumed, signal) => {
+    if (node.ask) askLeftQueue(node.id);
     const group = node.groupId ? store.group(node.groupId) : undefined;
     const bot = store.bot(node.botId)!;
     const parent = node.parentId ? roomHandoffs.nodes.get(node.parentId) : undefined;
@@ -6077,10 +6068,11 @@ const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
       if (operation.cancelled) return;
       const problem = roomHandoffProblem(node, parent);
       if (problem) throw new Error(problem);
-      const available = await waitForChatRoomMember(operation, node.threadId, bot);
+      // An ask waited its turn in the capacity queue: it waits for the slot
+      // with no cap (P2-12).
+      const available = await waitForChatRoomMember(operation, node.threadId, bot, node.ask ? { uncapped: true } : {});
       if (available !== "run") {
         result.outcome = "cancelled";
-        if (available === "expired" && node.ask) result.stopReason = capacityWaitExpiredText(bot.name, Math.max(1, Math.round(GROUP_GOAL_WAIT_MAX_MS / 60_000)));
         return;
       }
       await runGroupMemberTurn(group.id, node.threadId, bot.id, MAX_COMMS_DEPTH, new Set(),
@@ -6321,6 +6313,8 @@ async function waitForGroupMemberBot(
   bot: BotRecord,
   operation: GroupTurnOperation,
   onWaiting: (detail: string) => void,
+  /** No wait cap: a room ask waits as long as its bot is busy (P2-12). */
+  uncapped = false,
 ): Promise<GroupMemberBotWaitResult> {
   operation.botIds.delete(bot.id);
   const initial = groupMemberBotAvailability(bot.id, operation);
@@ -6339,8 +6333,8 @@ async function waitForGroupMemberBot(
       resolve(availability);
     };
     // unref'd: a parked room must never keep the process alive on its own
-    const waitCap = setTimeout(() => finish("timed_out"), GROUP_GOAL_WAIT_MAX_MS);
-    waitCap.unref?.();
+    const waitCap = uncapped ? undefined : setTimeout(() => finish("timed_out"), GROUP_GOAL_WAIT_MAX_MS);
+    waitCap?.unref?.();
     const check = () => {
       const availability = groupMemberBotAvailability(bot.id, operation);
       if (availability !== "busy") finish(availability);
@@ -6381,6 +6375,7 @@ async function waitForChatRoomMember(
   operation: GroupTurnOperation,
   threadId: string,
   bot: BotRecord,
+  options: { uncapped?: boolean } = {},
 ): Promise<"run" | "skip" | "expired" | "stop"> {
   const waitTool = {
     name: `${bot.name} is finishing another conversation — will reply here when free`,
@@ -6394,7 +6389,7 @@ async function waitForChatRoomMember(
       from: { botId: bot.id, name: bot.name, color: bot.color },
       tool: waitTool,
     });
-  });
+  }, options.uncapped);
   switch (availability) {
     case "ready":
       // The promise is kept the moment the turn starts; settle the chip so
@@ -11052,10 +11047,12 @@ const delegationWatchSchema = z.object({
 });
 
 /** A `wake_requester` row: a delegated run ended (its settle wrote what the
- * lead reads), or a restart interrupted it (the reconciler wrote why). */
+ * lead reads), a restart interrupted it (the reconciler wrote why), or it
+ * ended in the capacity queue before it ever started (P2-12). */
 const requesterWakeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("ended"), runId: z.string(), threadId: z.string(), watch: delegationWatchSchema, ok: z.boolean(), reply: z.string(), failure: z.string() }),
   z.object({ kind: z.literal("interrupted"), runId: z.string(), threadId: z.string().nullable(), reason: z.enum(["crash", "upgrade", "restored", "computer_lost", "place_changed", "workspace_missing"]) }),
+  z.object({ kind: z.literal("not_started"), runId: z.string(), why: z.string() }),
 ]);
 
 /** The watch a run's own record gives: its worker, and the lead and thread
@@ -11076,6 +11073,10 @@ function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
   const wake = requesterWakeSchema.parse(row.payload);
   if (wake.kind === "ended") {
     announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure);
+    return;
+  }
+  if (wake.kind === "not_started") {
+    reportUnstartedRun(spine, wake.runId, wake.why);
     return;
   }
   const run = spine.runs.get(wake.runId);
@@ -11348,22 +11349,40 @@ function openPeerHandoffThread(
   fromThreadId: string,
   owner: NonNullable<ReturnType<typeof connectorThread>>,
   target: BotRecord,
-  opts: {
-    title: string;
-    /** The first message, or how to write it once the thread exists. */
-    message: string | ((task: TaskRecord) => string);
-    oneWay: boolean;
-    projectId?: string;
-    modelSelection?: ModelSelection;
-    onThreadCreated?: (task: TaskRecord) => void;
-    onQueueRefused?: (task: TaskRecord, error: string) => void;
-    /** A delegated run from a room task thread (1b-07): the thread's start
-     * line, written once the thread exists. The exchange is not mirrored. */
-    roomThreadStart?: (task: TaskRecord) => string;
-  },
+  opts: PeerHandoffOptions,
 ): { status: number; body: Record<string, unknown>; task?: TaskRecord } {
-  const { title, oneWay, projectId } = opts;
-  const depth = capability.depth;
+  const opened = openHandoffThread(from, fromThreadId, owner, target, { ...opts, depth: capability.depth, origin: turnOrigin(capability) });
+  if (opened.status !== 201 || !opened.task || typeof opened.body.delegationId !== "string") return opened;
+  capability.openedThreads += 1;
+  (capability.delegatedThisTurn ??= new Set()).add(opened.body.delegationId);
+  return opened;
+}
+
+interface PeerHandoffOptions {
+  title: string;
+  /** The first message, or how to write it once the thread exists. */
+  message: string | ((task: TaskRecord) => string);
+  oneWay: boolean;
+  projectId?: string;
+  modelSelection?: ModelSelection;
+  onThreadCreated?: (task: TaskRecord) => void;
+  onQueueRefused?: (task: TaskRecord, error: string) => void;
+  /** A delegated run from a room task thread (1b-07): the thread's start
+   * line, written once the thread exists. The exchange is not mirrored. */
+  roomThreadStart?: (task: TaskRecord) => string;
+}
+
+/** openPeerHandoffThread's work without a live turn: the depth and origin
+ * of the work are given, so a run that waited in the capacity queue (P2-12)
+ * starts after its lead's turn is over the same way. */
+function openHandoffThread(
+  from: BotRecord,
+  fromThreadId: string,
+  owner: NonNullable<ReturnType<typeof connectorThread>>,
+  target: BotRecord,
+  opts: PeerHandoffOptions & { depth: number; origin: WorkOrigin },
+): { status: number; body: Record<string, unknown>; task?: TaskRecord } {
+  const { title, oneWay, projectId, depth } = opts;
   if (!oneWay && depth >= MAX_COMMS_DEPTH) {
     return { status: 200, body: { error: "thread chains are limited to one hop — open the thread on yourself, or do this one here" } };
   }
@@ -11375,7 +11394,13 @@ function openPeerHandoffThread(
   // The work is still for the person whose request the opener is on.
   threadStarters.set(task.threadId, openerFrom(fromThreadId));
   applyDelegatedLevel(from, fromThreadId, target, task.threadId);
-  opts.onThreadCreated?.(task);
+  try {
+    opts.onThreadCreated?.(task);
+  } catch (error) {
+    // Nothing will run there: no thread is left that goes nowhere.
+    store.deleteTask(target.id, task.threadId);
+    throw error;
+  }
   const message = typeof opts.message === "function" ? opts.message(task) : opts.message;
   const sourceUrl = threadRefUrl({ botId: owner.group?.id ?? from.id, threadId: fromThreadId });
   const queued = queueDelegation(
@@ -11383,7 +11408,7 @@ function openPeerHandoffThread(
     from,
     { toBotId: target.id, message: oneWay
       ? `${message}\n\n[Source conversation](${sourceUrl}). This link grants no additional access and contains no copied transcript.`
-      : message, depth, targetThreadId: task.threadId, oneWay, origin: turnOrigin(capability),
+      : message, depth, targetThreadId: task.threadId, oneWay, origin: opts.origin,
       ...(opts.roomThreadStart ? { roomThreadRun: { announce: opts.roomThreadStart(task) } } : {}) },
     MAX_COMMS_DEPTH,
     fromThreadId,
@@ -11403,8 +11428,6 @@ function openPeerHandoffThread(
     return { status: 200, body: { error } };
   }
   store.setTaskOpenedBy(target.id, task.threadId, { botId: from.id, name: from.name, delegationId: queued.id, at: task.openedBy?.at ?? Date.now() });
-  capability.openedThreads += 1;
-  (capability.delegatedThisTurn ??= new Set()).add(queued.id);
   // An honest forecast, not a promise: the handoff starts when this
   // turn ends, and by then the target's slots are taken by whatever is
   // running there plus the threads this turn already opened ahead.
@@ -11454,6 +11477,8 @@ function retryDelegationsWaitingOn(botId: string): void {
   delegationRetryBots.add(botId);
   queueMicrotask(() => {
     delegationRetryBots.delete(botId);
+    // A freed slot goes to the capacity queue first, in its order (P2-12).
+    drainRunQueue();
     // Explicit idle releases (room/setup/reload/watchdog fallbacks) may not
     // publish turn.completed. They free a waiting source continuation too.
     drainDelegationWakes();
@@ -11467,6 +11492,155 @@ function retryDelegationsWaitingOn(botId: string): void {
       drainThreadDelegations(waitingThread);
     }
   });
+}
+
+// ── The durable capacity queue (P2-12, routing/queue.ts) ─────────────────
+// Delegated runs that found no free slot wait there on a role or a bot, and
+// a lead's room asks wait there on their bot. The queue drains on every
+// slot release (retryDelegationsWaitingOn, a room turn's release) and from
+// a durable `capacity_recheck` timer while anything waits.
+
+/** How long after a drain the queue is looked at again while anything
+ * waits: a slot that frees without an event is still seen. */
+const RUN_QUEUE_RECHECK_MS = 60_000;
+const RUN_QUEUE_RECHECK_REF = "capacity-queue";
+/** Room asks the queue let through, until their turn starts: the ask's
+ * busy check then needs only a free slot. */
+const admittedAsks = new Set<string>();
+let runQueueDrainScheduled = false;
+
+function scheduleRunQueueDrain(): void {
+  if (runQueueDrainScheduled) return;
+  runQueueDrainScheduled = true;
+  queueMicrotask(() => {
+    runQueueDrainScheduled = false;
+    drainRunQueue();
+  });
+}
+
+/** The bots a queue entry may start on now, or why none ever can. */
+function queueCandidates(spine: RoutingSpine, entry: QueueEntry, roles: readonly RolePolicy[]): { bots: string[]; why?: string } {
+  if (entry.kind === "room_ask") {
+    const node = roomHandoffs.nodes.get(entry.ref);
+    if (!node || node.status !== "queued") return { bots: [], why: "the ask is no longer waiting" };
+    return { bots: [node.botId] };
+  }
+  const run = spine.runs.get(entry.ref);
+  if (run?.status !== "queued") return { bots: [], why: "the run is no longer queued" };
+  const lead = run.requester ? store.bot(run.requester.botId) : undefined;
+  if (!lead) return { bots: [], why: "the delegating lead is gone" };
+  if (entry.target.kind === "bot") {
+    const refused = peerHandoffRefusal(lead, store.bot(entry.target.id));
+    return refused ? { bots: [], why: `the teammate it waits for cannot take it: ${refused}` } : { bots: [entry.target.id] };
+  }
+  const roleId = entry.target.id;
+  const role = roles.find((candidate) => candidate.roleId === roleId);
+  if (!role) return { bots: [], why: `there is no role ${roleId} any more` };
+  const bots = role.bots.filter((botId) => botId !== lead.id && peerHandoffRefusal(lead, store.bot(botId)) === null);
+  return bots.length ? { bots } : { bots: [], why: `no bot that serves the role ${roleId} can take it any more` };
+}
+
+/** Drains the capacity queue: whatever a free slot lets start, starts, in
+ * queue order, within this one call. */
+function drainRunQueue(): void {
+  const spine = currentRoutingSpine();
+  if (!spine) return;
+  try {
+    const roles = spineRoles(spine);
+    const plan = spine.queue.plan({
+      candidates: (entry) => queueCandidates(spine, entry, roles),
+      free: (botId) => {
+        const bot = store.bot(botId);
+        return bot && !bot.hidden ? freeThreadSlots(botId) : 0;
+      },
+      runsToday: runsTodayOf(spine.runs.list({ kind: "delegation" }), Date.now()),
+    });
+    for (const { entry, why } of plan.unservable) {
+      const run = entry.kind === "run" ? spine.runs.get(entry.ref) : null;
+      // A run that can never start fails and its lead hears why; the
+      // transition takes it out of the line.
+      if (run?.status === "queued") failQueuedRun(spine, run, why);
+      else spine.queue.remove(entry.kind, entry.ref);
+    }
+    let asks = false;
+    for (const { entry, botId } of plan.start) {
+      if (entry.kind === "room_ask") {
+        spine.queue.remove("room_ask", entry.ref);
+        admittedAsks.add(entry.ref);
+        asks = true;
+        continue;
+      }
+      try {
+        delegateInternal.dispatchQueued(entry, botId);
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        console.error(`[routing-spine] queued run ${entry.ref} could not start on ${botId}: ${why}`);
+        const run = spine.runs.get(entry.ref);
+        if (run?.status === "queued") failQueuedRun(spine, run, `it could not start: ${why}`);
+      }
+    }
+    if (asks) roomHandoffs.tick();
+    if (spine.queue.entries().length) spine.timers.schedule("capacity_recheck", RUN_QUEUE_RECHECK_REF, Date.now() + RUN_QUEUE_RECHECK_MS);
+    else spine.timers.cancel("capacity_recheck", RUN_QUEUE_RECHECK_REF);
+  } catch (error) {
+    console.error(`[routing-spine] could not drain the capacity queue: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/** A lead's ask in a room task thread waits for a free slot of its bot in
+ * the capacity queue, behind what already waits for that bot, with no time
+ * cap (P2-12). Without the spine it waits for a free slot alone. */
+function askHeldByQueue(node: RoomHandoff, bot: BotRecord): boolean {
+  const spine = currentRoutingSpine();
+  if (!spine) return roomMemberBusy(bot);
+  try {
+    if (admittedAsks.has(node.id)) return roomMemberBusy(bot);
+    if (spine.queue.get("room_ask", node.id)) return true;
+    const roles = spineRoles(spine);
+    const ahead = spine.queue.entries().some((entry) => entry.target.kind === "bot" ? entry.target.id === bot.id
+      : roles.find((role) => role.roleId === entry.target.id)?.bots.includes(bot.id) ?? false);
+    if (!ahead && !roomMemberBusy(bot)) return false;
+    spine.queue.enqueue({ kind: "room_ask", ref: node.id, target: { kind: "bot", id: bot.id } });
+    scheduleRunQueueDrain();
+    return true;
+  } catch (error) {
+    console.error(`[routing-spine] could not queue the ask ${node.id}: ${error instanceof Error ? error.message : String(error)}`);
+    return roomMemberBusy(bot);
+  }
+}
+
+/** The ask's turn started or the ask ended: it leaves the line. */
+function askLeftQueue(nodeId: string): void {
+  admittedAsks.delete(nodeId);
+  try {
+    currentRoutingSpine()?.queue.remove("room_ask", nodeId);
+  } catch (error) {
+    console.error(`[routing-spine] could not take the ask ${nodeId} out of the capacity queue: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/** A run that waited in the capacity queue ended before it started (its
+ * `not_started` wake): its lead reads why in the conversation it delegated
+ * from, and is woken there. */
+function reportUnstartedRun(spine: RoutingSpine, runId: string, why: string): void {
+  const run = spine.runs.get(runId);
+  const lead = run?.requester ? store.bot(run.requester.botId) : undefined;
+  const leadThreadId = run?.requester?.threadId;
+  if (!run || !lead || !leadThreadId) return;
+  const name = run.botId ? store.bot(run.botId)?.name ?? run.botId : `the ${run.roleId ?? "asked"} role`;
+  const text = `Delegated run ${run.id} never started: ${why}`;
+  const roomThreadId = spine.roomThreadRuns.threadOf(run);
+  const room = roomThreadId ? store.groupByThread(roomThreadId) : undefined;
+  if (room && roomThreadId) {
+    store.appendMessage(roomThreadId, { role: "bot", kind: "activity", tool: failedTurnTool(text) });
+    store.patchGroup(room.id, { unread: true });
+    wakeRoomThreadLead(room, roomThreadId, name, text);
+    return;
+  }
+  if (!store.taskByThread(lead.id, leadThreadId)) return;
+  store.appendMessage(leadThreadId, { role: "bot", kind: "activity", tool: failedTurnTool(text) });
+  markTaskContextExternallyUpdated(lead, leadThreadId);
+  wakeDelegationSource(lead, leadThreadId, name, text);
 }
 
 bus.subscribe((event: RuntimeEvent) => {
@@ -19467,6 +19641,19 @@ const delegateInternal = createDelegateInternal({
   live: (capability: InternalCapability) => internalCapabilityIsActive(capability),
   canSubmit: (instanceId) => registry.get(instanceId)?.adapter.capabilities.agentsMcp === true,
   openHandoff: (capability, from, fromThreadId, owner, target, opts) => openPeerHandoffThread(capability, from, fromThreadId, owner, target, opts),
+  origin: (capability: InternalCapability) => turnOrigin(capability),
+  approvalRequired: (from, threadId) => peerReviewRequired(from, threadId),
+  openQueuedHandoff: (from, fromThreadId, owner, target, opts) => {
+    const origin = workOriginSchema.safeParse(opts.origin);
+    const opened = openHandoffThread(from, fromThreadId, owner, target, { ...opts, oneWay: false, origin: origin.success ? origin.data : OUTSIDE });
+    if (opened.status !== 201 || typeof opened.body.delegationId !== "string") return { ok: false, error: String(opened.body.error ?? "the handoff could not be queued") };
+    // The lead's turn that delegated is over: the handoff starts now,
+    // unless the lead is in another turn there, which starts it when it ends.
+    const leadBusy = owner.group ? groupThreadIsWorking(owner.group.id, fromThreadId) : threadBusy(from.id, fromThreadId);
+    if (!leadBusy) drainThreadDelegations(fromThreadId);
+    return { ok: true, handoffId: opened.body.delegationId };
+  },
+  queueChanged: () => scheduleRunQueueDrain(),
 });
 ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
@@ -29638,6 +29825,15 @@ function startSpineTimerHandlers(): void {
   spine.timers.handle("run_resume", (timer) => resumeParkedRun(spine, timer));
   spine.timers.handle("lead_switch_back", () => void spine.leadTurns.switchBack(syncedSpinePool(spine)));
   spine.outbox.handle("wake_requester", (row) => deliverRequesterWake(spine, row));
+  // The capacity queue (P2-12): a recheck while anything waits, and a
+  // drain at boot for what an earlier boot left waiting.
+  spine.timers.handle("capacity_recheck", () => drainRunQueue());
+  roomClaims.onRelease(() => scheduleRunQueueDrain());
+  try {
+    if (spine.queue.entries().length) spine.timers.schedule("capacity_recheck", RUN_QUEUE_RECHECK_REF, Date.now());
+  } catch (error) {
+    console.error(`[routing-spine] could not look at the capacity queue at boot: ${error instanceof Error ? error.message : String(error)}`);
+  }
   // The boot drain above settled the handoff queue: a delegation an earlier
   // boot left queued without a handoff there cannot start (P2-11).
   const ended = endQueuedWithoutHandoff((run) => pendingDelegationSnapshot().some((item) => item.targetThreadId === run.threadId));

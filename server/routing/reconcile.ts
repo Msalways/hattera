@@ -14,8 +14,9 @@
 //   with the run's result or last message (the runtime reads the latter).
 // - waiting: stays waiting while a resume timer is pending (P2-10), else
 //   interrupted as above.
-// - queued delegations stay queued (P2-12 makes the queue durable); the
-//   runtime ends the ones whose handoff did not survive (endOrphanQueued).
+// - queued delegations stay queued: those in the capacity queue start when a
+//   slot frees (P2-12); the runtime ends the ones whose handoff did not
+//   survive and which wait in no queue (endOrphanQueued).
 //   Other queued runs are interrupted.
 import type { DatabaseSync } from "node:sqlite";
 
@@ -121,13 +122,16 @@ export function reconcile(deps: ReconcileDeps): ReconcileReport {
 }
 
 /** Queued delegations an earlier boot left whose handoff did not survive the
- * restart (the runtime knows the queue): they cannot start, so they end
- * interrupted and their requester hears it. */
+ * restart (the runtime knows the handoff queue) and which are not in the
+ * capacity queue: they cannot start, so they end interrupted and their
+ * requester hears it. */
 export function endOrphanQueued(deps: Pick<ReconcileDeps, "db" | "runs" | "outbox">, kept: readonly Run[], hasHandoff: (run: Run) => boolean): Run[] {
   const ended: Run[] = [];
   for (const run of kept) {
     const now = deps.runs.get(run.id);
     if (now?.status !== "queued" || hasHandoff(now)) continue;
+    // A run waiting in the capacity queue (P2-12) has no handoff yet.
+    if (deps.db.prepare("SELECT 1 FROM run_queue WHERE entry_kind = 'run' AND ref = ?").get(now.id)) continue;
     const row = deps.db.prepare("SELECT clean_exit FROM boots WHERE id = ?").get(now.bootId) as { clean_exit: number } | undefined;
     ended.push(interruptRun(deps, now, Number(row?.clean_exit ?? 0) === 1 ? "upgrade" : "crash", "its handoff did not survive the restart"));
   }
