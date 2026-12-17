@@ -284,7 +284,8 @@ describe("moving around", () => {
 describe("opened from outside the view", () => {
   it("a notification click opens its thread by URL, and Back returns", async () => {
     await load("/bot/ada/thread/ada-main");
-    stream().send({ kind: "notify", notification: { kind: "done", botId: "scout", botName: "Scout", threadId: "scout-side", title: "Scout finished", body: "Done." } } satisfies ServerFrame, "run:1");
+    // a question: news such as "finished" raises no banner by default (UI-22)
+    stream().send({ kind: "notify", notification: { kind: "question", botId: "scout", botName: "Scout", threadId: "scout-side", title: "Scout asks", body: "Which one?" } } satisfies ServerFrame, "run:1");
     await settle();
     FixtureNotification.shown[0]!.onclick!();
     await settle();
