@@ -2,10 +2,11 @@
 // routine scheduler, the room discussions, the approvals a lead was unsure
 // about (server/lead-review/needs-you.ts), the owner's setup (engines and
 // models, ./setup-notices.ts), memory to review (./memory-notice.ts), runs'
-// results and failures (./runs.ts) and the routing spine's health
-// (./health.ts), the owner's read state in the data folder, and the changes
+// results and failures (./runs.ts), the routing spine's health
+// (./health.ts) and workspace notices (./workspace-notices.ts), the owner's read state in the data folder, and the changes
 // marking which source to read again. server/runtime.ts builds it once and
-// tells it when a routine run, a run or the spine's health changes.
+// tells it when a routine run, a run, the spine's health or a workspace
+// notice changes.
 import type { RoutineRun } from "../../shared/routines.ts";
 import type { V2Frame, WireMessage } from "../../shared/wire.ts";
 import type { StoreChange } from "../store.ts";
@@ -19,6 +20,8 @@ import { createRunSource, RUN_SOURCE, type RunReader } from "./runs.ts";
 import { createHealthSource, HEALTH_SOURCE, type SpineHealthFacts } from "./health.ts";
 import type { Run } from "../routing/runs.ts";
 import { showsInOf, type ShowsIn } from "../../shared/shows-in.ts";
+import { createWorkspaceNoticeSource, WORKSPACES_SOURCE } from "./workspace-notices.ts";
+import type { DeliveredNotice } from "../workspaces/notices.ts";
 
 export { createNeedsYouRoutes } from "../routes/needs-you.ts";
 
@@ -51,8 +54,13 @@ export interface ServerNeedsYouDeps {
   /** The routing spine's health, or null while features.routingSpine is
    * off (health.ts). */
   spineHealth?(): SpineHealthFacts | null;
+  /** Workspace notices the outbox delivered since `since`, or null while the
+   * routing spine is off (workspace-notices.ts). */
+  workspaceNotices?(since: number): readonly DeliveredNotice[] | null;
   broadcast(frame: V2Frame): void;
   intervalMs?: number;
+  /** The clock of the dated sources; tests pass a test clock. */
+  now?: () => number;
 }
 
 export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
@@ -73,6 +81,7 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
       createMemorySource({ count: deps.memoryReviewCount ?? (() => null) }),
       createRunSource({ places, runs: deps.runs ?? (() => null), ...(deps.runEndReason ? { endReason: deps.runEndReason } : {}) }),
       createHealthSource({ facts: deps.spineHealth ?? (() => null) }),
+      createWorkspaceNoticeSource({ delivered: deps.workspaceNotices ?? (() => null), ...(deps.now ? { now: deps.now } : {}) }),
     ],
     readState: createNeedsYouReadState(deps.file),
     emit: deps.broadcast,
@@ -120,6 +129,8 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
     runChanged: () => needsYou.changed(RUN_SOURCE),
     /** The routing spine's health changed (spine-health.ts). */
     healthChanged: () => needsYou.changed(HEALTH_SOURCE),
+    /** The outbox delivered a workspace notice. */
+    workspaceNoticesChanged: () => needsYou.changed(WORKSPACES_SOURCE),
   };
 }
 

@@ -28,12 +28,16 @@ export interface KeptTurn {
   files: TurnFileStat[];
   /** Files an Undo put back and no Redo has restored since. */
   undone?: string[];
+  /** SV-04b: the turn ran in this git workspace, and its ends are kept in
+   * the workspace's own repository (workspaces/turn-checkpoints.ts), not a
+   * shadow repository. */
+  workspaceId?: string;
 }
 
 export interface TurnChangesDeps {
   dir: string;
-  /** Let go of a turn's refs in its shadow repo. */
-  dropTurn(botId: string, cwd: string, key: string): Promise<void>;
+  /** Let go of a turn's refs (in its shadow repo, or its workspace). */
+  dropTurn(botId: string, cwd: string, key: string, workspaceId?: string): Promise<void>;
   keep?: number;
 }
 
@@ -61,7 +65,7 @@ export function createTurnChanges(deps: TurnChangesDeps) {
     writeFileAtomic(file(threadId), JSON.stringify(turns), { mode: 0o600 });
   };
   const drop = (threadId: string, turns: readonly KeptTurn[]) =>
-    Promise.all(turns.map((turn) => deps.dropTurn(turn.botId, turn.cwd, turnKey(threadId, turn.turnId))));
+    Promise.all(turns.map((turn) => deps.dropTurn(turn.botId, turn.cwd, turnKey(threadId, turn.turnId), turn.workspaceId)));
 
   return {
     /** Keep a settled turn; the oldest past the limit are let go. */
@@ -69,7 +73,7 @@ export function createTurnChanges(deps: TurnChangesDeps) {
       if (!THREAD_ID.test(threadId)) return;
       const held = read(threadId).filter((kept) => kept.turnId !== turn.turnId);
       if (turn.files.length === 0) {
-        await deps.dropTurn(turn.botId, turn.cwd, turnKey(threadId, turn.turnId));
+        await deps.dropTurn(turn.botId, turn.cwd, turnKey(threadId, turn.turnId), turn.workspaceId);
         return;
       }
       const all = [...held, turn].sort((a, b) => a.at - b.at);

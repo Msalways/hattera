@@ -14,7 +14,10 @@ import { openHdb, type Hdb } from "../hdb/open.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { requiredScope } from "../request-auth.ts";
 import type { RouteDecision } from "../routing/route-decisions.ts";
+import { cancelRun } from "../routing/cancel.ts";
+import { createOutbox } from "../routing/outbox.ts";
 import { createRunStore, type NewRun, type RunStore } from "../routing/runs.ts";
+import { createTimerService } from "../routing/timers.ts";
 import type { UsageRow } from "../usage-ledger.ts";
 import type { RunsResponse } from "../../shared/routing.ts";
 import { createRoutingRunsRoutes, type RoutingRunsDeps } from "./routing-runs.ts";
@@ -32,6 +35,7 @@ const selection = { instanceId: "instance-a", model: "model-y" };
 const run = (overrides: Partial<NewRun> = {}): NewRun => ({ kind: "delegation", requested: selection, selectionSource: "router_top", botId: "bot-1", roleId: "builder", threadId: "thread-1", ...overrides });
 
 interface Fixture {
+  hdb: Hdb;
   runs: RunStore;
   decisions: Map<string, Pick<RouteDecision, "reason" | "chosenBy">>;
   usage: Array<Pick<UsageRow, "at" | "runId" | "input" | "output">>;
@@ -43,7 +47,7 @@ function fixture(): Fixture {
   // A clock that ticks per call: runs created within one millisecond have no
   // defined order (their ids are random after the time part).
   let clock = Date.now();
-  return { runs: createRunStore(hdb, () => (clock += 1)), decisions: new Map(), usage: [] };
+  return { hdb, runs: createRunStore(hdb, () => (clock += 1)), decisions: new Map(), usage: [] };
 }
 
 async function serve(world: Fixture | null, auth: RequestAuth = { kind: "loopback", scopes: ["admin"] } as RequestAuth): Promise<string> {
@@ -51,6 +55,11 @@ async function serve(world: Fixture | null, auth: RequestAuth = { kind: "loopbac
     spine: () => world && { runs: world.runs, routeDecisions: { get: (id) => (world.decisions.get(id) as RouteDecision | undefined) ?? null } },
     usage: () => world?.usage ?? [],
     fromBot: (req) => req.headers.authorization === "Bearer bot-capability",
+    cancel: (runId) => {
+      if (!world) return null;
+      const timers = createTimerService(world.hdb);
+      return cancelRun({ runs: world.runs, outbox: createOutbox(world.hdb, timers), timers, processes: { stopRun: () => ({ stopped: [], done: Promise.resolve() }) } }, runId, "owner", "the owner cancelled it");
+    },
   };
   const routes = [createRoutingRunsRoutes(deps)];
   const server = createServer(async (req, res) => {
@@ -149,5 +158,38 @@ describe("GET /api/routing/runs", () => {
     expect((await get(base)).status).toBe(409);
     expect((await fetch(`${base}/api/routing/runs`, { method: "POST" })).status).toBe(404);
     expect((await fetch(`${base}/api/routing/runs/extra`)).status).toBe(404);
+  });
+});
+
+describe("POST /api/routing/runs/:id/cancel (P2-13)", () => {
+  const post = async (base: string, runId: string, headers: Record<string, string> = {}) => {
+    const res = await fetch(`${base}/api/routing/runs/${runId}/cancel`, { method: "POST", headers });
+    return { status: res.status, body: await res.json() as Record<string, unknown> };
+  };
+
+  it("is admin-scoped at the auth gate, and refuses a bot's capability and a client session", async () => {
+    expect(requiredScope("POST", "/api/routing/runs/01ABC/cancel")).toBe("admin");
+    const world = fixture();
+    const live = world.runs.create(run());
+    expect((await post(await serve(world), live.id, { authorization: "Bearer bot-capability" })).status).toBe(403);
+    expect((await post(await serve(world, { kind: "session", scopes: ["client"] } as unknown as RequestAuth), live.id)).status).toBe(403);
+    expect(world.runs.get(live.id)?.status).toBe("queued");
+  });
+
+  it("cancels the run and its tree; a second cancel changes nothing; an unknown run is 404", async () => {
+    const world = fixture();
+    const parent = world.runs.create(run({ requester: { botId: "lead", threadId: "lead-thread" } }));
+    world.runs.transition(parent.id, "running");
+    const child = world.runs.create(run({ parentRunId: parent.id, threadId: "thread-2", botId: "bot-2" }));
+    const base = await serve(world);
+    const first = await post(base, parent.id);
+    expect(first).toEqual({ status: 200, body: { runId: parent.id, cancelled: [parent.id, child.id], detached: [], finishing: [] } });
+    expect(world.runs.get(child.id)).toMatchObject({ status: "cancelled", cancelRequestedBy: "owner" });
+    expect(world.runs.transitions(child.id).at(-1)?.reason).toBe("parent_cancelled");
+    const again = await post(base, parent.id);
+    expect(again.status).toBe(200);
+    expect(again.body).toMatchObject({ cancelled: [], unchanged: expect.stringContaining("already ended (cancelled)") });
+    expect((await post(base, "01NOSUCHRUN")).status).toBe(404);
+    expect((await post(await serve(null), parent.id)).status).toBe(409);
   });
 });

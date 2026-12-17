@@ -30,7 +30,9 @@ import type { ModelChangeLedger } from "./model-changes.ts";
 import type { Headroom } from "./quota.ts";
 import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
 import { decide, isComplexity, type Complexity, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
-import type { InterruptReason, Requester, RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
+import { PARENT_CANCELLED } from "./cancel.ts";
+import type { InterruptReason, OnParentCancel, Requester, RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
+import { parseWorkspaceAsk, stampLine, type WorkspaceAsk, type WorkspaceStamp } from "../workspaces/delegated.ts";
 
 /** The harness enforces this; the model is told, not trusted. */
 export const RESULT_SUMMARY_LIMIT = 1_500;
@@ -77,6 +79,13 @@ export interface DelegateRequest {
   previousRun?: string;
   /** Another role's run on the same slice, for the role's diversity rules. */
   relatedRun?: string;
+  /** Where the run works (P2-20): a slice, review or integration workspace,
+   * or an existing one. Without it the run works where its bot does, and
+   * its result says "not isolated". */
+  workspace?: WorkspaceAsk;
+  /** What the run does when the lead's request is stopped (P2-13): it is
+   * cancelled (the default), or `detach` keeps it running. */
+  onParentCancel?: "cancel" | "detach";
 }
 
 export interface DelegatedResult {
@@ -88,6 +97,12 @@ export interface DelegatedResult {
   artifacts: string[];
   openQuestions: string[];
   proposedSplit: { title: string; goal: string }[];
+  /** Stamped by the harness, never the model (P2-22): the project's tests
+   * Hattera ran in the run's workspace before it took "done". */
+  checks?: { kind: string; passed: boolean; evidenceId: string; sha: string | null }[];
+  /** Stamped by the harness, never the model (P2-20): the workspace, the
+   * commit the run left and its change against the merge base. */
+  workspace?: WorkspaceStamp;
 }
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -135,7 +150,12 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
     selection = id ? { id } : { instanceId, model, ...(variant ? { variant } : {}) };
   }
   if (raw.highRisk !== undefined && typeof raw.highRisk !== "boolean") return { ok: false, error: "high_risk is true or false" };
+  const workspace = parseWorkspaceAsk(raw.workspace);
+  if (!workspace.ok) return workspace;
   if (raw.complexity !== undefined && !isComplexity(raw.complexity)) return { ok: false, error: "complexity is low, medium or high" };
+  if (raw.onParentCancel !== undefined && raw.onParentCancel !== "cancel" && raw.onParentCancel !== "detach") {
+    return { ok: false, error: "on_parent_cancel is cancel (the default: the run stops when your request is stopped) or detach (it keeps running)" };
+  }
   const optional = (key: string) => (text(raw[key]) ? { [key]: text(raw[key]) } : {});
   return {
     ok: true,
@@ -154,6 +174,8 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
       ...optional("reason"),
       ...optional("previousRun"),
       ...optional("relatedRun"),
+      ...(workspace.value ? { workspace: workspace.value } : {}),
+      ...(raw.onParentCancel === "detach" ? { onParentCancel: "detach" as const } : {}),
     },
   };
 }
@@ -424,6 +446,8 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
     if (result.artifacts.length) lines.push(`artifacts: ${result.artifacts.join(", ")}`);
     if (result.openQuestions.length) lines.push(`open questions: ${result.openQuestions.join(" | ")}`);
     if (result.proposedSplit.length) lines.push(`proposed split: ${result.proposedSplit.map((slice, index) => `${index + 1}. ${slice.title}: ${slice.goal}`).join(" ")}`);
+    lines.push(stampLine(result.workspace, run.workspaceId));
+    if (result.checks?.length) lines.push(`checks run by Hattera: ${result.checks.map((check) => `${check.kind} ${check.passed ? "passed" : "failed"} (evidence ${check.evidenceId}${check.sha ? `, at ${check.sha.slice(0, 12)}` : ""})`).join("; ")}`);
   } else {
     lines.push(`failure: ${outcome.failure.slice(0, RESULT_SUMMARY_LIMIT)}`);
   }
@@ -504,7 +528,13 @@ export interface Delegations {
    * sees only what all of them may see. */
   /** `requester` is the lead bot and the thread it delegated from, kept on
    * the run so a resume after a restart reports back there (P2-10). */
-  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester?: Requester }): Run;
+  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester?: Requester; onParentCancel?: OnParentCancel; workspaceId?: string }): Run;
+  /** A queued run that waits in the capacity queue (P2-12) on its role, or
+   * on a named bot, with no thread until a slot frees. */
+  openWaiting(input: { botId?: string; roleId?: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester: Requester; onParentCancel?: OnParentCancel; workspaceId?: string }): Run;
+  /** A waiting run's slot freed: it gets the bot and the thread its turn
+   * runs in (a fresh thread is a fresh session). */
+  assign(runId: string, botId: string, threadId: string, request?: DelegateRequest): Run;
   /** The handoff that will start the run, so a handoff that never starts
    * ends its run. */
   bindHandoff(runId: string, handoffId: string): void;
@@ -599,7 +629,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
   }
 
   return {
-    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester }) {
+    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId }) {
       const run = runs.create({
         kind: "delegation",
         requested,
@@ -614,8 +644,33 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(reason ? { reason } : {}),
         ...(previousRunId ? { previousRunId } : {}),
         ...(requester ? { requester } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(onParentCancel ? { onParentCancel } : {}),
         audience,
       });
+      if (request) requests.set(run.id, request);
+      return run;
+    },
+    openWaiting({ botId, roleId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId }) {
+      const run = runs.create({
+        kind: "delegation",
+        requested,
+        selectionSource: selectionSource ?? "lead",
+        ...(routeDecisionId ? { routeDecisionId } : {}),
+        ...(botId ? { botId } : {}),
+        ...(roleId ? { roleId } : {}),
+        ...(reason ? { reason } : {}),
+        ...(previousRunId ? { previousRunId } : {}),
+        requester,
+        ...(onParentCancel ? { onParentCancel } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
+        audience,
+      });
+      if (request) requests.set(run.id, request);
+      return run;
+    },
+    assign(runId, botId, threadId, request) {
+      const run = runs.assign(runId, { botId, threadId, sessionKey: threadId });
       if (request) requests.set(run.id, request);
       return run;
     },
@@ -631,7 +686,10 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
     starting(threadId) {
       const run = owning(threadId);
       if (run?.status === "queued") return runs.transition(run.id, "running", { reason: "dispatched" });
-      if (run?.status === "waiting") return runs.transition(run.id, "running", { reason: "resumed after the quota reset" });
+      // A run that waited for its workspace's lease, or that the owner
+      // paused and handed back, has the lease now (P2-18, P2-20).
+      if (run?.status === "waiting") return runs.transition(run.id, "running", { reason: run.waitKind === "lease" ? "took its workspace's lease" : "resumed after the quota reset" });
+      if (run?.status === "paused_by_human") return runs.transition(run.id, "running", { reason: "the owner handed the workspace back" });
       // Another turn of a run that is still running: its own segment, written
       // before the turn is dispatched (P2-08). A running run with no open
       // turn is one the boot reconciler hands back after a restart cut its
@@ -677,6 +735,12 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
           const failureClass = noted?.setup && (said === "unknown" || said === "terminal_exit") ? ENGINE_STARTUP_CLASS : said;
           const failure = noted?.message ? `${outcome.failure}\n${noted.message}` : outcome.failure;
           const partial = submittedOf(run);
+          // A run asked to finish its turn and stop (P2-13) is not kept
+          // going by the failure table: it ends here.
+          if (run.cancelRequestedAt !== null) {
+            runs.transition(run.id, "cancelled", { reason: PARENT_CANCELLED });
+            return { ok: false, reply: "", failure: `${failure}\nThe run was cancelled with its parent's request; it is not retried.` };
+          }
           const action = actionFor(run, failureClass);
           if (action.kind === "report") return { ok: false, reply: "", failure: failWith(run, failureClass, failure, action.reason, partial) };
           keep = true;

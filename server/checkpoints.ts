@@ -740,7 +740,7 @@ async function keptFolder(botId: string, cwd: string): Promise<{ worktree: strin
   return { ...folder, env: gitEnv(folder.shadow, folder.worktree) };
 }
 
-function parseTurnFiles(nameStatus: string, numstat: string): TurnFileStat[] {
+export function parseTurnFiles(nameStatus: string, numstat: string): TurnFileStat[] {
   const counts = new Map<string, { added: number; removed: number; binary: boolean }>();
   // -z numstat: "added\tremoved\tpath\0"; binary files count as "-\t-".
   for (const record of numstat.split("\0")) {

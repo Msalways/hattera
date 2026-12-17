@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createModelChangeLedger } from "../routing/model-changes.ts";
 import { createOutbox } from "../routing/outbox.ts";
+import { createRunQueue } from "../routing/queue.ts";
 import { createRunStore } from "../routing/runs.ts";
 import { startRoutingSpine, startSpineTimers, stopRoutingSpine } from "../routing/spine.ts";
 import { createTimerService } from "../routing/timers.ts";
@@ -115,6 +116,20 @@ describe("restore with ledgers carried forward (P2-15)", () => {
     expect(JSON.parse(String(rows[0]!.carried_json))).toEqual(report.carried);
     expect(rows[0]).toMatchObject({ interrupted_runs: 1 });
     expect(hdb.db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+  });
+
+  it("takes a run that waited in the capacity queue in the backup out of the line when it interrupts it (P2-12)", async () => {
+    const dataDir = tempDir();
+    const hdb = open(dataDir);
+    const waiting = createRunStore(hdb).create({ kind: "delegation", requested: selection, selectionSource: "lead", roleId: "builder" });
+    createRunQueue(hdb).enqueue({ kind: "run", ref: waiting.id, target: { kind: "role", id: "builder" }, payload: {} });
+    const backupFile = takeScheduledBackup(hdb.db, dataDir, "daily", Date.now());
+    close(hdb);
+    const report = await restoreHdb({ dataDir, backupFile, appVersion: "9.9.9", serverRunning: notRunning });
+    expect(report.interruptedRuns).toEqual([waiting.id]);
+    const restored = open(dataDir);
+    expect(createRunStore(restored).get(waiting.id)).toMatchObject({ status: "interrupted", interruptReason: "restored" });
+    expect(createRunQueue(restored).entries()).toEqual([]);
   });
 
   it("migrates an older backup forward, and refuses one newer than the code", async () => {

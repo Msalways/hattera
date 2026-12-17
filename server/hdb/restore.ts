@@ -17,8 +17,9 @@
 //    of failing: history may refer to the future.
 // 4. Runs that were live in the backup become `interrupted` with reason
 //    `restored` (one transition row each); their open turns end and their
-//    resume timers are cancelled. An announcement the current database had
-//    already delivered stays delivered.
+//    resume timers are cancelled, and they leave the capacity queue (P2-12).
+//    An announcement the current database had already delivered stays
+//    delivered.
 // 5. One `restores` row; the working copy is checked, made a single file,
 //    and moved into place.
 import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
@@ -171,6 +172,7 @@ export async function restoreHdb(options: RestoreOptions): Promise<RestoreReport
           db.prepare("INSERT INTO main.run_transitions (run_id, from_status, to_status, reason, at, boot_id) VALUES (?, ?, 'interrupted', 'restored from a backup', ?, ?)").run(run.id, run.status, at, restoreBoot);
           db.prepare("UPDATE main.run_segments SET status = 'interrupted', stop_reason = 'restored', ended_at = ? WHERE run_id = ? AND status = 'running'").run(at, run.id);
           db.prepare("UPDATE main.timers SET state = 'cancelled' WHERE kind = 'run_resume' AND ref = ? AND state = 'pending'").run(run.id);
+          db.prepare("DELETE FROM main.run_queue WHERE entry_kind = 'run' AND ref = ?").run(run.id);
         }
 
         const dangling = new Map<string, DanglingReference>();

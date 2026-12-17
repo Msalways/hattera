@@ -467,7 +467,22 @@ const toolDefinitions = (externalRuntime: boolean) => [
         effort: { type: "string", description: "Optional reasoning effort the engine supports." },
         reason: { type: "string", description: "One line on why, when you pick other than the top candidate or above the role's default tier; stored with the route." },
         related_run: { type: "string", description: "The run id of another role's run on the same slice (for a verifier, the builder's run), so the role's diversity rule applies." },
+        workspace: {
+          type: "object",
+          additionalProperties: false,
+          description: "Where the run works, in one of the owner's registered projects. slice: its own worktree and branch for this slice_key (the same key finds it again; one writer at a time, a second run waits). review: a read-only checkout at a commit (a verifier; the related run's head by default). integration: the component's integration branch, one merge at a time. Or workspace_id for an existing one. Left out, the run works in its bot's folder and its result says it was not isolated.",
+          properties: {
+            workspace_id: { type: "string", description: "An existing workspace, from an earlier result." },
+            project: { type: "string", description: "The project's id or name." },
+            component: { type: "string", description: "The component, when the project has more than one." },
+            purpose: { type: "string", enum: ["slice", "review", "integration"] },
+            slice_key: { type: "string", description: "slice: the slice's key, such as p2-20." },
+            branch: { type: "string", description: "slice: the new branch's name; hattera/<slice_key> when left out." },
+            sha: { type: "string", description: "review: the commit to review." },
+          },
+        },
         previous_run: { type: "string", description: "The run id of a failed run this one redoes, after you re-split or sharpened its brief. When the worker reported failed, the redo runs one tier above the failed run's, with that failure as its reason. Otherwise a tier above the role's default on its first failure needs a reason saying why a better brief is not enough." },
+        on_parent_cancel: { type: "string", enum: ["cancel", "detach"], description: "What happens to the run when your request is stopped: cancel (the default) stops it too; detach keeps it running on its own. Use detach only for work that must finish either way." },
       },
       required: ["title", "brief"],
     },
@@ -522,6 +537,20 @@ const toolDefinitions = (externalRuntime: boolean) => [
         },
       },
       required: ["status", "summary"],
+    },
+  },
+  {
+    name: "run_checks",
+    description:
+      "Run the project's own build, test, lint, typecheck or check commands in a workspace, at its current commit, with a time limit. You cannot give a command: the commands are the project's, set by the owner. Returns per command: passed or failed with the exit code, duration, failures with their first lines, the last lines, and an evidence id (the full output is kept as evidence). In a delegated run it checks your run's own workspace; a lead names the workspace of one of its runs. Before you submit done in a workspace, Hattera runs the tests itself and refuses done while they fail.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        workspace_id: { type: "string", description: "A lead only: the workspace of one of your runs. A delegated run leaves it out." },
+        kinds: { type: "array", items: { type: "string", enum: ["build", "test", "lint", "typecheck", "check"] }, description: "Which commands; all of the project's when left out." },
+        filter: { type: "string", description: "Optional: one test name or path pattern, added to the test commands only." },
+      },
     },
   },
   {
@@ -1163,10 +1192,12 @@ export function availableTools(profile: CatalogProfile) {
 }
 
 // The routing spine's tools (P1-08, P1-14, P2-11): `delegate`, `route_preview`, `list_runs` and `get_run` only while the spine is on,
-// and `submit_result` only to a delegated run's worker, which gets nothing else.
+// and `submit_result` only to a delegated run's worker, which gets nothing else but `run_checks` (P2-22).
 /** Tools that read or start spine runs: only while the spine is on. */
-const SPINE_TOOLS: ReadonlySet<string> = new Set(["delegate", "route_preview", "list_runs", "get_run"]);
+const SPINE_TOOLS: ReadonlySet<string> = new Set(["delegate", "route_preview", "list_runs", "get_run", "run_checks"]);
 const SUBMIT_RESULT_TOOL = "submit_result";
+/** A delegated run's worker's whole set. */
+const DELEGATED_RUN_TOOLS: ReadonlySet<string> = new Set([SUBMIT_RESULT_TOOL, "run_checks"]);
 
 // 1b-04: the lead's ask in a task thread routes each asked bot. Only a bot
 // shown the room thread tools (bound to the lead role, task threads on) is
@@ -1193,7 +1224,7 @@ function catalogTools(profile: CatalogProfile) {
     ? [...v1.filter((tool) => !V1_MEMORY_TOOL_NAMES.has(tool.name)), ...KNOWLEDGE_TOOLS]
     : v1;
   const ALL_TOOLS = [...(profile.taskThreads ? definitions.map(withLeadAsk) : definitions), ...roomThreadTools(profile)];
-  if (profile.delegatedRun && !profile.externalRuntime) return ALL_TOOLS.filter((tool) => tool.name === SUBMIT_RESULT_TOOL);
+  if (profile.delegatedRun && !profile.externalRuntime) return ALL_TOOLS.filter((tool) => DELEGATED_RUN_TOOLS.has(tool.name));
   const TOOLS = ALL_TOOLS.filter((tool) => tool.name !== SUBMIT_RESULT_TOOL && (!SPINE_TOOLS.has(tool.name) || profile.routingSpine === true));
   const BOT_SCOPED_TOOLS = TOOLS.filter((tool) =>
     (profile.botId === WATCHER_OPTIONS_CARD_BOT_ID || !WATCHER_TOOL_NAMES.has(tool.name)) &&

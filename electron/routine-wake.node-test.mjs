@@ -16,6 +16,14 @@ test("the hold is on only when enabled, plugged in, and the server says a routin
   assert.deepEqual(routineWakeDecision({ enabled: false, onBattery: false, status: due }), { hold: false, reason: "off", at: null });
 });
 
+test("active runs with the owner's keep-awake setting hold whatever the routine toggle and the battery say (P2-14)", () => {
+  const runs = { hold: false, runs: true };
+  for (const [enabled, onBattery] of [[true, false], [false, false], [true, true], [false, true]]) {
+    assert.deepEqual(routineWakeDecision({ enabled, onBattery, status: runs }), { hold: true, reason: "runs", at: null });
+  }
+  assert.deepEqual(routineWakeDecision({ enabled: true, onBattery: false, status: { hold: false, runs: false } }), { hold: false, reason: "idle", at: null });
+});
+
 test("the toggle is on until switched off, and survives a reread", () => {
   const dir = mkdtempSync(join(tmpdir(), "omb-routine-wake-"));
   try {

@@ -682,6 +682,28 @@ export function expireStaleDelegations(
   return expired.length;
 }
 
+/** Drop the queued handoffs into one target thread, from any source
+ * thread, without running them: their delegated run was cancelled (P2-13).
+ * Each gets a `cancelled` receipt; nobody is woken for it (the requester
+ * is told once by the cancel itself). Returns how many were dropped. A
+ * drain under way re-checks each item before it starts it. */
+export function cancelQueuedHandoffsInto(bus: CommsBus, targetThreadId: string, why: string): number {
+  let dropped = 0;
+  for (const [threadId, items] of pendingDelegations) {
+    const into = items.filter((item) => item.targetThreadId === targetThreadId);
+    if (!into.length) continue;
+    const remaining = items.filter((item) => item.targetThreadId !== targetThreadId);
+    if (remaining.length) pendingDelegations.set(threadId, remaining);
+    else pendingDelegations.delete(threadId);
+    for (const item of into) {
+      recordDelegationReceipt({ id: item.id, sourceThreadId: threadId, toBotId: item.toBotId, toBotName: bus.store.bot(item.toBotId)?.name ?? item.toBotId, status: "cancelled", result: why }, true);
+      dropped += 1;
+    }
+  }
+  if (dropped) savePending();
+  return dropped;
+}
+
 /** Drop a thread's queued handoffs without running them, telling the user
  * they were dropped. Used when the queueing turn failed or was interrupted. */
 export function discardDelegations(bus: CommsBus, threadId: string): void {

@@ -1,0 +1,89 @@
+// ui-plan 8.2 Q2: a 1:1 code chat in its own worktree, on fixture
+// repositories in temporary folders. On by default for a new chat whose bot
+// works in a registered project; off on the owner's word before the first
+// turn; fixed once the chat has run. Also the owner route.
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { json, readBody } from "../harness/http.ts";
+import type { Hdb } from "../hdb/open.ts";
+import type { RequestAuth } from "../request-auth.ts";
+import { dispatchRoutes } from "../routes/table.ts";
+import { createChatWorktreeRoutes } from "../routes/workspaces-chat.ts";
+import { mainGit, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { chatBranch, chatWorktreeState, componentAt, ensureChatWorktree, type ChatWorktreeTask } from "./chat-worktree.ts";
+import { createWorktreeTurns } from "./turn-checkpoints.ts";
+import { writeFileSync } from "node:fs";
+
+const opened: Hdb[] = [];
+const servers: Server[] = [];
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map((server) => new Promise((done) => server.close(done))));
+  for (const hdb of opened.splice(0)) if (hdb.db.isOpen) hdb.close();
+});
+
+describe("a chat's own worktree (ui-plan 8.2 Q2)", () => {
+  it("is made at a new chat's first turn when its bot works in a registered project, on a branch of its own", async () => {
+    const fixture = await workspaceFixture(opened, { setup: null });
+    expect(componentAt(fixture.projects, fixture.repo)).toEqual({ projectId: fixture.projectId, componentId: "app" });
+    expect(componentAt(fixture.projects, temp("omb-not-a-project-"))).toBeNull();
+    const task: ChatWorktreeTask = {};
+    expect(chatWorktreeState(fixture, fixture.repo, task)).toEqual({ available: true, on: true, started: false, workspace: null });
+    const made = await ensureChatWorktree(fixture, fixture.repo, "thread-abc", task);
+    expect(made?.workspace).toMatchObject({ purpose: "scratch", branch: chatBranch("thread-abc"), state: "ready" });
+    expect(worktreeGit(made!.path, "branch", "--show-current").trim()).toBe("hattera/chat-thread-abc");
+    // The main checkout is untouched.
+    expect(mainGit(fixture.repo, "status", "--porcelain").trim()).toBe("");
+    expect(mainGit(fixture.repo, "branch", "--show-current").trim()).toBe("main");
+    // A shell edit in the chat's worktree is undone by Undo all (SV-04b).
+    const turns = createWorktreeTurns(fixture.gitKind);
+    const before = await turns.start(made!.workspace.id);
+    writeFileSync(join(made!.path, "README.md"), "changed by a shell\n");
+    const kept = await turns.keep(made!.workspace.id, before, "thread-abc:t1");
+    expect(await turns.restore(made!.workspace.id, kept, "README.md")).toEqual({ status: "restored" });
+    // Asked again before its folder is pinned, the same worktree is used.
+    expect((await ensureChatWorktree(fixture, fixture.repo, "thread-abc", { workspaceId: made!.workspace.id }))?.workspace.id).toBe(made!.workspace.id);
+  });
+
+  it("is not made when the owner turned it off, once the chat has run, or outside a registered project", async () => {
+    const fixture = await workspaceFixture(opened, { setup: null });
+    expect(await ensureChatWorktree(fixture, fixture.repo, "t-off", { ownWorktree: false })).toBeNull();
+    expect(await ensureChatWorktree(fixture, fixture.repo, "t-ran", { cwd: fixture.repo })).toBeNull();
+    expect(await ensureChatWorktree(fixture, fixture.repo, "t-ran-private", { cwd: null })).toBeNull();
+    expect(await ensureChatWorktree(fixture, temp("omb-plain-"), "t-plain", {})).toBeNull();
+    expect(await ensureChatWorktree(fixture, undefined, "t-none", {})).toBeNull();
+    expect(fixture.workspaces.list()).toEqual([]);
+  });
+
+  it("the owner route: read the switch, set it before the first turn, refused after it and to a bot", async () => {
+    const fixture = await workspaceFixture(opened, { setup: null });
+    const task: ChatWorktreeTask = {};
+    const routes = [createChatWorktreeRoutes({
+      chat: (threadId) => threadId === "t1" ? { botFolder: fixture.repo, task, setOn: (on) => { task.ownWorktree = on; } } : null,
+      spine: () => fixture,
+      fromBot: (req) => Boolean(req.headers.authorization),
+    })];
+    const server = createServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", "http://localhost");
+      const handled = await dispatchRoutes(routes, { req, res, url, path: url.pathname, method: req.method ?? "GET", auth: { kind: "loopback", scopes: ["admin"] } as RequestAuth, json, readBody });
+      if (!handled) json(res, 404, {});
+    });
+    servers.push(server);
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+      const res = await fetch(`${base}${path}`, { method, headers: { "content-type": "application/json", ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) });
+      return { status: res.status, body: await res.json() as Record<string, unknown> };
+    };
+    expect(await call("GET", "/api/threads/t1/worktree")).toEqual({ status: 200, body: { available: true, on: true, started: false, workspace: null } });
+    expect(await call("PUT", "/api/threads/t1/worktree", { on: false })).toMatchObject({ status: 200, body: { on: false } });
+    expect(await call("PUT", "/api/threads/t1/worktree", { on: "yes" })).toMatchObject({ status: 400 });
+    expect(await call("PUT", "/api/threads/t1/worktree", { on: true }, { authorization: "Bearer bot" })).toMatchObject({ status: 403 });
+    expect(await call("GET", "/api/threads/nope/worktree")).toMatchObject({ status: 404 });
+    task.cwd = fixture.repo;
+    expect(await call("PUT", "/api/threads/t1/worktree", { on: true })).toMatchObject({ status: 409 });
+    expect(task.ownWorktree).toBe(false);
+  });
+});

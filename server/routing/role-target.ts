@@ -8,9 +8,9 @@
 // - Most free capacity first (slots the bot has left after its running
 //   threads and the handoffs already waiting for it), then the fewest runs
 //   today, then the bot id, so the same state gives the same pick.
-// - No bot free: the bot with the shortest line takes the run, queued. It
-//   starts when that bot frees a slot (the in-process handoff queue; durable
-//   queueing is build step 3, and a restart marks such a run interrupted).
+// - No bot free (`queued`): the run waits on the role in the durable
+//   capacity queue (P2-12, queue.ts), not on one bot, and the first bound
+//   bot to free a slot takes it.
 import type { RolePolicy } from "../../shared/routing.ts";
 import type { Run } from "./runs.ts";
 
@@ -27,7 +27,8 @@ export interface RoleBotInput {
   runsToday(botId: string): number;
 }
 
-/** The bot a role-addressed run goes to, and whether it waits for a slot. */
+/** The bot a role-addressed run goes to now, or `queued` when every bound
+ * bot is at capacity (the bot named is then only the least loaded). */
 export function pickRoleBot(input: RoleBotInput): Parsed<{ botId: string; queued: boolean }> {
   const { role } = input;
   const bound = role.bots.filter((botId) => botId !== input.leadBotId);

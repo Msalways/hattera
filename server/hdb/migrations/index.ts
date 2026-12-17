@@ -41,7 +41,13 @@ import { migration0059RunSegments } from "./0059_run_segments.ts";
 import { migration0060RunProcesses } from "./0060_run_processes.ts";
 import { migration0061Timers } from "./0061_timers.ts";
 import { migration0062Outbox } from "./0062_outbox.ts";
+import { migration0063RunQueue } from "./0063_run_queue.ts";
 import { migration0064Restores } from "./0064_restores.ts";
+import { migration0066RoleDefinitions } from "./0066_role_definitions.ts";
+import { migration0067Projects } from "./0067_projects.ts";
+import { migration0068Workspaces } from "./0068_workspaces.ts";
+import { migration0069WorkspaceAuthority } from "./0069_workspace_authority.ts";
+import { migration0070Evidence } from "./0070_evidence.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -83,5 +89,11 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0060RunProcesses,
   migration0061Timers,
   migration0062Outbox,
+  migration0063RunQueue,
   migration0064Restores,
+  migration0066RoleDefinitions,
+  migration0067Projects,
+  migration0068Workspaces,
+  migration0069WorkspaceAuthority,
+  migration0070Evidence,
 ];

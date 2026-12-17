@@ -4,6 +4,8 @@
 // on (config.ts routingSpineEnabled) and stops it at exit; starting it runs
 // the boot pass. While it is not started, currentRoutingSpine() is null and
 // every hook is a no-op.
+import { join, resolve } from "node:path";
+
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { createKnowledgeStore, type KnowledgeStore } from "../knowledge/store.ts";
 import type { PlanUsageReport } from "../plan-usage.ts";
@@ -13,8 +15,10 @@ import { createRoomDiscussions, type RoomDiscussions } from "./discussions.ts";
 import { createLeadTurns, LEAD_TURN_SCOPE_ID, type LeadTurn, type LeadTurns } from "./lead.ts";
 import { createTimerService, type Alarm, type TimerService } from "./timers.ts";
 import { createOutbox, type Outbox } from "./outbox.ts";
+import { createRunQueue, type RunQueue } from "./queue.ts";
 import { BACKUP_KINDS, BACKUP_PERIOD_MS, nextBackupDue, pruneBackups, takeScheduledBackup, type BackupKind } from "../hdb/backup.ts";
-import { endOrphanQueued, reconcile, wakeKey, type ReconcileReport } from "./reconcile.ts";
+import { endOrphanQueued, reconcile, reconcileAfterWake, wakeKey, type ReconcileReport } from "./reconcile.ts";
+import { cancelRequestedFrom, cancelRun, type CancelReport } from "./cancel.ts";
 import { createEnforcementStore, type EnforcementStore } from "./enforcement.ts";
 import { createAuthCheckStore, type AuthCheckStore } from "./auth-check-store.ts";
 import { createModelChangeLedger, type ModelChangeLedger, type V1ModelState } from "./model-changes.ts";
@@ -27,10 +31,20 @@ import { createRoomThreads, type RoomThreads } from "./room-threads.ts";
 import { createRoomTurns, type LeadAsk, type RoomTurnPlan, type RoomTurns } from "./room-turns.ts";
 import { createRouteDecisionStore, type RouteDecisionStore } from "./route-decisions.ts";
 import type { QuotaHeadroom, RouterWorld } from "./router.ts";
-import { createRunStore, type Run, type RunStore } from "./runs.ts";
+import { createRunStore, runHasEnded, type Run, type RunStore } from "./runs.ts";
+import { createWorkspaceStore, type WorkspaceStore } from "../workspaces/workspaces.ts";
+import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
+import { createGitKind, GIT_WORKTREE_KIND, gitRunRefs, workspaceProcessEnv, type GitKind } from "../workspaces/git-kind.ts";
+import { createProjectStore, type ProjectStore } from "../workspaces/projects.ts";
+import { workspaceRoot } from "../workspaces/root.ts";
+import { createJanitor, type Janitor } from "../workspaces/janitor.ts";
+import { createBlobStore, type BlobStore } from "../workspaces/blobs.ts";
+import { checksLaunch, createChecks, type Checks } from "../workspaces/checks.ts";
+import { scheduleWorkspaceUpkeep } from "../workspaces/upkeep.ts";
+import { terminalShell } from "../terminal/env.ts";
 import { writtenFilesOf, type Segment } from "./segments.ts";
 import { createProcessStore, readProcessFacts, type ProcessStore, type SweepReport } from "./processes.ts";
-import { setCliProcessRecorder, type CliProcessRecorder } from "../procs.ts";
+import { setCliProcessRecorder, setCliWorkspaceEnv, type CliProcessRecorder } from "../procs.ts";
 import { createSessionModels, routeSession, type SessionModels, type ThreadSelection } from "./session-models.ts";
 import { inTransaction } from "./transaction.ts";
 import type { LeadSelection, PoolResponse, RolePolicy } from "../../shared/routing.ts";
@@ -84,6 +98,10 @@ export interface RoutingSpine {
   /** Announcements written with the state change they announce (P2-11):
    * a delegated run's end wakes its requester through `wake_requester`. */
   readonly outbox: Outbox;
+  /** The durable capacity queue (P2-12): delegated runs waiting on a role
+   * or a bot for a free slot, and room asks waiting on their bot. The
+   * runtime drains it and registers the `capacity_recheck` handler. */
+  readonly queue: RunQueue;
   /** The lead's turns on its constant selection or its backups (P1-17). */
   readonly leadTurns: LeadTurns;
   /** Group turns on a per-run selection, and the owner's per-thread
@@ -111,6 +129,28 @@ export interface RoutingSpine {
   /** The knowledge store (K-01), or null while features.knowledge was off
    * when the spine started (config.ts knowledgeEnabled). */
   readonly knowledge: KnowledgeStore | null;
+  /** Workspace records and their writer lease (P2-18). */
+  readonly workspaces: WorkspaceStore;
+  /** Projects and this machine's path registry (P2-17). */
+  readonly projects: ProjectStore;
+  /** The lease's run side: waiting(lease), pausing for the owner, release
+   * at a run's end. */
+  readonly leases: RunLeases;
+  /** Who starts a run once it holds its workspace's lease (it waited, or the
+   * owner handed it back). The delegation dispatcher sets it (P2-20); until
+   * then such a run stays in its waiting or paused status, holding the
+   * lease, and the owner sees it there. */
+  onLeaseGranted(start: ((runId: string) => void) | null): void;
+  /** The git workspace kind (P2-19): worktrees under this place's
+   * workspace root, run refs at lease take and release, diffs, remove. */
+  readonly gitKind: GitKind;
+  /** The workspace janitor and boot reconcile (P2-21). */
+  readonly janitor: Janitor;
+  /** Evidence blobs (P2-22): full command output, content-addressed. */
+  readonly blobs: BlobStore;
+  /** run_checks (P2-22): the project's own commands in a workspace, with
+   * evidence. */
+  readonly checks: Checks;
   /** Runtime hook for every session.started: keeps the engine's answer for
    * the bot's session in the thread and writes it to that bot's live run.
    * Returns the run it wrote to, if any. */
@@ -149,6 +189,9 @@ export function startRoutingSpine(options: {
   now?: () => number;
   /** SIGTERM to SIGKILL grace for an orphan the boot pass stops. */
   orphanGraceMs?: number;
+  /** Where this machine's workspaces live (absolute); the default is under
+   * the data folder (root.ts). */
+  workspaceRoot?: string;
   /** The timers' alarm; tests pass a test clock. */
   timerAlarm?: Alarm;
 }): RoutingSpine {
@@ -164,13 +207,52 @@ export function startRoutingSpine(options: {
   }
   resetSpineHealth();
   try {
-    const runs = createRunStore(hdb, undefined, { written: noteRoutingFactsChanged, changed: noteRunChanged });
+    // A run's final status releases its workspace lease in the same
+    // transaction (P2-18). `leases` is set just below; the boot pass that
+    // runs before it is covered by the lease reconcile after it.
+    let leases: RunLeases | null = null;
+    const runs = createRunStore(hdb, undefined, { written: noteRoutingFactsChanged, changed: noteRunChanged, ended: (run) => leases?.runEnded(run) });
     const processes = createProcessStore(hdb, options.now);
     const timers = createTimerService(hdb, { ...(options.now ? { now: options.now } : {}), ...(options.timerAlarm ? { alarm: options.timerAlarm } : {}) });
     const outbox = createOutbox(hdb, timers, options.now ? { now: options.now } : {});
     timers.handle("outbox_retry", (timer) => void outbox.deliver(timer.ref));
     scheduleBackups(hdb, options.dataDir, timers, options.now ?? Date.now);
     const boot = bootPass(hdb, runs, processes, timers, outbox, options.orphanGraceMs, options.now ?? Date.now);
+    // P2-18: a writer lease held or awaited by a run that has ended (the
+    // pass above ended every run an earlier boot left unfinished) is freed.
+    const workspaces = createWorkspaceStore(hdb, runHasEnded(runs), options.now);
+    const freed = workspaces.reconcile();
+    if (freed.length) console.log(`[routing-spine] ${freed.length} workspace lease(s) of ended runs released`);
+    let startOnGrant: ((runId: string) => void) | null = null;
+    const root = workspaceRoot(options.dataDir, options.workspaceRoot);
+    const projects = createProjectStore(hdb, options.now);
+    const gitKind = createGitKind({ projects, workspaces, root });
+    leases = createRunLeases({ db: hdb.db, runs, workspaces, timers, granted: (runId) => startOnGrant?.(runId), observer: gitRunRefs(workspaces, gitKind) });
+    // P2-18 with P2-10: the one lease_expiry timer releases run leases past
+    // their expiry and sets itself at the next one; armed once here for
+    // leases an earlier boot left.
+    const runLeases = leases;
+    timers.handle("lease_expiry", () => void runLeases.expireDue());
+    runLeases.armExpiry();
+    // P2-21: store workspaces whose folder is gone fail, and their runs stop
+    // (after the lease reconcile, so the released leases hand on). Each
+    // one's owner notice and requester wake go through the outbox, which
+    // delivers them once the runtime's handlers are registered.
+    const janitor = createJanitor({ projects, workspaces, gitKind, runs, root, outbox, ...(options.now ? { now: options.now } : {}) });
+    const missing = janitor.reconcileMissing();
+    if (missing.length) console.log(`[routing-spine] ${missing.length} workspace(s) missing on disk marked failed; the owner is told`);
+    // P2-22: project commands in workspaces, their evidence and its blobs;
+    // P2-21 and P2-22's daily upkeep on durable timers.
+    const blobs = createBlobStore(hdb, join(options.dataDir, "blobs"), options.now);
+    const checks = createChecks({ db: hdb.db, workspaces, projects, blobs, pathOf: (id) => gitKind.pathOf(id), launch: checksLaunch(),
+      env: (id) => gitKind.processEnv(id, terminalShell(process.env, process.platform).env), ...(options.now ? { now: options.now } : {}) });
+    const ended = runHasEnded(runs);
+    scheduleWorkspaceUpkeep({ timers, janitor, blobs, outbox, liveRun: (runId) => !ended(runId), now: options.now ?? Date.now });
+    // P2-20 (SP-6): every engine process Hattera starts in a workspace
+    // carries the component's commit identity, never the machine's global
+    // one; also its children (a shell, git), which inherit the variables.
+    setCliWorkspaceEnv((cwd, env) => workspaceProcessEnv(workspaces, gitKind, root, cwd, env));
+    const workspaceLeases = { workspaces, projects, leases, gitKind, janitor, blobs, checks, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now);
@@ -189,9 +271,9 @@ export function startRoutingSpine(options: {
     const roomTurns = createRoomTurns({ db: hdb.db, runs, ledger: modelChanges, ...(options.now ? { now: options.now } : {}),
       askStarted: (askNodeId, runId) => roomAsks.noteStarted(askNodeId, runId) });
     const sessionModels = createSessionModels({ db: hdb.db, decisions: routeDecisions, ledger: modelChanges, ...(options.now ? { now: options.now } : {}) });
-    current = createSpine(hdb, runs, processes, boot, pool, roles, routeDecisions, delegations, quota, modelChanges, timers, outbox, roomTurns, createRoomThreads(hdb.db, options.now), roomAsks,
+    current = createSpine(hdb, runs, createRunQueue(hdb, options.now), processes, boot, pool, roles, routeDecisions, delegations, quota, modelChanges, timers, outbox, roomTurns, createRoomThreads(hdb.db, options.now), roomAsks,
       createRoomDiscussions(hdb.db, roomAsks, options.now), sessionModels,
-      options.knowledge ? createKnowledgeStore(hdb.db, options.now ? { now: options.now } : {}) : null);
+      options.knowledge ? createKnowledgeStore(hdb.db, options.now ? { now: options.now } : {}) : null, workspaceLeases);
     if (options.v1Models) {
       // The import is bookkeeping: a failure leaves the choices unimported
       // (the next start tries again), never the spine off.
@@ -306,6 +388,39 @@ export async function startSpineTimers(): Promise<void> {
 export function endQueuedWithoutHandoff(hasHandoff: (run: Run) => boolean): Run[] {
   return guarded("may", "reconcile-queued", "could not end the queued runs a restart left without a handoff", [],
     (spine) => endOrphanQueued({ db: spine.hdb.db, runs: spine.runs, outbox: spine.outbox }, spine.boot.reconciled.kept, hasHandoff));
+}
+
+/** The cancel cascade's stores, and the runtime's stop of a cancelled run's
+ * live session and unstarted handoff (P2-13). */
+function cancelDeps(spine: RoutingSpine, stopLive: (run: Run) => void) {
+  return { runs: spine.runs, outbox: spine.outbox, timers: spine.timers, processes: spine.processes, stopLive };
+}
+
+/** The owner cancels a run (the run cancel route): it and the runs under it
+ * stop (P2-13). Must: the owner asked for exactly this, so a cancel that
+ * cannot be written fails, and says so. Null while the spine is off. */
+export function cancelSpineRun(runId: string, by: string, reason: string, stopLive: (run: Run) => void): CancelReport | null {
+  return guarded("must", "cancel-run", `could not cancel run ${runId}`, null, (spine) => cancelRun(cancelDeps(spine, stopLive), runId, by, reason));
+}
+
+/** The owner stopped a conversation (thread or room thread stop): the runs
+ * its lead asked for from there stop by their own rule (P2-13). May: the
+ * conversation's own stop has happened and must not be undone by a store
+ * error; delegated work left running is recorded in the spine's health. */
+export function cancelSpineRequest(requester: { botId?: string; threadId: string }, by: string, reason: string, stopLive: (run: Run) => void): CancelReport | null {
+  return guarded("may", "cancel-request", `could not stop the runs asked for from thread ${requester.threadId}`, null,
+    (spine) => cancelRequestedFrom(cancelDeps(spine, stopLive), requester, by, reason));
+}
+
+/** The machine woke from a sleep (P2-14): runs whose engine processes all
+ * died while it slept are decided once by the cut-turn rule (rerun once, or
+ * interrupted with the requester woken). The runtime then fires the durable
+ * timers that came due. May: a store error leaves those turns to fail on
+ * their own, as before; it is recorded. Returns the runs decided. */
+export function spineAfterWake(): { rerun: Run[]; interrupted: Run[] } {
+  const decided = guarded("may", "after-wake", "could not check the runs after a sleep", { rerun: [], interrupted: [] },
+    (spine) => reconcileAfterWake({ db: spine.hdb.db, runs: spine.runs, timers: spine.timers, outbox: spine.outbox, now: Date.now, bootId: spine.hdb.bootId, processes: spine.processes }));
+  return decided;
 }
 
 /** spawnCli's recorder while the spine runs. May: a child that could not be
@@ -438,6 +553,39 @@ export function delegatedRunFor(threadId: string, botId: string): string | null 
  * so it would hold no slot and read as never started. */
 export function noteDelegatedRunStarting(threadId: string): void {
   guarded("must", "run-starting", `could not start the run of thread ${threadId}`, null, (spine) => spine.delegations.starting(threadId));
+}
+
+/** P2-20: before a delegated run's first turn, a writer run in a workspace
+ * takes its workspace's lease. When another writer holds it, the run waits
+ * as waiting(lease) (no capacity slot) and `held` is true: the caller keeps
+ * the turn back and starts it when onLeaseGranted names the run. Must: a
+ * turn started without the lease would be a second writer. */
+export function delegatedRunLeaseGate(threadId: string): { held: false } | { held: true; runId: string } {
+  return guarded("must", "run-starting", `could not take the workspace lease for thread ${threadId}`, { held: false } as const, (spine) => {
+    const run = spine.delegations.owning(threadId);
+    if (!run || run.workspaceId === null || run.status !== "queued") return { held: false } as const;
+    if (spine.workspaces.get(run.workspaceId)?.purpose === "review") return { held: false } as const;
+    const begun = spine.leases.begin(run.id);
+    return begun.granted ? { held: false } as const : { held: true, runId: run.id };
+  });
+}
+
+/** The git workspace whose worktree is `folder`, or null (SV-04b, SV-05).
+ * May: a folder that is not known as a workspace is handled as a plain
+ * project folder. */
+export function workspaceAtFolder(folder: string): string | null {
+  return guarded("may", "owns-thread", `could not look up the workspace of ${folder}`, null, (spine) => {
+    const target = resolve(folder);
+    for (const workspace of spine.workspaces.list()) {
+      if (workspace.kind !== GIT_WORKTREE_KIND || workspace.state === "removed" || workspace.state === "archived") continue;
+      try {
+        if (resolve(spine.gitKind.pathOf(workspace.id)) === target) return workspace.id;
+      } catch {
+        // Its project has no path here: not this folder.
+      }
+    }
+    return null;
+  });
 }
 
 /** The tokens a turn used, for its delegated run's result. May: a count on
@@ -681,6 +829,7 @@ export function stopRoutingSpine(): void {
   const spine = current;
   current = null;
   setCliProcessRecorder(null);
+  setCliWorkspaceEnv(null);
   if (spine) noteRoutingFactsChanged();
   recordSpineStopped();
   allowanceReader?.stop();
@@ -689,7 +838,8 @@ export function stopRoutingSpine(): void {
   spine?.hdb.close();
 }
 
-function createSpine(hdb: Hdb, runs: RunStore, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, timers: TimerService, outbox: Outbox, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null): RoutingSpine {
+function createSpine(hdb: Hdb, runs: RunStore, queue: RunQueue, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, timers: TimerService, outbox: Outbox, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null,
+  workspaceLeases: Pick<RoutingSpine, "workspaces" | "projects" | "leases" | "gitKind" | "janitor" | "blobs" | "checks" | "onLeaseGranted">): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.
@@ -699,6 +849,7 @@ function createSpine(hdb: Hdb, runs: RunStore, processes: ProcessStore, boot: Bo
   return {
     hdb,
     runs,
+    queue,
     processes,
     boot,
     pool,
@@ -723,6 +874,7 @@ function createSpine(hdb: Hdb, runs: RunStore, processes: ProcessStore, boot: Bo
     enforcement: createEnforcementStore(hdb.db),
     authChecks: createAuthCheckStore(hdb.db, { written: noteRoutingFactsChanged }),
     knowledge,
+    ...workspaceLeases,
     onSessionStarted(event) {
       const actual = actualModelOf(event);
       sessions.set(key(event.threadId, event.botId), actual);

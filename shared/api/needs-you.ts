@@ -76,7 +76,14 @@ export type NeedsYouMemoryKind = (typeof NEEDS_YOU_MEMORY_KINDS)[number];
 export const NEEDS_YOU_HEALTH_KINDS = ["health"] as const;
 export type NeedsYouHealthKind = (typeof NEEDS_YOU_HEALTH_KINDS)[number];
 
-export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS, ...NEEDS_YOU_MEMORY_KINDS, ...NEEDS_YOU_HEALTH_KINDS] as const;
+/** Workspace kinds (P2-21), about the owner's code workspaces, not a bot:
+ * - `workspace_notice`: an owner notice the outbox delivered (a workspace
+ *   missing on disk at boot, the janitor's daily count of workspaces that
+ *   can go). It informs; seen, it leaves the list. */
+export const NEEDS_YOU_WORKSPACE_KINDS = ["workspace_notice"] as const;
+export type NeedsYouWorkspaceKind = (typeof NEEDS_YOU_WORKSPACE_KINDS)[number];
+
+export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS, ...NEEDS_YOU_MEMORY_KINDS, ...NEEDS_YOU_HEALTH_KINDS, ...NEEDS_YOU_WORKSPACE_KINDS] as const;
 export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number];
 
 export const isNeedsYouSetupKind = (kind: NeedsYouKind): kind is NeedsYouSetupKind =>
@@ -87,12 +94,14 @@ export const isNeedsYouMemoryKind = (kind: NeedsYouKind): kind is NeedsYouMemory
 
 export const isNeedsYouHealthKind = (kind: NeedsYouKind): kind is NeedsYouHealthKind =>
   (NEEDS_YOU_HEALTH_KINDS as readonly string[]).includes(kind);
+export const isNeedsYouWorkspaceKind = (kind: NeedsYouKind): kind is NeedsYouWorkspaceKind =>
+  (NEEDS_YOU_WORKSPACE_KINDS as readonly string[]).includes(kind);
 
 /** Kinds that name no bot: the owner's own, never shown to a teammate. */
-export const isNeedsYouOwnerKind = (kind: NeedsYouKind): boolean => isNeedsYouSetupKind(kind) || isNeedsYouMemoryKind(kind) || isNeedsYouHealthKind(kind);
+export const isNeedsYouOwnerKind = (kind: NeedsYouKind): boolean => isNeedsYouSetupKind(kind) || isNeedsYouMemoryKind(kind) || isNeedsYouHealthKind(kind) || isNeedsYouWorkspaceKind(kind);
 
 /** Kinds that only inform and leave the list once seen. */
-export const isNeedsYouSeenOnceKind = (kind: NeedsYouKind): boolean => kind === "closed_by_restart" || kind === "result" || kind === "run_failed";
+export const isNeedsYouSeenOnceKind = (kind: NeedsYouKind): boolean => kind === "closed_by_restart" || kind === "result" || kind === "run_failed" || kind === "workspace_notice";
 
 /** Which side of the app an item shows in: a bot's or room's Personal or
  * Code tag (SV-10). Every bot and room is "both" until that tag exists. */
@@ -219,7 +228,28 @@ export interface NeedsYouHealthItem extends NeedsYouItemBase {
   run?: undefined;
 }
 
-export type NeedsYouItem = NeedsYouBotItem | NeedsYouSetupItem | NeedsYouMemoryItem | NeedsYouHealthItem;
+/** Owner-only, whole: about the owner's workspaces, never a bot. */
+export interface NeedsYouWorkspaceItem extends NeedsYouItemBase {
+  kind: NeedsYouWorkspaceKind;
+  botId?: undefined;
+  where: null;
+  subject?: undefined;
+  workspace: {
+    /** `missing`: a workspace's folder was gone at boot; `janitor`: the
+     * daily count of workspaces that can be removed. */
+    topic: "missing" | "janitor";
+    /** The workspace it is about; null for a count. */
+    workspaceId: string | null;
+    /** The line for the owner, written by the server. */
+    message: string;
+  };
+  requestId?: undefined;
+  edit?: undefined;
+  routine?: undefined;
+  run?: undefined;
+}
+
+export type NeedsYouItem = NeedsYouBotItem | NeedsYouSetupItem | NeedsYouMemoryItem | NeedsYouHealthItem | NeedsYouWorkspaceItem;
 
 /** What a teammate may see of a bot item. */
 export function needsYouForPeer(item: NeedsYouBotItem): NeedsYouBotItem {
@@ -275,6 +305,12 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     kind: z.enum(NEEDS_YOU_HEALTH_KINDS),
     where: z.null(),
     health: z.object({ component: z.literal("spine"), status: z.enum(["not_started", "failing"]) }),
+  }),
+  z.object({
+    ...itemBase,
+    kind: z.enum(NEEDS_YOU_WORKSPACE_KINDS),
+    where: z.null(),
+    workspace: z.object({ topic: z.enum(["missing", "janitor"]), workspaceId: z.string().nullable(), message: z.string() }),
   }),
 ]);
 
