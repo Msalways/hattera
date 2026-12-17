@@ -9,7 +9,8 @@
 // of running ends it, in that same transaction, so a segment is on disk
 // before its turn is dispatched. The boot reconciler (reconcile.ts, P2-11)
 // decides what happens to runs an earlier boot left unfinished. A run that
-// stops waiting cancels its resume timer (P2-10) in the same transaction.
+// stops waiting cancels its resume timer (P2-10) in the same transaction,
+// and a run that leaves queued leaves the capacity queue (P2-12).
 //
 // A run with a role records the role's definition version it starts with
 // (P2-16, role_definitions), read in the same transaction as the insert, so
@@ -80,6 +81,9 @@ export interface NewRun {
   /** Who asked for the run: the bot and the thread it asked from (P2-10),
    * so the run can report back after a restart. */
   requester?: Requester;
+  /** What the run does when its parent, or its requester's request, is
+   * cancelled (P2-13); `cancel` when not given. */
+  onParentCancel?: OnParentCancel;
 }
 
 /** The bot that asked for a run and the thread it asked from. */
@@ -191,6 +195,26 @@ export interface RunStore {
   recordActual(id: string, actual: ActualModel): Run;
   /** A new run on another selection, after `previousId` ended. */
   retryWith(previousId: string, next: NextSelection): Run;
+  /** A queued run that waited without a bot or thread (P2-12) gets the bot
+   * that freed a slot and the thread its turn runs in. The bot may already
+   * be set (a run that waited on a named bot), never changed. */
+  assign(id: string, place: { botId: string; threadId: string; sessionKey: string }): Run;
+  /** Someone asked to cancel the run (P2-13): when and who, written once. */
+  markCancel(id: string, by: string): Run;
+  /** The run and every run under it by parent: a detached run's tree
+   * becomes its own for reporting (P2-13). */
+  reroot(id: string): void;
+  /** The runs whose parent is `id`, in any status, oldest first. */
+  children(id: string): Run[];
+  /** Unfinished runs `requester` asked for from that thread that have no
+   * parent, oldest first: what stopping that conversation's request reaches
+   * first (P2-13); the runs under them are reached through them. */
+  liveAskedFrom(requester: { botId?: string; threadId: string }): Run[];
+  /** Whether any run is running or queued: what keeps the machine awake
+   * while the owner's setting is on (P2-14). */
+  anyActive(): boolean;
+  /** Whether a run has ended (no move leaves its status). */
+  ended(run: Pick<Run, "status">): boolean;
   /** A live run's worker submitted its result (P2-11): kept on the run
    * before the worker is told, so a restart does not lose it. */
   recordResult(id: string, result: unknown): Run;
@@ -414,12 +438,12 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       db.prepare(`INSERT INTO runs (
         id, parent_run_id, root_run_id, previous_run_id, kind, bot_id, role_id, role_version, thread_id, session_key,
         principal_id, place_id, requested_json, route_decision_id, selection_source, actual_source,
-        status, boot_id, created_at, updated_at, workspace_id, requester_bot_id, requester_thread_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?, ?, ?, ?)`).run(
+        status, boot_id, created_at, updated_at, workspace_id, requester_bot_id, requester_thread_id, on_parent_cancel
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?, ?, ?, ?, ?)`).run(
         id, parent?.id ?? null, rootRunId, previousRunId, input.kind, input.botId ?? null, roleId, roleVersion,
         input.threadId ?? null, sessionKey, OWNER_PRINCIPAL, HOST_PLACE, JSON.stringify(requested),
         input.routeDecisionId ?? null, input.selectionSource, bootId, at, at, input.workspaceId ?? null,
-        input.requester?.botId ?? null, input.requester ? input.requester.threadId : null,
+        input.requester?.botId ?? null, input.requester ? input.requester.threadId : null, input.onParentCancel ?? "cancel",
       );
       writeTransition(id, null, "queued", input.reason ?? null, at);
       if (audience) {
@@ -452,6 +476,9 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       writeTransition(id, run.status, to, details.reason ?? null, at);
       // A run that stops waiting, however it does, needs no resume (P2-10).
       if (run.status === "waiting") db.prepare("UPDATE timers SET state = 'cancelled' WHERE kind = 'run_resume' AND ref = ? AND state = 'pending'").run(id);
+      // A run that leaves queued, however it does, leaves the capacity
+      // queue (P2-12).
+      if (run.status === "queued") db.prepare("DELETE FROM run_queue WHERE entry_kind = 'run' AND ref = ?").run(id);
       if (run.status === "running") segments.end(id, to === "interrupted" ? "interrupted" : "ended", to);
       // A run that waited before its first turn (on a lease) starts its
       // initial turn; a run that waited after a turn resumes.
@@ -556,6 +583,42 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     },
     audience: audienceOf,
     atomic: (work) => inTransaction(db, work),
+    markCancel(id, by) {
+      return inTransaction(db, () => {
+        mustGet(id);
+        db.prepare("UPDATE runs SET cancel_requested_at = ?, cancel_requested_by = ? WHERE id = ? AND cancel_requested_at IS NULL").run(now(), by, id);
+        return mustGet(id);
+      });
+    },
+    reroot(id) {
+      inTransaction(db, () => {
+        db.prepare(`WITH RECURSIVE tree(id) AS (SELECT ? UNION ALL SELECT r.id FROM runs r JOIN tree ON r.parent_run_id = tree.id)
+          UPDATE runs SET root_run_id = ? WHERE id IN (SELECT id FROM tree)`).run(id, id);
+      });
+    },
+    children(id) {
+      return (db.prepare("SELECT * FROM runs WHERE parent_run_id = ? ORDER BY created_at, id").all(id) as unknown as RunRow[]).map(toRun);
+    },
+    liveAskedFrom({ botId, threadId }) {
+      // A run with a parent is reached through it, by its own rule.
+      const rows = db.prepare(`SELECT * FROM runs WHERE requester_thread_id = ? AND (? IS NULL OR requester_bot_id = ?) AND parent_run_id IS NULL AND status IN (${UNFINISHED_SQL}) ORDER BY created_at, id`)
+        .all(threadId, botId ?? null, botId ?? null) as unknown as RunRow[];
+      return rows.map(toRun);
+    },
+    ended: (run) => !UNFINISHED.includes(run.status),
+    anyActive: () => db.prepare("SELECT 1 FROM runs WHERE status IN ('running', 'queued') LIMIT 1").get() !== undefined,
+    assign(id, { botId, threadId, sessionKey }) {
+      return inTransaction(db, () => {
+        const run = mustGet(id);
+        if (run.status !== "queued") throw new Error(`Run ${id} is ${run.status}; only a queued run gets its bot and thread.`);
+        if (run.threadId !== null) throw new Error(`Run ${id} already has thread ${run.threadId}.`);
+        if (run.botId !== null && run.botId !== botId) throw new Error(`Run ${id} waits on ${run.botId}, not ${botId}.`);
+        const holder = liveOnSession(sessionKey);
+        if (holder) throw new Error(`Session ${sessionKey} already has live run ${holder.id} (${holder.status}); a session holds one live run at a time.`);
+        db.prepare("UPDATE runs SET bot_id = ?, thread_id = ?, session_key = ?, updated_at = ? WHERE id = ?").run(botId, threadId, sessionKey, now(), id);
+        return mustGet(id);
+      });
+    },
     recordResult(id, result) {
       return inTransaction(db, () => {
         const run = mustGet(id);

@@ -3780,6 +3780,7 @@
   "computer.tab.screen": "Screen",
   "computer.tab.routines": "Routines",
   "routines.list": "Routine list",
+  "routines.wakeRuns": "Holding it awake now: runs are active, and Hattera keeps this computer awake while they are.",
   "routines.logs": "Run logs",
   "routines.results.label": "Post results to",
   "routines.results.keep": "Keep current destination",

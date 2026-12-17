@@ -15,8 +15,10 @@ import { createRoomDiscussions, type RoomDiscussions } from "./discussions.ts";
 import { createLeadTurns, LEAD_TURN_SCOPE_ID, type LeadTurn, type LeadTurns } from "./lead.ts";
 import { createTimerService, type Alarm, type TimerService } from "./timers.ts";
 import { createOutbox, type Outbox } from "./outbox.ts";
+import { createRunQueue, type RunQueue } from "./queue.ts";
 import { BACKUP_KINDS, BACKUP_PERIOD_MS, nextBackupDue, pruneBackups, takeScheduledBackup, type BackupKind } from "../hdb/backup.ts";
-import { endOrphanQueued, reconcile, wakeKey, type ReconcileReport } from "./reconcile.ts";
+import { endOrphanQueued, reconcile, reconcileAfterWake, wakeKey, type ReconcileReport } from "./reconcile.ts";
+import { cancelRequestedFrom, cancelRun, type CancelReport } from "./cancel.ts";
 import { createEnforcementStore, type EnforcementStore } from "./enforcement.ts";
 import { createAuthCheckStore, type AuthCheckStore } from "./auth-check-store.ts";
 import { createModelChangeLedger, type ModelChangeLedger, type V1ModelState } from "./model-changes.ts";
@@ -96,6 +98,10 @@ export interface RoutingSpine {
   /** Announcements written with the state change they announce (P2-11):
    * a delegated run's end wakes its requester through `wake_requester`. */
   readonly outbox: Outbox;
+  /** The durable capacity queue (P2-12): delegated runs waiting on a role
+   * or a bot for a free slot, and room asks waiting on their bot. The
+   * runtime drains it and registers the `capacity_recheck` handler. */
+  readonly queue: RunQueue;
   /** The lead's turns on its constant selection or its backups (P1-17). */
   readonly leadTurns: LeadTurns;
   /** Group turns on a per-run selection, and the owner's per-thread
@@ -265,7 +271,7 @@ export function startRoutingSpine(options: {
     const roomTurns = createRoomTurns({ db: hdb.db, runs, ledger: modelChanges, ...(options.now ? { now: options.now } : {}),
       askStarted: (askNodeId, runId) => roomAsks.noteStarted(askNodeId, runId) });
     const sessionModels = createSessionModels({ db: hdb.db, decisions: routeDecisions, ledger: modelChanges, ...(options.now ? { now: options.now } : {}) });
-    current = createSpine(hdb, runs, processes, boot, pool, roles, routeDecisions, delegations, quota, modelChanges, timers, outbox, roomTurns, createRoomThreads(hdb.db, options.now), roomAsks,
+    current = createSpine(hdb, runs, createRunQueue(hdb, options.now), processes, boot, pool, roles, routeDecisions, delegations, quota, modelChanges, timers, outbox, roomTurns, createRoomThreads(hdb.db, options.now), roomAsks,
       createRoomDiscussions(hdb.db, roomAsks, options.now), sessionModels,
       options.knowledge ? createKnowledgeStore(hdb.db, options.now ? { now: options.now } : {}) : null, workspaceLeases);
     if (options.v1Models) {
@@ -382,6 +388,39 @@ export async function startSpineTimers(): Promise<void> {
 export function endQueuedWithoutHandoff(hasHandoff: (run: Run) => boolean): Run[] {
   return guarded("may", "reconcile-queued", "could not end the queued runs a restart left without a handoff", [],
     (spine) => endOrphanQueued({ db: spine.hdb.db, runs: spine.runs, outbox: spine.outbox }, spine.boot.reconciled.kept, hasHandoff));
+}
+
+/** The cancel cascade's stores, and the runtime's stop of a cancelled run's
+ * live session and unstarted handoff (P2-13). */
+function cancelDeps(spine: RoutingSpine, stopLive: (run: Run) => void) {
+  return { runs: spine.runs, outbox: spine.outbox, timers: spine.timers, processes: spine.processes, stopLive };
+}
+
+/** The owner cancels a run (the run cancel route): it and the runs under it
+ * stop (P2-13). Must: the owner asked for exactly this, so a cancel that
+ * cannot be written fails, and says so. Null while the spine is off. */
+export function cancelSpineRun(runId: string, by: string, reason: string, stopLive: (run: Run) => void): CancelReport | null {
+  return guarded("must", "cancel-run", `could not cancel run ${runId}`, null, (spine) => cancelRun(cancelDeps(spine, stopLive), runId, by, reason));
+}
+
+/** The owner stopped a conversation (thread or room thread stop): the runs
+ * its lead asked for from there stop by their own rule (P2-13). May: the
+ * conversation's own stop has happened and must not be undone by a store
+ * error; delegated work left running is recorded in the spine's health. */
+export function cancelSpineRequest(requester: { botId?: string; threadId: string }, by: string, reason: string, stopLive: (run: Run) => void): CancelReport | null {
+  return guarded("may", "cancel-request", `could not stop the runs asked for from thread ${requester.threadId}`, null,
+    (spine) => cancelRequestedFrom(cancelDeps(spine, stopLive), requester, by, reason));
+}
+
+/** The machine woke from a sleep (P2-14): runs whose engine processes all
+ * died while it slept are decided once by the cut-turn rule (rerun once, or
+ * interrupted with the requester woken). The runtime then fires the durable
+ * timers that came due. May: a store error leaves those turns to fail on
+ * their own, as before; it is recorded. Returns the runs decided. */
+export function spineAfterWake(): { rerun: Run[]; interrupted: Run[] } {
+  const decided = guarded("may", "after-wake", "could not check the runs after a sleep", { rerun: [], interrupted: [] },
+    (spine) => reconcileAfterWake({ db: spine.hdb.db, runs: spine.runs, timers: spine.timers, outbox: spine.outbox, now: Date.now, bootId: spine.hdb.bootId, processes: spine.processes }));
+  return decided;
 }
 
 /** spawnCli's recorder while the spine runs. May: a child that could not be
@@ -751,7 +790,7 @@ export function stopRoutingSpine(): void {
   spine?.hdb.close();
 }
 
-function createSpine(hdb: Hdb, runs: RunStore, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, timers: TimerService, outbox: Outbox, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null,
+function createSpine(hdb: Hdb, runs: RunStore, queue: RunQueue, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, timers: TimerService, outbox: Outbox, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null,
   workspaceLeases: Pick<RoutingSpine, "workspaces" | "projects" | "leases" | "gitKind" | "janitor" | "blobs" | "checks" | "onLeaseGranted">): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
@@ -762,6 +801,7 @@ function createSpine(hdb: Hdb, runs: RunStore, processes: ProcessStore, boot: Bo
   return {
     hdb,
     runs,
+    queue,
     processes,
     boot,
     pool,

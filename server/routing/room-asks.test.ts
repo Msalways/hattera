@@ -13,7 +13,7 @@ import type { EngineCapability, PoolEntry, PoolResponse, RolePolicy } from "../.
 import { candidateId } from "./lead-routing.ts";
 import { createModelChangeLedger } from "./model-changes.ts";
 import {
-  admitLeadAsk, askFailedText, askSelectionProblem, capacityWaitExpiredText, createRoomAsks, leadAskOf, leadAskRefusal, parseAskRouting, routeAsk, type RoomAsks,
+  admitLeadAsk, askFailedText, askSelectionProblem, createRoomAsks, leadAskOf, leadAskRefusal, parseAskRouting, routeAsk, type RoomAsks,
 } from "./room-asks.ts";
 import { createRoomTurns, resolveRoomTurn, type RoomTurns } from "./room-turns.ts";
 import { createRouteDecisionStore } from "./route-decisions.ts";
@@ -134,11 +134,9 @@ describe("the frozen selection at dispatch (1b-04)", () => {
     expect(askSelectionProblem(selection, pool(entries.filter((e) => e.model !== "mid-b")))).toBe(`${label} is no longer in the model pool`);
   });
 
-  it("says the bot's own model was not used, and names the capacity wait's code", () => {
+  it("says the bot's own model was not used", () => {
     expect(askFailedText("Builder", `${label} was removed from the pool by the owner`))
       .toBe(`The lead's ask for Builder failed: ${label} was removed from the pool by the owner. Builder's own model was not used instead; ask again.`);
-    expect(capacityWaitExpiredText("Builder", 30)).toBe("capacity_wait_expired: Builder stayed busy for 30 minutes, so the ask did not run. Ask again when Builder is free.");
-    expect(capacityWaitExpiredText("Builder", 1)).toContain("for 1 minute,");
   });
 });
 
