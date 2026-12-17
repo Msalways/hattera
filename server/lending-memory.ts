@@ -60,10 +60,23 @@ export const FOLDER_ENTRY_CAP = 200;
  * its instruction files are looked up by name instead. */
 const ROOT_ENTRY_CAP = 5_000;
 
+/** A file's or folder's times only prove it unchanged once the file
+ * system's clock has moved on: two changes within one tick of it (about
+ * 16 ms on Windows, a few ms on Linux, 2 s on FAT) leave the same modification
+ * and change times. So something changed within this window is read again
+ * each time and remembered only once it has settled. Change time decides,
+ * since no process can set it back. */
+const SETTLE_NS = 2_000_000_000n;
+const settled = (stat: { ctimeNs: bigint; mtimeNs: bigint }) => {
+  const latest = stat.ctimeNs > stat.mtimeNs ? stat.ctimeNs : stat.mtimeNs;
+  return BigInt(Date.now()) * 1_000_000n - latest > SETTLE_NS;
+};
+
 /** What one path is, for the fingerprint: absent (undefined), a link (by
  * target), a regular file (by content), or something else (by type). Cached
  * by identity, size and change time (which no process can set back), so
- * unchanged logs are not reread. */
+ * unchanged logs are not reread; a file changed moments ago is reread
+ * (`settled`). */
 const contentCache = new Map<string, { key: string; hash: string }>();
 function describe(file: string): string | undefined {
   let stat;
@@ -79,6 +92,7 @@ function describe(file: string): string | undefined {
   if (cached?.key === key) return cached.hash;
   let hash: string;
   try { hash = `file:${createHash("sha256").update(readFileSync(file)).digest("hex")}`; } catch { hash = "file:unreadable"; }
+  if (!settled(stat)) return hash;
   if (contentCache.size > 50_000) contentCache.clear();
   contentCache.set(file, { key, hash });
   return hash;
@@ -90,7 +104,8 @@ function describe(file: string): string | undefined {
  * still looked at by `describe`). At most `cap` names are read; `overflow`
  * says there were more, and `key` changes whenever the entries do. A folder
  * that could not be read is not remembered, and reads as too full to list
- * (its files are then looked up by name).
+ * (its files are then looked up by name); nor is one changed moments ago
+ * (`settled`).
  * undefined: not a folder (absent, never created, a file or a link). With
  * `through`, a link to a folder is listed as the folder it resolves to, and
  * `link` says so. */
@@ -126,6 +141,7 @@ function listing(dir: string, cap: number, through = false): Listing | undefined
     return { key: `${key}:unreadable`, names: new Set(), overflow: true };
   }
   const listed = { key, names, overflow };
+  if (!settled(stat)) return listed;
   if (listingCache.size > 50_000) listingCache.clear();
   listingCache.set(cacheKey, listed);
   return listed;
