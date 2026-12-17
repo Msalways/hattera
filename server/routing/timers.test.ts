@@ -125,14 +125,14 @@ describe("timers at boot (P2-10)", () => {
     // cannot exist, so the sweep marks it gone without signalling anything.
     earlier.db.prepare("INSERT INTO run_processes (id, pid, pgid, boot_id, state, started_at) VALUES ('p-1', 2147483646, 2147483646, ?, 'live', 1)").run(earlier.bootId);
     const down = createTimerService(earlier);
-    down.schedule("backup", "second", Date.now() - 1_000);
-    down.schedule("backup", "first", Date.now() - 2_000);
+    down.schedule("capacity_recheck", "second", Date.now() - 1_000);
+    down.schedule("capacity_recheck", "first", Date.now() - 2_000);
     earlier.close();
     opened.splice(opened.indexOf(earlier), 1);
 
     const spine = startRoutingSpine({ dataDir, appVersion: "1.2.3" });
     const seen: { ref: string; process: unknown }[] = [];
-    spine.timers.handle("backup", (timer) => void seen.push({ ref: timer.ref, process: spine.processes.get("p-1")?.state }));
+    spine.timers.handle("capacity_recheck", (timer) => void seen.push({ ref: timer.ref, process: spine.processes.get("p-1")?.state }));
     expect(seen).toEqual([]);
     await startSpineTimers();
     expect(seen).toEqual([{ ref: "first", process: "gone" }, { ref: "second", process: "gone" }]);
@@ -160,7 +160,7 @@ describe("the lead's switch back as a timer (P2-10)", () => {
     const until = Date.now() + 2 * 3_600_000;
     first.quota.recordLimitError("acct-lead", { message: "usage limit reached", resetsAt: until });
     expect(first.leadTurns.forTurn("chief", first.pool.list(engines), context)).toMatchObject({ kind: "run", selection: pick("acct-b1") });
-    expect(first.timers.pending()).toEqual([expect.objectContaining({ kind: "lead_switch_back", dueAt: until })]);
+    expect(first.timers.pending({ kind: "lead_switch_back" })).toEqual([expect.objectContaining({ dueAt: until })]);
     stopRoutingSpine();
 
     const spine = startRoutingSpine({ dataDir, appVersion: "1.2.3", timerAlarm: clock.alarm });
@@ -178,7 +178,7 @@ describe("the lead's switch back as a timer (P2-10)", () => {
     expect(spine.leadTurns.forTurn("chief", spine.pool.list(engines), context)).toMatchObject({ kind: "run", selection: pick("acct-lead"), notice: expect.stringContaining("back on it") });
     expect(spine.leadTurns.forTurn("chief", spine.pool.list(engines), context)).toMatchObject({ notice: null });
     expect(rows()).toHaveLength(2);
-    expect(spine.timers.pending()).toEqual([]);
+    expect(spine.timers.pending({ kind: "lead_switch_back" })).toEqual([]);
   });
 
   it("is cancelled when a lead turn finds the lead back on its own model first", () => {
@@ -192,7 +192,7 @@ describe("the lead's switch back as a timer (P2-10)", () => {
     spine.leadTurns.forTurn("chief", spine.pool.list(engines), context);
     vi.setSystemTime(until + 1);
     spine.leadTurns.forTurn("chief", spine.pool.list(engines), context);
-    expect(spine.timers.pending()).toEqual([]);
+    expect(spine.timers.pending({ kind: "lead_switch_back" })).toEqual([]);
     expect(spine.timers.history("lead_switch_back", "turn").map((timer) => timer.state)).toEqual(["cancelled"]);
     // A late fire finds nothing to move back.
     expect(spine.leadTurns.switchBack(spine.pool.list(engines))).toBe(false);

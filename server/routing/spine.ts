@@ -13,6 +13,7 @@ import { createRoomDiscussions, type RoomDiscussions } from "./discussions.ts";
 import { createLeadTurns, LEAD_TURN_SCOPE_ID, type LeadTurn, type LeadTurns } from "./lead.ts";
 import { createTimerService, type Alarm, type TimerService } from "./timers.ts";
 import { createOutbox, type Outbox } from "./outbox.ts";
+import { BACKUP_KINDS, BACKUP_PERIOD_MS, nextBackupDue, pruneBackups, takeScheduledBackup, type BackupKind } from "../hdb/backup.ts";
 import { endOrphanQueued, reconcile, wakeKey, type ReconcileReport } from "./reconcile.ts";
 import { createEnforcementStore, type EnforcementStore } from "./enforcement.ts";
 import { createAuthCheckStore, type AuthCheckStore } from "./auth-check-store.ts";
@@ -168,6 +169,7 @@ export function startRoutingSpine(options: {
     const timers = createTimerService(hdb, { ...(options.now ? { now: options.now } : {}), ...(options.timerAlarm ? { alarm: options.timerAlarm } : {}) });
     const outbox = createOutbox(hdb, timers, options.now ? { now: options.now } : {});
     timers.handle("outbox_retry", (timer) => void outbox.deliver(timer.ref));
+    scheduleBackups(hdb, options.dataDir, timers, options.now ?? Date.now);
     const boot = bootPass(hdb, runs, processes, timers, outbox, options.orphanGraceMs, options.now ?? Date.now);
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
@@ -258,6 +260,29 @@ function rearmWaitingRuns(runs: RunStore, timers: TimerService, now: () => numbe
     rearmed.push(run);
   }
   return rearmed;
+}
+
+/** Scheduled backups of hattera.db (P2-15): one durable timer per kind,
+ * each setting its next one. Hourly backups are taken only while runs are
+ * active. A backup that fails is reported; the next one is still set. */
+function scheduleBackups(hdb: Hdb, dataDir: string, timers: TimerService, now: () => number): void {
+  timers.handle("backup", (timer) => {
+    const kind = timer.ref as BackupKind;
+    if (!BACKUP_KINDS.includes(kind)) throw new Error(`there is no backup kind ${timer.ref}`);
+    const at = now();
+    try {
+      const active = Number((hdb.db.prepare("SELECT count(*) AS n FROM runs WHERE status IN ('queued', 'running', 'waiting')").get() as { n: number }).n) > 0;
+      if (kind !== "hourly" || active) {
+        takeScheduledBackup(hdb.db, dataDir, kind, at);
+        pruneBackups(dataDir);
+      }
+    } finally {
+      timers.schedule("backup", kind, nextBackupDue(kind, timer.dueAt, at));
+    }
+  });
+  for (const kind of BACKUP_KINDS) {
+    if (!timers.pending({ kind: "backup", ref: kind }).length) timers.schedule("backup", kind, now() + BACKUP_PERIOD_MS[kind]);
+  }
 }
 
 /** Fires the spine's due timers and keeps them firing (P2-10), once the

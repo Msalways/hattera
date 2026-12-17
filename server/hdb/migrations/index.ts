@@ -41,6 +41,7 @@ import { migration0059RunSegments } from "./0059_run_segments.ts";
 import { migration0060RunProcesses } from "./0060_run_processes.ts";
 import { migration0061Timers } from "./0061_timers.ts";
 import { migration0062Outbox } from "./0062_outbox.ts";
+import { migration0064Restores } from "./0064_restores.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -82,4 +83,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0060RunProcesses,
   migration0061Timers,
   migration0062Outbox,
+  migration0064Restores,
 ];

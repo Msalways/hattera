@@ -157,7 +157,7 @@ describe("delegated run failures (P1-16)", () => {
     expect(spine.quota.reservations("acct-a")).toEqual([]);
 
     // Its resume is a durable timer, written with the wait.
-    expect(spine.timers.pending()).toEqual([expect.objectContaining({ kind: "run_resume", ref: run.id, dueAt: resetsAt })]);
+    expect(spine.timers.pending({ kind: "run_resume" })).toEqual([expect.objectContaining({ ref: run.id, dueAt: resetsAt })]);
     await clock.advance(10 * 60_000 - 1);
     expect(resume).not.toHaveBeenCalled();
     await clock.advance(1);
