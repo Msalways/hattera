@@ -9,6 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BotEditorStore, initialState, type AppState, type Bot, type useStore } from "@/state/store";
 import { getDraft } from "@/lib/drafts";
+import { ThreadChangesContext, type ThreadChanges } from "@/state/changes";
 import type { TerminalHistoryResponse } from "../../../shared/api/terminal";
 import type { NeedsYouBotItem } from "../../../shared/api/needs-you";
 import type { ToolEvent } from "../../../shared/tool-events";
@@ -84,9 +85,11 @@ const dispatch = vi.fn();
 const builder = { ...bot, id: "builder", threadId: "t-builder", name: "Builder" } as unknown as Bot;
 
 /** The tab inside a store fixture: the bots, their tool events and Needs you. */
+let changes: ThreadChanges | null = null;
 function render(app: Partial<AppState> = {}) {
   const value = { state: { ...initialState, bots: [bot, builder], ...app }, dispatch } as unknown as ReturnType<typeof useStore>;
-  act(() => root.render(createElement(BotEditorStore, { value, children: createElement(TerminalTab, { bot }) })));
+  const tab = createElement(ThreadChangesContext.Provider, { value: changes }, createElement(TerminalTab, { bot }));
+  act(() => root.render(createElement(BotEditorStore, { value, children: tab })));
 }
 
 const NO_HISTORY: TerminalHistoryResponse = { workspaceId: null, entries: [], lease: null };
@@ -111,6 +114,7 @@ beforeEach(() => {
   network.mockReset();
   dispatch.mockReset();
   history = NO_HISTORY;
+  changes = null;
   terms.length = 0;
   FakeSocket.all = [];
   host = document.createElement("div");
@@ -269,6 +273,21 @@ describe("the Terminal tab in a workspace (UI-41)", () => {
     render({ toolEvents: { t1: [{ ...running, status: "done", exitCode: 0 } as ToolEvent] } });
     await settle();
     expect(calls("/terminal/history")).toHaveLength(2);
+  });
+
+  it("UI-42: a failure line naming a file this chat changed offers Show the fix, which opens Changes at that line", async () => {
+    changes = { reload: () => {}, state: { status: "ready", changes: { tracked: true, folder: "/ws", turns: [
+      { turnId: "turn-1", at: 1, undone: [], files: [{ path: "src/total.ts", status: "changed", added: 1, removed: 1, binary: false, undoable: true }] },
+    ] } } };
+    history = { workspaceId: WORKSPACE, lease: null, entries: [entry("pnpm test", 1, 1, { failureLines: ["src/total.ts:14 expected 3, got 2", "other/thing.ts:2 timeout"] })] };
+    await mountOpen();
+    await act(() => (host.querySelector("[data-terminal-history-toggle]") as HTMLButtonElement).click());
+    const fixes = [...host.querySelectorAll("[data-terminal-show-fix]")];
+    // Only the file this chat changed gets the button.
+    expect(fixes.map((button) => button.getAttribute("data-terminal-show-fix"))).toEqual(["src/total.ts"]);
+    expect(fixes[0]!.textContent).toBe("Show the fix");
+    act(() => (fixes[0] as HTMLButtonElement).click());
+    expect(dispatch).toHaveBeenCalledWith({ type: "focusPanelFile", tab: "changes", threadId: "t1", path: "src/total.ts", line: 14 });
   });
 });
 

@@ -118,7 +118,7 @@ function Disclosure({ label, open, onToggle, data }: { label: string; open: bool
   );
 }
 
-export function BranchView({ botId, threadId, state }: { botId: string; threadId: string; state: BranchState }) {
+export function BranchView({ botId, threadId, state, onView }: { botId: string; threadId: string; state: BranchState; onView?: (path: string | null) => void }) {
   const [filesOpen, setFilesOpen] = useState(false);
   const [othersOpen, setOthersOpen] = useState(false);
   const [openFile, setOpenFile] = useState<string | null>(null);
@@ -150,7 +150,7 @@ export function BranchView({ botId, threadId, state }: { botId: string; threadId
                 const expanded = openFile === file.path;
                 return (
                   <li key={file.path} data-branch-file={file.path}>
-                    <button type="button" aria-expanded={expanded} onClick={() => setOpenFile(expanded ? null : file.path)}
+                    <button type="button" aria-expanded={expanded} onClick={() => { setOpenFile(expanded ? null : file.path); onView?.(expanded ? null : file.path); }}
                       className="flex w-full min-w-0 items-center gap-2 rounded-lg px-1.5 py-1.5 text-left hover:bg-raised/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60">
                       <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink" title={file.path}>{file.path}</span>
                       <span className="shrink-0 text-[11px] text-ink-tertiary">{t(`changes.status.${file.status}`)}</span>

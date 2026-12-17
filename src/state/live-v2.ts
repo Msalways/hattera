@@ -59,5 +59,7 @@ export interface PanelFileFocus {
   threadId: string;
   path: string;
   snapshotId?: string;
+  /** A line of the file to show (UI-42: a reply's "total.ts line 14"). */
+  line?: number;
   at: number;
 }

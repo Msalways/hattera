@@ -14,6 +14,7 @@ import { useOpenThreadChanges } from "@/state/changes";
 import { useWorkMode } from "@/lib/work-mode";
 import { turnSummaryAnchors } from "@/lib/turn-summary";
 import { TurnChanges } from "../changes/TurnChanges";
+import { CodeRefContext, resolveCodeRef, type CodeRefTarget } from "@/lib/code-refs";
 import type { ChatViewController } from "./useChatViewController";
 
 export function renderChatViewTranscript(s: ChatViewController) {
@@ -45,6 +46,13 @@ export function renderChatViewTranscript(s: ChatViewController) {
     }
     return out;
   }, [kept, reloadChanges, windowedMessages, bot.id, threadId, workMode]);
+  // UI-42: a reply's "total.ts line 14" opens Changes at that line, for a
+  // file this chat changed, in Code mode where the Changes tab is.
+  const changedPaths = useMemo(() => (kept ? [...new Set(kept.flatMap((turn) => turn.files.map((file) => file.path)))] : []), [kept]);
+  const codeRefs = useMemo<CodeRefTarget | null>(() => (workMode === "code" && changedPaths.length > 0 ? {
+    resolve: (path) => resolveCodeRef(path, changedPaths),
+    open: (path, line) => dispatch({ type: "focusPanelFile", tab: "changes", threadId, path, ...(line !== undefined ? { line } : {}) }),
+  } : null), [workMode, changedPaths, dispatch, threadId]);
   return (
     <div
       ref={scrollRef}
@@ -80,6 +88,7 @@ export function renderChatViewTranscript(s: ChatViewController) {
           <ToolEventsProvider events={toolEvents}>
           <OpenSavedFileProvider value={openSavedFile}>
           <OpenChangedFileProvider value={openChangedFile}>
+          <CodeRefContext.Provider value={codeRefs}>
           <MessagesList
             messages={windowedMessages}
             transcript={messages}
@@ -103,6 +112,7 @@ export function renderChatViewTranscript(s: ChatViewController) {
             onReply={selectReply}
             turnSummaries={turnSummaries}
           />
+          </CodeRefContext.Provider>
           </OpenChangedFileProvider>
           </OpenSavedFileProvider>
           </ToolEventsProvider>

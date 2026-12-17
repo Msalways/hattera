@@ -467,6 +467,9 @@ export interface AppState {
   dataResultFocus: { botId: string; id: string; requestId: number; consumed: boolean } | null;
   /** Only the currently mounted Data view, not the last Open in Data request. */
   dataView: import("@/lib/composer-attachments").DataViewContext | null;
+  /** The file the mounted Changes tab has open (UI-42): sent with the next
+   * message as a reference while the tab shows it. */
+  codeView: import("../../shared/data-context").CodeViewRecord | null;
   /** a search hit to scroll to once its thread is on screen; nonce lets the
    * same message be focused twice in a row */
   focusMessage: { threadId: string; messageId: string; matchText?: string; nonce: number; consumed: boolean } | null;
@@ -589,7 +592,8 @@ export type Action =
   | { type: "toolEvent"; threadId: string; event: ToolEvent }
   | { type: "turnChanges"; frame: TurnChangesFrame }
   /** Open the right panel on one file: Library or Changes. */
-  | { type: "focusPanelFile"; tab: "library" | "changes"; threadId: string; path: string; snapshotId?: string }
+  | { type: "focusPanelFile"; tab: "library" | "changes"; threadId: string; path: string; snapshotId?: string; line?: number }
+  | { type: "codeView"; view: AppState["codeView"] }
   | {
       type: "hydrate";
       bots: Bot[];
@@ -1265,7 +1269,8 @@ export function reducer(state: AppState, action: Action): AppState {
     case "turnChanges":
       return { ...state, turnChanges: withTurnChanges(state.turnChanges, action.frame) };
     case "focusPanelFile": {
-      const focus: PanelFileFocus = { threadId: action.threadId, path: action.path, at: Date.now(), ...(action.snapshotId ? { snapshotId: action.snapshotId } : {}) };
+      const focus: PanelFileFocus = { threadId: action.threadId, path: action.path, at: Date.now(), ...(action.snapshotId ? { snapshotId: action.snapshotId } : {}),
+        ...(action.line !== undefined ? { line: action.line } : {}) };
       const opened = reducer(state, { type: "togglePanel", open: true, tab: action.tab });
       return action.tab === "library" ? { ...opened, libraryFocus: focus } : { ...opened, changesFocus: focus };
     }
@@ -2132,6 +2137,8 @@ export function reducer(state: AppState, action: Action): AppState {
       };
     case "dataView":
       return { ...state, dataView: action.view };
+    case "codeView":
+      return { ...state, codeView: action.view };
     case "sendGroup": {
       if (!action.sendId) return state;
       const group = state.groups.find((candidate) => candidate.id === action.groupId);
@@ -2235,6 +2242,7 @@ export const initialState: AppState = {
   dataTables: {},
   dataResultFocus: null,
   dataView: null,
+  codeView: null,
   focusMessage: null,
   unreadDivider: null,
   connected: false,

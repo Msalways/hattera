@@ -26,6 +26,9 @@ import {
   type TerminalServerFrame,
 } from "../../../shared/api/terminal";
 import { useThreadToolEvents } from "@/state/resources";
+import { useStoreActions } from "@/state/app-store";
+import { useOpenThreadChanges } from "@/state/changes";
+import { findCodeRefs, resolveCodeRef } from "@/lib/code-refs";
 import { BotCommands, LeaseBar, WaitingRows } from "../terminal/TerminalRows";
 import type { Bot } from "@/state/store";
 import { request } from "@/lib/api";
@@ -99,6 +102,29 @@ export function TerminalTab({ bot }: { bot: Bot }) {
   const [leaseError, setLeaseError] = useState(false);
   const events = useThreadToolEvents(bot.threadId);
   const finished = useMemo(() => finishedCommands(events), [events]);
+  // UI-42: a failure line naming a file this chat changed ("src/total.ts:14")
+  // gets "Show the fix", which opens Changes at that line.
+  const { dispatch } = useStoreActions();
+  const changes = useOpenThreadChanges();
+  const changedPaths = useMemo(() => {
+    const kept = changes?.state.status === "ready" && changes.state.changes.tracked ? changes.state.changes.turns : [];
+    return [...new Set(kept.flatMap((turn) => turn.files.map((file) => file.path)))];
+  }, [changes?.state]);
+  const showFix = useCallback((_entry: TerminalHistoryEntry, line: string) => {
+    for (const ref of findCodeRefs(line)) {
+      const path = resolveCodeRef(ref.path, changedPaths);
+      if (!path) continue;
+      const hint = ref.line !== undefined ? t("terminal.history.showFixHint", { path, line: ref.line }) : t("changes.ref.open", { path });
+      return (
+        <button type="button" title={hint} aria-label={hint} data-terminal-show-fix={path}
+          onClick={() => dispatch({ type: "focusPanelFile", tab: "changes", threadId: bot.threadId, path, ...(ref.line !== undefined ? { line: ref.line } : {}) })}
+          className="shrink-0 rounded px-1.5 font-sans text-[11.5px] font-medium text-accent-text hover:bg-raised">
+          {t("terminal.history.showFix")}
+        </button>
+      );
+    }
+    return null;
+  }, [changedPaths, dispatch, bot.threadId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -260,7 +286,7 @@ export function TerminalTab({ bot }: { bot: Bot }) {
       <LeaseBar lease={lease} pending={leasePending} onTakeOver={() => void changeLease(terminalRoutes.takeOver)} onHandBack={() => void changeLease(terminalRoutes.handBack)} />
       {leaseError && <p role="alert" className="shrink-0 border-b border-hairline/40 px-3 py-1.5 text-[12px] text-danger">{t("terminal.lease.failed")}</p>}
       <WaitingRows threadId={bot.threadId} />
-      <BotCommands entries={history} />
+      <BotCommands entries={history} renderFailure={showFix} />
       {(status.kind === "ended" || status.kind === "refused") && (
         <div role="status" className="flex shrink-0 items-start gap-2 border-b border-hairline/40 bg-panel px-3 py-2 text-[12.5px] text-ink-secondary" data-terminal-status={status.kind === "ended" ? status.reason : status.code}>
           <p className="min-w-0 flex-1">

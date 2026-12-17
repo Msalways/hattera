@@ -26,8 +26,10 @@ const tracked: ChangesResponse = {
 const settle = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 20)); }); };
 const reload = vi.fn();
 
+const dispatch = vi.fn();
+
 function mount(state: ChangesState, app: Partial<AppState> = {}) {
-  const value = { state: { ...initialState, ...app }, dispatch: vi.fn() } as unknown as ReturnType<typeof useStore>;
+  const value = { state: { ...initialState, ...app }, dispatch } as unknown as ReturnType<typeof useStore>;
   return act(() => root.render(createElement(BotEditorStore, { value, children: createElement(ChangesTab, { bot, state, reload }) })));
 }
 
@@ -36,6 +38,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", network);
   network.mockReset();
   reload.mockReset();
+  dispatch.mockReset();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -144,4 +147,29 @@ describe("Changes tab", () => {
     expect(changedFileFor(tracked, "README.md")).toEqual({ turnId: "turn-1", path: "README.md" });
     expect(changedFileFor(tracked, "/Users/me/shop/src")).toBeNull();
   });
+
+  it("UI-42: a link to a line opens the file's diff at that line, drawn and marked", async () => {
+    network.mockImplementation(async () => new Response(JSON.stringify({ path: "src/total.ts", diff: "@@ -1,3 +1,4 @@\n a\n b\n+c\n d\n", truncated: false, binary: false })));
+    await mount({ status: "ready", changes: tracked }, { changesFocus: { threadId: "t1", path: "src/total.ts", line: 3, at: 5 } });
+    await vi.waitFor(async () => { await settle(); expect(host.querySelector("[data-diff-focused]")).not.toBeNull(); });
+    expect(host.querySelector("[data-diff-focused]")!.textContent).toBe("+c");
+    expect(host.querySelectorAll("[data-diff-focused]")).toHaveLength(1);
+  });
+
+  it("UI-42: the open file is the next message's reference while it is open, with its line", async () => {
+    network.mockImplementation(async () => new Response(JSON.stringify({ path: "src/total.ts", diff: "@@ -1 +1 @@\n-a\n+b\n", truncated: false, binary: false })));
+    await mount({ status: "ready", changes: tracked }, { changesFocus: { threadId: "t1", path: "src/total.ts", line: 1, at: 5 } });
+    await settle();
+    const views = () => dispatch.mock.calls.map(([action]) => action).filter((action) => action.type === "codeView").map((action) => action.view);
+    expect(views().at(-1)).toEqual({ botId: "pepper", threadId: "t1", file: { path: "src/total.ts", line: 1 } });
+    // Closed, nothing is attached; another file opened is attached without a line.
+    await act(() => (host.querySelector('[data-changes-file="src/total.ts"] button') as HTMLButtonElement).click());
+    expect(views().at(-1)).toBeNull();
+    await act(() => (host.querySelector('[data-changes-file="README.md"] button') as HTMLButtonElement).click());
+    expect(views().at(-1)).toEqual({ botId: "pepper", threadId: "t1", file: { path: "README.md" } });
+    act(() => root.unmount());
+    expect(views().at(-1)).toBeNull();
+    root = createRoot(host);
+  });
 });
+

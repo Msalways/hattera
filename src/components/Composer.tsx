@@ -48,6 +48,7 @@ import {
   clipboardHasImages,
   clipboardImageFiles,
   composeMessage,
+  codeViewFor,
   dataContextFor,
   composerShouldRefocus,
   fileAttachment,
@@ -793,7 +794,11 @@ export function Composer({
     // The viewed Data result travels as its own field of the send, never in
     // the words: only for this bot's own thread, and never ahead of an
     // opening command the server parses first.
-    const dataContext = dataContextFor(body, state.computerOpen && state.panelTab === "computer" ? state.dataView : null, !group && bot ? { botId: bot.id, threadId } : undefined);
+    const recipient = !group && bot ? { botId: bot.id, threadId } : undefined;
+    // The Data result on screen, else the file open in Changes (UI-42): a
+    // reference sent beside the words, never pasted into them.
+    const dataContext = dataContextFor(body, state.computerOpen && state.panelTab === "computer" ? state.dataView : null, recipient)
+      ?? codeViewFor(body, state.computerOpen && state.panelTab === "changes" ? state.codeView : null, recipient);
     const sentDraft: ComposerDraftSnapshot = {
       draftId,
       revision: draftRevision(draftId),

@@ -5560,5 +5560,9 @@
   "terminal.history.last": "{name}: {command}, {exit}",
   "terminal.history.exit": "exit {code}",
   "terminal.history.noExit": "no exit code",
-  "terminal.history.aBot": "A bot"
+  "terminal.history.aBot": "A bot",
+  "changes.ref.open": "Open {path} in Changes",
+  "changes.ref.openLine": "Open {path} at line {line} in Changes",
+  "terminal.history.showFix": "Show the fix",
+  "terminal.history.showFixHint": "Open {path} at line {line} in Changes"
 }
