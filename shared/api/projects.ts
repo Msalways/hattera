@@ -14,7 +14,7 @@ const project: z.ZodType<ProjectView> = z.object({
     gitDirName: z.string(),
     defaultBranch: z.string(),
     integrationBranch: z.string().nullable(),
-    commands: z.array(z.object({ kind: z.enum(PROJECT_COMMAND_KINDS), cmd: z.array(z.string()), cwdRel: z.string() })),
+    commands: z.array(z.object({ kind: z.enum(PROJECT_COMMAND_KINDS), cmd: z.array(z.string()), cwdRel: z.string(), timeoutMs: z.number().optional() })),
     commitIdentity: z.object({ name: z.string(), email: z.string() }).nullable(),
     path: z.string().nullable(),
     createdAt: z.number(),

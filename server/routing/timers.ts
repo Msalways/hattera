@@ -23,7 +23,9 @@ import type { DatabaseSync } from "node:sqlite";
 import { ulid } from "../hdb/ulid.ts";
 import { inTransaction } from "./transaction.ts";
 
-export const TIMER_KINDS = ["run_resume", "lead_switch_back", "lease_expiry", "capacity_recheck", "outbox_retry", "backup"] as const;
+// workspace_janitor and evidence_prune: lane W (P2-21, P2-22), added to the
+// table's CHECK by migration 0070.
+export const TIMER_KINDS = ["run_resume", "lead_switch_back", "lease_expiry", "capacity_recheck", "outbox_retry", "backup", "workspace_janitor", "evidence_prune"] as const;
 export type TimerKind = (typeof TIMER_KINDS)[number];
 export type TimerState = "pending" | "fired" | "cancelled";
 

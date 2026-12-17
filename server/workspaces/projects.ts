@@ -102,7 +102,8 @@ async function checkRepository(component: { componentId: string; path: string; g
 }
 
 function cleanCommands(commands: readonly ProjectCommand[] | undefined, componentId: string): ProjectCommand[] {
-  return (commands ?? []).map((command) => ({ kind: command.kind, cmd: [...command.cmd], cwdRel: checkRelative(command.cwdRel, `component ${componentId}: the ${command.kind} command's folder`) }));
+  return (commands ?? []).map((command) => ({ kind: command.kind, cmd: [...command.cmd], cwdRel: checkRelative(command.cwdRel, `component ${componentId}: the ${command.kind} command's folder`),
+    ...(command.timeoutMs !== undefined ? { timeoutMs: command.timeoutMs } : {}) }));
 }
 
 export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number = Date.now): ProjectStore {

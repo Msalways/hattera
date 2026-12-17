@@ -1,0 +1,247 @@
+// P2-22 acceptance tests: run_checks runs the project's own commands in a
+// workspace, returns reduced output under 4,000 characters with an evidence
+// id, keeps the full output as a blob and an append-only evidence row, and
+// "done" is refused while the tests fail. Fixture repositories in temporary
+// folders; the test command is this checkout's own vitest, run on one file
+// of the fixture. No server is started.
+import { writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import type { Hdb } from "../hdb/open.ts";
+import { createDelegateInternal, RUN_CHECKS_PATH, DELEGATED_RESULT_PATH } from "../routing/delegate-internal.ts";
+import { createOutbox } from "../routing/outbox.ts";
+import { createTimerService } from "../routing/timers.ts";
+import type { BotRecord } from "../store.ts";
+import { temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { createBlobStore } from "./blobs.ts";
+import { CHECKS_TEXT_LIMIT, checksText, createChecks, directLaunch, doneRefusal, loginShellLaunch, parseRunChecks } from "./checks.ts";
+import { reduceOutput } from "./reduce.ts";
+import { janitorNotice, scheduleWorkspaceUpkeep } from "./upkeep.ts";
+
+const opened: Hdb[] = [];
+afterEach(() => {
+  for (const hdb of opened.splice(0)) if (hdb.db.isOpen) hdb.close();
+});
+
+const VITEST = join(dirname(createRequire(import.meta.url).resolve("vitest/package.json")), "vitest.mjs");
+const TEST_COMMAND = [process.execPath, VITEST, "run", "--globals", "--root", ".", "sum.test.js"];
+
+async function setUp(options: { failing?: boolean } = {}) {
+  const fixture = await workspaceFixture(opened, { setup: null });
+  await fixture.projects.editComponent(fixture.projectId, "app", { commands: [
+    { kind: "test", cmd: TEST_COMMAND, cwdRel: "", timeoutMs: 60_000 },
+    { kind: "lint", cmd: [process.execPath, "-e", "console.log('lint clean')"], cwdRel: "" },
+  ] });
+  const workspace = await fixture.gitKind.create({ projectId: fixture.projectId, componentId: "app", purpose: "slice", branch: "v2/p2-99-checks" });
+  const path = fixture.gitKind.pathOf(workspace.id);
+  writeFileSync(join(path, "sum.test.js"), [
+    `test("sum adds", () => { expect(1 + 2).toBe(${options.failing === false ? 3 : 4}); });`,
+    `test("sum keeps zero", () => { expect(0 + 0).toBe(0); });`,
+    "",
+  ].join("\n"));
+  worktreeGit(path, "add", "-A");
+  worktreeGit(path, "commit", "-q", "-m", "add a test");
+  const blobs = createBlobStore(fixture.hdb, join(temp("omb-blobs-"), "blobs"));
+  const checks = createChecks({ db: fixture.hdb.db, workspaces: fixture.workspaces, projects: fixture.projects, blobs, pathOf: (id) => fixture.gitKind.pathOf(id),
+    // A fixed environment: no profile, no secrets of this process.
+    env: () => ({ PATH: dirname(process.execPath), HOME: path, NO_COLOR: "1" }), launch: directLaunch });
+  return { ...fixture, workspace, path, blobs, checks };
+}
+
+describe("run_checks (P2-22)", () => {
+  it("a failing vitest test: exit code 1, the test's name and first lines, under 4,000 characters, and evidence whose blob holds the full output", async () => {
+    const { checks, workspace, blobs, hdb, path } = await setUp();
+    const results = await checks.run({ workspaceId: workspace.id, runId: null, kinds: ["test"] });
+    expect(results).toHaveLength(1);
+    const [test] = results;
+    expect(test).toMatchObject({ kind: "test", exitCode: 1, timedOut: false, sha: worktreeGit(path, "rev-parse", "HEAD").trim() });
+    expect(test!.failures).toEqual([{ name: "sum.test.js > sum adds", lines: [expect.stringMatching(/AssertionError: expected 3 to be 4/)] }]);
+    const text = checksText(results);
+    expect(text.length).toBeLessThan(CHECKS_TEXT_LIMIT);
+    expect(text).toMatch(/^test: failed \(exit 1\)/);
+    expect(text).toContain("✗ sum.test.js > sum adds");
+    const row = hdb.db.prepare("SELECT * FROM evidence WHERE id = ?").get(test!.evidenceId) as { blob_sha: string; exit_code: number; command_kind: string; sha: string };
+    expect(row).toMatchObject({ exit_code: 1, command_kind: "test", sha: test!.sha });
+    const full = blobs.read(row.blob_sha)!.toString("utf8");
+    expect(full).toContain("sum keeps zero");
+    expect(full.length).toBeGreaterThan(0);
+  });
+
+  it("all of a project's commands when no kind is named; a passing command lists no failures", async () => {
+    const { checks, workspace } = await setUp({ failing: false });
+    const results = await checks.run({ workspaceId: workspace.id, runId: null });
+    expect(results.map((result) => [result.kind, result.exitCode, result.failures.length])).toEqual([["test", 0, 0], ["lint", 0, 0]]);
+    expect(doneRefusal(results)).toBeNull();
+  });
+
+  it("the model cannot pass a command: the body takes the workspace, the kinds and a filter only, and a filter is never an option", () => {
+    expect(parseRunChecks({ command: "rm -rf /" })).toEqual({ ok: false, error: expect.stringMatching(/takes workspace_id, kinds and filter only \(not command\)/) });
+    expect(parseRunChecks({ kinds: ["test", "deploy"] })).toMatchObject({ ok: false });
+    expect(parseRunChecks({ filter: "--config=/tmp/evil.js" })).toMatchObject({ ok: false, error: expect.stringMatching(/not an option/) });
+    expect(parseRunChecks({ filter: "a; rm -rf /" })).toMatchObject({ ok: false });
+    expect(parseRunChecks({ kinds: ["test"], filter: "sum adds" })).toEqual({ ok: true, value: { workspaceId: null, kinds: ["test"], filter: "sum adds" } });
+  });
+
+  it("the login shell gets a fixed script and the arguments as separate words, never a joined string", () => {
+    expect(loginShellLaunch("/bin/zsh")(["pnpm", "test", "a b; rm -rf /"])).toEqual({ file: "/bin/zsh", args: ["-l", "-c", 'exec "$@"', "hattera-check", "pnpm", "test", "a b; rm -rf /"] });
+  });
+
+  it("a command past its time limit is stopped and recorded as evidence too", async () => {
+    const { checks, workspace, projects, projectId, hdb } = await setUp();
+    await projects.editComponent(projectId, "app", { commands: [{ kind: "build", cmd: [process.execPath, "-e", "setTimeout(() => {}, 60000)"], cwdRel: "", timeoutMs: 1_000 }] });
+    const [build] = await checks.run({ workspaceId: workspace.id, runId: null });
+    expect(build).toMatchObject({ kind: "build", exitCode: null, timedOut: true });
+    expect(hdb.db.prepare("SELECT timed_out FROM evidence WHERE id = ?").get(build!.evidenceId)).toEqual({ timed_out: 1 });
+    expect(checksText([build!])).toMatch(/^build: timed out/);
+  });
+
+  it("evidence rows reject updates and deletes, and a blob's name is the hash of its content", async () => {
+    const { checks, workspace, hdb, blobs } = await setUp({ failing: false });
+    const [result] = await checks.run({ workspaceId: workspace.id, runId: null, kinds: ["lint"] });
+    expect(() => hdb.db.prepare("UPDATE evidence SET exit_code = 1 WHERE id = ?").run(result!.evidenceId)).toThrow(/append-only/);
+    expect(() => hdb.db.prepare("DELETE FROM evidence WHERE id = ?").run(result!.evidenceId)).toThrow(/append-only/);
+    const { blob_sha: sha } = hdb.db.prepare("SELECT blob_sha FROM evidence WHERE id = ?").get(result!.evidenceId) as { blob_sha: string };
+    const { createHash } = await import("node:crypto");
+    expect(createHash("sha256").update(blobs.read(sha)!).digest("hex")).toBe(sha);
+    expect(blobs.put(blobs.read(sha)!).sha256).toBe(sha);
+  });
+
+  it("pruning removes an old blob no live run names and keeps one a live run's evidence names", async () => {
+    const { hdb, runs, workspace, projectId } = await setUp();
+    let clock = Date.UTC(2026, 0, 1);
+    const blobs = createBlobStore(hdb, join(temp("omb-blobs-prune-"), "blobs"), () => clock);
+    const live = runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" }, selectionSource: "lead", workspaceId: workspace.id });
+    const done = runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" }, selectionSource: "lead", workspaceId: workspace.id });
+    runs.transition(done.id, "cancelled", { reason: "test" });
+    const evidence = (runId: string, sha: string) => hdb.db.prepare(`INSERT INTO evidence (id, run_id, workspace_id, project_id, sha, kind, command_kind, exit_code, duration_ms, blob_sha, created_at)
+      VALUES (?, ?, ?, ?, NULL, 'command', 'test', 0, 1, ?, ?)`).run(`ev-${runId}`, runId, workspace.id, projectId, sha, clock);
+    const kept = blobs.put("output of the live run");
+    const old = blobs.put("output of an ended run");
+    evidence(live.id, kept.sha256);
+    evidence(done.id, old.sha256);
+    clock += 31 * 24 * 60 * 60 * 1000;
+    const ended = (runId: string) => {
+      const run = runs.get(runId);
+      return !run || ["cancelled", "succeeded", "failed", "interrupted"].includes(run.status);
+    };
+    expect(blobs.prune({ liveRun: (runId) => !ended(runId) })).toEqual([old.sha256]);
+    expect(blobs.read(old.sha256)).toBeNull();
+    expect(blobs.get(old.sha256)?.prunedAt).toBe(clock);
+    expect(blobs.read(kept.sha256)?.toString()).toBe("output of the live run");
+    // Per project, oldest first, past the size cap; a live run's blob still stays.
+    const big = blobs.put("x".repeat(100));
+    evidence(done.id + "-big", big.sha256);
+    expect(blobs.prune({ liveRun: (runId) => !ended(runId), maxBytesPerProject: 50 })).toEqual([big.sha256]);
+    expect(blobs.read(kept.sha256)).not.toBeNull();
+  });
+});
+
+describe("done is refused while the tests fail (P2-22, Q53)", () => {
+  async function submitWith(failing: boolean) {
+    const fixture = await setUp({ failing });
+    const run = fixture.runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" }, selectionSource: "lead", botId: "worker",
+      threadId: "worker-thread", sessionKey: "worker-thread", workspaceId: fixture.workspace.id });
+    fixture.runs.transition(run.id, "running");
+    const submitted: unknown[] = [];
+    const spine = {
+      runs: fixture.runs, checks: fixture.checks,
+      delegations: { live: () => fixture.runs.get(run.id), submit: (_thread: string, _bot: string, result: unknown) => { submitted.push(result); return { ok: true, value: fixture.runs.get(run.id) }; } },
+    };
+    const handle = createDelegateInternal({ spine: () => spine } as never);
+    const caller = { threadId: "worker-thread", depth: 9, openedThreads: 0, delegatedRunId: run.id };
+    const call = (path: string, body: unknown) => handle("POST", path, async () => body, caller, { id: "worker" } as BotRecord);
+    return { ...fixture, run, submitted, call };
+  }
+
+  it("a done with a failing test is refused with the failure, and nothing is recorded", async () => {
+    const { call, submitted, hdb, run } = await submitWith(true);
+    const reply = await call(DELEGATED_RESULT_PATH, { status: "done", summary: "all done" });
+    expect(reply).toMatchObject({ status: 409, body: { error: expect.stringMatching(/"done" is refused[\s\S]*✗ sum.test.js > sum adds/) } });
+    expect(submitted).toEqual([]);
+    expect(hdb.db.prepare("SELECT count(*) AS n FROM evidence WHERE run_id = ?").get(run.id)).toEqual({ n: 1 });
+    // partial is the worker's honest answer, and is taken as it is.
+    expect(await call(DELEGATED_RESULT_PATH, { status: "partial", summary: "tests still fail" })).toMatchObject({ status: 200 });
+  });
+
+  it("a done with passing tests is taken, stamped with the checks Hattera ran", async () => {
+    const { call, submitted } = await submitWith(false);
+    expect(await call(DELEGATED_RESULT_PATH, { status: "done", summary: "all done" })).toMatchObject({ status: 200, body: { checked: 1 } });
+    expect(submitted).toEqual([expect.objectContaining({ status: "done", checks: [expect.objectContaining({ kind: "test", passed: true, evidenceId: expect.any(String) })] })]);
+  });
+
+  it("a worker's run_checks runs in its own workspace only", async () => {
+    const { call } = await submitWith(true);
+    const own = await call(RUN_CHECKS_PATH, { kinds: ["lint"] });
+    expect(own).toMatchObject({ status: 200, body: { passed: true, text: expect.stringMatching(/^lint: passed/) } });
+    expect(await call(RUN_CHECKS_PATH, { workspaceId: "01OTHERWORKSPACE0000000000" })).toMatchObject({ status: 403 });
+    expect(await call(RUN_CHECKS_PATH, { command: ["rm", "-rf", "/"] })).toMatchObject({ status: 400 });
+  });
+});
+
+describe("daily upkeep (P2-21, P2-22)", () => {
+  it("the janitor's daily notice counts what can go, once a day, through the outbox; nothing is removed", async () => {
+    const { hdb } = await setUp();
+    const timers = createTimerService(hdb, { alarm: { set: () => null, clear: () => {} } });
+    const outbox = createOutbox(hdb, timers);
+    const now = () => Date.UTC(2026, 11, 17, 9);
+    const janitor = { report: async () => ({ staleDays: 7, entries: [
+      { class: "remove" }, { class: "remove" }, { class: "stale" }, { class: "keep" },
+    ] as never }) };
+    expect(await janitorNotice({ janitor, outbox, now })).toEqual({ remove: 2, stale: 1 });
+    await janitorNotice({ janitor, outbox, now });
+    const rows = hdb.db.prepare("SELECT key, payload_json FROM outbox WHERE kind = 'notify_owner'").all() as { key: string; payload_json: string }[];
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(rows[0]!.payload_json)).toMatchObject({ topic: "janitor", message: "2 merged workspaces can be removed; 1 unmerged workspace is stale. Open workspace cleanup to review them." });
+    expect(await janitorNotice({ janitor: { report: async () => ({ staleDays: 7, entries: [] }) }, outbox, now })).toEqual({ remove: 0, stale: 0 });
+  });
+
+  it("one durable timer of each kind is pending, and each sets the next when it fires", async () => {
+    const { hdb } = await setUp();
+    let clock = Date.UTC(2026, 11, 17, 9);
+    const timers = createTimerService(hdb, { now: () => clock, alarm: { set: () => null, clear: () => {} } });
+    const outbox = createOutbox(hdb, timers, { now: () => clock });
+    let pruned = 0;
+    const deps = { timers, outbox, janitor: { report: async () => ({ staleDays: 7, entries: [] }) }, blobs: { prune: () => { pruned += 1; return []; } }, liveRun: () => false, now: () => clock };
+    // A restart registers the handlers again over the same timers: still one of each.
+    scheduleWorkspaceUpkeep({ ...deps, timers: createTimerService(hdb, { now: () => clock, alarm: { set: () => null, clear: () => {} } }) });
+    scheduleWorkspaceUpkeep(deps);
+    expect(timers.pending().map((timer) => timer.kind).sort()).toEqual(["evidence_prune", "workspace_janitor"]);
+    clock += 24 * 60 * 60 * 1000;
+    await timers.fireDue();
+    expect(pruned).toBe(1);
+    expect(timers.pending().map((timer) => [timer.kind, timer.dueAt])).toEqual(expect.arrayContaining([["evidence_prune", clock + 24 * 60 * 60 * 1000], ["workspace_janitor", clock + 24 * 60 * 60 * 1000]]));
+  });
+});
+
+describe("reducers", () => {
+  it("tsc and eslint-style output name each failure", () => {
+    expect(reduceOutput("typecheck", "src/a.ts(3,7): error TS2322: Type 'string' is not assignable to type 'number'.\n", 2).failures)
+      .toEqual([{ name: "src/a.ts:3:7 TS2322", lines: ["Type 'string' is not assignable to type 'number'."] }]);
+    expect(reduceOutput("lint", "/repo/src/b.ts\n  4:1  error  Unexpected var  no-var\n\n1 problem\n", 1).failures)
+      .toEqual([{ name: "/repo/src/b.ts:4:1 no-var", lines: ["Unexpected var"] }]);
+    expect(reduceOutput("build", "compiling\nfatal: something broke\n", 1).failures).toEqual([{ name: "fatal: something broke", lines: [] }]);
+  });
+});
+
+describe("migration 0070", () => {
+  it("keeps every timer through the timers rebuild and takes the two new kinds", async () => {
+    const { openHdb } = await import("../hdb/open.ts");
+    const { HDB_MIGRATIONS } = await import("../hdb/migrations/index.ts");
+    const dataDir = temp("omb-0070-");
+    const before = openHdb({ dataDir, appVersion: "9.9.9", migrations: HDB_MIGRATIONS.filter((migration) => migration.number < 70) });
+    before.db.prepare("INSERT INTO timers (id, kind, ref, due_at, state, created_at, payload_json) VALUES ('t1', 'backup', 'daily', 5, 'pending', 1, NULL)").run();
+    before.db.prepare("INSERT INTO timers (id, kind, ref, due_at, state, fired_at, created_at, payload_json) VALUES ('t2', 'run_resume', 'r1', 5, 'fired', 6, 1, '{\"rerun\":true}')").run();
+    expect(() => before.db.prepare("INSERT INTO timers (id, kind, ref, due_at, state, created_at) VALUES ('t3', 'workspace_janitor', 'daily', 5, 'pending', 1)").run()).toThrow(/CHECK/);
+    before.close();
+    const after = openHdb({ dataDir, appVersion: "9.9.9" });
+    opened.push(after);
+    expect(after.db.prepare("SELECT id, kind, state, payload_json FROM timers ORDER BY id").all()).toEqual([
+      { id: "t1", kind: "backup", state: "pending", payload_json: null },
+      { id: "t2", kind: "run_resume", state: "fired", payload_json: "{\"rerun\":true}" },
+    ]);
+    after.db.prepare("INSERT INTO timers (id, kind, ref, due_at, state, created_at) VALUES ('t3', 'workspace_janitor', 'daily', 5, 'pending', 1)").run();
+    expect(() => after.db.prepare("INSERT INTO timers (id, kind, ref, due_at, state, created_at) VALUES ('t4', 'backup', 'daily', 9, 'pending', 1)").run()).toThrow(/UNIQUE/);
+  });
+});

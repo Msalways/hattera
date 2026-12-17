@@ -13,7 +13,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 
 import { createProjectStore, ProjectError, type ProjectStore } from "../workspaces/projects.ts";
-import { PROJECT_COMMAND_KINDS, type ComponentPatch, type NewProject, type ProjectsResponse } from "../../shared/projects.ts";
+import { COMMAND_TIMEOUT_MS, PROJECT_COMMAND_KINDS, type ComponentPatch, type NewProject, type ProjectsResponse } from "../../shared/projects.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface ProjectRoutesDeps {
@@ -37,6 +37,7 @@ const command = z.strictObject({
   kind: z.enum(PROJECT_COMMAND_KINDS),
   cmd: z.array(z.string().min(1).max(500)).min(1).max(50),
   cwdRel: z.string().max(500).default(""),
+  timeoutMs: z.number().int().min(COMMAND_TIMEOUT_MS.min).max(COMMAND_TIMEOUT_MS.max).optional(),
 });
 const identity = z.strictObject({ name: z.string().trim().min(1).max(200), email: z.string().trim().min(3).max(320).regex(/^[^\s@]+@[^\s@]+$/, "an email address") });
 const newProject = z.strictObject({

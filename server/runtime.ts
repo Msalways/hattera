@@ -759,7 +759,7 @@ import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-override
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
 import { roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
 import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
-import { createDelegateInternal, DELEGATED_RESULT_PATH } from "./routing/delegate-internal.ts";
+import { createDelegateInternal, DELEGATED_RUN_PATHS } from "./routing/delegate-internal.ts";
 import { BUDGET_SPENT_LINE, discussionState, threadDecisionsFrom, type DiscussionHost } from "./routing/discussions.ts";
 import { LEAD_ROLE } from "./routing/roles.ts";
 import {
@@ -2817,8 +2817,8 @@ function agentsIntegration(
   };
 }
 
-/** A delegated run's worker gets one agents tool, submit_result, and no
- * teammate tools: it runs past the comms depth limit, so it cannot delegate
+/** A delegated run's worker gets two agents tools, run_checks and
+ * submit_result (P2-22), and no teammate tools: it runs past the comms depth limit, so it cannot delegate
  * further (MAX_COMMS_DEPTH). Null when the thread holds no live run of this
  * bot. */
 function delegatedRunIntegration(botId: string, threadId: string, generation: string) {
@@ -20276,8 +20276,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (internalCapability.generation === EXTERNAL_RUNTIME_GENERATION && !externalRuntimeMayCall(method, path)) {
         return json(res, 403, { error: "an external runtime can only list, ask and delegate to its peers and read its delegations" });
       }
-      if (internalCapability.delegatedRunId && !(method === "POST" && path === DELEGATED_RESULT_PATH)) {
-        return json(res, 403, { error: "a delegated run can only submit its result; it cannot delegate further" });
+      if (internalCapability.delegatedRunId && !(method === "POST" && DELEGATED_RUN_PATHS.has(path))) {
+        return json(res, 403, { error: "a delegated run can only run its checks and submit its result; it cannot delegate further" });
       }
       const requiredCapabilityKind = path === "/api/internal/hook"
         ? "hooks"

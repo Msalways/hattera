@@ -88,6 +88,9 @@ export interface DelegatedResult {
   artifacts: string[];
   openQuestions: string[];
   proposedSplit: { title: string; goal: string }[];
+  /** Stamped by the harness, never the model (P2-22): the project's tests
+   * Hattera ran in the run's workspace before it took "done". */
+  checks?: { kind: string; passed: boolean; evidenceId: string; sha: string | null }[];
 }
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -424,6 +427,7 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
     if (result.artifacts.length) lines.push(`artifacts: ${result.artifacts.join(", ")}`);
     if (result.openQuestions.length) lines.push(`open questions: ${result.openQuestions.join(" | ")}`);
     if (result.proposedSplit.length) lines.push(`proposed split: ${result.proposedSplit.map((slice, index) => `${index + 1}. ${slice.title}: ${slice.goal}`).join(" ")}`);
+    if (result.checks?.length) lines.push(`checks run by Hattera: ${result.checks.map((check) => `${check.kind} ${check.passed ? "passed" : "failed"} (evidence ${check.evidenceId}${check.sha ? `, at ${check.sha.slice(0, 12)}` : ""})`).join("; ")}`);
   } else {
     lines.push(`failure: ${outcome.failure.slice(0, RESULT_SUMMARY_LIMIT)}`);
   }

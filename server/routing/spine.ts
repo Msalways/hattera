@@ -4,6 +4,8 @@
 // on (config.ts routingSpineEnabled) and stops it at exit; starting it runs
 // the boot pass. While it is not started, currentRoutingSpine() is null and
 // every hook is a no-op.
+import { join } from "node:path";
+
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { createKnowledgeStore, type KnowledgeStore } from "../knowledge/store.ts";
 import type { PlanUsageReport } from "../plan-usage.ts";
@@ -34,6 +36,10 @@ import { createGitKind, gitRunRefs, type GitKind } from "../workspaces/git-kind.
 import { createProjectStore } from "../workspaces/projects.ts";
 import { workspaceRoot } from "../workspaces/root.ts";
 import { createJanitor, type Janitor } from "../workspaces/janitor.ts";
+import { createBlobStore, type BlobStore } from "../workspaces/blobs.ts";
+import { checksLaunch, createChecks, type Checks } from "../workspaces/checks.ts";
+import { scheduleWorkspaceUpkeep } from "../workspaces/upkeep.ts";
+import { terminalShell } from "../terminal/env.ts";
 import { writtenFilesOf, type Segment } from "./segments.ts";
 import { createProcessStore, readProcessFacts, type ProcessStore, type SweepReport } from "./processes.ts";
 import { setCliProcessRecorder, type CliProcessRecorder } from "../procs.ts";
@@ -132,6 +138,11 @@ export interface RoutingSpine {
   readonly gitKind: GitKind;
   /** The workspace janitor and boot reconcile (P2-21). */
   readonly janitor: Janitor;
+  /** Evidence blobs (P2-22): full command output, content-addressed. */
+  readonly blobs: BlobStore;
+  /** run_checks (P2-22): the project's own commands in a workspace, with
+   * evidence. */
+  readonly checks: Checks;
   /** Runtime hook for every session.started: keeps the engine's answer for
    * the bot's session in the thread and writes it to that bot's live run.
    * Returns the run it wrote to, if any. */
@@ -222,7 +233,14 @@ export function startRoutingSpine(options: {
     const janitor = createJanitor({ projects, workspaces, gitKind, runs, root, outbox, ...(options.now ? { now: options.now } : {}) });
     const missing = janitor.reconcileMissing();
     if (missing.length) console.log(`[routing-spine] ${missing.length} workspace(s) missing on disk marked failed; the owner is told`);
-    const workspaceLeases = { workspaces, leases, gitKind, janitor, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
+    // P2-22: project commands in workspaces, their evidence and its blobs;
+    // P2-21 and P2-22's daily upkeep on durable timers.
+    const blobs = createBlobStore(hdb, join(options.dataDir, "blobs"), options.now);
+    const checks = createChecks({ db: hdb.db, workspaces, projects, blobs, pathOf: (id) => gitKind.pathOf(id), launch: checksLaunch(),
+      env: (id) => gitKind.processEnv(id, terminalShell(process.env, process.platform).env), ...(options.now ? { now: options.now } : {}) });
+    const ended = runHasEnded(runs);
+    scheduleWorkspaceUpkeep({ timers, janitor, blobs, outbox, liveRun: (runId) => !ended(runId), now: options.now ?? Date.now });
+    const workspaceLeases = { workspaces, leases, gitKind, janitor, blobs, checks, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now);
@@ -712,7 +730,7 @@ export function stopRoutingSpine(): void {
 }
 
 function createSpine(hdb: Hdb, runs: RunStore, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, timers: TimerService, outbox: Outbox, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null,
-  workspaceLeases: Pick<RoutingSpine, "workspaces" | "leases" | "gitKind" | "janitor" | "onLeaseGranted">): RoutingSpine {
+  workspaceLeases: Pick<RoutingSpine, "workspaces" | "leases" | "gitKind" | "janitor" | "blobs" | "checks" | "onLeaseGranted">): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.

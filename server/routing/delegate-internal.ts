@@ -4,6 +4,7 @@
 //   POST /api/internal/delegated-run/result       submit_result  a delegated run's worker reports its result
 //   POST /api/internal/runs/list                  list_runs      (P2-11) the runs the lead asked for, from records
 //   POST /api/internal/runs/get                   get_run        (P2-11) one of them, in detail
+//   POST /api/internal/run-checks                 run_checks     (P2-22) the project's own commands in a workspace
 //
 // delegate: a handoff into a fresh thread on a teammate, frozen on a model
 // the lead chose from the pool, recorded as a run. The checks are routing's
@@ -22,13 +23,20 @@ import { briefText, checkRedo, checkTarget, parseDelegateRequest, parseSubmitted
 import { parsePreviewAsk, previewRoute, relatedRunOf } from "./lead-routing.ts";
 import { pickRoleBot, runsTodayOf } from "./role-target.ts";
 import { getRunText, listRunsText, parseListRuns, readableBy } from "./run-tools.ts";
+import { checksText, doneRefusal, parseRunChecks, passed } from "../workspaces/checks.ts";
+import { WorkspaceError } from "../workspaces/workspaces.ts";
 import { checkDelegateSource, startLine } from "./room-thread-runs.ts";
 import type { RoomThreadHost } from "./room-threads.ts";
 import type { RouterWorld } from "./router.ts";
 import type { RoutingSpine } from "./spine.ts";
 
-/** submit_result's route: the only one a delegated run's worker may call. */
+/** submit_result's route: with run_checks', the only ones a delegated run's
+ * worker may call. */
 export const DELEGATED_RESULT_PATH = "/api/internal/delegated-run/result";
+/** run_checks (P2-22). */
+export const RUN_CHECKS_PATH = "/api/internal/run-checks";
+/** The routes a delegated run's worker may call. */
+export const DELEGATED_RUN_PATHS: ReadonlySet<string> = new Set([DELEGATED_RESULT_PATH, RUN_CHECKS_PATH]);
 
 /** The calling turn's capability, as far as these routes read it. The object
  * is the turn's own and goes back to deps.openHandoff unchanged. */
@@ -215,9 +223,53 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     if (spine.delegations.live(caller.threadId, from.id)?.id !== caller.delegatedRunId) {
       return reply(409, { error: "this run is no longer live" });
     }
-    const accepted = spine.delegations.submit(caller.threadId, from.id, parsed.value);
+    let result = parsed.value;
+    // Q53: a run in a workspace says "done" only when the project's tests
+    // pass there; Hattera runs them itself and stamps what it found.
+    const run = spine.runs.get(caller.delegatedRunId);
+    if (result.status === "done" && run?.workspaceId && spine.checks.commandsFor(run.workspaceId, ["test"]).length > 0) {
+      let checked;
+      try {
+        checked = await spine.checks.run({ workspaceId: run.workspaceId, runId: run.id, kinds: ["test"] });
+      } catch (error) {
+        return reply(error instanceof WorkspaceError ? error.status : 500, { error: `the tests could not be run, so "done" is not taken: ${error instanceof Error ? error.message : String(error)}` });
+      }
+      const refused = doneRefusal(checked);
+      if (refused) return reply(409, { error: refused });
+      result = { ...result, checks: checked.map((found) => ({ kind: found.kind, passed: passed(found), evidenceId: found.evidenceId, sha: found.sha })) };
+    }
+    const accepted = spine.delegations.submit(caller.threadId, from.id, result);
     if (!accepted.ok) return reply(409, { error: accepted.error });
-    return reply(200, { runId: accepted.value.id, status: parsed.value.status, ...(parsed.value.truncated ? { truncated: true } : {}) });
+    return reply(200, { runId: accepted.value.id, status: result.status, ...(result.truncated ? { truncated: true } : {}), ...(result.checks ? { checked: result.checks.length } : {}) });
+  }
+
+  /** run_checks: a worker checks its own run's workspace; a lead, the
+   * workspace of a run it asked for. */
+  async function runChecks(readBody: () => Promise<unknown>, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
+    const spine = deps.spine();
+    if (!spine) return reply(409, { error: "run_checks needs the routing spine, which is off" });
+    const parsed = parseRunChecks(await readBody());
+    if (!parsed.ok) return reply(400, { error: parsed.error });
+    const { kinds, filter } = parsed.value;
+    const own = caller.delegatedRunId ? spine.runs.get(caller.delegatedRunId) : null;
+    const asked = parsed.value.workspaceId;
+    let workspaceId = asked ?? "";
+    if (own) {
+      if (!own.workspaceId) return reply(409, { error: "this run works in no workspace (it is not isolated), so there is nothing to check here" });
+      if (asked && asked !== own.workspaceId) return reply(403, { error: "a run checks its own workspace only" });
+      workspaceId = own.workspaceId;
+    } else {
+      if (!workspaceId) return reply(400, { error: "workspace_id is required: the workspace of one of your runs" });
+      const mine = spine.runs.askedBy(from.id, {}).some((run) => run.workspaceId === workspaceId);
+      if (!mine) return reply(404, { error: `there is no workspace ${workspaceId} among your runs' workspaces` });
+    }
+    try {
+      const results = await spine.checks.run({ workspaceId, runId: own?.id ?? null, ...(kinds ? { kinds } : {}), ...(filter ? { filter } : {}) });
+      return reply(200, { text: checksText(results), passed: results.every(passed) });
+    } catch (error) {
+      if (error instanceof WorkspaceError) return reply(error.status, { error: error.message });
+      throw error;
+    }
   }
 
   async function listRuns(readBody: () => Promise<unknown>, from: BotRecord): Promise<DelegateInternalReply> {
@@ -249,6 +301,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     if (path === DELEGATED_RESULT_PATH) return submitResult(readBody, caller, sender);
     if (path === "/api/internal/runs/list") return listRuns(readBody, sender);
     if (path === "/api/internal/runs/get") return getRun(readBody, sender);
+    if (path === RUN_CHECKS_PATH) return runChecks(readBody, caller, sender);
     return null;
   };
 }

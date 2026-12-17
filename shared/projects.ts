@@ -12,7 +12,13 @@ export interface ProjectCommand {
   kind: ProjectCommandKind;
   cmd: string[];
   cwdRel: string;
+  /** The time limit of one run of the command (P2-22); 10 minutes when
+   * left out. */
+  timeoutMs?: number;
 }
+
+/** The bounds of a command's time limit. */
+export const COMMAND_TIMEOUT_MS = { min: 1_000, max: 2 * 60 * 60 * 1000 } as const;
 
 /** The author of Hattera's commits in a component's workspaces, and of the
  * engines' commits there (rnd/spikes/SP-6-workspaces.md). */

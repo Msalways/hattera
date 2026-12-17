@@ -817,6 +817,15 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     if (!ok || r.error) return { text: `Couldn't read that run: ${String(r.error ?? "unknown reason")}`, isError: true };
     return { text: String(r.text) };
   }
+  if (name === "run_checks") {
+    const body: Record<string, unknown> = {};
+    if (typeof args.workspace_id === "string") body.workspaceId = args.workspace_id;
+    if (args.kinds !== undefined) body.kinds = args.kinds;
+    if (args.filter !== undefined) body.filter = args.filter;
+    const { ok, body: r } = await apiResponse("/api/internal/run-checks", { method: "POST", body: JSON.stringify(body) });
+    if (!ok || r.error) return { text: `Couldn't run the checks: ${String(r.error ?? "unknown reason")}`, isError: true };
+    return { text: String(r.text) };
+  }
   if (name === "submit_result") {
     const split = Array.isArray(args.proposed_split) ? args.proposed_split : undefined;
     const { ok, body: r } = await apiResponse("/api/internal/delegated-run/result", { method: "POST", body: JSON.stringify({

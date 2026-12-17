@@ -525,6 +525,20 @@ const toolDefinitions = (externalRuntime: boolean) => [
     },
   },
   {
+    name: "run_checks",
+    description:
+      "Run the project's own build, test, lint, typecheck or check commands in a workspace, at its current commit, with a time limit. You cannot give a command: the commands are the project's, set by the owner. Returns per command: passed or failed with the exit code, duration, failures with their first lines, the last lines, and an evidence id (the full output is kept as evidence). In a delegated run it checks your run's own workspace; a lead names the workspace of one of its runs. Before you submit done in a workspace, Hattera runs the tests itself and refuses done while they fail.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        workspace_id: { type: "string", description: "A lead only: the workspace of one of your runs. A delegated run leaves it out." },
+        kinds: { type: "array", items: { type: "string", enum: ["build", "test", "lint", "typecheck", "check"] }, description: "Which commands; all of the project's when left out." },
+        filter: { type: "string", description: "Optional: one test name or path pattern, added to the test commands only." },
+      },
+    },
+  },
+  {
     name: "start_thread",
     description:
       "Open a new thread: one conversation with its own history and its own run, shown to the person as a row under the bot it belongs to. Leave bot_id out to open it on yourself, for a separate job that should run on its own (\"review each pull request\" — one thread per pull request) instead of inside this conversation. Give bot_id (from list_bots) to open it on a teammate: that is a handoff into a fresh thread, which starts after your current turn ends and whose result is delivered here, like delegate_bot. The title becomes the row's name, so make it short and specific; write it as #Title when you mention it to the person. Do not use it for a question you need answered right now (ask_bot), for one task where the teammate's usual conversation is fine (delegate_bot), or for a note nobody has to act on. If a call is refused, do not retry it: say what you still wanted opened.",
@@ -1163,10 +1177,12 @@ export function availableTools(profile: CatalogProfile) {
 }
 
 // The routing spine's tools (P1-08, P1-14, P2-11): `delegate`, `route_preview`, `list_runs` and `get_run` only while the spine is on,
-// and `submit_result` only to a delegated run's worker, which gets nothing else.
+// and `submit_result` only to a delegated run's worker, which gets nothing else but `run_checks` (P2-22).
 /** Tools that read or start spine runs: only while the spine is on. */
-const SPINE_TOOLS: ReadonlySet<string> = new Set(["delegate", "route_preview", "list_runs", "get_run"]);
+const SPINE_TOOLS: ReadonlySet<string> = new Set(["delegate", "route_preview", "list_runs", "get_run", "run_checks"]);
 const SUBMIT_RESULT_TOOL = "submit_result";
+/** A delegated run's worker's whole set. */
+const DELEGATED_RUN_TOOLS: ReadonlySet<string> = new Set([SUBMIT_RESULT_TOOL, "run_checks"]);
 
 // 1b-04: the lead's ask in a task thread routes each asked bot. Only a bot
 // shown the room thread tools (bound to the lead role, task threads on) is
@@ -1193,7 +1209,7 @@ function catalogTools(profile: CatalogProfile) {
     ? [...v1.filter((tool) => !V1_MEMORY_TOOL_NAMES.has(tool.name)), ...KNOWLEDGE_TOOLS]
     : v1;
   const ALL_TOOLS = [...(profile.taskThreads ? definitions.map(withLeadAsk) : definitions), ...roomThreadTools(profile)];
-  if (profile.delegatedRun && !profile.externalRuntime) return ALL_TOOLS.filter((tool) => tool.name === SUBMIT_RESULT_TOOL);
+  if (profile.delegatedRun && !profile.externalRuntime) return ALL_TOOLS.filter((tool) => DELEGATED_RUN_TOOLS.has(tool.name));
   const TOOLS = ALL_TOOLS.filter((tool) => tool.name !== SUBMIT_RESULT_TOOL && (!SPINE_TOOLS.has(tool.name) || profile.routingSpine === true));
   const BOT_SCOPED_TOOLS = TOOLS.filter((tool) =>
     (profile.botId === WATCHER_OPTIONS_CARD_BOT_ID || !WATCHER_TOOL_NAMES.has(tool.name)) &&
