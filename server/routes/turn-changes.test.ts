@@ -8,13 +8,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 
-import type { ChangesResponse, FileDiffResponse } from "../../shared/api/changes.ts";
+import type { ChangesResponse, ChangesStatResponse, FileDiffResponse } from "../../shared/api/changes.ts";
 import * as checkpoints from "../checkpoints.ts";
 import { json, readBody } from "../harness/http.ts";
 import { requiredScope, type RequestAuth } from "../request-auth.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { createTurnChanges, turnKey, type KeptTurn } from "../turn-changes.ts";
-import { createTurnChangesRoutes } from "./turn-changes.ts";
+import { changesStat, createTurnChangesRoutes } from "./turn-changes.ts";
 import { dispatchRoutes } from "./table.ts";
 
 const scratch: string[] = [];
@@ -77,6 +77,27 @@ describe("Changes routes", () => {
     expect(requiredScope("GET", "/api/threads/t/changes")).toBe("admin");
     expect(requiredScope("GET", "/api/threads/t/changes/turn/diff")).toBe("admin");
     expect(requiredScope("POST", "/api/threads/t/changes/turn/undo")).toBe("admin");
+    // the phone's stat too: a guest's or a peer's client session is refused
+    expect(requiredScope("GET", "/api/threads/t/changes/stat")).toBe("admin");
+  });
+
+  it("add up a stat with no paths: a file in two turns counts once (UI-08)", () => {
+    const file = (path: string, added: number, removed: number) => ({ path, status: "changed" as const, added, removed, binary: false });
+    expect(changesStat([{ files: [file("a.ts", 2, 1), file("b.ts", 1, 0)] }, { files: [] }, { files: [file("a.ts", 3, 3)] }]))
+      .toEqual({ turns: 2, files: 2, added: 6, removed: 4 });
+    expect(changesStat([])).toEqual({ turns: 0, files: 0, added: 0, removed: 0 });
+  });
+
+  it("answer the stat over a fixture turn, and say why a thread has none", async () => {
+    const f = await fixture();
+    writeFileSync(join(f.cwd, "app.ts"), "one\ntwo\n");
+    await f.runTurn("turn-1", () => writeFileSync(join(f.cwd, "app.ts"), "one\nTWO\nthree\n"));
+    const stat = await f.get<ChangesStatResponse>("/api/threads/thread/changes/stat");
+    expect(stat).toEqual({ status: 200, body: { tracked: true, turns: 1, files: 1, added: 2, removed: 1 } });
+    expect(JSON.stringify(stat.body)).not.toContain("app.ts");
+    expect((await f.get<ChangesStatResponse>("/api/threads/private/changes/stat")).body)
+      .toEqual({ tracked: false, reason: "no_project_folder", turns: 0, files: 0, added: 0, removed: 0 });
+    expect((await f.get("/api/threads/nobody/changes/stat")).status).toBe(404);
   });
 
   it("show a fixture turn's edit with the right diff", async () => {
