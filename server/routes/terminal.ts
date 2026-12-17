@@ -2,8 +2,16 @@
 // Contracts in shared/api/terminal.ts; the shell and its environment in
 // server/terminal/env.ts; live sessions in server/terminal/sessions.ts.
 //
-// POST /api/threads/:t/terminal/ticket   body { cols, rows }: a single-use ticket
-// GET  /api/terminal/socket?ticket=...   the WebSocket (upgrade only)
+// POST /api/threads/:t/terminal/ticket      body { cols, rows }: a single-use ticket
+// GET  /api/terminal/socket?ticket=...      the WebSocket (upgrade only)
+// GET  /api/threads/:t/terminal/history     agents' commands in the folder, and the lease (SV-05)
+// POST /api/threads/:t/terminal/take-over   the owner takes the workspace's lease (SV-05)
+// POST /api/threads/:t/terminal/hand-back   the owner releases it
+//
+// In a workspace (SV-05) the shell starts in the workspace's folder with its
+// commit identity, and typing needs the writer lease: while a run holds it,
+// input is held back and the client is told (a `lease` frame), until the
+// owner takes over, which pauses the run after its current turn (P2-18).
 //
 // A terminal is code execution as the owner, so both routes answer only the
 // owner on this machine (terminalOwner below), only where the terminal is on
@@ -22,6 +30,9 @@ import {
   TERMINAL_SIZE,
   TERMINAL_SOCKET_PATH,
   type TerminalClientFrame,
+  type TerminalHistoryEntry,
+  type TerminalHistoryResponse,
+  type TerminalLease,
   type TerminalRefusal,
   type TerminalServerFrame,
   type TerminalTicketResponse,
@@ -35,6 +46,7 @@ import type { UpgradeRoute } from "../upgrade-routes.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 const TICKET_ROUTE = /^\/api\/threads\/([\w-]+)\/terminal\/ticket$/;
+const WORKSPACE_ROUTE = /^\/api\/threads\/([\w-]+)\/terminal\/(history|take-over|hand-back)$/;
 const TICKET_TTL_MS = 30_000;
 const MAX_PENDING_TICKETS = 16;
 const HANDSHAKE_MS = 10_000;
@@ -113,8 +125,22 @@ export interface TerminalRouteDeps<Actor> {
   shell(): TerminalShell;
   sessions: TerminalSessions<Actor>;
   actor(auth: RequestAuth, req: IncomingMessage): Actor;
+  /** The workspace a folder is, or null for a plain folder (SV-05). */
+  workspace?(folder: string): TerminalWorkspace | null;
+  /** The shell for a folder: in a workspace, with its commit identity. */
+  shellFor?(folder: string): TerminalShell;
+  /** Agents' commands in a folder, oldest first (server/terminal/history.ts). */
+  history?(folder: string): TerminalHistoryEntry[];
   now?: () => number;
   log?: (line: string) => void;
+}
+
+/** A workspace's writer lease as the terminal uses it. */
+export interface TerminalWorkspace {
+  workspaceId: string;
+  lease(): TerminalLease;
+  takeOver(): TerminalLease;
+  handBack(): TerminalLease;
 }
 
 export function createTerminalRoutes<Actor>(deps: TerminalRouteDeps<Actor>): { route: RouteHandler; upgrade: UpgradeRoute; close(): void } {
@@ -123,6 +149,9 @@ export function createTerminalRoutes<Actor>(deps: TerminalRouteDeps<Actor>): { r
   const pending = new Map<IncomingMessage, { socket: Socket; head: Buffer }>();
   const sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_CLIENT_FRAME, perMessageDeflate: false });
   let stopped = false;
+  /** Lease notices for the open sockets, by workspace. */
+  const watchers = new Map<string, Set<(lease: TerminalLease) => void>>();
+  const announce = (lease: TerminalLease) => { for (const notify of watchers.get(lease.workspaceId) ?? []) notify(lease); };
 
   const refuse = (res: ServerResponse, json: RouteHandlerJson, status: number, code: TerminalRefusal, error: string) =>
     json(res, status, { error, code });
@@ -148,12 +177,35 @@ export function createTerminalRoutes<Actor>(deps: TerminalRouteDeps<Actor>): { r
 
   const route: RouteHandler = async ({ req, res, url, path, method, auth, json, readBody }) => {
     const ticketMatch = TICKET_ROUTE.exec(path);
-    if (!ticketMatch && path !== TERMINAL_SOCKET_PATH) return PASS;
+    const workspaceMatch = WORKSPACE_ROUTE.exec(path);
+    if (!ticketMatch && !workspaceMatch && path !== TERMINAL_SOCKET_PATH) return PASS;
     res.setHeader("cache-control", "private, no-store");
     if (stopped) return refuse(res, json, 503, "unavailable", "the server is stopping");
     if (!deps.enabled()) return refuse(res, json, 403, "hosted", "the terminal is off on a hosted or shared installation");
     const owner = terminalOwner(req, auth, deps.desktopManaged);
     if (!owner) return refuse(res, json, 403, "not_owner", "the terminal is only for the owner, on this computer");
+
+    if (workspaceMatch) {
+      const [, threadId, action] = workspaceMatch as unknown as [string, string, "history" | "take-over" | "hand-back"];
+      const folder = folderFor(threadId);
+      if (!folder.ok) return refuse(res, json, folder.status, folder.code, folder.error);
+      const workspace = deps.workspace?.(folder.folder) ?? null;
+      if (action === "history") {
+        if (method !== "GET") return json(res, 405, { error: "method not allowed" });
+        const answer: TerminalHistoryResponse = { workspaceId: workspace?.workspaceId ?? null, entries: deps.history?.(folder.folder) ?? [], lease: workspace?.lease() ?? null };
+        return json(res, 200, answer);
+      }
+      if (method !== "POST") return json(res, 405, { error: "method not allowed" });
+      if (!workspace) return json(res, 409, { error: "this folder is not a workspace, so it has no writer lease" });
+      try {
+        const lease = action === "take-over" ? workspace.takeOver() : workspace.handBack();
+        announce(lease);
+        return json(res, 200, lease);
+      } catch (error) {
+        const status = typeof (error as { status?: unknown }).status === "number" ? (error as { status: number }).status : 500;
+        return json(res, status, { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
 
     if (ticketMatch) {
       if (method !== "POST") return json(res, 405, { error: "method not allowed" });
@@ -214,7 +266,7 @@ export function createTerminalRoutes<Actor>(deps: TerminalRouteDeps<Actor>): { r
         threadId: ticket.threadId,
         botId: ticket.botId,
         folder: ticket.folder,
-        shell: deps.shell(),
+        shell: deps.shellFor ? deps.shellFor(ticket.folder) : deps.shell(),
         cols: ticket.cols,
         rows: ticket.rows,
         sink: {
@@ -244,15 +296,43 @@ export function createTerminalRoutes<Actor>(deps: TerminalRouteDeps<Actor>): { r
     }
     session = opened.session;
     send({ type: "ready", folder: session.folder, shell: session.shell });
+    // SV-05: in a workspace, typing needs the writer lease.
+    const workspace = deps.workspace?.(ticket.folder) ?? null;
+    let told: string | null = null;
+    const tell = (lease: TerminalLease) => {
+      const key = `${lease.holder}:${lease.runId ?? ""}`;
+      if (key === told) return;
+      told = key;
+      send({ type: "lease", ...lease });
+    };
+    let unwatch = () => {};
+    if (workspace) {
+      tell(workspace.lease());
+      const set = watchers.get(workspace.workspaceId) ?? new Set();
+      set.add(tell);
+      watchers.set(workspace.workspaceId, set);
+      unwatch = () => { set.delete(tell); if (set.size === 0) watchers.delete(workspace.workspaceId); };
+    }
     socket.on("message", (data: RawData, binary: boolean) => {
       if (binary || !session) return;
       const frame = parseClientFrame(rawText(data));
       if (!frame) { socket.close(1003, "malformed frame"); return; }
-      if (frame.type === "input") session.input(frame.data);
-      else session.resize(frame.cols, frame.rows);
+      if (frame.type === "input") {
+        if (workspace) {
+          const lease = workspace.lease();
+          if (!lease.writable) {
+            // A run writes here now: the input is dropped, never queued.
+            told = null;
+            tell(lease);
+            return;
+          }
+          tell(lease);
+        }
+        session.input(frame.data);
+      } else session.resize(frame.cols, frame.rows);
     });
-    socket.on("close", () => session?.close("closed"));
-    socket.on("error", () => session?.close("error"));
+    socket.on("close", () => { unwatch(); session?.close("closed"); });
+    socket.on("error", () => { unwatch(); session?.close("error"); });
   }
 
   const upgrade: UpgradeRoute = {

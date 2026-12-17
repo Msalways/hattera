@@ -49,11 +49,65 @@ export type TerminalClientFrame =
 
 export type TerminalEndReason = "exit" | "closed" | "replaced" | "idle" | "signed_out" | "shutdown" | "error";
 
+/** Who holds a workspace's writer lease, as the terminal shows it (SV-05):
+ * typing needs it free or the owner's; while a run holds it the terminal is
+ * read-only, with Take over. */
+export interface TerminalLease {
+  workspaceId: string;
+  holder: "free" | "owner" | "run";
+  /** The run holding it, when one does. */
+  runId?: string;
+  /** Whether the owner's typing reaches the shell now. */
+  writable: boolean;
+}
+
 export type TerminalServerFrame =
   | { type: "ready"; folder: string; shell: string }
-  | { type: "end"; reason: TerminalEndReason; exitCode?: number };
+  | { type: "end"; reason: TerminalEndReason; exitCode?: number }
+  /** In a workspace: on open, whenever the lease changes hands, and when
+   * input was held back because a run holds the lease (SV-05). */
+  | ({ type: "lease" } & TerminalLease);
+
+/** One command in the terminal's shared history (SV-05): an agent's command
+ * from its tool events (SV-02), with its exit code and the last lines of its
+ * output, redacted by pattern before it left the engine's event. The owner's
+ * own commands stream live and are not kept. */
+export interface TerminalHistoryEntry {
+  by: { kind: "bot"; botId: string; threadId: string };
+  command: string;
+  exitCode: number | null;
+  tail?: string;
+  failureLines?: string[];
+  at: number;
+  durationMs?: number;
+}
+
+export interface TerminalHistoryResponse {
+  /** The workspace whose shared history this is; null for a plain folder. */
+  workspaceId: string | null;
+  /** Oldest first. */
+  entries: TerminalHistoryEntry[];
+  lease: TerminalLease | null;
+}
+
+const leaseSchema = z.object({ workspaceId: z.string(), holder: z.enum(["free", "owner", "run"]), runId: z.string().optional(), writable: z.boolean() });
 
 export const terminalRoutes = {
+  /** The shared history of the thread's folder and the lease (SV-05). */
+  history: route()("GET", "/api/threads/:threadId/terminal/history", z.object({
+    workspaceId: z.string().nullable(),
+    entries: z.array(z.object({
+      by: z.object({ kind: z.literal("bot"), botId: z.string(), threadId: z.string() }),
+      command: z.string(), exitCode: z.number().nullable(), tail: z.string().optional(), failureLines: z.array(z.string()).optional(),
+      at: z.number(), durationMs: z.number().optional(),
+    })),
+    lease: leaseSchema.nullable(),
+  })),
+  /** Take over: the owner takes the workspace's lease; a run holding it
+   * pauses after its current turn (P2-18). */
+  takeOver: route()("POST", "/api/threads/:threadId/terminal/take-over", leaseSchema),
+  /** Hand back: the owner releases the lease, to the run they paused first. */
+  handBack: route()("POST", "/api/threads/:threadId/terminal/hand-back", leaseSchema),
   ticket: route<{ cols: number; rows: number }>()("POST", "/api/threads/:threadId/terminal/ticket", z.object({
     ticket: z.string(),
     folder: z.string(),

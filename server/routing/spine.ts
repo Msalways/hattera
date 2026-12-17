@@ -4,7 +4,7 @@
 // on (config.ts routingSpineEnabled) and stops it at exit; starting it runs
 // the boot pass. While it is not started, currentRoutingSpine() is null and
 // every hook is a no-op.
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { createKnowledgeStore, type KnowledgeStore } from "../knowledge/store.ts";
@@ -34,7 +34,7 @@ import type { QuotaHeadroom, RouterWorld } from "./router.ts";
 import { createRunStore, runHasEnded, type Run, type RunStore } from "./runs.ts";
 import { createWorkspaceStore, type WorkspaceStore } from "../workspaces/workspaces.ts";
 import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
-import { createGitKind, gitRunRefs, workspaceProcessEnv, type GitKind } from "../workspaces/git-kind.ts";
+import { createGitKind, GIT_WORKTREE_KIND, gitRunRefs, workspaceProcessEnv, type GitKind } from "../workspaces/git-kind.ts";
 import { createProjectStore, type ProjectStore } from "../workspaces/projects.ts";
 import { workspaceRoot } from "../workspaces/root.ts";
 import { createJanitor, type Janitor } from "../workspaces/janitor.ts";
@@ -567,6 +567,24 @@ export function delegatedRunLeaseGate(threadId: string): { held: false } | { hel
     if (spine.workspaces.get(run.workspaceId)?.purpose === "review") return { held: false } as const;
     const begun = spine.leases.begin(run.id);
     return begun.granted ? { held: false } as const : { held: true, runId: run.id };
+  });
+}
+
+/** The git workspace whose worktree is `folder`, or null (SV-04b, SV-05).
+ * May: a folder that is not known as a workspace is handled as a plain
+ * project folder. */
+export function workspaceAtFolder(folder: string): string | null {
+  return guarded("may", "owns-thread", `could not look up the workspace of ${folder}`, null, (spine) => {
+    const target = resolve(folder);
+    for (const workspace of spine.workspaces.list()) {
+      if (workspace.kind !== GIT_WORKTREE_KIND || workspace.state === "removed" || workspace.state === "archived") continue;
+      try {
+        if (resolve(spine.gitKind.pathOf(workspace.id)) === target) return workspace.id;
+      } catch {
+        // Its project has no path here: not this folder.
+      }
+    }
+    return null;
   });
 }
 

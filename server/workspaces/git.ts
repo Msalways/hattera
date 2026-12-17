@@ -143,6 +143,23 @@ export function runGit(gitDir: string, args: readonly string[], options: RunGitO
   });
 }
 
+/** As runGit, with stdout as bytes (a file's exact content). */
+export function runGitBytes(gitDir: string, args: readonly string[], options: RunGitOptions = {}): Promise<Buffer> {
+  let full: string[];
+  try {
+    full = gitArgs(gitDir, args, options);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  return new Promise((resolvePromise, rejectPromise) => {
+    execFile("git", full, { cwd: options.cwd, env: gitEnv(options.env), windowsHide: true, encoding: "buffer", timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        if (error) rejectPromise(new GitError(args, `git ${args[0] ?? ""}: ${(stderr.toString("utf8") || error.message).trim().slice(0, 400)}`, typeof error.code === "number" ? error.code : null));
+        else resolvePromise(stdout);
+      });
+  });
+}
+
 /** Whether `gitDir` is a git repository's git dir. */
 export async function isGitDir(gitDir: string): Promise<boolean> {
   try {

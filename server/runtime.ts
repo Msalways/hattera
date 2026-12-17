@@ -575,7 +575,7 @@ import {
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
-  currentRoutingSpine, delegatedRunFor, delegatedRunLeaseGate, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
+  currentRoutingSpine, delegatedRunFor, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine,
   endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText,
   chooseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute,
@@ -728,6 +728,8 @@ import { createThreadModelRoutes } from "./routes/thread-models.ts";
 import { createUndoRoutes } from "./routes/undo.ts";
 import { createDesktopViewer, desktopViewerUrl } from "./routes/desktop-viewer.ts";
 import { createTerminalRoutes } from "./routes/terminal.ts";
+import { createTerminalHistory } from "./terminal/history.ts";
+import { terminalWorkspace } from "./workspaces/terminal-lease.ts";
 import { attachUpgrades } from "./upgrade-routes.ts";
 import { terminalShell } from "./terminal/env.ts";
 import { checkTerminalFolder } from "./terminal/folder.ts";
@@ -754,6 +756,7 @@ import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { createProjectRoutes } from "./routes/projects.ts";
 import { createWorkspaceRoutes } from "./routes/workspaces.ts";
 import { deliveredNotices } from "./workspaces/notices.ts";
+import { createWorktreeTurns, type WorktreeTurns } from "./workspaces/turn-checkpoints.ts";
 import { createImportSetupRoutes } from "./routes/import-setup.ts";
 import { planImportSetup, type ImportSetupDeps } from "./import-setup.ts";
 import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-overrides.ts";
@@ -7846,7 +7849,10 @@ bus.subscribe((event: RuntimeEvent) => {
 // `pin` is the dispatch that pinned that commit in the shadow repo, so a
 // sibling thread's snapshot in the same folder cannot reclaim it mid-turn.
 const turnStartedAt = new Map<string, number>();
-const turnCheckpoints = new Map<string, { botId: string; cwd: string; hash: string; pin: string }>();
+const turnCheckpoints = new Map<string, { botId: string; cwd: string; hash: string; pin: string; workspaceId?: string }>();
+/** SV-04b: turns in a git workspace are checkpointed in the workspace's own
+ * repository (refs/hattera/turns/*), so shell-made changes undo too. */
+const worktreeTurnsOf = (): WorktreeTurns | null => { const spine = currentRoutingSpine(); return spine ? createWorktreeTurns(spine.gitKind) : null; };
 // The turn a thread is in, from the last event that named one. Not every
 // driver stamps every item with a turnId (ACP fakes, some ACP agents), and
 // a digest can only count activity it can attribute — so an unstamped tool
@@ -7859,7 +7865,8 @@ function forgetTurnCheckpoint(threadId: string): void {
   const checkpoint = turnCheckpoints.get(threadId);
   if (!checkpoint) return;
   turnCheckpoints.delete(threadId);
-  void checkpoints.release(checkpoint.botId, checkpoint.cwd, checkpoint.pin);
+  // A workspace turn's start is a commit on no ref: nothing to release.
+  if (!checkpoint.workspaceId) void checkpoints.release(checkpoint.botId, checkpoint.cwd, checkpoint.pin);
 }
 
 function clearTurnDigestState(threadId: string): void {
@@ -7992,15 +7999,19 @@ async function scheduleTurnDigest(input: {
     let timer: ReturnType<typeof setTimeout>;
     let kept: Awaited<ReturnType<typeof checkpoints.captureTurn>>;
     try {
+      const worktreeTurns = checkpoint.workspaceId ? worktreeTurnsOf() : null;
       kept = await Promise.race([
-        checkpoints.captureTurn(input.botId, checkpoint.cwd, checkpoint.hash, turnKey(input.threadId, input.turnId), controller.signal),
+        checkpoint.workspaceId
+          ? (worktreeTurns ? worktreeTurns.keep(checkpoint.workspaceId, checkpoint.hash, turnKey(input.threadId, input.turnId)).catch(() => null) : Promise.resolve(null))
+          : checkpoints.captureTurn(input.botId, checkpoint.cwd, checkpoint.hash, turnKey(input.threadId, input.turnId), controller.signal),
         new Promise<null>(resolve => { timer = setTimeout(() => { controller.abort(); resolve(null); }, 3_000); }),
       ]);
     } finally {
       clearTimeout(timer!);
     }
     if (!kept) return;
-    await turnChanges.record(input.threadId, { turnId: input.turnId, botId: input.botId, cwd: checkpoint.cwd, before: kept.before, after: kept.after, at, files: kept.files });
+    await turnChanges.record(input.threadId, { turnId: input.turnId, botId: input.botId, cwd: checkpoint.cwd, before: kept.before, after: kept.after, at, files: kept.files,
+      ...(checkpoint.workspaceId ? { workspaceId: checkpoint.workspaceId } : {}) });
     if (kept.files.length) liveFrames.turnChanges({ kind: "turn.changes", threadId: input.threadId, turnId: input.turnId, files: turnFileChanges(kept.files) });
     const files = {
       changed: kept.files.filter(file => file.status === "changed").map(file => file.path),
@@ -9049,7 +9060,8 @@ async function localVmInventoryPayload() {
 }
 
 // The Changes tab (SV-04): turns kept in a project folder's shadow repo.
-const turnChanges = createTurnChanges({ dir: join(DATA_DIR, "turn-changes"), dropTurn: checkpoints.dropTurn });
+const turnChanges = createTurnChanges({ dir: join(DATA_DIR, "turn-changes"),
+  dropTurn: (botId, cwd, key, workspaceId) => workspaceId ? (worktreeTurnsOf()?.drop(workspaceId, key) ?? Promise.resolve()) : checkpoints.dropTurn(botId, cwd, key) });
 store.onChange((change) => {
   if (change.type === "thread.deleted") void turnChanges.dropThread(change.threadId);
 });
@@ -9080,9 +9092,11 @@ ROUTES.push(createTurnChangesRoutes({
     return { tracked: true, folder: project.folder };
   },
   turns: turnChanges,
-  diff: (turn, path) => checkpoints.turnFileDiff(turn.botId, turn.cwd, turn, path),
-  check: (turn, paths) => checkpoints.checkTurnFiles(turn.botId, turn.cwd, turn, paths),
-  restore: (turn, path) => checkpoints.restoreTurnFile(turn.botId, turn.cwd, turn, path),
+  // SV-04b: a workspace turn's ends are in the workspace's own repository.
+  diff: (turn, path) => turn.workspaceId ? (worktreeTurnsOf()?.diff(turn.workspaceId, turn, path) ?? Promise.resolve(null)) : checkpoints.turnFileDiff(turn.botId, turn.cwd, turn, path),
+  check: (turn, paths) => turn.workspaceId ? (worktreeTurnsOf()?.check(turn.workspaceId, turn, paths) ?? Promise.resolve(null)) : checkpoints.checkTurnFiles(turn.botId, turn.cwd, turn, paths),
+  restore: (turn, path) => turn.workspaceId ? (worktreeTurnsOf()?.restore(turn.workspaceId, turn, path) ?? Promise.resolve({ status: "unavailable" as const, reason: "the routing spine is off" }))
+    : checkpoints.restoreTurnFile(turn.botId, turn.cwd, turn, path),
   logUndo: (threadId, turn, paths) => {
     const bot = store.bot(turn.botId);
     const what = paths.length === 1 ? paths[0]! : `${paths.length} files`;
@@ -9146,6 +9160,8 @@ const terminalSessions = createTerminalSessions<AdminActor>({
     });
   },
 });
+// SV-05: agents' commands per folder, for the terminal's shared history.
+const terminalHistory = createTerminalHistory();
 const terminal = createTerminalRoutes<AdminActor>({
   enabled: () => !HOSTED_WORKSPACE && !CLOUD_HOME && LOOPBACK.trust === "owner",
   desktopManaged: DESKTOP_MANAGED,
@@ -9156,6 +9172,19 @@ const terminal = createTerminalRoutes<AdminActor>({
   checkFolder: (folder) => checkTerminalFolder(folder),
   pty: terminalPtyModule,
   shell: () => terminalShell(process.env, process.platform),
+  // SV-05: in a workspace, the shell carries the component's commit identity.
+  shellFor: (folder) => {
+    const shell = terminalShell(process.env, process.platform);
+    const workspaceId = workspaceAtFolder(folder);
+    const spine = currentRoutingSpine();
+    return workspaceId && spine ? { ...shell, env: spine.gitKind.processEnv(workspaceId, shell.env) as Record<string, string> } : shell;
+  },
+  workspace: (folder) => {
+    const workspaceId = workspaceAtFolder(folder);
+    const spine = currentRoutingSpine();
+    return workspaceId && spine ? terminalWorkspace(spine, workspaceId) : null;
+  },
+  history: (folder) => terminalHistory.list(folder),
   sessions: terminalSessions,
   actor: (auth, req) => adminActorFor(auth, req),
   log: (line) => console.warn(line),
@@ -9194,6 +9223,11 @@ const liveFrames = createLiveFrames({ broadcast, store, botFor: (threadId) => st
   modeFor: (botId, threadId) => { const bot = botForThread(botId, threadId); return bot ? approvalModeFor(bot) : undefined; },
   onToolEvent: (botId, threadId, event) => {
     if (event.type === "file_saved" && event.status === "done") void fileShares.captureSavedFile(threadId, botId, event);
+    // SV-05: an agent's finished command joins its folder's terminal history.
+    if (event.type === "command" && event.status !== "running") {
+      const project = threadProjectFolder(threadId);
+      if (project && typeof project === "object") terminalHistory.record(project.folder, botId, threadId, event);
+    }
   } });
 ROUTES.push(createRoomApprovalRoutes({
   group: (groupId) => store.group(groupId),
@@ -13638,7 +13672,19 @@ async function startTurn(
       // the engine cannot edit the project until the snapshot has settled.
       // snapshot() absorbs failures, so checkpointing may delay but never fail
       // a turn.
-      if (checkpointCwd) {
+      const turnWorkspace = checkpointCwd ? workspaceAtFolder(checkpointCwd) : null;
+      const worktreeTurns = turnWorkspace ? worktreeTurnsOf() : null;
+      if (checkpointCwd && turnWorkspace && worktreeTurns) {
+        // SV-04b: the worktree's whole state, in its own repository. A
+        // failure leaves the turn without Undo, never without its run.
+        const before = await worktreeTurns.start(turnWorkspace).catch((error: unknown) => {
+          console.error(`[workspaces] no turn checkpoint in workspace ${turnWorkspace}: ${error instanceof Error ? error.message : String(error)}`);
+          return null;
+        });
+        if (!directTurnClaimIsCurrent(bot.id, dispatchClaimId, threadId)) throw new DirectTurnSetupCancelled("turn stopped during checkpoint");
+        forgetTurnCheckpoint(threadId);
+        if (before) turnCheckpoints.set(threadId, { botId: bot.id, cwd: checkpointCwd, hash: before, pin: dispatchClaimId, workspaceId: turnWorkspace });
+      } else if (checkpointCwd) {
         // Pinned by this dispatch: a sibling thread's snapshot in the same
         // folder must not reclaim this turn's "before" state while it runs.
         const before = await checkpoints.snapshot(bot.id, checkpointCwd, `turn ${threadId.slice(0, 8)}`, undefined, { pin: dispatchClaimId });

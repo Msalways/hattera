@@ -114,6 +114,11 @@ export interface GitKind {
   integration(projectId: string, componentId: string): Promise<Workspace>;
   /** The worktree's HEAD commit now. */
   head(workspaceId: string): Promise<string>;
+  /** A commit of the worktree's whole state now (untracked files too),
+   * through a temporary index, on no ref (SV-04b keeps it under a turn ref). */
+  snapshot(workspaceId: string, message: string): Promise<string>;
+  /** The worktree's folder and its own git dir. */
+  gitDirsOf(workspaceId: string): { path: string; admin: string; gitDir: string };
   /** Removes a clean, merged workspace; otherwise marks it kept with the
    * reason. Never forces. With `keepBranch` (the owner's OK for a stale,
    * unmerged workspace, P2-21) only the worktree goes: the branch and an
@@ -422,6 +427,21 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       }
       workspaces.setHead(workspace.id, baseSha);
       return workspaces.setState(workspace.id, "ready");
+    },
+    snapshot(workspaceId, message) {
+      return queue(workspaceId, async () => {
+        const located = locate(workspaceId);
+        const identity = identityOf(located.component, "A turn checkpoint");
+        return withFullIndex(located, async (options, admin) => {
+          const tree = (await runGit(admin, ["write-tree"], options)).trim();
+          const head = (await runGit(admin, ["rev-parse", "HEAD"], options)).trim();
+          return (await runGit(admin, ["commit-tree", tree, "-p", head, "-m", message], { ...options, identity })).trim();
+        });
+      });
+    },
+    gitDirsOf(workspaceId) {
+      const located = locate(workspaceId);
+      return { path: located.path, admin: worktreeAdminDir(located.path), gitDir: located.gitDir };
     },
     async head(workspaceId) {
       const located = locate(workspaceId);
