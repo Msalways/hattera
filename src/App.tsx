@@ -24,6 +24,7 @@ import {
 import { RightPanel } from "@/components/right-panel/RightPanel";
 import { isTerminalToggleShortcut, panelTabForShortcut, terminalToggle, threadPanelMode } from "@/lib/right-panel";
 import { ThreadChangesContext, useThreadChanges } from "@/state/changes";
+import { useChatShells } from "@/lib/terminal-shells";
 import { WorkspaceBackupRecovery } from "@/components/WorkspaceBackupSettings";
 import { UpdateBanner } from "@/components/UpdateBanner";
 import { AppNotices } from "@/components/AppNotices";
@@ -130,6 +131,9 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   // and Cmd Shift 5 are Code mode's).
   const besideBot = Boolean(bot) && !group && state.activeView === "chat";
   const threadChanges = useThreadChanges(besideBot && bot ? bot.threadId : null);
+  // A chat's Terminal shell lives while the chat stays open here; opening
+  // another chat or a room ends it (src/lib/terminal-shells.ts).
+  useChatShells(bot?.threadId ?? null);
   const panelMode = threadPanelMode(threadChanges.state.status === "ready" ? threadChanges.state.changes : null);
   const workMode = useWorkMode();
   // A side panel beside the full sidebar leaves the default 1100px window a

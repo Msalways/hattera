@@ -1,8 +1,10 @@
 // The Terminal tab's live shells: at most a few at once, one per thread for
 // each owner, each ended with its whole process group.
 //
-// A session ends when its socket closes (the tab or panel closed, the page
-// went away), when the same owner opens the thread's terminal again (the
+// A session ends when its socket closes. The app keeps the socket while the
+// chat stays open (src/lib/terminal-shells.ts), so that is when the chat
+// closes or the page goes away, not when the Terminal tab or the panel is
+// hidden. It also ends when the same owner opens the thread's terminal again (the
 // older one is replaced, never shared), when its owner signs out or is
 // revoked, when it sat with no input and no output for the idle window, when
 // the server shuts down, or when the shell exits on its own.

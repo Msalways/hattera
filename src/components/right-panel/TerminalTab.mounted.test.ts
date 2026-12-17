@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 // K4: the Terminal tab. It asks for a ticket for its own thread, opens the
 // socket with it, draws the shell's bytes, sends keystrokes and size, shows
-// why it ended or was refused, closes the socket when it goes, and puts only
+// why it ended or was refused, keeps the shell while its chat stays open
+// (the tab going away only hides it), ends it when the chat closes, and puts only
 // a selection into the message box, and only on "Send to chat". The terminal
 // emulator, fetch and WebSocket are substituted: no server, no shell.
 import { act, createElement } from "react";
@@ -73,6 +74,7 @@ class FakeSocket {
 }
 
 const { TerminalTab } = await import("./TerminalTab");
+const { endShellsExcept, useChatShells } = await import("@/lib/terminal-shells");
 // The terminal is a Code mode tab (UI-21).
 const { setWorkMode } = await import("@/lib/work-mode");
 
@@ -121,7 +123,7 @@ beforeEach(() => {
   document.body.append(host);
   root = createRoot(host);
 });
-afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
+afterEach(() => { act(() => root.unmount()); endShellsExcept(null); host.remove(); vi.unstubAllGlobals(); });
 
 const ticket = () => new Response(JSON.stringify({ ticket: "tkt", folder: "/work/shop", socketPath: "/api/terminal/socket" }));
 
@@ -183,11 +185,46 @@ describe("the Terminal tab", () => {
     expect(FakeSocket.all).toHaveLength(0);
   });
 
-  it("closes the socket, which ends the shell, when the tab goes away", async () => {
+  it("keeps the shell when the tab goes away, and shows the same one when it comes back", async () => {
     const { socket, term } = await mountOpen();
+    act(() => socket.bytes("$ pnpm dev\r\n"));
+    // Another tab, the panel closed, or Show the fix opening Changes.
     act(() => root.render(createElement("div")));
+    expect(socket.closedWith).toBeUndefined();
+    expect(term.disposed).toBe(false);
+    // The shell runs on and its output lands on the hidden screen.
+    act(() => socket.bytes("ready on :5173\r\n"));
+    expect(term.written.map((chunk) => new TextDecoder().decode(chunk as Uint8Array))).toEqual(["$ pnpm dev\r\n", "ready on :5173\r\n"]);
+    render();
+    await settle();
+    expect(calls("/terminal/ticket")).toHaveLength(1);
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(terms).toHaveLength(1);
+    expect(host.querySelector("[data-terminal-folder]")!.textContent).toBe("/work/shop");
+    expect(host.querySelector("[data-terminal-screen]")!.childElementCount).toBe(1);
+    term.data!("q");
+    expect(JSON.parse(socket.sent.at(-1)!)).toEqual({ type: "input", data: "q" });
+  });
+
+  it("ends the shell when its chat closes, even with the tab hidden", async () => {
+    // The app keeps the open chat's shells (App.tsx); the tab is shown or not.
+    function Chat({ open, tab }: { open: string | null; tab: boolean }) {
+      useChatShells(open);
+      return tab ? createElement(TerminalTab, { bot }) : createElement("div");
+    }
+    const value = { state: { ...initialState, bots: [bot, builder] }, dispatch } as unknown as ReturnType<typeof useStore>;
+    const show = (open: string | null, tab: boolean) =>
+      act(() => root.render(createElement(BotEditorStore, { value, children: createElement(ThreadChangesContext.Provider, { value: null }, createElement(Chat, { open, tab })) })));
+    serve();
+    show("t1", true);
+    await settle();
+    const socket = FakeSocket.all[0]!;
+    socket.open();
+    show("t1", false);
+    expect(socket.closedWith).toBeUndefined();
+    show("t-builder", false);
     expect(socket.closedWith).toBe(1000);
-    expect(term.disposed).toBe(true);
+    expect(terms[0]!.disposed).toBe(true);
   });
 
   it("puts only the selection into the message box, and only on Send to chat", async () => {
