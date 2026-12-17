@@ -21,6 +21,9 @@ export interface ProjectRoutesDeps {
   hdb(): { db: DatabaseSync } | null;
   /** The request carries a bot's turn capability. */
   fromBot(req: IncomingMessage): boolean;
+  /** Where this machine's workspaces live (server/workspaces/root.ts),
+   * while the routing spine runs. */
+  workspaceRoot(): string | null;
 }
 
 const SPINE_OFF = "Projects live in hattera.db, which opens with the routing spine. Turn on features.routingSpine in config.json and restart Hattera to use them.";
@@ -73,7 +76,7 @@ export function createProjectRoutes(deps: ProjectRoutesDeps): RouteHandler {
     const hdb = deps.hdb();
     if (!hdb) return json(res, 409, { error: SPINE_OFF });
     const store: ProjectStore = createProjectStore(hdb);
-    const list = (): ProjectsResponse => ({ projects: store.list() });
+    const list = (): ProjectsResponse => ({ projects: store.list(), workspaceRoot: deps.workspaceRoot() });
     try {
       if (path === ROOT && method === "GET") return json(res, 200, list());
       if (path === ROOT && method === "POST") {

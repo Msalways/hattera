@@ -1,8 +1,13 @@
 // P2-17: the Settings register form sends a one-component project, with the
-// identity only when both its fields are filled.
-import { describe, expect, it } from "vitest";
+// identity only when both its fields are filled. P2-22: each check
+// command's time limit is edited in minutes and sent back as the whole
+// command list; the card names this machine's workspace root.
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
 
-import { draftToProject } from "./ProjectsSettings";
+import type { ProjectView } from "../../shared/projects";
+import { commandsWithTimeLimit, draftToProject, parseTimeLimit, ProjectRow, WorkspaceRootLine } from "./ProjectsSettings";
 
 const draft = { name: " hattera ", path: " /work/hattera ", gitDirName: ".pgit", defaultBranch: "main", integrationBranch: "", commitName: "", commitEmail: "" };
 
@@ -16,5 +21,43 @@ describe("ProjectsSettings register form (P2-17)", () => {
     expect(draftToProject({ ...draft, commitName: "Owner", commitEmail: "owner@example.invalid", integrationBranch: "v2/integration" }).components[0]).toMatchObject({
       integrationBranch: "v2/integration", commitIdentity: { name: "Owner", email: "owner@example.invalid" },
     });
+  });
+});
+
+const commands = [
+  { kind: "test" as const, cmd: ["pnpm", "test"], cwdRel: "" },
+  { kind: "typecheck" as const, cmd: ["pnpm", "exec", "tsc", "-b"], cwdRel: "", timeoutMs: 20 * 60_000 },
+];
+const project: ProjectView = {
+  id: "01J00000000000000000000000", name: "hattera", createdAt: 1,
+  components: [{ componentId: "app", gitDirName: ".pgit", defaultBranch: "main", integrationBranch: null, commands, commitIdentity: null, path: "/work/hattera", createdAt: 1, updatedAt: 1 }],
+};
+
+describe("run_checks time limits in Settings (P2-22)", () => {
+  it("reads whole minutes in bounds, empty as the default, and refuses the rest", () => {
+    expect(parseTimeLimit("")).toBeNull();
+    expect(parseTimeLimit(" 15 ")).toBe(15 * 60_000);
+    expect(parseTimeLimit("1")).toBe(60_000);
+    expect(parseTimeLimit("120")).toBe(120 * 60_000);
+    for (const bad of ["0", "121", "2.5", "-3", "ten"]) expect(parseTimeLimit(bad)).toBeUndefined();
+  });
+
+  it("changes one command's limit and keeps the others as they are", () => {
+    expect(commandsWithTimeLimit(commands, 0, 5 * 60_000)).toEqual([{ ...commands[0], timeoutMs: 5 * 60_000 }, commands[1]]);
+    expect(commandsWithTimeLimit(commands, 1, null)).toEqual([commands[0], { kind: "typecheck", cmd: ["pnpm", "exec", "tsc", "-b"], cwdRel: "" }]);
+  });
+
+  it("shows each command with its limit field, the default as placeholder", () => {
+    const html = renderToStaticMarkup(createElement(ProjectRow, { project, busy: false, onRemove: vi.fn(), onCommands: vi.fn() }));
+    expect(html).toContain('aria-label="Time limit for test, in minutes"');
+    expect(html).toContain('value="20"');
+    expect(html).toContain('placeholder="10"');
+    expect(html).toContain("Empty means 10 minutes.");
+    expect(html).toContain("test: pnpm test");
+  });
+
+  it("names the workspace root when the server gives one", () => {
+    expect(renderToStaticMarkup(createElement(WorkspaceRootLine, { root: "/data/wt" }))).toContain("/data/wt");
+    expect(renderToStaticMarkup(createElement(WorkspaceRootLine, { root: null }))).toBe("");
   });
 });

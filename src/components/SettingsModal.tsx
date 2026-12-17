@@ -40,6 +40,8 @@ import { shortcutLabel } from "./ShortcutHint";
 import { UsageSection } from "./UsageSection";
 import { PrivateNetworkSettings } from "./PrivateNetworkSettings";
 import { LocalRuntimeSettings } from "./LocalRuntimeSettings";
+import { KeepAwakeRow } from "./KeepAwakeRow";
+import { AlwaysAllowedSettings } from "./AlwaysAllowedSettings";
 import { SkillsSection } from "./SkillsSection";
 import { LicenseExpiryBanner } from "./LicenseExpiryBanner";
 import { WorkspacesSection, workspacesAvailable } from "./WorkspacesSection";
@@ -1039,6 +1041,7 @@ export function SettingsModal() {
       // the shared skills library exists only where features.skillsLibrary is on
       case "skills": return skillsLibraryEnabled(state.config) ? <SkillsSection /> : null;
       case "approveForMe": return <ApproveForMeEverywhere />;
+      case "alwaysAllowed": return <AlwaysAllowedSettings />;
       case "activity": return <ActivitySection />;
       case "remoteClient": return <RemoteComputerSection />;
       case "privateNetwork": return <PrivateNetworkSettings />;
@@ -1088,6 +1091,8 @@ export function SettingsModal() {
           </Card>
         );
       case "routinesInConversation": return <RoutinesInConversationRow />;
+      // Runs exist only while the routing spine runs.
+      case "keepAwake": return routingSpineRunning(state.config) ? <KeepAwakeRow /> : null;
       case "localRuntime": return <LocalRuntimeSettings />;
       case "replayTour": return <ReplayTourRow />;
       case "decisionModel": return <DecisionModelSettings />;

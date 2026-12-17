@@ -144,7 +144,11 @@ export interface ConfigStatus {
   /** UI language override; "" (or absent) follows the system language. */
   language?: string;
   /** Opt-in flags. Absent means off. */
-  features?: { skillAuthoring: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; routingSpineFailed?: boolean; autoRecall?: boolean; routinesInConversation?: boolean };
+  features?: { skillAuthoring: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; routingSpineFailed?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; keepAwakeWhileRunning?: boolean };
+  /** Keep-awake while runs are active (P2-14): what holds the machine
+   * awake here (the desktop app or a built-in helper), or null when nothing
+   * can, so the switch is not available here. */
+  keepAwake?: { helper: string | null };
   /** First-run progress: whether the welcome tour was finished and which
    * one-time hints were dismissed. Server-owned so it follows the workspace. */
   onboarding?: OnboardingStatus;
@@ -226,7 +230,7 @@ export interface ConfigPatchRequest {
   mcp?: { callTimeoutMinutes?: number };
   threads?: { maxConcurrentPerBot?: number; eventLogMaxBytes?: number | null; eventLogRetentionDays?: number | null };
   localVm?: { mode?: "shared" | "per-bot" | "pool"; maxInstances?: number; idleTimeoutMinutes?: number };
-  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean };
+  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; keepAwakeWhileRunning?: boolean };
   onboarding?: { completedAt?: string; version?: number; outcome?: OnboardingOutcome; reelSeen?: boolean; hintsSeen?: string[] };
   browserProfiles?: Array<{ id: string; name: string }>;
   /** Not a section: the profiles this window last saw, so a save made on a
@@ -243,6 +247,7 @@ export const CONFIG_SECTIONS: { readonly [K in keyof Required<ConfigStatus>]: tr
   composio: true, box: true, vps: true, rooms: true, mcp: true, newBots: true, threads: true, automaticRecovery: true,
   localVm: true, opencodeGo: true, tts: true, decider: true, live: true, imageGen: true, profile: true, language: true,
   features: true, onboarding: true, browserEngine: true, browserProfiles: true, managedPolicy: true, cloudHome: true,
+  keepAwake: true,
 };
 
 const configured = z.object({ configured: z.boolean() });
@@ -260,6 +265,7 @@ export const configStatusSchema = z.object({
   profile: z.object({ name: z.string(), email: z.string(), aboutMe: z.string().optional() }).optional(),
   language: z.string().optional(),
   features: z.object({ skillAuthoring: z.boolean() }).optional(),
+  keepAwake: z.object({ helper: z.string().nullable() }).optional(),
   onboarding: z.object({ completedAt: z.string(), version: z.number(), reelSeen: z.boolean(), hintsSeen: z.array(z.string()) }).optional(),
   signIn: z.object({ admins: z.array(z.string()), members: z.array(z.string()) }).optional(),
   newBots: z.object({ effort: z.enum(EFFORT_LEVELS).optional() }).optional(),

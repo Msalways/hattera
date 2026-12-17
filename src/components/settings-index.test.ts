@@ -76,6 +76,14 @@ const OLD_SETTINGS: Array<{ was: AppSettingsSection; name: string; row: SettingR
   { was: "experimental", name: "Experimental features", row: "experimental", home: "experimental" },
 ];
 
+/** Settings added after the six groups: no old home, but each still needs
+ * its page and must be found by its name. */
+const NEW_SETTINGS: Array<{ name: string; row: SettingRowId; home: AppSettingsSection }> = [
+  { name: "Keep awake while runs are active", row: "keepAwake", home: "advanced" },
+  { name: "Always allowed", row: "alwaysAllowed", home: "permissions" },
+  { name: "allowed commands", row: "alwaysAllowed", home: "permissions" },
+];
+
 describe("settings in six groups (UI-50)", () => {
   it("draws the six groups in order, each with at least one page", () => {
     expect(SETTINGS_GROUPS.map((group) => group.id)).toEqual(["you", "bots", "safety", "connect", "appearance", "advanced"]);
@@ -97,8 +105,13 @@ describe("settings in six groups (UI-50)", () => {
     expect(searchSettings(name.toUpperCase())).toContain(home);
   });
 
-  it("leaves no row out of the old map, so a new row must say where it came from", () => {
-    const mapped = new Set(OLD_SETTINGS.map((entry) => entry.row));
+  it.each(NEW_SETTINGS)("$name (new) lives on $home and is found by search", ({ name, row, home }) => {
+    expect(SETTING_ROWS.find((entry) => entry.id === row)?.section).toBe(home);
+    expect(searchSettings(name)).toContain(home);
+  });
+
+  it("leaves no row out of the old or new map, so a new row must say where it came from", () => {
+    const mapped = new Set([...OLD_SETTINGS, ...NEW_SETTINGS].map((entry) => entry.row));
     expect(SETTING_ROWS.filter((row) => !mapped.has(row.id)).map((row) => row.id)).toEqual([]);
   });
 
@@ -111,7 +124,7 @@ describe("settings in six groups (UI-50)", () => {
     const home = (id: SettingRowId) => SECTIONS.find((entry) => entry.id === SETTING_ROWS.find((row) => row.id === id)?.section)?.group;
     expect(["profile", "language", "sendKey", "usage", "workspaceBackup"].map((id) => home(id as SettingRowId))).toEqual(["you", "you", "you", "you", "you"]);
     expect(["engines", "providerKeys", "routing", "backupModel", "newBotDefaults"].map((id) => home(id as SettingRowId))).toEqual(["bots", "bots", "bots", "bots", "bots"]);
-    expect(["approveForMe", "activity"].map((id) => home(id as SettingRowId))).toEqual(["safety", "safety"]);
+    expect(["approveForMe", "alwaysAllowed", "activity"].map((id) => home(id as SettingRowId))).toEqual(["safety", "safety", "safety"]);
     expect(["phone", "serverPairing", "desktopWorkspaces", "builtInBrowser", "apps"].map((id) => home(id as SettingRowId))).toEqual(["connect", "connect", "connect", "connect", "connect"]);
     expect(["skin", "font", "sidebarDensity", "notificationSounds"].map((id) => home(id as SettingRowId))).toEqual(["appearance", "appearance", "appearance", "appearance"]);
     expect(["diagnostics", "threadConcurrency", "mcpCalls", "threadCleanup", "decisionModel", "experimental", "replayTour"].map((id) => home(id as SettingRowId)))

@@ -146,6 +146,9 @@ export interface RoutingSpine {
   readonly gitKind: GitKind;
   /** The workspace janitor and boot reconcile (P2-21). */
   readonly janitor: Janitor;
+  /** This machine's workspace root (root.ts), shown to the owner in
+   * Settings, Projects. */
+  readonly workspaceRoot: string;
   /** Evidence blobs (P2-22): full command output, content-addressed. */
   readonly blobs: BlobStore;
   /** run_checks (P2-22): the project's own commands in a workspace, with
@@ -254,7 +257,7 @@ export function startRoutingSpine(options: {
     // carries the component's commit identity, never the machine's global
     // one; also its children (a shell, git), which inherit the variables.
     setCliWorkspaceEnv((cwd, env) => workspaceProcessEnv(workspaces, gitKind, root, cwd, env));
-    const workspaceLeases = { workspaces, projects, leases, gitKind, janitor, blobs, checks, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
+    const workspaceLeases = { workspaces, projects, leases, gitKind, janitor, workspaceRoot: root, blobs, checks, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now);
@@ -841,7 +844,7 @@ export function stopRoutingSpine(): void {
 }
 
 function createSpine(hdb: Hdb, runs: RunStore, queue: RunQueue, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, timers: TimerService, outbox: Outbox, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null,
-  workspaceLeases: Pick<RoutingSpine, "workspaces" | "projects" | "leases" | "gitKind" | "janitor" | "blobs" | "checks" | "onLeaseGranted">): RoutingSpine {
+  workspaceLeases: Pick<RoutingSpine, "workspaces" | "projects" | "leases" | "gitKind" | "janitor" | "workspaceRoot" | "blobs" | "checks" | "onLeaseGranted">): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.
