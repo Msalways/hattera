@@ -5,6 +5,7 @@ import { phoneSettingsAction, SidebarPhoneButton } from "../SidebarPhoneButton";
 import { SidebarAppsButton, SidebarFooterNav } from "../SidebarFooterNav";
 import { GlassBar } from "../GlassScrollFrame";
 import { SidebarProfileMenu } from "../SidebarProfileMenu";
+import { SidebarPlanLine } from "./SidebarPlanLine";
 import { UpdateIndicator } from "../UpdateIndicator";
 import { LiveCallPill } from "../LiveCallPill";
 import type { SidebarController } from "./useSidebarController";
@@ -50,12 +51,16 @@ export function renderSidebarFooter(s: SidebarController) {
         // of the profile row's rounded hover pill, and the two hover states
         // read as one crowded block rather than two rows. Apps sits at the
         // end of the profile row.
-        <div className="flex items-center gap-1 not-first:mt-3">
-          <div className="min-w-0 flex-1">
-            <SidebarProfileMenu />
+        <div className="not-first:mt-3">
+          <div className="flex items-center gap-1">
+            <div className="min-w-0 flex-1">
+              <SidebarProfileMenu />
+            </div>
+            <UpdateIndicator />
+            <SidebarAppsButton />
           </div>
-          <UpdateIndicator />
-          <SidebarAppsButton />
+          {/* UI-55: You, and the plan's use this week */}
+          <SidebarPlanLine />
         </div>
       )}
     </div>
