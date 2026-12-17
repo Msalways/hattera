@@ -148,7 +148,18 @@ try {
   await pages[2]!.click(bobCheckbox);
   await pages[2]!.click(`${execution} details form > label:last-of-type input`);
   await pages[2]!.button("Share selected bot", execution);
-  await pages[2]!.wait(() => pages[2]!.evaluate(`document.querySelector('${execution} details')?.innerText.includes('Revoke execution access')`), "owner grant saved");
+  try {
+    await pages[2]!.wait(() => pages[2]!.evaluate(`document.querySelector('${execution} details')?.innerText.includes('Revoke execution access')`), "owner grant saved");
+  } catch (error) {
+    // Seen about once in fourteen runs, on several OSes: the form stayed open
+    // with no alert and no grant. Say whether the server holds the grant (the
+    // UI missed it) or not (the submit or its request never landed).
+    const shared = (await fixture.api(2, "/api/collaboration")).groups.find((value: { localGroupId: string }) => value.localGroupId === groups[2]!.id);
+    const serverGrants = shared ? (await fixture.api(2, `/api/collaboration/${shared.groupId}/execution`)).grants : null;
+    const form = await pages[2]!.evaluate(`(() => { const share=document.querySelector('${execution} [data-execution-share]'); const form=share?.querySelector('form'); const submit=form?.querySelector('button[type=submit]');
+      return { shareOpen: share?.open, submitDisabled: submit?.disabled, bot: form?.querySelector('select')?.value, checked: Array.from(form?.querySelectorAll('input[type=checkbox]') ?? []).map(item=>item.checked), alert: document.querySelector('${execution} [role=alert]')?.textContent ?? null }; })()`);
+    throw new Error(`${error instanceof Error ? error.message : String(error)}\nServer grants: ${JSON.stringify(serverGrants)}\nShare form: ${JSON.stringify(form)}`, { cause: error });
+  }
   checks.push("explicit-per-person-provider-grant-ui");
   await pages[1]!.send("Page.bringToFront");
   const choice = await pages[1]!.wait(() => pages[1]!.evaluate(`Array.from(document.querySelectorAll('${execution} select[aria-label="Run with"] option')).find(option=>option.textContent.includes('Chris shared account')&&!option.disabled)?.value`), "qualified remote target", 40_000);
