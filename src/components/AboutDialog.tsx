@@ -57,7 +57,7 @@ export function AboutDialog({ open, onClose }: { open: boolean; onClose: () => v
           {platform ? ` · ${platform}` : ""}
         </p>
         <p className="mt-3 text-[13px] leading-relaxed text-ink-secondary">
-          {browser ? "Your self-hosted agent workspace. Based on OpenMausBot and Apache 2.0 licensed." : "An open-source desktop home for your agents. Apache 2.0 licensed."}
+          {browser ? "Your self-hosted home for agents. Based on OpenMausBot and Apache 2.0 licensed." : "An open-source desktop home for your agents. Apache 2.0 licensed."}
         </p>
         <div className="mt-4 flex flex-wrap justify-center gap-x-4 gap-y-1.5 text-[13px]">
           <AboutLink href={browser ? HATTERA_REPOSITORY : APP_REPOSITORY} label="GitHub" />

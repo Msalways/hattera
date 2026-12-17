@@ -46,7 +46,7 @@ function setUp() {
 describe("workspace notices in Needs you (P2-21)", () => {
   it("a delivered notice is one owner item linking to workspace cleanup, and a teammate never sees it", () => {
     const { outbox, needsYou, notify } = setUp();
-    notify("missing:ws-1", { topic: "missing", workspaceId: "ws-1", message: "Workspace v2/x (p/app) is missing on disk; it is marked failed." });
+    notify("missing:ws-1", { topic: "missing", workspaceId: "ws-1", message: "The own folder of v2/x (p/app) is missing on disk; it is marked failed." });
     // The same key again is the same notice.
     notify("missing:ws-1", { topic: "missing", workspaceId: "ws-1", message: "again" });
     expect(needsYou.list()).toEqual([]);
@@ -54,7 +54,7 @@ describe("workspace notices in Needs you (P2-21)", () => {
     const [item] = needsYou.list();
     expect(item).toMatchObject({
       kind: "workspace_notice", where: null, blocking: false, mode: "code", read: "new", link: "/?settings=routing#routing-workspaces",
-      workspace: { topic: "missing", workspaceId: "ws-1", message: "Workspace v2/x (p/app) is missing on disk; it is marked failed." },
+      workspace: { topic: "missing", workspaceId: "ws-1", message: "The own folder of v2/x (p/app) is missing on disk; it is marked failed." },
     });
     expect(item!.botId).toBeUndefined();
     expect(needsYouItemSchema.safeParse(item).success).toBe(true);
@@ -65,16 +65,16 @@ describe("workspace notices in Needs you (P2-21)", () => {
 
   it("leaves the list once seen, and after a week unseen", () => {
     const { outbox, needsYou, notify } = setUp();
-    notify("janitor:2026-12-16", { topic: "janitor", workspaceId: null, message: "3 workspaces can be removed." });
-    notify("janitor:2026-12-17", { topic: "janitor", workspaceId: null, message: "2 workspaces can be removed." });
+    notify("janitor:2026-12-16", { topic: "janitor", workspaceId: null, message: "3 own folders can be removed." });
+    notify("janitor:2026-12-17", { topic: "janitor", workspaceId: null, message: "2 own folders can be removed." });
     outbox.deliverAll();
     const seen = needsYou.list().find((listed) => "workspace" in listed && listed.workspace.message.startsWith("3"));
     needsYou.setRead([seen!.id], "seen");
-    expect(needsYou.list().map((listed) => ("workspace" in listed ? listed.workspace.message : null))).toEqual(["2 workspaces can be removed."]);
+    expect(needsYou.list().map((listed) => ("workspace" in listed ? listed.workspace.message : null))).toEqual(["2 own folders can be removed."]);
     clock += (WORKSPACE_NOTICE_DAYS + 1) * 24 * 60 * 60 * 1000;
-    notify("janitor:2026-12-25", { topic: "janitor", workspaceId: null, message: "1 workspace can be removed." });
+    notify("janitor:2026-12-25", { topic: "janitor", workspaceId: null, message: "1 own folder can be removed." });
     outbox.deliverAll();
-    expect(needsYou.list().map((listed) => ("workspace" in listed ? listed.workspace.message : null))).toEqual(["1 workspace can be removed."]);
+    expect(needsYou.list().map((listed) => ("workspace" in listed ? listed.workspace.message : null))).toEqual(["1 own folder can be removed."]);
     needsYou.dispose();
   });
 });

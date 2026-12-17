@@ -193,7 +193,7 @@ describe("daily upkeep (P2-21, P2-22)", () => {
     await janitorNotice({ janitor, outbox, now });
     const rows = hdb.db.prepare("SELECT key, payload_json FROM outbox WHERE kind = 'notify_owner'").all() as { key: string; payload_json: string }[];
     expect(rows).toHaveLength(1);
-    expect(JSON.parse(rows[0]!.payload_json)).toMatchObject({ topic: "janitor", message: "2 merged workspaces can be removed; 1 unmerged workspace is stale. Open workspace cleanup to review them." });
+    expect(JSON.parse(rows[0]!.payload_json)).toMatchObject({ topic: "janitor", message: "2 merged own folders can be removed; 1 unmerged own folder is stale. Open Folder cleanup to review them." });
     expect(await janitorNotice({ janitor: { report: async () => ({ staleDays: 7, entries: [] }) }, outbox, now })).toEqual({ remove: 0, stale: 0 });
   });
 

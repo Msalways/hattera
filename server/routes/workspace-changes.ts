@@ -82,7 +82,7 @@ export function createWorkspaceChangesRoutes(deps: WorkspaceChangesRouteDeps): R
     const match = ROUTE.exec(path);
     if (!match || method !== "GET") return PASS;
     res.setHeader("cache-control", "private, no-store");
-    if (deps.fromBot(req) || !auth.scopes.includes("admin")) return json(res, 403, { error: "Only the owner reads a workspace's changes." });
+    if (deps.fromBot(req) || !auth.scopes.includes("admin")) return json(res, 403, { error: "Only the owner reads the changes in a chat's own folder." });
     const threadId = match[1]!;
     const folder = deps.folder(threadId);
     const absent = (why: WorkspaceChangesAbsent) => json(res, 200, { absent: why });
@@ -90,7 +90,7 @@ export function createWorkspaceChangesRoutes(deps: WorkspaceChangesRouteDeps): R
     if (!spine) return match[2] ? json(res, 409, { error: "the routing spine is off" }) : absent("spine_off");
     const workspaceId = folder ? deps.workspaceAt(folder) : null;
     const workspace = workspaceId ? spine.workspaces.get(workspaceId) : null;
-    if (!workspace || GONE.has(workspace.state)) return match[2] ? json(res, 404, { error: "this chat works in no git workspace" }) : absent("no_workspace");
+    if (!workspace || GONE.has(workspace.state)) return match[2] ? json(res, 404, { error: "this chat has no own folder in git" }) : absent("no_workspace");
 
     if (match[2]) {
       const file = url.searchParams.get("path");
@@ -137,7 +137,7 @@ export function createWorkspaceChangesRoutes(deps: WorkspaceChangesRouteDeps): R
       };
       return json(res, 200, answer);
     } catch (error) {
-      return json(res, 500, { error: `could not read the workspace: ${error instanceof Error ? error.message : String(error)}` });
+      return json(res, 500, { error: `could not read the chat's own folder: ${error instanceof Error ? error.message : String(error)}` });
     }
   };
 }

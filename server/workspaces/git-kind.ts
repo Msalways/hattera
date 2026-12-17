@@ -457,7 +457,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       // A review checkout is read-only: its owner gets write access back so
       // git can take the files away (it is clean and on no branch).
       if (workspace.purpose === "review" && existsSync(path)) setTreeWritable(path, true);
-      if (workspaces.lease(workspaceId)) throw new WorkspaceError(409, `workspace ${workspaceId} has a writer; remove it after the lease is released`);
+      if (workspaces.lease(workspaceId)) throw new WorkspaceError(409, `folder ${workspaceId} is held by a writer; remove it after it is handed back`);
       const keep = (reason: string) => workspaces.setState(workspaceId, "kept", reason);
       if (!existsSync(path)) return keep("workspace folder is missing");
       const admin = worktreeAdminDir(path);

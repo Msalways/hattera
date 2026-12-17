@@ -196,7 +196,7 @@ export function createTerminalRoutes<Actor>(deps: TerminalRouteDeps<Actor>): { r
         return json(res, 200, answer);
       }
       if (method !== "POST") return json(res, 405, { error: "method not allowed" });
-      if (!workspace) return json(res, 409, { error: "this folder is not a workspace, so it has no writer lease" });
+      if (!workspace) return json(res, 409, { error: "this is not a builder's or chat's own folder, so nobody holds it to write" });
       try {
         const lease = action === "take-over" ? workspace.takeOver() : workspace.handBack();
         announce(lease);

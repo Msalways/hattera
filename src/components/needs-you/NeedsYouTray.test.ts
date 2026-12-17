@@ -317,15 +317,15 @@ describe("the tray", () => {
     expect(main(itemOf("run_failed")).textContent).toBe("Open");
   });
 
-  it("a workspace notice shows the server's line and opens Workspace cleanup in Model routing", async () => {
+  it("a folder notice shows the server's line and opens Folder cleanup in Model routing", async () => {
     const notice: NeedsYouItem = { id: "workspace:notice:7", kind: "workspace_notice", where: null,
-      workspace: { topic: "janitor", workspaceId: null, message: "2 workspaces can be removed." },
+      workspace: { topic: "janitor", workspaceId: null, message: "2 own folders can be removed." },
       link: "/?settings=routing#routing-workspaces", createdAt: NOW - 60_000, mode: "code", blocking: false, durable: true, read: "new" };
     await render([notice]);
     await openTray();
     const item = itemOf("workspace_notice");
-    expect(item.querySelector("[data-needs-you-chip]")!.textContent).toBe("Workspace");
-    expect(item.textContent).toContain("2 workspaces can be removed.");
+    expect(item.querySelector("[data-needs-you-chip]")!.textContent).toBe("Folder");
+    expect(item.textContent).toContain("2 own folders can be removed.");
     expect(main(item).textContent).toBe("Open in Settings");
     expect(button(item, "Dismiss")).toBeTruthy();
     await click(main(item));

@@ -285,7 +285,7 @@ export function createJanitor(deps: JanitorDeps): Janitor {
           }
           notify(`missing:${workspace.id}`, {
             topic: "missing", workspaceId: workspace.id,
-            message: `Workspace ${workspace.branch ?? workspace.id} (${workspace.projectId}/${workspace.componentId}) is missing on disk; it is marked failed${interrupted ? ` and run ${interrupted} was stopped` : ""}.`,
+            message: `The own folder of ${workspace.branch ?? workspace.id} (${workspace.projectId}/${workspace.componentId}) is missing on disk; it is marked failed${interrupted ? ` and run ${interrupted} was stopped` : ""}.`,
           });
           return { workspaceId: workspace.id, interruptedRunId: interrupted };
         }));

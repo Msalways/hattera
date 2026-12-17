@@ -519,7 +519,7 @@ describe("Model routing settings", () => {
     ]);
   });
 
-  it("shows restarts and workspaces (P2-25), and what those figures cannot see", () => {
+  it("shows restarts and folders (P2-25), and what those figures cannot see", () => {
     const figures = q("[data-report-durability]")!;
     const lines = [...figures.querySelectorAll("p")].map((line) => line.textContent);
     const m = (value: number) => `${value.toLocaleString()} min`;
@@ -528,8 +528,8 @@ describe("Model routing settings", () => {
       "Engine processes left by an earlier start: 2 stopped, 1 already gone.",
       `6 timers fired, 3 of them more than a minute late (median ${m(30)}, longest ${m(120)}).`,
       "6 deliveries after a change: 4 delivered (3 on the first try), 2 needed a retry, 2 not delivered yet.",
-      `4 waits for a workspace's writer lease: 2 granted (median wait ${m(30)}, longest ${m(40)}), 1 left the line, 1 still waiting.`,
-      "10 workspaces made. Now: 2 merged, 1 kept with uncommitted changes, 1 kept for another reason, 2 removed, 2 failed, 2 still open.",
+      `4 waits to write in a bot's own folder: 2 granted (median wait ${m(30)}, longest ${m(40)}), 1 left the line, 1 still waiting.`,
+      "10 folders made for builders and chats. Now: 2 merged, 1 kept with uncommitted changes, 1 kept for another reason, 2 removed, 2 failed, 2 still open.",
       "2 stops reached the work under them: 4 runs stopped, 3 of them through their parent.",
       "Checks run by Hattera: 4 of 7 passed (57.1%).",
     ]);

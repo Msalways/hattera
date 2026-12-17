@@ -27,7 +27,7 @@ export interface WorkspaceRoutesDeps {
 }
 
 const SPINE_OFF = "Workspaces live in hattera.db, which opens with the routing spine. Turn on features.routingSpine in config.json and restart Hattera to use them.";
-const OWNER_ONLY = "Only the owner can read workspaces and take or release their lease, from Settings or with an administrator session.";
+const OWNER_ONLY = "Only the owner can see builders' and chats' own folders and take over or hand back one, from Settings or with an administrator session.";
 const LIST = "/api/workspaces";
 const LEASE = /^\/api\/workspaces\/([0-9A-Z]{26})\/lease$/;
 const leaseAction = z.strictObject({ action: z.enum(["take", "release"]), reason: z.string().trim().max(500).optional() });

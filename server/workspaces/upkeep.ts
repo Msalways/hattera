@@ -43,10 +43,10 @@ export async function janitorNotice(deps: Pick<UpkeepDeps, "janitor" | "outbox" 
   const stale = entries.filter((entry) => entry.class === "stale").length;
   if (remove + stale === 0) return { remove, stale };
   const parts = [
-    ...(remove ? [`${remove} merged workspace${remove === 1 ? "" : "s"} can be removed`] : []),
-    ...(stale ? [`${stale} unmerged workspace${stale === 1 ? " is" : "s are"} stale`] : []),
+    ...(remove ? [`${remove} merged own folder${remove === 1 ? "" : "s"} can be removed`] : []),
+    ...(stale ? [`${stale} unmerged own folder${stale === 1 ? " is" : "s are"} stale`] : []),
   ];
-  outboxNotices(deps.outbox)(`janitor:${localDay(deps.now())}`, { topic: "janitor", workspaceId: null, message: `${parts.join("; ")}. Open workspace cleanup to review them.` });
+  outboxNotices(deps.outbox)(`janitor:${localDay(deps.now())}`, { topic: "janitor", workspaceId: null, message: `${parts.join("; ")}. Open Folder cleanup to review them.` });
   return { remove, stale };
 }
 
