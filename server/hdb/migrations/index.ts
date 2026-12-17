@@ -36,6 +36,9 @@ import { migration0052RetrievalReceipts } from "./0052_retrieval_receipts.ts";
 import { migration0053ScopeRecipes } from "./0053_scope_recipes.ts";
 import { migration0054SessionServed } from "./0054_session_served.ts";
 import { migration0057PrivacyDelete } from "./0057_privacy_delete.ts";
+import { migration0058RunVocabulary } from "./0058_run_vocabulary.ts";
+import { migration0059RunSegments } from "./0059_run_segments.ts";
+import { migration0060RunProcesses } from "./0060_run_processes.ts";
 import { migration0066RoleDefinitions } from "./0066_role_definitions.ts";
 import { migration0067Projects } from "./0067_projects.ts";
 import { migration0068Workspaces } from "./0068_workspaces.ts";
@@ -75,6 +78,9 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0053ScopeRecipes,
   migration0054SessionServed,
   migration0057PrivacyDelete,
+  migration0058RunVocabulary,
+  migration0059RunSegments,
+  migration0060RunProcesses,
   migration0066RoleDefinitions,
   migration0067Projects,
   migration0068Workspaces,

@@ -225,7 +225,7 @@ const runView: z.ZodType<RunView> = z.object({
   rootRunId: z.string(),
   parentRunId: nullable(z.string()),
   previousRunId: nullable(z.string()),
-  kind: z.enum(["delegation", "room_turn", "lead_turn"]),
+  kind: z.enum(["delegation", "room_turn", "lead_turn", "migration", "onboard", "knowledge", "integration"]),
   botId: nullable(z.string()),
   roleId: nullable(z.string()),
   requested: requestedModel,
@@ -247,7 +247,7 @@ const SPINE_OPERATIONS = [
   "session-started", "usage-fields", "owns-thread", "selects-turn", "delegated-run", "run-starting",
   "run-tokens", "run-settle", "handoff-ended", "turn-error", "room-plan", "room-run-start",
   "room-run-end", "running-sessions", "room-run-selection", "room-usage-selection", "lead-turn",
-  "session-model", "session-models-read", "session-model-set", "model-change",
+  "session-model", "session-models-read", "session-model-set", "model-change", "run-tool-call", "process-register", "process-facts", "process-exit",
 ] as const satisfies readonly SpineOperation[];
 const spineOperation: z.ZodType<SpineOperation> = z.enum(SPINE_OPERATIONS);
 const spineStart: z.ZodType<SpineStart> = z.discriminatedUnion("state", [

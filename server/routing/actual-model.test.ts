@@ -118,7 +118,7 @@ describe("actual model per run (P1-06)", () => {
     expect(spine.runs.get(run.id)).toMatchObject({ actualModel: "model-x", actualSource: "engine_reported" });
     spine.onSessionStarted({ threadId: "t-clear", botId: "bot-1", model: "model-y", modelSource: "requested" });
     expect(spine.runs.get(run.id)).toMatchObject({ actualModel: null, actualSource: "unknown", requested: { model: "model-y" } });
-    expect(spine.usageFields("t-clear", "bot-1")).toEqual({ runId: run.id, actualModel: null, actualSource: "unknown" });
+    expect(spine.usageFields("t-clear", "bot-1")).toEqual({ runId: run.id, segmentId: spine.runs.segments.open(run.id)!.id, actualModel: null, actualSource: "unknown" });
   });
 
   it("records nothing on a run that is not live, and finds no run for another bot in the same thread", () => {
@@ -144,7 +144,7 @@ describe("actual model per run (P1-06)", () => {
     spine.runs.transition(run.id, "running");
     spine.onSessionStarted({ threadId: "t-new", botId: "bot-1", model: "model-x", modelSource: "engine" });
     const fields = spine.usageFields("t-new", "bot-1");
-    expect(fields).toEqual({ runId: run.id, actualModel: "model-x", actualSource: "engine_reported" });
+    expect(fields).toEqual({ runId: run.id, segmentId: spine.runs.segments.open(run.id)!.id, actualModel: "model-x", actualSource: "engine_reported" });
     await appendUsage(dataDir, { at: at.toISOString(), botId: "bot-1", botName: "One", threadId: "t-new", instanceId: "instance-a", driverKind: "kind-a", model: "model-y", input: 3, output: 4, costUsd: null, trigger: { kind: "owner" }, ...fields });
     await flushUsageLedger(dataDir);
 

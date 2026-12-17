@@ -55,6 +55,7 @@ export const migration0068Workspaces: HdbMigration = {
       CHECK (paused_run_id IS NULL OR holder_kind = 'owner')
     ) STRICT;
     CREATE UNIQUE INDEX workspace_lease_holders_run ON workspace_lease_holders(run_id) WHERE run_id IS NOT NULL;
+    CREATE INDEX workspace_lease_holders_paused ON workspace_lease_holders(paused_run_id) WHERE paused_run_id IS NOT NULL;
     CREATE TABLE workspace_lease_waiters (
       workspace_id TEXT NOT NULL REFERENCES workspaces(id),
       run_id TEXT NOT NULL UNIQUE REFERENCES runs(id),
