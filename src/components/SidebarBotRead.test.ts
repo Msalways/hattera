@@ -8,6 +8,10 @@ import { BotContextMenu } from "./Sidebar";
 import { setLocale } from "@/lib/i18n";
 
 vi.mock("./DesktopCapabilities", () => ({ useDesktopCapabilities: () => ({}) }));
+// The bot menu asks whether this browser may choose a working folder
+// (useOwnerOrAdmin reads /api/auth/session). Answer it here: under happy-dom
+// that relative URL resolves to http://localhost:3000, a port no test opened.
+vi.mock("@/lib/use-owner-or-admin", () => ({ useOwnerOrAdmin: () => true }));
 vi.mock("@/lib/interface-mode", async (original) => ({
   ...await original<typeof import("@/lib/interface-mode")>(), useShowThreads: () => false,
 }));
