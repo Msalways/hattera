@@ -80,7 +80,8 @@ describe.each([["tablet 834x1194", TABLET], ["phone 390x844", PHONE]] as const)(
     expect(host.querySelector(`[data-panel-tab="${tab}"]`)!.getAttribute("aria-selected")).toBe("true");
     expect(host.querySelector("[data-right-panel-body]")!.getAttribute("data-right-panel-body")).toBe(tab);
     const body = host.querySelector("[data-right-panel-body]")!.textContent;
-    if (tab === "terminal" && size === PHONE) expect(body).toContain("The terminal is desktop-only");
+    // a phone gets the read-only terminal, never a shell (UI-61)
+    if (tab === "terminal" && size === PHONE) expect(host.querySelector("[data-phone-terminal]")).not.toBeNull();
     else expect(body).toBe(`${tab} body`);
   });
 

@@ -81,3 +81,41 @@ describe("the Ask-mode edit card (UI-14)", () => {
     } finally { second.root.unmount(); }
   });
 });
+
+describe("the edit card on a phone (ui-plan 3.11)", () => {
+  const phone = (matches: boolean) => vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: matches && query === "(max-width: 767.98px)", addEventListener: () => {}, removeEventListener: () => {},
+  }));
+
+  it("is one line naming the files, with Apply all in this turn and Skip all, the rows behind View", () => {
+    phone(true);
+    dispatch.mockClear();
+    const { container, root } = render([edit("total"), edit("cart"), edit("tax"), edit("fees")]);
+    try {
+      expect(container.querySelector("[data-turn-edits-compact]")).not.toBeNull();
+      expect(container.textContent).toContain("Pepper wants to make 4 edits: total.ts, cart.ts, tax.ts and 1 more");
+      expect(container.textContent).not.toContain("Ask for approval is on");
+      expect(container.querySelectorAll("[data-turn-edit]")).toHaveLength(0);
+      flushSync(() => button(container, "[data-turn-edits-view]").click());
+      expect(container.querySelectorAll("[data-turn-edit]")).toHaveLength(4);
+      flushSync(() => button(container, "[data-turn-edits-apply-all]").click());
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "answerTurn", threadId: "thread-1", turnId: "turn-1", behavior: "allow", requestIds: ["r-total", "r-cart", "r-tax", "r-fees"] });
+    } finally {
+      root.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("stays the full card on a larger screen", () => {
+    phone(false);
+    const { container, root } = render([edit("total"), edit("cart")]);
+    try {
+      expect(container.querySelector("[data-turn-edits-compact]")).toBeNull();
+      expect(container.querySelector("[data-turn-edits-view]")).toBeNull();
+      expect(container.querySelectorAll("[data-turn-edit]")).toHaveLength(2);
+    } finally {
+      root.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+});

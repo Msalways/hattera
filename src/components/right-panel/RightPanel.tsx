@@ -33,6 +33,7 @@ import type { LocaleKey } from "@/locales";
 import { DetailsTab } from "./DetailsTab";
 import { LibraryTab } from "./LibraryTab";
 import { ChangesTab } from "./ChangesTab";
+import { PhoneTerminal } from "@/components/phone/PhoneTerminal";
 
 const TAB_META: Record<PanelTab, { icon: LucideIcon; label: LocaleKey }> = {
   details: { icon: Info, label: "panel.tab.details" },
@@ -63,8 +64,9 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace, changes, mode
   const workMode = useWorkMode();
   const tabs = panelTabsFor(mode, workMode);
   const tab = tabs.includes(storedTab) ? storedTab : tabs[0]!;
-  // The terminal is desktop-only: on a phone the tab says so instead of
-  // opening a shell (no typing into a computer's shell from a phone).
+  // On a phone the Terminal tab is read-only (UI-61): the commands this
+  // thread's bots ran and the ones waiting for the owner, never a shell
+  // (no typing into a computer's shell from a phone, UI-08).
   const phone = useMediaQuery(PHONE_SCREEN, false);
   const { padClass, dragProps } = useCaptionChrome();
   const { panelWidth, onResizeStart, onResizeMove, onResizeEnd, separatorRef, separatorWidth, onSeparatorKeyDown } = usePanelResize();
@@ -233,7 +235,7 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace, changes, mode
           ) : tab === "library" ? (
             <LibraryTab key={`library:${bot.id}`} bot={bot} />
           ) : tab === "terminal" ? (
-            phone ? <TerminalDesktopOnly /> : <TerminalTab key={`terminal:${bot.threadId}`} bot={bot} />
+            phone ? <PhoneTerminal key={`terminal:${bot.threadId}`} bot={bot} /> : <TerminalTab key={`terminal:${bot.threadId}`} bot={bot} />
           ) : remoteClient ? (
             <RemoteDesktopPanel key={`computer:${bot.id}`} bot={bot} />
           ) : (
@@ -312,19 +314,6 @@ function useSheetHeight(close: () => void) {
     cssHeight: dragPx !== null ? `${dragPx}px` : `${Math.round(SHEET_FRACTION[height] * 100)}dvh`,
     handleProps,
   };
-}
-
-/** The Terminal tab on a phone-sized screen. The tab stays in the strip, so
- * the tab order, Cmd Shift 5 and a ?panel=terminal link mean the same on
- * every screen; it says why there is no shell here instead of vanishing. */
-function TerminalDesktopOnly() {
-  return (
-    <div data-terminal-desktop-only className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-      <SquareTerminal size={22} aria-hidden className="text-ink-tertiary" />
-      <p className="text-[13.5px] font-medium text-ink">{t("terminal.desktopOnly.title")}</p>
-      <p className="max-w-[34ch] text-[12.5px] text-ink-secondary">{t("terminal.desktopOnly.body")}</p>
-    </div>
-  );
 }
 
 /** P1: ⌘\ (Ctrl+\) shows or hides the panel beside the open chat. Mounted
