@@ -8,10 +8,19 @@ import { join } from "node:path";
 import { afterAll, afterEach } from "vitest";
 
 import { removeTempDir } from "./cleanup.ts";
+import { sealedPath } from "./sealed-path.ts";
+import { installFakeSecurity, pathWithFakeSecurity } from "./fake-security.ts";
 
 const home = mkdtempSync(join(tmpdir(), "omb-test-home-"));
 process.env.HOME = home;
 process.env.USERPROFILE = home;
+// A test copy never reads the owner's macOS keychain: the temporary HOME above
+// makes every server this test starts a copy (server/test-copy.ts). The fake
+// `security` first on PATH catches anything that still tries, in this process
+// and every child that inherits PATH, and fails the file below.
+const fakeSecurity = installFakeSecurity(home);
+const fakePath = pathWithFakeSecurity(fakeSecurity, process.env.PATH);
+if (fakePath !== undefined) process.env.PATH = fakePath;
 // OMB_DATA_DIR is an intentional production override, but tests must never
 // let it escape the throwaway home they are about to delete.
 delete process.env.OMB_DATA_DIR;
@@ -19,12 +28,35 @@ delete process.env.HATTERA_DATA_DIR;
 delete process.env.HATTERA_COMPANION_DIR;
 // Do not let a developer's Hermes global config path leak into per-test homes.
 delete process.env.HERMES_HOME;
+// OpenCode's models catalog file (its prices) resolves from these: without
+// them it sits in the throwaway home, never the developer's own cache.
+delete process.env.XDG_CACHE_HOME;
+delete process.env.OPENCODE_MODELS_PATH;
+// OpenCode's config (its folder rules and the owner's own model prices)
+// resolves from these: without them it is read from the throwaway home and
+// a test's own fixtures, never the developer's own config.
+delete process.env.XDG_CONFIG_HOME;
+delete process.env.OPENCODE_CONFIG;
+delete process.env.OPENCODE_CONFIG_DIR;
+delete process.env.OPENCODE_CONFIG_CONTENT;
+// No test reaches models.dev: a server a test starts reads the bundled
+// catalog. Tests of the refresh inject their own fetch and policy.
+process.env.OMB_DISABLE_MODEL_CATALOG_FETCH = "1";
 // The companion keeps its paired devices in its own directory, and resolves
 // it from homedir() the same way — so the redirect above already covers it.
 // Named explicitly all the same: the device tests delete this directory
 // wholesale, and "it is safe because of a line in another file" is not the
 // footing that delete should stand on.
 process.env.OMB_COMPANION_DIR = join(home, ".openmausbot-companion");
+
+// No test runs an engine CLI installed on this computer, whatever engine an
+// instance's default config names: the PATH this run and every server it
+// starts inherit holds none (sealed-path.ts), and engine discovery keeps to
+// that PATH and the throwaway home instead of also scanning the machine-wide
+// install folders. Engines run only as the fakes in server/testing.
+process.env.PATH = sealedPath(process.env.PATH);
+process.env.OMB_TEST_SEALED_PATH = "1";
+delete process.env.OMB_EXTRA_PATH;
 
 // Product code follows navigator.language, which makes English assertions
 // depend on the developer or CI host locale. Keep the shared default stable;
@@ -41,5 +73,9 @@ afterEach(closeMessageDb);
 // CLI lets go a beat after the kill call returns — see removeTempDir.
 afterAll(async () => {
   closeMessageDb();
-  await removeTempDir(home);
+  try {
+    fakeSecurity?.assertNeverCalled("This test file");
+  } finally {
+    await removeTempDir(home);
+  }
 });

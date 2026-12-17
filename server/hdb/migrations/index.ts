@@ -16,6 +16,41 @@ import { migration0011RoomDiscussions } from "./0011_room_discussions.ts";
 import { migration0012RoomThreadRuns } from "./0012_room_thread_runs.ts";
 import { migration0013ThreadSelections } from "./0013_thread_selections.ts";
 import { migration0015PoolVendorSource } from "./0015_pool_vendor_source.ts";
+import { migration0029RoleWriterClass } from "./0029_role_writer_class.ts";
+import { migration0030PoolAdmission } from "./0030_pool_admission.ts";
+import { migration0031PremiumTarget } from "./0031_premium_target.ts";
+import { migration0032LeadListCap } from "./0032_lead_list_cap.ts";
+import { migration0033PoolAdmissionRules } from "./0033_pool_admission_rules.ts";
+import { migration0034EngineEnforcement } from "./0034_engine_enforcement.ts";
+import { migration0035ModelAuthChecks } from "./0035_model_auth_checks.ts";
+import { migration0036PoolPriceChanges } from "./0036_pool_price_changes.ts";
+import { migration0037EngineEnforcementHarness } from "./0037_engine_enforcement_harness.ts";
+import { migration0040OwnProviders } from "./0040_own_providers.ts";
+import { migration0041PoolModelChanges } from "./0041_pool_model_changes.ts";
+import { migration0047KnowledgeCore } from "./0047_knowledge_core.ts";
+import { migration0048LegacyImport } from "./0048_legacy_import.ts";
+import { migration0049KnowledgeJobs } from "./0049_knowledge_jobs.ts";
+import { migration0050KnowledgeRole } from "./0050_knowledge_role.ts";
+import { migration0051Predicates } from "./0051_predicates.ts";
+import { migration0052RetrievalReceipts } from "./0052_retrieval_receipts.ts";
+import { migration0053ScopeRecipes } from "./0053_scope_recipes.ts";
+import { migration0054SessionServed } from "./0054_session_served.ts";
+import { migration0055Embeddings } from "./0055_embeddings.ts";
+import { migration0056ComponentDownloads } from "./0056_component_downloads.ts";
+import { migration0057PrivacyDelete } from "./0057_privacy_delete.ts";
+import { migration0058RunVocabulary } from "./0058_run_vocabulary.ts";
+import { migration0059RunSegments } from "./0059_run_segments.ts";
+import { migration0060RunProcesses } from "./0060_run_processes.ts";
+import { migration0061Timers } from "./0061_timers.ts";
+import { migration0062Outbox } from "./0062_outbox.ts";
+import { migration0063RunQueue } from "./0063_run_queue.ts";
+import { migration0064Restores } from "./0064_restores.ts";
+import { migration0066RoleDefinitions } from "./0066_role_definitions.ts";
+import { migration0067Projects } from "./0067_projects.ts";
+import { migration0068Workspaces } from "./0068_workspaces.ts";
+import { migration0069WorkspaceAuthority } from "./0069_workspace_authority.ts";
+import { migration0070Evidence } from "./0070_evidence.ts";
+import { migration0071QuotaPolicyVersions } from "./0071_quota_policy_versions.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -32,4 +67,39 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0012RoomThreadRuns,
   migration0013ThreadSelections,
   migration0015PoolVendorSource,
+  migration0029RoleWriterClass,
+  migration0030PoolAdmission,
+  migration0031PremiumTarget,
+  migration0032LeadListCap,
+  migration0033PoolAdmissionRules,
+  migration0034EngineEnforcement,
+  migration0035ModelAuthChecks,
+  migration0036PoolPriceChanges,
+  migration0037EngineEnforcementHarness,
+  migration0040OwnProviders,
+  migration0041PoolModelChanges,
+  migration0047KnowledgeCore,
+  migration0048LegacyImport,
+  migration0049KnowledgeJobs,
+  migration0050KnowledgeRole,
+  migration0051Predicates,
+  migration0052RetrievalReceipts,
+  migration0053ScopeRecipes,
+  migration0054SessionServed,
+  migration0055Embeddings,
+  migration0056ComponentDownloads,
+  migration0057PrivacyDelete,
+  migration0058RunVocabulary,
+  migration0059RunSegments,
+  migration0060RunProcesses,
+  migration0061Timers,
+  migration0062Outbox,
+  migration0063RunQueue,
+  migration0064Restores,
+  migration0066RoleDefinitions,
+  migration0067Projects,
+  migration0068Workspaces,
+  migration0069WorkspaceAuthority,
+  migration0070Evidence,
+  migration0071QuotaPolicyVersions,
 ];

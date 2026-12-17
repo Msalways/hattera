@@ -6,7 +6,7 @@ export interface SelectableInstance {
   driverKind: string;
   snapshot: ProviderSnapshot;
   models: ModelCatalog;
-  capabilities?: { effortLevels?: readonly EffortLevel[]; modelVariants?: boolean };
+  capabilities?: { effortLevels?: readonly EffortLevel[]; modelVariants?: boolean; runsUnlistedModels?: boolean };
   access?: EngineAccess;
   enabled?: boolean;
   /** What the last catalog probe gave (P1-19); absent where nobody read it. */
@@ -29,7 +29,7 @@ export interface DefaultSelectionContext {
  * each entry's tier and status. */
 export interface OwnerPool {
   tiers(): string[];
-  get(key: PoolKey): { tier: string; status: PoolEntryStatus } | null;
+  get(key: PoolKey): { tier: string | null; status: PoolEntryStatus } | null;
 }
 
 /** Installed and waiting on a sign-in. A custom endpoint brings its own
@@ -52,7 +52,9 @@ const defaultModel = (instance: SelectableInstance) => instance.models.default.t
  * gets (computer-engine-removal.ts): one picker for both.
  *
  * A saved choice is intentional: an unavailable provider or removed model
- * sends new bots to setup instead of silently changing their provider.
+ * sends new bots to setup instead of silently changing their provider. A
+ * model the engine no longer lists is not removed when the engine runs
+ * unlisted ids as asked (capabilities.runsUnlistedModels).
  * Without one, the engines that can run a turn now are the candidates, else
  * the available ones. On an enrolled desktop a working personal engine still
  * beats a Company one, so billing stays the person's explicit choice.
@@ -82,7 +84,11 @@ export function selectDefaultModelSelection(
       // exactly like an unavailable one: setup, never another provider.
       context.refusal?.(instance) !== undefined ||
       (preferred.variant !== undefined && !instance.capabilities?.modelVariants) ||
-      !(instance.models.default === preferred.model || instance.models.options.some((model) => model.id === preferred.model))
+      // A model the engine no longer lists is gone, unless the engine runs
+      // an unlisted id as asked: then the saved choice stands, and the
+      // picker shows it as saved, not in the current list.
+      !(instance.models.default === preferred.model || instance.models.options.some((model) => model.id === preferred.model)
+        || instance.capabilities?.runsUnlistedModels === true)
     ) {
       return { instanceId: "", model: "" };
     }
@@ -107,15 +113,16 @@ export function selectDefaultModelSelection(
 
 /** Pool order: by the position of the tier holding each engine's default
  * model in the owner's tier list; an engine whose model is not in the pool
- * yet comes after those that are, and one the owner removed is left out.
- * Equal positions keep the given (configured) order. */
+ * yet (or only offered, not admitted) comes after those that are, and one the
+ * owner removed is left out. Equal positions keep the given (configured)
+ * order. */
 function ownerOrder(instances: readonly SelectableInstance[], pool: OwnerPool): SelectableInstance[] {
   const tiers = pool.tiers();
   return instances
     .map((instance, index) => ({ instance, index, entry: pool.get({ instanceId: instance.instanceId, model: defaultModel(instance), variant: "" }) }))
     .filter(({ entry }) => entry?.status !== "removed_by_owner")
     .map(({ instance, index, entry }) => {
-      const position = entry ? tiers.indexOf(entry.tier) : -1;
+      const position = entry?.status === "in_pool" && entry.tier !== null ? tiers.indexOf(entry.tier) : -1;
       return { instance, index, position: position < 0 ? tiers.length : position };
     })
     .sort((a, b) => a.position - b.position || a.index - b.index)

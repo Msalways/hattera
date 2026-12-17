@@ -8,6 +8,8 @@ import { PASS, type RouteHandler } from "./table.ts";
 export interface ApproveForMeRouteDeps {
   approveForMe: ApproveForMe;
   widenRefused(auth: RequestAuth): boolean;
+  /** Who is working, named when turning it on is refused. */
+  workingBots(): string[];
   /** On a Cloud home, the refusal for anyone but its owner; null elsewhere. */
   cloudRefusal(auth: RequestAuth): string | null;
 }
@@ -29,8 +31,12 @@ export function createApproveForMeRoutes(deps: ApproveForMeRouteDeps): RouteHand
       on: (body as Record<string, unknown>).on,
       acknowledgeLocalAuto: (body as Record<string, unknown>).acknowledgeLocalAuto,
       widenRefused: deps.widenRefused(auth),
+      workingBots: deps.workingBots(),
     });
-    if (!set.ok) return json(res, set.status, { error: set.error });
+    if (!set.ok) {
+      const { ok: _ok, status, ...refusal } = set;
+      return json(res, status, refusal);
+    }
     return json(res, 200, set.status);
   };
 }

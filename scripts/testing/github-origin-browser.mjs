@@ -56,7 +56,7 @@ if (server) {
   if (!address || typeof address === 'string') throw new Error('Fixture server has no port');
   canonical = `http://127.0.0.1:${address.port}`;
 }
-const browser = spawn(executable, ['--headless=new', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore', windowsHide: true });
+const browser = spawn(executable, ['--headless=new', '--use-mock-keychain', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore', windowsHide: true });
 let socket;
 try {
   let port;

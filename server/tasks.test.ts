@@ -41,12 +41,13 @@ describe("tasks", () => {
     const { store } = await freshStore();
     const bot = store.createBot();
     const firstThread = bot.threadId;
+    store.appendMessage(firstThread, { role: "user", kind: "text", text: "earlier work" });
     const task = store.createTask(bot.id)!;
 
     expect(task.threadId).not.toBe(firstThread);
     expect(store.bot(bot.id)!.threadId).toBe(task.threadId);
     expect(store.tasks(bot.id).map((t) => t.threadId)).toEqual([task.threadId, firstThread]);
-    // a brand new context: nothing carried over from the greeting thread
+    // a brand new context: nothing carried over from the first thread
     expect(store.messagesFor(task.threadId)).toHaveLength(0);
     expect(store.messagesFor(firstThread).length).toBeGreaterThan(0);
   });

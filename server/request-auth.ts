@@ -27,7 +27,9 @@ export type LoopbackTrust = "owner" | "service";
 
 export type RequestAuth =
   // `trust` is present only when reduced; an owner request looks as it always did.
-  | { kind: "loopback"; scopes: readonly Scope[]; trust?: "service" }
+  // `cliOwner`: the request presented the per-launch secret of the
+  // `hattera serve` process that started this server (CLI_OWNER_ROUTE only).
+  | { kind: "loopback"; scopes: readonly Scope[]; trust?: "service"; cliOwner?: true }
   | { kind: "session"; session: SessionRecord; via: "bearer" | "cookie" | "ticket"; scopes: readonly Scope[] };
 
 export interface RequestAuthResult {
@@ -222,8 +224,40 @@ export function provesPerson(auth: RequestAuth, desktopManaged: boolean): boolea
   return auth.kind === "session" || (auth.kind === "loopback" && desktopManaged);
 }
 
-export const WIDEN_NEEDS_PERSON =
-  "Widening what a working bot may do without asking needs a signed-in session or the desktop app. Stop the bot first, or sign in (pair this browser) to change it live.";
+/** The refusal's machine-readable name; the web UI words it in the
+ * person's language (src/lib/widen-refusal.ts). */
+export const WIDEN_NEEDS_PERSON_CODE = "widen_needs_person";
+
+/** The command that signs a browser in to a server that is already running
+ * (server/cli.ts runOpen). */
+export const BROWSER_SIGN_IN_COMMAND = "hattera open";
+
+export interface WidenRefusal {
+  error: string;
+  code: typeof WIDEN_NEEDS_PERSON_CODE;
+  /** The bots whose work is why a person must be proven. */
+  workingBots: string[];
+}
+
+/** "Lumen", "Lumen and Pip", "Lumen, Pip and Ada". */
+function namesInWords(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? "A bot";
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/** Why a widening was refused, naming the bots at work, and what to do. A
+ * refused request never proved a person, so it is never a signed-in
+ * session: the way out is signing this browser in, or stopping the bots. */
+export function widenNeedsPerson(workingBots: readonly string[]): WidenRefusal {
+  const names = [...new Set(workingBots.filter((name) => name.trim()))].slice(0, 5);
+  const who = namesInWords(names);
+  return {
+    code: WIDEN_NEEDS_PERSON_CODE,
+    workingBots: names,
+    error: `${who} ${names.length > 1 ? "are" : "is"} working, and this browser is not signed in, so Hattera cannot tell this change came from you and not from a bot. ` +
+      `Sign in this browser: press Enter in the terminal where Hattera runs, or run \`${BROWSER_SIGN_IN_COMMAND}\` once no bot is working. Or stop the bot and try again.`,
+  };
+}
 
 /** Origin absent (non-browser) or equal to this request's own origin. */
 export function isSameOrigin(req: IncomingMessage): boolean {
@@ -354,11 +388,16 @@ export const CLIENT_ALLOW: ReadonlyArray<{ methods: readonly string[]; path: Reg
   { methods: ["GET"], path: /^\/api\/threads\/[\w-]+\/messages\/[\w-]+\/image$/ },
   { methods: ["GET"], path: /^\/api\/threads\/[\w-]+\/export$/ },
   { methods: ["POST"], path: /^\/api\/threads\/[\w-]+\/messages\/[\w-]+\/file$/ },
+  // the Library tab: the same files and grants as the route above (server/routes/message-files.ts)
+  { methods: ["GET"], path: /^\/api\/threads\/[\w-]+\/library$/ },
+  { methods: ["POST"], path: /^\/api\/threads\/[\w-]+\/library\/[\w-]+\/file$/ },
   // chat, one to one
   { methods: ["POST"], path: /^\/api\/bots\/[\w-]+\/messages$/ },
   { methods: ["POST"], path: /^\/api\/bots\/[\w-]+\/messages\/[\w-]+\/edit$/ },
   { methods: ["POST"], path: /^\/api\/bots\/[\w-]+\/active-branch$/ },
   { methods: ["POST"], path: /^\/api\/bots\/[\w-]+\/compact$/ },
+  { methods: ["GET"], path: /^\/api\/threads\/[\w-]+\/context$/ }, // "What is in it" (SV-07)
+  { methods: ["POST"], path: /^\/api\/threads\/[\w-]+\/fresh$/ }, // Fresh thread (SV-07)
   { methods: ["POST"], path: /^\/api\/bots\/[\w-]+\/interrupt$/ },
   { methods: ["POST"], path: /^\/api\/bots\/[\w-]+\/read$/ },
   { methods: ["DELETE"], path: /^\/api\/bots\/[\w-]+\/queue\/[\w-]+$/ },
@@ -370,6 +409,7 @@ export const CLIENT_ALLOW: ReadonlyArray<{ methods: readonly string[]; path: Reg
   // approvals and cards
   { methods: ["POST"], path: /^\/api\/bots\/[\w-]+\/respond$/ },
   { methods: ["POST"], path: /^\/api\/threads\/[\w-]+\/respond$/ },
+  { methods: ["POST"], path: /^\/api\/threads\/[\w-]+\/answer-turn$/ }, // each card as respond: see the handler
   { methods: ["POST"], path: /^\/api\/threads\/[\w-]+\/undo$/ }, // whoever may answer the card: see the handler
   { methods: ["PATCH"], path: /^\/api\/bots\/[\w-]+\/cards\/[\w-]+$/ },
   { methods: ["POST"], path: /^\/api\/bots\/[\w-]+\/secret-cards\/[\w-]+\/(?:resume|dismiss)$/ },
@@ -451,16 +491,19 @@ export interface ResolveOptions {
   /** See LoopbackTrust. Absent is `owner`, the historical behaviour. Ignored
    * while a desktop capability is in force (loopbackMutationToken). */
   loopbackTrust?: LoopbackTrust;
-  /** Under `service`: a per-launch secret the `hattera serve` process
-   * that started this server handed it over the child's stdin (never the
-   * environment, which the server's other children could read). It lets that
-   * CLI, and nothing else, mint and list pairing codes. */
+  /** A per-launch secret the `hattera serve` process that started this
+   * server handed it over the child's stdin (never the environment, which
+   * the server's other children could read). It lets that CLI, and nothing
+   * else, mint pairing codes and browser sign-in links (CLI_OWNER_ROUTE). */
   cliOwnerToken?: string;
 }
 
 const CLI_OWNER_HEADER = "x-openmausbot-cli-owner";
-/** The only routes the serving CLI's secret opens: its pairing code. */
-const CLI_OWNER_ROUTE = /^\/api\/auth\/pairing$/;
+/** The only routes the serving CLI's secret opens: its pairing code and a
+ * one-time sign-in link for the owner's browser. */
+const CLI_OWNER_ROUTE = /^\/api\/auth\/(?:pairing|browser-signin)$/;
+/** Where a browser sign-in link is minted (server/routes/browser-signin.ts). */
+export const BROWSER_SIGN_IN_PATH = "/api/auth/browser-signin";
 
 /** The per-launch desktop owner capability. Electron sends it under exactly
  * this name (electron/desktop-server-auth.cjs); a contract test pins the two. */
@@ -478,6 +521,10 @@ function mutatingPublicRoute(method: string, path: string): boolean {
   // Remote viewer config and its WebSocket upgrade hand out a desktop's VNC
   // password and control. Native owners open the direct viewer instead.
   if (path.startsWith("/api/desktop-viewer/")) return true;
+  // The Terminal tab's ticket and its WebSocket start a shell as the owner.
+  // A bot's shell is a loopback caller too: without the desktop app's
+  // capability neither answers it.
+  if (path === "/api/terminal/socket" || /^\/api\/threads\/[\w-]+\/terminal\//.test(path)) return true;
   if (["GET", "HEAD", "OPTIONS"].includes(upper)) return false;
   // Agent integrations have their own high-entropy, per-boot authorization
   // and narrower route semantics. Pairing-code exchange is intentionally
@@ -567,14 +614,17 @@ export function resolveRequestAuth(req: IncomingMessage, options: ResolveOptions
     ) {
       return deny(403, "forbidden: this change must come from the desktop app or a paired device");
     }
+    // The CLI that started this server may print a pairing code and a
+    // browser sign-in link, whatever the loopback trust. Its secret came over
+    // the server's stdin, which no bot's shell can read.
+    if (
+      options.loopbackMutationToken === undefined &&
+      options.cliOwnerToken && CLI_OWNER_ROUTE.test(path) && ["GET", "POST"].includes(method.toUpperCase()) &&
+      secureTokenMatch(headerValue(req.headers[CLI_OWNER_HEADER]), options.cliOwnerToken)
+    ) {
+      return { auth: { kind: "loopback", scopes: LOOPBACK_SCOPES, cliOwner: true }, status: 401, error: "" };
+    }
     if (options.loopbackMutationToken === undefined && options.loopbackTrust === "service") {
-      // The CLI that started this server may still print a pairing code.
-      if (
-        options.cliOwnerToken && CLI_OWNER_ROUTE.test(path) && ["GET", "POST"].includes(method.toUpperCase()) &&
-        secureTokenMatch(headerValue(req.headers[CLI_OWNER_HEADER]), options.cliOwnerToken)
-      ) {
-        return { auth: { kind: "loopback", scopes: LOOPBACK_SCOPES }, status: 401, error: "" };
-      }
       // On a shared server "local" includes every bot's shell. Default deny:
       // only the service routes, never an admin change, without a session.
       if (!serviceAllowed(method, path)) {

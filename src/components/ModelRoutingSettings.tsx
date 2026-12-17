@@ -1,15 +1,19 @@
 // P1-20: Settings, Model routing. Offered while the routing spine runs
 // (features.routingSpine): the spine's health when hattera.db failed, the
-// model pool by tier, the roles, the lead's selection and backups, and the
-// runs. Also offered when the flag is on but the spine failed to start
+// model price list's date and source, the model pool by tier, the roles, the lead's selection and backups, and the
+// runs, and the owner's projects (P2-17). Also offered when the flag is on but the spine failed to start
 // (A3, `startFailed`): then the page is only the notice saying why and the
 // way out, since the pool, roles and runs routes do not answer.
 import { t } from "@/lib/i18n";
 import type { PoolResponse } from "../../shared/routing";
 import { useRoutingPool, useRoutingRoles } from "@/state/routing-reads";
 import { ModelPoolSettings, errorText } from "./ModelPoolSettings";
+import { ProjectsSettings } from "./ProjectsSettings";
+import { WorkspaceCleanup } from "./WorkspaceCleanup";
 import { LeadSelectionSettings, RoutingRolesSettings } from "./RoutingRolesSettings";
+import { RoutingEnforcementSettings } from "./RoutingEnforcementSettings";
 import { RoutingHealthNotice } from "./RoutingHealthNotice";
+import { RoutingPriceListLine } from "./RoutingPriceListLine";
 import { RoutingRunsSettings } from "./RoutingRunsSettings";
 import { Card } from "./SettingsPrimitives";
 
@@ -48,10 +52,14 @@ function RunningModelRoutingSettings() {
     <div className="space-y-4">
       <RoutingHealthNotice />
       {error && <p role="alert" className="text-[12px] text-danger">{t("settings.routing.loadError", { error })}</p>}
+      <RoutingEnforcementSettings />
+      <RoutingPriceListLine />
       <ModelPoolSettings pool={pool} onChange={poolChanged} />
       <RoutingRolesSettings roles={roles} onChange={rolesRead.set} />
       <LeadSelectionSettings roles={roles} pool={pool} onChange={rolesRead.set} />
       <RoutingRunsSettings />
+      <ProjectsSettings />
+      <WorkspaceCleanup />
     </div>
   );
 }

@@ -48,15 +48,15 @@ const { ModelRoutingSettings } = await import("./ModelRoutingSettings");
 
 const entry = (overrides: Partial<PoolEntry> & Pick<PoolEntry, "instanceId" | "model">): PoolEntry => ({
   variant: "", vendor: "vendor-x", vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "price", check: false, status: "in_pool", place: "host",
-  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, ...overrides,
+  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
 });
 const role = (overrides: Partial<RolePolicy> & Pick<RolePolicy, "roleId" | "defaultTier">): RolePolicy => ({
-  allowedTiers: [overrides.defaultTier], highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...overrides,
+  writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: [overrides.defaultTier], highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...overrides,
 });
 const runView = (overrides: Partial<RunView> & Pick<RunView, "id">): RunView => ({
   rootRunId: overrides.id, parentRunId: null, previousRunId: null, kind: "delegation", botId: "bot-a", roleId: "builder",
   requested: { instanceId: "engine-1", model: "model-ask" }, actualModel: null, actualSource: "unknown", selectionSource: "router_top",
-  chosenBy: "router-top", routeReason: null, status: "succeeded", failureClass: null, tokens: null, createdAt: 1_700_000_000_000, updatedAt: 1_700_000_000_000, ...overrides,
+  chosenBy: "router-top", routeReason: null, status: "succeeded", waitKind: null, failureClass: null, resultReady: false, tokens: null, createdAt: 1_700_000_000_000, updatedAt: 1_700_000_000_000, ...overrides,
 });
 
 let pool: PoolResponse;
@@ -71,12 +71,23 @@ const HEALTH_OK: SpineHealthResponse = {
 function fakeServer(path: string, method: string, body: any): unknown {
   if (path === "/api/routing/pool" && method === "GET") return pool;
   if (path === "/api/routing/pool" && method === "PATCH") {
+    if (body.admitAll) {
+      pool.entries = pool.entries.map((item) => item.instanceId === body.admitAll.instanceId && item.status === "offered"
+        ? { ...item, status: "in_pool" as const, tier: item.tier ?? body.admitAll.tier } : item);
+    }
     for (const edit of body.entries ?? []) {
       pool.entries = pool.entries.map((item) => item.instanceId === edit.instanceId && item.model === edit.model && item.variant === (edit.variant ?? "")
         ? { ...item, ...(edit.tier ? { tier: edit.tier, tierSource: "owner" as const, tierBasis: "owner" as const, check: false } : {}), ...(edit.status ? { status: edit.status } : {}),
           ...(edit.vendor !== undefined ? { vendor: edit.vendor, vendorSource: edit.vendor === null ? "engine" as const : "owner" as const } : {}) }
         : item);
     }
+    if (body.admitAll?.remember) {
+      pool.rules = [...(pool.rules ?? []), { id: `rule-${(pool.rules ?? []).length + 1}`, instanceId: body.admitAll.instanceId, priceBasis: null, priceSource: null, auth: null,
+        ...body.admitAll.remember, tier: body.admitAll.tier, createdAt: 2 }];
+    }
+    if (body.rules?.remove) pool.rules = (pool.rules ?? []).filter((rule) => !body.rules.remove.includes(rule.id));
+    if (body.premiumTargetShare !== undefined) pool = { ...pool, premiumTargetShare: body.premiumTargetShare };
+    if (body.leadListCap !== undefined) pool = { ...pool, leadListCap: body.leadListCap };
     pool = { ...pool, version: pool.version + 1 };
     return pool;
   }
@@ -94,6 +105,10 @@ function fakeServer(path: string, method: string, body: any): unknown {
   if (path.startsWith("/api/routing/runs")) return runs;
   if (path.startsWith("/api/routing/report")) return report;
   if (path === "/api/routing/health" && method === "GET") return health;
+  if (path === "/api/routing/enforcement" && method === "GET") return { automatic: true, engines: [] };
+  if (path === "/api/routing/price-list" && method === "GET") {
+    return { source: "hattera", updatedAt: Date.UTC(2026, 11, 15, 6), off: null, refreshing: false, lastSuccessAt: null, lastFailure: null, nextAt: Date.UTC(2026, 11, 15, 18) };
+  }
   throw new Error(`unexpected ${method} ${path}`);
 }
 
@@ -138,6 +153,7 @@ beforeEach(async () => {
     delegations: { runs: 30, briefs: 26 },
     limits: [{ week: "2026-11-02", quotaLimitErrors: 3, quotaFailedRuns: 2 }],
     runsByRoleTier: [{ roleId: "builder", tier: "standard", runs: 11, succeeded: 7, failed: 3, other: 1 }, { roleId: null, tier: null, runs: 1, succeeded: 1, failed: 0, other: 0 }],
+    premiumShare: { target: 0.1, premiumRuns: 1, runs: 30, share: 1 / 30, recalibration: "not-built" },
     premiumRuns: [{ runId: "run-p", roleId: "builder", botId: "bot-a", selection: select("engine-2", "model-mine", "premium"), selectionSource: "lead",
       reason: "large refactor", createdAt: 1, status: "failed", failureClass: "worker_reported", resultStatus: "failed" }],
     overrides: { decisions: 27, overridden: [{ decisionId: "d-1", roleId: "verifier", decidedAt: 1, chosen: select("engine-2", "model-mine", "premium"),
@@ -155,6 +171,18 @@ beforeEach(async () => {
       { kind: "decision", turns: 0, measured: 0, notMeasured: 0, totalBytes: null, turnBytes: null, reuse: { pairs: 0, sameStable: 0, share: null, notMeasured: 0 } },
       { kind: "question", turns: 1, measured: 0, notMeasured: 1, totalBytes: null, turnBytes: null, reuse: { pairs: 0, sameStable: 0, share: null, notMeasured: 0 } },
     ] },
+    durability: {
+      missingTables: [],
+      interrupted: { runs: 3, byReason: [{ reason: "crash", runs: 2 }, { reason: "upgrade", runs: 1 }], rerunOnce: 1, reportedToLead: 2, reportDelivered: 1 },
+      orphanProcesses: { reaped: 2, gone: 1 },
+      timers: { lateAfterMs: 60_000, fired: 6, late: 3, lateBy: { median: 30 * 60_000, p90: 120 * 60_000, max: 120 * 60_000 }, byKind: [] },
+      outbox: { rows: 6, delivered: 4, firstTry: 3, retried: 2, failedTries: 4, undelivered: 2 },
+      leaseWaits: { waits: 4, granted: 2, left: 1, waiting: 1, waited: { median: 30 * 60_000, p90: 40 * 60_000, max: 40 * 60_000 } },
+      workspaces: { created: 10, merged: 2, keptDirty: 1, keptOther: 1, removed: 2, failed: 2, open: 2 },
+      checks: { runs: 7, passed: 4, rate: 4 / 7, byRole: [{ roleId: "builder", runs: 3, passed: 2, rate: 2 / 3 }, { roleId: null, runs: 2, passed: 1, rate: 0.5 }] },
+      cascades: { stops: 2, runsStopped: 4, throughParent: 3 },
+      gaps: ["lease-wait-in-memory", "terminal-history-in-memory", "chat-worktrees-no-lease", "workspace-state-not-history"],
+    },
   };
   health = { ...HEALTH_OK };
   server.calls.length = 0;
@@ -182,6 +210,165 @@ const choose = (select: HTMLSelectElement, value: string) => act(async () => {
 const patches = (path: string) => server.calls.filter((call) => call.path === path && call.method === "PATCH").map((call) => call.body);
 
 describe("Model routing settings", () => {
+  it("shows the model price list's source and date on the page", async () => {
+    await vi.waitFor(() => expect(q("[data-price-list]")).not.toBeNull());
+    expect(q("[data-price-list]")!.getAttribute("data-price-list")).toBe("hattera");
+    expect(q("[data-price-list]")!.textContent).toContain("Hattera's own fetch from models.dev");
+    expect(button(q("[data-price-list]")!, "Refresh now")).toBeDefined();
+  });
+
+  it("lists offered models by engine below the tiers; admits one at its tier, and every one of an engine after a confirmation (S1 admission)", async () => {
+    pool.entries.push(
+      entry({ instanceId: "engine-1", model: "model-offered-priced", status: "offered", tier: "premium", tierBasis: "price" }),
+      entry({ instanceId: "engine-1", model: "model-offered-unknown", status: "offered", tier: null, tierBasis: "no_price", auth: { value: "missing", source: "observed" } }),
+      entry({ instanceId: "engine-2", model: "model-offered-two", status: "offered", tier: null, tierBasis: "no_price" }),
+    );
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    const offered = q("[data-pool-offered-section]")!;
+    expect(qa("[data-pool-offered-engine]").map((group) => group.dataset.poolOfferedEngine)).toEqual(["engine-1", "engine-2"]);
+    // Offered models are not in any tier group.
+    expect(q('[data-pool-entry="engine-1/model-offered-priced"]')).toBeNull();
+    const unknown = q('[data-pool-offered="engine-1/model-offered-unknown"]')!;
+    expect(unknown.textContent).toContain("Price unknown");
+    expect(unknown.textContent).toContain("Needs a key or sign-in");
+    expect(q('[data-pool-offered="engine-1/model-offered-priced"]')!.textContent).toContain("Priced, suggested tier premium");
+    // No tier, no admission.
+    expect(button(unknown, "Admit").disabled).toBe(true);
+    await choose(unknown.querySelector("select")!, "standard");
+    await click(button(q('[data-pool-offered="engine-1/model-offered-unknown"]')!, "Admit"));
+    expect(patches("/api/routing/pool").at(-1)).toEqual({ entries: [{ instanceId: "engine-1", model: "model-offered-unknown", variant: "", status: "in_pool", tier: "standard" }] });
+    // Admit all from Engine Two: its model has no price, so a tier comes first, then a confirmation.
+    const two = q('[data-pool-offered-engine="engine-2"]')!;
+    expect(button(two, "Admit all from Engine Two").disabled).toBe(true);
+    await choose(two.querySelector("select")!, "economy");
+    await click(button(q('[data-pool-offered-engine="engine-2"]')!, "Admit all from Engine Two"));
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"], [role="alertdialog"]')!;
+    expect(dialog.textContent).toContain("Admit 1 models from Engine Two?");
+    expect(dialog.textContent).toContain("go to tier economy");
+    expect(patches("/api/routing/pool").at(-1)).not.toHaveProperty("admitAll");
+    await click(button(dialog, "Admit"));
+    expect(patches("/api/routing/pool").at(-1)).toEqual({ admitAll: { instanceId: "engine-2", tier: "economy" } });
+    expect(q('[data-pool-entry="engine-2/model-offered-two"]')).not.toBeNull();
+    expect(offered.isConnected).toBe(true);
+  });
+
+  it("remembers Admit all as a rule on request, says so before it saves, and lists the rules with Remove (model facts)", async () => {
+    pool.rules = [];
+    pool.entries.push(entry({ instanceId: "engine-2", model: "model-offered-free", status: "offered", tier: "economy", tierBasis: "free" }));
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    expect(q("[data-pool-rules]")!.textContent).toContain("No rules. Every new model waits here until you admit it.");
+    const two = () => q('[data-pool-offered-engine="engine-2"]')!;
+    // Every model has a tier, so Admit all needs none until a rule is remembered.
+    expect(two().querySelector('select[aria-label^="Tier for Engine Two"]')).toBeNull();
+    expect(button(two(), "Admit all from Engine Two").disabled).toBe(false);
+    await click(q<HTMLInputElement>('[data-pool-remember="engine-2"] input[type="checkbox"]')!);
+    expect(button(two(), "Admit all from Engine Two").disabled).toBe(true);
+    const scope = q<HTMLSelectElement>('[data-pool-remember="engine-2"] select')!;
+    expect(scope.value).toBe("free-listed");
+    expect(scope.getAttribute("aria-label")).toBe("Which new models from Engine Two the rule admits");
+    await choose(two().querySelector<HTMLSelectElement>('select[aria-label^="Tier for Engine Two"]')!, "economy");
+    await click(button(two(), "Admit all from Engine Two"));
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"], [role="alertdialog"]')!;
+    expect(dialog.textContent).toContain("each new model from Engine Two that the provider lists as free also joins at tier economy");
+    await click(button(dialog, "Admit"));
+    expect(patches("/api/routing/pool").at(-1)).toEqual({
+      admitAll: { instanceId: "engine-2", tier: "economy", remember: { priceBasis: "free", priceSource: "provider-listed" } },
+    });
+    const rule = q('[data-pool-rule="rule-1"]')!;
+    expect(rule.textContent).toContain("Engine Two: new models priced free, as the provider lists it, at tier economy");
+    await click(button(rule, "Remove rule"));
+    expect(patches("/api/routing/pool").at(-1)).toEqual({ rules: { remove: ["rule-1"] } });
+    expect(q("[data-pool-rule]")).toBeNull();
+  });
+
+  it("saves the owner's target share of premium runs, and the report shows the real share beside it (S1)", async () => {
+    const form = q("[data-pool-premium-target]")!;
+    const input = form.querySelector("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "15");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    expect(patches("/api/routing/pool").at(-1)).toEqual({ premiumTargetShare: 0.15 });
+    await expect.poll(() => q("[data-report-premium-share]")?.textContent).toBe("1 of 30 delegated runs on this tier (3.3%); your target is 10.0%. Routing does not adjust itself toward the target yet.");
+  });
+
+  it("saves how many candidates the lead reads (S1)", async () => {
+    pool.leadListCap = 12;
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    const form = q("[data-pool-lead-list-cap]")!;
+    const input = form.querySelector("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "8");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    expect(patches("/api/routing/pool").at(-1)).toEqual({ leadListCap: 8 });
+  });
+
+  it("marks an in-pool model that needs a key or sign-in its engine lacks (S1 routing)", async () => {
+    pool.entries[0] = { ...pool.entries[0]!, auth: { value: "missing", source: "observed" } };
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    expect(poolRow("model-priced").querySelector("[data-pool-needs-auth]")?.textContent).toBe("Needs a key or sign-in");
+    expect(poolRow("model-unpriced").querySelector("[data-pool-needs-auth]")).toBeNull();
+  });
+
+  it("shows when a blocked model was refused and its last check, and Check sign-in asks again and shows the answer (model facts, rule 3)", async () => {
+    const refusedAt = Date.UTC(2026, 11, 14, 9, 30);
+    pool.entries[0] = { ...pool.entries[0]!, auth: { value: "missing", source: "observed" }, authEvidence: { refusedAt, lastCheck: null, checking: false } };
+    pool.authAutoCheck = false;
+    const checks: unknown[] = [];
+    server.handle = (path, method, body) => {
+      if (path !== "/api/routing/pool/auth-check" || method !== "POST") return fakeServer(path, method, body);
+      checks.push(body);
+      const check = { outcome: "signed-in" as const, detail: "The engine answered.", checkedAt: refusedAt + 60_000, automatic: false };
+      pool = { ...pool, entries: pool.entries.map((item, index) => index === 0 ? { ...item, auth: { value: "unknown", source: "unknown" }, authEvidence: { refusedAt: null, lastCheck: check, checking: false } } : item) };
+      return { check, pool };
+    };
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    expect(q("[data-pool-auth-auto-off]")?.textContent).toContain("Automatic sign-in checks are off");
+    const line = q('[data-pool-auth-check="engine-1/model-priced"]')!;
+    expect(line.textContent).toContain(`Refused ${new Date(refusedAt).toLocaleString()}`);
+    expect(line.textContent).toContain("Not checked yet");
+    // Only a model that needs a key or sign-in offers the check.
+    expect(q('[data-pool-auth-check="engine-1/model-unpriced"]')).toBeNull();
+    await click(button(line, "Check sign-in"));
+    expect(checks).toEqual([{ instanceId: "engine-1", model: "model-priced", variant: "" }]);
+    // Signed in: the model no longer reads blocked.
+    expect(poolRow("model-priced").querySelector("[data-pool-needs-auth]")).toBeNull();
+    expect(q('[data-pool-auth-check="engine-1/model-priced"]')).toBeNull();
+    expect(q("[data-pool-auth-auto-off]")).toBeNull();
+  });
+
+  it("says a check that is still refused, with when it ran and its words", async () => {
+    const at = Date.UTC(2026, 11, 14, 10, 0);
+    pool.entries[0] = { ...pool.entries[0]!, auth: { value: "missing", source: "probed" },
+      authEvidence: { refusedAt: at, lastCheck: { outcome: "refused", detail: "Invalid API key", checkedAt: at, automatic: true }, checking: false } };
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    const last = q('[data-pool-auth-check="engine-1/model-priced"]')!;
+    expect(last.textContent).toContain(`Last check ${new Date(at).toLocaleString()}: still refused (automatic)`);
+    expect(last.querySelector('[title="Invalid API key"]')).not.toBeNull();
+  });
+
+  it("marks a model the owner admitted whose price left free, and Keep says the owner has seen it (model facts)", async () => {
+    pool.entries[0] = { ...pool.entries[0]!, priceChange: { from: "free", to: "metered", at: 1 } };
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    expect(poolRow("model-priced").querySelector("[data-pool-price-change]")?.textContent).toBe("Was free, now paid per token");
+    expect(poolRow("model-unpriced").querySelector("[data-pool-price-change]")).toBeNull();
+    expect(button(poolRow("model-unpriced"), "Keep")).toBeUndefined();
+    await click(button(poolRow("model-priced"), "Keep"));
+    expect(patches("/api/routing/pool")).toEqual([{ entries: [{ instanceId: "engine-1", model: "model-priced", variant: "", status: "in_pool" }] }]);
+  });
+
+  it("marks a model whose name now runs another model, and Keep says the owner has seen it", async () => {
+    pool.entries[0] = { ...pool.entries[0]!, modelChange: { from: "Fixture One", to: "Fixture Two", at: 1 } };
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    expect(poolRow("model-priced").querySelector("[data-pool-model-change]")?.textContent).toBe("Now runs Fixture Two, was Fixture One");
+    expect(poolRow("model-unpriced").querySelector("[data-pool-model-change]")).toBeNull();
+    await click(button(poolRow("model-priced"), "Keep"));
+    expect(patches("/api/routing/pool")).toEqual([{ entries: [{ instanceId: "engine-1", model: "model-priced", variant: "", status: "in_pool" }] }]);
+  });
+
   it("groups the pool by tier in the pool's order, with the suggestions to check first and marked", () => {
     expect(qa("[data-pool-tier]").map((group) => group.dataset.poolTier)).toEqual(["economy", "standard", "premium", "removed"]);
     const models = (tier: string) => [...q(`[data-pool-tier="${tier}"]`)!.querySelectorAll<HTMLElement>("[data-pool-entry]")].map((row) => row.dataset.poolEntry);
@@ -330,6 +517,36 @@ describe("Model routing settings", () => {
       ["Decision", "0", "0", "not measured", "not measured", "0 of 0 (n/a)"],
       ["Question", "1", "1", "not measured", "not measured", "0 of 0 (n/a)"],
     ]);
+  });
+
+  it("shows restarts and folders (P2-25), and what those figures cannot see", () => {
+    const figures = q("[data-report-durability]")!;
+    const lines = [...figures.querySelectorAll("p")].map((line) => line.textContent);
+    const m = (value: number) => `${value.toLocaleString()} min`;
+    expect(lines).toEqual([
+      "3 runs interrupted, 1 cut runs handed back once. The lead was told of 2 (1 delivered).",
+      "Engine processes left by an earlier start: 2 stopped, 1 already gone.",
+      `6 timers fired, 3 of them more than a minute late (median ${m(30)}, longest ${m(120)}).`,
+      "6 deliveries after a change: 4 delivered (3 on the first try), 2 needed a retry, 2 not delivered yet.",
+      `4 waits to write in a bot's own folder: 2 granted (median wait ${m(30)}, longest ${m(40)}), 1 left the line, 1 still waiting.`,
+      "10 folders made for builders and chats. Now: 2 merged, 1 kept with uncommitted changes, 1 kept for another reason, 2 removed, 2 failed, 2 still open.",
+      "2 stops reached the work under them: 4 runs stopped, 3 of them through their parent.",
+      "Checks run by Hattera: 4 of 7 passed (57.1%).",
+    ]);
+    expect(q("[data-report-durability-missing]")).toBeNull();
+    const rows = [...q('[data-report-table="checks"]')!.querySelectorAll("tbody tr")].map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent));
+    expect(rows).toEqual([["builder", "3", "2", "66.7%"], ["no role", "2", "1", "50.0%"]]);
+    expect(q("[data-report-gaps]")!.querySelectorAll("li")).toHaveLength(4);
+    expect(q("[data-report-gaps]")!.textContent).toContain("a restart interrupts it instead of resuming it");
+  });
+
+  it("names the records a hattera.db from before phase 2 does not have", async () => {
+    report = { ...report, durability: { ...report.durability, missingTables: ["outbox", "evidence"] } };
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    await expect.poll(() => q("[data-report-durability-missing]")?.textContent)
+      .toBe("This hattera.db was written before these records existed, so they count as none: outbox, evidence.");
   });
 
   it("asks for the report from the date the owner picks", async () => {

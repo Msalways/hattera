@@ -3,13 +3,14 @@
 // unavailable shadow, never crash the fleet. These tests pin that.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ModelCatalog } from "../contracts.ts";
 import { activeEngineBinDir } from "../engine-install.ts";
 import { resetPathCacheForTests } from "../env-path.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
+import { nodeOnlyDir } from "../testing/sealed-path.ts";
 import { makeFakeDriver } from "../testing/fake-driver.ts";
 import { ProviderRegistry } from "./registry.ts";
 
@@ -33,6 +34,19 @@ describe("ProviderRegistry", () => {
     registry.get("a")!.snapshot = vi.fn(async () => ({ state: "available" as const, authenticated: false }));
     expect((await registry.snapshot("a")).authenticated).toBe(false);
     expect((await registry.snapshot("a", true)).authenticated).toBe(false);
+    await registry.disposeAll();
+  });
+
+  it("tells its snapshot listener each fresh read of a live instance, so a new engine version is seen (model facts, rule 5)", async () => {
+    const seen: string[] = [];
+    const registry = new ProviderRegistry([makeFakeDriver().driver], { onSnapshot: (instanceId, snapshot) => seen.push(`${instanceId}@${snapshot.version}`) });
+    await registry.load({ a: { driver: "fake" } });
+    await registry.snapshot("a");
+    registry.get("a")!.snapshot = async () => ({ state: "available" as const, version: "2.0.0" });
+    await registry.snapshot("a");
+    // A cached read is not a fresh one.
+    await registry.snapshot("a", true);
+    expect(seen).toEqual(["a@0.0.0-fake", "a@2.0.0"]);
     await registry.disposeAll();
   });
 
@@ -80,6 +94,65 @@ describe("ProviderRegistry", () => {
     expect(registry.lastSnapshot("a")?.state).toBe("available");
     expect((await registry.snapshot("a", true)).state).toBe("available");
     await registry.disposeAll();
+  });
+
+  it("does not answer a snapshot asked for after an update with a read started before it (S6)", async () => {
+    const registry = new ProviderRegistry([makeFakeDriver().driver]);
+    await registry.load({ a: { driver: "fake" } });
+    const instance = registry.get("a")!;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    instance.snapshot = async () => { await gate; return { state: "available", version: "1.0.0" }; };
+    const before = registry.snapshot("a");
+    // The update finishes while that read is still running.
+    instance.snapshot = async () => ({ state: "available", version: "2.0.0" });
+    registry.engineChanged(["a"]);
+    expect((await registry.snapshot("a")).version).toBe("2.0.0");
+    release();
+    expect((await before).version).toBe("1.0.0");
+    // The older read, landing last, does not overwrite the newer one.
+    expect(registry.lastSnapshot("a")?.version).toBe("2.0.0");
+    expect((await registry.snapshot("a", true)).version).toBe("2.0.0");
+    await registry.disposeAll();
+  });
+
+  it("refreshes models and retires idle sessions when a snapshot reads a new version, with no explicit refresh", async () => {
+    const registry = new ProviderRegistry([makeFakeDriver().driver]);
+    await registry.load({ a: { driver: "fake" } });
+    const instance = registry.get("a")!;
+    const refreshModels = vi.fn(async () => {});
+    const retireSessions = vi.fn();
+    Object.assign(instance, { refreshModels, retireSessions });
+    instance.snapshot = async () => ({ state: "available", version: "1" });
+    await registry.snapshot("a");
+    await registry.snapshot("a");
+    expect(refreshModels).not.toHaveBeenCalled();
+    expect(retireSessions).not.toHaveBeenCalled();
+    instance.snapshot = async () => ({ state: "available", version: "2" });
+    await registry.snapshot("a");
+    expect(refreshModels).toHaveBeenCalledTimes(1);
+    expect(retireSessions).toHaveBeenCalledTimes(1);
+    await registry.disposeAll();
+  });
+
+  it.skipIf(process.platform === "win32")("retires sessions when the binary changes at the same path and version", async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "omb-registry-binary-"));
+    try {
+      const cli = join(scratch, "fakebin");
+      writeFileSync(cli, "#!/bin/sh\necho 1\n", { mode: 0o755 });
+      const fake = makeFakeDriver();
+      fake.driver.defaultConfig = () => ({ cli });
+      const registry = new ProviderRegistry([fake.driver]);
+      await registry.load({ a: { driver: "fake" } });
+      const instance = registry.get("a")!;
+      const retireSessions = vi.fn();
+      Object.assign(instance, { retireSessions });
+      await registry.snapshot("a");
+      writeFileSync(cli, "#!/bin/sh\n# a reinstalled build\necho 1\n", { mode: 0o755 });
+      await registry.snapshot("a");
+      expect(retireSessions).toHaveBeenCalledTimes(1);
+      await registry.disposeAll();
+    } finally { await removeTempDir(scratch); }
   });
 
   it("does not offer an npm button for a provider without a CLI to verify", async () => {
@@ -413,7 +486,8 @@ process.exit(0);
     const binDir = join(scratch, "fake-path");
     mkdirSync(binDir);
     if (present) addFakeNpm(binDir);
-    process.env.PATH = binDir;
+    // The stand-in npm, and node for its shebang: nothing else.
+    process.env.PATH = [binDir, nodeOnlyDir()].join(delimiter);
     process.env.FAKE_NPM_LOG = join(scratch, "npm-calls.jsonl");
     resetPathCacheForTests();
     return binDir;
@@ -456,6 +530,24 @@ process.exit(0);
     Object.assign(fake.driver, { install: { command: { linux: "npm install -g fake-engine" }, managed: { label: "Install", downloadBytes: 1 } } });
     expect((await registry.describe())[0].install?.server).toBeUndefined();
     expect(existsSync(join(scratch, "data"))).toBe(false);
+  });
+
+  it("does not install a second copy over the owner's own: update on a non-app copy creates no app slot", async () => {
+    const binDir = withFakeNpm(true);
+    writeFileSync(join(binDir, "fakebin"), "#!/bin/sh\necho own 1.0.0\n", { mode: 0o755 });
+    resetPathCacheForTests();
+    const fake = makeFakeDriver();
+    fake.driver.defaultConfig = () => ({ cli: "fakebin" });
+    Object.assign(fake.driver, { install: { command: { linux: "npm install -g fake-engine", darwin: "npm install -g fake-engine" } } });
+    const registry = new ProviderRegistry([fake.driver], { enginesBaseDir: join(scratch, "data") });
+    await registry.load({ a: { driver: "fake" } });
+    const [described] = await registry.describe();
+    expect(described.install?.server).toBeUndefined();
+    expect(registry.ownCopy("a")).toBe(join(binDir, "fakebin"));
+    await expect(registry.installRuntime("a")).rejects.toThrow("runs your own copy");
+    expect(existsSync(join(scratch, "data", "tools", "engines", "fakebin"))).toBe(false);
+    expect(existsSync(process.env.FAKE_NPM_LOG!)).toBe(false);
+    await registry.disposeAll();
   });
 
   it("never advertises npm installs inside a sealed verification fixture", async () => {

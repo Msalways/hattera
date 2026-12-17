@@ -1,72 +1,32 @@
-// The guided tour: a short walkthrough on the real interface. Each step
-// points at a control and explains it; Next moves on. The tour travels the
-// way a user would: it opens the Tools menu and points at the item before
-// opening the page behind it, and it closes what it opened, so the last
-// step lands back in the chat. Clicking the pointed-at control also counts
-// as Next. Progress is a list of done step ids in the workspace's
+// The guided tour (UI-53): three coach marks on the live interface, each on
+// something Simple mode shows: the message box (with the first tasks above
+// it), the permission mode and model chips, and the sidebar. Next moves on;
+// clicking the pointed-at control counts as Next too, and still does what
+// the control does. Progress is a list of done step ids in the workspace's
 // onboarding record, so a tour interrupted by a restart resumes where it
 // stopped.
+//
+// The ids are the ones the nine-step tour used for its first, second and
+// last steps, so a workspace that finished or skipped that tour (its record
+// lists them all) does not see this one again unasked.
 import type { OnboardingStatus } from "@/lib/onboarding";
 
-export type TourStepId =
-  | "tour.composer"
-  | "tour.model"
-  | "tour.computer"
-  | "tour.computer-browser"
-  | "tour.tools"
-  | "tour.apps"
-  | "tour.apps-panel"
-  | "tour.automations"
-  | "tour.automations-page"
-  | "tour.done";
-
-/** Something the tour does to the app when a step begins or ends. The
- * "open" effects press the real control when it is on screen, so the app
- * reacts exactly as it would to the user. */
-export type TourEffect =
-  | "openComputer"
-  | "closeComputer"
-  | "openTools"
-  | "openApps"
-  | "closeApps"
-  | "openAutomations"
-  | "backToChat";
-
-/** Effects the anchor's own click already performs; when the user presses
- * the control instead of Next, the tour must not do it a second time. */
-export const ANCHOR_EFFECTS: ReadonlySet<TourEffect> = new Set<TourEffect>(["openComputer", "openTools", "openApps", "openAutomations"]);
+export type TourStepId = "tour.composer" | "tour.model" | "tour.done";
 
 export interface TourStep {
   id: TourStepId;
-  /** `data-tour` id of the control this step points at; null centres the card. */
-  anchor: string | null;
-  /** Skip silently when the anchor is not on screen (a Tools menu that
-   * did not open, a browser that is switched off). */
-  skipIfMissing?: boolean;
-  /** Pointed at instead when the anchor is not on screen: the Browser tab
-   * only exists in the desktop app, the row of tabs always does. */
-  fallbackAnchor?: string;
+  /** `data-tour` id of the control this step points at. */
+  anchor: string;
   placement: "above" | "below" | "right";
-  onEnter?: TourEffect;
-  onExit?: TourEffect;
 }
 
-export const TOUR_STEPS: TourStep[] = [
+export const TOUR_STEPS: readonly TourStep[] = [
+  // the message box; the first tasks sit just above it
   { id: "tour.composer", anchor: "composer", placement: "above" },
-  { id: "tour.model", anchor: "model", placement: "below" },
-  { id: "tour.computer", anchor: "computer", placement: "below", onExit: "openComputer" },
-  // every step that lives inside something the previous step opened also
-  // opens it on enter, so a reload mid-tour rebuilds the scene
-  { id: "tour.computer-browser", anchor: "computer-browser", fallbackAnchor: "computer-tabs", skipIfMissing: true, placement: "below", onEnter: "openComputer", onExit: "closeComputer" },
-  // Simple mode has no place rows (only Apps, beside the profile), so the
-  // places step and the automations pair skip themselves there.
-  { id: "tour.tools", anchor: "tools", skipIfMissing: true, placement: "right", onExit: "openTools" },
-  { id: "tour.apps", anchor: "nav-apps", skipIfMissing: true, placement: "right", onEnter: "openTools", onExit: "openApps" },
-  { id: "tour.apps-panel", anchor: "apps-panel", placement: "below", onEnter: "openApps", onExit: "closeApps" },
-  { id: "tour.automations", anchor: "nav-automations", skipIfMissing: true, placement: "right", onEnter: "openTools", onExit: "openAutomations" },
-  { id: "tour.automations-page", anchor: "automations-page", skipIfMissing: true, placement: "below", onEnter: "openAutomations", onExit: "backToChat" },
-  // back where they started: the closing card sits on the chat itself
-  { id: "tour.done", anchor: "composer", placement: "above" },
+  // the permission mode chip and the model chip, side by side in the composer
+  { id: "tour.model", anchor: "mode-model", placement: "above" },
+  // Needs you, Rooms, Routines, Team map: the closing step, "Start chatting"
+  { id: "tour.done", anchor: "sidebar", placement: "right" },
 ];
 
 function stepDone(record: OnboardingStatus | undefined, id: TourStepId): boolean {
@@ -81,11 +41,14 @@ export function currentStep(record: OnboardingStatus | undefined): TourStep | nu
   return TOUR_STEPS.find((step) => !stepDone(record, step.id)) ?? null;
 }
 
-/** 1-based position among the steps the user actually sees. */
+/** 1-based position among the tour's steps. */
 export function stepNumber(step: TourStep): { current: number; total: number } {
-  const visible = TOUR_STEPS.filter((s) => s.id !== "tour.done");
-  const index = visible.indexOf(step);
-  return { current: index < 0 ? visible.length : index + 1, total: visible.length };
+  return { current: TOUR_STEPS.indexOf(step) + 1, total: TOUR_STEPS.length };
+}
+
+/** The last step: its button starts chatting instead of moving on. */
+export function lastStep(step: TourStep): boolean {
+  return TOUR_STEPS.at(-1) === step;
 }
 
 /** The hint list with every tour step removed, for a replay from the start. */

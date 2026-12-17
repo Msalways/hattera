@@ -7,7 +7,7 @@
 // session token (`omb_sess_…`, 256 bits) that lives 30 days, renewed on use
 // up to 180 days from pairing (`renew`); only its sha256 is stored. A stream ticket is a 5-minute single-use credential for the SSE
 // endpoint, because EventSource cannot set headers. Failed exchanges are
-// counted per source: five in a minute lock that source out for ten.
+// counted per source: ten in a minute lock that source out for a minute.
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
@@ -20,6 +20,11 @@ export const SCOPES: readonly Scope[] = ["admin", "client"];
 export const PAIRING_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 export const PAIRING_CODE_LENGTH = 12;
 export const PAIRING_CODE_TTL_MS = 5 * 60_000;
+/** The first-device setup code (openSetupCode): 24 symbols, 120 bits, so it
+ * cannot be guessed online in its hour however many sources an attacker
+ * spreads the guesses over. */
+export const SETUP_CODE_LENGTH = 24;
+export const SETUP_CODE_TTL_MS = 60 * 60_000;
 /** A whole number of days from an environment variable, as milliseconds.
  * Anything that is not a whole number of days between 1 and 3650 falls back
  * to the default rather than being clamped, so a typo is not silently
@@ -119,6 +124,9 @@ export interface PairingCode {
   /** A browser sign-in's owner, the OMB Cloud account's email, which the
    * sign-in page shows before anything is redeemed. */
   owner?: string;
+  /** The first-device setup code (openSetupCode): admin scope, redeemed
+   * only by its typed code and only while no owner device exists. */
+  setup?: true;
 }
 
 export interface PublicPairing {
@@ -147,15 +155,15 @@ function sameDigest(a: string, b: string): boolean {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-/** 12 symbols, rejection-sampled so every symbol is equally likely. */
-export function generatePairingCode(): string {
+/** 12 symbols (or `length`), rejection-sampled so every symbol is equally likely. */
+export function generatePairingCode(length = PAIRING_CODE_LENGTH): string {
   const limit = Math.floor(256 / PAIRING_CODE_ALPHABET.length) * PAIRING_CODE_ALPHABET.length;
   let code = "";
-  while (code.length < PAIRING_CODE_LENGTH) {
-    for (const byte of randomBytes(PAIRING_CODE_LENGTH)) {
+  while (code.length < length) {
+    for (const byte of randomBytes(length)) {
       if (byte >= limit) continue;
       code += PAIRING_CODE_ALPHABET[byte % PAIRING_CODE_ALPHABET.length];
-      if (code.length === PAIRING_CODE_LENGTH) break;
+      if (code.length === length) break;
     }
   }
   return code;
@@ -405,9 +413,50 @@ export class SessionRegistry {
     return { id: pairing.id, code, credential, expiresAt: pairing.expiresAt };
   }
 
+  /** The first device's setup code on a self-hosted server
+   * (server/setup-code.ts): one admin pairing window with a longer code
+   * (SETUP_CODE_LENGTH symbols) and a longer life, opened only
+   * while no owner device exists. Opening it again replaces the previous
+   * one. Only its digest is kept, in memory; the caller shows the code once.
+   * It closes as soon as any owner session exists, however that came about. */
+  openSetupCode(input: { ttlMs?: number; length?: number } = {}): { code: string; expiresAt: number } | null {
+    const ttlMs = input.ttlMs ?? SETUP_CODE_TTL_MS;
+    this.prune();
+    this.pairings = this.pairings.filter((p) => !p.setup);
+    if (this.hasOwner()) return null;
+    const now = this.now();
+    const code = generatePairingCode(input.length ?? SETUP_CODE_LENGTH);
+    this.pairings.push({
+      id: randomUUID(),
+      codeHash: sha256(code),
+      // No native-app encoding: the code is typed from the server log. A
+      // digest of a secret nobody holds keeps the record's shape.
+      credentialHash: sha256(generatePairingCredential()),
+      scopes: [...SCOPES],
+      label: "",
+      createdAt: now,
+      expiresAt: now + ttlMs,
+      setup: true,
+    });
+    return { code: formatPairingCode(code), expiresAt: now + ttlMs };
+  }
+
+  /** A live session with admin scope exists: this server has an owner. */
+  hasOwner(): boolean {
+    this.prune();
+    const now = this.now();
+    return this.sessions.some((s) => s.expiresAt > now && s.scopes.includes("admin") && !this.personal(s.scopes));
+  }
+
+  /** Once anyone holds admin scope the setup code has done its job. */
+  private closeSetupOnOwner(scopes: readonly Scope[]): void {
+    if (scopes.includes("admin")) this.pairings = this.pairings.filter((p) => !p.setup);
+  }
+
   openPairings(): PublicPairing[] {
     this.prune();
-    return this.pairings.map((p) => ({ id: p.id, label: p.label, scopes: [...p.scopes], createdAt: p.createdAt, expiresAt: p.expiresAt }));
+    // The setup code's window is not one an admin opened; it is not listed.
+    return this.pairings.filter((p) => !p.setup).map((p) => ({ id: p.id, label: p.label, scopes: [...p.scopes], createdAt: p.createdAt, expiresAt: p.expiresAt }));
   }
 
   /** What a browser sign-in's page shows before anything is redeemed: whose
@@ -482,7 +531,7 @@ export class SessionRegistry {
       return { ok: false, status: 429, error: `too many failed pairing attempts from your address; try again in ${seconds}s` };
     }
     const index = this.pairings.findIndex((p) => (p.browser === true) === browser &&
-      (sameDigest(p.credentialHash, presented) || (!p.browser && sameDigest(p.codeHash, presented))));
+      ((!p.setup && sameDigest(p.credentialHash, presented)) || (!p.browser && sameDigest(p.codeHash, presented))));
     if (index < 0) {
       this.recordFailure(input.source);
       return { ok: false, status: 401, error: "pairing code is wrong or has expired; create a new one on the server" };
@@ -505,6 +554,7 @@ export class SessionRegistry {
     };
     this.sessions.push(record);
     this.lastSeenWrites.set(record.id, now); // the exchange itself was the first sighting
+    this.closeSetupOnOwner(record.scopes);
     this.persist();
     const result: ExchangeResult = { ok: true, token, session: publicSession(record) };
     if (attemptId) this.replays.push({ codeHash: presented, attemptId, browser, result, expiresAt: now + EXCHANGE_REPLAY_MS });
@@ -543,6 +593,7 @@ export class SessionRegistry {
     if (membershipAuthority) record.membershipAuthority = membershipAuthority;
     this.sessions.push(record);
     this.lastSeenWrites.set(record.id, now);
+    this.closeSetupOnOwner(record.scopes);
     this.persist();
     return { token, session: publicSession(record) };
   }

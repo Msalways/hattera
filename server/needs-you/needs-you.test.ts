@@ -2,7 +2,8 @@
 // opens; an item answered elsewhere leaves the list and a frame says so;
 // approvals a restart dropped are listed once as closed by restart, then go
 // once seen; a teammate never sees an item of a bot they may not see, nor
-// the owner-only text.
+// the owner-only text; setup items (engines and models) open and leave with
+// their condition and reach only the owner.
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,15 +21,17 @@ import { PASS, type RouteContext } from "../routes/table.ts";
 import type { StoreChange } from "../store.ts";
 import { NEEDS_YOU_INTERVAL_MS } from "./index.ts";
 import { createServerNeedsYou } from "./server.ts";
+import type { SetupFacts } from "./setup-notices.ts";
 import type { WaitingDiscussion } from "./sources.ts";
+import type { EngineEnforcementView, PoolEntry } from "../../shared/routing.ts";
 
 // Pepper everyone sees; Scout only Ada. Pepper's own room is open to all;
 // the cart room holds Scout, so only Ada sees it.
-const bots = [
+const bots: Array<{ id: string; threadId: string; tasks: Array<{ threadId: string }>; visibility?: { people: string[] }; showsIn?: "personal" | "code" }> = [
   { id: "pepper", threadId: "t-pepper", tasks: [{ threadId: "t-pepper" }, { threadId: "t-pepper-2" }] },
   { id: "scout", threadId: "t-scout", visibility: { people: ["ada@example.test"] }, tasks: [{ threadId: "t-scout" }] },
 ];
-const groups = [
+const groups: Array<{ id: string; threadId: string; memberIds: string[]; tasks: Array<{ threadId: string }>; showsIn?: "personal" | "code" }> = [
   { id: "room-home", threadId: "t-home", memberIds: ["pepper"], tasks: [{ threadId: "t-home-task" }] },
   { id: "room-cart", threadId: "t-cart", memberIds: ["pepper", "scout"], tasks: [{ threadId: "t-cart-task" }] },
 ];
@@ -47,16 +50,18 @@ const run = (id: string, extra: Partial<RoutineRun> = {}): RoutineRun => ({
   scheduledFor: 2_000, status: "failed", manual: false, createdAt: 2_000, finishedAt: 2_500, error: "the model refused the key sk-fixturefixturefixture1234", ...extra,
 }) as RoutineRun;
 
-function fixture(options: { dir?: string; openAtStart?: Array<{ threadId: string; message: WireMessage }> } = {}) {
+function fixture(options: { dir?: string; openAtStart?: Array<{ threadId: string; message: WireMessage }>; setup?: { facts: SetupFacts | null } } = {}) {
   const dir = options.dir ?? mkdtempSync(join(tmpdir(), "omb-needs-you-"));
   const listeners: Array<(change: StoreChange) => void> = [];
   const frames: V2Frame[] = [];
   const runs: RoutineRun[] = [];
   const waiting: WaitingDiscussion[] = [];
+  const setupListeners: Array<() => void> = [];
   const owners = (threadId: string) => bots.find((bot) => bot.tasks.some((task) => task.threadId === threadId));
   const needsYou = createServerNeedsYou({
     store: {
       bot: (id) => bots.find((bot) => bot.id === id),
+      group: (id) => groups.find((group) => group.id === id),
       botByThread: owners,
       groupByThread: (threadId) => groups.find((group) => group.threadId === threadId || group.tasks.some((task) => task.threadId === threadId)),
       onChange: (listener) => listeners.push(listener),
@@ -66,20 +71,23 @@ function fixture(options: { dir?: string; openAtStart?: Array<{ threadId: string
     routineRuns: () => runs,
     routineReportsTo: (routineRun) => routineRun.sourceThreadId,
     waitingOwner: () => waiting,
+    setupFacts: () => options.setup?.facts ?? null,
+    onSetupFactsChanged: (listener) => setupListeners.push(listener),
     broadcast: (frame) => frames.push(frame),
   });
+  const setupChanged = () => { for (const listener of setupListeners) listener(); };
   const change = (event: StoreChange) => { for (const listener of listeners) listener(event); };
   const message = (threadId: string, value: WireMessage, type: "message" | "message.patch" = "message") => change({ type, threadId, message: value });
   const needsYouFrames = () => frames.flatMap((frame) => (frame.kind === "needs_you.changed" ? [frame] : []));
   const settle = () => vi.advanceTimersByTime(NEEDS_YOU_INTERVAL_MS);
   const byKind = (kind: NeedsYouItem["kind"]) => needsYou.list().filter((item) => item.kind === kind);
-  return { dir, needsYou, runs, waiting, message, change, frames, needsYouFrames, settle, byKind };
+  return { dir, needsYou, runs, waiting, message, change, frames, needsYouFrames, settle, byKind, setupChanged };
 }
 
 /** The link the router reads for an item's place (shared/app-paths.ts; the
  * app side of these links is src/state/needs-you.test.ts). */
 const linkOf = (item: NeedsYouItem) => item.where?.roomId ? roomPath(item.where.roomId, item.where.threadId)
-  : item.where ? botPath(item.botId, item.where.threadId) : ROUTINES_PATH;
+  : item.where ? botPath(item.botId!, item.where.threadId) : ROUTINES_PATH;
 /** The place names a thread its bot or room holds. */
 const held = (item: NeedsYouItem) => !item.where || (item.where.roomId
   ? groups.some((group) => group.id === item.where!.roomId && (group.threadId === item.where!.threadId || group.tasks.some((task) => task.threadId === item.where!.threadId)))
@@ -89,7 +97,44 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(10_000);
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  for (const record of [...bots, ...groups]) delete record.showsIn;
+});
+
+describe("Personal / Code (SV-10, UI-21)", () => {
+  it("tags an item with its room's tag, or in a bot's own chat with the bot's, and re-announces when a tag changes", () => {
+    const f = fixture();
+    bots[0]!.showsIn = "code";
+    groups[0]!.showsIn = "personal";
+    f.message("t-pepper", card("own", permission("r1", "pnpm test")));
+    const from = { from: { botId: "pepper", name: "Pepper", color: "#000" } };
+    f.message("t-home-task", card("room", question("q1", "Which card?"), from));
+    f.message("t-cart-task", card("cart", question("q2", "Which price?"), from));
+    f.settle();
+    const mode = () => Object.fromEntries(f.needsYou.list().map((item) => [item.id, item.mode]));
+    expect(mode()).toEqual({ "card:t-pepper:own": "code", "card:t-home-task:room": "personal", "card:t-cart-task:cart": "both" });
+    f.frames.length = 0;
+
+    // a busy flip is not a new tag: no frame
+    f.change({ type: "bot", botId: "pepper" });
+    f.settle();
+    expect(f.needsYouFrames()).toEqual([]);
+    // Pepper back on both sides: its item says so, and a frame tells the app to read again
+    delete bots[0]!.showsIn;
+    f.change({ type: "bot", botId: "pepper" });
+    f.settle();
+    expect(mode()["card:t-pepper:own"]).toBe("both");
+    expect(f.needsYouFrames().map((frame) => [frame.itemId, frame.open])).toEqual([["card:t-pepper:own", true]]);
+    // a room's tag rides its group change
+    f.frames.length = 0;
+    groups[1]!.showsIn = "code";
+    f.change({ type: "group", groupId: "room-cart" });
+    f.settle();
+    expect(mode()["card:t-cart-task:cart"]).toBe("code");
+    expect(f.needsYouFrames().map((frame) => frame.itemId)).toEqual(["card:t-cart-task:cart"]);
+  });
+});
 
 describe("needs-you sources", () => {
   it("each source yields an item with a deep link the router opens", () => {
@@ -118,6 +163,16 @@ describe("needs-you sources", () => {
     expect(items.every((item) => item.read === "new" && item.mode === "both")).toBe(true);
     expect(items.find((item) => item.id === "card:t-pepper-2:approve")?.text).toBe("pnpm test cart");
     expect(items.find((item) => item.id === "routine:failed")?.text).not.toContain("sk-fixturefixturefixture1234");
+    // What the tray answers through: the card's own request, and the routine
+    // to run again with the run that answers.
+    expect(items.map((item) => [item.id, item.requestId, item.routine])).toEqual([
+      ["discussion:d1", undefined, undefined],
+      ["routine:failed", undefined, { routineId: "routine-failed", runId: "failed" }],
+      ["routine:missed", undefined, { routineId: "routine-missed", runId: "missed" }],
+      ["card:t-cart-task:room-approve", "r2", undefined],
+      ["card:t-pepper-2:approve", "r1", undefined],
+      ["card:t-pepper:q-old", "q0", undefined],
+    ]);
   });
 
   it("leaves out a harness proposal, a settled card and a card whose bot is gone", () => {
@@ -126,6 +181,27 @@ describe("needs-you sources", () => {
     f.message("t-pepper", card("answered", { ...permission("r1", "ls"), answered: "allow" }));
     f.message("t-pepper", card("expired", { ...permission("r2", "ls"), expired: true }));
     f.message("t-gone", card("orphan", permission("r3", "ls")));
+    expect(f.needsYou.list()).toEqual([]);
+  });
+});
+
+describe("edit approvals (SV-06)", () => {
+  it("name their turn, so the tray can apply or skip the turn's edits together; a command or a question does not", () => {
+    const f = fixture();
+    f.message("t-pepper", card("e1", { ...permission("r1", "Edit total.ts"), tool: "Edit" }, { turnId: "turn-1" }));
+    f.message("t-pepper", card("e2", { ...permission("r2", "Write total.test.ts"), tool: "Write" }, { turnId: "turn-1" }));
+    f.message("t-pepper", card("c1", permission("r3", "pnpm test"), { turnId: "turn-1" }));
+    f.message("t-pepper", card("q1", question("r4", "Which file?"), { turnId: "turn-1" }));
+    f.message("t-pepper", card("old", { ...permission("r5", "Edit a.ts"), tool: "Edit" }));
+    const edits = Object.fromEntries(f.needsYou.list().map((item) => [item.requestId, item.edit]));
+    expect(edits).toEqual({ r1: { turnId: "turn-1" }, r2: { turnId: "turn-1" }, r3: undefined, r4: undefined, r5: undefined });
+  });
+
+  it("only what the provider left: an edit its mode accepted never opens a card, so it is never listed", () => {
+    const f = fixture();
+    // In Auto-accept edits the engine applies the edit and raises no request:
+    // the transcript holds an activity line, not a card.
+    f.message("t-pepper", { id: "applied", role: "bot", kind: "activity", at: 1_000, turnId: "turn-1", tool: { name: "Edited total.ts", ok: true } } as WireMessage);
     expect(f.needsYou.list()).toEqual([]);
   });
 });
@@ -145,7 +221,7 @@ describe("lead review (SV-12)", () => {
       ["lead_review:t-cart-task:lodash", "lead_review"],
     ].sort((a, b) => a[0].localeCompare(b[0])));
     const item = items.find((entry) => entry.kind === "lead_review")!;
-    expect(item).toMatchObject({ botId: "scout", blocking: true, link: "/room/room-cart/thread/t-cart-task",
+    expect(item).toMatchObject({ botId: "scout", blocking: true, link: "/room/room-cart/thread/t-cart-task", requestId: "r1",
       text: "Pepper is unsure and recommends denying it: a large new dependency" });
     expect(needsYouFor(PEER, items, new VisibleSet(bots, groups, { kind: "member", email: "ada@example.test" })).find((entry) => entry.id === item.id)).not.toHaveProperty("text");
 
@@ -223,6 +299,8 @@ describe("approvals a restart dropped", () => {
     const [item] = first.needsYou.list();
     expect(item).toMatchObject({ id: "card:t-pepper:lost", kind: "closed_by_restart", blocking: false, durable: false, read: "new", link: "/bot/pepper/thread/t-pepper" });
     expect(held(item!)).toBe(true);
+    // Its request did not survive: nothing to answer through.
+    expect(item).not.toHaveProperty("requestId");
 
     first.needsYou.setRead([item!.id], "seen");
     expect(first.needsYou.list()).toEqual([]);
@@ -311,5 +389,68 @@ describe("what a teammate sees", () => {
     const peerAnswer = answers.pop() as { status: number; body: { items: NeedsYouItem[] } };
     expect(peerAnswer.body.items.map((item) => [item.id, item.read])).toEqual([["card:t-pepper:pepper-ask", "seen"]]);
     expect(await call(OWNER, "GET", "/api/elsewhere")).toBe(PASS);
+  });
+});
+
+describe("setup items (model facts)", () => {
+  const priced = { instanceId: "oc", model: "beta", variant: "", status: "in_pool", priceChange: { from: "free", to: "metered", at: 4_000 }, modelChange: null,
+    auth: { value: "unknown", source: "unknown" }, updatedAt: 1 } as unknown as PoolEntry;
+  const failing: EngineEnforcementView = { instanceId: "pi", driverKind: "piAgent", displayName: "pi", engineVersion: "1.0.0", ready: true, checking: false,
+    probe: { result: "fail", detail: "wrote native.txt", checkedAt: 5_000 }, owner: null, perCallEnforcement: false, source: "probed" };
+  const setupFixture = () => {
+    const setup: { facts: SetupFacts | null } = { facts: null };
+    const f = fixture({ setup });
+    const set = (pool: PoolEntry[], engines: EngineEnforcementView[]) => {
+      setup.facts = { pool, engines, engineName: (instanceId) => instanceId === "oc" ? "OpenCode" : instanceId };
+      f.setupChanged();
+      f.settle();
+    };
+    return { ...f, set };
+  };
+
+  it("open with their condition, frame without a bot, and leave once it clears", () => {
+    const f = setupFixture();
+    // Unreadable (the spine off): nothing, and nothing announced.
+    expect(f.needsYou.list()).toEqual([]);
+    f.set([priced], [failing]);
+    expect(f.needsYou.list().map((item) => [item.id, item.kind, item.botId, item.link, item.read])).toEqual([
+      ["setup:permission_check:pi:1.0.0:fail", "permission_check", undefined, "/?settings=routing#routing-enforcement-pi", "new"],
+      ["setup:price_change:oc:beta:4000", "price_change", undefined, "/?settings=routing#routing-pool-oc%2Fbeta", "new"],
+    ]);
+    expect(f.needsYouFrames()).toEqual([
+      { kind: "needs_you.changed", itemId: "setup:price_change:oc:beta:4000", open: true },
+      { kind: "needs_you.changed", itemId: "setup:permission_check:pi:1.0.0:fail", open: true },
+    ]);
+    f.frames.length = 0;
+
+    // Seen by the owner: still listed while the condition holds.
+    f.needsYou.setRead(["setup:price_change:oc:beta:4000"], "seen");
+    f.set([priced], [failing]);
+    expect(f.byKind("price_change").map((item) => item.read)).toEqual(["seen"]);
+
+    // Kept at the new price, and the engine passed a check: both leave.
+    f.frames.length = 0;
+    f.set([{ ...priced, priceChange: null }], [{ ...failing, probe: { result: "pass", detail: "held", checkedAt: 6_000 }, perCallEnforcement: true }]);
+    expect(f.needsYou.list()).toEqual([]);
+    expect(f.needsYouFrames().map((frame) => [frame.itemId, frame.open])).toEqual([
+      ["setup:price_change:oc:beta:4000", false], ["setup:permission_check:pi:1.0.0:fail", false],
+    ]);
+  });
+
+  it("reach only the owner: never in a teammate's list or stream", () => {
+    const f = setupFixture();
+    f.message("t-pepper", card("pepper-ask", question("q1", "Ship the cart fix?")));
+    f.set([priced], [failing]);
+    const visibleToBob = new VisibleSet(bots, groups, BOB);
+    expect(needsYouFor(OWNER, f.needsYou.list(), visibleToBob).map((item) => item.kind).sort()).toEqual(["permission_check", "price_change", "question"]);
+    expect(needsYouFor(PEER, f.needsYou.list(), visibleToBob).map((item) => item.kind)).toEqual(["question"]);
+    const ctx: FrameContext = { visible: visibleToBob, webhookBot: () => undefined, freshBot: () => undefined, freshGroup: () => undefined };
+    const seen: StreamSeen = { bots: new Set(), groups: new Set() };
+    const delivered = f.needsYouFrames().flatMap((frame) => {
+      const shared = clientPayload(frame as unknown as Record<string, unknown>);
+      const narrowed = shared ? frameForMember(shared, ctx, seen) : undefined;
+      return narrowed ? [narrowed] : [];
+    });
+    expect(delivered.map((frame) => frame.itemId)).toEqual(["card:t-pepper:pepper-ask"]);
   });
 });

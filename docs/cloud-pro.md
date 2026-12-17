@@ -430,7 +430,10 @@ a new tab, signed in after one **Continue**, with nothing to copy.
    `HttpOnly`, `SameSite=Lax`, `Secure` session cookie, replacing (and
    revoking) any session this browser already had here. The tab then goes to
    `/`. A retry after a lost answer reuses the page's attempt id and gets the
-   same session. `browser` without `cookie: true` is a `400`.
+   same session. `browser` without `cookie: true` is a `400`, and a redemption
+   that does not say it comes from this server's own page (an `Origin` equal
+   to the server's, or `Sec-Fetch-Site: same-origin`) is a `403` that leaves
+   the window open.
 6. A spent, expired or unknown sign-in shows the pair page with *This sign-in
    link has expired or was already used* and never shows the credential.
 

@@ -29,7 +29,7 @@ import { freePortBlock, withFreeSignInPort } from "./testing/ports.ts";
 import { openSse } from "./testing/sse.ts";
 import { FILE_MAX_BYTES, IMAGE_MAX_BYTES } from "./attachments.ts";
 import { computerPrompt, SIGN_IN_PROMPT } from "./system-prompt.ts";
-import { WIDEN_NEEDS_PERSON } from "./request-auth.ts";
+import { WIDEN_NEEDS_PERSON_CODE } from "./request-auth.ts";
 import {
   PHONE_SECRET_INFO,
   phoneSecretAAD,
@@ -1260,6 +1260,19 @@ afterAll(async () => {
 });
 
 describe("harness HTTP API", () => {
+  /** A new bot's chat opens empty (M12). A test that needs a line in it says
+   * something; this suite's fake engine holds every turn open, so the turn
+   * is stopped and the line stays. Returns the thread's messages. */
+  const openingExchange = async (bot: { id: string; threadId: string }, text = "Hello there") => {
+    expect((await api("POST", `/api/bots/${bot.id}/messages`, { text, threadId: bot.threadId })).status).toBe(202);
+    await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
+    await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots
+      .find((candidate: { id: string }) => candidate.id === bot.id)?.busy, { timeout: 10_000 }).toBe(false);
+    const messages = (await api("GET", `/api/threads/${bot.threadId}/messages?limit=50`)).body.messages as Array<{ id: string; role: string; text?: string }>;
+    expect(messages.some((message) => message.role === "user" && message.text === text)).toBe(true);
+    return messages;
+  };
+
   afterEach(async () => {
     // Issue #1731: this block shares one harness server and store, so a busy
     // hold that outlives its own test — a turn whose interrupt lost the race
@@ -3004,7 +3017,8 @@ describe("harness HTTP API", () => {
 
   it("searches transcripts and exports a conversation", async () => {
     const bot = (await api("POST", "/api/bots")).body.bot;
-    // every new bot opens with a seeded greeting — a known searchable string
+    // a known searchable line in a new bot's (otherwise empty) chat
+    await openingExchange(bot, "What would you like for dinner?");
     const hits = await api("GET", "/api/search?q=what%20would%20you%20like");
     expect(hits.status).toBe(200);
     const hit = hits.body.hits.find((h: { botId?: string }) => h.botId === bot.id);
@@ -3071,6 +3085,7 @@ describe("harness HTTP API", () => {
   it("stores a room reply as a flat reference and rejects foreign targets", async () => {
     const bot = (await api("POST", "/api/bots")).body.bot;
     const foreign = (await api("POST", "/api/bots")).body.bot;
+    const [foreignLine] = await openingExchange(foreign);
     const room = (await api("POST", "/api/groups", { name: "Reply room", memberIds: [bot.id] })).body.group;
     try {
       await api("PATCH", `/api/groups/${room.id}/setup`, { action: "skip" });
@@ -3090,7 +3105,7 @@ describe("harness HTTP API", () => {
       expect(current.messages.at(-1)).toMatchObject({ text: "Following up", replyToId: original.id });
       expect((await api("POST", `/api/groups/${room.id}/messages`, {
         text: "Wrong conversation",
-        replyToId: foreign.messages[0].id,
+        replyToId: foreignLine!.id,
       })).status).toBe(404);
     } finally {
       await api("DELETE", `/api/groups/${room.id}`);
@@ -3181,6 +3196,23 @@ describe("harness HTTP API", () => {
     const roomSectionEmpty = await api("PATCH", `/api/groups/${sectionRoom.id}`, { section: "   " });
     expect(roomSectionEmpty.status).toBe(200);
     expect(roomSectionEmpty.body.group).not.toHaveProperty("section");
+    // SV-10: the Personal / Code tag on bots and rooms. Absent is both;
+    // "both" and null clear it so it never lingers on the record.
+    const botCode = await api("PATCH", `/api/bots/${bot.id}`, { showsIn: "code" });
+    expect(botCode.status).toBe(200);
+    expect(botCode.body.bot).toMatchObject({ showsIn: "code" });
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { showsIn: "work" })).status).toBe(400);
+    expect((await api("GET", "/api/bots?messages=0")).body.bots.find((b: { id: string }) => b.id === bot.id).showsIn).toBe("code");
+    const botBoth = await api("PATCH", `/api/bots/${bot.id}`, { showsIn: "both" });
+    expect(botBoth.status).toBe(200);
+    expect(botBoth.body.bot).not.toHaveProperty("showsIn");
+    const roomPersonal = await api("PATCH", `/api/groups/${sectionRoom.id}`, { showsIn: "personal" });
+    expect(roomPersonal.status).toBe(200);
+    expect(roomPersonal.body.group).toMatchObject({ showsIn: "personal" });
+    expect((await api("PATCH", `/api/groups/${sectionRoom.id}`, { showsIn: 3 })).status).toBe(400);
+    const roomCleared = await api("PATCH", `/api/groups/${sectionRoom.id}`, { showsIn: null });
+    expect(roomCleared.status).toBe(200);
+    expect(roomCleared.body.group).not.toHaveProperty("showsIn");
     expect((await api("DELETE", `/api/groups/${sectionRoom.id}`)).status).toBe(200);
     expect(gated.body.bot.composio).toBe(false);
     expect((await api("PATCH", `/api/bots/${bot.id}`, { composio: true })).body.bot.composio).toBe(true);
@@ -3677,7 +3709,10 @@ describe("harness HTTP API", () => {
         await expect.poll(async () => JSON.stringify(await threadMessages(task.threadId)), { timeout: 5_000 })
           .toMatch(new RegExp(`${index + 1}(st|nd|rd) in queue`));
         expect((await threadMessages(task.threadId)).some(message => (message.tool?.name ?? "").includes("recent waits here"))).toBe(false);
-        expect((await threadEvents(task.threadId)).find(event => event.type === "turn.wait_started")).toMatchObject({ position: index + 1 });
+        // The canonical event log is appended asynchronously (bus.appendGroup),
+        // after the chip is already stored: read it until the event lands.
+        await expect.poll(async () => (await threadEvents(task.threadId)).find(event => event.type === "turn.wait_started"), { timeout: 5_000 })
+          .toMatchObject({ position: index + 1 });
       }
 
       // Releasing the holder grants the seat to position 1 alone: exactly
@@ -6888,7 +6923,7 @@ describe("harness HTTP API", () => {
     }
   });
 
-  it("creates a fully configured bot in one request and greets with its final name", async () => {
+  it("creates a fully configured bot in one request, its chat empty", async () => {
     const created = await api("POST", "/api/bots", {
       name: "  Pathfinder  ",
       title: "Researcher",
@@ -6906,8 +6941,8 @@ describe("harness HTTP API", () => {
         section: "Work",
         modelSelection: { instanceId: "ghost", model: "ghost-1", effort: "high" },
       });
-      expect(bot.messages[0].text).toContain("Pathfinder");
-      expect(bot.messages[0].text).not.toContain("Maus");
+      // no greeting naming it, under any name (M12)
+      expect(bot.messages).toEqual([]);
     } finally {
       await api("DELETE", `/api/bots/${bot.id}`);
     }
@@ -7033,6 +7068,7 @@ describe("harness HTTP API", () => {
     expect((await api("PATCH", `/api/bots/${bot.id}`, {
       modelSelection: { instanceId: "claude", model: claude.models.default },
     })).status).toBe(200);
+    await openingExchange(bot);
     const before = (await api("GET", "/api/bots")).body.bots.find(
       (candidate: { id: string }) => candidate.id === bot.id,
     );
@@ -7435,7 +7471,10 @@ describe("harness HTTP API", () => {
       // sends) proves nothing (fbe5fbb9).
       const unproven = await api("PATCH", `/api/bots/${bot.id}`, { approvalMode: "auto" });
       expect(unproven.status).toBe(409);
-      expect(unproven.body.error).toBe(WIDEN_NEEDS_PERSON);
+      // The refusal names the bot at work and says how to sign this browser in.
+      expect(unproven.body).toMatchObject({ code: WIDEN_NEEDS_PERSON_CODE, workingBots: [bot.name] });
+      expect(unproven.body.error).toContain(`${bot.name} is working`);
+      expect(unproven.body.error).toContain("hattera open");
       const stored = (await api("GET", "/api/bots?messages=0")).body.bots.find(
         (candidate: { id: string }) => candidate.id === bot.id,
       );
@@ -7462,13 +7501,11 @@ describe("harness HTTP API", () => {
     expect(stopped).toEqual({ status: 200, body: { ok: true } });
   });
 
-  it("a new bot opens with one greeting and no quiz card", async () => {
+  // M12: no greeting in the bot's voice it never said; the client shows an empty state.
+  it("a new bot opens an empty chat, with no greeting and no quiz card", async () => {
     const bot = (await api("POST", "/api/bots", { name: "Fresh" })).body.bot;
     try {
-      expect(bot.messages).toHaveLength(1);
-      expect(bot.messages[0]).toMatchObject({ role: "bot", kind: "text" });
-      expect(bot.messages[0].text).toBe("Hi, I'm Fresh. What would you like me to do?");
-      expect(bot.messages.some((m: { kind: string }) => m.kind === "options")).toBe(false);
+      expect(bot.messages).toEqual([]);
     } finally {
       await api("DELETE", `/api/bots/${bot.id}`);
     }
@@ -10177,6 +10214,7 @@ describe("harness HTTP API", () => {
   it("records where the person stopped reading a thread", async () => {
     const bot = (await api("POST", "/api/bots", {})).body.bot;
     try {
+      await openingExchange(bot);
       const task = async () => (await api("GET", "/api/bots")).body.bots
         .find((candidate: { id: string }) => candidate.id === bot.id)
         .tasks.find((candidate: { threadId: string }) => candidate.threadId === bot.threadId);

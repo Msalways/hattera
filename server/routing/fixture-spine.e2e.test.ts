@@ -10,7 +10,7 @@ const posixOnly = describe.skipIf(process.platform === "win32");
 
 posixOnly("the fixture launcher's routing spine flag", () => {
   it("serves the model pool and roles with the spine on", async () => {
-    const fixture = await launchVerificationServer({}, undefined, undefined, undefined, undefined, undefined, ["codex", "opencode"], undefined, { routingSpine: true });
+    const fixture = await launchVerificationServer({}, undefined, undefined, undefined, undefined, undefined, ["codex", "opencode"], undefined, { routingSpine: true, enforcementAutoCheck: false });
     try {
       const get = (path: string) => fetch(fixture.info.url + path, { headers: { origin: fixture.info.url }, signal: AbortSignal.timeout(10_000) });
       await expect.poll(async () => {

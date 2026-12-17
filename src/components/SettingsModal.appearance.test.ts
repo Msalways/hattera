@@ -28,6 +28,8 @@ const fixture = vi.hoisted(() => ({
   switches: [] as ComponentProps<typeof Switch>[],
 }));
 // The Cloud account card reads the host platform (what a saved sign-in still locked asks for).
+vi.mock("./UsageSection", () => ({ UsageSection: () => null }));
+vi.mock("./PeopleSection", () => ({ PeopleSection: () => null }));
 vi.mock("./DesktopCapabilities", () => ({ useDesktopCapabilities: () => ({ capabilities: { host: { platform: "darwin" } } }) }));
 
 vi.mock("@/state/app-store", async (importOriginal) => ({
@@ -119,7 +121,11 @@ describe("Settings → Appearance", () => {
 
   it("keeps the Advanced mode switch reachable from a paired remote client", () => {
     vi.stubGlobal("window", { ogb: { remoteClient: { active: true } } });
-    expect(render()).toContain('aria-label="Advanced mode"');
+    fixture.section = "general";
+    const html = render();
+    expect(html).toContain('aria-label="Advanced mode"');
+    // the server's own rows on the You page stay hidden
+    expect(html).not.toContain("Profile");
   });
 
   it("does not repeat the Advanced mode switch in Appearance on this computer", () => {
@@ -190,6 +196,7 @@ describe("Settings → Appearance", () => {
     ["shift-enter", "Shift+Enter"],
     ["mod-enter", "Ctrl+Enter"],
   ] as const)("shows the saved send key (%s) on this device only", (sendKey, label) => {
+    fixture.section = "general";
     fixture.sendKey = sendKey;
     const html = render();
     expect(html).toContain("Send messages with");
@@ -207,6 +214,7 @@ describe("Settings → Appearance", () => {
 
   it("asks Japanese speakers in Japanese, with the key named for this computer", () => {
     setLocale("ja");
+    fixture.section = "general";
     fixture.sendKey = "shift-enter";
     const html = render();
     expect(html).toContain("メッセージの送信キー");
@@ -217,9 +225,9 @@ describe("Settings → Appearance", () => {
   });
 
   it("finds the send key by the keys' names on every platform", () => {
-    const appearance = SECTIONS.find((section) => section.id === "appearance")!;
+    const you = SECTIONS.find((section) => section.id === "general")!;
     for (const query of ["enter", "return", "shift+enter", "ctrl+enter", "cmd", "cmd+enter", "⌘", "⌘+enter", "command", "send", "new line", "ime"]) {
-      expect(sectionMatches(appearance, query), query).toBe(true);
+      expect(sectionMatches(you, query), query).toBe(true);
     }
   });
 
@@ -244,14 +252,17 @@ describe("Settings → Appearance", () => {
     expect(fixture.setShowRunCard).toHaveBeenLastCalledWith(true);
   });
 
-  it("leaves non-appearance General settings in place", () => {
+  it("keeps the rest of the old General page on You, New bots and Limits and upkeep", () => {
     fixture.section = "general";
-    const html = render();
+    let html = render();
     expect(html).toContain("Profile");
+    expect(html).toContain('aria-label="App language"');
+    fixture.section = "newBots";
+    expect(render()).toContain("Automatic recovery");
+    fixture.section = "advanced";
+    html = render();
     expect(html).toContain("Maximum turn length");
     expect(html).toContain("Maximum running threads per bot");
-    expect(html).toContain("Automatic recovery");
-    expect(html).toContain('aria-label="App language"');
     expect(html).toContain("Diagnostics");
     expect(html).not.toContain('aria-label="Show threads"');
     expect(html).not.toContain('aria-label="Choose sidebar density"');
@@ -264,7 +275,8 @@ describe("Settings → Appearance", () => {
     const html = render();
     expect(html).toContain('<option value="appearance" selected="">Appearance</option>');
     expect(html).toContain('<option value="companion">Remote access</option>');
-    expect(html).not.toContain('<option value="general">');
+    // You, for this device's language, send key and Advanced mode only
+    expect(html).toContain('<option value="general">You</option>');
     expect(html).not.toContain('<option value="connections">');
     expect(html).not.toContain('<option value="engines">');
     expect(html).not.toContain('<option value="backups">');

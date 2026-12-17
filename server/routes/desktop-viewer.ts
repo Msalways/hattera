@@ -3,9 +3,10 @@
 // origin would give a bot access to the person's authenticated workspace.
 import { createHash } from "node:crypto";
 import { request, ServerResponse, type IncomingMessage, type Server } from "node:http";
-import { Socket } from "node:net";
+import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import { isSameOrigin, type RequestAuth } from "../request-auth.ts";
+import { attachUpgrades, type UpgradeRoute } from "../upgrade-routes.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 const ROUTE = /^\/api\/desktop-viewer\/(local\/(?:shared|bot-[a-f0-9]{64}|pool-\d+)|vps\/[\w-]+)(\/websockify)?$/;
@@ -51,19 +52,16 @@ export function createDesktopViewer(deps: {
 
   /** Run upgrades through the very same authentication, hosted-workspace and
    * maintenance gates as HTTP. Only this route can detach the response socket. */
-  function attach(server: Server, handle: (req: IncomingMessage, res: ServerResponse) => Promise<unknown>): void {
-    server.on("upgrade", (req, socket, head) => {
-      if (stopped || !(socket instanceof Socket)) { socket.destroy(); return; }
+  const upgrade: UpgradeRoute = {
+    claims: (path) => Boolean(ROUTE.exec(path)?.[2]),
+    accept(req, socket, head, handle) {
+      if (stopped) { socket.destroy(); return; }
       const res = new ServerResponse(req);
       res.assignSocket(socket);
       // Rejected upgrades end this socket; do not let HTTP clients pool it.
       res.setHeader("connection", "close");
       socket.on("error", () => socket.destroy());
       res.once("finish", () => socket.end(() => socket.destroy()));
-      let path: string;
-      try { path = new URL(req.url ?? "", "http://localhost").pathname; }
-      catch { res.writeHead(400).end(); return; }
-      if (!ROUTE.exec(path)?.[2]) { res.writeHead(404).end(); return; }
       // Keep reading while auth/inspection awaits, so a closed tab's FIN is
       // observed. Bound and preserve any eagerly sent WebSocket bytes.
       const upgrade: Upgrade = { socket, head, release: () => socket.off("data", buffer), close: () => socket.destroy() };
@@ -82,7 +80,13 @@ export function createDesktopViewer(deps: {
         if (!res.headersSent) res.writeHead(500).end();
         else socket.destroy();
       }).finally(() => clearTimeout(timeout));
-    });
+    },
+  };
+
+  /** This viewer alone on a listener (its tests); the server lists it with
+   * the other upgrade routes (server/upgrade-routes.ts). */
+  function attach(server: Server, handle: (req: IncomingMessage, res: ServerResponse) => Promise<unknown>): void {
+    attachUpgrades(server, handle, [upgrade]);
   }
 
   const route: RouteHandler = async ({ req, res, url, path, method, auth, json }) => {
@@ -203,7 +207,7 @@ export function createDesktopViewer(deps: {
   };
 
   return {
-    route, attach,
+    route, attach, upgrade,
     /** Close a session's viewers: all of them (sign-out, revocation), or only
      * those it opened under a lease on one bot (that bot's hand-back). */
     closeForOwner: (owner: string, botId?: string) => {

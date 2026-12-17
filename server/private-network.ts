@@ -10,6 +10,22 @@ const MAX_OUTPUT = 1024 * 1024;
 const HELPER_ENV = new Set(["PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"]);
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const safeText = (value: unknown, max = 200): string => typeof value === "string" ? value.replace(/[\p{Cc}\p{Cf}]/gu, "").slice(0, max) : "";
+// The helper's fixed reply when every peer slot is taken (network/main.go). It
+// refuses before dialing, so nothing reached the peer. This is the one place
+// that text is read; everything above this layer sees PrivateNetworkBusyError.
+export const HELPER_PEER_BUSY = "Shared group transport is busy. Retry later.";
+const PEER_SLOT_WAIT_MS = 20_000;
+const PEER_SLOT_RETRY_MS = 250;
+
+/** A peer exchange was refused locally because the helper had no free slot.
+ * The packet was never sent, so callers may treat the work as not delivered. */
+export class PrivateNetworkBusyError extends Error {
+  readonly code = "peer-transport-busy";
+  constructor() {
+    super("The private network is busy with other shared group exchanges. Nothing was sent; try again shortly.");
+    this.name = "PrivateNetworkBusyError";
+  }
+}
 
 export function tailnetOrigin(value: string): string | null {
   try {
@@ -112,7 +128,8 @@ export class PrivateNetwork {
           const pending = typeof value.id === "number" ? this.pending.get(value.id) : null;
           if (!pending) continue;
           this.pending.delete(value.id as number); clearTimeout(pending.timer);
-          if (value.error) pending.reject(new Error("The private network action failed. Check connectivity and try again."));
+          if (value.error === HELPER_PEER_BUSY) pending.reject(new PrivateNetworkBusyError());
+          else if (value.error) pending.reject(new Error("The private network action failed. Check connectivity and try again."));
           else pending.resolve(value.result);
         } catch { this.fail("The private network component returned an invalid response."); child.kill(); }
       }
@@ -153,9 +170,23 @@ export class PrivateNetwork {
     const origin = tailnetOrigin(endpoint);
     if (!origin) throw new Error("Select a Hattera peer's private tailnet address.");
     if (Buffer.byteLength(JSON.stringify(body)) > 768 * 1024) throw new Error("This shared group packet is too large.");
-    const value = record(await this.request("peer", { endpoint: origin, body }));
+    const value = record(await this.exchange(origin, body));
     if (typeof value.status !== "number" || value.status < 100 || value.status > 599) throw new Error("The peer returned an invalid response.");
     return { status: value.status, body: value.body };
+  }
+
+  /** The helper runs a fixed number of peer exchanges at once and refuses the
+   * rest unsent. Wait for a free slot and send then; only a refusal that
+   * outlasts the wait reaches the caller, still typed as not sent. */
+  private async exchange(endpoint: string, body: unknown): Promise<unknown> {
+    const deadline = Date.now() + PEER_SLOT_WAIT_MS;
+    for (;;) {
+      try { return await this.request("peer", { endpoint, body }); }
+      catch (error) {
+        if (!(error instanceof PrivateNetworkBusyError) || Date.now() + PEER_SLOT_RETRY_MS > deadline) throw error;
+      }
+      await new Promise(resolve => setTimeout(resolve, PEER_SLOT_RETRY_MS));
+    }
   }
 
   async connect(): Promise<PrivateNetworkState> {

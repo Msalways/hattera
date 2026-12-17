@@ -22,6 +22,7 @@ import { RESTART_EXIT_CODE } from "./restart.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { stageWorkspaceBackup } from "./workspace-backup.ts";
 import { freePortBlock } from "./testing/ports.ts";
+import { waitForServerReady } from "./testing/server-ready.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const HOST = "omb-t-0123456789ab.fly.dev";
@@ -59,23 +60,31 @@ async function boot(fixture: Fixture): Promise<void> {
   const child = spawn(process.execPath, ["--import", OFFLINE, join(SERVER_DIR, "index.ts")], { cwd: join(SERVER_DIR, ".."), env: fixture.env, stdio: ["ignore", "pipe", "pipe"] });
   fixture.child = child;
   fixture.boots++;
-  child.stdout?.on("data", (chunk) => { fixture.log += chunk; });
-  child.stderr?.on("data", (chunk) => { fixture.log += chunk; });
+  // Each chunk carries its start and the time since spawn, so a slow start shows where it spent the time.
+  const spawnedAt = Date.now();
+  const start = fixture.boots;
+  const keep = (chunk: Buffer) => { fixture.log += `[start ${start} +${Date.now() - spawnedAt} ms] ${chunk}`; };
+  child.stdout?.on("data", keep);
+  child.stderr?.on("data", keep);
   // The server's launcher: start it again when it asks to (server/restart.ts).
   // A relaunch is nobody's await, so its failure is kept for the next request (api) or teardown to throw,
   // never left as an unhandled rejection.
   child.once("exit", (code) => { if (code === RESTART_EXIT_CODE && !fixture.closing && fixture.child === child) boot(fixture).catch((error: Error) => { fixture.failure = error; }); });
-  const deadline = Date.now() + 30_000;
-  for (;;) {
+  // No clock of its own (server/testing/server-ready.ts): a relaunch is timed
+  // by the mover under test (restartTimeoutMs), and a first start by the
+  // hook's timeout. A fixed 30 s here fired first on a loaded Windows runner
+  // while the relaunch was still coming up within the mover's 90 s, and its
+  // stale "did not start" failed every later request.
+  try {
+    await waitForServerReady(child, fixture.base, {
+      name: `${fixture.name} server`,
+      output: () => fixture.log,
+      accept: async (response) => ((await response.json()) as { pid?: number }).pid === child.pid,
+    });
+  } catch (error) {
     // Stopped on purpose (a test or teardown) or already replaced: nothing to report.
     if (fixture.closing || fixture.child !== child) return;
-    if (child.exitCode !== null) throw new Error(`the ${fixture.name} server exited:\n${fixture.log}`);
-    try {
-      const health = await (await fetch(`${fixture.base}/api/health`)).json() as { pid?: number };
-      if (health.pid === child.pid) return;
-    } catch { /* starting */ }
-    if (Date.now() > deadline) throw new Error(`the ${fixture.name} server did not start:\n${fixture.log}`);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    throw error;
   }
 }
 

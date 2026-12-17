@@ -1,17 +1,17 @@
-import { CalendarClock, Database, FolderOpen, Globe, Monitor, Settings, Smartphone, X } from "lucide-react";
+import { CalendarClock, Database, Globe, Monitor, Settings, Smartphone } from "lucide-react";
 import { isComputerPlace } from "@/lib/place";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import type { ComputerPanelModel } from "./model";
 
 export function renderPanelHeader(panel: ComputerPanelModel) {
-  const { advanced, androidConnected, dispatch, dragProps, livePlace, padClass, panelView, placeLive, selectPanelView, setError } = panel;
+  const { advanced, androidConnected, dispatch, dragProps, livePlace, panelView, placeLive, selectPanelView, setError } = panel;
   const tabClass = (active: boolean) => cn(
     "flex items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] transition-colors",
     active ? "bg-raised text-ink shadow-sm" : "text-ink-secondary hover:text-ink",
   );
   return (
-    <div {...dragProps} className={cn("ml-1.5 py-3 pl-2.5 pr-4", padClass)}>
+    <div {...dragProps} className="py-3 pl-2.5 pr-4">
       <div className="relative flex min-h-7 items-center justify-center">
         {advanced && (
           <button
@@ -35,7 +35,7 @@ export function renderPanelHeader(panel: ComputerPanelModel) {
             aria-pressed={panelView === "computer"}
             className={tabClass(panelView === "computer")}
           >
-            <Monitor size={13} /> {t("computer.tab.computer")}
+            <Monitor size={13} /> {t("computer.tab.screen")}
             {placeLive && isComputerPlace(livePlace) && <span className="size-1.5 animate-pulse rounded-full bg-success" role="img" aria-label={t("place.live")} data-testid="computer-tab-live" />}
           </button>
           {advanced && (
@@ -78,25 +78,8 @@ export function renderPanelHeader(panel: ComputerPanelModel) {
           >
             <Database size={13} /> {t("computer.tab.data")}
           </button>
-          {!advanced && (
-          <button
-            type="button"
-            onClick={() => selectPanelView("files")}
-            aria-pressed={panelView === "files"}
-            className={tabClass(panelView === "files")}
-          >
-            <FolderOpen size={13} /> {t("computer.tab.files")}
-          </button>
-          )}
+          {/* Files moved to the right panel's Library tab (UI-18). */}
         </div>
-        <button
-          onClick={() => dispatch({ type: "toggleComputer", open: false })}
-          className="absolute right-0 top-1/2 -translate-y-1/2 rounded-md p-1 text-ink-secondary hover:bg-control hover:text-ink"
-          aria-label={t("computer.close")}
-          title={t("computer.close")}
-        >
-          <X size={18} />
-        </button>
       </div>
     </div>
   );

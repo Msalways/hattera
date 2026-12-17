@@ -42,6 +42,18 @@ export function hasNativeAutoReview(driverKind: string | undefined): boolean {
   return ["codex", "claudeAgent", "cursorAgent", "grokAgent", "qwenAgent"].includes(driverKind ?? "");
 }
 
+// File edits are what "Auto-accept edits" accepts, and what an Ask-mode
+// edit card gathers. Names are the bare tool names the engines raise:
+// Claude's Edit, Write, MultiEdit and NotebookEdit; Codex and the ACP family
+// raise "edit". One mcp__<server>__ prefix is ignored, case is not.
+const FILE_EDIT_TOOLS = new Set(["edit", "write", "multiedit", "notebookedit"]);
+
+/** A permission request to change a file, as opposed to a command, a send or
+ * anything else a provider asks about. */
+export function isFileEditTool(tool: string | undefined): boolean {
+  return Boolean(tool) && FILE_EDIT_TOOLS.has(tool!.replace(/^mcp__[^_]+__/, "").toLowerCase());
+}
+
 export function isApprovalMode(value: unknown): value is ApprovalMode {
   return typeof value === "string" && (APPROVAL_MODES as readonly string[]).includes(value);
 }

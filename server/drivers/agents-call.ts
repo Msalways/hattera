@@ -764,6 +764,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       ...(typeof args.bot_id === "string" ? { toBotId: args.bot_id } : {}),
       ...(typeof profile.tier === "string" ? { tier: profile.tier } : {}),
       ...(profile.high_risk === true ? { highRisk: true } : {}),
+      ...(typeof profile.complexity === "string" ? { complexity: profile.complexity } : {}),
       ...(typeof args.related_run === "string" ? { relatedRun: args.related_run } : {}),
     };
     const { ok, body: r } = await apiResponse("/api/internal/route-preview", { method: "POST", body: JSON.stringify(body) });
@@ -781,26 +782,66 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     const body: Record<string, unknown> = {
       fromBotId: BOT_ID, fromThreadId: THREAD_ID, depth: DEPTH,
       title: args.title,
-      brief: { goal: brief.goal, scopeIn: brief.scope_in, scopeOut: brief.scope_out, files: brief.files, doneCheck: brief.done_check },
+      brief: { goal: brief.goal, scopeIn: brief.scope_in, scopeOut: brief.scope_out, files: brief.files, doneCheck: brief.done_check, facts: brief.facts },
       ...(typeof args.bot_id === "string" ? { toBotId: args.bot_id } : {}),
       ...(selection ? { selection: { id: selection.id, instanceId: selection.instance_id, model: selection.model, variant: selection.variant } } : {}),
       ...(typeof args.high_risk === "boolean" ? { highRisk: args.high_risk } : {}),
     };
-    for (const key of ["role", "tier", "effort", "reason"] as const) if (typeof args[key] === "string") body[key] = args[key];
+    for (const key of ["role", "tier", "complexity", "effort", "reason", "project"] as const) if (typeof args[key] === "string") body[key] = args[key];
     if (typeof args.previous_run === "string") body.previousRun = args.previous_run;
     if (typeof args.related_run === "string") body.relatedRun = args.related_run;
+    if (args.workspace && typeof args.workspace === "object" && !Array.isArray(args.workspace)) {
+      const workspace = args.workspace as Record<string, Json>;
+      body.workspace = { workspaceId: workspace.workspace_id, project: workspace.project, component: workspace.component, purpose: workspace.purpose,
+        sliceKey: workspace.slice_key, branch: workspace.branch, sha: workspace.sha };
+    }
+    if (typeof args.on_parent_cancel === "string") body.onParentCancel = args.on_parent_cancel;
     const { ok, body: r } = await apiResponse("/api/internal/delegate", { method: "POST", body: JSON.stringify(body) });
     if (!ok || r.error) return { text: `Couldn't delegate that: ${String(r.error ?? "unknown reason")}`, isError: true };
     const requested = (r.requested ?? {}) as Record<string, Json>;
     const approval = r.approvalRequired === true ? " The person must approve this handoff first; their card appears after your turn ends." : "";
+    const space = (r.workspace && typeof r.workspace === "object" ? r.workspace : null) as Record<string, Json> | null;
+    const where = space ? ` It works in workspace ${String(space.id)} (${String(space.purpose)}${space.branch ? `, branch ${String(space.branch)}` : ""}).` : "";
+    const result = r.resultCard === true
+      ? " When it ends, its result card is posted in this thread, and you read it in your next turn here."
+      : " Its short result is delivered here automatically.";
+    if (r.state === "waiting") {
+      // P2-12: no slot was free, so the run waits in line without a thread.
+      const on = (r.waitingOn ?? {}) as Record<string, Json>;
+      const target = typeof on.role === "string" ? `the first bot of the role ${on.role} to free a slot` : `@${String(on.botName ?? r.botName ?? "that bot")} to free a slot`;
+      return {
+        text: `Delegated #${String(r.title)} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}]. Every slot is taken, so the run waits ${ordinal(Number(r.position) || 1)} in line for ${target}; its thread opens when it starts. It survives a restart.${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
+      };
+    }
     const timing = r.state === "queued"
       ? ` @${String(r.botName ?? "that bot")} can run ${Number(r.limit) || 0} threads at once and they are all spoken for, so it waits ${ordinal(Number(r.position) || 1)} in line after this turn ends.`
       : " It starts when this turn ends.";
     return {
-      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${timing}${approval}${r.resultCard === true
-        ? " When it ends, its result card is posted in this thread, and you read it in your next turn here."
-        : " Its short result is delivered here automatically."} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
+      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${where}${timing}${approval}${result} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
     };
+  }
+  if (name === "list_runs") {
+    const body: Record<string, unknown> = {};
+    for (const key of ["root", "status", "since"] as const) if (typeof args[key] === "string") body[key] = args[key];
+    if (args.page !== undefined) body.page = args.page;
+    if (typeof args.response_format === "string") body.responseFormat = args.response_format;
+    const { ok, body: r } = await apiResponse("/api/internal/runs/list", { method: "POST", body: JSON.stringify(body) });
+    if (!ok || r.error) return { text: `Couldn't list runs: ${String(r.error ?? "unknown reason")}`, isError: true };
+    return { text: String(r.text) };
+  }
+  if (name === "get_run") {
+    const { ok, body: r } = await apiResponse("/api/internal/runs/get", { method: "POST", body: JSON.stringify({ runId: args.run_id }) });
+    if (!ok || r.error) return { text: `Couldn't read that run: ${String(r.error ?? "unknown reason")}`, isError: true };
+    return { text: String(r.text) };
+  }
+  if (name === "run_checks") {
+    const body: Record<string, unknown> = {};
+    if (typeof args.workspace_id === "string") body.workspaceId = args.workspace_id;
+    if (args.kinds !== undefined) body.kinds = args.kinds;
+    if (args.filter !== undefined) body.filter = args.filter;
+    const { ok, body: r } = await apiResponse("/api/internal/run-checks", { method: "POST", body: JSON.stringify(body) });
+    if (!ok || r.error) return { text: `Couldn't run the checks: ${String(r.error ?? "unknown reason")}`, isError: true };
+    return { text: String(r.text) };
   }
   if (name === "submit_result") {
     const split = Array.isArray(args.proposed_split) ? args.proposed_split : undefined;
@@ -1194,6 +1235,15 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     });
     if (r.error) return { text: `Couldn't withdraw that request: ${String(r.error)}`, isError: true };
     return { text: typeof r.message === "string" ? r.message : "The request was withdrawn before it started." };
+  }
+  // Knowledge K-13: search, get and note go to the harness, which answers
+  // under this conversation's session (server/knowledge/tools.ts).
+  if (name === "knowledge_search" || name === "knowledge_get" || name === "knowledge_note") {
+    const route = name.slice("knowledge_".length);
+    const body = name === "knowledge_search" ? { query: args.query } : name === "knowledge_get" ? { ref: args.ref } : { text: args.text, keep: args.keep };
+    const r = await api(`/api/internal/knowledge/${route}`, { method: "POST", body: JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, ...body }) });
+    if (r.error || typeof r.text !== "string") return { text: String(r.error ?? "Memory did not answer."), isError: true };
+    return { text: r.text };
   }
   if (name === "memory_log") {
     if (typeof args.text !== "string" || !args.text.trim()) {

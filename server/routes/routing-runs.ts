@@ -1,5 +1,6 @@
 // GET /api/routing/runs: the owner reads runs, compact (phase 1 follow-up
-// for P1-20). Answers only while the routing spine is on
+// for P1-20). POST /api/routing/runs/:id/cancel: the owner cancels a run and
+// the runs under it (P2-13). Answers only while the routing spine is on
 // (features.routingSpine). Like the other routing routes it is the owner's:
 // the session must hold the admin scope, and a request that carries a bot's
 // turn capability is refused with 403 whatever scope its loopback origin
@@ -24,6 +25,9 @@ export interface RoutingRunsDeps {
   usage(range: { from: Date; to: Date }): ReadonlyArray<Pick<UsageRow, "runId" | "input" | "output">>;
   /** The request carries a bot's turn capability. */
   fromBot(req: IncomingMessage): boolean;
+  /** Cancels the run and the runs under it (P2-13): what was stopped, or
+   * null while the spine is off. */
+  cancel(runId: string): { cancelled: Run[]; detached: Run[]; finishing: Run[] } | null;
 }
 
 const PATH = "/api/routing/runs";
@@ -85,15 +89,42 @@ function view(run: Run, decision: RouteDecision | null, firstReason: string | nu
     chosenBy: decision?.chosenBy ?? null,
     routeReason: decision?.reason ?? firstReason,
     status: run.status,
+    waitKind: run.waitKind,
     failureClass: run.failureClass,
+    resultReady: run.result !== null,
     tokens,
     createdAt: run.createdAt,
     updatedAt: run.updatedAt,
   };
 }
 
+const CANCEL_PATH = /^\/api\/routing\/runs\/([0-9A-Za-z]{1,64})\/cancel$/;
+
 export function createRoutingRunsRoutes(deps: RoutingRunsDeps): RouteHandler {
   return async ({ req, res, url, path, method, auth, json }) => {
+    const cancel = method === "POST" ? CANCEL_PATH.exec(path) : null;
+    if (cancel) {
+      // POST /api/routing/runs/:id/cancel (P2-13): the owner stops a run and
+      // the delegated work under it. A run that already ended is left as it
+      // is: cancelling it again changes nothing.
+      res.setHeader("cache-control", "no-store");
+      if (deps.fromBot(req) || !auth.scopes.includes("admin")) {
+        return json(res, 403, { error: "Only the owner can cancel runs, from Settings or with an administrator session." });
+      }
+      const spine = deps.spine();
+      if (!spine) return json(res, 409, { error: SPINE_OFF });
+      const run = spine.runs.get(cancel[1]!);
+      if (!run) return json(res, 404, { error: `There is no run ${cancel[1]}.` });
+      const report = deps.cancel(run.id);
+      if (!report) return json(res, 409, { error: SPINE_OFF });
+      return json(res, 200, {
+        runId: run.id,
+        cancelled: report.cancelled.map((each) => each.id),
+        detached: report.detached.map((each) => each.id),
+        finishing: report.finishing.map((each) => each.id),
+        ...(report.cancelled.length ? {} : { unchanged: `Run ${run.id} had already ended (${run.status}); nothing was cancelled.` }),
+      });
+    }
     if (path !== PATH || method !== "GET") return PASS;
     res.setHeader("cache-control", "no-store");
     if (deps.fromBot(req) || !auth.scopes.includes("admin")) {

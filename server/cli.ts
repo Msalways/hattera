@@ -9,6 +9,7 @@
 //   hattera serve [--port 8799] [--data-dir ~/.openmausbot] [--label "cab mini"]
 //                     [--public-url https://host] [--tailscale | --tunnel | --domain HOST] [--no-pair]
 //   hattera pair  [--label "My MacBook"] [--client] [--public-url https://host]
+//   hattera open  [--no-open]
 //   hattera sessions [revoke <id>]
 //   hattera status
 //   hattera login [--email you@example.com]
@@ -25,7 +26,7 @@
 import productCompatibility from "../shared/product-compat.mjs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -37,7 +38,6 @@ import { parseAllowList } from "./account-signin.ts";
 import { appendAdminAction, flushAdminActivity, sharedSignIn } from "./admin-activity.ts";
 import { bindDecisionRetention, decisionRetentionDays } from "./decision-log.ts";
 import { hostedWorkspaceConfigured } from "./enterprise.ts";
-import { resolveLoopbackTrust } from "./request-auth.ts";
 import { restartPolicy } from "./restart.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { localRuntimeMatches, findLocalRuntime } from "./local-runtime.ts";
@@ -75,7 +75,7 @@ import {
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 export interface CliOptions {
-  command: "setup" | "start" | "serve" | "web" | "stop" | "pair" | "sessions" | "status" | "login" | "logout" | "access" | "service" | "browser" | "fleet" | "help";
+  command: "setup" | "start" | "serve" | "web" | "stop" | "pair" | "open" | "sessions" | "status" | "login" | "logout" | "access" | "service" | "browser" | "fleet" | "db" | "help";
   port: number;
   dataDir: string;
   label?: string;
@@ -113,6 +113,9 @@ export interface CliOptions {
   keepData?: boolean;
   fleetUserAction?: "add" | "remove";
   withDeps?: boolean;
+  /** `db restore FILE`: restore hattera.db from a backup (P2-15). */
+  dbAction?: "restore";
+  backupFile?: string;
   json: boolean;
   /** Explicitly ignore saved remote access for this launch. */
   local?: boolean;
@@ -123,7 +126,7 @@ export interface CliOptions {
   phone?: "ios" | "android";
 }
 
-const COMMANDS = ["setup", "start", "serve", "web", "stop", "pair", "sessions", "status", "login", "logout", "access", "service", "browser", "fleet", "help", "--help", "-h"];
+const COMMANDS = ["setup", "start", "serve", "web", "stop", "pair", "open", "sessions", "status", "login", "logout", "access", "service", "browser", "fleet", "db", "help", "--help", "-h"];
 
 export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): CliOptions | { error: string } {
   env = productCompatibility.withLegacyEnvironment(env);
@@ -187,6 +190,8 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
       else if (options.command === "service" && !options.serviceAction && (arg === "install" || arg === "uninstall")) options.serviceAction = arg;
       else if (options.command === "browser" && (arg === "install" || arg === "status")) options.browserAction = arg;
       else if (options.command === "browser" && arg === "--with-deps") options.withDeps = true;
+      else if (options.command === "db" && !options.dbAction && arg === "restore") options.dbAction = "restore";
+      else if (options.command === "db" && options.dbAction === "restore" && !options.backupFile && arg && !arg.startsWith("--")) options.backupFile = resolve(arg);
       else if (options.command === "fleet" && !options.fleetAction && ["init", "create", "list", "users", "suspend", "resume", "delete", "upgrade", "agent"].includes(arg)) options.fleetAction = arg as FleetInput["action"] | "agent";
       else if (options.command === "fleet" && options.fleetAction && !["init", "list", "upgrade", "agent"].includes(options.fleetAction) && !options.slug && !arg.startsWith("--")) options.slug = arg;
       else if (options.command === "fleet" && arg === "--operator") options.operator = value();
@@ -218,6 +223,7 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
   if (options.domain && (options.tailscale || options.tunnel || options.publicUrl)) return { error: "--domain already gives the server its address; drop --tailscale, --tunnel and --public-url" };
   if (options.local && (options.tailscale || options.tunnel || options.publicUrl)) return { error: "--local cannot be combined with a remote-access option" };
   if (options.command === "browser" && !options.browserAction) return { error: "browser needs an action: install or status" };
+  if (options.command === "db" && (options.dbAction !== "restore" || !options.backupFile)) return { error: "db needs: restore FILE (a backup from the backups folder; Hattera must be stopped)" };
   if (options.command === "fleet") {
     if (!options.fleetAction) return { error: "fleet needs one of: init --domain HOST [--operator USER], create NAME --admin EMAIL, list, users NAME add|remove EMAIL, suspend NAME, resume NAME, delete NAME --yes, upgrade, agent" };
     if (["create", "users", "suspend", "resume", "delete"].includes(options.fleetAction) && !options.slug) return { error: `fleet ${options.fleetAction} needs a workspace name` };
@@ -238,6 +244,7 @@ export const USAGE = `hattera — your team of AI bots, ready in a few steps
                     [--public-url https://host] [--tailscale | --tunnel | --domain HOST] [--no-pair]
   hattera pair  [--label NAME] [--client] [--phone ios|android]
                     [--public-url https://host]
+  hattera open  [--no-open]
   hattera sessions [revoke ID]
   hattera status
   hattera login [--email you@example.com]
@@ -245,6 +252,7 @@ export const USAGE = `hattera — your team of AI bots, ready in a few steps
   hattera access list | add EMAIL [--chat-only] | remove EMAIL
   hattera service install [--domain HOST | --tunnel | --tailscale] [--port N] [--data-dir DIR] | uninstall
   hattera browser install [--with-deps] | status
+  hattera db restore FILE [--data-dir DIR]
   hattera fleet init --domain HOST [--operator USER] | create NAME --admin EMAIL [--member EMAIL] [--brand FILE]
                     [--anthropic-key-file FILE] [--cap USD] [--license-key KEY] [--memory 1G]
                   | list | users NAME add|remove EMAIL [--chat-only] | suspend NAME | resume NAME
@@ -258,6 +266,12 @@ stop    gracefully stop a runtime started by hattera web; keep saved work
 start   same as hattera: use your saved settings and open the workspace
 serve   starts the server without prompts and prints a pairing link + QR code
 pair    mints a pairing code against a running server (--client: chat only)
+open    signs this computer's browser in to a running server: a link that
+        works once, within a minute (--no-open prints it instead). Only while
+        no bot is working; otherwise press Enter in the terminal running
+        serve. A signed-in browser can raise a bot's permission level while
+        bots work; an unsigned one cannot, because a bot could send the same
+        request.
 sessions lists paired devices; "sessions revoke ID" signs one out
 status  what the server says about itself
 login   signs this machine in to a Hattera account (an emailed code)
@@ -276,6 +290,11 @@ browser install: the bots' browser engine (agent-browser, pinned) into the
         the Linux libraries Chrome needs (run as root once). Then run
         browser install as the user running serve, from that user's home.
         status: what the current user and data directory have.
+db      restore FILE: puts hattera.db back to a backup from the backups
+        folder while Hattera is stopped. Ledgers (model changes, run
+        history, route decisions and the others) keep every row written
+        since; runs that were live in the backup end interrupted. The
+        database it replaces is kept in the backups folder.
 fleet   many client workspaces on one Linux server, each its own account,
         service, data folder, brand, sign-in list and keys at NAME.HOST
         behind the system Caddy. Plans are printed unless run as root;
@@ -295,9 +314,15 @@ fleet   many client workspaces on one Linux server, each its own account,
              certificate itself. Point the domain's DNS at this machine and
              open ports 80 and 443.
 
---no-open   do not open a browser window
---no-pair   skip phone setup and do not print a pairing code
+--no-open   do not open a browser window; the browser sign-in link is
+            printed in this terminal instead
+--no-pair   skip phone setup and do not print a pairing code (phones only:
+            this computer's browser sign-in is separate and always offered)
 --local     start locally this time, ignoring saved remote-access settings
+
+Browser sign-in: when the server starts, the terminal signs this computer's
+browser in with a one-time link (opened for you, or printed with serve or
+--no-open). Press Enter in that terminal for a new link at any time.
 
 Install once with \`npm install -g ./hattera-VERSION.tgz\`, then type \`hattera\`.
 Build the tarball from https://github.com/Msalways/hattera. Node 24+ is required.
@@ -355,7 +380,7 @@ async function api(port: number, path: string, init: { method?: string; body?: s
 
 /** What to do when a server treats this command as a local service rather
  * than its owner (OMB_LOOPBACK_TRUST=service, or a hosted workspace). */
-export const SERVICE_TRUST_HELP = "This server does not treat commands on this computer as its owner, so it will not pair devices or list sessions for them. Sign in as an admin and use Settings → Remote access, or use the configured GitHub or email sign-in. For a local CLI workspace, start hattera web; self-hosting keeps its sign-in requirement.";
+export const SERVICE_TRUST_HELP = "This server does not treat commands on this computer as its owner, so it will not pair devices or list sessions for them. To pair the first device, read the one-time setup code from the server's log (with Docker: docker compose logs omb) and enter it at /pair on the server's address; a restart prints a new one while no device is paired. After that, sign in as an admin and use Settings → Remote access, or use the configured GitHub or email sign-in. For a local CLI workspace, start hattera web.";
 
 function refusedAsService(status: number, body: any): boolean {
   return status === 403 && typeof body?.error === "string" && /shared server|Sign in through the workspace portal/.test(body.error);
@@ -378,8 +403,12 @@ export async function isWorkspaceRunning(options: CliOptions): Promise<boolean> 
 
 /** No shell commands, credentials or remote URLs go to the OS URL opener. */
 export async function openDashboard(port: number, env = process.env): Promise<boolean> {
+  return openWithSystem(`http://127.0.0.1:${port}`, env);
+}
+
+/** Hand a local address, or the path of a private file, to the OS opener. */
+async function openWithSystem(url: string, env = process.env): Promise<boolean> {
   if (env.SSH_CONNECTION || env.SSH_TTY || (process.platform === "linux" && !env.DISPLAY && !env.WAYLAND_DISPLAY)) return false;
-  const url = `http://127.0.0.1:${port}`;
   const command = process.platform === "darwin" ? "open" : process.platform === "win32" ? "rundll32.exe" : "xdg-open";
   const args = process.platform === "win32" ? ["url.dll,FileProtocolHandler", url] : [url];
   return new Promise((done) => {
@@ -388,6 +417,57 @@ export async function openDashboard(port: number, env = process.env): Promise<bo
     child.once("error", () => { clearTimeout(timer); done(false); });
     child.once("exit", (code) => { clearTimeout(timer); done(code === 0); });
   });
+}
+
+// ── browser sign-in (server/routes/browser-signin.ts) ─────────────────
+/** A one-time link that signs this computer's browser in to the server on
+ * this port. Inside `hattera serve` the request carries the secret the
+ * server was started with; from `hattera open` it is a bare local request,
+ * which the server answers only while no bot is working. */
+export async function mintBrowserSignIn(port: number): Promise<{ url: string; expiresAt: number }> {
+  const { status, body } = await api(port, "/api/auth/browser-signin", { method: "POST", body: "{}" });
+  const credential: unknown = body?.credential;
+  if (status === 409 && body?.code === "widen_needs_person") {
+    const names: string[] = Array.isArray(body.workingBots) ? body.workingBots.filter((name: unknown): name is string => typeof name === "string") : [];
+    throw new Error(`${names.length ? names.join(", ") : "A bot"} ${names.length > 1 ? "are" : "is"} working. While a bot works, only the terminal running Hattera can sign a browser in: press Enter there, or try again when no bot is working.`);
+  }
+  if (status !== 200 || typeof credential !== "string" || !/^omb_pair_[A-Za-z0-9_-]{43}$/.test(credential)) {
+    throw new Error(typeof body?.error === "string" ? body.error : `the server answered ${status}`);
+  }
+  // The credential travels only in the fragment: never sent to a server,
+  // written to an access log or carried in a Referer.
+  return { url: `http://127.0.0.1:${port}/pair#signin=${credential}`, expiresAt: Number(body.expiresAt) };
+}
+
+const SIGN_IN_FILE = /^browser-signin-[a-f0-9]{32}\.html$/;
+
+/** Open a sign-in link without putting it on any command line: the URL
+ * opener's arguments are visible to every process on the machine (`ps`), a
+ * file readable only by this user is not. The page forwards the browser to
+ * the link and is deleted once the link has expired (spent or not, it is
+ * worthless after that); older ones are swept here. */
+export async function openSignInLink(link: { url: string; expiresAt: number }, dataDir: string, deps: { open?: (target: string) => Promise<boolean>; now?: () => number } = {}): Promise<boolean> {
+  const now = deps.now ?? Date.now;
+  const dir = join(dataDir, "browser-signin");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (const name of readdirSync(dir)) {
+    if (!SIGN_IN_FILE.test(name)) continue;
+    try { if (now() - statSync(join(dir, name)).mtimeMs > 120_000) rmSync(join(dir, name), { force: true }); } catch { /* already gone */ }
+  }
+  const file = join(dir, `browser-signin-${randomBytes(16).toString("hex")}.html`);
+  const target = JSON.stringify(link.url);
+  const page = `<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Hattera</title><script>location.replace(${target})</script>\n`;
+  const fd = openSync(file, "wx", 0o600);
+  try { writeSync(fd, page); } finally { closeSync(fd); }
+  setTimeout(() => rmSync(file, { force: true }), Math.max(0, link.expiresAt - now()) + 5_000).unref();
+  const opened = await (deps.open ?? openWithSystem)(file);
+  if (!opened) rmSync(file, { force: true });
+  return opened;
+}
+
+/** The lines that show a sign-in link in this terminal. */
+export function signInLines(url: string, again = "press Enter here for a new one"): string[] {
+  return [`sign in this browser:  ${url}`, `  (works once, within a minute; ${again})`];
 }
 
 /** A valid URL alone is not enough: its public descriptor must identify this
@@ -531,6 +611,37 @@ async function mintPairing(port: number, options: { label?: string; client?: boo
 }
 
 // ── commands ───────────────────────────────────────────────────────────
+/** `hattera open`: sign this computer's browser in to the server already
+ * running on this port. The server answers a bare local request like this
+ * one only while no bot is working (server/routes/browser-signin.ts). */
+export async function runOpen(options: CliOptions, io: CliIo = defaultIo(), open: typeof openSignInLink = openSignInLink): Promise<number> {
+  if (!(await serverUp(options.port))) {
+    io.error(`No Hattera server answers on http://127.0.0.1:${options.port}. Start one with hattera serve: it shows a sign-in link for this browser.`);
+    return 1;
+  }
+  if (options.open === false && process.stdout.isTTY !== true) {
+    io.error("A browser sign-in link is shown only in a terminal. Run hattera open in one.");
+    return 1;
+  }
+  let link: { url: string; expiresAt: number };
+  try {
+    link = await mintBrowserSignIn(options.port);
+  } catch (error) {
+    io.error(`No sign-in link: ${message(error)}`);
+    return 1;
+  }
+  if (options.open !== false && await open(link, options.dataDir)) {
+    io.log("Opening Hattera in your browser, signed in. The link works once, within a minute.");
+    return 0;
+  }
+  if (process.stdout.isTTY !== true) {
+    io.error("A browser sign-in link is shown only in a terminal. Run hattera open in one.");
+    return 1;
+  }
+  for (const line of signInLines(link.url, "run hattera open again for a new one")) io.log(line);
+  return 0;
+}
+
 export async function runPair(options: CliOptions): Promise<number> {
   if (!(await serverUp(options.port))) {
     console.error(`no Hattera server on http://127.0.0.1:${options.port}; start one with \`hattera serve\` or set OMB_PORT`);
@@ -946,14 +1057,13 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     OMB_WEBHOOK_PORT: process.env.OMB_WEBHOOK_PORT || String(options.port + 1),
   };
   if (options.local) delete env.OMB_PUBLIC_URL;
-  // A service-trust server refuses session-less local admin requests, this
-  // CLI's included. Hand the server we start a per-launch secret over its
-  // stdin (not its environment, which every engine it starts inherits) so
-  // this process alone can still print the pairing code.
-  const serviceTrust = resolveLoopbackTrust({ env, desktopManaged: false, hostedWorkspace: hostedWorkspaceConfigured(env) }).trust === "service";
-  const ownerToken = serviceTrust ? randomBytes(32).toString("base64url") : undefined;
-  if (ownerToken) env.OMB_CLI_OWNER_STDIN = "1";
-  else delete env.OMB_CLI_OWNER_STDIN;
+  // Hand the server we start a per-launch secret over its stdin (not its
+  // environment, which every engine it starts inherits, nor its arguments,
+  // which every process can list), so this process alone can print the
+  // pairing code on a service-trust server and, on any server, mint the
+  // owner's browser sign-in link while bots work.
+  const ownerToken = randomBytes(32).toString("base64url");
+  env.OMB_CLI_OWNER_STDIN = "1";
   if (entry.staticDir) env.OMB_STATIC_DIR = entry.staticDir;
   if (entry.skillsDir && !process.env.OMB_SKILLS_DIR) env.OMB_SKILLS_DIR = entry.skillsDir;
   if (options.label && !process.env.OMB_ENVIRONMENT_LABEL) env.OMB_ENVIRONMENT_LABEL = options.label;
@@ -988,12 +1098,10 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     }
     if (startupCancelled) throw new SetupCancelled();
     if (publicUrl) env.OMB_PUBLIC_URL = publicUrl;
-    child = spawn(entry.command, entry.args, { env, stdio: [ownerToken ? "pipe" : "ignore", logFd ?? "inherit", logFd ?? "inherit"] });
-    if (ownerToken) {
-      child.stdin?.on("error", () => { /* the server exited first; startup reports it */ });
-      child.stdin?.end(`${ownerToken}\n`);
-      serveOwnerToken = ownerToken;
-    }
+    child = spawn(entry.command, entry.args, { env, stdio: ["pipe", logFd ?? "inherit", logFd ?? "inherit"] });
+    child.stdin?.on("error", () => { /* the server exited first; startup reports it */ });
+    child.stdin?.end(`${ownerToken}\n`);
+    serveOwnerToken = ownerToken;
   } catch (error) {
     if ((tailscaleServing || (startupCancelled && tailscaleAttempted)) && tailscale) await tailscaleServeOff(tailscale).catch(() => log("tailscale: could not turn off Serve; check `tailscale serve status` and remove Hattera's endpoint manually"));
     plan?.account?.service.dispose();
@@ -1016,8 +1124,10 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
   let tunnel: RunningTunnel | null = null;
   let caddy: RunningCaddy | null = null;
   let stopping: Promise<void> | null = null;
+  let keypress: ReturnType<typeof createInterface> | null = null;
   const stop = () => {
     stopping ??= (async () => {
+      keypress?.close();
       serving.tunnel = null;
       plan?.account?.service.dispose();
       // The gateway and the edge stop accepting before the server they forward to goes away.
@@ -1089,10 +1199,34 @@ export async function runServe(options: CliOptions, log: (line: string) => void 
     if (options.guided) {
       log("Your bots and conversations are saved automatically.");
       log(`Details if you need help: ${logPath}`);
-      if (options.open !== false && !await openDashboard(options.port)) log("Open the local address above in a browser on this computer.");
     } else {
       log(`data: ${options.dataDir}`);
       log(describeBrowserEngine(browserEngineStatus({ dataDir: options.dataDir })));
+    }
+    // Sign this computer's browser in (server/routes/browser-signin.ts): the
+    // guided start opens the link, serve shows it. It is shown only on a
+    // terminal, never written into a log file that stdout was redirected to.
+    const terminal = process.stdout.isTTY === true;
+    const showSignIn = async (openIt: boolean) => {
+      try {
+        const link = await mintBrowserSignIn(options.port);
+        if (openIt && await openSignInLink(link, options.dataDir)) {
+          log("Opening Hattera in your browser, signed in.");
+          if (terminal && process.stdin.isTTY === true) log("If it did not open, press Enter here for a sign-in link.");
+        } else if (terminal) for (const line of signInLines(link.url)) log(line);
+        else log("A browser sign-in link is shown only in a terminal. Run hattera serve in one, or `hattera open` while no bot is working.");
+      } catch (error) {
+        log(`no browser sign-in link: ${message(error)}`);
+        if (openIt && !await openDashboard(options.port)) log("Open the local address above in a browser on this computer.");
+      }
+    };
+    await showSignIn(options.guided === true && options.open !== false);
+    if (terminal && process.stdin.isTTY === true && !stopping && exited === null) {
+      // A fresh link on Enter. This terminal is the channel: a bot cannot read
+      // what is printed here, so even a keypress a bot slipped in shows the
+      // link only to the person looking at this screen.
+      keypress = createInterface({ input: process.stdin, terminal: false });
+      keypress.on("line", () => { void showSignIn(false); });
     }
     if (options.pair && options.phone) {
       log("");
@@ -1214,6 +1348,36 @@ export async function runOnboardingCommand(
   }
 }
 
+/** `hattera db restore FILE` (P2-15): offline only. */
+async function runDbRestore(options: CliOptions): Promise<number> {
+  // Loaded here: only this command opens hattera.db (node:sqlite).
+  const { restoreHdb, RestoreRefused } = await import("./hdb/restore.ts");
+  try {
+    const report = await restoreHdb({
+      dataDir: options.dataDir,
+      backupFile: options.backupFile!,
+      appVersion: serverVersion(),
+      serverRunning: async () => (await findLocalRuntime(options.dataDir)) !== null,
+    });
+    if (options.json) {
+      console.log(JSON.stringify(report));
+      return 0;
+    }
+    const carried = Object.entries(report.carried).map(([table, rows]) => `${table} ${rows}`).join(", ") || "none";
+    console.log([
+      `Restored hattera.db from ${report.backupFile} (schema ${report.backupSchema}).`,
+      `Ledger rows carried forward: ${carried}.`,
+      ...(report.dangling.length ? [`History that refers to rows the backup does not have: ${report.dangling.map((entry) => `${entry.rows} in ${entry.table} (to ${entry.parent})`).join(", ")}.`] : []),
+      `Runs that were live in the backup are now interrupted: ${report.interruptedRuns.length}.`,
+      `The database it replaced is kept at ${report.preRestoreFile}.`,
+    ].join("\n"));
+    return 0;
+  } catch (error) {
+    console.error(error instanceof RestoreRefused ? `Not restored: ${error.message}` : `Not restored: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
+}
+
 export async function main(argv = process.argv.slice(2)): Promise<number> {
   const options = parseArgs(argv);
   if ("error" in options) {
@@ -1247,6 +1411,8 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     }
     case "pair":
       return runPair(options);
+    case "open":
+      return runOpen(options);
     case "sessions":
       return runSessions(options);
     case "status":
@@ -1312,6 +1478,8 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         node: process.execPath,
         script: process.argv[1] ?? "",
       }, { log: (line) => console.log(line), error: (line) => console.error(line) });
+    case "db":
+      return runDbRestore(options);
     case "logout":
       return runLogout(options);
     case "browser":

@@ -13,6 +13,7 @@ import { NEEDS_YOU_TEXT_CHARS, type Places } from "../needs-you/sources.ts";
 interface Unsure {
   threadId: string;
   messageId: string;
+  requestId: string;
   at: number;
   fromBotId?: string;
   text: string;
@@ -46,7 +47,7 @@ export function createLeadReviewSource(deps: { places: Places }): NeedsYouSource
         if (!place || !botId || !deps.places.botExists(botId)) continue;
         items.push({
           id, kind: "lead_review", botId, where: place.where, link: place.link, createdAt: card.at,
-          mode: deps.places.mode(botId, place.where.roomId), blocking: true, durable: false, text: card.text,
+          mode: deps.places.mode(botId, place.where.roomId), blocking: true, durable: false, requestId: card.requestId, text: card.text,
         });
       }
       return items;
@@ -54,7 +55,7 @@ export function createLeadReviewSource(deps: { places: Places }): NeedsYouSource
     message(threadId, message) {
       const id = `lead_review:${threadId}:${message.id}`;
       if (message.kind !== "options" || !open(message.card)) return cards.delete(id);
-      cards.set(id, { threadId, messageId: message.id, at: message.at, fromBotId: message.from?.botId, text: leadReviewText(message.card) });
+      cards.set(id, { threadId, messageId: message.id, requestId: message.card.requestId!, at: message.at, fromBotId: message.from?.botId, text: leadReviewText(message.card) });
       return true;
     },
     threadDeleted(threadId) {

@@ -58,6 +58,7 @@ const { ClaudeAccountSelect, FollowBotModelRow, ModelEngineRail, ModelPicker, Mo
 const { SimpleModelPane } = await import("./SimpleModelPane");
 const { EngineSetup } = await import("./EngineSetup");
 const { InstanceProviderMark } = await import("./ProviderIcons");
+const { t } = await import("@/lib/i18n");
 
 afterAll(() => vi.unstubAllGlobals());
 
@@ -265,6 +266,30 @@ describe("the model picker in Simple mode", () => {
     expect(nodes(opus!.props.children).map((node) => node.props.children)).toContain("Opus 5.5");
   });
 
+  it("shows a saved model the engine no longer lists apart, as saved, never among the listed rows", () => {
+    const opened = open(bot(undefined, "claude", "an-older-saved-model"));
+    expect(labels(opened)).not.toContain("an-older-saved-model");
+    expect(pane(opened)!.props.saved).toEqual([{ id: "an-older-saved-model", label: "an-older-saved-model" }]);
+    const group = inside(opened).find((node) => node.props["data-saved-unlisted"] !== undefined)!;
+    expect(group.props["aria-label"]).toBe("Saved, not in the current list");
+    const row = nodes(group.props.children).find((node) => node.type === "button")!;
+    expect(row.props["aria-pressed"]).toBe(true);
+  });
+
+  it("shows the same saved model apart in the full picker, after the listed rows", () => {
+    fixture.advanced = true;
+    const html = menu(open(bot(undefined, "claude", "an-older-saved-model")).html);
+    const saved = html.indexOf("data-saved-unlisted");
+    expect(saved).toBeGreaterThan(html.indexOf("Opus 5.5"));
+    expect(html.slice(saved)).toContain("Saved, not in the current list");
+    expect(html.slice(saved)).toContain("an-older-saved-model");
+    expect(html.slice(0, saved)).not.toContain("an-older-saved-model</span>");
+  });
+
+  it("has nothing saved apart for a bot on a listed model", () => {
+    expect(pane(open(bot()))!.props.saved).toEqual([]);
+  });
+
   it("marks the browsed provider and switches provider from its row", () => {
     const opened = open(bot());
     const rows = inside(opened).filter((node) => node.type === "button" && node.props["aria-pressed"] !== undefined);
@@ -447,8 +472,10 @@ describe("the model picker in Simple mode", () => {
     const routed = (routing: "pending" | "router"): Bot => ({ ...bot(), tasks: [{ threadId: "thread-scout", title: "", createdAt: 1, modelSelection: bot().modelSelection, followsBotModel: routing === "pending", modelRouting: routing }] });
     fixture.bots = [routed("router")];
     const opened = open(routed("router"));
-    // The chip says Auto before the model routing picked (one word per thing).
-    expect(opened.html).toMatch(/data-model-routing-auto[^>]*>Auto · </);
+    // The chip says Routed when the model routing picked (one word per thing),
+    // never Auto, the approval level's chip that sits beside it (K7).
+    expect(opened.html).toMatch(/data-model-routing-auto[^>]*>Routed · </);
+    expect(t("model.routing.auto")).not.toBe(t("approvalMode.auto.chip"));
     expect(opened.nodes.some((node) => node.type === FollowBotModelRow)).toBe(false);
     pane(opened)!.props.onPick("claude-sonnet-5-5");
     expect(fixture.dispatch).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -460,10 +487,10 @@ describe("the model picker in Simple mode", () => {
       type: "setModel", botId: "scout", threadId: "thread-scout",
       selection: { instanceId: "claude", model: "claude-opus-5-5", effort: "high" },
     });
-    // The full picker has no "Thread + bot default" scope; it says why.
+    // The full picker has no "Make default" scope; it says why.
     fixture.advanced = true;
     const full = open(routed("router"));
-    expect(menu(full.html)).not.toContain("Thread + bot default");
+    expect(menu(full.html)).not.toContain("Make default for");
     expect(menu(full.html)).toContain("data-model-routing-scope");
     expect(full.html).toContain("Model routing picked this model for this conversation.");
     // Before the first message the chip says the router picks then, not the bot's model.
@@ -472,9 +499,10 @@ describe("the model picker in Simple mode", () => {
     fixture.values = [];
     const pending = render(routed("pending"));
     expect(pending.html).toContain("data-model-routing-pending");
-    expect(pending.html).toMatch(/data-model-routing-pending[^>]*>Auto</);
+    expect(pending.html).toMatch(/data-model-routing-pending[^>]*>Routing</);
+    expect(t("model.routing.pendingChip")).not.toBe(t("approvalMode.auto.chip"));
     expect(pending.html).not.toContain("Picked at first message");
-    // The narrow header folds the chip to an icon square; Auto has no icon, so it must not fold ("Au..." in a 30px square).
+    // The narrow header folds the chip to an icon square; Routing has no icon, so it must not fold ("Ro..." in a 30px square).
     expect(pending.html).not.toContain("@max-4xl/chathead:size-[30px]");
     expect(pending.html).not.toContain("Opus 5.5");
   });
@@ -510,7 +538,7 @@ describe("the model picker in Simple mode", () => {
     fixture.advanced = true;
     const forBot = bot();
     const full = open(forBot);
-    click(full.nodes.find((node) => node.type === "button" && node.props.children === "Thread + bot default"));
+    click(full.nodes.find((node) => node.type === "button" && node.props["data-model-scope"] === "bot"));
     fixture.advanced = false;
     pane(render(forBot))!.props.onPick("claude-sonnet-5-5");
     expect(fixture.dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ updateBotDefault: false }));
@@ -536,6 +564,36 @@ describe("the model picker in Simple mode", () => {
     const opened = open(bot());
     expect(pane(opened)).toBeUndefined();
     expect(opened.html).toContain("Only this thread");
+  });
+
+  it("UI-17: with routing on, Let routing choose comes first and a pick pins this thread; with it off, Make default for the bot", () => {
+    const routed = (routing: "router" | "person"): Bot => ({ ...bot(), tasks: [{ threadId: "thread-scout", title: "", createdAt: 1, modelSelection: bot().modelSelection, followsBotModel: false, modelRouting: routing }] });
+    for (const advanced of [false, true]) {
+      fixture.advanced = advanced;
+      fixture.bots = [routed("router")];
+      fixture.values = [];
+      const html = menu(open(routed("router")).html);
+      expect(html.indexOf("Let routing choose")).toBeGreaterThan(-1);
+      expect(html.indexOf("Let routing choose")).toBeLessThan(html.indexOf("Pin for this thread"));
+      expect(html).toMatch(/data-let-routing-choose[^>]*aria-checked="true"|aria-checked="true"[^>]*data-let-routing-choose/);
+      expect(html).toContain("Picked by routing for this thread: Opus 5.5");
+      expect(html).toContain("Why this model: see the run");
+      expect(html).not.toContain("Make default for");
+      fixture.bots = [routed("person")];
+      fixture.values = [];
+      const pinned = menu(open(routed("person")).html);
+      expect(pinned).toContain("Pinned for this thread: Opus 5.5");
+      expect(pinned).toMatch(/aria-checked="false"/);
+    }
+    // Routing off: the bot has a model of its own, so a pick can become its default.
+    fixture.advanced = true;
+    fixture.bots = [];
+    fixture.values = [];
+    const off = menu(open(bot()).html);
+    expect(off).toContain("Make default for Scout");
+    expect(off).not.toContain("Let routing choose");
+    expect(off).not.toContain("Pin for this thread");
+    expect(off).toContain("Why this model: see the run");
   });
 
   it("shows the Simple pane inline for the bot panel's Default model and edits the bot's default", () => {

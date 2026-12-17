@@ -5,9 +5,13 @@ import { ArrowDown, ArrowUp, Check, Copy, Download, Maximize2, Search, WrapText,
 import { isTableNumber, tableCsv, tableRowOrder, type TableSort } from "@/lib/table-data";
 import { t } from "@/lib/i18n";
 import { copyText } from "@/lib/copy-text";
+import { cn } from "@/lib/cn";
 
 export interface TableCell { text: string; content?: ReactNode }
 export interface TableColumn extends TableCell { align?: "left" | "center" | "right" }
+/** Up to this many rows a table in the chat is short: no search or count. */
+const SHORT_TABLE_ROWS = 10;
+
 export interface RichTableProps { columns: TableColumn[]; rows: TableCell[][]; name?: string; expanded?: boolean; direction?: "rtl" | "ltr" }
 
 /** Native modal supplies focus containment, Escape, inert background and focus restoration. */
@@ -60,25 +64,45 @@ export function RichTable({ columns, rows, name = t("table.title"), expanded = f
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+  // A short table in the chat reads as a table (M9): search and the row count
+  // wait for one long enough to need them, and the actions float in its
+  // corner on hover or focus (always on a touch screen). Expanded, it is full.
+  const short = (large: boolean) => !large && rows.length <= SHORT_TABLE_ROWS;
+  const actions = (large: boolean) => (
+    <>
+        <button type="button" className="table-action" aria-label={t("table.wrap")} title={t("table.wrap")} aria-pressed={wrap} onClick={() => setWrap(!wrap)}><WrapText size={14} /></button>
+        <button type="button" className="table-action" aria-label={t("table.copy")} title={t("table.copy")} onClick={() => void copy()}>{copyState === "copied" ? <Check size={14} /> : <Copy size={14} />}</button>
+        <button type="button" className="table-action" aria-label={t("table.download")} title={t("table.download")} onClick={download}><Download size={14} /></button>
+        {!large && <button type="button" className="table-action" aria-label={t("table.expand")} title={t("table.expand")} onClick={(event) => { trigger.current = event.currentTarget; setOpen(true); }}><Maximize2 size={14} /></button>}
+    </>
+  );
+  const copied = copyState !== "idle" && <span role={copyState === "failed" ? "alert" : "status"}>{t(copyState === "failed" ? "table.copyFailed" : "table.copied")}</span>;
   const surface = (large: boolean) => (
-    <div className="rich-table min-w-0 max-w-full overflow-hidden rounded-xl border border-hairline/50 bg-panel text-ink" dir="ltr">
+    <div className="rich-table group/table relative min-w-0 max-w-full overflow-hidden rounded-xl border border-hairline/50 bg-panel text-ink" dir="ltr">
+      {short(large) ? (
+        <div data-table-actions className="absolute right-1 top-1 z-20 flex items-center gap-0.5 rounded-md bg-raised/95 opacity-0 shadow-sm transition-opacity group-hover/table:opacity-100 group-focus-within/table:opacity-100 touch:opacity-100">
+          {actions(large)}
+        </div>
+      ) : (
       <div className="flex flex-wrap items-center gap-1 border-b border-hairline/40 px-2 py-1.5">
         <label className="flex min-w-24 flex-1 items-center gap-2 px-1 text-ink-secondary">
           <Search size={13} aria-hidden="true" />
           <input value={query} onChange={(event) => setQuery(event.target.value)} aria-label={t("table.search")}
             placeholder={t("table.search")} className="w-full min-w-0 bg-transparent py-1 text-xs text-ink outline-none placeholder:text-ink-tertiary focus-visible:ring-1 focus-visible:ring-accent" />
         </label>
-        <button type="button" className="table-action" aria-label={t("table.wrap")} title={t("table.wrap")} aria-pressed={wrap} onClick={() => setWrap(!wrap)}><WrapText size={14} /></button>
-        <button type="button" className="table-action" aria-label={t("table.copy")} title={t("table.copy")} onClick={() => void copy()}>{copyState === "copied" ? <Check size={14} /> : <Copy size={14} />}</button>
-        <button type="button" className="table-action" aria-label={t("table.download")} title={t("table.download")} onClick={download}><Download size={14} /></button>
-        {!large && <button type="button" className="table-action" aria-label={t("table.expand")} title={t("table.expand")} onClick={(event) => { trigger.current = event.currentTarget; setOpen(true); }}><Maximize2 size={14} /></button>}
+        {actions(large)}
       </div>
+      )}
       <TableViewport columns={columns} rows={rows} order={order} name={name} wrap={wrap} large={large} sort={sort} direction={direction}
         onSort={(column) => setSort(sort?.column !== column ? { column, descending: false } : !sort.descending ? { column, descending: true } : null)} />
+      {short(large) ? (
+        copied && <footer className="border-t border-hairline/40 px-3 py-2 text-[11px] text-ink-secondary">{copied}</footer>
+      ) : (
       <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline/40 px-3 py-2 text-[11px] text-ink-secondary">
         <span role="status">{t("table.count", { shown: order.length.toLocaleString(), total: rows.length.toLocaleString(), columns: columns.length })}</span>
-        {copyState !== "idle" && <span role={copyState === "failed" ? "alert" : "status"}>{t(copyState === "failed" ? "table.copyFailed" : "table.copied")}</span>}
+        {copied}
       </footer>
+      )}
     </div>
   );
   return <><div hidden={open}>{surface(expanded)}</div>{open && <TableDialog title={name} returnFocus={trigger.current} onClose={() => setOpen(false)}>{surface(true)}</TableDialog>}</>;
@@ -118,10 +142,10 @@ function TableViewport({ columns, rows, order, name, wrap, large, sort, onSort, 
       <colgroup>{widths.map((width, index) => <col key={index} style={{ width }} />)}</colgroup>
       <thead ref={heading} className="sticky top-0 z-10 bg-raised"><tr aria-rowindex={1}>
         {columns.map((column, index) => <th key={index} scope="col" aria-sort={sort?.column === index ? sort.descending ? "descending" : "ascending" : "none"}
-          className="h-10 border-b border-hairline/60 px-3 py-2 font-medium" style={{ textAlign: alignment(column, index) }}>
+          className="group/th h-10 border-b border-hairline/60 px-3 py-2 font-medium" style={{ textAlign: alignment(column, index) }}>
           <div className="flex items-center gap-1">
             <span dir="auto" className="min-w-0 flex-1 break-words">{column.content ?? (column.text || t("table.column", { number: index + 1 }))}</span>
-            <button type="button" className="table-action shrink-0" aria-label={t("table.sort", { column: column.text || index + 1 })} title={t("table.sort", { column: column.text || index + 1 })} onClick={() => onSort(index)}>
+            <button type="button" className={cn("table-action shrink-0", sort?.column !== index && "opacity-0 group-hover/th:opacity-100 focus-visible:opacity-100 touch:opacity-100")} aria-label={t("table.sort", { column: column.text || index + 1 })} title={t("table.sort", { column: column.text || index + 1 })} onClick={() => onSort(index)}>
               {sort?.column === index && sort.descending ? <ArrowDown size={12} /> : <ArrowUp size={12} className={sort?.column === index ? "" : "opacity-35"} />}
             </button>
           </div>

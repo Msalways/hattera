@@ -89,7 +89,11 @@ describe("a bot names a room's thread", () => {
 // TypeScript checker, not a regex, so a renamed variable cannot hide one.
 const SERVER = dirname(fileURLToPath(import.meta.url));
 const ROOT = dirname(SERVER);
-const FIXTURE = join(SERVER, "testing", "room-thread-fallback.fixture.ts");
+// The TypeScript compiler names every file with forward slashes, on Windows
+// too ("C:/a/server/x.ts"); node:path joins with the platform separator. All
+// paths handed to or compared with the program use the compiler's form.
+const tsPath = (file: string) => file.split(sep).join("/");
+const FIXTURE = tsPath(join(SERVER, "testing", "room-thread-fallback.fixture.ts"));
 
 /** Where a room's shown thread may be read, by file and function, and why. */
 const SHOWN_THREAD_READERS: Record<string, Record<string, string>> = {
@@ -100,7 +104,7 @@ const SHOWN_THREAD_READERS: Record<string, Record<string, string>> = {
     shownThreadForLegacyClient: "the owner's HTTP ingress for a client that names no thread",
   },
   "server/runtime.ts": {
-    finalizeDelegationWatch: "a bot-to-bot channel's one thread",
+    announceDelegatedTurn: "a bot-to-bot channel's one thread",
   },
   "server/store.ts": {
     "Store.constructor": "loading: migrates and repairs the stored shown pointer",
@@ -151,7 +155,7 @@ function enclosingFunction(node: ts.Node): string {
 
 function shownThreadReads(program: ts.Program, files: readonly string[]): ShownThreadRead[] {
   const checker = program.getTypeChecker();
-  const wanted = new Set(files);
+  const wanted = new Set(files.map(tsPath));
   const reads: ShownThreadRead[] = [];
   for (const source of program.getSourceFiles()) {
     if (!wanted.has(source.fileName)) continue;
@@ -187,8 +191,8 @@ describe("only allowlisted functions read a room's shown thread", () => {
     const config = ts.getParsedCommandLineOfConfigFile(join(ROOT, "tsconfig.server.json"), {}, {
       ...ts.sys, onUnRecoverableConfigFileDiagnostic: (diagnostic) => { throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")); },
     })!;
-    serverFiles = config.fileNames.filter((file) => file.includes(`${sep}server${sep}`) &&
-      !/\.(test|e2e\.test)\.ts$/.test(file) && !file.includes(`${sep}server${sep}testing${sep}`));
+    serverFiles = config.fileNames.map(tsPath).filter((file) => file.includes("/server/") &&
+      !/\.(test|e2e\.test)\.ts$/.test(file) && !file.includes("/server/testing/"));
     program = ts.createProgram({ rootNames: [...serverFiles, FIXTURE], options: config.options });
   }, 120_000);
 

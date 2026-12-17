@@ -2,27 +2,29 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { CollaborationService } from "./collaboration-service.ts";
 import { CollaborationExecution, type ExecutionRuntime } from "./collaboration-execution.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
+import { PrivateNetworkBusyError } from "./private-network.ts";
 import type { PrivateNetworkState } from "../shared/private-network.ts";
 import type { ExecutionJob } from "../shared/collaboration-execution.ts";
 import { executionCommand } from "../shared/collaboration-execution.ts";
 
 const cleanup: Array<()=>Promise<void>>=[];
-afterEach(async()=>{await Promise.all(cleanup.splice(0).map(close=>close()));});
+afterEach(async()=>{vi.useRealTimers();await Promise.all(cleanup.splice(0).map(close=>close()));});
 async function fixture() {
   const peers=new Map<string,CollaborationService>();
   const create=(name:string,index:number)=>{
     const directory=mkdtempSync(join(tmpdir(),'hattera-execution-test-'));
     const address=`http://100.65.2.${index}`;
-    let fingerprint='original', lost=false, online=true, hang=false, ready=true, checkGate:Promise<void>|undefined;
+    let fingerprint='original', lost=false, busy=0, online=true, hang=false, ready=true, checkGate:Promise<void>|undefined;
     const calls: Array<ExecutionJob & { threadId?: string }>=[], stops:string[]=[];
     const tasks=new Map<string,{busy:boolean;succeeded:boolean;result:string}>();
     const network={async status():Promise<PrivateNetworkState>{return {available:true,enabled:online,state:online?'connected':'disconnected',origin:address,authorizationUrl:null,message:null,peers:[],peerTransport:true};},
       async peer(endpoint:string,body:unknown){
         if(!online)throw new Error('offline');
+        if(busy>0){busy--;throw new PrivateNetworkBusyError();}
         const peer=peers.get(endpoint);if(!peer)throw new Error('missing peer');
         try{const result=await peer.handlePeer(body);if(lost){lost=false;throw new Error('lost receipt');}return {status:200,body:result};}catch{return {status:403,body:{error:'refused'}};}
       }};
@@ -39,7 +41,7 @@ async function fixture() {
     let execution=new CollaborationExecution({dataDir:directory,service,runtime});
     cleanup.push(async()=>{execution.close();service.close();await removeTempDir(directory);});
     return {name,service,get execution(){return execution;},directory,calls,stops,tasks,
-      changeConfig(){fingerprint='changed';},loseReply(){lost=true;},hang(){hang=true;},offline(){online=false;},unavailable(){ready=false;},
+      changeConfig(){fingerprint='changed';},loseReply(){lost=true;},busyFor(count:number){busy=count;},hang(){hang=true;},offline(){online=false;},unavailable(){ready=false;},
       holdDispatchCheck(){let release!:()=>void;checkGate=new Promise<void>(resolve=>{release=resolve;});return release;},
       restart(){execution.close();execution=new CollaborationExecution({dataDir:directory,service,runtime});}};
   };
@@ -49,6 +51,12 @@ async function fixture() {
   await b.service.synchronize(group,group);
   const alice=a.service.localMember(group).publicKey,bob=b.service.localMember(group).publicKey,chris=c.service.localMember(group).publicKey;
   return {a,b,c,group,alice,bob,chris};
+}
+// Background status polls share the fake transport; hold their intervals so a
+// test's simulated busy refusal lands on the exchange it is aimed at.
+const holdBackgroundPolls=()=>vi.useFakeTimers({toFake:['setInterval','clearInterval']});
+async function knownTargets(execution:CollaborationExecution,group:string,owner:string){
+  await vi.waitFor(async()=>expect((await execution.status(group)).peers.find(peer=>peer.publicKey===owner)?.targets.length).toBeGreaterThan(0),{timeout:10000,interval:50});
 }
 async function settle(execution:CollaborationExecution){await execution.reconcile();await Promise.resolve();await execution.reconcile();}
 
@@ -147,3 +155,31 @@ it('refuses local attachment authority and extra dispatch options at the peer bo
   expect(executionCommand.safeParse({op:'submit',id:randomUUID(),targetId:randomUUID(),text:'<attached-file path="C:/private/key" />'}).success).toBe(false);
   expect(executionCommand.safeParse({op:'submit',id:randomUUID(),targetId:randomUUID(),text:'hello',cwd:'C:/private',fullAuto:true}).success).toBe(false);
 });
+
+it('records a request refused by a busy transport as not sent, never as delivery-unknown, and sends it on retry',async()=>{
+  holdBackgroundPolls();const {a,b,group,alice,bob}=await fixture();
+  const targetId=await b.execution.grant({groupId:group,botId:'bot',label:'Work',members:[alice],approval:false});
+  await knownTargets(a.execution,group,bob);
+  const input={groupId:group,ownerKey:bob,targetId,text:'Send me when there is room',id:randomUUID()};
+  a.busyFor(1);
+  await expect(a.execution.request(input)).rejects.toBeInstanceOf(PrivateNetworkBusyError);
+  expect((await a.execution.status(group)).outgoing.find(job=>job.id===input.id)).toBeUndefined();
+  await expect(b.execution.receive(group,b.service.member(group,alice),{op:'read',id:input.id})).rejects.toThrow(/not received/);
+  const sent=await a.execution.request(input);
+  expect(sent.state).toBe('queued');
+  await settle(b.execution);expect(b.calls.map(job=>job.id)).toEqual([input.id]);
+},20000);
+
+it('still records an exchange whose receipt was lost as delivery-unknown, and a busy retry keeps that state',async()=>{
+  holdBackgroundPolls();const {a,b,group,alice,bob}=await fixture();
+  const targetId=await b.execution.grant({groupId:group,botId:'bot',label:'Work',members:[alice],approval:false});
+  await knownTargets(a.execution,group,bob);
+  const input={groupId:group,ownerKey:bob,targetId,text:'The owner admits this but the answer is lost',id:randomUUID()};
+  a.loseReply();
+  expect((await a.execution.request(input)).state).toBe('delivery-unknown');
+  const admitted=await b.execution.receive(group,b.service.member(group,alice),{op:'read',id:input.id});
+  expect(admitted.kind==='job'&&admitted.job.state).toBe('queued');
+  a.busyFor(1);
+  await expect(a.execution.request(input)).rejects.toBeInstanceOf(PrivateNetworkBusyError);
+  expect((await a.execution.status(group)).outgoing.find(job=>job.id===input.id)?.state).toBe('delivery-unknown');
+},20000);

@@ -30,11 +30,15 @@ describe.skipIf(process.platform === "win32")("Stop through the isolated server"
         "import { spawn } from 'node:child_process';",
         "import { once } from 'node:events';",
         "import { writeFileSync } from 'node:fs';",
-        "if (process.argv.includes('--input-format')) {",
+        // A turn, not the model listing (drivers/claude-models.ts): the listing
+        // also speaks stream-json, and the server stops it once it answers,
+        // so recording its pids gave the test a root that was already gone.
+        // Only a turn passes --permission-mode.
+        "if (process.argv.includes('--permission-mode')) {",
         stubbornRoot ? "process.on('SIGTERM', () => {});" : "",
         `const child = spawn(process.execPath, ['-e', ${JSON.stringify(helper)}], { stdio: ['ignore', 'pipe', 'ignore'] });`,
         "await once(child.stdout, 'data');",
-        `writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify([process.pid, child.pid]));`,
+        `writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify({ pids: [process.pid, child.pid], argv: process.argv.slice(2) }));`,
         "}",
         "process.env.FAKE_CLAUDE_MODE = 'slow';",
         `process.env.FAKE_CLAUDE_SLOW_FINISH_GATE = ${JSON.stringify(gate)};`,
@@ -51,7 +55,13 @@ describe.skipIf(process.platform === "win32")("Stop through the isolated server"
       const target = ["--bot", botId, "--task", taskId];
       await control(["send", ...target, "--text", "Keep working until Stop"]);
       await expect.poll(() => existsSync(pidFile), { timeout: 10_000 }).toBe(true);
-      pids.push(...JSON.parse(readFileSync(pidFile, "utf8")) as number[]);
+      const owned = () => {
+        const recorded = JSON.parse(readFileSync(pidFile, "utf8")) as { pids: number[]; argv: string[] };
+        // The turn's CLI, never a model listing's.
+        expect(recorded.argv).toContain("--permission-mode");
+        return recorded.pids;
+      };
+      pids.push(...owned());
       expect(pids.every(alive)).toBe(true);
       expect((await control(["wait", ...target, "--timeout", "1"])).status).toBe("timed-out");
 
@@ -70,7 +80,7 @@ describe.skipIf(process.platform === "win32")("Stop through the isolated server"
       writeFileSync(gate, "finish");
       await control(["send", ...target, "--text", "Reply after Stop"]);
       expect((await control(["wait", ...target, "--timeout", "10"])).status).toBe("settled");
-      pids.push(...JSON.parse(readFileSync(pidFile, "utf8")) as number[]);
+      pids.push(...owned());
       const messages = await control(["messages", ...target, "--limit", "10"]);
       expect(messages.messages.some((message: any) => message.role === "bot" && message.text?.includes("Reply after Stop"))).toBe(true);
     } finally {

@@ -79,6 +79,15 @@ writeFileSync(
         if (!/^\d+\.\d+\.\d+(?:-[\w.]+)?$/.test(version ?? "")) throw new Error(`Pin ${name} before npm packaging`);
         return [name, version];
       })),
+      // The Terminal tab's pty module (server/terminal/pty.ts), also loaded at
+      // runtime. Optional: on Linux it compiles at install, and a machine
+      // without a compiler still gets a working server whose Terminal tab
+      // says it is unavailable.
+      optionalDependencies: Object.fromEntries(["node-pty"].map(name => {
+        const version = app.dependencies[name];
+        if (!/^\d+\.\d+\.\d+$/.test(version ?? "")) throw new Error(`Pin ${name} before npm packaging`);
+        return [name, version];
+      })),
       repository: app.repository,
       homepage: app.homepage,
       keywords: ["hattera", "agents", "self-hosted", "server"],

@@ -1,6 +1,6 @@
 import { track } from "@/lib/analytics";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, useStore, visibleMessages, type Bot } from "@/state/store";
+import { api, useStore, visibleMessages, type Bot, type Group } from "@/state/store";
 import { useHeldMenuMotion, useMenuMotion } from "../MenuMotion";
 import { t } from "@/lib/i18n";
 import { useDesktopCapabilities } from "../DesktopCapabilities";
@@ -12,7 +12,10 @@ import { useCloudOwner } from "../CloudOwner";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { crossBotAttentionThreads, crossBotPinnedThreads } from "../SidebarBotActivity";
 import { usePopoverDismiss } from "@/hooks/use-popover-dismiss";
+import { isSidebarToggle } from "@/lib/keyboard-shortcuts";
 import { useAdvancedMode } from "@/lib/interface-mode";
+import { useWorkMode } from "@/lib/work-mode";
+import { showsInMode } from "../../../shared/shows-in";
 import { type BotConfirmKind, currentArchivableBot } from "./BotContextMenu";
 import { botRowProps } from "./botRow";
 import { type MenuState, preview, sectionLabel } from "./shared";
@@ -21,6 +24,7 @@ import { type MenuState, preview, sectionLabel } from "./shared";
  * sidebar has always called its hooks. The render helpers read from it. */
 export function useSidebarController({ open, onClose, collapseToIcons }: { open: boolean; onClose: () => void; collapseToIcons: boolean }) {
   const { state, dispatch } = useStore();
+  const workMode = useWorkMode();
   const now = useRelativeNow();
   const cloudOwner = useCloudOwner(state.config?.cloudHome === true);
   // The Show me how tip ends when the server menu it points at closes,
@@ -146,6 +150,21 @@ export function useSidebarController({ open, onClose, collapseToIcons }: { open:
   const toggleCollapsed = () => {
     setSidebarDensity(density === "icons" ? lastExpandedDensity : "icons");
   };
+  // ⌘B folds the sidebar to its avatars and opens it again (SB6), on a
+  // window wide enough to show it beside the chat; below that it is a
+  // drawer with its own button.
+  const toggleRef = useRef(toggleCollapsed);
+  toggleRef.current = toggleCollapsed;
+  useEffect(() => {
+    if (collapseToIcons) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!isSidebarToggle(event) || window.innerWidth < 768) return;
+      event.preventDefault();
+      toggleRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [collapseToIcons]);
 
   // Esc closes the drawer, mirroring ApiKeys.tsx:75-85. Bound only while the
   // drawer is open — on mobile, exactly when a bot/room context menu or the
@@ -250,8 +269,13 @@ export function useSidebarController({ open, onClose, collapseToIcons }: { open:
   // instantly from local state; transcript hits are the SearchResults
   // section below the list (debounced, lands on the message).
 
+  // UI-21: this mode's bots and rooms (SV-10 tags; untagged show in both).
+  // The open conversation keeps its row after a switch, so the person is
+  // never left in a chat the list cannot show.
+  const inMode = (record: Bot | Group) => showsInMode(record, workMode) || record.id === state.selectedId;
   const matchingBots = state.bots
     .filter((b) => !b.hidden)
+    .filter(inMode)
     .filter(
       (b) =>
         !q ||
@@ -261,7 +285,7 @@ export function useSidebarController({ open, onClose, collapseToIcons }: { open:
         b.tasks?.some((task) => !task.routineRunId && task.title.toLowerCase().includes(q)) ||
         b.projects?.some((folder) => folder.name.toLowerCase().includes(q)),
     );
-  const visibleGroups = state.groups.filter((g) => !q || g.name.toLowerCase().includes(q) || g.tasks?.some((task) => task.title.toLowerCase().includes(q)));
+  const visibleGroups = state.groups.filter(inMode).filter((g) => !q || g.name.toLowerCase().includes(q) || g.tasks?.some((task) => task.title.toLowerCase().includes(q)));
   const {
     unsectionedChief,
     pinnedBots,

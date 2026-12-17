@@ -8,6 +8,7 @@ import {
 import { fileURLToPath } from "node:url";
 import { verifyBrowserBundle } from "./prepare-browser.mjs";
 import { pinnedDuckdbVersion, pinnedResvgVersion, verifyDuckdbTree } from "./prepare-duckdb.mjs";
+import { pinnedPtyVersion, verifyPtyTree } from "./prepare-pty.mjs";
 import { LIPO_ARCH, isMachO, writeThinMachO } from "./mac-thin.mjs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -87,6 +88,21 @@ async function validateDuckdb(resources, platform, arch, required) {
   await verifyDuckdbTree(duckdb, platform, arch, pinnedDuckdbVersion(root), pinnedResvgVersion(root));
 }
 
+// The Terminal tab's node-pty tree (prepare-pty): complete, pinned, this
+// arch's binaries only, and on macOS a spawn-helper that is still executable
+// after the copy, checked before electron-builder signs it.
+async function validatePty(resources, platform, arch, required) {
+  const pty = path.join(resources, "pty");
+  const present = await lstat(pty).then(() => true, (error) => {
+    if (error?.code === "ENOENT") return false;
+    throw error;
+  });
+  if (!present && !required) return;
+  if (!arch) throw new Error(`Unsupported pty package architecture: ${arch}`);
+  await requireRealDirectory(pty, platform === "win32" ? undefined : 0o755);
+  await verifyPtyTree(pty, platform, arch, pinnedPtyVersion(root));
+}
+
 // Google ships macOS Platform Tools universal, and the shared top-level
 // extraResources entry copies that tree into both single-arch apps. Keep only
 // this app's slice, before electron-builder signs the nested code.
@@ -130,6 +146,7 @@ export default async function afterPack(context) {
     await verifyBrowserBundle(browserRoot, `${context.electronPlatformName}-${arch}`);
   }
   await validateDuckdb(resources, context.electronPlatformName, arch, Boolean(context.packager));
+  await validatePty(resources, context.electronPlatformName, arch, Boolean(context.packager));
   if (context.electronPlatformName === "darwin") await thinMacPlatformTools(resources, arch);
 
   if (context.electronPlatformName !== "linux") return;

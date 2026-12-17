@@ -4,6 +4,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot } from "@/state/store";
+import * as stubbedStore from "@/state/store";
 import { restoreComposerDraft } from "@/lib/drafts";
 
 const fixture = vi.hoisted(() => ({ dispatch: vi.fn() }));
@@ -17,9 +18,17 @@ vi.mock("@/state/store", async (importOriginal) => {
     dispatch: fixture.dispatch,
   }) };
 });
+// The permission mode chip reads the store through the selector hooks.
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/lib/analytics", () => ({ track: vi.fn() }));
 vi.mock("@/lib/use-owner-or-admin", () => ({ useOwnerOrAdmin: () => false }));
 vi.mock("./CallView", () => ({ CallButton: () => null }));
+// The model chip by the message box (UI-12) has its own tests; this fixture's
+// engine is a stub without a snapshot.
+vi.mock("./ModelPicker", () => ({ ModelPicker: () => null }));
 
 import { Composer } from "./Composer";
 

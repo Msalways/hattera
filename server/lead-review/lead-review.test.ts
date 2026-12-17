@@ -280,7 +280,7 @@ describe("reviewing as the lead on any engine", () => {
 });
 
 describe("which engines review", () => {
-  const priced = (id: string, input: number) => ({ default: id, options: [{ id, label: id, price: { basis: "metered" as const, usdPerMTok: { input, output: input } } }] });
+  const priced = (id: string, input: number) => ({ default: id, options: [{ id, label: id, price: { basis: "metered" as const, usdPerMTok: { input, output: input }, source: "provider-listed" as const } }] });
   const engine = (instanceId: string, over: Partial<ReviewCapableEngine> = {}): ReviewCapableEngine => ({
     instanceId, name: instanceId, driverKind: "fixture", snapshot: { state: "available", authenticated: true },
     models: { default: `${instanceId}-model`, options: [{ id: `${instanceId}-model`, label: "m" }] },

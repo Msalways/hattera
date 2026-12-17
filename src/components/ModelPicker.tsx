@@ -8,6 +8,7 @@
 // same row and write through the same action.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, KeyRound, Loader2, Plus, RefreshCw, Search, X } from "lucide-react";
+import { savedUnlistedModels } from "@/lib/saved-models";
 import { useStore, currentTaskBot, type Bot, type InstanceInfo, type ModelSelection } from "@/state/store";
 import type { EffortLevel } from "../../shared/wire";
 import type { ModelVariantOption } from "../../shared/runtime-events";
@@ -30,6 +31,8 @@ import { t } from "@/lib/i18n";
 import { COMPACT_SQUARE } from "@/lib/compact-chip";
 import { threadsOnOwnModel } from "../../shared/thread-model";
 import { ThreadModelsLine } from "./ThreadModelsLine";
+import { RoutingChoice } from "./run-sheet/RoutingChoice";
+import { RunSheet } from "./run-sheet/RunSheet";
 
 type ModelOption = InstanceInfo["models"]["options"][number];
 const COMPACT_MODEL_COUNT = 5;
@@ -504,10 +507,13 @@ export function ModelPicker({
   className,
   contained = false,
   label,
+  menuDirection = "down",
 }: {
   bot: Bot;
   threadId?: string;
   className?: string;
+  /** Open the popover above the chip (by the message box) or below it. */
+  menuDirection?: "up" | "down";
   /** Expand the menu in-flow under the trigger so it cannot overflow a
    * narrow parent (the Agent profile sidebar). */
   contained?: boolean;
@@ -523,6 +529,8 @@ export function ModelPicker({
   const [refreshing, setRefreshing] = useState(false);
   const [probingLocal, setProbingLocal] = useState<string | null>(null);
   const [scope, setScope] = useState<"bot" | "thread">("thread");
+  // "Why this model: see the run" (UI-17) opens the run sheet over the window.
+  const [whyOpen, setWhyOpen] = useState(false);
   // Simple mode opens on the plain-words view; a provider's "Set up" (or
   // Advanced mode) shows the full picker in the same popover.
   const advanced = useAdvancedMode();
@@ -553,13 +561,16 @@ export function ModelPicker({
       const rect = rootRef.current?.getBoundingClientRect();
       if (!rect) return;
       const width = Math.min(popoverWidth, window.innerWidth - 32);
-      setPlacement({ left: Math.max(16, Math.min(rect.right - width, window.innerWidth - width - 16)) - rect.left,
-        maxHeight: Math.max(0, Math.min(600, window.innerHeight - rect.bottom - 24)) });
+      // By the message box the chip sits at the left, so the popover starts
+      // at the chip; under the header it ends at the chip's right edge.
+      const ideal = menuDirection === "up" ? rect.left : rect.right - width;
+      setPlacement({ left: Math.max(16, Math.min(ideal, window.innerWidth - width - 16)) - rect.left,
+        maxHeight: Math.max(0, Math.min(600, menuDirection === "up" ? rect.top - 24 : window.innerHeight - rect.bottom - 24)) });
     };
     place();
     window.addEventListener("resize", place);
     return () => window.removeEventListener("resize", place);
-  }, [open, contained, popoverWidth]);
+  }, [open, contained, popoverWidth, menuDirection]);
 
   const selection = bot.modelSelection;
   const active = state.instances.find((instance) => instance.instanceId === selection.instanceId);
@@ -834,6 +845,9 @@ export function ModelPicker({
   // In a thread's picker the bot's model says so, beside the thread's own.
   const botModelId = follows !== undefined && profile.modelSelection.instanceId === railInstance?.instanceId
     ? profile.modelSelection.model : undefined;
+  // A choice saved on this bot or thread that the engine does not list now:
+  // shown apart from the listed rows, never dropped from view.
+  const savedRows = railInstance ? savedUnlistedModels(railInstance.models, [currentModel, botModelId]) : [];
   const renderRow = (option: ModelOption) => (
     <ModelRow
       key={option.id}
@@ -883,15 +897,15 @@ export function ModelPicker({
         // provider mark; the model name rides the tooltip (a bot with no
         // resolved engine keeps its label — the mark is what would hide it).
         // Multiple Claude accounts keep their name even in the compact chip.
-        // Before routing picks, the chip shows the word Auto, not a provider
+        // Before routing picks, the chip shows the word Routing, not a provider
         // mark, so it keeps its label instead of folding to the icon square.
         !contained && active && !showActiveAccount && routing !== "pending" && COMPACT_SQUARE,
       )}
-      title={routing === "pending" ? `${t("model.routing.auto")}${followLine}`
+      title={routing === "pending" ? `${t("model.routing.pendingChip")}${followLine}`
         : bot.busy ? `${summary}${followLine}\n${t(threadId ? "model.threadBusy" : "model.busy")}` : `${summary}${followLine}`}
     >
       {routing === "pending" ? (
-        <span data-model-routing-pending className="max-w-[160px] truncate text-ink-secondary">{t("model.routing.auto")}</span>
+        <span data-model-routing-pending className="max-w-[160px] truncate text-ink-secondary">{t("model.routing.pendingChip")}</span>
       ) : <>
       {active && <InstanceProviderMark instance={active} size={14} />}
       {!contained && active && showActiveAccount && (
@@ -902,7 +916,8 @@ export function ModelPicker({
           {active && showActiveAccount && (
             <span data-model-account className="text-ink-secondary">{active.displayName} · </span>
           )}
-          {/* Routing picked this model: the chip says so first (Auto). */}
+          {/* Routing picked this model: the chip says so first ("Routed",
+              never "Auto", which is the approval level's chip beside it, K7). */}
           {routing === "router" && <span data-model-routing-auto className="text-ink-secondary">{t("model.routing.auto")} · </span>}
           {modelLabel(active, selection.model)}
           {active && modelProvider(active, selection.model) && (
@@ -953,12 +968,26 @@ export function ModelPicker({
             "flex flex-col overflow-hidden rounded-2xl border border-hairline/50 bg-card",
             contained
               ? "relative mt-3 w-full max-h-[min(420px,50dvh)]"
-              : "absolute right-0 top-full z-30 mt-2 max-w-[calc(100vw-2rem)] max-h-[min(600px,calc(100dvh-7rem))] shadow-2xl shadow-black/50",
+              : cn("absolute right-0 z-30 max-w-[calc(100vw-2rem)] max-h-[min(600px,calc(100dvh-7rem))] shadow-2xl shadow-black/50",
+                menuDirection === "up" ? "bottom-full mb-2" : "top-full mt-2"),
             motion.className,
           )}
         >
           {follows !== undefined && (
             <FollowBotModelRow name={profile.name} model={botModelName} follows={follows} onPick={pickBotModel} />
+          )}
+          {/* UI-17: with routing on, "Let routing choose" first and a pick
+              below pins this thread's model; "Why this model" either way. */}
+          {threadId && routing !== undefined && (
+            <RoutingChoice botId={bot.id} threadId={threadId} routing={routing} modelName={modelLabel(active, selection.model)}
+              onWhy={() => { setOpen(false); setWhyOpen(true); }} onReleased={() => setOpen(false)} />
+          )}
+          {threadId && routing === undefined && (
+            <button type="button" onClick={() => { setOpen(false); setWhyOpen(true); }} data-why-this-model
+              className="flex shrink-0 items-center gap-1 border-b border-hairline/40 px-4 py-1.5 text-left text-[12px] text-accent-text hover:bg-control/60">
+              {t("model.routing.whyModel")}
+              <ChevronRight size={12} aria-hidden="true" />
+            </button>
           )}
           <div className="flex min-h-0 min-w-0 flex-1">
           {simpleView ? (
@@ -1005,6 +1034,7 @@ export function ModelPicker({
               ) : undefined}
               currentModelId={currentModel}
               botModelId={botModelId}
+              saved={simpleSetup || simpleQuery ? [] : savedRows}
               onPick={(model) => railInstance && pick(railInstance, model)}
               variantsRow={active?.capabilities?.modelVariants ? (
                 // A closed select shows only its choice, so it keeps a short name.
@@ -1023,21 +1053,20 @@ export function ModelPicker({
             onAddApiKeys={window.ogb?.remoteClient?.active === true ? undefined : openApiKeys} />}
 
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-            {threadId && routed && (
-              <p data-model-routing-scope className="shrink-0 border-b border-hairline/40 px-3 py-2 text-[11px] text-ink-secondary">{t("model.routing.threadOnly")}</p>
-            )}
             {threadId && !routed && (
               <div className="shrink-0 border-b border-hairline/40 px-3 py-2">
-                <div role="group" aria-label="Apply model changes to" className="flex gap-1">
+                {/* UI-17: with routing off the bot has a model of its own, so a
+                    pick can also become its default. */}
+                <div role="group" aria-label={t("model.scope.aria")} className="flex gap-1">
                   {(["thread", "bot"] as const).map((value) => (
-                    <button key={value} type="button" aria-pressed={scope === value} onClick={() => setScope(value)}
+                    <button key={value} type="button" aria-pressed={scope === value} onClick={() => setScope(value)} data-model-scope={value}
                       className={cn("rounded-lg px-2 py-1 text-[12px]", scope === value ? "bg-control text-ink" : "text-ink-secondary hover:bg-control/60")}>
-                      {value === "bot" ? "Thread + bot default" : "Only this thread"}
+                      {value === "bot" ? t("model.scope.makeDefault", { name: profile.name }) : t("model.scope.thread")}
                     </button>
                   ))}
                 </div>
                 <p className="mt-1 text-[11px] text-ink-secondary">
-                  {scope === "bot" ? "The bot's model: this thread, groups, and every thread that uses the bot's model." : "This thread only. It keeps this model when the bot's model changes."}
+                  {scope === "bot" ? t("model.scope.makeDefaultHint") : t("model.scope.threadHint")}
                 </p>
               </div>
             )}
@@ -1166,6 +1195,14 @@ export function ModelPicker({
                           {shownOfficial.length === 0 && (
                             <div className="px-2 py-5 text-center text-[12.5px] text-ink-secondary">
                               {t("model.noMatch", { query: query.trim() })}
+                            </div>
+                          )}
+                          {!query && savedRows.length > 0 && (
+                            <div data-saved-unlisted>
+                              <EngineGroupLabel className="px-2 pb-1 pt-2.5">
+                                <span title={t("model.savedUnlistedHint")}>{t("model.savedUnlisted")}</span>
+                              </EngineGroupLabel>
+                              {savedRows.map(renderRow)}
                             </div>
                           )}
                           {!query && !showAll && official.length > compactOfficial.length && (
@@ -1303,6 +1340,7 @@ export function ModelPicker({
           </button>
         </div>
       )}
+      {whyOpen && threadId && <RunSheet threadId={threadId} botId={bot.id} onClose={() => setWhyOpen(false)} />}
       <ConfirmDialog
         open={pendingSwitch !== null}
         title={t("model.providerSwitch.title")}

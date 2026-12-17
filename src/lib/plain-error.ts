@@ -38,6 +38,11 @@ const TECHNICAL: RegExp[] = [
   /^[a-z]+(?:_[a-z0-9]+)+$/,
 ];
 
+/** A status-led overload (529, 503, "Overloaded"). Whatever words follow
+ * the code ("This is a server-side issue, usually temporary") name nothing a
+ * person can do but wait, so it reads as the plain busy line. */
+const STATUS_BUSY = /\b(?:529|503)\b|overloaded/i;
+
 const KINDS: Array<[RegExp, LocaleKey]> = [
   [UNREACHABLE, "error.plain.unreachable"],
   [/\b429\b|rate.?limit|too many requests/i, "error.plain.rateLimited"],
@@ -72,6 +77,7 @@ export function plainErrorLine(raw: string): string | undefined {
   if (!isTechnicalError(raw)) return undefined;
   const text = raw.trim();
   const rest = text.replace(STATUS_PREFIX, "").trim();
+  if (rest !== text && STATUS_BUSY.test(text)) return t("error.plain.busy");
   if (rest !== text && /[A-Za-z]+\s+[A-Za-z]+/.test(rest) && !REASON_PHRASE.test(rest) && !isTechnicalError(rest)) return rest;
   const key = KINDS.find(([pattern]) => pattern.test(text))?.[1] ?? "error.plain.generic";
   return t(key);

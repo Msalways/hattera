@@ -195,6 +195,8 @@ const desktopEnv = {
   CUA_DRIVER_PATH: sentinel,
   OMB_COMPOSIO_BROKER_URL: `http://127.0.0.1:${brokerAddress.port}`,
   OMB_SMOKE_TEST: "1",
+  // The app's server never reaches models.dev in a smoke: the bundled catalog is enough.
+  OMB_DISABLE_MODEL_CATALOG_FETCH: "1",
   OMB_SMOKE_CUA: hardDeath || bundled || sessionBlocked ? "0" : "1",
   OMB_SMOKE_BUNDLED_CUA: bundled ? "1" : "0",
 };

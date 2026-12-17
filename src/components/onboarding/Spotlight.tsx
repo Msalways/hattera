@@ -17,13 +17,28 @@ import { MausAvatar } from "@/components/Avatar";
 import { cn } from "@/lib/cn";
 import type { MausState } from "@/lib/mascot";
 import { reducedMotion } from "@/lib/onboarding";
+import { useReturnFocusToMessageBox } from "@/lib/message-box-focus";
 
 const PAD = 8;
-const RADIUS = 14;
 const CARD_W = 320;
 const GAP = 12;
 
-type Rect = { x: number; y: number; w: number; h: number };
+/** Where the tip card goes relative to its anchor. */
+export type Placement = "above" | "below" | "right";
+
+/** The lit area around the anchor, and the radius of its corners. */
+export type Rect = { x: number; y: number; w: number; h: number; r: number };
+
+/** The anchor's box grown by PAD, its corners rounded like the anchor's own
+ * plus PAD (F7): a square cutout and ring around the round message box
+ * read as a different, boxier control. A pill's 9999px clamps to half its
+ * height. Exported for tests. */
+export function litRect(box: { left: number; top: number; width: number; height: number }, cornerRadius: number): Rect {
+  const w = box.width + PAD * 2;
+  const h = box.height + PAD * 2;
+  const r = Math.min((Number.isFinite(cornerRadius) ? cornerRadius : 0) + PAD, w / 2, h / 2);
+  return { x: box.left - PAD, y: box.top - PAD, w, h, r };
+}
 
 function measure(anchor: string): Rect | null {
   const all = Array.from(
@@ -34,22 +49,63 @@ function measure(anchor: string): Rect | null {
   if (!el) return null;
   const r = el.getBoundingClientRect();
   if (r.width === 0 || r.height === 0 || r.right <= 0 || r.left >= window.innerWidth || r.bottom <= 0 || r.top >= window.innerHeight) return null;
-  return {
-    x: r.left - PAD,
-    y: r.top - PAD,
-    w: r.width + PAD * 2,
-    h: r.height + PAD * 2,
-  };
+  return litRect(r, parseFloat(getComputedStyle(el).borderTopLeftRadius));
 }
 
-/** An even-odd polygon: the whole viewport minus the anchor's rectangle. */
-function cutout(r: Rect | null): string {
-  if (!r) return "polygon(0 0, 100% 0, 100% 100%, 0 100%)";
-  const x1 = r.x,
-    y1 = r.y,
-    x2 = r.x + r.w,
-    y2 = r.y + r.h;
-  return `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${x1}px ${y1}px, ${x1}px ${y2}px, ${x2}px ${y2}px, ${x2}px ${y1}px, ${x1}px ${y1}px)`;
+/** The dim layer's clip: the whole viewport, less the lit area with its
+ * rounded corners (even-odd). Every hole has the same path commands, so the
+ * browser eases one into the next; a hole of no size at the anchor's centre
+ * is where the first one grows from. Exported for tests. */
+export function cutout(r: Rect | null, viewportW: number, viewportH: number): string {
+  const outer = `M0 0 H${viewportW} V${viewportH} H0 Z`;
+  if (!r) return `path("${outer}")`;
+  const { x, y, w, h } = r;
+  const c = Math.min(r.r, w / 2, h / 2);
+  const hole = `M${x + c} ${y} H${x + w - c} A${c} ${c} 0 0 1 ${x + w} ${y + c} V${y + h - c} A${c} ${c} 0 0 1 ${x + w - c} ${y + h} H${x + c} A${c} ${c} 0 0 1 ${x} ${y + h - c} V${y + c} A${c} ${c} 0 0 1 ${x + c} ${y} Z`;
+  return `path(evenodd, "${outer} ${hole}")`;
+}
+
+/** A hole of no size at the lit area's centre: where the cutout grows from. */
+function seed(r: Rect): Rect {
+  return { x: r.x + r.w / 2, y: r.y + r.h / 2, w: 0, h: 0, r: 0 };
+}
+
+/** Where the tip card sits. It is positioned with a transform, never
+ * left/top, so a change of anchor slides it on the compositor. "Above" is
+ * a translate of -100% so the card's own height need not be known.
+ * Exported for tests. */
+export function cardPlacement(
+  rect: Rect | null,
+  placement: Placement,
+  viewportW: number,
+  viewportH: number,
+  cardWidth: number,
+): { transform: string; below: boolean; beside: boolean } {
+  if (rect && placement === "right" && rect.x + rect.w + GAP + cardWidth <= viewportW - 12) {
+    // beside a sidebar control, centred on it, kept clear of the window edges
+    return { transform: `translate3d(${rect.x + rect.w + GAP}px, ${Math.max(12, Math.min(rect.y + rect.h / 2 - 70, viewportH - 180))}px, 0)`, below: true, beside: true };
+  }
+  if (!rect) return { transform: "translate3d(calc(50vw - 50%), calc(50vh - 50%), 0)", below: true, beside: false };
+  const left = Math.max(12, Math.min(rect.x, viewportW - cardWidth - 12));
+  const roomBelow = viewportH - (rect.y + rect.h) - GAP;
+  const roomAbove = rect.y - GAP;
+  if (roomBelow < 140 && roomAbove < 140) {
+    // The anchor fills the window (a panel, a page): sit inside it, bottom
+    // right. The top is where a panel keeps its title and search (F14: the
+    // card covered the Apps dialog's), the bottom is list content.
+    const x = Math.max(12, Math.min(rect.x + rect.w - cardWidth - GAP * 2, viewportW - cardWidth - 12));
+    return { transform: `translate3d(${x}px, calc(${Math.min(viewportH - 12, rect.y + rect.h - GAP * 2)}px - 100%), 0)`, below: false, beside: false };
+  }
+  const below = placement === "below"
+    ? roomBelow >= 140 || roomAbove < roomBelow
+    : roomAbove < 140 && roomBelow > roomAbove;
+  return {
+    transform: below
+      ? `translate3d(${left}px, ${rect.y + rect.h + GAP}px, 0)`
+      : `translate3d(${left}px, calc(${rect.y - GAP}px - 100%), 0)`,
+    below,
+    beside: false,
+  };
 }
 
 interface Action {
@@ -68,7 +124,7 @@ export function Spotlight({
   onDone,
 }: {
   anchor: string | null;
-  placement: "above" | "below" | "right";
+  placement: Placement;
   mascot?: MausState;
   children: ReactNode;
   /** "Step 2 of 6", shown small under the text. */
@@ -81,6 +137,8 @@ export function Spotlight({
   onDone: () => void;
 }) {
   const [rect, setRect] = useState<Rect | null>(null);
+  // the tour ends with focus in the message box, not on the page
+  useReturnFocusToMessageBox();
   const [settled, setSettled] = useState(false);
 
   // Follow the anchor: layout, scroll, resize, and the anchor's own size.
@@ -146,40 +204,7 @@ export function Spotlight({
   const viewportW = window.innerWidth;
   const cardWidth = Math.min(CARD_W, viewportW - 24);
   const viewportH = window.innerHeight;
-  // The card is positioned with a transform, never left/top, so a change of
-  // anchor slides it on the compositor. "bottom" placement is expressed as
-  // a translate of -100% so the card's own height need not be known.
-  let transform: string;
-  let below = true;
-  let beside = false;
-  if (
-    rect &&
-    placement === "right" &&
-    rect.x + rect.w + GAP + cardWidth <= viewportW - 12
-  ) {
-    // beside a sidebar control, centred on it, kept clear of the window edges
-    beside = true;
-    transform = `translate3d(${rect.x + rect.w + GAP}px, ${Math.max(12, Math.min(rect.y + rect.h / 2 - 70, viewportH - 180))}px, 0)`;
-  } else if (rect) {
-    const left = Math.max(12, Math.min(rect.x, viewportW - cardWidth - 12));
-    const roomBelow = viewportH - (rect.y + rect.h) - GAP;
-    const roomAbove = rect.y - GAP;
-    below =
-      placement === "below"
-        ? roomBelow >= 140 || roomAbove < roomBelow
-        : roomAbove < 140 && roomBelow > roomAbove;
-    if (roomBelow < 140 && roomAbove < 140) {
-      // the anchor fills the window (a panel, a page): sit inside it, top right
-      below = true;
-      transform = `translate3d(${Math.max(12, Math.min(rect.x + rect.w - cardWidth - GAP * 2, viewportW - cardWidth - 12))}px, ${Math.max(12, rect.y + GAP * 2)}px, 0)`;
-    } else {
-      transform = below
-        ? `translate3d(${left}px, ${rect.y + rect.h + GAP}px, 0)`
-        : `translate3d(${left}px, calc(${rect.y - GAP}px - 100%), 0)`;
-    }
-  } else {
-    transform = "translate3d(calc(50vw - 50%), calc(50vh - 50%), 0)";
-  }
+  const { transform, below, beside } = cardPlacement(rect, placement, viewportW, viewportH, cardWidth);
 
   return createPortal(
     <div
@@ -188,7 +213,7 @@ export function Spotlight({
     >
       <div
         className="absolute inset-0 bg-black/55 transition-[clip-path] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
-        style={{ clipPath: cutout(settled ? rect : null) }}
+        style={{ clipPath: cutout(rect && !settled ? seed(rect) : rect, viewportW, viewportH) }}
         aria-hidden="true"
       />
       {rect && (
@@ -200,7 +225,7 @@ export function Spotlight({
             width: rect.w,
             height: rect.h,
             opacity: settled ? 1 : 0,
-            borderRadius: RADIUS,
+            borderRadius: rect.r,
             // a soft halo so the control reads as lit, not merely outlined
             boxShadow:
               "0 0 0 5px color-mix(in srgb, var(--color-accent) 28%, transparent), 0 0 36px 6px color-mix(in srgb, var(--color-accent) 30%, transparent)",

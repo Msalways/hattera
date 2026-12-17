@@ -18,6 +18,7 @@ import type { Candidate, RouteDecisionDraft } from "../routing/router.ts";
 import { createRunStore, type Run, type SelectionSource } from "../routing/runs.ts";
 import { createRoomThreads } from "../routing/room-threads.ts";
 import type { ReportRoomTurns, RoomThreadKind, RoutingReportResponse } from "../../shared/routing.ts";
+import { emptyDurability } from "./durability-report-fixture.ts";
 
 export const TIERS = ["low", "mid", "top"];
 const POOL = {
@@ -210,7 +211,7 @@ export function buildReportFixture(dataDir: string): ReportFixture {
           requestedBy: { kind: "lead", botId: LEAD_BOT },
           profile: {},
           constraints: {},
-          policy: { roleId: spec.role, defaultTier: "mid", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, source: "seed", updatedAt: 1 },
+          policy: { roleId: spec.role, defaultTier: "mid", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, source: "seed", updatedAt: 1 },
           poolVersion: 1,
           quotaSnapshotAt: null,
           candidates: spec.decision.override ? [candidate(spec.decision.top, 1), candidate(spec.key, 2)] : [candidate(spec.key, 1)],
@@ -317,6 +318,8 @@ export function expectedReport({ ids, decisionIds }: Pick<ReportFixture, "ids" |
       { roleId: null, tier: "low", runs: 1, succeeded: 1, failed: 0, other: 0 }, // R30
       { roleId: null, tier: "top", runs: 2, succeeded: 1, failed: 1, other: 0 }, // R15, R29
     ],
+    // R06, R07, R11, R15, R21 and R29 of the 30 delegated runs; no target set.
+    premiumShare: { target: null, premiumRuns: 6, runs: 30, share: 0.2, recalibration: "not-built" },
     premiumRuns: [
       { runId: ids.R06!, roleId: "builder", botId: "builder-1", selection: sel("b2"), selectionSource: "lead", reason: "large refactor across modules", createdAt: at("R06"), status: "succeeded", failureClass: null, resultStatus: "done" },
       { runId: ids.R07!, roleId: "builder", botId: "builder-1", selection: sel("c1"), selectionSource: "lead", reason: "needs the long context", createdAt: at("R07"), status: "failed", failureClass: "worker_reported", resultStatus: "failed" },
@@ -358,6 +361,8 @@ export function expectedReport({ ids, decisionIds }: Pick<ReportFixture, "ids" |
     ],
     // Every room turn is after the window.
     roomTurns: emptyRoomTurns(),
+    // No phase 2 record: the fixture predates P2-25.
+    durability: emptyDurability(),
     workerSuccess: {
       // 26 briefs; R21 and R22 have not ended; done first: R01 R02 R06 R09
       // R10 R11 R12 R15 R16 R17 R23 R25 R26 R27 R30.

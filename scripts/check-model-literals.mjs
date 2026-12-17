@@ -59,6 +59,13 @@ export const GUARDS = [
   { name: "role seed data", paths: ["server/hdb/migrations/0006_roles.ts"] },
   // A6: the general role a bot with no role routes as, and the per-thread selections.
   { name: "general role and thread selections", paths: ["server/hdb/migrations/0013_thread_selections.ts"] },
+  // P2-23: each role's writer class, seeded by role id.
+  { name: "role writer class seed", paths: ["server/hdb/migrations/0029_role_writer_class.ts"] },
+  // P2-16: the versioned role definitions, carried over by role id.
+  { name: "role definitions seed", paths: ["server/hdb/migrations/0066_role_definitions.ts"] },
+  // K-04: the knowledge role's seed, and the knowledge modules that route
+  // their model calls through the router.
+  { name: "knowledge role and knowledge modules", paths: ["server/hdb/migrations/0050_knowledge_role.ts", "server/knowledge/"] },
   // P1-20: every engine, vendor and model name on these pages comes from the APIs.
   { name: "routing settings UI", paths: ["src/components/ModelRoutingSettings.tsx", "src/components/ModelPoolSettings.tsx", "src/components/RoutingRolesSettings.tsx", "src/components/RoutingRunsSettings.tsx", "server/routes/routing-runs.ts"] },
   // P1-25: the routing report's route and section name nothing either.

@@ -325,8 +325,11 @@ describe("control-hattera ui drives the real renderer", () => {
     expect(transcript).toContain('StaticText "hello"'); // the sent turn
     // (a) the fake engine's reply text, as a transcript row
     expect(transcript).toContain(`StaticText "${REPLY}"`);
-    // (b) the scripted Bash call rendered as a tool chip, named by its tool
-    expect(transcript).toMatch(/StaticText "Bash"/);
+    // (b) the turn header counts the scripted calls ("3 tools", a link that
+    // jumps to the first one), and each Bash call shows as its own row, named
+    // by what it ran.
+    expect(transcript).toContain('button "3 tools"');
+    expect(transcript).toContain('button "Ran pnpm control:hattera doctor"');
     expect(tree).not.toContain("Not logged in");
     expect(tree).not.toContain("Execution timeline");
     // The run card: the three scripted commands all go through the control
@@ -407,6 +410,15 @@ describe("control-hattera ui drives the real renderer", () => {
     const afterSave = await ui("snapshot", info.ui);
     const transcriptAfterSave = (afterSave.snapshot as string).slice((afterSave.snapshot as string).indexOf('log "Conversation with Pepper"'));
     expect(transcriptAfterSave.match(/StaticText "hello"/g)).toHaveLength(1);
+    // The draft grows the composer; the run card above it gives way instead
+    // of sliding its header under the chat header, where its buttons cannot
+    // be clicked (the CI window is only 577px tall).
+    const cardClear = await ui("eval", info.ui, "--js", `(() => {
+      const card = document.querySelector('section[aria-label="This run"]').getBoundingClientRect();
+      const head = document.querySelector('[data-chat-main] [data-glass-bar="top"]').getBoundingClientRect();
+      return card.top >= head.bottom;
+    })()`);
+    expect(cardClear).toMatchObject({ ok: true, result: true });
 
     await ui("click", info.ui, "--name", "Collapse the run");
     const collapsed = await ui("snapshot", info.ui);

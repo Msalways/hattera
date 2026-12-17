@@ -66,6 +66,21 @@ describe("command allowlist", () => {
     expect(new CommandAllowlistStore(filename).list("bot-b")).toEqual([]);
   });
 
+  it("lists every bot's rules with their bot, detached, and says when the store is unreadable", () => {
+    const store = new CommandAllowlistStore(filename);
+    expect(store.all()).toEqual([]);
+    expect(store.readable()).toBe(true);
+    const a = store.add("bot-a", candidate());
+    const b = store.add("bot-b", { ...candidate(), command: "pnpm test" });
+    expect(store.all()).toEqual([{ ...a, botId: "bot-a" }, { ...b, botId: "bot-b" }]);
+    store.all()[0]!.command = "changed";
+    expect(store.matches("bot-a", candidate())).toBe(true);
+    writeFileSync(filename, "{broken");
+    const damaged = new CommandAllowlistStore(filename);
+    expect(damaged.all()).toEqual([]);
+    expect(damaged.readable()).toBe(false);
+  });
+
   it("preserves directory spelling and never resolves symlinks", () => {
     const store = new CommandAllowlistStore(filename);
     store.add("bot-a", { ...candidate(), cwd: `${directory}${sep}.${sep}` });

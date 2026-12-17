@@ -4,6 +4,8 @@ import type { Message } from "@/state/store";
 import { isStatusActivity } from "@/lib/activity-runs";
 import { isCancelledTranscriptRow } from "../../shared/client-cancel";
 import { failedTurnCause } from "../../shared/failed-turn";
+import { lineDiff } from "../../shared/line-diff";
+import { planItems } from "@/lib/todo-plan";
 
 type Tool = NonNullable<Message["tool"]>;
 
@@ -89,6 +91,48 @@ export function toolDiff(tool: Tool): string[] | null {
   return null;
 }
 
+/** The before and after text pairs an edit call's own JSON input names: one
+ * replacement (`old_string`/`new_string`, or `old_str`/`new_str`) or a list
+ * of them under `edits`. Null when the input is not that shape, including a
+ * preview cut short so it no longer parses. */
+function inputReplacements(input: string | undefined): Array<[string, string]> | null {
+  if (!input?.trimStart().startsWith("{")) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(input); } catch { return null; }
+  const pair = (value: unknown): [string, string] | null => {
+    if (!value || typeof value !== "object") return null;
+    const fields = value as Record<string, unknown>;
+    const before = fields.old_string ?? fields.old_str;
+    const after = fields.new_string ?? fields.new_str;
+    return typeof before === "string" && typeof after === "string" ? [before, after] : null;
+  };
+  const one = pair(parsed);
+  if (one) return [one];
+  const edits = (parsed as Record<string, unknown>).edits;
+  if (!Array.isArray(edits)) return null;
+  const pairs = edits.map(pair);
+  return pairs.length && pairs.every((value) => value !== null) ? pairs as Array<[string, string]> : null;
+}
+
+/** What an edit call changed, as lines marked " ", "-" and "+", with the
+ * counts for its collapsed line. Read from a unified diff the call recorded,
+ * else from the before and after text its own input names. Null when the
+ * call recorded neither, so the row says the diff is unavailable rather than
+ * guessing. */
+export function toolEditDiff(tool: Tool): { lines: string[]; added: number; removed: number } | null {
+  const recorded = toolDiff(tool);
+  const pairs = recorded ? null : inputReplacements(tool.input);
+  const lines = recorded ?? pairs?.flatMap(([before, after], index) => [...(index ? ["@@"] : []), ...lineDiff(before, after)]) ?? null;
+  if (!lines?.length) return null;
+  let added = 0;
+  let removed = 0;
+  for (const line of lines) {
+    if (line.startsWith("+") && !line.startsWith("+++")) added++;
+    else if (line.startsWith("-") && !line.startsWith("---")) removed++;
+  }
+  return { lines, added, removed };
+}
+
 export type ToolSegment =
   | { kind: "row"; message: Message }
   | { kind: "group"; id: string; messages: Message[] };
@@ -162,6 +206,8 @@ function turnIndexes(messages: readonly Message[]): Array<number | undefined> {
 /** A tool row the turn header counts: not a bot-to-bot chip, a status line or a failed turn. */
 function countedTool(message: Message): boolean {
   if (message.kind !== "activity" || !message.tool || message.comm || message.threadRef || message.dataResult) return false;
+  // the engine's task list is drawn as a checklist, not counted as a step
+  if (planItems(message)) return false;
   return !isStatusActivity(message) && failedTurnCause(message.tool.name) === null;
 }
 
@@ -170,18 +216,42 @@ function countedTool(message: Message): boolean {
  * identity (see `turnIndexes`), so a steered message in the middle of one turn
  * does not make a second header. A turn with no counted tool has no entry. */
 export function toolCountsByTurn(messages: readonly Message[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const [head, steps] of toolTurns(messages).steps) counts.set(head, steps.count);
+  return counts;
+}
+
+/** What a turn's step summary says: how many counted tools, how many failed. */
+export type TurnSteps = { count: number; failed: number };
+
+/**
+ * The turns that used tools, keyed by the turn's first row (as
+ * `toolCountsByTurn`), with their failed count; and, for every message of
+ * such a turn, the head it belongs to. The quiet transcript folds a turn's
+ * finished steps behind its head and needs to know which turn a row is in.
+ */
+export function toolTurns(messages: readonly Message[]): { steps: Map<string, TurnSteps>; headOf: Map<string, string> } {
   const turns = turnIndexes(messages);
   const headOfTurn = new Map<number, string>();
-  const tools = new Map<number, number>();
+  const tools = new Map<number, TurnSteps>();
   messages.forEach((message, i) => {
     const turn = turns[i];
     if (turn === undefined) return;
     if (!headOfTurn.has(turn)) headOfTurn.set(turn, message.id);
-    if (countedTool(message)) tools.set(turn, (tools.get(turn) ?? 0) + 1);
+    if (!countedTool(message)) return;
+    const steps = tools.get(turn) ?? { count: 0, failed: 0 };
+    steps.count += 1;
+    if (message.tool!.ok === false) steps.failed += 1;
+    tools.set(turn, steps);
   });
-  const counts = new Map<string, number>();
-  for (const [turn, count] of tools) counts.set(headOfTurn.get(turn)!, count);
-  return counts;
+  const steps = new Map<string, TurnSteps>();
+  for (const [turn, value] of tools) steps.set(headOfTurn.get(turn)!, value);
+  const headOf = new Map<string, string>();
+  messages.forEach((message, i) => {
+    const turn = turns[i];
+    if (turn !== undefined && tools.has(turn)) headOf.set(message.id, headOfTurn.get(turn)!);
+  });
+  return { steps, headOf };
 }
 
 /** Digest rows whose turn already shows its tool count in the turn header.

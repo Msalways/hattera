@@ -8,6 +8,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "../../shared/runtime-events";
+import type { RunsResponse, RunView } from "../../shared/routing";
 import type { ServerFrame } from "../../shared/wire";
 import type { AppState, WireBot } from "./store";
 
@@ -37,7 +38,13 @@ const bot: WireBot = { avatarUrl: null, createdAt: 0,
   tasks: [{ threadId: "thread", title: "Thread", createdAt: 1, approvalMode: "ask" }],
 };
 const json = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body)));
+const runView = (status: RunView["status"], more: Partial<RunView> = {}): RunView => ({
+  id: "run-1", rootRunId: "run-1", parentRunId: null, previousRunId: null, kind: "delegation", botId: "bot", roleId: null,
+  requested: { instanceId: "fake", model: "m" }, actualModel: null, actualSource: "unknown", selectionSource: "lead",
+  chosenBy: null, routeReason: null, status, waitKind: null, failureClass: null, resultReady: false, tokens: null, createdAt: 1, updatedAt: 1, ...more,
+});
 const answers: Record<string, unknown> = {
+  "/api/routing/runs": { runs: [runView("running")] } satisfies RunsResponse,
   "/api/instances": { instances: [] },
   "/api/config": {},
   "/api/routines": { routines: [], runs: [] },
@@ -47,12 +54,20 @@ const answers: Record<string, unknown> = {
 
 const { StoreProvider, useStore } = await import("./store");
 const { listenLiveFrames } = await import("@/lib/live-events");
+const { useRoutingRuns } = await import("./routing-reads");
 
 let renders = 0;
 let seen!: AppState;
 function Probe() {
   seen = useStore().state;
   renders++;
+  return null;
+}
+/** The runs list as a view reads it (Settings, Model routing, Runs). */
+let runsShown: RunView[] | undefined;
+let runReads = 0;
+function RunsProbe() {
+  runsShown = useRoutingRuns("").data?.runs;
   return null;
 }
 let root: Root;
@@ -66,11 +81,14 @@ const send = async (frame: ServerFrame) => {
 
 beforeAll(async () => {
   vi.stubGlobal("EventSource", FixtureEventSource);
-  vi.stubGlobal("fetch", (path: string) => path.startsWith("/api/bots?") ? json(snapshotOf([bot])) : json(answers[path] ?? {}));
+  vi.stubGlobal("fetch", (path: string) => {
+    if (path === "/api/routing/runs") runReads++;
+    return path.startsWith("/api/bots?") ? json(snapshotOf([bot])) : json(answers[path] ?? {});
+  });
   const container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
-  flushSync(() => root.render(createElement(StoreProvider, null, createElement(Probe))));
+  flushSync(() => root.render(createElement(StoreProvider, null, createElement(Probe), createElement(RunsProbe))));
   await settle();
   stream().send({ kind: "hello", resumed: false, cursor: "run:0" });
   await settle();
@@ -227,10 +245,41 @@ describe("v2 live frames (UI-06)", () => {
     expect(seen.toolEvents.thread!.map((event) => [event.id, event.status])).toEqual([["tu-1", "failed"], ["tu-2", "running"]]);
   });
 
-  it("accept the frames no view reads yet without changing the state", async () => {
+  it("keep a thread's turn changes for the Changes tab, a turn's later frame replacing its earlier one", async () => {
+    const file = { path: "a.ts", status: "changed" as const, added: 1, removed: 0, binary: false, undoable: true };
+    await send({ kind: "turn.changes", threadId: "thread", turnId: "turn", files: [file] });
+    await send({ kind: "turn.changes", threadId: "thread", turnId: "turn", files: [file, { ...file, path: "b.ts" }] });
+    expect(seen.turnChanges.thread!.map((frame) => [frame.turnId, frame.files.length])).toEqual([["turn", 2]]);
+  });
+
+  it("follow a run through its frames in the runs list, with no Refresh", async () => {
+    expect(runsShown?.map((run) => run.status)).toEqual(["running"]);
+    const before = runReads;
+    answers["/api/routing/runs"] = { runs: [runView("waiting", { waitKind: "quota" })] };
+    await send({ kind: "run.changed", runId: "run-1", botId: "bot", threadId: "thread", status: "waiting", waitKind: "quota", resultReady: false });
+    expect(runsShown?.map((run) => [run.status, run.waitKind])).toEqual([["waiting", "quota"]]);
+    answers["/api/routing/runs"] = { runs: [runView("succeeded", { resultReady: true })] };
+    await send({ kind: "run.changed", runId: "run-1", botId: "bot", threadId: "thread", status: "succeeded", resultReady: true });
+    expect(runsShown?.map((run) => [run.status, run.resultReady])).toEqual([["succeeded", true]]);
+    expect(runReads - before).toBe(2);
+  });
+
+  it("ask the runs list once more for a burst of run frames, not once per frame", async () => {
+    const before = runReads;
+    answers["/api/routing/runs"] = { runs: [runView("succeeded"), runView("queued", { id: "run-2" })] };
+    for (const status of ["queued", "running", "waiting"] as const) {
+      stream().send({ kind: "run.changed", runId: "run-2", status, resultReady: false, ...(status === "waiting" ? { waitKind: "child" } : {}) }, `run:${++cursor}`);
+    }
+    await settle();
+    // the first frame starts a read; the later ones ask for one more after it
+    expect(runReads - before).toBe(2);
+    expect(runsShown?.map((run) => run.id)).toEqual(["run-1", "run-2"]);
+  });
+
+  it("accept the frames the app state does not keep without changing it", async () => {
     const before = seen;
-    await send({ kind: "turn.changes", threadId: "thread", turnId: "turn", files: [] });
-    await send({ kind: "run.changed", runId: "run", status: "running" });
+    // a run frame asks the runs list again, which lives outside the state
+    await send({ kind: "run.changed", runId: "run", status: "running", resultReady: false });
     await send({ kind: "health.changed", component: "spine", status: "ok" });
     expect(seen).toBe(before);
   });

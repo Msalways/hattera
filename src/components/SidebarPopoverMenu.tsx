@@ -438,6 +438,9 @@ export function SidebarPopoverMenu({
       <button
         ref={triggerRef}
         type="button"
+        // The trigger is a plain box around the shape it draws (renderTrigger);
+        // the focus ring goes on that shape so it follows its corners (F7).
+        data-shaped-trigger
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}

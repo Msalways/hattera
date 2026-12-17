@@ -3,7 +3,6 @@ import { once } from "node:events";
 import { existsSync, openSync, closeSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb, verificationServerEnvironment } from "../scripts/control-hattera.ts";
 
@@ -57,28 +56,24 @@ it("validates, saves, clears and creates owner tool selections through the isola
   });
 }, 60_000);
 
-it.each(["explicit", "inherited"] as const)("persists the %s tool selection before creation can be interrupted", async (source) => {
+// The selection is part of the bot's first durable record, not a later
+// template write a failure could skip. Creation used to be interrupted here
+// at its next write, the seeded greeting; a new bot's chat now opens empty
+// (M12), so the record itself is checked, as written by creation alone.
+it.each(["explicit", "inherited"] as const)("persists the %s tool selection in the bot's first record", async (source) => {
   await withFixture("happy", async ({ api, dataDir }) => {
     const toolScope = { allow: [] };
     if (source === "inherited") {
       expect((await api("PATCH", "/api/config", { newBotDefaults: { profile: { toolScope } } })).status).toBe(200);
     }
-    const database = new DatabaseSync(join(dataDir, "messages.db"));
-    try {
-      // Interrupt the real creation after its first durable record, before
-      // the route can apply any remaining template settings.
-      database.exec("CREATE TRIGGER reject_scope_fixture_greeting BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'fixture greeting failure'); END");
-      const name = `Interrupted ${source} scope fixture`;
-      const result = await api("POST", "/api/bots", { name, ...(source === "explicit" ? { settings: { toolScope } } : {}) });
-      expect(result.status).toBe(500);
-      const saved = JSON.parse(readFileSync(join(dataDir, "bots.json"), "utf8"));
-      expect(saved.find((bot: { name: string }) => bot.name === name)?.toolScope).toEqual(toolScope);
-      const live = await api("GET", "/api/bots?messages=0");
-      expect(live.body.bots.find((bot: { name: string }) => bot.name === name)?.toolScope).toEqual(toolScope);
-    } finally {
-      database.exec("DROP TRIGGER IF EXISTS reject_scope_fixture_greeting");
-      database.close();
-    }
+    const name = `Created ${source} scope fixture`;
+    const result = await api("POST", "/api/bots", { name, ...(source === "explicit" ? { settings: { toolScope } } : {}) });
+    expect(result.status).toBe(201);
+    expect(result.body.bot.messages).toEqual([]);
+    const saved = JSON.parse(readFileSync(join(dataDir, "bots.json"), "utf8"));
+    expect(saved.find((bot: { name: string }) => bot.name === name)?.toolScope).toEqual(toolScope);
+    const live = await api("GET", "/api/bots?messages=0");
+    expect(live.body.bots.find((bot: { name: string }) => bot.name === name)?.toolScope).toEqual(toolScope);
   });
 }, 60_000);
 
@@ -152,6 +147,11 @@ it("refuses selection changes during direct and room turns and requires a truste
     const current = { allow: ["native:*"] };
     expect((await api("PATCH", `/api/bots/${bot.id}`, { toolScope: current })).status).toBe(200);
     expect((await api("PATCH", `/api/bots/${idle.id}`, { toolScope: { allow: [] } })).status).toBe(200);
+    // The person's session is paired while nothing works: once a bot does, a
+    // bare local request may not mint a pairing code.
+    const opened = await api("POST", "/api/auth/pairing", { scopes: ["client", "admin"] });
+    expect(opened.status, JSON.stringify(opened.body)).toBe(200);
+    const person = (await api("POST", "/api/auth/pair", { code: opened.body.code, label: "Fixture owner" })).body;
     await control(["send", "--bot", bot.id, "--text", "Stay active."]); await dump();
     expect((await api("PATCH", `/api/bots/${bot.id}`, { toolScope: { allow: [] } }, { origin: url })).status).toBe(409);
     expect((await api("PATCH", `/api/bots/${bot.id}`, { toolScope: current })).status).toBe(200);
@@ -159,8 +159,6 @@ it("refuses selection changes during direct and room turns and requires a truste
     // An Origin header is no trusted path: a bot's shell can send one. A
     // signed-in (paired) session proves the person and may widen (fbe5fbb9).
     expect((await api("PATCH", `/api/bots/${idle.id}`, { toolScope: { allow: ["native:read"] } }, { origin: url })).status).toBe(409);
-    const opened = await api("POST", "/api/auth/pairing", { scopes: ["client", "admin"] });
-    const person = (await api("POST", "/api/auth/pair", { code: opened.body.code, label: "Fixture owner" })).body;
     expect((await api("PATCH", `/api/bots/${idle.id}`, { toolScope: { allow: ["native:read"] } }, { authorization: `Bearer ${person.token}` })).status).toBe(200);
     expect((await api("PATCH", `/api/bots/${idle.id}`, { toolScope: { allow: [] } })).status).toBe(200);
     await control(["interrupt", "--bot", bot.id]); await control(["wait", "--bot", bot.id, "--timeout", "30"]);

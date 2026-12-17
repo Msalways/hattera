@@ -15,8 +15,28 @@ describe("rich table rendering", () => {
     expect(html).toContain("code");
     expect(html).toContain("text-align:right");
     expect(html).not.toContain("<script>");
-    expect(html).toContain("2 of 2 rows");
     expect(html).toContain('scope="col"');
+  });
+  // M9: a short table reads as a table. Search and the row count wait for a
+  // table long enough to need them; the actions stay, quiet until hover or focus.
+  it("keeps a short table plain: no search or count, actions on hover and focus", () => {
+    const rows = Array.from({ length: 3 }, (_, i) => [{ text: `r${i}` }, { text: String(i) }]);
+    const html = renderToStaticMarkup(createElement(RichTable, { columns: [{ text: "Name" }, { text: "N" }], rows }));
+    expect(html).not.toContain('aria-label="Search all rows…"');
+    expect(html).not.toContain("3 of 3 rows");
+    for (const action of ["Copy results as CSV", "Download results as CSV", "Expand table"]) expect(html).toContain(`aria-label="${action}"`);
+    const actions = html.match(/<div[^>]*data-table-actions[^>]*>/)![0];
+    expect(actions).toContain("opacity-0");
+    expect(actions).toContain("group-hover/table:opacity-100");
+    expect(actions).toContain("group-focus-within/table:opacity-100");
+    // sort arrows show on the column's hover or focus, or once it is sorted
+    expect(html.match(/<button[^>]*aria-label="Sort by Name"[^>]*>/)![0]).toContain("opacity-0");
+  });
+  it("gives a long table its search box and row count", () => {
+    const rows = Array.from({ length: 11 }, (_, i) => [{ text: `r${i}` }]);
+    const html = renderToStaticMarkup(createElement(RichTable, { columns: [{ text: "Name" }], rows }));
+    expect(html).toContain('aria-label="Search all rows…"');
+    expect(html).toContain("11 of 11 rows · 1 columns");
   });
   it("bounds the DOM for a large table", () => {
     const html = renderToStaticMarkup(createElement(RichTable, { columns: [{ text: "ID" }], rows: Array.from({ length: 5000 }, (_, i) => [{ text: String(i) }]) }));

@@ -36,7 +36,10 @@ function parseBase(source) {
 }
 
 /** Every `[data-skin="x"] { … }` block, as id → {token: value}, over the
- * inherited base so a skin is measured as it actually renders. */
+ * inherited base so a skin is measured as it actually renders. A
+ * `[data-skin="x"][data-mode="m"] { … }` block is the same skin in another
+ * mode (Personal or Code): it is measured as its own entry, `x/m`, over the
+ * skin it belongs to. */
 function parseSkins(source) {
   const base = parseBase(source);
   const skins = new Map();
@@ -44,6 +47,14 @@ function parseSkins(source) {
     skins.set(id, { ...base, ...declarations(body) });
   }
   return skins;
+}
+
+function parseModes(source, skins) {
+  const modes = [];
+  for (const [, id, mode, body] of source.matchAll(/\[data-skin="([a-z-]+)"\]\[data-mode="([a-z-]+)"\]\s*\{([^}]*)\}/g)) {
+    modes.push({ id, mode, overrides: declarations(body), tokens: { ...skins.get(id), ...declarations(body) } });
+  }
+  return modes;
 }
 
 function parseHex(value) {
@@ -148,6 +159,14 @@ const PAIRS = [
 ];
 
 const skins = parseSkins(css);
+const modes = parseModes(css, skins);
+for (const { id, mode, tokens } of modes) {
+  if (!skins.has(id)) {
+    console.log(`✗ ${id}/${mode} — a mode block for a skin that does not exist`);
+    process.exitCode = 1;
+  }
+  skins.set(`${id}/${mode}`, tokens);
+}
 // Midnight faithfully keeps two upstream contrast gaps. They may improve, but
 // must not get worse; every other below-target pair is a regression.
 const BASELINE_FLOORS = new Map([
@@ -240,4 +259,101 @@ for (const skinId of ["daylight", "meadow"]) {
   if (!bubbleFailed) console.log(`✓ ${skinId} bubble — editor, controls and paired fills above 4.5:1`);
 }
 
-process.exit(failed ? 1 : 0);
+// A skin may carry a dark navigation palette (Hattera's navy sidebar, and
+// its phone chat header) as `--nav-*` tokens. The components there read the
+// ordinary tokens, remapped, so the same pairs apply.
+const NAV_SURFACES = ["--nav-panel", "--nav-card", "--nav-inset", "--nav-raised", "--nav-raised-hover", "--nav-selected"];
+for (const [id, tokens] of skins) {
+  if (!tokens["--nav-panel"]) continue;
+  const pairs = [
+    ...NAV_SURFACES.flatMap((s) => [["--nav-ink", s], ["--nav-ink-secondary", s], ["--nav-ink-tertiary", s]]),
+    ["--nav-accent-text", "--nav-panel"], ["--nav-accent-text", "--nav-card"],
+    ["--nav-ink", "--nav-bubble-user"],
+  ];
+  const bad = [];
+  for (const [fg, bg] of pairs) {
+    const ratio = contrast(tokens[fg] ?? "", tokens[bg] ?? "");
+    if (ratio === null || ratio < 4.5) bad.push(`${fg} on ${bg}: ${ratio?.toFixed(2) ?? "unmeasurable"}:1`);
+  }
+  if (bad.length) {
+    failed = true;
+    console.log(`✗ ${id} navigation — below 4.5:1`);
+    for (const line of bad) console.log(`    ${line}`);
+  } else {
+    console.log(`✓ ${id} navigation — ${pairs.length} pairs, none below target`);
+  }
+}
+
+// Dark ink (docs: ui-visual-comfort rules 5 and 7). Light text on a dark
+// ground reads harsher than the ratio suggests, so dark grounds hold their
+// ink between APCA Lc 80 and 90: clear, but not paper-white on near-black.
+// Midnight keeps the upstream ink it was sampled from; it may come down to
+// the range, not go further out.
+function apca(fgHex, bgHex) {
+  const fg = parseHex(fgHex);
+  const bg = parseHex(bgHex);
+  if (!fg || !bg) return null;
+  const y = ({ r, g, b }) => {
+    const raw = 0.2126729 * (r / 255) ** 2.4 + 0.7151522 * (g / 255) ** 2.4 + 0.072175 * (b / 255) ** 2.4;
+    return raw < 0.022 ? raw + (0.022 - raw) ** 1.414 : raw;
+  };
+  const [yt, yb] = [y(flatten(fg, bg)), y(bg)];
+  if (Math.abs(yb - yt) < 0.0005) return 0;
+  if (yb > yt) {
+    const sapc = (yb ** 0.56 - yt ** 0.57) * 1.14;
+    return sapc < 0.1 ? 0 : (sapc - 0.027) * 100;
+  }
+  const sapc = (yb ** 0.65 - yt ** 0.62) * 1.14;
+  return sapc > -0.1 ? 0 : (sapc + 0.027) * 100;
+}
+const DARK_INK_CEILINGS = new Map([["midnight", 106]]);
+for (const [id, tokens] of skins) {
+  const grounds = [];
+  if (tokens["--code-color-scheme"] === "dark") grounds.push(["--color-ink", "--color-app"]);
+  if (tokens["--nav-panel"]) grounds.push(["--nav-ink", "--nav-panel"]);
+  for (const [fg, bg] of grounds) {
+    const lc = Math.abs(apca(tokens[fg] ?? "", tokens[bg] ?? "") ?? 0);
+    const ceiling = DARK_INK_CEILINGS.get(id.split("/")[0]) ?? 90;
+    if (lc < 80 || lc > ceiling) {
+      failed = true;
+      console.log(`✗ ${id} — ${fg} on ${bg}: Lc ${lc.toFixed(1)} (needs 80 to ${ceiling})`);
+    }
+  }
+}
+
+// Personal and Code (rules 16 and 17): a mode changes the accent family and
+// nothing else, at the same lightness and chroma, so switching reads as a
+// change of colour rather than a flash of brightness.
+const MODE_TOKENS = new Set(["--color-accent", "--color-accent-border", "--color-accent-text", "--color-focus", "--color-bubble-user", "--nav-accent-text", "--nav-selected"]);
+function oklch(hexValue) {
+  const c = parseHex(hexValue);
+  if (!c) return null;
+  const lin = (v) => { const s = v / 255; return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
+  const [r, g, b] = [lin(c.r), lin(c.g), lin(c.b)];
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+  const A = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  const B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  return { L, C: Math.hypot(A, B) };
+}
+for (const { id, mode, overrides, tokens } of modes) {
+  const stray = Object.keys(overrides).filter((name) => !MODE_TOKENS.has(name));
+  const base = oklch(skins.get(id)?.["--color-accent"] ?? "");
+  const own = oklch(tokens["--color-accent"] ?? "");
+  const problems = [];
+  if (stray.length) problems.push(`changes more than the accent family: ${stray.join(", ")}`);
+  if (!base || !own) problems.push("accent is not measurable");
+  else if (Math.abs(base.L - own.L) > 0.03 || Math.abs(base.C - own.C) > 0.02) {
+    problems.push(`accent L ${own.L.toFixed(3)} C ${own.C.toFixed(3)} vs ${base.L.toFixed(3)} ${base.C.toFixed(3)} (within 0.03 L and 0.02 C)`);
+  }
+  if (problems.length) {
+    failed = true;
+    console.log(`✗ ${id}/${mode} — ${problems.join("; ")}`);
+  } else {
+    console.log(`✓ ${id}/${mode} — accent family only, same lightness and chroma`);
+  }
+}
+
+process.exit(failed || process.exitCode ? 1 : 0);

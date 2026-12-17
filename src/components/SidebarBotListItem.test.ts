@@ -103,17 +103,32 @@ describe("BotListItem", () => {
     expect(markup).not.toContain("notice:");
   });
 
-  // A failed turn's row is stored as "error: …"; the preview reads like the
-  // chat row (src/lib/failed-turn.ts), not like a log line.
-  it("previews a failed turn without its error marker", () => {
+  // M7: a failed turn is not what the conversation says. The preview keeps
+  // the last real message; a red ring on the portrait (UI-20) says the last
+  // turn failed, with the chat row's plain line as its label.
+  it("previews the last real message after a failed turn, with a red ring", () => {
     const markup = renderRow(bot({
       messages: [
         { id: "u1", role: "user", kind: "text", text: "check the site", at: 1 },
-        { id: "e1", role: "bot", kind: "activity", at: 2, tool: { name: "error: This computer isn't a place on your OMB Cloud: its bots run in the cloud.", ok: false } },
+        { id: "e1", role: "bot", kind: "activity", at: 2, tool: { name: "error: API Error: 529 Overloaded. This is a server-side issue, usually temporary.", ok: false } },
       ] as Bot["messages"],
     }));
-    expect(markup).toContain("This computer isn&#x27;t a place on your OMB Cloud: its bots run in the cloud.");
+    expect(markup).toContain(">check the site<");
+    expect(markup).not.toContain("API Error");
     expect(markup).not.toContain("error:");
+    expect(markup).toMatch(/data-testid="presence-ring" data-ring="failed"[^>]*aria-label="Last turn failed: The service is busy right now. Try again in a moment."/);
+    expect(markup).toMatch(/data-ring="failed"[^>]*border-danger/);
+  });
+
+  it("drops the warning dot once a later turn answers, and while the bot works again", () => {
+    const failed = [
+      { id: "u1", role: "user", kind: "text", text: "check the site", at: 1 },
+      { id: "e1", role: "bot", kind: "activity", at: 2, tool: { name: "error: rate limited", ok: false } },
+    ] as Bot["messages"];
+    const answered = renderRow(bot({ messages: [...failed, { id: "b2", role: "bot", kind: "text", text: "Done now.", at: 3 }] as Bot["messages"] }));
+    expect(answered).not.toContain('data-ring="failed"');
+    expect(answered).toContain("Done now.");
+    expect(renderRow(bot({ busy: true, messages: failed }))).not.toContain('data-ring="failed"');
   });
 
   // A turn can end on the approval card itself: Stop while it is open, or a
@@ -231,10 +246,14 @@ describe("BotListItem", () => {
     expect(markup).toContain('class="sr-only">Working…');
   });
 
-  it("marks the avatar with a green presence dot only while the bot works", () => {
-    expect(renderRow(bot({ busy: true }))).toContain('data-testid="working-dot"');
-    expect(renderRow(bot())).not.toContain('data-testid="working-dot"');
-    expect(renderRow(bot({ busy: true, activity: "waiting-on-you" }))).not.toContain('data-testid="working-dot"');
+  it("rings the avatar green only while the bot works, amber while it needs you, none while idle", () => {
+    expect(renderRow(bot({ busy: true }))).toMatch(/data-ring="working"[^>]*border-success/);
+    expect(renderRow(bot())).not.toContain('data-testid="presence-ring"');
+    const waiting = renderRow(bot({ busy: true, activity: "waiting-on-you" }));
+    expect(waiting).not.toContain('data-ring="working"');
+    expect(waiting).toMatch(/data-ring="needs_you"[^>]*aria-label="Waiting for you…"[^>]*border-warning/);
+    // icons-only density has no line: the ring is the signal there too
+    expect(renderRow(bot({ busy: true }), false, "icons")).toContain('data-ring="working"');
   });
 
   it("marks the bot this window is on a Live call with by a green phone badge", () => {
@@ -263,14 +282,14 @@ describe("BotListItem", () => {
   it("marks an idle bot waiting on a teammate with a quiet dot, never the work signals", () => {
     const markup = renderRow(bot({ waitingForTeammates: true, busy: false, activity: "idle" }));
     expect(markup).toContain('data-testid="teammate-wait-dot"');
-    expect(markup).not.toContain('data-testid="working-dot"');
+    expect(markup).not.toContain('data-testid="presence-ring"');
     expect(markup).not.toContain("animate-status-pulse");
     expect(markup).toContain("Waiting on a teammate…");
   });
 
   it("keeps real sibling work visible while another thread waits for a teammate", () => {
     const markup = renderRow(bot({ waitingForTeammates: true, busy: true, activity: "working" }));
-    expect(markup).toContain('data-testid="working-dot"');
+    expect(markup).toContain('data-ring="working"');
     expect(markup).not.toContain('data-testid="teammate-wait-dot"');
   });
 

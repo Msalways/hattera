@@ -9,7 +9,7 @@
 // grants. Questions never come through here: a bot's question always reaches
 // a human.
 
-import { supportsApprovalMode, type ApprovalMode } from "../shared/approval-mode.ts";
+import { isFileEditTool, supportsApprovalMode, type ApprovalMode } from "../shared/approval-mode.ts";
 import { isOutboundTool } from "../shared/outbound.ts";
 import type { ProviderAdapter, RequestOutcome } from "./contracts.ts";
 
@@ -59,15 +59,20 @@ const LEVEL_RANK: Partial<Record<ApprovalMode, number>> = { ask: 0, edits: 1, au
  * is capped at what the teammate's engine implements (Full or Auto-accept
  * edits are not everywhere), stepping down to the next level it has. A bot
  * never raises itself this way. */
-export function delegatedApprovalMode(input: {
+export function delegatedApprovalMode(input: DelegatedLevelInput & { recipientDriverKind: string | undefined }): ApprovalMode | null {
+  return raisedLevel(input, (mode) => supportsApprovalMode(input.recipientDriverKind, mode));
+}
+
+interface DelegatedLevelInput {
   senderIsChief: boolean;
   /** The Chief's level in the conversation it is delegating from. */
   senderMode: ApprovalMode;
   sameBot: boolean;
   /** The teammate's own level for the thread the work runs in. */
   recipientMode: ApprovalMode;
-  recipientDriverKind: string | undefined;
-}): ApprovalMode | null {
+}
+
+function raisedLevel(input: DelegatedLevelInput, supports: (mode: ApprovalMode) => boolean): ApprovalMode | null {
   if (!input.senderIsChief || input.sameBot) return null;
   // A Chief's Custom config is its own; for a teammate it reads as Approve
   // for me, as for any peer-started Custom turn (approvalModeForOrigin).
@@ -78,9 +83,18 @@ export function delegatedApprovalMode(input: {
     const rank = LEVEL_RANK[mode]!;
     if (rank > sender) continue;
     if (rank <= own) return null;
-    if (supportsApprovalMode(input.recipientDriverKind, mode)) return mode;
+    if (supports(mode)) return mode;
   }
   return null;
+}
+
+/** The level a delegated run asks for before its engine is chosen (P2-23):
+ * the Chief's level when it flows down (delegatedApprovalMode's rule), else
+ * the teammate's own. The router keeps the run on engines that have this
+ * level, so the cap delegatedApprovalMode applies on the chosen engine then
+ * changes nothing. */
+export function delegatedRunApprovalMode(input: DelegatedLevelInput): ApprovalMode {
+  return raisedLevel(input, () => true) ?? input.recipientMode;
 }
 
 // Tools that ask a PERSON something. A question exists so that a human
@@ -160,10 +174,6 @@ export function autoVerdict(
   return { approve: null, source: "no-grant" };
 }
 
-// File edits are what "Auto-accept edits" accepts. Names are the bare tool
-// names the engines raise (Claude's Edit/Write/MultiEdit/NotebookEdit).
-const FILE_EDIT_TOOLS = new Set(["edit", "write", "multiedit", "notebookedit"]);
-
 export interface LevelChangeVerdict {
   /** Chip text when the new level covers the waiting card, null when it
    * still needs a person. */
@@ -191,7 +201,7 @@ export function levelChangeVerdict(
   const fresh = autoVerdict(mode, tool, context);
   if (fresh.approve) return fresh;
   if (fresh.source === "outbound-guard" || fresh.source === "explicit-approval-block") return fresh;
-  if ((mode === "edits" || mode === "auto") && FILE_EDIT_TOOLS.has(bareToolName(tool))) {
+  if ((mode === "edits" || mode === "auto") && isFileEditTool(tool)) {
     return { approve: `allowed by level change: ${tool}`, source: "level-change" };
   }
   return fresh;

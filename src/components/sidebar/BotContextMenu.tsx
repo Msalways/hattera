@@ -11,6 +11,7 @@ import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import { botUnreadThreadIds, markBotRead } from "@/lib/folder-read";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { type MenuState } from "./shared";
+import { ShowsInMenuItems } from "./ShowsInMenu";
 
 export function BotContextMenu({
   menu,
@@ -195,6 +196,8 @@ export function BotContextMenu({
           () => { void readAll(bot); },
           { disabled: readingBotId !== null || botUnreadThreadIds(bot).length === 0, keepOpen: true },
         ),
+        divider("shows-in"),
+        <ShowsInMenuItems key="shows-in" target={{ kind: "bot", id: bot.id }} current={bot} dispatch={dispatch} onDone={onClose} />,
         divider("d1"),
         item(<Pencil size={16} className="text-ink-secondary" />, t("sidebar.bot.editProfile"), () => {
           dispatch({ type: "select", id: bot.id });

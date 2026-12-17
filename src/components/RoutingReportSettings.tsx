@@ -4,13 +4,16 @@
 // routing spine's first day. Engine, model, vendor and tier names all come
 // from the API; a vendor the catalog does not name shows as unknown. Room
 // turn prompt size (M1b-C) shows turns written before 1b-06 as not
-// measured, never as zero bytes.
+// measured, never as zero bytes. Restarts and workspaces (P2-25) shows
+// phase 2's durability figures, and what they cannot see.
 import { useCallback, useEffect, useState } from "react";
 import { request } from "@/lib/api";
 import { routingRoutes } from "../../shared/api/routing";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
-import type { ReportBytes, ReportPrefixReuse, ReportSelection, ReportSinceSource, RoomThreadKind, RoutingReportResponse } from "../../shared/routing";
+import type {
+  ReportBytes, ReportDurability, ReportDurabilityGap, ReportPrefixReuse, ReportSelection, ReportSinceSource, RoomThreadKind, RoutingReportResponse,
+} from "../../shared/routing";
 import { errorText, useSelectionLabel } from "./ModelPoolSettings";
 import { Card } from "./SettingsPrimitives";
 
@@ -34,6 +37,15 @@ const tierName = (tier: string | null) => tier ?? t("settings.routing.report.unk
 const bytes = (value: ReportBytes | null) => (value === null
   ? t("settings.routing.report.notMeasured")
   : t("settings.routing.report.bytesPair", { median: value.median.toLocaleString(), p90: value.p90.toLocaleString() }));
+const minutes = (ms: number) => t("settings.routing.report.minutes", { minutes: (ms / 60_000).toLocaleString(undefined, { maximumFractionDigits: 1 }) });
+
+const GAP_KEYS: Record<ReportDurabilityGap, LocaleKey> = {
+  "lease-wait-in-memory": "settings.routing.report.gap.lease-wait-in-memory",
+  "terminal-history-in-memory": "settings.routing.report.gap.terminal-history-in-memory",
+  "chat-worktrees-no-lease": "settings.routing.report.gap.chat-worktrees-no-lease",
+  "workspace-state-not-history": "settings.routing.report.gap.workspace-state-not-history",
+};
+
 const reuse = (value: ReportPrefixReuse) => t("settings.routing.report.reuse", { same: value.sameStable, pairs: value.pairs, rate: percent(value.share) });
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
@@ -52,6 +64,37 @@ function Table({ head, rows, name }: { head: string[]; rows: Array<Array<React.R
       <thead><tr>{head.map((cell) => <th key={cell} className="pr-3 font-normal text-ink-secondary">{cell}</th>)}</tr></thead>
       <tbody>{rows.map((row, index) => <tr key={index}>{row.map((cell, column) => <td key={column} className="pr-3 align-top">{cell}</td>)}</tr>)}</tbody>
     </table>
+  );
+}
+
+function Durability({ figures }: { figures: ReportDurability }) {
+  const { interrupted, timers, leaseWaits: lease, workspaces, cascades, checks } = figures;
+  return (
+    <Section title={t("settings.routing.report.durability")}>
+      <div data-report-durability="" className="space-y-1">
+        {figures.missingTables.length > 0 && <p data-report-durability-missing="" className="text-ink-secondary">
+          {t("settings.routing.report.durabilityMissing", { tables: figures.missingTables.join(", ") })}</p>}
+        <p>{t("settings.routing.report.interrupted", { runs: interrupted.runs, rerun: interrupted.rerunOnce, told: interrupted.reportedToLead, delivered: interrupted.reportDelivered })}</p>
+        <p>{t("settings.routing.report.orphans", { reaped: figures.orphanProcesses.reaped, gone: figures.orphanProcesses.gone })}</p>
+        <p>{timers.lateBy === null
+          ? t("settings.routing.report.timers", { fired: timers.fired, late: timers.late })
+          : t("settings.routing.report.timersLate", { fired: timers.fired, late: timers.late, median: minutes(timers.lateBy.median), max: minutes(timers.lateBy.max) })}</p>
+        <p>{t("settings.routing.report.outbox", { ...figures.outbox })}</p>
+        <p>{lease.waited === null
+          ? t("settings.routing.report.leaseWaits", { waits: lease.waits, granted: lease.granted, left: lease.left, waiting: lease.waiting })
+          : t("settings.routing.report.leaseWaited", { waits: lease.waits, granted: lease.granted, left: lease.left, waiting: lease.waiting,
+            median: minutes(lease.waited.median), max: minutes(lease.waited.max) })}</p>
+        <p>{t("settings.routing.report.workspaces", { ...workspaces })}</p>
+        <p>{t("settings.routing.report.cascades", { stops: cascades.stops, runs: cascades.runsStopped, parent: cascades.throughParent })}</p>
+        <p>{t("settings.routing.report.checks", { passed: checks.passed, runs: checks.runs, rate: percent(checks.rate) })}</p>
+      </div>
+      <Table name="checks" head={[t("settings.routing.runs.role"), t("settings.routing.report.checksRuns"), t("settings.routing.report.checksPassed"), t("settings.routing.report.rate")]}
+        rows={checks.byRole.map((role) => [roleName(role.roleId), role.runs, role.passed, percent(role.rate)])} />
+      <p className="mt-2 text-ink-secondary">{t("settings.routing.report.gaps")}</p>
+      <ul data-report-gaps="" className="list-disc pl-5 text-ink-secondary">
+        {figures.gaps.map((gap) => <li key={gap}>{t(GAP_KEYS[gap])}</li>)}
+      </ul>
+    </Section>
   );
 }
 
@@ -115,6 +158,10 @@ export function RoutingReportSettings() {
                 rows={report.runsByRoleTier.map((row) => [roleName(row.roleId), tierName(row.tier), row.runs, row.succeeded, row.failed, row.other])} />
             </Section>
             <Section title={t("settings.routing.report.premium", { tier: report.premiumTier ?? t("settings.routing.report.unknown") })}>
+              <p data-report-premium-share="">{t(report.premiumShare.target === null ? "settings.routing.report.premiumShareNoTarget" : "settings.routing.report.premiumShare", {
+                premium: report.premiumShare.premiumRuns, runs: report.premiumShare.runs, share: percent(report.premiumShare.share),
+                target: percent(report.premiumShare.target),
+              })}</p>
               <Table name="premium" head={[t("settings.routing.runs.role"), t("settings.routing.report.selection"), t("settings.routing.runs.reason"), t("settings.routing.report.outcome")]}
                 rows={report.premiumRuns.map((run) => [roleName(run.roleId), selection(run.selection), run.reason ?? t("settings.routing.report.noReason"), outcome(run)])} />
             </Section>
@@ -140,6 +187,7 @@ export function RoutingReportSettings() {
                 t("settings.routing.report.promptBytes"), t("settings.routing.report.turnTextBytes"), t("settings.routing.report.samePrefix")]}
                 rows={report.roomTurns.byKind.map((kind) => [t(KIND_KEYS[kind.kind]), kind.turns, kind.notMeasured, bytes(kind.totalBytes), bytes(kind.turnBytes), reuse(kind.reuse)])} />
             </Section>
+            <Durability figures={report.durability} />
           </div>
         )}
     </Card>

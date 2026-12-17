@@ -13,7 +13,7 @@ import type { EngineCapability, PoolEntry, PoolResponse, RolePolicy } from "../.
 import { candidateId } from "./lead-routing.ts";
 import { createModelChangeLedger } from "./model-changes.ts";
 import {
-  admitLeadAsk, askFailedText, askSelectionProblem, capacityWaitExpiredText, createRoomAsks, leadAskOf, leadAskRefusal, parseAskRouting, routeAsk, type RoomAsks,
+  admitLeadAsk, askFailedText, askSelectionProblem, createRoomAsks, leadAskOf, leadAskRefusal, parseAskRouting, routeAsk, type RoomAsks,
 } from "./room-asks.ts";
 import { createRoomTurns, resolveRoomTurn, type RoomTurns } from "./room-turns.ts";
 import { createRouteDecisionStore } from "./route-decisions.ts";
@@ -28,13 +28,13 @@ afterEach(() => {
 // Neutral placeholders: routing code and its tests name no real engine.
 const entry = (instanceId: string, model: string, overrides: Partial<PoolEntry> = {}): PoolEntry => ({
   instanceId, model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "no_price", check: true,
-  status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, ...overrides,
+  status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
 });
 const pool = (entries: PoolEntry[]): PoolResponse => ({ version: 1, tiers: ["economy", "standard", "premium"], entries });
 const facts = () => ({ effortLevels: ["low", "high"], variants: [] });
 const capability = (instanceId: string): EngineCapability => ({
   instanceId, driverKind: "d", vendors: null, needsLogin: "none", state: "ready", reason: null, sessionModelSwitch: null, effortLevels: null, variants: null,
-  toolScopeSupport: "native-and-mcp", approvalModes: null, images: true, contextWindow: null, agentsMcp: true, place: "host", provenance: {},
+  toolScopeSupport: "native-and-mcp", approvalModes: null, perCallEnforcement: true, images: true, contextWindow: null, agentsMcp: true, oneShot: null, place: "host", provenance: {},
 });
 const entries = [
   entry("engine-a", "mid-a", { vendor: "vendor-a" }), entry("engine-b", "mid-b", { vendor: "vendor-b" }),
@@ -42,11 +42,11 @@ const entries = [
 ];
 const world: RouterWorld = {
   pool: pool(entries), engines: ["engine-a", "engine-b", "engine-c"].map(capability),
-  models: (key) => ({ price: key.instanceId === "engine-c" ? { basis: "free" } : { basis: "subscription" }, contextWindow: null, verified: false }),
+  models: (key) => ({ price: key.instanceId === "engine-c" ? { basis: "free", source: "provider-listed" } : { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false }),
   quota: UNKNOWN_HEADROOM, now: 1,
 };
 const policy = (roleId: string, bots: string[] = []): RolePolicy => ({
-  roleId, defaultTier: "standard", allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {}, bots,
+  roleId, defaultTier: "standard", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {}, bots,
   botsSource: bots.length ? "owner" : "none", source: "seed", updatedAt: 1,
 });
 const roles = [policy("lead", ["lead"]), policy("builder", ["builder", "second"]), policy("reviewer", ["second"])];
@@ -134,11 +134,9 @@ describe("the frozen selection at dispatch (1b-04)", () => {
     expect(askSelectionProblem(selection, pool(entries.filter((e) => e.model !== "mid-b")))).toBe(`${label} is no longer in the model pool`);
   });
 
-  it("says the bot's own model was not used, and names the capacity wait's code", () => {
+  it("says the bot's own model was not used", () => {
     expect(askFailedText("Builder", `${label} was removed from the pool by the owner`))
       .toBe(`The lead's ask for Builder failed: ${label} was removed from the pool by the owner. Builder's own model was not used instead; ask again.`);
-    expect(capacityWaitExpiredText("Builder", 30)).toBe("capacity_wait_expired: Builder stayed busy for 30 minutes, so the ask did not run. Ask again when Builder is free.");
-    expect(capacityWaitExpiredText("Builder", 1)).toContain("for 1 minute,");
   });
 });
 

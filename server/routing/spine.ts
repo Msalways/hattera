@@ -4,13 +4,23 @@
 // on (config.ts routingSpineEnabled) and stops it at exit; starting it runs
 // the boot pass. While it is not started, currentRoutingSpine() is null and
 // every hook is a no-op.
+import { join, resolve } from "node:path";
+
 import { openHdb, type Hdb } from "../hdb/open.ts";
+import { createKnowledgeStore, type KnowledgeStore } from "../knowledge/store.ts";
 import type { PlanUsageReport } from "../plan-usage.ts";
 import { actualModelOf, type ActualModel, type SessionStartedModel } from "./actual-model.ts";
 import { createDelegations, type Delegations, type EngineSignedOut, type Settled, type WorkerOutcome } from "./delegate.ts";
 import { createRoomDiscussions, type RoomDiscussions } from "./discussions.ts";
-import { createRunWaiter, type RunWaiter } from "./failures.ts";
-import { createLeadTurns, type LeadTurn, type LeadTurns } from "./lead.ts";
+import { createLeadTurns, LEAD_TURN_SCOPE_ID, type LeadTurn, type LeadTurns } from "./lead.ts";
+import { createTimerService, type Alarm, type TimerService } from "./timers.ts";
+import { createOutbox, type Outbox } from "./outbox.ts";
+import { createRunQueue, type RunQueue } from "./queue.ts";
+import { BACKUP_KINDS, BACKUP_PERIOD_MS, nextBackupDue, pruneBackups, takeScheduledBackup, type BackupKind } from "../hdb/backup.ts";
+import { endOrphanQueued, reconcile, reconcileAfterWake, wakeKey, type ReconcileReport } from "./reconcile.ts";
+import { cancelRequestedFrom, cancelRun, type CancelReport } from "./cancel.ts";
+import { createEnforcementStore, type EnforcementStore } from "./enforcement.ts";
+import { createAuthCheckStore, type AuthCheckStore } from "./auth-check-store.ts";
 import { createModelChangeLedger, type ModelChangeLedger, type V1ModelState } from "./model-changes.ts";
 import { createPoolStore, type PoolStore } from "./pool.ts";
 import { createAllowanceReader, createQuotaLedger, isQuotaFailure, routerHeadroom, type AllowanceReader, type QuotaLedger } from "./quota.ts";
@@ -21,21 +31,56 @@ import { createRoomThreads, type RoomThreads } from "./room-threads.ts";
 import { createRoomTurns, type LeadAsk, type RoomTurnPlan, type RoomTurns } from "./room-turns.ts";
 import { createRouteDecisionStore, type RouteDecisionStore } from "./route-decisions.ts";
 import type { QuotaHeadroom, RouterWorld } from "./router.ts";
-import { createRunStore, type Run, type RunStore } from "./runs.ts";
+import { createRunStore, runHasEnded, type Run, type RunStore } from "./runs.ts";
+import { createWorkspaceStore, type WorkspaceStore } from "../workspaces/workspaces.ts";
+import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
+import { createGitKind, GIT_WORKTREE_KIND, gitRunRefs, workspaceProcessEnv, type GitKind } from "../workspaces/git-kind.ts";
+import { createProjectStore, type ProjectStore } from "../workspaces/projects.ts";
+import { workspaceRoot } from "../workspaces/root.ts";
+import { createJanitor, type Janitor } from "../workspaces/janitor.ts";
+import { createBlobStore, type BlobStore } from "../workspaces/blobs.ts";
+import { checksLaunch, createChecks, type Checks } from "../workspaces/checks.ts";
+import { scheduleWorkspaceUpkeep } from "../workspaces/upkeep.ts";
+import { terminalShell } from "../terminal/env.ts";
+import { writtenFilesOf, type Segment } from "./segments.ts";
+import { createProcessStore, readProcessFacts, type ProcessStore, type SweepReport } from "./processes.ts";
+import { setCliProcessRecorder, setCliWorkspaceEnv, type CliProcessRecorder } from "../procs.ts";
 import { createSessionModels, routeSession, type SessionModels, type ThreadSelection } from "./session-models.ts";
 import { inTransaction } from "./transaction.ts";
 import type { LeadSelection, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
+import type { ToolFacts } from "../../shared/tool-events.ts";
 import { recordSpineFailure, recordSpineStarted, recordSpineStartFailed, recordSpineStopped, recordSpineSuccess, resetSpineHealth, type SpineFailureKind, type SpineOperation } from "./spine-health.ts";
 
 /** What a usage row records about the model that ran (P1-06). */
 export interface UsageRunFields extends ActualModel {
   runId?: string;
+  /** The run's turn the row belongs to (P2-08). */
+  segmentId?: string;
+}
+
+/** What the boot pass did, in the order it did it. */
+export interface BootReport {
+  /** The steps in order: the sweep comes before anything that resumes
+   * work (P2-09); the reconciler (P2-11) goes after it, and timers fire
+   * only once the sweep is done (startSpineTimers, P2-10). */
+  order: readonly ("orphan-sweep" | "cut-turns" | "waiting-runs" | "reconcile")[];
+  sweep: SweepReport;
+  /** Turns an earlier boot left running. */
+  cutTurns: Segment[];
+  /** Waiting runs whose resume timer fired before the restart without
+   * resuming them: their timer is set again, due now (P2-10). */
+  resumesRearmed: Run[];
+  /** What the reconciler decided for each run an earlier boot left (P2-11). */
+  reconciled: ReconcileReport;
 }
 
 export interface RoutingSpine {
   readonly hdb: Hdb;
   readonly runs: RunStore;
+  /** Every CLI child Hattera spawned, and the orphan sweep (P2-09). */
+  readonly processes: ProcessStore;
+  readonly boot: BootReport;
   readonly pool: PoolStore;
   readonly roles: RoleStore;
   readonly routeDecisions: RouteDecisionStore;
@@ -45,8 +90,18 @@ export interface RoutingSpine {
    * read from `roles` at each call. */
   readonly headroom: QuotaHeadroom;
   readonly modelChanges: ModelChangeLedger;
-  /** Delegated runs parked on quota, resumed at their reset (P1-16). */
-  readonly waiter: RunWaiter;
+  /** Durable timers (P2-10): delegated runs parked on quota resume at their
+   * reset through `run_resume` timers (P1-16), and the lead moves back to
+   * its own model through `lead_switch_back`. The runtime registers the
+   * handlers; startSpineTimers fires them, after the boot sweep. */
+  readonly timers: TimerService;
+  /** Announcements written with the state change they announce (P2-11):
+   * a delegated run's end wakes its requester through `wake_requester`. */
+  readonly outbox: Outbox;
+  /** The durable capacity queue (P2-12): delegated runs waiting on a role
+   * or a bot for a free slot, and room asks waiting on their bot. The
+   * runtime drains it and registers the `capacity_recheck` handler. */
+  readonly queue: RunQueue;
   /** The lead's turns on its constant selection or its backups (P1-17). */
   readonly leadTurns: LeadTurns;
   /** Group turns on a per-run selection, and the owner's per-thread
@@ -65,10 +120,47 @@ export interface RoutingSpine {
   /** Each bot's frozen selection per thread, for the sessions no run holds
    * (A6): direct chats, and group turns nothing else decides. */
   readonly sessionModels: SessionModels;
+  /** Per-call enforcement facts per engine: the permission check's result
+   * and the owner's word (model facts, rule 5). */
+  readonly enforcement: EnforcementStore;
+  /** What Hattera's sign-in checks showed per model (model facts, rule 3),
+   * read beside the runs' own sign-in outcomes. */
+  readonly authChecks: AuthCheckStore;
+  /** The knowledge store (K-01), or null while features.knowledge was off
+   * when the spine started (config.ts knowledgeEnabled). */
+  readonly knowledge: KnowledgeStore | null;
+  /** Workspace records and their writer lease (P2-18). */
+  readonly workspaces: WorkspaceStore;
+  /** Projects and this machine's path registry (P2-17). */
+  readonly projects: ProjectStore;
+  /** The lease's run side: waiting(lease), pausing for the owner, release
+   * at a run's end. */
+  readonly leases: RunLeases;
+  /** Who starts a run once it holds its workspace's lease (it waited, or the
+   * owner handed it back). The delegation dispatcher sets it (P2-20); until
+   * then such a run stays in its waiting or paused status, holding the
+   * lease, and the owner sees it there. */
+  onLeaseGranted(start: ((runId: string) => void) | null): void;
+  /** The git workspace kind (P2-19): worktrees under this place's
+   * workspace root, run refs at lease take and release, diffs, remove. */
+  readonly gitKind: GitKind;
+  /** The workspace janitor and boot reconcile (P2-21). */
+  readonly janitor: Janitor;
+  /** This machine's workspace root (root.ts), shown to the owner in
+   * Settings, Projects. */
+  readonly workspaceRoot: string;
+  /** Evidence blobs (P2-22): full command output, content-addressed. */
+  readonly blobs: BlobStore;
+  /** run_checks (P2-22): the project's own commands in a workspace, with
+   * evidence. */
+  readonly checks: Checks;
   /** Runtime hook for every session.started: keeps the engine's answer for
    * the bot's session in the thread and writes it to that bot's live run.
    * Returns the run it wrote to, if any. */
-  onSessionStarted(event: SessionStartedModel & { threadId: string; botId?: string }): Run | null;
+  onSessionStarted(event: SessionStartedModel & { threadId: string; botId?: string; engineRef?: string | null }): Run | null;
+  /** Runtime hook for each tool call a bot starts: counted on its live
+   * run's open segment, with the files the call writes (P2-08). */
+  onToolCall(threadId: string, botId: string, facts?: ToolFacts): void;
   /** The run id and actual model for a usage row of this bot's turn in the
    * thread; null when nothing is known about it. */
   usageFields(threadId: string, botId?: string): UsageRunFields | null;
@@ -88,7 +180,7 @@ let allowanceReader: AllowanceReader | null = null;
  * to be signed out. `readAllowance` reads every account's allowance
  * (plan-usage's loadPlanUsage); without one, the quota ledger learns only
  * from limit errors. `v1Models` is what v1 holds, imported once per choice
- * (P1-09). */
+ * (P1-09). `knowledge` creates the knowledge store (features.knowledge). */
 export function startRoutingSpine(options: {
   dataDir: string;
   appVersion: string;
@@ -96,27 +188,80 @@ export function startRoutingSpine(options: {
   readAllowance?: () => Promise<PlanUsageReport>;
   allowanceMinGapMs?: number;
   v1Models?: () => V1ModelState;
+  knowledge?: boolean;
   now?: () => number;
+  /** SIGTERM to SIGKILL grace for an orphan the boot pass stops. */
+  orphanGraceMs?: number;
+  /** Where this machine's workspaces live (absolute); the default is under
+   * the data folder (root.ts). */
+  workspaceRoot?: string;
+  /** The timers' alarm; tests pass a test clock. */
+  timerAlarm?: Alarm;
 }): RoutingSpine {
   if (current) throw new Error("The routing spine is already started.");
   // A start that throws is recorded for the owner (A3): the health route
   // and Settings, AI, Model routing say why, and that a restart retries.
   let hdb: Hdb;
   try {
-    hdb = openHdb({ dataDir: options.dataDir, appVersion: options.appVersion });
+    // allowExtension: only for the sqlite-vec loadable the owner downloads
+    // (K-16, knowledge/vector-index.ts); off until that one load call.
+    hdb = openHdb({ dataDir: options.dataDir, appVersion: options.appVersion, allowExtension: true });
   } catch (error) {
     recordSpineStartFailed(error, options.dataDir);
     throw error;
   }
   resetSpineHealth();
   try {
-    const runs = createRunStore(hdb);
-    const interrupted = runs.interruptStale();
-    if (interrupted.length) console.log(`[routing-spine] ${interrupted.length} run(s) left unfinished by an earlier boot marked interrupted`);
+    // A run's final status releases its workspace lease in the same
+    // transaction (P2-18). `leases` is set just below; the boot pass that
+    // runs before it is covered by the lease reconcile after it.
+    let leases: RunLeases | null = null;
+    const runs = createRunStore(hdb, undefined, { written: noteRoutingFactsChanged, changed: noteRunChanged, ended: (run) => leases?.runEnded(run) });
+    const processes = createProcessStore(hdb, options.now);
+    const timers = createTimerService(hdb, { ...(options.now ? { now: options.now } : {}), ...(options.timerAlarm ? { alarm: options.timerAlarm } : {}) });
+    const outbox = createOutbox(hdb, timers, options.now ? { now: options.now } : {});
+    timers.handle("outbox_retry", (timer) => void outbox.deliver(timer.ref));
+    scheduleBackups(hdb, options.dataDir, timers, options.now ?? Date.now);
+    const boot = bootPass(hdb, runs, processes, timers, outbox, options.orphanGraceMs, options.now ?? Date.now);
+    // P2-18: a writer lease held or awaited by a run that has ended (the
+    // pass above ended every run an earlier boot left unfinished) is freed.
+    const workspaces = createWorkspaceStore(hdb, runHasEnded(runs), options.now);
+    const freed = workspaces.reconcile();
+    if (freed.length) console.log(`[routing-spine] ${freed.length} workspace lease(s) of ended runs released`);
+    let startOnGrant: ((runId: string) => void) | null = null;
+    const root = workspaceRoot(options.dataDir, options.workspaceRoot);
+    const projects = createProjectStore(hdb, options.now);
+    const gitKind = createGitKind({ projects, workspaces, root });
+    leases = createRunLeases({ db: hdb.db, runs, workspaces, timers, granted: (runId) => startOnGrant?.(runId), observer: gitRunRefs(workspaces, gitKind) });
+    // P2-18 with P2-10: the one lease_expiry timer releases run leases past
+    // their expiry and sets itself at the next one; armed once here for
+    // leases an earlier boot left.
+    const runLeases = leases;
+    timers.handle("lease_expiry", () => void runLeases.expireDue());
+    runLeases.armExpiry();
+    // P2-21: store workspaces whose folder is gone fail, and their runs stop
+    // (after the lease reconcile, so the released leases hand on). Each
+    // one's owner notice and requester wake go through the outbox, which
+    // delivers them once the runtime's handlers are registered.
+    const janitor = createJanitor({ projects, workspaces, gitKind, runs, root, outbox, ...(options.now ? { now: options.now } : {}) });
+    const missing = janitor.reconcileMissing();
+    if (missing.length) console.log(`[routing-spine] ${missing.length} workspace(s) missing on disk marked failed; the owner is told`);
+    // P2-22: project commands in workspaces, their evidence and its blobs;
+    // P2-21 and P2-22's daily upkeep on durable timers.
+    const blobs = createBlobStore(hdb, join(options.dataDir, "blobs"), options.now);
+    const checks = createChecks({ db: hdb.db, workspaces, projects, blobs, pathOf: (id) => gitKind.pathOf(id), launch: checksLaunch(),
+      env: (id) => gitKind.processEnv(id, terminalShell(process.env, process.platform).env), ...(options.now ? { now: options.now } : {}) });
+    const ended = runHasEnded(runs);
+    scheduleWorkspaceUpkeep({ timers, janitor, blobs, outbox, liveRun: (runId) => !ended(runId), now: options.now ?? Date.now });
+    // P2-20 (SP-6): every engine process Hattera starts in a workspace
+    // carries the component's commit identity, never the machine's global
+    // one; also its children (a shell, git), which inherit the variables.
+    setCliWorkspaceEnv((cwd, env) => workspaceProcessEnv(workspaces, gitKind, root, cwd, env));
+    const workspaceLeases = { workspaces, projects, leases, gitKind, janitor, workspaceRoot: root, blobs, checks, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now);
-    const pool = createPoolStore(hdb, options.now, { tiersNamedElsewhere: () => roles.tiersInUse() });
+    const pool = createPoolStore(hdb, options.now, { tiersNamedElsewhere: () => roles.tiersInUse(), written: noteRoutingFactsChanged });
     const routeDecisions = createRouteDecisionStore(hdb);
     // The failure table (P1-16) reads a worker's view of the account: the
     // lead's reserve and the avoid threshold apply.
@@ -125,13 +270,15 @@ export function startRoutingSpine(options: {
       decisions: routeDecisions,
       modelChanges,
       markUnavailable: (key, reason) => pool.markUnavailableForAccount(key, reason),
+      resumeAt: (runId, until) => void timers.schedule("run_resume", runId, until),
     });
     const roomAsks = createRoomAsks(hdb.db, routeDecisions, options.now);
     const roomTurns = createRoomTurns({ db: hdb.db, runs, ledger: modelChanges, ...(options.now ? { now: options.now } : {}),
       askStarted: (askNodeId, runId) => roomAsks.noteStarted(askNodeId, runId) });
     const sessionModels = createSessionModels({ db: hdb.db, decisions: routeDecisions, ledger: modelChanges, ...(options.now ? { now: options.now } : {}) });
-    current = createSpine(hdb, runs, pool, roles, routeDecisions, delegations, quota, modelChanges, createRunWaiter(options.now), roomTurns, createRoomThreads(hdb.db, options.now), roomAsks,
-      createRoomDiscussions(hdb.db, roomAsks, options.now), sessionModels);
+    current = createSpine(hdb, runs, createRunQueue(hdb, options.now), processes, boot, pool, roles, routeDecisions, delegations, quota, modelChanges, timers, outbox, roomTurns, createRoomThreads(hdb.db, options.now), roomAsks,
+      createRoomDiscussions(hdb.db, roomAsks, options.now), sessionModels,
+      options.knowledge ? createKnowledgeStore(hdb.db, options.now ? { now: options.now } : {}) : null, workspaceLeases);
     if (options.v1Models) {
       // The import is bookkeeping: a failure leaves the choices unimported
       // (the next start tries again), never the spine off.
@@ -146,7 +293,9 @@ export function startRoutingSpine(options: {
       allowanceReader = createAllowanceReader({ ledger: quota, load: options.readAllowance, ...(options.allowanceMinGapMs !== undefined ? { minGapMs: options.allowanceMinGapMs } : {}) });
       allowanceReader.start();
     }
+    setCliProcessRecorder(processRecorder);
     recordSpineStarted();
+    noteRoutingFactsChanged();
     return current;
   } catch (error) {
     // No silent partial spine: nothing of this start stays.
@@ -162,6 +311,141 @@ export function startRoutingSpine(options: {
 export function currentRoutingSpine(): RoutingSpine | null {
   return current;
 }
+
+/** The boot pass, before anything resumes: stop the engine children an
+ * earlier boot left running (P2-09), see which turns it cut (P2-08), set
+ * again the resumes a restart cut short (P2-10), then the reconciler
+ * decides every run the earlier boot left unfinished (P2-11). Timers and
+ * the outbox start later, in startSpineTimers. */
+function bootPass(hdb: Hdb, runs: RunStore, processes: ProcessStore, timers: TimerService, outbox: Outbox, graceMs: number | undefined, now: () => number): BootReport {
+  const sweep = processes.sweep(graceMs === undefined ? {} : { graceMs });
+  if (sweep.reaped.length || sweep.gone.length) {
+    console.log(`[routing-spine] ${sweep.reaped.length} engine process(es) left running by an earlier boot stopped; ${sweep.gone.length} already gone`);
+  }
+  const cutTurns = runs.segments.cut();
+  if (cutTurns.length) console.log(`[routing-spine] ${cutTurns.length} engine turn(s) left running by an earlier boot (${cutTurns.filter((segment) => segment.toolCalls === 0).length} without a tool call)`);
+  const resumesRearmed = rearmWaitingRuns(runs, timers, now);
+  if (resumesRearmed.length) console.log(`[routing-spine] ${resumesRearmed.length} waiting run(s) whose resume did not finish before the restart will resume now`);
+  const reconciled = reconcile({ db: hdb.db, runs, timers, outbox, now });
+  if (reconciled.rerun.length || reconciled.interrupted.length) {
+    console.log(`[routing-spine] runs left unfinished by an earlier boot: ${reconciled.rerun.length} cut turn(s) without a tool call run again, ${reconciled.interrupted.length} interrupted (their requesters are told)`);
+  }
+  return { order: ["orphan-sweep", "cut-turns", "waiting-runs", "reconcile"], sweep, cutTurns, resumesRearmed, reconciled };
+}
+
+/** A waiting run of an earlier boot whose resume timer fired, but which is
+ * still waiting, was cut between the timer and its resume: it gets its
+ * timer again, due now, so it resumes instead of being interrupted. The
+ * handler checks it is still waiting and not already handed back. */
+function rearmWaitingRuns(runs: RunStore, timers: TimerService, now: () => number): Run[] {
+  const rearmed: Run[] = [];
+  for (const run of runs.list({ status: "waiting" })) {
+    if (run.waitKind !== "quota" || timers.pending({ kind: "run_resume", ref: run.id }).length) continue;
+    const last = timers.history("run_resume", run.id).at(-1);
+    if (last?.state !== "fired") continue;
+    timers.schedule("run_resume", run.id, now(), last.payload ?? undefined);
+    rearmed.push(run);
+  }
+  return rearmed;
+}
+
+/** Scheduled backups of hattera.db (P2-15): one durable timer per kind,
+ * each setting its next one. Hourly backups are taken only while runs are
+ * active. A backup that fails is reported; the next one is still set. */
+function scheduleBackups(hdb: Hdb, dataDir: string, timers: TimerService, now: () => number): void {
+  timers.handle("backup", (timer) => {
+    const kind = timer.ref as BackupKind;
+    if (!BACKUP_KINDS.includes(kind)) throw new Error(`there is no backup kind ${timer.ref}`);
+    const at = now();
+    try {
+      const active = Number((hdb.db.prepare("SELECT count(*) AS n FROM runs WHERE status IN ('queued', 'running', 'waiting')").get() as { n: number }).n) > 0;
+      if (kind !== "hourly" || active) {
+        takeScheduledBackup(hdb.db, dataDir, kind, at);
+        pruneBackups(dataDir);
+      }
+    } finally {
+      timers.schedule("backup", kind, nextBackupDue(kind, timer.dueAt, at));
+    }
+  });
+  for (const kind of BACKUP_KINDS) {
+    if (!timers.pending({ kind: "backup", ref: kind }).length) timers.schedule("backup", kind, now() + BACKUP_PERIOD_MS[kind]);
+  }
+}
+
+/** Fires the spine's due timers and keeps them firing (P2-10), once the
+ * boot pass's orphan sweep is done: nothing a timer resumes may meet an
+ * orphan of the earlier boot. The runtime calls it after registering the
+ * handlers. */
+export async function startSpineTimers(): Promise<void> {
+  const spine = current;
+  if (!spine) return;
+  await spine.boot.sweep.done;
+  if (current !== spine) return;
+  // What a stopped server announced but did not deliver goes first.
+  const delivered = spine.outbox.deliverAll();
+  if (delivered) console.log(`[routing-spine] ${delivered} announcement(s) a stopped server did not deliver delivered now`);
+  await spine.timers.start();
+}
+
+/** After the runtime's boot drain of queued handoffs (P2-11): a delegation
+ * an earlier boot left queued whose handoff is gone cannot start, so it ends
+ * interrupted and its requester hears it. */
+export function endQueuedWithoutHandoff(hasHandoff: (run: Run) => boolean): Run[] {
+  return guarded("may", "reconcile-queued", "could not end the queued runs a restart left without a handoff", [],
+    (spine) => endOrphanQueued({ db: spine.hdb.db, runs: spine.runs, outbox: spine.outbox }, spine.boot.reconciled.kept, hasHandoff));
+}
+
+/** The cancel cascade's stores, and the runtime's stop of a cancelled run's
+ * live session and unstarted handoff (P2-13). */
+function cancelDeps(spine: RoutingSpine, stopLive: (run: Run) => void) {
+  return { runs: spine.runs, outbox: spine.outbox, timers: spine.timers, processes: spine.processes, stopLive };
+}
+
+/** The owner cancels a run (the run cancel route): it and the runs under it
+ * stop (P2-13). Must: the owner asked for exactly this, so a cancel that
+ * cannot be written fails, and says so. Null while the spine is off. */
+export function cancelSpineRun(runId: string, by: string, reason: string, stopLive: (run: Run) => void): CancelReport | null {
+  return guarded("must", "cancel-run", `could not cancel run ${runId}`, null, (spine) => cancelRun(cancelDeps(spine, stopLive), runId, by, reason));
+}
+
+/** The owner stopped a conversation (thread or room thread stop): the runs
+ * its lead asked for from there stop by their own rule (P2-13). May: the
+ * conversation's own stop has happened and must not be undone by a store
+ * error; delegated work left running is recorded in the spine's health. */
+export function cancelSpineRequest(requester: { botId?: string; threadId: string }, by: string, reason: string, stopLive: (run: Run) => void): CancelReport | null {
+  return guarded("may", "cancel-request", `could not stop the runs asked for from thread ${requester.threadId}`, null,
+    (spine) => cancelRequestedFrom(cancelDeps(spine, stopLive), requester, by, reason));
+}
+
+/** The machine woke from a sleep (P2-14): runs whose engine processes all
+ * died while it slept are decided once by the cut-turn rule (rerun once, or
+ * interrupted with the requester woken). The runtime then fires the durable
+ * timers that came due. May: a store error leaves those turns to fail on
+ * their own, as before; it is recorded. Returns the runs decided. */
+export function spineAfterWake(): { rerun: Run[]; interrupted: Run[] } {
+  const decided = guarded("may", "after-wake", "could not check the runs after a sleep", { rerun: [], interrupted: [] },
+    (spine) => reconcileAfterWake({ db: spine.hdb.db, runs: spine.runs, timers: spine.timers, outbox: spine.outbox, now: Date.now, bootId: spine.hdb.bootId, processes: spine.processes }));
+  return decided;
+}
+
+/** spawnCli's recorder while the spine runs. May: a child that could not be
+ * recorded still runs (failing its spawn would stop the turn over
+ * bookkeeping); what is lost is that a crash would leave it unswept. The
+ * start time and executable are read just after the spawn, without
+ * blocking it. */
+const processRecorder: CliProcessRecorder = {
+  spawned(child, spawn) {
+    const row = guarded("may", "process-register", `could not record process ${spawn.pid}`, null,
+      (spine) => spine.processes.register({ pid: spawn.pid, pgid: spawn.pgid, sessionKey: spawn.owner.threadId ?? null }));
+    if (!row) return;
+    child.once("exit", (code) => {
+      guarded("may", "process-exit", `could not record the exit of process ${spawn.pid}`, undefined, (spine) => spine.processes.exited(row.id, code));
+    });
+    void readProcessFacts(spawn.pid).then((facts) => {
+      guarded("may", "process-facts", `could not record the start time of process ${spawn.pid}`, undefined, (spine) => spine.processes.noteFacts(row.id, facts));
+    });
+  },
+};
 
 // ── Hooks ──────────────────────────────────────────────────────────────
 // Each hook is a no-op while the spine is off (it returns `whileOff`) and
@@ -208,8 +492,17 @@ function guarded<T>(kind: SpineFailureKind, operation: SpineOperation, what: str
 
 /** Runtime hook for session.started. May: the record only names the model
  * that already runs (and books it later); it never chooses one. */
-export function noteSessionStarted(event: SessionStartedModel & { threadId: string; botId?: string }): void {
+export function noteSessionStarted(event: SessionStartedModel & { threadId: string; botId?: string; engineRef?: string | null }): void {
   guarded("may", "session-started", `could not record the model of thread ${event.threadId}`, null, (spine) => spine.onSessionStarted(event));
+}
+
+/** Runtime hook for a tool call a bot starts. May: the call is already
+ * running in the engine, so failing here would stop nothing; the count is
+ * bookkeeping on the turn's segment. A missed count reads as fewer calls:
+ * crash recovery (P2-11) must not rerun a turn on a count written while
+ * this operation was failing. */
+export function noteRunToolCall(threadId: string, botId: string, facts?: ToolFacts): void {
+  guarded("may", "run-tool-call", `could not count a tool call of thread ${threadId}`, undefined, (spine) => spine.onToolCall(threadId, botId, facts));
 }
 
 /** Fields for a usage row: none while the spine is off or nothing is known.
@@ -267,6 +560,39 @@ export function noteDelegatedRunStarting(threadId: string): void {
   guarded("must", "run-starting", `could not start the run of thread ${threadId}`, null, (spine) => spine.delegations.starting(threadId));
 }
 
+/** P2-20: before a delegated run's first turn, a writer run in a workspace
+ * takes its workspace's lease. When another writer holds it, the run waits
+ * as waiting(lease) (no capacity slot) and `held` is true: the caller keeps
+ * the turn back and starts it when onLeaseGranted names the run. Must: a
+ * turn started without the lease would be a second writer. */
+export function delegatedRunLeaseGate(threadId: string): { held: false } | { held: true; runId: string } {
+  return guarded("must", "run-lease", `could not take the workspace lease for thread ${threadId}`, { held: false } as const, (spine) => {
+    const run = spine.delegations.owning(threadId);
+    if (!run || run.workspaceId === null || run.status !== "queued") return { held: false } as const;
+    if (spine.workspaces.get(run.workspaceId)?.purpose === "review") return { held: false } as const;
+    const begun = spine.leases.begin(run.id);
+    return begun.granted ? { held: false } as const : { held: true, runId: run.id };
+  });
+}
+
+/** The git workspace whose worktree is `folder`, or null (SV-04b, SV-05).
+ * May: a folder that is not known as a workspace is handled as a plain
+ * project folder. */
+export function workspaceAtFolder(folder: string): string | null {
+  return guarded("may", "folder-workspace", `could not look up the workspace of ${folder}`, null, (spine) => {
+    const target = resolve(folder);
+    for (const workspace of spine.workspaces.list()) {
+      if (workspace.kind !== GIT_WORKTREE_KIND || workspace.state === "removed" || workspace.state === "archived") continue;
+      try {
+        if (resolve(spine.gitKind.pathOf(workspace.id)) === target) return workspace.id;
+      } catch {
+        // Its project has no path here: not this folder.
+      }
+    }
+    return null;
+  });
+}
+
 /** The tokens a turn used, for its delegated run's result. May: a count on
  * the run; the usage ledger books the same tokens on its own. */
 export function noteRunTokens(threadId: string, botId: string, input: number, output: number): void {
@@ -279,12 +605,68 @@ export function noteRunTokens(threadId: string, botId: string, input: number, ou
  * would read the raw reply as if no run were behind it. The turn has
  * already ended, so the failure reaches the lead as the run's failed result
  * instead of a throw at turn end. */
-export function settleDelegatedRun(threadId: string, outcome: WorkerOutcome): Settled | null {
+export function settleDelegatedRun(threadId: string, outcome: WorkerOutcome, wake?: { payload: Record<string, unknown> }): (Settled & { wakeId?: string }) | null {
   try {
-    return guarded("must", "run-settle", `could not finish the run of thread ${threadId}`, null, (spine) => spine.delegations.settle(threadId, outcome));
+    return guarded("must", "run-settle", `could not finish the run of thread ${threadId}`, null, (spine) => spine.runs.atomic(() => {
+      const settled = spine.delegations.settle(threadId, outcome);
+      if (!settled || settled.recovery || !wake) return settled;
+      // The run's end and its requester's wake are written together, and the
+      // wake is delivered after commit, once (P2-11).
+      const run = spine.delegations.owning(threadId);
+      if (!run?.requester) return settled;
+      const row = spine.outbox.enqueue({ key: wakeKey(run.id), kind: "wake_requester", target: run.requester.botId,
+        payload: { ...wake.payload, kind: "ended", runId: run.id, threadId, ok: settled.ok, reply: settled.reply, failure: settled.failure } });
+      return { ...settled, wakeId: row.id };
+    }));
   } catch (error) {
     if (!(error instanceof SpineStoreError)) throw error;
     return { ok: false, reply: "", failure: `The delegated run's result could not be recorded, so it is not reported as done. ${error.message}` };
+  }
+}
+
+const factsListeners = new Set<() => void>();
+
+/** The owner's setup notices (needs-you/setup-notices.ts) read the spine's
+ * facts: each model's price change and sign-in, and each engine's
+ * permission check. Listeners hear that those may have changed: a run moved
+ * on, the pool synced or was edited, a sign-in check was recorded, the spine
+ * started or stopped. The runtime adds what lives outside the spine (an
+ * engine's state, a permission check). A listener should only mark what to
+ * read again; reading here would run inside the writer's transaction. */
+export function onRoutingFactsChanged(listener: () => void): () => void {
+  factsListeners.add(listener);
+  return () => factsListeners.delete(listener);
+}
+
+export function noteRoutingFactsChanged(): void {
+  for (const listener of factsListeners) {
+    try {
+      listener();
+    } catch (error) {
+      console.error(`[routing-spine] a facts listener failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
+
+const runListeners = new Set<(run: Run) => void>();
+
+/** Each run write, once it committed and in order (UI-06's run frames): a
+ * run was created, changed status, recorded its result or its actual model.
+ * The run is as that write left it. Writes the boot pass makes before a
+ * listener is added are not replayed; a client reads runs whole when it
+ * connects. */
+export function onRunChanged(listener: (run: Run) => void): () => void {
+  runListeners.add(listener);
+  return () => runListeners.delete(listener);
+}
+
+function noteRunChanged(run: Run): void {
+  for (const listener of runListeners) {
+    try {
+      listener(run);
+    } catch (error) {
+      console.error(`[routing-spine] a run listener failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 }
 
@@ -395,6 +777,14 @@ export function setSessionModel(threadId: string, botId: string, selection: Lead
   return guarded("must", "session-model-set", `could not save the model of thread ${threadId}`, null, (spine) => spine.sessionModels.setByPerson(threadId, botId, selection, actor));
 }
 
+/** UI-17: "Let routing choose" for one thread: the owner's pin is dropped
+ * and the router picks again at the next turn. False when the thread had no
+ * pin; null while the spine is off. Must: like a switch, a release that
+ * cannot be recorded is refused. */
+export function releaseSessionModel(threadId: string, botId: string, actor: string): boolean | null {
+  return guarded("must", "session-model-release", `could not let routing choose the model of thread ${threadId}`, null, (spine) => spine.sessionModels.releaseToRouter(threadId, botId, actor));
+}
+
 /** The room turn is dispatched: its run, frozen on the plan's selection,
  * and the engine session it runs in (its own, keyed by the run id, with
  * `ownSession`; else none, the thread's), or null while the spine is off.
@@ -443,14 +833,18 @@ export function roomRunUsageSelection(threadId: string, botId: string): ModelSel
 export function stopRoutingSpine(): void {
   const spine = current;
   current = null;
+  setCliProcessRecorder(null);
+  setCliWorkspaceEnv(null);
+  if (spine) noteRoutingFactsChanged();
   recordSpineStopped();
   allowanceReader?.stop();
   allowanceReader = null;
-  spine?.waiter.stop();
+  spine?.timers.stop();
   spine?.hdb.close();
 }
 
-function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, waiter: RunWaiter, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels): RoutingSpine {
+function createSpine(hdb: Hdb, runs: RunStore, queue: RunQueue, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, timers: TimerService, outbox: Outbox, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null,
+  workspaceLeases: Pick<RoutingSpine, "workspaces" | "projects" | "leases" | "gitKind" | "janitor" | "workspaceRoot" | "blobs" | "checks" | "onLeaseGranted">): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.
@@ -460,6 +854,9 @@ function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore
   return {
     hdb,
     runs,
+    queue,
+    processes,
+    boot,
     pool,
     roles,
     routeDecisions,
@@ -467,19 +864,48 @@ function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore
     quota,
     headroom: routerHeadroom(quota, () => roles.leadAccounts()),
     modelChanges,
-    waiter,
-    leadTurns: createLeadTurns({ roles, quota, modelChanges }),
+    timers,
+    outbox,
+    leadTurns: createLeadTurns({ roles, quota, modelChanges, switchBack: {
+      at: (until) => void timers.schedule("lead_switch_back", LEAD_TURN_SCOPE_ID, until),
+      cancel: () => void timers.cancel("lead_switch_back", LEAD_TURN_SCOPE_ID),
+    } }),
     roomTurns,
     roomThreads,
     roomThreadRuns,
     roomAsks,
     roomDiscussions,
     sessionModels,
+    enforcement: createEnforcementStore(hdb.db),
+    authChecks: createAuthCheckStore(hdb.db, { written: noteRoutingFactsChanged }),
+    knowledge,
+    ...workspaceLeases,
     onSessionStarted(event) {
       const actual = actualModelOf(event);
       sessions.set(key(event.threadId, event.botId), actual);
       const run = event.botId ? runs.liveRunFor(event.threadId, event.botId) : null;
-      return run ? runs.recordActual(run.id, actual) : null;
+      if (!run) return null;
+      return inTransaction(hdb.db, () => {
+        if (event.engineRef) runs.segments.noteEngineRef(run.id, event.engineRef);
+        return runs.recordActual(run.id, actual);
+      });
+    },
+    onToolCall(threadId, botId, facts) {
+      const run = runs.liveRunFor(threadId, botId);
+      if (!run) return;
+      try {
+        runs.segments.noteToolCall(run.id, writtenFilesOf(facts));
+      } catch (error) {
+        // The count is now too low: say so on the segment, so crash recovery
+        // never reruns this turn as one without calls (P2-11). The count's
+        // own error is the one reported; a second failure here is added to it.
+        try {
+          runs.segments.markToolCallsUnsure(run.id);
+        } catch (marking) {
+          throw new Error(`${error instanceof Error ? error.message : String(error)}; the segment could not be marked unsure either: ${marking instanceof Error ? marking.message : String(marking)}`, { cause: error });
+        }
+        throw error;
+      }
     },
     forgetRoom(groupId, threadIds) {
       inTransaction(hdb.db, () => {
@@ -493,7 +919,10 @@ function createSpine(hdb: Hdb, runs: RunStore, pool: PoolStore, roles: RoleStore
     },
     usageFields(threadId, botId) {
       const run = botId ? runs.liveRunFor(threadId, botId) : null;
-      if (run) return { runId: run.id, actualModel: run.actualModel, actualSource: run.actualSource };
+      if (run) {
+        const segment = runs.segments.open(run.id);
+        return { runId: run.id, ...(segment ? { segmentId: segment.id } : {}), actualModel: run.actualModel, actualSource: run.actualSource };
+      }
       const session = sessions.get(key(threadId, botId));
       return session ? { ...session } : null;
     },

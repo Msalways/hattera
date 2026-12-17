@@ -130,28 +130,38 @@ export type ContextTone = "quiet" | "warning" | "danger";
 
 /** The last model call's prompt against the model's window, with the same
  * thresholds ccusage's statusline uses: green under 50%, red over 80%. */
-export function contextShare(u: TaskUsage): { tokens: number; window?: number; percent?: number; tone: ContextTone } | null {
+export function contextShare(u: TaskUsage): { tokens: number; window?: number; percent?: number; percentText?: string; tone: ContextTone } | null {
   const ctx = u.context;
   if (!ctx || !hasFiniteCost(ctx.tokens) || ctx.tokens <= 0) return null;
   const window = hasFiniteCost(ctx.window) && ctx.window > 0 ? ctx.window : undefined;
   const percent = window ? Math.min(999, Math.round((ctx.tokens / window) * 100)) : undefined;
   const tone: ContextTone = percent === undefined ? "quiet" : percent >= 80 ? "danger" : percent >= 50 ? "warning" : "quiet";
-  return { tokens: ctx.tokens, window, percent, tone };
+  // A context that holds something never reads "0%": under half a percent
+  // is "<1", so a meter early in a long window does not look stuck (SV-07).
+  const percentText = percent === undefined ? undefined : percent === 0 ? "<1" : String(percent);
+  return { tokens: ctx.tokens, window, percent, ...(percentText ? { percentText } : {}), tone };
+}
+
+/** A share of a model's window in whole percent, as the meter writes it:
+ * "<1" for something under half a percent, never "0". */
+export function windowPercentText(tokens: number, window: number): string {
+  const percent = Math.min(999, Math.round((Math.max(0, tokens) / window) * 100));
+  return percent === 0 && tokens > 0 ? "<1" : String(percent);
 }
 
 /** "ctx 142k" or "ctx 52%": the compact form beside the headline. */
 export function contextChip(u: TaskUsage): string {
   const share = contextShare(u);
   if (!share) return "";
-  return t("chat.usage.contextShort", { value: share.percent === undefined ? formatTokens(share.tokens) : `${share.percent}%` });
+  return t("chat.usage.contextShort", { value: share.percentText === undefined ? formatTokens(share.tokens) : `${share.percentText}%` });
 }
 
 /** "Context 142k (52% of 272k)" or "Context 142k". */
 export function contextDetail(u: TaskUsage): string | null {
   const share = contextShare(u);
   if (!share) return null;
-  return share.window && share.percent !== undefined
-    ? t("chat.usage.contextOfWindow", { tokens: formatTokens(share.tokens), percent: String(share.percent), window: formatTokens(share.window) })
+  return share.window && share.percentText !== undefined
+    ? t("chat.usage.contextOfWindow", { tokens: formatTokens(share.tokens), percent: share.percentText, window: formatTokens(share.window) })
     : t("chat.usage.context", { tokens: formatTokens(share.tokens) });
 }
 

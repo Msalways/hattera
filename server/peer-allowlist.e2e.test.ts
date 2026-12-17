@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { WIDEN_NEEDS_PERSON_CODE } from "./request-auth.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 
@@ -466,19 +467,24 @@ describe("peer allow-list", () => {
       expect((await api("POST", `/api/bots/${held.id}/messages`, { text: "hold the line" })).status).toBe(202);
       await expect.poll(async () => (await botState(held.id))?.busy, { timeout: 20_000 }).toBe(true);
 
-      // every way of loosening the leash, refused with the same message
+      // every way of loosening the leash is refused
       const attempts: Array<Record<string, unknown>> = [
         { peers: [peer.id, other.id], acknowledgePeerScope: true },
         { peers: null, acknowledgePeerScope: true },
         { approvePeerComms: false },
         { section: "Finance" },
-        { alwaysAllow: ["Bash", "Bash:curl"] },
       ];
       for (const body of attempts) {
         const refused = await api("PATCH", `/api/bots/${bound.id}`, body);
         expect(refused.status, JSON.stringify(body)).toBe(409);
-        expect(String(refused.body.error)).toMatch(/signed-in session or the desktop app|desktop app or a paired device/);
+        expect(String(refused.body.error)).toMatch(/desktop app or a paired device/);
       }
+      // A wider allow-list is a widening: its refusal names the bot at work
+      // and says how to sign this browser in (fix/p0-signin).
+      const allowList = await api("PATCH", `/api/bots/${bound.id}`, { alwaysAllow: ["Bash", "Bash:curl"] });
+      expect(allowList.status).toBe(409);
+      expect(allowList.body).toMatchObject({ code: WIDEN_NEEDS_PERSON_CODE, workingBots: [held.name] });
+      expect(String(allowList.body.error)).toContain("hattera open");
       // A fake browser header does not grant cross-team authority to a shell.
       for (const headers of [{}, { origin: base }] as Record<string, string>[]) {
         const refused = await api("PATCH", `/api/bots/${bound.id}`, {

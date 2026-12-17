@@ -290,6 +290,7 @@ export function ApprovalCard({
   // A held outbound action reads as what it sends and where, the way the
   // phones show it, not as the slug the bot happened to call.
   const outbound = outboundSummary(card);
+  const markerOnly = !outcome && !outbound && !isRoutineRequest && !isSkillRequest && !isProfileRequest && !isTeamSetup;
   const displayTool = isRoutineRequest
     ? routineAction === "create" ? "schedule_routine" : "manage_routine"
     : isSkillRequest
@@ -332,8 +333,12 @@ export function ApprovalCard({
       </div>
       {outbound?.summary && <div className="mt-0.5 text-[13px] text-ink-secondary">{outbound.summary}</div>}
 
-      {/* what, exactly */}
-      <pre
+      {/* what, exactly. A tool ask that is still waiting shows it once, in
+          the dock above the message box with the decisions (F3); here it is
+          only the marker of where in the conversation it was asked. A
+          proposal or an outbound send keeps its full text in both, as it is
+          read rather than glanced at. */}
+      {!markerOnly && <pre
         tabIndex={0}
         aria-label={
           isRoutineRequest
@@ -347,7 +352,7 @@ export function ApprovalCard({
         className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-inset px-3 py-2 font-mono text-[12.5px] leading-relaxed text-ink"
       >
         {card.subtitle}
-      </pre>
+      </pre>}
 
       {card.skillRequest && <SkillRequestPreview request={card.skillRequest} />}
 
@@ -364,6 +369,10 @@ export function ApprovalCard({
         {outcome ? (
           <>
             {settled === "allow" && !expired ? <Check size={14} className="text-success" /> : <X size={14} />} {outcome}
+            {/* the words the person denied it with (F4), which the bot was given */}
+            {settled === "deny" && card.answeredText && (
+              <span className="min-w-0 break-words text-ink" data-testid="approval-note">{t("approval.status.withNote", { note: card.answeredText })}</span>
+            )}
             {byVoice}
           </>
         ) : (

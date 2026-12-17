@@ -48,6 +48,10 @@ export interface RoomHandoffHooks {
    * busy past the room's wait, 1b-04), or undefined. It ends failed with
    * that reason, reported to its requester. */
   expired?(node: RoomHandoff): string | undefined;
+  /** The queued node waits its turn in the capacity queue for a busy bot
+   * (a lead's ask, P2-12): the queue window does not end it; the tree's
+   * hard cap still does. */
+  waitsForCapacity?(node: RoomHandoff): boolean;
   run(node: RoomHandoff, resumed: boolean, signal: AbortSignal): Promise<{ ok: boolean; text: string }>;
   /** A settled child, to its requester; a root a restart ended, alone. */
   report(child: RoomHandoff, parent?: RoomHandoff): void;
@@ -327,13 +331,16 @@ export class RoomHandoffs {
   }
   /** The earliest moment this node may be failed for lifetime: the tree
    * ceiling, a running node's own start plus a minimum runway, or, for work
-   * parked in a busy teammate's queue, its own queue window (#1238). The
+   * parked in a busy teammate's queue, its own queue window (#1238), or
+   * for an ask in the capacity queue only the hard cap (P2-12). The
    * wall-clock hard cap clamps every extension: a tree that never stops
    * executing still dies, so runway extensions cannot compound forever. */
   private deadline(n: RoomHandoff): number {
     const anchor = this.since(n.status === "running" ? n.startedAt ?? n.createdAt : n.createdAt);
     const root = this.root(n);
-    const ceiling = n.status === "queued" && n.executions === 0
+    const queuedFirst = n.status === "queued" && n.executions === 0;
+    if (queuedFirst && this.hooks.waitsForCapacity?.(n)) return this.capOrigin(root) + this.limits.hardCapMs;
+    const ceiling = queuedFirst
       ? anchor + this.limits.queueMs
       : this.since(root.createdAt) + this.limits.lifetimeMs + this.pausedMs(root);
     const normal = Math.min(Math.max(ceiling, anchor + this.limits.minRunwayMs), this.capOrigin(root) + this.limits.hardCapMs);

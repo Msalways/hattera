@@ -7,16 +7,23 @@
 //   Each candidate carries a short id the lead passes back to `delegate`;
 //   accounts show as letters, so it can still spread parallel slices.
 // - The text is compact: it is read on every dispatch and costs the lead's
-//   context each time (30 pool entries stay under 2,000 characters).
+//   context each time. It shows the top N candidates by rank (the owner's
+//   cap, 12 by default) and how many more there are, plus exclusions
+//   counted by code; 30 pool entries stay under 2,000 characters.
+// - Each line carries facts the lead can use without a name (S1): cost or
+//   free, context, image input, tool calls, reasoning, verified, and the
+//   role's past runs on the entry (passed and failed).
 // - An ask routes by a role: the one named, or the one role the named bot
 //   serves. A tier narrows the role's candidates (router.ts RouteProfile).
 // - The router decides; nothing here ranks.
 import { createHash } from "node:crypto";
 
 import type { SelectableInstance } from "../default-model-selection.ts";
+import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import type { PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import { engineCapability, type CapabilityContext, type DeclaredCapabilities } from "./capabilities.ts";
-import { candidates, catalogModelFacts, tierRefusal, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { candidates, catalogModelFacts, isComplexity, tierRefusal, type CatalogLookup, type Complexity, type Candidate, type CandidateList, type Decided, type QuotaHeadroom, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { observedAuth, withObservedAuth, type AuthCheckRecord } from "./model-auth.ts";
 import type { Run, SelectionSource } from "./runs.ts";
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -93,6 +100,26 @@ export function verifiedKeys(runs: readonly Run[]): (key: PoolKey) => boolean {
   return (key) => seen.has(keyString(key));
 }
 
+/** Ended runs of each role on each entry: passed (succeeded) and failed
+ * (the worker reported failed, too_big or blocked; a quota, sign-in or
+ * engine failure says nothing about the model). The routing report counts
+ * runs per role and tier from the same records. */
+export function pastOutcomes(runs: readonly Run[]): (key: PoolKey, roleId: string) => { pass: number; fail: number } | null {
+  const counts = new Map<string, { pass: number; fail: number }>();
+  for (const run of runs) {
+    if (!run.roleId) continue;
+    const passed = run.status === "succeeded";
+    const failed = run.status === "failed" && run.failureClass !== null && run.failureClass.startsWith("worker_");
+    if (!passed && !failed) continue;
+    const id = `${run.roleId}\u0000${keyString({ instanceId: run.requested.instanceId, model: run.requested.model, variant: run.requested.variant ?? "" })}`;
+    const count = counts.get(id) ?? { pass: 0, fail: 0 };
+    if (passed) count.pass += 1;
+    else count.fail += 1;
+    counts.set(id, count);
+  }
+  return (key, roleId) => counts.get(`${roleId}\u0000${keyString(key)}`) ?? null;
+}
+
 /** The router's world as it stands: the synced pool, each engine's
  * capabilities, catalog facts, quota headroom. */
 export function routerWorld(input: {
@@ -103,11 +130,21 @@ export function routerWorld(input: {
   runs: readonly Run[];
   quota: QuotaHeadroom;
   now: number;
+  /** The shared model catalog, for per-model facts. */
+  catalog?: CatalogLookup;
+  /** Runs whose sign-in outcomes count (model-auth.ts); `runs` when absent. */
+  authRuns?: readonly Run[];
+  /** What Hattera's sign-in checks showed (auth-check-store.ts). */
+  authChecks?: readonly AuthCheckRecord[];
 }): RouterWorld {
+  const seen = observedAuth(input.authRuns ?? input.runs, input.authChecks);
   return {
-    pool: input.pool,
+    // Each entry's sign-in fact as runs and sign-in checks observed it, the same one the
+    // router's needs-auth reads, so an explicit pick is held to it too.
+    pool: withObservedAuth(input.pool, seen),
     engines: input.engines.map((engine) => engineCapability(engine, input.declared(engine.instanceId), input.context)),
-    models: catalogModelFacts(input.engines, verifiedKeys(input.runs)),
+    models: catalogModelFacts(input.engines, verifiedKeys(input.runs), input.catalog, seen),
+    outcomes: pastOutcomes(input.runs),
     quota: input.quota,
     now: input.now,
   };
@@ -130,19 +167,26 @@ function accountLetters(pool: PoolResponse): Map<string, string> {
 
 const money = (value: number) => `$${Number.isInteger(value) ? value : value.toFixed(2).replace(/0+$/, "")}`;
 
-function candidateFields(world: RouterWorld, candidate: Candidate, letters: Map<string, string>, requesterVendor: string | null, withTier: boolean): string {
+/** How many candidates the lead reads when the owner set no cap. */
+export const DEFAULT_LEAD_LIST_CAP = 12;
+const yesNo = (value: boolean | null | undefined, yes: string, no: string) => (value === true ? yes : value === false ? no : `${yes}?`);
+
+function candidateFields(world: RouterWorld, candidate: Candidate, letters: Map<string, string>, requesterVendor: string | null, withTier: boolean, roleId: string | null): string {
   const facts = world.models(candidate.key);
   const price = facts?.price ?? null;
   const cost = price?.basis === "metered" && price.usdPerMTok ? `${money(price.usdPerMTok.input)}/${money(price.usdPerMTok.output)}`
-    : price?.basis === "subscription" ? "sub" : price?.basis ?? "cost?";
+    : price?.basis === "subscription" ? "sub" : price && price.basis !== "unknown" ? price.basis : "cost?";
   const window = facts?.contextWindow ?? null;
   const context = window === null ? "ctx?" : window >= 1_000_000 ? `${Math.round(window / 100_000) / 10}m` : `${Math.round(window / 1000)}k`;
-  const images = world.engines.find((engine) => engine.instanceId === candidate.key.instanceId)?.images;
+  // The model's own image input when the catalog knows it, else its engine's.
+  const images = facts?.images ?? world.engines.find((engine) => engine.instanceId === candidate.key.instanceId)?.images;
+  const outcome = roleId ? world.outcomes?.(candidate.key, roleId) ?? null : null;
   const notes = [
     ...(candidate.verified ? ["verified"] : []),
     ...(requesterVendor !== null && candidate.vendor === requesterVendor ? ["yours"] : []),
     ...(candidate.reasons.some((reason) => reason.startsWith("diversity-preferred")) ? ["diversity"] : []),
     ...(candidate.reasons.some((reason) => reason.startsWith("above the default tier")) ? ["above-default"] : []),
+    ...(outcome ? [`${outcome.pass}ok/${outcome.fail}fail`] : []),
   ];
   return [
     String(candidate.rank),
@@ -151,6 +195,8 @@ function candidateFields(world: RouterWorld, candidate: Candidate, letters: Map<
     cost,
     context,
     images === true ? "img" : images === false ? "no-img" : "img?",
+    yesNo(facts?.tools, "tools", "no-tools"),
+    yesNo(facts?.reasoning, "think", "no-think"),
     candidate.headroom === "unknown" ? "quota?" : candidate.headroom,
     letters.get(candidate.key.instanceId) ?? "?",
     ...notes,
@@ -169,20 +215,23 @@ export function previewText(world: RouterWorld, role: RolePolicy, profile: Route
   const asked = [
     ...(profile.tier ? [`tier ${profile.tier} asked`] : []),
     ...(profile.highRisk ? ["high-risk brief"] : []),
+    ...(profile.complexity ? [`${profile.complexity} complexity`] : []),
   ];
   const head = `Role ${role.roleId}, default tier ${role.defaultTier}${asked.length ? ` (${asked.join(", ")})` : ""}.`;
   const excluded = excludedLine(list);
   if (!list.candidates.length) return [`${head} No pool entry can serve it now.`, ...(excluded ? [excluded] : [])].join("\n");
   const letters = accountLetters(world.pool);
-  const lines = [`${head} Candidates, best first: rank id cost context images headroom account [notes].`];
+  const lines = [`${head} Candidates, best first: rank id cost context images tools reasoning headroom account [notes].`];
+  const cap = world.pool.leadListCap ?? DEFAULT_LEAD_LIST_CAP;
   let tier: string | null = null;
-  for (const candidate of list.candidates) {
+  for (const candidate of list.candidates.slice(0, cap)) {
     if (candidate.tier !== tier) {
       tier = candidate.tier;
       lines.push(`${tier}:`);
     }
-    lines.push(candidateFields(world, candidate, letters, requesterVendor, false));
+    lines.push(candidateFields(world, candidate, letters, requesterVendor, false, role.roleId));
   }
+  if (list.candidates.length > cap) lines.push(`${list.candidates.length - cap} more candidates rank below these; the list shows the top ${cap}.`);
   if (excluded) lines.push(excluded);
   lines.push("delegate with no selection takes rank 1. To take another, pass selection {\"id\"} and a reason; a tier above the default needs one too.");
   return lines.join("\n");
@@ -190,12 +239,12 @@ export function previewText(world: RouterWorld, role: RolePolicy, profile: Route
 
 /** A refused route: the router's words, then up to five candidates in the
  * preview's form. */
-export function refusalText(world: RouterWorld, refused: Extract<Decided, { ok: false }>, requesterVendor: string | null): string {
+export function refusalText(world: RouterWorld, refused: Extract<Decided, { ok: false }>, requesterVendor: string | null, roleId: string | null = null): string {
   const letters = accountLetters(world.pool);
   const lines = [refused.error];
   if (refused.alternatives.length) {
-    lines.push("Candidates: rank id tier cost context images headroom account [notes].");
-    for (const candidate of refused.alternatives) lines.push(candidateFields(world, candidate, letters, requesterVendor, true));
+    lines.push("Candidates: rank id tier cost context images tools reasoning headroom account [notes].");
+    for (const candidate of refused.alternatives) lines.push(candidateFields(world, candidate, letters, requesterVendor, true, roleId));
   }
   return lines.join("\n");
 }
@@ -210,6 +259,7 @@ export interface PreviewAsk {
   toBotId?: string;
   tier?: string;
   highRisk?: boolean;
+  complexity?: Complexity;
   /** Another role's run on the same slice (relatedRunOf). */
   relatedRun?: string;
 }
@@ -226,21 +276,27 @@ export function parsePreviewAsk(body: unknown): Parsed<PreviewAsk> {
   }
   if (raw.highRisk !== undefined && typeof raw.highRisk !== "boolean") return { ok: false, error: "high_risk is true or false" };
   if (raw.highRisk === true) ask.highRisk = true;
+  if (raw.complexity !== undefined && !isComplexity(raw.complexity)) return { ok: false, error: "complexity is low, medium or high" };
+  if (isComplexity(raw.complexity)) ask.complexity = raw.complexity;
   return { ok: true, value: ask };
 }
 
 /** route_preview: the ranked candidates for the role an ask names, as the
  * lead reads them. `requesterSelection` is the lead's own selection;
- * `related` the run the ask's related_run names. */
-export function previewRoute(world: RouterWorld, roles: readonly RolePolicy[], ask: PreviewAsk, requesterSelection: { instanceId: string; model: string } | undefined, related?: RelatedRun): Parsed<string> {
+ * `related` the run the ask's related_run names; `approvalMode` the level
+ * the run would ask for, when known (P2-23), as delegate passes it. */
+export function previewRoute(world: RouterWorld, roles: readonly RolePolicy[], ask: PreviewAsk, requesterSelection: { instanceId: string; model: string } | undefined, related?: RelatedRun,
+  approvalMode?: ApprovalMode): Parsed<string> {
   const policy = policyFor({ ...(ask.role ? { role: ask.role } : {}), ...(ask.toBotId ? { botId: ask.toBotId } : {}) }, roles);
   if (!policy.ok) return policy;
   if (!policy.value) {
     return { ok: false, error: `Give the role the slice serves (role: ${roles.map((role) => role.roleId).join(", ")})${ask.toBotId ? "; this teammate serves no role, or more than one" : ""}.` };
   }
-  const profile: RouteProfile = { ...(ask.highRisk ? { highRisk: true } : {}), ...(ask.tier ? { tier: ask.tier } : {}) };
+  const profile: RouteProfile = { ...(ask.highRisk ? { highRisk: true } : {}), ...(ask.complexity ? { complexity: ask.complexity } : {}), ...(ask.tier ? { tier: ask.tier } : {}) };
   const refused = tierRefusal(policy.value, profile, world.pool.tiers);
   if (refused) return { ok: false, error: refused };
   const requesterVendor = requesterVendorOf(world.pool, requesterSelection);
-  return { ok: true, value: previewText(world, policy.value, profile, candidates(world, policy.value, profile, { requesterVendor, ...(related ? { related: [related] } : {}) }), requesterVendor) };
+  return { ok: true, value: previewText(world, policy.value, profile, candidates(world, policy.value, profile, {
+    requesterVendor, ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}),
+  }), requesterVendor) };
 }

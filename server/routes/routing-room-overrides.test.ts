@@ -18,6 +18,7 @@ import { createModelChangeLedger, type ModelChangeLedger } from "../routing/mode
 import { createPoolStore } from "../routing/pool.ts";
 import { createRoomTurns, type RoomTurns } from "../routing/room-turns.ts";
 import { createRunStore } from "../routing/runs.ts";
+import { admitOfferedInStore } from "../testing/pool-admission.ts";
 import { createRoutingRoomOverridesRoutes } from "./routing-room-overrides.ts";
 import { dispatchRoutes } from "./table.ts";
 
@@ -44,7 +45,11 @@ async function serve(spineOn: boolean, auth: RequestAuth = { kind: "loopback", s
     const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-room-overrides-")), appVersion: "9.9.9" });
     opened.push(hdb);
     ledger = createModelChangeLedger(hdb);
-    world = { pool: createPoolStore(hdb), roomTurns: createRoomTurns({ db: hdb.db, runs: createRunStore(hdb), ledger }) };
+    // The owner's admission step (S1): unpriced models wait as offered.
+    const pool = createPoolStore(hdb);
+    pool.sync([ENGINE]);
+    admitOfferedInStore(pool);
+    world = { pool, roomTurns: createRoomTurns({ db: hdb.db, runs: createRunStore(hdb), ledger }) };
   }
   const routes = [createRoutingRoomOverridesRoutes({
     spine: () => world,

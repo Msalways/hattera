@@ -17,12 +17,12 @@ type Run = {
 type Commit = { tree: string; parents: string[]; files: string[] };
 
 const started: Step[] = [{ status: "completed", conclusion: "success" }];
-const vitest = (os: string, conclusion: string | null, steps: Step[] = started): Job => ({ name: `vitest (${os}, shard 1/4)`, conclusion, steps });
+const vitest = (os: string, conclusion: string | null, steps: Step[] = started): Job => ({ name: `vitest (${os}, shard 1/8)`, conclusion, steps });
 const gate = (conclusion: string | null): Job => ({ name: "CI", conclusion, steps: started });
 /** Every vitest shard ran and passed, and so did the gate. */
 const green = (): Job[] => [gate("success"), vitest("ubuntu-latest", "success"), vitest("macos-latest", "success")];
 /** A docs- or version-only run: the gate passes with vitest skipped. */
-const scoped = (): Job[] => [gate("success"), { name: "vitest (${{ matrix.os }}, shard ${{ matrix.shard }}/4)", conclusion: "skipped", steps: [] }];
+const scoped = (): Job[] => [gate("success"), { name: "vitest (${{ matrix.os }}, shard ${{ matrix.shard }}/8)", conclusion: "skipped", steps: [] }];
 /** A real test failure: the shard started and failed. */
 const red = (): Job[] => [gate("failure"), vitest("ubuntu-latest", "failure", [{ status: "completed", conclusion: "success" }, { status: "completed", conclusion: "failure" }])];
 /** macOS "failed to be acquired": the shard never started a step. */
@@ -85,6 +85,8 @@ describe("what a CI run proves", () => {
     expect(judgeRun(scoped())).toBe("scoped");
     expect(judgeRun([gate("success")])).toBe("scoped");
     expect(judgeRun([gate("success"), vitest("ubuntu-latest", "success"), vitest("windows-latest", "skipped")])).toBe("scoped");
+    // a stacked PR's changed-only shards passed, but they ran a subset
+    expect(judgeRun([gate("success"), { name: "vitest (ubuntu-latest, shard 1/8, changed only)", conclusion: "success", steps: started }])).toBe("scoped");
   });
 
   it("tells a runner that never came from a test that failed", () => {

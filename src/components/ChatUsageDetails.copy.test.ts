@@ -65,6 +65,16 @@ describe("Usage panel copy", () => {
     expect(advanced.textContent).toContain('chat.usage.contextShort:{"value":"50%"}');
   });
 
+  it("the composer's context ring opens Details instead of the usage dialog (UI-16)", async () => {
+    const onOpenDetails = vi.fn();
+    container = document.body.appendChild(document.createElement("div"));
+    root = createRoot(container);
+    await act(async () => { root.render(createElement(ChatUsageEntry, { bot, instances: [] as any, compact: true, onOpenDetails })); });
+    await act(async () => { container.querySelector<HTMLButtonElement>("[data-context-chip]")!.click(); });
+    expect(onOpenDetails).toHaveBeenCalledOnce();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
   it("Advanced on: Context & usage with the context-used line and its explanation", async () => {
     const dialog = await open(true);
     expect(dialog.querySelector("h2")!.textContent).toBe("chat.usage.details.title");

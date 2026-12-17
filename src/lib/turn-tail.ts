@@ -43,3 +43,17 @@ export function awaitedMemberId(
   if (lastMessage?.kind !== "activity" || !lastMessage.tool || lastMessage.tool.ok !== undefined) return undefined;
   return lastMessage.from?.botId;
 }
+
+/** A message the person just sent (or edited) that the server has not
+ * confirmed yet: its optimistic row (src/state/store.tsx) is still in the
+ * transcript. The turn it starts is on its way, so Stop and the working row
+ * show now rather than when the server's busy frame lands, which on a
+ * conversation's first turn can take a second or more. A refused or queued
+ * send removes the row, so this never outlives its send. */
+export function sendAwaitingTurn(messages: readonly Message[]): boolean {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role === "user") return message.id.startsWith("optimistic-");
+  }
+  return false;
+}

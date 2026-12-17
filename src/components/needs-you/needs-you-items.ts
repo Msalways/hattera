@@ -1,0 +1,152 @@
+// What the Needs you tray (UI-22, plan 3.3) makes of the server's list: which
+// items show and in what group, what the badge counts, and each item's chip,
+// line and one main action. Pure, so the rules are tested without a screen.
+//
+// Read state is the owner's, stored on the server (UI-07):
+// - "later": put aside. The item moves to the Later group (with its count, so
+//   nothing is hidden without one) and leaves the badge until it is brought
+//   back or answered.
+// - "seen": for an item that only informs (a failed routine, a restart
+//   notice, a setup notice) it is the owner's Dismiss, and the tray no longer
+//   lists it; its condition coming back is a new item. A blocking item stays
+//   listed once seen (it waits on the owner until answered); seen only drops
+//   its New mark.
+import { t } from "@/lib/i18n";
+import type { LocaleKey } from "@/locales";
+import type { WorkMode } from "../../../shared/shows-in";
+import {
+  isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouSetupKind, isNeedsYouWorkspaceKind,
+  type NeedsYouHealthItem, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouSetupItem, type NeedsYouWorkspaceItem,
+} from "../../../shared/api/needs-you";
+
+export const isSetupItem = (item: NeedsYouItem): item is NeedsYouSetupItem => isNeedsYouSetupKind(item.kind);
+export const isMemoryItem = (item: NeedsYouItem): item is NeedsYouMemoryItem => isNeedsYouMemoryKind(item.kind);
+export const isHealthItem = (item: NeedsYouItem): item is NeedsYouHealthItem => isNeedsYouHealthKind(item.kind);
+export const isWorkspaceItem = (item: NeedsYouItem): item is NeedsYouWorkspaceItem => isNeedsYouWorkspaceKind(item.kind);
+
+export interface TrayGroups {
+  /** This mode's items and those in both, newest first as the server sends them. */
+  open: NeedsYouItem[];
+  /** The other mode's open items (UI-21): listed after a counted chip, never
+   * hidden without one. Empty when no mode is given. */
+  other: NeedsYouItem[];
+  later: NeedsYouItem[];
+  /** The badge: blocking items not put aside, in either mode, so an ask in
+   * the other mode still counts. */
+  count: number;
+}
+
+/** Whether the tray lists the item at all. */
+export function trayListed(item: NeedsYouItem): boolean {
+  return item.blocking || item.read !== "seen";
+}
+
+export function trayGroups(items: readonly NeedsYouItem[] | null, mode?: WorkMode): TrayGroups {
+  const open: NeedsYouItem[] = [];
+  const other: NeedsYouItem[] = [];
+  const later: NeedsYouItem[] = [];
+  for (const item of items ?? []) {
+    if (!trayListed(item)) continue;
+    if (item.read === "later") later.push(item);
+    else if (mode && item.mode !== "both" && item.mode !== mode) other.push(item);
+    else open.push(item);
+  }
+  return { open, other, later, count: [...open, ...other].filter((item) => item.blocking).length };
+}
+
+const CHIP: Record<NeedsYouKind, LocaleKey> = {
+  approval: "needsYou.kind.approval",
+  lead_review: "needsYou.kind.approval",
+  question: "needsYou.kind.question",
+  discussion: "needsYou.kind.question",
+  routine_failed: "needsYou.kind.failed",
+  closed_by_restart: "needsYou.kind.closed",
+  result: "needsYou.kind.result",
+  run_failed: "needsYou.kind.failed",
+  price_change: "needsYou.kind.setup",
+  permission_check: "needsYou.kind.setup",
+  sign_in_blocked: "needsYou.kind.setup",
+  model_change: "needsYou.kind.setup",
+  memory_review: "needsYou.kind.memory",
+  health: "needsYou.kind.health",
+  workspace_notice: "needsYou.kind.workspace",
+};
+
+export const kindChip = (item: NeedsYouItem): string => t(CHIP[item.kind]);
+
+/** Tone of the chip: an ask, a failure, or a note. */
+export function kindTone(item: NeedsYouItem): "ask" | "failed" | "note" {
+  if (item.kind === "routine_failed" || item.kind === "run_failed" || item.kind === "health") return "failed";
+  return item.blocking ? "ask" : "note";
+}
+
+const PRICE: Record<NonNullable<NeedsYouSetupItem["subject"]["became"]>, LocaleKey> = {
+  metered: "needsYou.setup.price.metered",
+  subscription: "needsYou.setup.price.subscription",
+  unknown: "needsYou.setup.price.unknown",
+  gone: "needsYou.setup.price.gone",
+};
+
+/** The line the owner reads for one setup item. */
+export function setupNoticeText(item: NeedsYouSetupItem): string {
+  const { engine, model = "", became, check, recheck, ran = "", runs = "" } = item.subject;
+  switch (item.kind) {
+    case "price_change":
+      return t(PRICE[became ?? "unknown"], { model, engine });
+    case "permission_check":
+      if (recheck !== undefined) return t("needsYou.setup.check.recheck", { engine, version: recheck });
+      return t(check === "fail" ? "needsYou.setup.check.fail" : "needsYou.setup.check.error", { engine });
+    case "sign_in_blocked":
+      return t("needsYou.setup.signIn", { model, engine });
+    case "model_change":
+      return t("needsYou.setup.modelChange", { model, engine, ran, runs });
+  }
+}
+
+/** The item's first line, in words. A bot item's owner-only text (the
+ * command, the question, the error) is its detail, shown under it. */
+export function itemLine(item: NeedsYouItem, botName: string): string {
+  if (isSetupItem(item)) return setupNoticeText(item);
+  if (isMemoryItem(item)) return t("needsYou.memory.review", { count: item.memory.count });
+  if (isHealthItem(item)) return t(item.health.status === "not_started" ? "needsYou.health.notStarted" : "needsYou.health.failing");
+  // Written by the server in English, like a setup item's engine names.
+  if (isWorkspaceItem(item)) return item.workspace.message;
+  const bot = botName || t("needsYou.unknownBot");
+  switch (item.kind) {
+    case "approval": return t("needsYou.line.approval", { bot });
+    case "lead_review": return t("needsYou.line.leadReview", { bot });
+    case "question": return t("needsYou.line.question", { bot });
+    case "discussion": return t("needsYou.line.discussion", { bot });
+    case "routine_failed": return t("needsYou.line.routineFailed", { bot });
+    case "closed_by_restart": return t("needsYou.line.closedByRestart", { bot });
+    case "result": return t("needsYou.line.result", { bot });
+    case "run_failed": return t("needsYou.line.runFailed", { bot });
+  }
+}
+
+/** Whether the detail is a command (shown in monospace). */
+export const detailIsCommand = (item: NeedsYouItem): boolean => item.kind === "approval" || item.kind === "closed_by_restart";
+
+/** The one main action. `decide` answers the card through its request, as
+ * its thread's card does; `open` goes to the item's place (an answer to a
+ * question or a room discussion is given there, on its own card). */
+export type MainAction =
+  | { kind: "decide"; threadId: string; requestId: string }
+  | { kind: "runAgain"; routineId: string; runId: string }
+  | { kind: "answer" }
+  | { kind: "settings" }
+  | { kind: "openResult" }
+  | { kind: "open" };
+
+export function mainAction(item: NeedsYouItem): MainAction {
+  if (isSetupItem(item) || isMemoryItem(item) || isHealthItem(item) || isWorkspaceItem(item)) return { kind: "settings" };
+  if ((item.kind === "approval" || item.kind === "lead_review") && item.requestId && item.where) {
+    return { kind: "decide", threadId: item.where.threadId, requestId: item.requestId };
+  }
+  if (item.kind === "routine_failed" && item.routine) return { kind: "runAgain", ...item.routine };
+  if (item.kind === "question" || item.kind === "discussion") return { kind: "answer" };
+  // A run's result (UI-07): its conversation, or the run in Model routing
+  // when it has none; the plan's "Open result".
+  if (item.kind === "result") return { kind: "openResult" };
+  return { kind: "open" };
+}

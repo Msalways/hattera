@@ -21,6 +21,7 @@ import type { RolesResponse } from "../../shared/routing.ts";
 import { createModelChangeLedger, type ModelChangeLedger } from "./model-changes.ts";
 import { createPoolStore, PoolEditError, type PoolStore } from "./pool.ts";
 import { createRoleStore, type RoleStore } from "./roles.ts";
+import { admitOfferedInStore } from "../testing/pool-admission.ts";
 
 const opened: Hdb[] = [];
 const servers: Server[] = [];
@@ -52,6 +53,7 @@ async function serve(options: { scopes?: RequestAuth["scopes"]; spineOff?: boole
   const roles = createRoleStore(hdb, modelChanges);
   const pool = createPoolStore(hdb, Date.now, { tiersNamedElsewhere: () => roles.tiersInUse() });
   pool.sync(ENGINES);
+  admitOfferedInStore(pool);
   const routes = [createRoutingRolesRoutes({
     spine: () => (options.spineOff ? null : { pool, roles }),
     describe: async () => ENGINES,
@@ -86,15 +88,18 @@ const patch = (base: string, body: unknown, headers: Record<string, string> = {}
 const role = (response: RolesResponse, roleId: string) => response.roles.find((candidate) => candidate.roleId === roleId);
 
 describe("role tiers, bot roles and the lead's selection (P1-11)", () => {
-  it("seeds the six roles and the general role (A6) as tiers taken from the pool's own labels, never a model", async () => {
+  it("seeds the six roles, the general role (A6) and the knowledge role (K-04) as tiers taken from the pool's own labels, never a model", async () => {
     const { base } = await serve();
     const response = await get(base);
     expect(response.tiers).toEqual(["economy", "standard", "premium"]);
     expect(response.roles.map((candidate) => [candidate.roleId, candidate.defaultTier])).toEqual([
-      ["builder", "standard"], ["designer", "standard"], ["general", "standard"], ["lead", "premium"], ["mechanical", "economy"], ["planner", "premium"], ["verifier", "standard"],
+      ["builder", "standard"], ["designer", "standard"], ["general", "standard"], ["knowledge", "economy"], ["lead", "premium"], ["mechanical", "economy"], ["planner", "premium"],
+      ["verifier", "standard"],
     ]);
     // A bot with no role routes as the general role: the standard tier, on any tier.
     expect(role(response, "general")).toMatchObject({ allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], bots: [], source: "seed" });
+    // Knowledge work: the cheapest tier first, any tier allowed, one call with no session.
+    expect(role(response, "knowledge")).toMatchObject({ allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: { oneShot: true }, bots: [], source: "seed" });
     // Review roles: the middle tier, the top one only for a high-risk brief.
     expect(role(response, "verifier")).toMatchObject({
       allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"],
@@ -102,8 +107,36 @@ describe("role tiers, bot roles and the lead's selection (P1-11)", () => {
     });
     expect(role(response, "builder")).toMatchObject({ allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [] });
     for (const seeded of response.roles) expect(Object.keys(seeded).sort()).toEqual(
-      ["allowedTiers", "bots", "botsSource", "defaultTier", "diversity", "highRiskTiers", "required", "roleId", "source", "updatedAt"],
+      ["allowedTiers", "bots", "botsSource", "defaultTier", "diversity", "highRiskTiers", "mayDelegate", "outputSchema", "required", "roleId", "source", "updatedAt", "version", "writerClass"],
     );
+  });
+
+  it("seeds each role's writer class; the owner may change it; a new role writes unless told otherwise (P2-23)", async () => {
+    const { base } = await serve();
+    expect(Object.fromEntries((await get(base)).roles.map((candidate) => [candidate.roleId, candidate.writerClass]))).toEqual({
+      builder: "writer", mechanical: "writer", designer: "reader", verifier: "reader", lead: "none", planner: "none", general: "none", knowledge: "none",
+    });
+    expect((await patch(base, { roles: [{ roleId: "designer", writerClass: "writer" }, { roleId: "scribe", defaultTier: "standard", allowedTiers: ["standard"] },
+      { roleId: "auditor", defaultTier: "standard", allowedTiers: ["standard"], writerClass: "reader" }] })).status).toBe(200);
+    const after = await get(base);
+    expect([role(after, "designer")?.writerClass, role(after, "scribe")?.writerClass, role(after, "auditor")?.writerClass]).toEqual(["writer", "writer", "reader"]);
+    // Binding a bot keeps the class.
+    expect((await patch(base, { roles: [{ roleId: "auditor", bots: ["ada"] }] })).status).toBe(200);
+    expect(role(await get(base), "auditor")?.writerClass).toBe("reader");
+    expect((await patch(base, { roles: [{ roleId: "builder", writerClass: "sometimes" }] })).status).toBe(400);
+  });
+
+  it("lists a role's definition versions through the route; a definition edit through PATCH writes the next one (P2-16)", async () => {
+    const { base } = await serve();
+    expect((await patch(base, { roles: [{ roleId: "verifier", mayDelegate: true }] })).status).toBe(200);
+    const response = await fetch(`${base}/api/routing/roles/verifier/versions`);
+    expect(response.status).toBe(200);
+    const body = await response.json() as { roleId: string; versions: { version: number; mayDelegate: boolean; createdBy: string }[] };
+    expect(body.roleId).toBe("verifier");
+    expect(body.versions.map((version) => [version.version, version.mayDelegate, version.createdBy])).toEqual([[1, false, "seed"], [2, true, "owner"]]);
+    expect(role(await get(base), "verifier")).toMatchObject({ version: 2, mayDelegate: true });
+    expect((await fetch(`${base}/api/routing/roles/nobody/versions`)).status).toBe(404);
+    expect((await patch(base, { roles: [{ roleId: "verifier", outputSchema: "free_text" }] })).status).toBe(400);
   });
 
   it("binds the lead role to the Chief of Staff until the owner binds it", async () => {

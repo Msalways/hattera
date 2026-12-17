@@ -31,9 +31,9 @@ function stateOf(store: Store, workspaceDefault?: ModelSelection, newBotDefault?
 /** Three bots and four threads holding their own models. */
 function fixture(): { store: Store; threads: string[]; bots: string[] } {
   const store = new Store(() => ONE);
-  const a = store.createBot({ modelSelection: ONE }, { seedMessages: false });
-  const b = store.createBot({ modelSelection: TWO }, { seedMessages: false });
-  const c = store.createBot({ modelSelection: ONE }, { seedMessages: false });
+  const a = store.createBot({ modelSelection: ONE });
+  const b = store.createBot({ modelSelection: TWO });
+  const c = store.createBot({ modelSelection: ONE });
   const own: [string, ModelSelection][] = [[a.id, THREE], [a.id, FOUR], [b.id, FIVE], [c.id, TWO]];
   const threads = own.map(([botId, selection]) => {
     const task = store.createTask(botId, "own model", false)!;
@@ -86,7 +86,7 @@ describe("v1 import (P1-09)", () => {
 
   it("imports a new-bot default only when it differs from the workspace default", () => {
     const store = new Store(() => ONE);
-    store.createBot({ modelSelection: ONE }, { seedMessages: false });
+    store.createBot({ modelSelection: ONE });
     const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-changes-")), appVersion: "9.9.9", v1Models: stateOf(store, ONE, THREE) });
     const workspace = spine.modelChanges.list().filter((row) => row.scope === "workspace");
     expect(workspace.map((row) => [row.scopeId, row.to])).toEqual([["default", ONE], ["new-bot-default", THREE]]);
@@ -137,6 +137,19 @@ describe("the single writer (P1-09)", () => {
     expect(spine.modelChanges.list().slice(imported).map((row) => [row.source, row.scope, row.to])).toEqual([["policy", "bot", FIVE]]);
   });
 
+  it("writes exactly one person row when a bot PATCH changes the bot's default model, and none for other fields (P2-06)", () => {
+    const { store, bots } = fixture();
+    const { spine } = boot(store, () => 5_000);
+    const writer = writerFor(store, () => spine);
+    const imported = spine.modelChanges.list().length;
+    writer.patchBot({ source: "person", actor: "person" }, bots[2], { modelSelection: FIVE, name: "renamed" });
+    writer.patchBot({ source: "person", actor: "person" }, bots[2], { name: "renamed again" });
+    writer.patchBot({ source: "person", actor: "person" }, bots[2], { modelSelection: FIVE });
+    const rows = spine.modelChanges.list().slice(imported);
+    expect(rows.map((row) => [row.source, row.actor, row.scope, row.scopeId, row.from, row.to])).toEqual([["person", "person", "bot", bots[2], ONE, FIVE]]);
+    expect(store.bot(bots[2])?.modelSelection).toEqual(FIVE);
+  });
+
   it("changes the store exactly as before while the spine is off, and records nothing", () => {
     const { store, bots } = fixture();
     const writer = writerFor(store, () => null);
@@ -153,22 +166,56 @@ describe("the single writer (P1-09)", () => {
   });
 });
 
+/** Every source file the app runs, with comments removed. */
+function sourceFiles(): { path: string; code: string }[] {
+  const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const files: { path: string; code: string }[] = [];
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      if (name === "node_modules" || name.startsWith(".")) continue;
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) walk(path);
+      else if (/\.(?:ts|tsx|vue|mjs|js)$/.test(name) && !/\.test\.|\.e2e\./.test(name)) {
+        const code = readFileSync(path, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+        files.push({ path: relative(root, path).split(sep).join("/"), code });
+      }
+    }
+  };
+  for (const folder of ["server", "src", "shared"]) walk(join(root, folder));
+  return files;
+}
+
+/** The argument text of every `.patchBot(` call not made through the
+ * single writer (`modelChanges.patchBot`), up to its closing parenthesis. */
+function storePatchBotArguments(code: string): string[] {
+  const found: string[] = [];
+  for (const match of code.matchAll(/([\w$]+)\.patchBot\s*\(/g)) {
+    if (match[1] === "modelChanges") continue;
+    let depth = 1;
+    let end = match.index! + match[0].length;
+    while (end < code.length && depth > 0) {
+      if (code[end] === "(") depth += 1;
+      else if (code[end] === ")") depth -= 1;
+      end += 1;
+    }
+    found.push(code.slice(match.index! + match[0].length, end - 1));
+  }
+  return found;
+}
+
 describe("no other model writer (P1-09, model-routing migration step 9)", () => {
   it("lets only model-changes.ts call switchTaskModel or followBotModel", () => {
-    const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-    const callers: string[] = [];
-    const walk = (dir: string) => {
-      for (const name of readdirSync(dir)) {
-        if (name === "node_modules" || name.startsWith(".")) continue;
-        const path = join(dir, name);
-        if (statSync(path).isDirectory()) walk(path);
-        else if (/\.(?:ts|tsx|vue|mjs|js)$/.test(name) && !/\.test\.|\.e2e\./.test(name)) {
-          const code = readFileSync(path, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
-          if (/\.(?:switchTaskModel|followBotModel)\s*\(/.test(code)) callers.push(relative(root, path).split(sep).join("/"));
-        }
-      }
-    };
-    for (const folder of ["server", "src", "shared"]) walk(join(root, folder));
+    const callers = sourceFiles().filter(({ code }) => /\.(?:switchTaskModel|followBotModel)\s*\(/.test(code)).map(({ path }) => path);
     expect(callers).toEqual(["server/routing/model-changes.ts"]);
+  });
+
+  it("lets no file but model-changes.ts hand the store's patchBot a modelSelection (P2-06)", () => {
+    // model-changes.ts forwards its caller's patch (`store.patchBot(...args)`);
+    // every other file goes through it, so no other call names the field.
+    const writers = sourceFiles().filter(({ code }) => storePatchBotArguments(code).some((args) => /\bmodelSelection\b/.test(args))).map(({ path }) => path);
+    expect(writers).toEqual([]);
+    // The check itself: a direct write is caught, the single writer is not.
+    expect(storePatchBotArguments('store.patchBot(bot.id, { modelSelection: next(a, b) }); modelChanges.patchBot(o, id, { modelSelection })'))
+      .toEqual(["bot.id, { modelSelection: next(a, b) }"]);
   });
 });

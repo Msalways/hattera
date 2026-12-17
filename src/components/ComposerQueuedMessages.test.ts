@@ -52,6 +52,12 @@ describe("QueuedComposerMessages", () => {
     expect(markup).toContain("Only show last month");
     expect(markup).toContain("&lt;data-context&gt;");
   });
+  it("shows a late question answer as what the person answered, not the model's lead-in (M13)", () => {
+    const text = "The user answered your questions.\n\nQ: Which export format?\nA: CSV";
+    const markup = renderToStaticMarkup(createElement(QueuedComposerMessages, { items: [{ queueId: "q", text }], onCancel: () => undefined }));
+    expect(markup).not.toContain("The user answered your questions.");
+    expect(markup).toContain("A: CSV");
+  });
   it("explains a capacity wait without offering to interrupt another thread", () => {
     const markup = renderToStaticMarkup(createElement(QueuedComposerMessages, {
       items: [{ queueId: "capacity", text: "Run when there is room", reason: "capacity" }],

@@ -6,7 +6,8 @@ import { copyText, type CopyFeedback } from "@/lib/copy-text";
 import { api } from "@/state/store";
 import { request } from "@/lib/api";
 import { configRoutes } from "../../shared/api/config";
-import { isOwnerOrAdmin, readSessionState, type SessionState } from "../lib/session";
+import { isOwnerOrAdmin, readSessionState, signOutThisBrowser, type SessionState } from "../lib/session";
+import { widenRefusalText } from "../lib/widen-refusal";
 import { readMembership } from "../lib/membership";
 import { revealPhonePairing } from "../lib/phone-pairing";
 import { Card } from "./SettingsPrimitives";
@@ -147,7 +148,8 @@ export function ServerPairingCard({ initialSession = null, initialPairingCodes =
       setOffer(body);
       setNow(Date.now());
     } catch (e) {
-      setError(t("remote.serverPairing.error", { error: e instanceof Error ? e.message : String(e) }));
+      // While a bot works, a browser that is not signed in may not mint a code (widen-refusal).
+      setError(widenRefusalText(e) ?? t("remote.serverPairing.error", { error: e instanceof Error ? e.message : String(e) }));
     } finally {
       setBusy(false);
     }
@@ -161,6 +163,13 @@ export function ServerPairingCard({ initialSession = null, initialPairingCodes =
     } catch (e) {
       setError(t("remote.serverPairing.error", { error: e instanceof Error ? e.message : String(e) }));
     }
+  }
+
+  async function signOutHere() {
+    setError(null);
+    const result = await signOutThisBrowser();
+    if (result.ok) location.reload();
+    else setError(t("remote.serverPairing.error", { error: result.error }));
   }
 
   async function copyLink() {
@@ -235,7 +244,11 @@ export function ServerPairingCard({ initialSession = null, initialPairingCodes =
                   {device.id === current ? ` · ${t("remote.serverPairing.thisBrowser")}` : ""}
                 </span>
               </span>
-              {device.id === current ? null : (
+              {device.id === current ? (
+                <button type="button" onClick={() => void signOutHere()} className={quiet}>
+                  {t("remote.serverPairing.signOutThisBrowser")}
+                </button>
+              ) : (
                 <button type="button" onClick={() => void signOut(device.id)} className={quiet}>
                   {t("remote.serverPairing.signOut")}
                 </button>

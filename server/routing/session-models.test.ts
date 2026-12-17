@@ -29,24 +29,24 @@ function open(): { hdb: Hdb; ledger: ModelChangeLedger; sessions: SessionModels 
 
 const entry = (instanceId: string, model: string, tier: string, overrides: Partial<PoolEntry> = {}): PoolEntry => ({
   instanceId, model, variant: "", vendor: `${instanceId}-vendor`, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
-  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, ...overrides,
+  addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
 });
 const capability = (instanceId: string): EngineCapability => ({
   instanceId, driverKind: `${instanceId}-driver`, vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null,
-  effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], images: true,
-  contextWindow: null, agentsMcp: true, place: "host", provenance: {},
+  effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], perCallEnforcement: true, images: true,
+  contextWindow: null, agentsMcp: true, oneShot: null, place: "host", provenance: {},
 });
 function world(entries: PoolEntry[], prices: Record<string, ModelPrice> = {}): RouterWorld {
   return {
     pool: { version: 3, tiers: TIERS, entries },
     engines: [...new Set(entries.map((candidate) => candidate.instanceId))].map(capability),
-    models: (key) => ({ price: prices[key.model] ?? { basis: "subscription" }, contextWindow: null, verified: false }),
+    models: (key) => ({ price: prices[key.model] ?? { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false }),
     quota: UNKNOWN_HEADROOM,
     now: 1_800_000_000_000,
   };
 }
 const role = (roleId: string, defaultTier: string, bots: string[] = []): RolePolicy => ({
-  roleId, defaultTier, allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots, botsSource: bots.length ? "owner" : "none",
+  roleId, defaultTier, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots, botsSource: bots.length ? "owner" : "none",
   source: "seed", updatedAt: 1,
 });
 
@@ -66,7 +66,7 @@ describe("the role a bot's own session routes by", () => {
 
   it("routes cheapest capable first on the role's default tier, and refuses when the pool has nothing for it", () => {
     const pool = [entry("acct-a", "model-dear", "standard"), entry("acct-b", "model-cheap", "standard"), entry("acct-c", "model-top", "premium")];
-    const decided = routeSession(world(pool, { "model-dear": { basis: "metered", usdPerMTok: { input: 10, output: 30 } }, "model-cheap": { basis: "free" } }), roles, "bot-none");
+    const decided = routeSession(world(pool, { "model-dear": { basis: "metered", usdPerMTok: { input: 10, output: 30 }, source: "provider-listed" }, "model-cheap": { basis: "free", source: "provider-listed" } }), roles, "bot-none");
     expect(decided).toMatchObject({ ok: true, decision: { roleId: GENERAL_ROLE, chosen: { instanceId: "acct-b", model: "model-cheap", tier: "standard" }, chosenBy: "router-top" } });
     expect(routeSession(world([]), roles, "bot-none")).toMatchObject({ ok: false, error: expect.stringContaining("No pool entry can serve the general role") });
   });
@@ -94,12 +94,12 @@ describe("the frozen per-thread selection", () => {
     let asked = 0;
     const second = sessions.freeze("thread-1", "bot-1", () => {
       asked += 1;
-      return routeSession(world(pool, { "model-b": { basis: "free" } }), roles, "bot-1");
+      return routeSession(world(pool, { "model-b": { basis: "free", source: "provider-listed" } }), roles, "bot-1");
     });
     expect(second).toEqual({ picked: false, thread: first.thread });
     expect(asked).toBe(0);
     // Another thread routes afresh on the moved ranking, so the two differ.
-    expect(sessions.freeze("thread-2", "bot-1", () => routeSession(world(pool, { "model-b": { basis: "free" } }), roles, "bot-1")).thread.selection.instanceId).toBe("acct-b");
+    expect(sessions.freeze("thread-2", "bot-1", () => routeSession(world(pool, { "model-b": { basis: "free", source: "provider-listed" } }), roles, "bot-1")).thread.selection.instanceId).toBe("acct-b");
     expect(sessions.forBot("bot-1").size).toBe(2);
   });
 
@@ -122,5 +122,20 @@ describe("the frozen per-thread selection", () => {
     // The same choice again records nothing.
     sessions.setByPerson("thread-1", "bot-1", { instanceId: "acct-b", model: "model-b", effort: "high" }, "person");
     expect(ledger.list({ scope: "thread" })).toHaveLength(2);
+  });
+
+  it("UI-17: Let routing choose drops the owner's pin with one person ModelChange; the router picks again next turn", () => {
+    const { ledger, sessions } = open();
+    sessions.freeze("thread-1", "bot-1", () => routeSession(world(pool), roles, "bot-1"));
+    // A router pick is routing's choice already: nothing to drop.
+    expect(sessions.releaseToRouter("thread-1", "bot-1", "person")).toBe(false);
+    sessions.setByPerson("thread-1", "bot-1", { instanceId: "acct-b", model: "model-b" }, "person");
+    expect(sessions.releaseToRouter("thread-1", "bot-1", "person")).toBe(true);
+    expect(sessions.get("thread-1", "bot-1")).toBeNull();
+    expect(sessions.releaseToRouter("thread-1", "bot-1", "person")).toBe(false);
+    expect(sessions.freeze("thread-1", "bot-1", () => routeSession(world(pool), roles, "bot-1"))).toMatchObject({ picked: true, thread: { source: "router", selection: { instanceId: "acct-a" } } });
+    expect(ledger.list({ scope: "thread", scopeId: "bot-1/thread-1" }).map((row) => [row.source, row.from?.instanceId ?? null, row.to?.instanceId ?? null])).toEqual([
+      ["router", null, "acct-a"], ["person", "acct-a", "acct-b"], ["person", "acct-b", null], ["router", null, "acct-a"],
+    ]);
   });
 });

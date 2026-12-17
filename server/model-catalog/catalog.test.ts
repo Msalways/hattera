@@ -9,6 +9,7 @@ import {
   MODELS_DEV_URL,
   ModelCatalogStore,
   catalogEntries,
+  catalogModelLookup,
   modelCatalogCachePath,
   type ModelCatalog,
   type ModelCatalogOptions,
@@ -323,6 +324,57 @@ describe("refresh", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it("fetches once the cache is older than an age the caller asks for", async () => {
+    const { store, dataDir, fetch } = harness();
+    writeCache(dataDir, doc(rawCatalog("cached", "c1"), NOW - 13 * HOUR));
+    await expect(store.refresh({ maxAgeMs: 14 * HOUR })).resolves.toBe("fresh");
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(store.refresh({ maxAgeMs: 12 * HOUR })).resolves.toBe("failed");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("says when its own copy is dated, and why the last fetch failed until one succeeds", async () => {
+    const { store, dataDir, fetch } = harness();
+    expect(store.cachedAt()).toBeUndefined();
+    writeCache(dataDir, doc(rawCatalog("cached", "c1"), NOW - 30 * HOUR));
+    expect(store.cachedAt()).toBe(NOW - 30 * HOUR);
+    fetch.mockResolvedValueOnce(new Response("{}", { status: 503 }));
+    await expect(store.refresh()).resolves.toBe("failed");
+    expect(store.lastFailureReason).toBe("models.dev returned HTTP 503");
+    fetch.mockResolvedValueOnce(jsonResponse(rawCatalog("live", "l1")));
+    await expect(store.refresh()).resolves.toBe("updated");
+    expect(store.lastFailureReason).toBeUndefined();
+    expect(store.cachedAt()).toBe(NOW);
+  });
+
+  it("sends a plain GET of the public catalog: no cookies, a generic agent, nothing about the person", async () => {
+    const { store, dataDir, fetch } = harness();
+    fetch.mockResolvedValueOnce(jsonResponse(rawCatalog("live", "l1"), { headers: { etag: '"e1"' } }));
+    await store.refresh();
+    writeCache(dataDir, doc(rawCatalog("cached", "c1"), NOW - 30 * HOUR, '"e1"'));
+    fetch.mockResolvedValueOnce(new Response(null, { status: 304 }));
+    await store.refresh();
+    for (const [index, call] of fetch.mock.calls.entries()) {
+      const [url, init] = call as unknown as [string, RequestInit];
+      expect(url).toBe("https://models.dev/api.json");
+      expect(init.method ?? "GET").toBe("GET");
+      expect(init.body).toBeUndefined();
+      expect(init.credentials).toBe("omit");
+      const headers = Object.fromEntries(new Headers(init.headers).entries());
+      expect(headers).toEqual({ accept: "application/json", "user-agent": "Hattera", ...(index === 1 ? { "if-none-match": '"e1"' } : {}) });
+    }
+  });
+
+  it("asks a policy function before every fetch", async () => {
+    let allowed = false;
+    const { store, fetch } = harness({ fetchDisabled: () => !allowed });
+    await expect(store.refresh({ force: true })).resolves.toBe("disabled");
+    expect(fetch).not.toHaveBeenCalled();
+    allowed = true;
+    await expect(store.refresh({ force: true })).resolves.toBe("failed");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("is switched off by the environment and on managed or hosted installs", async () => {
     const byEnv = harness({ env: { [CATALOG_DISABLE_ENV]: "1" } });
     await expect(byEnv.store.refresh({ force: true })).resolves.toBe("disabled");
@@ -393,5 +445,19 @@ describe("catalogEntries", () => {
     expect(entries.filter((entry) => entry.recommended !== undefined)).toHaveLength(13);
     for (const entry of entries) if (entry.doc) expect(entry.doc.startsWith("https://")).toBe(true);
     expect(entries.find((entry) => entry.id === "minimax")).toMatchObject({ npm: "@ai-sdk/openai-compatible", api: "https://api.minimax.io/v1" });
+  });
+});
+
+describe("model facts for routing (S1)", () => {
+  it("reads tools, reasoning and image input of a provider's model, and nothing for one the catalog lacks", () => {
+    const lookup = catalogModelLookup({ get: () => ({ origin: "snapshot", updatedAt: "2026-01-01T00:00:00Z", providers: { "vendor-a": {
+      id: "vendor-a", name: "A", env: [], models: {
+        seeing: { id: "seeing", name: "S", tool_call: true, reasoning: true, attachment: true, modalities: { input: ["text", "image"] } },
+        plain: { id: "plain", name: "P", tool_call: true, reasoning: false, attachment: false, modalities: { input: ["text"] } },
+      } } } }) });
+    expect(lookup("vendor-a", "seeing")).toEqual({ tools: true, reasoning: true, images: true });
+    expect(lookup("vendor-a", "plain")).toEqual({ tools: true, reasoning: false, images: false });
+    expect(lookup("vendor-a", "missing")).toBeUndefined();
+    expect(lookup("vendor-b", "seeing")).toBeUndefined();
   });
 });

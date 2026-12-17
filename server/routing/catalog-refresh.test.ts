@@ -132,7 +132,7 @@ posix("catalog re-probe against a live registry (P1-19)", () => {
       pool: pool.list(rows), runs: [], quota: UNKNOWN_HEADROOM, now: Date.now() });
     expect(world.engines[0]!.catalog).toMatchObject({ state: "empty", models: 0 });
     const tier = pool.tiers()[0]!;
-    const list = candidates(world, { roleId: "worker", defaultTier: tier, allowedTiers: pool.tiers(), highRiskTiers: [], diversity: [],
+    const list = candidates(world, { roleId: "worker", defaultTier: tier, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: pool.tiers(), highRiskTiers: [], diversity: [],
       required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1 });
     expect(list.candidates).toEqual([]);
     expect(list.excluded).toEqual([expect.objectContaining({ key: { instanceId: id, model: "", variant: "" }, code: "no-models",

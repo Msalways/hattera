@@ -3,6 +3,7 @@
 // the per-bot toggle); this only decides how to show it here.
 import type { Notification } from "../../shared/notification";
 import { notificationSoundsEnabled } from "./notification-preferences";
+import { notifyNewsEnabled } from "./notify-news-preference";
 
 export type NotifyFrame = Notification;
 
@@ -30,6 +31,15 @@ export function buildNotificationOptions(bot: NotificationBotIdentity): Notifica
   return { tag: `openmausbot:${bot.id}`, icon: bot.avatarUrl ?? undefined };
 }
 
+/** What blocks on the owner (UI-22): an approval, a question, a request for
+ * their hands. These always raise a banner; they are the tray's blocking
+ * items. A spend warning or cap is the workspace's money and always shows
+ * too. Everything else is news: a banner only when the owner turned on
+ * "Also notify me about news" on this computer. */
+export function interruptsOwner(kind: NotifyFrame["kind"]): boolean {
+  return kind === "approval" || kind === "question" || kind === "takeover" || kind === "spend";
+}
+
 /** Show one unless the exact destination conversation is already visible.
  * A focused app may still be showing another task (routine runs are detached),
  * so window focus alone is not proof that the actionable card can be seen. */
@@ -40,6 +50,7 @@ export function showNotification(
   visibleThreadId?: string | null,
 ) {
   if (typeof Notification === "undefined") return;
+  if (!interruptsOwner(frame.kind) && !notifyNewsEnabled()) return;
   // A spend notice is the workspace's news, not the thread's: it shows even
   // over the conversation whose turn crossed the line.
   const spend = frame.kind === "spend";

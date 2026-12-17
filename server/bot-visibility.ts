@@ -480,10 +480,14 @@ export function frameForMember(payload: Record<string, unknown>, ctx: FrameConte
     case "card.changed":
       return visible.thread(str(payload.threadId)) ? payload : undefined;
     case "needs_you.changed":
+      // A setup item names no bot: it is the owner's own setup.
+      if (payload.botId === undefined) return undefined;
       return visible.bot(str(payload.botId)) && (payload.threadId === undefined || visible.thread(str(payload.threadId))) ? payload : undefined;
     case "run.changed":
-      // A run with no thread names nothing a member can be shown.
-      return typeof payload.threadId === "string" && visible.thread(payload.threadId) ? payload : undefined;
+      // A run with no thread names nothing a member can be shown; a run of a
+      // bot the member may not see is not theirs to hear about.
+      if (typeof payload.threadId !== "string" || !visible.thread(payload.threadId)) return undefined;
+      return payload.botId === undefined || visible.bot(str(payload.botId)) ? payload : undefined;
     case "health.changed":
       return undefined;
     case "config":

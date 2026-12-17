@@ -440,6 +440,12 @@ describe("independent bot tasks through the isolated control surface", () => {
   }, 30_000);
 
   it("exposes background waiting threads and pins paired approval answers to the displayed request", async () => {
+    // The phone is paired before any bot works: while one does, a bare local
+    // request may not mint a pairing code (it could be that bot's shell).
+    const invitation = await api("POST", "/api/auth/pairing", { label: "Isolated iOS approval fixture", scopes: ["client", "admin"] });
+    expect(invitation.status).toBe(200);
+    const accepted = await api("POST", "/api/auth/pair", { code: invitation.body.code, label: "Isolated iOS client" });
+    expect(accepted.status).toBe(200);
     const created = await tool("create_bot", { name: "Phone approval fixture", instance_id: "claude", model: models[0] });
     const botId = created.bot.id;
     const threadA = created.bot.activeTaskId;
@@ -456,10 +462,6 @@ describe("independent bot tasks through the isolated control surface", () => {
     await expect.poll(async () => (await botState(botId)).tasks.filter((task: any) => task.activity === "waiting-on-you").length).toBe(2);
     await tool("switch_task", { target_type: "bot", target_id: botId, task_id: threadA });
 
-    const invitation = await api("POST", "/api/auth/pairing", { label: "Isolated iOS approval fixture", scopes: ["client", "admin"] });
-    expect(invitation.status).toBe(200);
-    const accepted = await api("POST", "/api/auth/pair", { code: invitation.body.code, label: "Isolated iOS client" });
-    expect(accepted.status).toBe(200);
     const paired = async (method: string, path: string, body?: unknown) => {
       const response = await fetch(`${session.info.url}${path}`, {
         method, headers: { "content-type": "application/json", authorization: `Bearer ${accepted.body.token}` },
@@ -492,6 +494,11 @@ describe("independent bot tasks through the isolated control surface", () => {
   }, 45_000);
 
   it("keeps A and B independent across selection, models, approvals, and stopping A", async () => {
+    // The person's device is paired before any bot works: while one does, a
+    // bare local request may not mint a pairing code.
+    const invitation = await api("POST", "/api/auth/pairing", { label: "Isolated settings fixture", scopes: ["client", "admin"] });
+    expect(invitation.status).toBe(200);
+    const person = (await api("POST", "/api/auth/pair", { code: invitation.body.code, label: "Isolated settings client" })).body;
     const created = await tool("create_bot", { name: "Independent fixture", instance_id: "claude", model: models[0] });
     const botId = created.bot.id;
     const taskA = created.bot.activeTaskId;
@@ -508,8 +515,6 @@ describe("independent bot tasks through the isolated control surface", () => {
     // (fbe5fbb9). This settings action models the person's own device.
     expect((await api("PATCH", `/api/bots/${botId}/tasks/${taskB}`, { approvalMode: "auto" })).status).toBe(409);
     expect((await api("PATCH", `/api/bots/${botId}/tasks/${taskB}`, { approvalMode: "auto" }, { origin: session.info.url })).status).toBe(409);
-    const invitation = await api("POST", "/api/auth/pairing", { label: "Isolated settings fixture", scopes: ["client", "admin"] });
-    const person = (await api("POST", "/api/auth/pair", { code: invitation.body.code, label: "Isolated settings client" })).body;
     expect((await api("PATCH", `/api/bots/${botId}/tasks/${taskB}`, { approvalMode: "auto" }, { authorization: `Bearer ${person.token}` })).status).toBe(200);
     await control(["send", "--bot", botId, "--task", taskB, "--text", "ONLY_B"]);
     const launchedB = await dump(models[1]);

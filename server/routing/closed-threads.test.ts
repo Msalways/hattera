@@ -60,6 +60,8 @@ const INTERNAL_ROUTES: Record<string, { guarded: true } | { guarded: false; why:
   "/api/internal/room-targets": { guarded: false, why: "lists targets; writes nothing" },
   "/api/internal/rooms": { guarded: false, why: "lists rooms; writes nothing" },
   "/api/internal/route-preview": { guarded: false, why: "reads the router; writes nothing" },
+  "/api/internal/runs/list": { guarded: false, why: "reads run records; writes nothing" },
+  "/api/internal/runs/get": { guarded: false, why: "reads run records; writes nothing" },
   "/api/internal/create-room": { guarded: false, why: "a new room, whose first thread is open" },
   "/api/internal/manage-room": { guarded: false, why: "room settings and members, no thread message or turn" },
   "/api/internal/retry-thread": { guarded: false, why: "refuses every room thread" },
@@ -102,6 +104,7 @@ const INTERNAL_ROUTES: Record<string, { guarded: true } | { guarded: false; why:
   "/api/internal/bot-deletion-requests": { guarded: false, why: "a request card in the calling turn's own conversation" },
   "/api/internal/create-bot": { guarded: false, why: "a new bot" },
   "/api/internal/mcp-servers": { guarded: false, why: "the bot's servers" },
+  "/api/internal/run-checks": { guarded: false, why: "runs the project's own commands in the caller's run's workspace and keeps their evidence; no thread message or turn" },
 };
 
 describe("a closed room thread is read-only for bots (plan open point 8)", () => {

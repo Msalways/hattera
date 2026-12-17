@@ -2,8 +2,8 @@
 // Per-bot settings (persona, model, computer) live in BotSettingsDialog — this
 // is the stuff shared by every bot: who you are, your keys, and the
 // machine your bots can borrow.
-import { useEffect, useRef, useState } from "react";
-import { Archive, CircleUser, Coins, FlaskConical, KeyRound, Monitor, Palette, Route, ScrollText, Search, Sparkles, TabletSmartphone, Terminal, User, Users, X, Building2, Zap, BookOpen } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Search, User, X } from "lucide-react";
 import { api, useStore, type AppSettingsSection, type ConfigStatus } from "@/state/store";
 import { analyticsEnabled, setAnalyticsEnabled } from "@/lib/analytics";
 import { browserEngineInstalled, useBotCapabilities } from "@/lib/bot-capabilities";
@@ -40,6 +40,8 @@ import { shortcutLabel } from "./ShortcutHint";
 import { UsageSection } from "./UsageSection";
 import { PrivateNetworkSettings } from "./PrivateNetworkSettings";
 import { LocalRuntimeSettings } from "./LocalRuntimeSettings";
+import { KeepAwakeRow } from "./KeepAwakeRow";
+import { AlwaysAllowedSettings } from "./AlwaysAllowedSettings";
 import { SkillsSection } from "./SkillsSection";
 import { LicenseExpiryBanner } from "./LicenseExpiryBanner";
 import { WorkspacesSection, workspacesAvailable } from "./WorkspacesSection";
@@ -49,6 +51,8 @@ import { RoomTurnTimeoutSettings } from "./RoomTurnTimeoutSettings";
 import { ApproveForMeEverywhere } from "./ApproveForMeEverywhere";
 import { McpCallTimeoutSettings } from "./McpCallTimeoutSettings";
 import { AboutMeSettings } from "./AboutMeSettings";
+import { EmbeddingsAddOn } from "./EmbeddingsAddOn";
+import { KnowledgeReview } from "./KnowledgeReview";
 import { ThreadConcurrencySettings } from "./ThreadConcurrencySettings";
 import { AutomaticRecoverySettings } from "./AutomaticRecoverySettings";
 import { ThreadCleanupSettings } from "./ThreadCleanupSettings";
@@ -58,6 +62,7 @@ import { CompanyBackupSettings } from "./CompanyBackupSettings";
 import { cn } from "@/lib/cn";
 import { glassPopupFrameStyle } from "@/lib/glass-popup";
 import { setNotificationSounds, useNotificationSounds } from "@/lib/notification-preferences";
+import { setNotifyNews, useNotifyNews } from "@/lib/notify-news-preference";
 import { setPinnedCircles, setUniversalPins, usePinnedCircles, useUniversalPins } from "@/lib/sidebar-preferences";
 import { setShowThreads, useShowThreadsChoice } from "@/lib/thread-preferences";
 import { setAdvancedMode, useAdvancedMode } from "@/lib/interface-mode";
@@ -67,48 +72,15 @@ import { parseSendKey, SEND_KEYS, sendKeyLabel, setSendKey, useSendKey } from "@
 import { effectiveLanguage, setLanguageChoice, useLanguageChoice } from "@/lib/language-preference";
 import { useStoreActions } from "@/state/app-store";
 
-// `labelKey`, not a label: t() reads the active pack when it is called, so a
-// label resolved here at module scope would freeze the language the app booted
-// in. The English keywords stay untranslated — they are a search index, and a
-// pack that omits them still matches what people type.
-export type SettingsGroup = "you" | "ai" | "computers" | "account";
+import { SECTIONS, SETTINGS_GROUPS, SETTING_ROWS, rowsOf, sectionMatches, type SettingRowId, type SettingsSearchData } from "./settings-index";
 
-/** The rail's labelled groups, in the order they are drawn. */
-export const SETTINGS_GROUPS: Array<{ id: SettingsGroup; labelKey: LocaleKey }> = [
-  { id: "you", labelKey: "settings.group.you" },
-  { id: "ai", labelKey: "settings.group.ai" },
-  { id: "computers", labelKey: "settings.group.computers" },
-  { id: "account", labelKey: "settings.group.account" },
-];
+const SETTING_ROWS_BY_ID = new Map(SETTING_ROWS.map((row) => [row.id, row]));
+export { SECTIONS, SETTINGS_GROUPS, SETTING_ROWS, sectionMatches, type SettingsGroup } from "./settings-index";
 
-export const SECTIONS: Array<{
-  id: AppSettingsSection;
-  group: SettingsGroup;
-  labelKey: LocaleKey;
-  icon: typeof User;
-  keywords: string[];
-}> = [
-  { id: "general", group: "you", labelKey: "settings.section.general", icon: User, keywords: ["profile", "name", "email", "about me", "about", "suggestions", "suggested", "memory", "analytics", "updates", "effort", "new bots", "reasoning", "threads", "parallel", "concurrency", "cleanup", "retention", "event log", "event-log", "log size", "automatic recovery", "backup model", "fallback", "routines", "conversation", "schedule"] },
-  { id: "appearance", group: "you", labelKey: "settings.section.appearance", icon: Palette, keywords: ["skin", "theme", "appearance", "tools", "tool calls", "threads", "show threads", "hide threads", "sidebar", "density", "compact", "comfortable", "avatars", "display", "run", "this run", "run card", "commands", "notifications", "sound", "sounds", "mute", "silent", "chime", "pinned", "circles", "universal", "groups", "top", "send", "enter", "return", "shift+enter", "ctrl+enter", "cmd+enter", "⌘+enter", "new line", "keyboard", "ime", "japanese"] },
-  { id: "companion", group: "you", labelKey: "settings.section.companion", icon: TabletSmartphone, keywords: ["companion", "device", "phone", "desktop", "client", "host", "pair", "pairing", "mobile", "https", "secure", "tailscale", "wifi", "remote", "advanced", "domain", "dns", "self-hosted", "server", "caddy"] },
-  { id: "engines", group: "ai", labelKey: "settings.section.engines", icon: Terminal, keywords: ["models", "model providers", "engines", "claude", "codex", "grok", "providers", "cli", "sign in", "subscription"] },
-  { id: "connections", group: "ai", labelKey: "settings.section.connections", icon: KeyRound, keywords: ["keys", "api", "api key", "api keys", "connections", "composio", "box", "xai", "mistral", "minimax", "cerebras", "vps", "router", "openrouter", "base url", "openai", "anthropic", "groq", "opencode", "provider"] },
-  { id: "decisionModel", group: "ai", labelKey: "settings.section.decisionModel", icon: Zap, keywords: ["decision", "jev", "typesafe", "routing", "auto", "rooms", "who answers"] },
-  { id: "routing", group: "ai", labelKey: "settings.section.routing", icon: Route, keywords: ["routing", "model pool", "pool", "tiers", "roles", "lead", "backups", "runs", "delegate"] },
-  { id: "skills", group: "ai", labelKey: "settings.section.skills", icon: BookOpen, keywords: ["skills", "library", "assign", "agent skills", "skill md"] },
-  { id: "desktopWorkspaces", group: "computers", labelKey: "settings.section.desktopWorkspaces", icon: Building2, keywords: ["workspace", "cloud", "hosted", "vps", "server", "servers", "connect", "pair", "switch", "local"] },
-  { id: "computer", group: "computers", labelKey: "settings.section.computer", icon: Monitor, keywords: ["vm", "virtual", "desktop", "browser", "built-in browser", "profiles", "browser profiles"] },
-  { id: "cloudAccount", group: "account", labelKey: "settings.section.cloudAccount", icon: User, keywords: ["cloud", "account", "personal", "sign in", "pro", "subscription", "billing"] },
-  { id: "organization", group: "account", labelKey: "settings.section.organization", icon: Building2, keywords: ["company", "organization", "organisation", "sign in", "enroll", "managed", "models", "disconnect"] },
-  { id: "usage", group: "account", labelKey: "settings.section.usage", icon: Coins, keywords: ["tokens", "cost", "billing", "plan", "quota", "remaining", "weekly", "5-hour", "model", "used"] },
-  { id: "backups", group: "account", labelKey: "settings.section.backups", icon: Archive, keywords: ["export", "import", "restore", "full backup", "password", "recovery"] },
-  { id: "people", group: "account", labelKey: "settings.section.people", icon: Users, keywords: ["people", "users", "invite", "sign in", "members", "admins", "access"] },
-  { id: "activity", group: "account", labelKey: "settings.section.activity", icon: ScrollText, keywords: ["activity", "audit", "log", "history", "who changed", "approvals", "decisions", "admin"] },
-  { id: "workspaces", group: "account", labelKey: "settings.section.workspaces", icon: Building2, keywords: ["clients", "tenants", "fleet", "workspaces", "installation", "installations"] },
-  { id: "experimental", group: "account", labelKey: "settings.section.experimental", icon: FlaskConical, keywords: ["early", "preview", "learn", "skill", "authoring"] },
-];
+/** Pages a Simple rail leaves out, beside the whole Advanced group. */
+const SIMPLE_HIDDEN: ReadonlySet<AppSettingsSection> = new Set<AppSettingsSection>(["backups", "experimental", "workspaces", "skills"]);
 
-/** A page of the Simple rail: one or more of the pages above, stacked. */
+/** A page of the Simple rail: one settings group, its pages stacked. */
 export type SimpleSettingsPage = {
   id: string;
   labelKey: LocaleKey;
@@ -116,19 +88,22 @@ export type SimpleSettingsPage = {
   sections: AppSettingsSection[];
 };
 
-/** Simple mode's rail: at most five pages. A page is drawn only when one of
- * its sections passes the same visibility filters the Advanced rail uses. */
-export const SIMPLE_PAGES: SimpleSettingsPage[] = [
-  { id: "general", labelKey: "settings.section.general", icon: User, sections: ["general"] },
-  { id: "appearance", labelKey: "settings.section.appearance", icon: Palette, sections: ["appearance"] },
-  { id: "ai", labelKey: "settings.group.ai", icon: Sparkles, sections: ["engines", "connections", "decisionModel", "routing"] },
-  { id: "computers", labelKey: "settings.group.computers", icon: Monitor, sections: ["companion", "desktopWorkspaces", "computer"] },
-  { id: "account", labelKey: "settings.group.account", icon: CircleUser, sections: ["cloudAccount", "organization", "people", "activity", "usage"] },
-];
+/** Simple mode's rail: the groups but Advanced, so at most five pages. A
+ * page is drawn only when one of its sections passes the same visibility
+ * filters the Advanced rail uses. */
+export const SIMPLE_PAGES: SimpleSettingsPage[] = SETTINGS_GROUPS
+  .filter((group) => group.id !== "advanced")
+  .map((group) => ({
+    id: group.id,
+    labelKey: group.labelKey,
+    icon: group.icon,
+    sections: SECTIONS.filter((entry) => entry.group === group.id && !SIMPLE_HIDDEN.has(entry.id)).map((entry) => entry.id),
+  }));
 
 /** Advanced-only pages. A deep link to one still opens it in Simple mode, as
  * a page of its own for as long as it is the open one. */
-export const SIMPLE_HIDDEN_SECTIONS: readonly AppSettingsSection[] = ["backups", "experimental", "workspaces", "skills"];
+export const SIMPLE_HIDDEN_SECTIONS: readonly AppSettingsSection[] =
+  SECTIONS.filter((entry) => SIMPLE_HIDDEN.has(entry.id) || entry.group === "advanced").map((entry) => entry.id);
 
 /** The Simple pages to draw, given the sections the filters allow and the
  * one that is open. Each page keeps only its allowed sections, in order. */
@@ -159,18 +134,13 @@ export function revealSettingsBlock(
   scroller.querySelector(`[data-settings-block="${section}"]`)?.scrollIntoView?.({ block: "start" });
 }
 
-function simplePageMatches(page: SimpleSettingsPage, query: string): boolean {
+function simplePageMatches(page: SimpleSettingsPage, query: string, data: SettingsSearchData): boolean {
   if (!query) return true;
   if (t(page.labelKey).toLowerCase().includes(query)) return true;
   return page.sections.some((id) => {
     const entry = SECTIONS.find((candidate) => candidate.id === id);
-    return entry ? sectionMatches(entry, query) : false;
+    return entry ? sectionMatches(entry, query, data) : false;
   });
-}
-
-export function sectionMatches(section: (typeof SECTIONS)[number], query: string): boolean {
-  if (!query) return true;
-  return [t(section.labelKey), ...section.keywords].some((part) => part.toLowerCase().includes(query));
 }
 
 /** Name and email save on blur; shared context has its own autosave. */
@@ -211,6 +181,8 @@ function ProfileFields() {
         className={inputClass}
       />
       <AboutMeSettings />
+      <KnowledgeReview />
+      <EmbeddingsAddOn />
     </div>
   );
 }
@@ -444,6 +416,19 @@ function NotificationSoundsRow() {
   );
 }
 
+function NotifyNewsRow() {
+  const enabled = useNotifyNews();
+  return (
+    <SettingRow title={t("settings.notifyNews.title")} subtitle={t("settings.notifyNews.subtitle")}>
+      <Switch
+        checked={enabled}
+        aria-label={t("settings.notifyNews.title")}
+        onClick={() => setNotifyNews(!enabled)}
+      />
+    </SettingRow>
+  );
+}
+
 function FontRow() {
   const [current, setCurrent] = useState<FontId>(readFont);
   return (
@@ -485,10 +470,13 @@ function SendKeyRow() {
   );
 }
 
+/** The Simple / Advanced switch, set apart as a card. Its frame is a
+ * neutral hairline (F8): the accent border is red in the Hattera skin and
+ * read as an error. */
 function AdvancedModeRow() {
   const enabled = useAdvancedMode();
   return (
-    <SettingRow className="rounded-2xl border border-accent-border/40 bg-raised-hover/40 py-4" title={t("settings.advancedMode.title")} subtitle={t("settings.advancedMode.subtitle")}>
+    <SettingRow className="rounded-2xl border border-hairline/60 bg-raised-hover/40 py-4" title={t("settings.advancedMode.title")} subtitle={t("settings.advancedMode.subtitle")}>
       <Switch
         checked={enabled}
         aria-label={t("settings.advancedMode.title")}
@@ -814,12 +802,90 @@ function DiagnosticsRow() {
   );
 }
 
+/** Rows a paired remote client keeps: they act on this device, or reach the
+ * server it is paired with on purpose. Everything else on its server's pages
+ * belongs to that server. */
+const REMOTE_ROWS: ReadonlySet<SettingRowId> = new Set<SettingRowId>([
+  "advancedMode", "language", "sendKey",
+  "remoteClient", "privateNetwork", "serverPairing", "desktopWorkspaces",
+  "skin", "font", "sidebarDensity", "showThreads", "pinnedCircles", "universalPins", "notificationSounds", "notifyNews", "runCard",
+]);
+
+/** Pages a paired remote client shows: the ones with a REMOTE_ROWS row. */
+const REMOTE_SECTIONS: ReadonlySet<AppSettingsSection> = new Set(
+  [...REMOTE_ROWS].map((id) => SETTING_ROWS_BY_ID.get(id)!.section),
+);
+
+/** Keys for the model providers bots use. Apps (Box, Composio) have their own page. */
+function ProviderKeysCard() {
+  const { state } = useStore();
+  return (
+    <Card title={t("settings.connections.title")} subtitle={t("settings.connections.subtitle")}>
+      <div className="flex flex-col gap-4">
+        <div className="text-[11.5px] font-medium uppercase tracking-wide text-ink-secondary">{t("keys.providers.title")}</div>
+        <p className="-mt-3 text-[12px] leading-relaxed text-ink-secondary">{t("keys.providers.subtitle")}</p>
+        <ApiKeyRow section="openai" testProvider="openai" />
+        <ApiKeyRow section="anthropic" testProvider="anthropic" />
+        <AnthropicEveryClaudeBot />
+        <ApiKeyRow section="xai" testProvider="xai" />
+        <ApiKeyRow section="openrouter" testProvider="openrouter" />
+        <ApiKeyRow section="mistral" testProvider="mistral" />
+        <ApiKeyRow section="minimax" />
+        <ApiKeyRow section="cerebras" testProvider="cerebras" />
+        <ApiKeyRow section="groq" testProvider="groq" />
+        <details data-api-keys-other className="rounded-lg border border-hairline/40 bg-inset px-3 py-2" open={Boolean(state.config?.openaiCompat?.configured)}>
+          <summary className="cursor-pointer text-[13px] text-ink-secondary">{t("keys.other.title")}</summary>
+          <div className="mt-3 flex flex-col gap-4">
+            <ApiKeyRow section="openaiCompat" testProvider="openaiCompat" />
+            <OpenAiCompatUrl />
+          </div>
+        </details>
+        <VpsConnection />
+        <ApiKeyRow section="opencodeGo" />
+        {/* A Cloud owner has no terminal there: the keys for other
+            providers, just below, are the way on. */}
+        {state.config?.cloudHome !== true && (
+          <p className="-mt-2 text-[11.5px] leading-relaxed text-ink-secondary">
+            {/* {command} marks where the code chip goes, so a translator can move it */}
+            {t("keys.opencode.providersHint").split("{command}").flatMap((part, index) =>
+              index === 0 ? [part] : [<code key={index} className="font-mono">opencode auth login</code>, part])}
+          </p>
+        )}
+        <OpenCodeProviderKeys />
+      </div>
+    </Card>
+  );
+}
+
+/** Apps bots can use: Box, and Composio's connected apps. */
+function AppsCard() {
+  const { state } = useStore();
+  return (
+    <Card title={t("keys.integrations.title")} subtitle={t("settings.apps.subtitle")}>
+      <div className="flex flex-col gap-4">
+        {state.config?.composio.mode === "managed" ? (
+          <div className="rounded-lg border border-success/25 bg-success/10 px-3 py-2 text-[13px] text-success">
+            {t("settings.connections.ready")}
+          </div>
+        ) : null}
+        <ApiKeyRow section="box" />
+        <details className="rounded-lg border border-hairline/40 bg-inset px-3 py-2">
+          <summary className="cursor-pointer text-[13px] text-ink-secondary">{t("settings.connections.selfHost")}</summary>
+          <div className="mt-3">
+            <ApiKeyRow section="composio" />
+          </div>
+        </details>
+      </div>
+    </Card>
+  );
+}
+
 export function SettingsModal() {
   const { state, dispatch } = useStore();
   const advanced = useAdvancedMode();
   const remoteActive = window.ogb?.remoteClient?.active === true;
   const section: AppSettingsSection =
-    (remoteActive && !["appearance", "desktopWorkspaces"].includes(state.appSettingsSection)) || state.appSettingsSection === "remote"
+    (remoteActive && !REMOTE_SECTIONS.has(state.appSettingsSection)) || state.appSettingsSection === "remote"
       ? "companion"
       : state.appSettingsSection;
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -828,8 +894,10 @@ export function SettingsModal() {
   useEffect(() => window.ogb?.environments?.onOpenSettings?.(() => setQuery("")), []);
   useEffect(() => window.ogb?.onOpenAppSettings?.(() => setQuery("")), []);
   const q = query.trim().toLowerCase();
+  // the engines this server runs are found by their own names, from its instances
+  const searchData: SettingsSearchData = { engines: state.instances.map((instance) => instance.displayName) };
   const ownerOrAdmin = useOwnerOrAdmin();
-  const baseSections = SECTIONS.filter((entry) => !remoteActive || entry.id === "companion" || entry.id === "appearance" || entry.id === "desktopWorkspaces")
+  const baseSections = SECTIONS.filter((entry) => !remoteActive || REMOTE_SECTIONS.has(entry.id))
     .filter((entry) => entry.id !== "desktopWorkspaces" || Boolean(window.ogb?.environments))
     .filter((entry) => entry.id !== "organization" || Boolean(window.ogb?.organization))
     // On the person's own Cloud in this app's window, the plan shows read only (cloudPlan);
@@ -848,12 +916,12 @@ export function SettingsModal() {
     // pool, roles and runs answer only while the routing spine runs; a spine
     // that failed to start still gets the page, to say why
     .filter((entry) => entry.id !== "routing" || routingSpineRunning(state.config) || routingSpineStartFailed(state.config));
-  const visibleSections = availableSections.filter((entry) => sectionMatches(entry, q));
+  const visibleSections = availableSections.filter((entry) => sectionMatches(entry, q, searchData));
 
   // Simple mode stacks several sections on one page. The open section picks
   // the page; scrolling brings that section into view.
   const simplePages = advanced ? [] : simpleSettingsPages(availableSections, section);
-  const visiblePages = simplePages.filter((page) => simplePageMatches(page, q));
+  const visiblePages = simplePages.filter((page) => simplePageMatches(page, q, searchData));
   const currentPage = simplePages.find((page) => page.sections.includes(section));
 
   const sectionLabelKey = advanced
@@ -929,182 +997,120 @@ export function SettingsModal() {
 
   const openSection = (id: AppSettingsSection) => dispatch({ type: "toggleAppSettings", open: true, section: id });
 
-  /** One section's content, as its own Advanced page or one block of a
-   * stacked Simple page. */
-  const renderSection = (id: AppSettingsSection) => {
+  // "Connect your phone" lands on the one pairing that fits this window:
+  // this computer's phone flow, or this server's (or Cloud's) pairing code.
+  const phoneFocus = state.appSettingsPhonePairing;
+  const computerPairs = currentPhonePairingTarget(state.config?.cloudHome === true) === "computer";
+
+  /** One setting row. A paired remote client sees only the rows that act on
+   * this device (REMOTE_ROWS); the rest belong to the server it reaches. */
+  const renderRow = (id: SettingRowId): ReactNode => {
+    if (remoteActive && !REMOTE_ROWS.has(id)) return null;
     switch (id) {
-      case "desktopWorkspaces":
-        return <ConnectedWorkspacesSettings />;
-      case "organization":
-        return window.ogb?.organization && !remoteActive ? <OrganizationSettings /> : null;
+      case "advancedMode": return <AdvancedModeRow />;
+      case "pro": return <ProSettingsCard />;
+      case "profile":
+        return (
+          <Card title={t("settings.profile.title")} subtitle={t("settings.profile.sharedSubtitle")}>
+            <ProfileFields />
+          </Card>
+        );
+      case "language": return <LanguageRow />;
+      case "sendKey": return <SendKeyRow />;
+      case "updates": return <UpdatesRow />;
+      case "analytics": return <AnalyticsRow />;
+      case "usage": return <UsageSection />;
+      case "workspaceBackup": return <WorkspaceBackupSettings />;
+      case "companyBackup": return <CompanyBackupSettings />;
       case "cloudAccount":
-        return (window.ogb?.cloudAccount || (window.ogb?.cloudPlan && state.config?.cloudHome === true)) && !remoteActive
+        return window.ogb?.cloudAccount || (window.ogb?.cloudPlan && state.config?.cloudHome === true)
           ? <CloudAccountSettings linkRequest={state.appSettingsCloudLink} cloudHome={state.config?.cloudHome === true}
             onConnectPhone={() => dispatch(phonePairingSettingsAction())} onAddCloud={() => dispatch({ type: "openCloudAdd", source: "app_settings" })} />
           : null;
-      case "general":
-        return (
-          <>
-            <AdvancedModeRow />
-
-            <ProSettingsCard />
-            <Card title={t("settings.profile.title")} subtitle={t("settings.profile.sharedSubtitle")}>
-              <ProfileFields />
-            </Card>
-
-            <LanguageRow />
-            <NewBotEffortRow />
-            <AnalyticsRow />
-            <DefaultBotSettings />
-            {!remoteActive && <ApproveForMeEverywhere />}
-
-            <Card title={t("settings.roomTurns.title")} subtitle={t("settings.roomTurns.subtitle")}>
-              <RoomTurnTimeoutSettings />
-            </Card>
-
-            <Card title={t("settings.mcpCalls.title")} subtitle={t("settings.mcpCalls.subtitle")}>
-              <McpCallTimeoutSettings />
-            </Card>
-            <ThreadConcurrencySettings />
-
-            {!remoteActive && <RoutinesInConversationRow />}
-
-            <AutomaticRecoverySettings />
-            <ThreadCleanupSettings />
-
-            {!remoteActive && <ReplayTourRow />}
-            <UpdatesRow />
-            <LocalRuntimeSettings />
-            <DiagnosticsRow />
-          </>
-        );
-      case "appearance":
-        return (
-          <>
-            <Card title={t("settings.skin.title")} subtitle={t("settings.skin.subtitle")}>
-              <SkinPicker />
-            </Card>
-            {/* A paired remote client has no General page; keep the switch reachable. */}
-            {remoteActive && <AdvancedModeRow />}
-            <FontRow />
-            <SendKeyRow />
-            <SidebarDensityRow />
-            {/* Simple mode keeps one conversation per bot, so the switch
-                only means something in Advanced. */}
-            {advanced && <ShowThreadsRow />}
-            <PinnedCirclesRow />
-            <UniversalPinsRow />
-            <NotificationSoundsRow />
-            {!remoteActive && <ToolCallsRow />}
-            <RunCardRow />
-          </>
-        );
-      case "experimental":
-        return <ExperimentalFeaturesRow />;
-      case "connections":
-        return (
-          <Card
-            title={t("settings.connections.title")}
-            subtitle={t("settings.connections.subtitle")}
-          >
-            <div className="flex flex-col gap-4">
-              {state.config?.composio.mode === "managed" ? (
-                <div className="rounded-lg border border-success/25 bg-success/10 px-3 py-2 text-[13px] text-success">
-                  {t("settings.connections.ready")}
-                </div>
-              ) : null}
-              <div className="text-[11.5px] font-medium uppercase tracking-wide text-ink-secondary">{t("keys.providers.title")}</div>
-              <p className="-mt-3 text-[12px] leading-relaxed text-ink-secondary">{t("keys.providers.subtitle")}</p>
-              <ApiKeyRow section="openai" testProvider="openai" />
-              <ApiKeyRow section="anthropic" testProvider="anthropic" />
-              <AnthropicEveryClaudeBot />
-              <ApiKeyRow section="xai" testProvider="xai" />
-              <ApiKeyRow section="openrouter" testProvider="openrouter" />
-              <ApiKeyRow section="mistral" testProvider="mistral" />
-              <ApiKeyRow section="minimax" />
-              <ApiKeyRow section="cerebras" testProvider="cerebras" />
-              <ApiKeyRow section="groq" testProvider="groq" />
-              <details data-api-keys-other className="rounded-lg border border-hairline/40 bg-inset px-3 py-2" open={Boolean(state.config?.openaiCompat?.configured)}>
-                <summary className="cursor-pointer text-[13px] text-ink-secondary">{t("keys.other.title")}</summary>
-                <div className="mt-3 flex flex-col gap-4">
-                  <ApiKeyRow section="openaiCompat" testProvider="openaiCompat" />
-                  <OpenAiCompatUrl />
-                </div>
-              </details>
-              <div className="pt-2 text-[11.5px] font-medium uppercase tracking-wide text-ink-secondary">{t("keys.integrations.title")}</div>
-              <ApiKeyRow section="box" />
-              <VpsConnection />
-              <ApiKeyRow section="opencodeGo" />
-              {/* A Cloud owner has no terminal there: the keys for other
-                  providers, just below, are the way on. */}
-              {state.config?.cloudHome !== true && (
-                <p className="-mt-2 text-[11.5px] leading-relaxed text-ink-secondary">
-                  {/* {command} marks where the code chip goes, so a translator can move it */}
-                  {t("keys.opencode.providersHint").split("{command}").flatMap((part, index) =>
-                    index === 0 ? [part] : [<code key={index} className="font-mono">opencode auth login</code>, part])}
-                </p>
-              )}
-              <OpenCodeProviderKeys />
-              <details className="rounded-lg border border-hairline/40 bg-inset px-3 py-2">
-                <summary className="cursor-pointer text-[13px] text-ink-secondary">{t("settings.connections.selfHost")}</summary>
-                <div className="mt-3">
-                  <ApiKeyRow section="composio" />
-                </div>
-              </details>
-            </div>
-          </Card>
-        );
-      case "decisionModel":
-        return <DecisionModelSettings />;
-      case "engines":
-        return <EnginesSettings />;
+      case "organization": return window.ogb?.organization ? <OrganizationSettings /> : null;
+      case "people": return <PeopleSection />;
+      case "workspaces": return <WorkspacesSection />;
+      case "engines": return <EnginesSettings />;
+      case "providerKeys": return <ProviderKeysCard />;
+      case "newBotDefaults": return <DefaultBotSettings />;
+      case "newBotEffort": return <NewBotEffortRow />;
+      case "backupModel": return <AutomaticRecoverySettings />;
       case "routing":
         if (routingSpineRunning(state.config)) return <ModelRoutingSettings />;
         return routingSpineStartFailed(state.config) ? <ModelRoutingSettings startFailed /> : null;
-      case "backups":
-        return <><WorkspaceBackupSettings /><CompanyBackupSettings /></>;
-      case "companion": {
-        // "Connect your phone" lands on the one pairing that fits this window:
-        // this computer's phone flow, or this server's (or Cloud's) pairing code.
-        const phoneFocus = state.appSettingsPhonePairing;
-        const computerPairs = currentPhonePairingTarget(state.config?.cloudHome === true) === "computer";
+      // the shared skills library exists only where features.skillsLibrary is on
+      case "skills": return skillsLibraryEnabled(state.config) ? <SkillsSection /> : null;
+      case "approveForMe": return <ApproveForMeEverywhere />;
+      case "alwaysAllowed": return <AlwaysAllowedSettings />;
+      case "activity": return <ActivitySection />;
+      case "remoteClient": return <RemoteComputerSection />;
+      case "privateNetwork": return <PrivateNetworkSettings />;
+      case "customDomain": return <CustomDomainSettings />;
+      // mints an admin/client session token for anything that isn't the phone companion
+      // flow (MCP clients, `hattera pair`, a second desktop app), and pairs phones to a
+      // hosted server. Shown for the desktop app's own server (#950) AND when this desktop is
+      // a remote client of a hosted workspace: its requests carry that server's session, and
+      // Settings there is the only place that server's phones can be paired from (MOCA-84).
+      // The server decides who may act, an owner or an admin session, not this gate.
+      case "serverPairing": return <ServerPairingCard cloudHome={state.config?.cloudHome === true} focusRequest={computerPairs ? 0 : phoneFocus} />;
+      case "phone": return <CompanionSection profileEmail={state.config?.profile?.email} focusRequest={computerPairs ? phoneFocus : 0} />;
+      case "desktopWorkspaces": return <ConnectedWorkspacesSettings />;
+      case "builtInBrowser": return <BuiltInBrowserRow />;
+      case "browserProfiles": return <BrowserProfilesRow />;
+      case "localComputer": return <LocalComputerSection />;
+      case "apps": return <AppsCard />;
+      case "skin":
         return (
-          <>
-            <RemoteComputerSection />
-            <PrivateNetworkSettings />
-            {!remoteActive && <CustomDomainSettings />}
-            {/* mints an admin/client session token for anything that isn't the phone companion
-                flow (MCP clients, `hattera pair`, a second desktop app), and pairs phones to a
-                hosted server. Shown for the desktop app's own server (#950) AND when this desktop is
-                a remote client of a hosted workspace: its requests carry that server's session, and
-                Settings there is the only place that server's phones can be paired from (MOCA-84).
-                The server decides who may act — an owner or an admin session — not this gate. */}
-            <ServerPairingCard cloudHome={state.config?.cloudHome === true} focusRequest={computerPairs ? 0 : phoneFocus} />
-            {!remoteActive && <CompanionSection profileEmail={state.config?.profile?.email} focusRequest={computerPairs ? phoneFocus : 0} />}
-          </>
+          <Card title={t("settings.skin.title")} subtitle={t("settings.skin.subtitle")}>
+            <SkinPicker />
+          </Card>
         );
+      case "font": return <FontRow />;
+      case "sidebarDensity": return <SidebarDensityRow />;
+      // Simple mode keeps one conversation per bot, so the switch only means something in Advanced.
+      case "showThreads": return advanced ? <ShowThreadsRow /> : null;
+      case "pinnedCircles": return <PinnedCirclesRow />;
+      case "universalPins": return <UniversalPinsRow />;
+      case "notificationSounds": return <NotificationSoundsRow />;
+      case "notifyNews": return <NotifyNewsRow />;
+      case "toolCalls": return <ToolCallsRow />;
+      case "runCard": return <RunCardRow />;
+      case "diagnostics": return <DiagnosticsRow />;
+      case "threadConcurrency": return <ThreadConcurrencySettings />;
+      case "mcpCalls":
+        return (
+          <Card title={t("settings.mcpCalls.title")} subtitle={t("settings.mcpCalls.subtitle")}>
+            <McpCallTimeoutSettings />
+          </Card>
+        );
+      case "threadCleanup": return <ThreadCleanupSettings />;
+      case "roomTurns":
+        return (
+          <Card title={t("settings.roomTurns.title")} subtitle={t("settings.roomTurns.subtitle")}>
+            <RoomTurnTimeoutSettings />
+          </Card>
+        );
+      case "routinesInConversation": return <RoutinesInConversationRow />;
+      // Runs exist only while the routing spine runs.
+      case "keepAwake": return routingSpineRunning(state.config) ? <KeepAwakeRow /> : null;
+      case "localRuntime": return <LocalRuntimeSettings />;
+      case "replayTour": return <ReplayTourRow />;
+      case "decisionModel": return <DecisionModelSettings />;
+      case "experimental": return <ExperimentalFeaturesRow />;
+      default: {
+        const unknown: never = id;
+        return unknown;
       }
-      case "computer":
-        // Advanced: the built-in browser switch heads the Local VM page.
-        // Simple stacks it as its own block after Local VM instead.
-        return advanced
-          ? <><BuiltInBrowserRow /><BrowserProfilesRow /><LocalComputerSection /></>
-          : <LocalComputerSection />;
-      case "usage":
-        return <UsageSection />;
-      case "skills":
-        // the shared skills library exists only where features.skillsLibrary is on
-        return skillsLibraryEnabled(state.config) ? <SkillsSection /> : null;
-      case "people":
-        return <PeopleSection />;
-      case "activity":
-        return <ActivitySection />;
-      case "workspaces":
-        return <WorkspacesSection />;
-      default:
-        return null;
     }
   };
+
+  /** One section's content, as its own Advanced page or one block of a
+   * stacked Simple page: its rows, in order. */
+  const renderSection = (id: AppSettingsSection) =>
+    rowsOf(id).map((row) => {
+      const content = renderRow(row.id);
+      return content == null ? null : <div key={row.id} data-setting-row={row.id} className="contents">{content}</div>;
+    });
 
   const blockHeading = (labelKey: LocaleKey) => (
     <h3 className="px-4 text-[13px] font-semibold uppercase tracking-[0.06em] text-ink-secondary">{t(labelKey)}</h3>
@@ -1269,14 +1275,6 @@ export function SettingsModal() {
                   <section key={id} data-settings-block={id} className="flex scroll-mt-2 flex-col gap-4">
                     {stacked && labelKey ? blockHeading(labelKey) : null}
                     {renderSection(id)}
-                    {/* Simple: the built-in browser is its own block after Local VM. */}
-                    {id === "computer" && (
-                      <div data-settings-block="browser" className="flex flex-col gap-4 pt-2">
-                        {blockHeading("settings.experimental.browser")}
-                        <BuiltInBrowserRow />
-                        <BrowserProfilesRow />
-                      </div>
-                    )}
                   </section>
                 );
               })

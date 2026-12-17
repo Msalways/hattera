@@ -504,6 +504,25 @@ describe("Settings → Engines → detection report", () => {
     expect(html).toContain("version check timed out after 30 seconds");
   });
 
+  it("lists every copy found with its version, says why the chosen one runs, and offers the other copy", () => {
+    const own = "/fixture/terminal-bin/opencode";
+    const app = "/fixture/data/tools/engines/opencode/uuid/bin/opencode";
+    const html = renderRow({ snapshot: { state: "available", version: "2.0.0" }, detection: { cli: "opencode", setByYou: false, chosen: own, why: "first-found", checkedAt: 1, places: [
+      { kind: "path", place: "/fixture/terminal-bin", label: "the app's PATH", result: "found", path: own, reason: null, version: "2.0.0" },
+      { kind: "app", place: "/fixture/data/tools/engines/opencode/uuid/bin", label: "installed by Hattera", result: "found", path: app, reason: `Found, but ${own} comes first.`, version: "0.9.0" },
+    ] } });
+    expect(html).toContain("· 2.0.0");
+    expect(html).toContain("· 0.9.0");
+    expect(html).toContain("Your own copy runs: it is the first one found.");
+    expect(html).toMatch(/data-detection-choose="app"[^>]*>Use Hattera's copy</);
+    const chosenApp = renderRow({ snapshot: { state: "available", version: "0.9.0" }, detection: { cli: "opencode", setByYou: false, chosen: app, why: "only-copy", checkedAt: 1, places: [
+      { kind: "app", place: "/fixture/data/tools/engines/opencode/uuid/bin", label: "installed by Hattera, chosen to run", result: "found", path: app, reason: null, version: "0.9.0" },
+      { kind: "path", place: "/fixture/terminal-bin", label: "the app's PATH", result: "found", path: own, reason: `Found, but ${app} comes first.` },
+    ] } });
+    expect(chosenApp).toContain("Hattera installed it because no other copy was found.");
+    expect(chosenApp).toMatch(/data-detection-choose="own"[^>]*>Use your own copy</);
+  });
+
   it("keeps the report folded away for an engine that works", () => {
     const html = renderRow({ snapshot: { state: "available", version: "1.0.0" }, detection: { ...report, chosen: "/fixture/opencode" } });
     expect(html).toContain("Where Hattera looked for opencode");
@@ -535,5 +554,87 @@ describe("Settings → Engines → available, no models", () => {
   it("says nothing of the kind while the engine lists models", () => {
     const html = renderCatalog({ state: "ok", reason: null, observedAt: 1, models: 1 }, [{ id: "fixture/one", label: "One" }]);
     expect(html).not.toContain("Available, no models");
+  });
+});
+
+describe("Add provider", () => {
+  it("offers Add provider apart from Add another account, and shows an own provider with its edit action", async () => {
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("navigator", { userAgent: "Linux" });
+    fixture.instances = [{
+      instanceId: "custom-1", driverKind: "openai-compat", displayName: "LAN box", access: "api",
+      accountProfile: { canAdd: false, isolated: true, removable: false },
+      customProvider: { kind: "chat-completions", displayName: "LAN box", url: "http://192.168.1.2:8080/v1", insecure: true, hasKey: false,
+        auth: { scheme: "none" }, headers: [], listModels: true, models: [] },
+      snapshot: { state: "unavailable", reason: "The server did not answer." },
+      models: { default: "", options: [] },
+    }];
+    const html = renderToStaticMarkup(createElement(EnginesSettings));
+    expect(html).toContain("data-add-provider");
+    expect(html).toContain('data-custom-provider="custom-1"');
+    expect(html).toContain("Edit provider");
+    expect(html).toContain("The server did not answer.");
+    expect(html).not.toContain("Add another account");
+  });
+
+  it("uploads an icon through the icon route's own checks, and keeps a saved upload unless the owner picks another", async () => {
+    const { initialState, inputOf, iconUpload, providerIconFromFile } = await import("./AddProvider");
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const file = (type: string, base64: string) => {
+      const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+      return { type, size: bytes.length, arrayBuffer: async () => bytes.buffer };
+    };
+    const decode = async () => ({ width: 1, height: 1 });
+    expect(await providerIconFromFile(file("image/png", png), decode)).toEqual({ kind: "custom", dataUrl: `data:image/png;base64,${png}` });
+    await expect(providerIconFromFile(file("image/gif", png), decode)).rejects.toThrow("Upload a PNG, JPEG, or WebP image.");
+    // A file that claims PNG but is not one fails the same check the route makes.
+    await expect(providerIconFromFile(file("image/png", "/9j/AA=="), decode)).rejects.toThrow(/complete PNG, JPEG, or WebP/);
+    await expect(providerIconFromFile({ type: "image/png", size: 200 * 1024, arrayBuffer: async () => new ArrayBuffer(0) }, decode)).rejects.toThrow("128 KB");
+    await expect(providerIconFromFile(file("image/png", png), async () => ({ width: 2048, height: 2048 }))).rejects.toThrow(/at most 1024/);
+
+    // A new upload is sent through the icon route after saving, never in the provider's own settings.
+    const base = { ...initialState("chat-completions"), displayName: "Mine", url: "https://x.test/v1" };
+    const uploaded = { ...base, icon: "custom" as const, upload: `data:image/png;base64,${png}` };
+    expect(inputOf(uploaded)).not.toHaveProperty("icon");
+    expect(iconUpload(uploaded)).toEqual({ kind: "custom", dataUrl: `data:image/png;base64,${png}` });
+    // A saved upload stays (no icon in the edit), a preset replaces it, and "No icon" removes it.
+    const saved = initialState("chat-completions", { kind: "chat-completions", displayName: "Mine", url: "https://x.test/v1", insecure: false, hasKey: false,
+      auth: { scheme: "none" }, headers: [], listModels: true, models: [] }, { kind: "custom", dataUrl: `data:image/png;base64,${png}` });
+    expect(saved.icon).toBe("custom");
+    expect(inputOf(saved)).not.toHaveProperty("icon");
+    expect(iconUpload(saved)).toBeNull();
+    expect(inputOf({ ...saved, icon: "azure" })).toMatchObject({ icon: { kind: "preset", preset: "azure" } });
+    expect(inputOf({ ...saved, icon: "" })).toMatchObject({ icon: null });
+  });
+
+  it("shows an output limit learned from the provider on its model, and one for a model with no row of its own", async () => {
+    vi.stubGlobal("window", {});
+    const { ProviderForm } = await import("./AddProvider");
+    const instance = {
+      instanceId: "custom-g", driverKind: "openai-compat", displayName: "Gateway", access: "api",
+      customProvider: { kind: "messages", displayName: "Gateway", url: "https://gw.example.test", insecure: false, hasKey: false,
+        auth: { scheme: "none" }, headers: [], listModels: true, models: [{ id: "small" }],
+        learned: [{ id: "small", maxOutputTokens: 4096, observedAt: 1 }, { id: "listed", maxOutputTokens: 8192, observedAt: 1 }] },
+      snapshot: { state: "available" }, models: { default: "small", options: [] },
+    } as unknown as InstanceInfo;
+    const html = renderToStaticMarkup(createElement(ProviderForm, { kind: "messages", instance, onDone: () => {} }));
+    expect(html).toContain('data-learned-output="small"');
+    expect(html).toContain("Longest answer 4096 tokens, learned from the provider");
+    expect(html).toContain('data-learned-output="listed"');
+    expect(html).toContain("Longest answer 8192 tokens, learned from the provider");
+  });
+
+  it("keeps a saved secret when an edit leaves it empty, and removes the key only when asked", async () => {
+    const { initialState, inputOf } = await import("./AddProvider");
+    const saved = initialState("chat-completions", { kind: "chat-completions", displayName: "Gateway", url: "https://gw.example.test/v1", insecure: false, hasKey: true,
+      auth: { scheme: "header", header: "api-key" }, headers: [{ name: "x-team", stored: true }], listModels: false,
+      models: [{ id: "m", contextWindow: 1000, maxOutputTokens: 64000, tools: false, price: { input: 1, output: 2 } }] });
+    expect(inputOf(saved)).toEqual({ kind: "chat-completions", displayName: "Gateway", icon: null, url: "https://gw.example.test/v1", allowInsecureHttp: false,
+      auth: { scheme: "header", header: "api-key" }, headers: [{ name: "x-team" }], listModels: false,
+      models: [{ id: "m", contextWindow: 1000, maxOutputTokens: 64000, tools: false, price: { input: 1, output: 2 } }] });
+    expect(inputOf({ ...saved, removeKey: true })).toMatchObject({ key: "" });
+    expect(inputOf({ ...saved, key: "new" })).toMatchObject({ key: "new" });
+    const agent = inputOf({ ...initialState("acp"), displayName: "Agent", command: "my-agent", args: "acp\n--flag", versionCommand: "my-agent", versionArgs: "--version" });
+    expect(agent).toEqual({ kind: "acp", displayName: "Agent", icon: null, command: "my-agent", args: ["acp", "--flag"], cwd: { mode: "thread" }, env: [], version: { command: "my-agent", args: ["--version"] } });
   });
 });

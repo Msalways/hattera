@@ -13,7 +13,14 @@ const gid = docker(["run", "--rm", "--tmpfs", "/data", "--entrypoint", "id", ima
 if (!/^\d+$/.test(uid) || uid === "0" || !/^\d+$/.test(gid)) throw new Error("Expected an image with a non-root app user");
 const live = process.argv.includes("--live-network");
 try {
-  docker(["run", "--detach", "--name", name, "--memory", "512m", "--tmpfs", `/data:rw,uid=${uid},gid=${gid},mode=700`, image]);
+  // A self-hosted server gives a bare loopback request only service trust
+  // (3e7fe970), and /api/private-network is an owner route. This throwaway
+  // container is the test's own server, so it opts into owner loopback trust
+  // as the docker.yml test containers do. A forwarded request is not loopback
+  // (server/request-auth.ts), so the remote refusal below is still checked.
+  // The server never reaches models.dev here: the bundled catalog is enough.
+  docker(["run", "--detach", "--name", name, "--memory", "512m", "-e", "OMB_LOOPBACK_TRUST=owner", "--tmpfs", `/data:rw,uid=${uid},gid=${gid},mode=700`,
+    "-e", "OMB_DISABLE_MODEL_CATALOG_FETCH=1", image]);
   const result = docker(["exec", "-i", name, "node", "--input-type=module"], { input: `
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';

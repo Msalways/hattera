@@ -1,13 +1,13 @@
-import { ArrowDown } from "lucide-react";
 import { type Bot } from "@/state/store";
 import { CallOverlay } from "./CallView";
-import { t } from "@/lib/i18n";
+import { JumpToLatest } from "./JumpToLatest";
 import { GlassBar, GlassScrollFrame } from "./GlassScrollFrame";
 import { TranscriptAnnouncer } from "./TranscriptAnnouncer";
 import { useChatViewController } from "./chat-view/useChatViewController";
 import { renderChatViewHeader, renderChatViewBanners } from "./chat-view/ChatViewHeader";
 import { renderChatViewTranscript } from "./chat-view/ChatViewTranscript";
 import { renderChatViewDock } from "./chat-view/ChatViewDock";
+import { usePanelToggleShortcut } from "./right-panel/RightPanel";
 
 export { NewConversationInstead } from "./chat-view/ChatStrips";
 export { ErrorRow, claudeUpdateTarget, FailedTurnRow } from "./chat-view/FailedRows";
@@ -15,6 +15,8 @@ export { ReplyAction, CopyButton, MessageBoundary } from "./chat-view/MessagePar
 
 export function ChatView({ bot: profile }: { bot: Bot }) {
   const s = useChatViewController(profile);
+  // ⌘\ shows or hides the right panel beside this chat (P1).
+  usePanelToggleShortcut();
   const { bot, composerDock, announcement, transcriptKey, following, jumpToLatest } = s;
 
   return (
@@ -43,16 +45,7 @@ export function ChatView({ bot: profile }: { bot: Bot }) {
       <TranscriptAnnouncer threadKey={transcriptKey} snapshot={announcement} />
 
       {/* Reading scrollback — one tap back to the end, streaming or not */}
-      {!following && (
-        <button
-          onClick={jumpToLatest}
-          aria-label={t("chat.jumpToLatestAria")}
-          className="animate-pop-in absolute left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-hairline/40 bg-raised px-3 py-1.5 text-[12.5px] text-ink shadow-lg hover:bg-raised-hover"
-          style={{ bottom: composerDock.height }}
-        >
-          <ArrowDown size={13} /> {t("chat.jumpToLatest")}
-        </button>
-      )}
+      {!following && <JumpToLatest onClick={jumpToLatest} dockHeight={composerDock.height} />}
 
       {/* Keyed by task: each conversation keeps its own draft and a failed
           request can restore the old task without spilling into the newly

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { setLocale } from "./i18n";
-import { buildTeamMapEdges, buildTeamMapSections, teamMapBotCount, teamMapLiveThread, teamMapStatus, type TeamMapSnapshot } from "./team-map";
+import { buildTeamMapEdges, buildTeamMapSections, teamMapBotCount, teamMapAction, teamMapCounts, teamMapLast, teamMapLiveThread, teamMapModel, teamMapStatusLabel, teamMapWhere, type TeamMapSnapshot } from "./team-map";
 
 const bots = [
   { id: "chief", name: "Atlas", section: "Work", chiefOfStaff: true, busy: true },
@@ -55,18 +55,13 @@ describe("team map projection", () => {
     ]);
   });
 
-  it("filters archived endpoints and explains live states", () => {
+  it("filters archived endpoints", () => {
     const snapshot: TeamMapSnapshot = {
       collaborations: [{ groupId: "old", botIds: ["chief", "archived"], lastAt: 10 }],
       queued: [],
       running: [],
     };
     expect(buildTeamMapEdges(bots, snapshot)).toEqual([]);
-    expect(teamMapStatus(bots[0])).toEqual({ label: "Working", tone: "success" });
-    expect(teamMapStatus({ id: "x", name: "X", activity: "waiting-on-you" })).toEqual({
-      label: "Waiting for you",
-      tone: "warning",
-    });
   });
 });
 
@@ -95,5 +90,50 @@ describe("the thread a team map card opens", () => {
   it("names no thread for an idle bot, so the card opens the bot as its row would", () => {
     expect(teamMapLiveThread({ tasks: [{ threadId: "a" }, { threadId: "b", activity: "idle" }] })).toBeUndefined();
     expect(teamMapLiveThread({})).toBeUndefined();
+  });
+});
+
+describe("live cards (UI-33)", () => {
+  it("words the status from the sidebar's ring", () => {
+    setLocale("en");
+    expect([teamMapStatusLabel("working"), teamMapStatusLabel("needs_you"), teamMapStatusLabel("failed"), teamMapStatusLabel(null)])
+      .toEqual(["Working", "Needs you", "Failed", "Idle"]);
+  });
+
+  it("counts working, need you and idle, and failed only when there is one", () => {
+    expect(teamMapCounts(["working", "working", "needs_you", "needs_you", "needs_you"])).toBe("2 working, 3 need you, 0 idle");
+    expect(teamMapCounts(["working", "failed", null])).toBe("1 working, 0 need you, 1 failed, 1 idle");
+  });
+
+  it("names the model that ran; with routing on and none reported, Auto, never the bot's old fixed model", () => {
+    const label = (id: string) => (id === "fixture-large" ? "Fixture Large" : id);
+    expect(teamMapModel({ actual: "fixture-large", routed: true, fixed: "fixture-small", label })).toEqual({ text: "Fixture Large", source: "actual" });
+    expect(teamMapModel({ actual: "fixture-other", routed: false, fixed: "fixture-small", label })).toEqual({ text: "fixture-other", source: "actual" });
+    expect(teamMapModel({ actual: null, routed: true, fixed: "fixture-large", label })).toEqual({ text: "Auto", source: "auto" });
+    expect(teamMapModel({ actual: undefined, routed: false, fixed: "fixture-large", label })).toEqual({ text: "Fixture Large", source: "fixed" });
+  });
+
+  it("says where: the room by name, else the bot's own thread", () => {
+    const bot = { tasks: [{ threadId: "t1", title: "Fix failing test" }] };
+    const rooms = [{ id: "r1", name: "Launch" }];
+    expect(teamMapWhere({ threadId: "rt", roomId: "r1" }, bot, rooms)).toBe("In Launch");
+    expect(teamMapWhere({ threadId: "t1" }, bot, rooms)).toBe("In Fix failing test");
+    expect(teamMapWhere(null, bot, rooms)).toBeNull();
+    expect(teamMapWhere({ threadId: "gone" }, bot, rooms)).toBeNull();
+  });
+
+  it("words the last result, and only how it ended for a teammate's stream", () => {
+    const ago = () => "2 min ago";
+    expect(teamMapLast({ ok: true, at: 1, text: "Found the cart bug\nmore detail" }, ago)).toBe("Last: Found the cart bug, 2 min ago");
+    expect(teamMapLast({ ok: false, at: 1 }, ago)).toBe("Last: Failed, 2 min ago");
+    expect(teamMapLast({ ok: true, at: 1 }, ago)).toBe("Last: Finished, 2 min ago");
+    expect(teamMapLast(null, ago)).toBeNull();
+  });
+
+  it("gives each state its one button", () => {
+    expect(teamMapAction("needs_you", "Pepper")).toBe("Answer Pepper");
+    expect(teamMapAction("working", "Scout")).toBe("Watch Scout");
+    expect(teamMapAction("failed", "Quill")).toBe("See what failed");
+    expect(teamMapAction(null, "Hazel")).toBe("Open Hazel");
   });
 });

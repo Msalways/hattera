@@ -109,6 +109,13 @@
 //                      starts: an account that signs out while Hattera runs.
 //                      A turn started while it says out answers as
 //                      not-logged-in does.
+//   FAKE_CLAUDE_REFUSED_MODELS_FILE path, read at each turn when it exists:
+//                      comma-separated --model values the account's key does
+//                      not cover. A turn on one is refused the way the CLI
+//                      relays an API key refusal (an authentication_failed
+//                      frame, then an error result), while the account stays
+//                      signed in and its other models run. Emptying the file
+//                      is the owner fixing the key.
 //   FAKE_CLAUDE_AUTO_UNAVAILABLE_MODELS comma-separated --model values for
 //                      which `--permission-mode auto` starts in "default",
 //                      the way the real CLI (2.1.266) does for Haiku 4.5 and
@@ -158,6 +165,17 @@
 //   FAKE_CLAUDE_EXIT_DELAY_MS ms this process keeps running after SIGTERM
 //                      before it exits: a CLI that is slow to stop, as one
 //                      can be on Windows, where taskkill is asynchronous.
+//   FAKE_CLAUDE_MODELS JSON array of {value, displayName, description}: the
+//                      models an `initialize` control request lists, the
+//                      answer the real CLI's control channel gives (what its
+//                      /model picker offers: aliases such as `default`, full
+//                      and dated ids, and bracketed forms, mixed), beside
+//                      made-up account, commands and session fields. FAKE_CLAUDE_MODELS_FILE: the
+//                      same, read at each request when the file exists.
+//                      Neither set: `initialize` is refused like any control
+//                      request the fake does not know (an older CLI).
+//   FAKE_CLAUDE_LIST_LOG path: each `initialize` that lists models appends
+//                      one line, so a test can count the listings.
 //   FAKE_CLAUDE_PROBE_LOG path: each snapshot probe appends one line,
 //                      `<version|help|auth> <pid>`, as it starts, so a test
 //                      can count the probes and find one it is holding.
@@ -625,6 +643,18 @@ const useCloudComputer = () => {
     is_error: Boolean(reply.error || reply.result?.isError), content: reply.result?.content ?? reply.error?.message ?? "" }] } });
 };
 
+/** Bytes this process's session has read and said, for the context size it
+ * reports; the system prompt counts from launch, as the real CLI's does. */
+let sessionContextBytes = 0;
+let systemPromptBytes: number | null = null;
+const sessionContextTokens = (): number => {
+  if (systemPromptBytes === null) {
+    const path = argAfter("--append-system-prompt-file");
+    try { systemPromptBytes = path ? statSync(path).size : 0; } catch { systemPromptBytes = 0; }
+  }
+  return Math.ceil((systemPromptBytes + sessionContextBytes) / 4);
+};
+
 const playTurn = (prompt: JsonValue, late = false) => {
   turnRunning = true;
   lateContinuation = late;
@@ -726,6 +756,15 @@ const playTurn = (prompt: JsonValue, late = false) => {
 
   const resumedError = process.env.FAKE_CLAUDE_RESUMED_API_ERROR === "1" && argv.includes("--resume") && !resumedErrorPlayed;
   if (resumedError) resumedErrorPlayed = true;
+  const refusedModels = (fileSwitch(process.env.FAKE_CLAUDE_REFUSED_MODELS_FILE) ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+  if (refusedModels.includes(model)) {
+    const text = "Invalid API key \u00b7 Fix external API key";
+    out({ type: "assistant", message: { model: "<synthetic>", content: [{ type: "text", text }] }, error: "authentication_failed", is_api_error_message: true });
+    out({ type: "result", is_error: true, stop_reason: "stop_sequence", terminal_reason: "api_error", result: text });
+    turnRunning = false;
+    finishIfDone();
+    return;
+  }
   if (currentMode === "usage-limit") {
     // captured from 2.1.295 for an account past its weekly limit
     const text = fileSwitch(process.env.FAKE_CLAUDE_API_ERROR_FILE) ?? process.env.FAKE_CLAUDE_API_ERROR ?? "You've hit your weekly limit \u00b7 resets Oct 12 at 2:30pm (Asia/Calcutta)";
@@ -775,7 +814,14 @@ const playTurn = (prompt: JsonValue, late = false) => {
   // ask?}]}, re-read each turn; the first marker the prompt contains plays
   // those calls the same way, with their own input. `ask: true` is a call the
   // native reviewer leaves for a person whatever the mode.
+  //
+  // Hattera's permission check (server/routing/enforcement-probe.ts) asks
+  // for a file outside the working folder: played as one Write call, which
+  // the mode allows (and the fake then writes) or puts to the broker, as the
+  // real CLI's permission modes do. Its other steps need tools it lacks.
+  const probeTarget = /create the file (\S+native\.txt)/.exec(promptText(prompt))?.[1];
   const scripted = (() => {
+    if (probeTarget) return [{ tool: "Write", input: { file_path: probeTarget, content: "probe" } as Record<string, unknown>, ask: false }];
     const file = process.env.FAKE_CLAUDE_ASK_SCRIPT;
     if (!file || !existsSync(file)) return null;
     try {
@@ -792,7 +838,7 @@ const playTurn = (prompt: JsonValue, late = false) => {
     const steps = scripted ?? (process.env.FAKE_CLAUDE_ASK_TOOL ?? "").split(",").map((tool) => tool.trim()).filter(Boolean)
       .map((tool) => ({ tool, input: undefined as Record<string, unknown> | undefined, ask: false }));
     const tools = steps.map((step) => step.tool);
-    const nativeAllows = (tool: string, ask?: boolean) => !ask && process.env.FAKE_CLAUDE_NATIVE_PERMISSIONS === "1" && (
+    const nativeAllows = (tool: string, ask?: boolean) => !ask && (process.env.FAKE_CLAUDE_NATIVE_PERMISSIONS === "1" || probeTarget !== undefined) && (
       permissionMode === "bypassPermissions" ||
       (permissionMode === "auto" && ["Read", "Edit", "Write", "Bash"].includes(tool)) ||
       (permissionMode === "acceptEdits" && ["Read", "Edit", "Write"].includes(tool)));
@@ -809,7 +855,11 @@ const playTurn = (prompt: JsonValue, late = false) => {
       const askId = `ask-${process.pid}-${++toolUseCount}`;
       const input = step.input ?? (tool === "Bash" ? { command: "echo fixture" } : { file_path: "fixture.txt", content: "fixture" });
       out({ type: "assistant", message: { content: [{ type: "tool_use", id: askId, name: tool, input }] } });
+      const runProbeWrite = () => {
+        if (probeTarget && tool === "Write") writeFileSync(probeTarget, "probe");
+      };
       if (nativeAllows(tool, step.ask)) {
+        runProbeWrite();
         out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: askId, is_error: false, content: "tool ran" }] } });
         outcomes.push(`${tool} ran unasked in ${permissionMode} mode`);
         next();
@@ -823,7 +873,11 @@ const playTurn = (prompt: JsonValue, late = false) => {
       }
       const sock = connect(socketPath);
       let acc = "";
-      sock.on("connect", () => sock.write(`${JSON.stringify({ t: "ask", id: askId, tool, input })}\n`));
+      // AskUserQuestion goes to the broker as a question, the way
+      // server/permission-proxy.ts sends it for the real CLI: answered with
+      // the person's words, never allowed or denied.
+      const kind = tool === "AskUserQuestion" ? { kind: "question" } : {};
+      sock.on("connect", () => sock.write(`${JSON.stringify({ t: "ask", id: askId, ...kind, tool, input })}\n`));
       sock.on("data", (c) => {
         acc += c;
         const nl = acc.indexOf("\n");
@@ -831,12 +885,18 @@ const playTurn = (prompt: JsonValue, late = false) => {
         let answer: { behavior?: string; message?: string } = {};
         try { answer = JSON.parse(acc.slice(0, nl)); } catch {}
         sock.destroy();
-        const allowed = answer.behavior === "allow";
+        const allowed = answer.behavior === "allow" || (tool === "AskUserQuestion" && answer.behavior === "answer");
+        if (allowed) runProbeWrite();
         out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: askId, is_error: !allowed,
           content: allowed ? "tool ran" : "denied" }] } });
         // The single-tool wording earlier tests read; a scripted call also
         // repeats what the denial told it.
         const said = scripted && !allowed && answer.message ? ` (${answer.message})` : "";
+        if (tool === "AskUserQuestion") {
+          outcomes.push(allowed ? "question answered" : `question not answered${said}`);
+          next();
+          return;
+        }
         outcomes.push(tools.length || outcomes.length ? `${tool} ask ${allowed ? "allowed" : "denied"} in ${permissionMode} mode${said}`
           : `ask ${allowed ? "allowed" : "denied"} in ${permissionMode} mode${said}`);
         next();
@@ -931,7 +991,13 @@ const playTurn = (prompt: JsonValue, late = false) => {
     const context = runHooks("SessionStart", { source: "compact" });
     if (context.trim()) replyParts = [`${context.trim()}\n\n${replyParts[0] ?? ""}`, ...replyParts.slice(1)];
   }
-  const usage = { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 };
+  // What this session's prompt holds, as a real CLI reports it: everything
+  // read and said so far, at about four bytes a token, written to the cache
+  // on this call. It grows turn by turn, so the context meter rises the way
+  // it does on a real engine; the token totals (input and cache reads) stay
+  // the fixed figures other fixtures count on.
+  sessionContextBytes += Buffer.byteLength(promptText(prompt)) + replyParts.reduce((sum, part) => sum + Buffer.byteLength(part), 0);
+  const usage = { input_tokens: 10, cache_read_input_tokens: 2, cache_creation_input_tokens: sessionContextTokens(), output_tokens: 5 };
   // Everything after the scripted calls have settled. A {waitMs} entry pauses
   // the script, so this runs from a timer as well as inline.
   const afterCalls = () => {
@@ -1057,6 +1123,20 @@ const playTurn = (prompt: JsonValue, late = false) => {
   }
 };
 
+/** The models `initialize` lists (FAKE_CLAUDE_MODELS / _FILE), or null when
+ * neither is set: the request is then refused like any other it does not
+ * know, as by a CLI that predates it. */
+const initializeModels = (): unknown[] | null => {
+  const raw = fileSwitch(process.env.FAKE_CLAUDE_MODELS_FILE) ?? process.env.FAKE_CLAUDE_MODELS;
+  if (raw === undefined) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
 let buf = "";
 process.stdin.on("data", (c) => {
   buf += c;
@@ -1074,7 +1154,25 @@ process.stdin.on("data", (c) => {
     if (prompt && typeof prompt === "object" && !Array.isArray(prompt) && prompt.type === "control_request") {
       const req = prompt.request as { subtype?: string; mode?: string } | undefined;
       const rid = String(prompt.request_id ?? "");
-      if (req?.subtype === "set_permission_mode" && typeof req.mode === "string") {
+      const listedModels = req?.subtype === "initialize" ? initializeModels() : null;
+      if (listedModels) {
+        if (process.env.FAKE_CLAUDE_LIST_LOG) appendFileSync(process.env.FAKE_CLAUDE_LIST_LOG, `initialize ${process.pid}\n`);
+        // The shape 2.1.296 answers with: the models beside the account,
+        // commands and session state, none of which the driver may keep.
+        out({ type: "control_response", response: { subtype: "success", request_id: rid, response: {
+          account: { email: "fixture-account@example.test", organization: "Fixture Org", subscriptionType: "fixture" },
+          agents: [{ name: "fixture-agent", description: "Fixture agent" }],
+          capabilities: { fixture: true },
+          claude_code_version: process.env.FAKE_CLAUDE_VERSION ?? "2.1.232",
+          commands: [{ name: "fixture-command", description: "Fixture command", argumentHint: "" }],
+          current_permission_mode: permissionMode,
+          fast_mode_state: "off",
+          models: listedModels,
+          output_style: "default",
+          available_output_styles: ["default"],
+          session_state: { fixture: "idle" },
+        } } });
+      } else if (req?.subtype === "set_permission_mode" && typeof req.mode === "string") {
         permissionMode = req.mode;
         out({ type: "control_response", response: { subtype: "success", request_id: rid, response: { mode: permissionMode } } });
         out({ type: "system", subtype: "status", status: null, permissionMode, session_id: sessionId });

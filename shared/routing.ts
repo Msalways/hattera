@@ -45,10 +45,20 @@ export interface EngineCapability {
   variants: boolean | null;
   toolScopeSupport: "native-and-mcp" | "mcp" | null;
   approvalModes: ApprovalMode[] | null;
+  /** The engine enforces permissions per call (Q11, P2-23): its stored
+   * permission check passed, or the owner vouched for it (EngineEnforcement).
+   * False when the check failed or the owner said no; null while it is
+   * unchecked or the check could not finish, which routing never reads as
+   * yes. */
+  perCallEnforcement: boolean | null;
   images: boolean | null;
   /** Context window of the catalog's default model, when the catalog knows it. */
   contextWindow: number | null;
   agentsMcp: boolean | null;
+  /** What the engine's one-shot text call can do (K-04): `any-model` runs
+   * any model of its catalog by id. Null when the driver declares no
+   * one-shot call; a role that needs one excludes it as `no-one-shot`. */
+  oneShot: OneShotSupport | null;
   place: EnginePlace;
   /** Facts that rest on a schema rather than a seen run; empty otherwise. */
   provenance: Partial<Record<CapabilityFact, FactProvenance>>;
@@ -56,6 +66,10 @@ export interface EngineCapability {
    * available engine whose catalog has no models is excluded as `no-models`. */
   catalog?: CatalogState | null;
 }
+
+/** What a driver's one-shot text call can do, as it declares it (K-04). */
+export const ONE_SHOT_SUPPORT = ["any-model"] as const;
+export type OneShotSupport = (typeof ONE_SHOT_SUPPORT)[number];
 
 /** The facts that can carry a provenance. */
 export type CapabilityFact = Exclude<keyof EngineCapability, "instanceId" | "driverKind" | "state" | "reason" | "place" | "provenance" | "catalog">;
@@ -65,27 +79,109 @@ export interface EngineCapabilitiesResponse {
   engines: EngineCapability[];
 }
 
-/** What running a model costs, as an engine's catalog reports it: nothing,
- * a subscription's quota, or metered per token (with the price when the
- * catalog gives one, in US dollars per million tokens). */
-export interface ModelPrice {
-  basis: "free" | "subscription" | "metered";
-  usdPerMTok?: { input: number; output: number };
-}
+/** Where a model fact came from (model-facts rule 1): the engine's own
+ * catalog or API said it (`provider-listed`), a real run showed it
+ * (`observed`), Hattera's own check showed it (`probed`), or the owner set
+ * it (`owner`). Nothing is inferred from a model's name or id. */
+export const FACT_SOURCES = ["provider-listed", "observed", "probed", "owner"] as const;
+export type FactSource = (typeof FACT_SOURCES)[number];
+/** A fact nobody stated has the source `unknown`. So does a stored fact
+ * written before facts carried a source: it is read back as it was, never
+ * as a trusted one. */
+export type FactSourceOrUnknown = FactSource | "unknown";
 
-const PRICE_BASES: readonly ModelPrice["basis"][] = ["free", "subscription", "metered"];
+const isFactSource = (value: unknown): value is FactSource => FACT_SOURCES.includes(value as FactSource);
 
-/** A stored or reported price, or null when it is not one. */
-export function modelPriceOf(value: unknown): ModelPrice | null {
-  if (!value || typeof value !== "object") return null;
-  const raw = value as { basis?: unknown; usdPerMTok?: unknown };
-  if (!PRICE_BASES.includes(raw.basis as ModelPrice["basis"])) return null;
-  const basis = raw.basis as ModelPrice["basis"];
+/** What running a model costs, with where that came from: nothing, a
+ * subscription's quota, or metered per token (with the price when the source
+ * gives one, in US dollars per million tokens). `unknown` when nobody said.
+ * Price only orders candidates; it never grants sign-in, pool membership or
+ * writing. */
+export type ModelPrice =
+  | {
+    basis: "free" | "subscription" | "metered";
+    usdPerMTok?: { input: number; output: number };
+    source: FactSourceOrUnknown;
+    /** When the source last said so (epoch ms), when it dates its data:
+     * a provider's catalog file carries the time it was fetched. A dated
+     * `free` older than FREE_PRICE_MAX_AGE_MS reads as unknown. */
+    asOf?: number;
+  }
+  | { basis: "unknown"; source: "unknown" };
+export type ModelPriceBasis = ModelPrice["basis"];
+export const UNKNOWN_PRICE: ModelPrice = Object.freeze({ basis: "unknown", source: "unknown" }) as ModelPrice;
+
+const PRICE_BASES: readonly ModelPriceBasis[] = ["free", "subscription", "metered"];
+
+/** How long a dated `free` stays free: 24 hours. Providers offer a model
+ * free for a while (a beta) and then charge for it or drop it, and their
+ * catalogs say so on their next refresh. 24 hours is Hattera's own
+ * models.dev freshness window (CATALOG_MAX_AGE_MS): it allows for a day
+ * offline while an expired beta cannot keep counting as free on old data.
+ * Where Hattera fetches models.dev itself it does so about every 12 hours
+ * (server/model-catalog/refresher.ts), so a model still listed free stays
+ * free between refreshes.
+ * How often a provider's own catalog file is refreshed is that provider's
+ * business (for OpenCode, see server/drivers/acp/opencode-listed-prices.ts);
+ * data it has not refreshed in a day simply stops counting as free. Only `free` expires: it is the one basis that admits a model to
+ * free-first routing and to owner rules on price alone, so it is the one
+ * whose staleness can bill. */
+export const FREE_PRICE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** A stored or reported price, read strictly: a known basis keeps its
+ * source only when the source is one of FACT_SOURCES, so a record from
+ * before sources (or with a source nobody defined) reads as `unknown`
+ * sourced. A `free` whose source dated it more than FREE_PRICE_MAX_AGE_MS
+ * before `now` (or that far ahead of it) reads as UNKNOWN_PRICE: the provider has
+ * not said it lately. Anything that is not a price at all reads as
+ * UNKNOWN_PRICE. */
+export function modelPriceOf(value: unknown, now: number = Date.now()): ModelPrice {
+  if (!value || typeof value !== "object") return UNKNOWN_PRICE;
+  const raw = value as { basis?: unknown; usdPerMTok?: unknown; source?: unknown; asOf?: unknown };
+  if (!PRICE_BASES.includes(raw.basis as ModelPriceBasis)) return UNKNOWN_PRICE;
+  const basis = raw.basis as Exclude<ModelPriceBasis, "unknown">;
+  const source: FactSourceOrUnknown = isFactSource(raw.source) ? raw.source : "unknown";
+  const asOf = typeof raw.asOf === "number" && Number.isFinite(raw.asOf) ? raw.asOf : undefined;
+  if (basis === "free" && asOf !== undefined && (now - asOf > FREE_PRICE_MAX_AGE_MS || asOf - now > FREE_PRICE_MAX_AGE_MS)) return UNKNOWN_PRICE;
   const vector = raw.usdPerMTok as { input?: unknown; output?: unknown } | undefined;
   const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
-  return vector && finite(vector.input) && finite(vector.output)
-    ? { basis, usdPerMTok: { input: vector.input, output: vector.output } }
-    : { basis };
+  return {
+    basis,
+    ...(vector && finite(vector.input) && finite(vector.output) ? { usdPerMTok: { input: vector.input, output: vector.output } } : {}),
+    source,
+    ...(asOf !== undefined ? { asOf } : {}),
+  };
+}
+
+/** A yes or no about one model (it calls tools, it reads images), with
+ * where that came from. Absent when nobody said. */
+export interface ModelCapabilityFact {
+  value: boolean;
+  source: FactSource;
+}
+
+/** Whether one model can run without a sign-in, per model and from
+ * evidence (model-facts rule 3): `none` runs with no key or sign-in at all
+ * (the provider said so, or a run succeeded with no credential); `present`
+ * needs one and the engine has it; `missing` needs one the engine does not
+ * have (a run or Hattera's sign-in check failed on sign-in), so it waits as
+ * `needs-auth` until a run or a sign-in check gets through on it; `unknown`
+ * when nothing says. An engine whose own sign-in covers
+ * every model reports no per-model fact: its state says it. */
+export type ModelAuthValue = "none" | "present" | "missing" | "unknown";
+export type ModelAuth =
+  | { value: "none" | "present" | "missing"; source: FactSourceOrUnknown }
+  | { value: "unknown"; source: "unknown" };
+export const MODEL_AUTH: readonly ModelAuthValue[] = ["none", "present", "missing", "unknown"];
+export const UNKNOWN_AUTH: ModelAuth = Object.freeze({ value: "unknown", source: "unknown" }) as ModelAuth;
+
+/** A stored or reported auth fact, read strictly. The bare string form
+ * stored before facts carried a source reads as that value with source
+ * `unknown`; anything else that is not an auth fact reads as UNKNOWN_AUTH. */
+export function modelAuthOf(value: unknown): ModelAuth {
+  const raw = typeof value === "string" ? { value, source: undefined } : value && typeof value === "object" ? value as { value?: unknown; source?: unknown } : null;
+  if (!raw || raw.value === "unknown" || !MODEL_AUTH.includes(raw.value as ModelAuthValue)) return UNKNOWN_AUTH;
+  return { value: raw.value as Exclude<ModelAuthValue, "unknown">, source: isFactSource(raw.source) ? raw.source : "unknown" };
 }
 
 // ── Model pool (P1-05) ─────────────────────────────────────────────────
@@ -94,7 +190,10 @@ export function modelPriceOf(value: unknown): ModelPrice | null {
  * price at all (a guess the owner should check). `owner` once they set it. */
 export type PoolTierBasis = "free" | "price" | "no_price" | "owner";
 export type PoolTierSource = "suggested" | "owner";
-export type PoolEntryStatus = "in_pool" | "removed_by_owner";
+/** `offered`: the engine offers the model, but it is not in the pool until
+ * the owner admits it, by hand or through an admission rule they wrote.
+ * Price never admits a model on its own. */
+export type PoolEntryStatus = "in_pool" | "offered" | "removed_by_owner";
 export type PoolAddedReason = "seed" | "catalog_new" | "migration";
 /** Who set an entry's vendor: the engine's catalog (refreshed on every
  * sync), or the owner (kept until the owner hands it back). */
@@ -114,7 +213,9 @@ export interface PoolEntry extends PoolKey {
    * verifier diversity then do not apply to the entry. Data, never ranked. */
   vendor: string | null;
   vendorSource: PoolVendorSource;
-  tier: string;
+  /** Null only for a model not in the pool whose price nobody reports: it
+   * gets a tier when the owner admits it. */
+  tier: string | null;
   tierSource: PoolTierSource;
   tierBasis: PoolTierBasis;
   /** A suggestion the owner has not confirmed yet. */
@@ -129,6 +230,127 @@ export interface PoolEntry extends PoolKey {
   available: boolean;
   /** Why not, when it is not available. */
   unavailableReason: string | null;
+  /** Whether this model needs a key or sign-in (ModelAuth), with its
+   * source; null when the catalog no longer lists it. */
+  auth: ModelAuth | null;
+  /** What runs and Hattera's sign-in checks showed of it, for the pool
+   * page. Absent where nothing reads it (the router's own view), and when
+   * `auth` is null. */
+  authEvidence?: ModelAuthEvidence;
+  /** The owner's admission rule that put the entry in the pool; null when
+   * the owner admitted it by hand (or before rules were recorded). While
+   * that rule exists, the entry goes back to `offered` once the rule no
+   * longer matches the model. */
+  admittedByRule: string | null;
+  /** An entry the owner admitted by hand whose price left free: what it
+   * became and when, until the owner acts on the entry (tier or status) or
+   * it is listed free again. Null when nothing changed. */
+  priceChange: PoolPriceChange | null;
+  /** The entry's id now runs another model, by what its engine says it runs
+   * (an alias moved on an update): what it ran and runs now, and when. Set
+   * on an entry in the pool, or one a rule admitted and the change sent back
+   * to offered, until the owner acts on the entry. Null when nothing
+   * changed. */
+  modelChange: PoolModelChange | null;
+}
+
+/** What an entry's id ran and runs now, in its engine's own words. */
+export interface PoolModelChange {
+  from: string;
+  to: string;
+  at: number;
+}
+
+/** What a price that was free became: another basis, `unknown` (nobody
+ * lists it free any more, or the listing is too old), or `gone` (its
+ * catalog no longer offers the model). */
+export interface PoolPriceChange {
+  from: "free";
+  to: "metered" | "subscription" | "unknown" | "gone";
+  at: number;
+}
+
+// ── Sign-in checks (model facts, rule 3) ──
+
+/** What one sign-in check of a model showed: the engine answered on it
+ * (`signed-in`), refused it for a missing or bad key or sign-in
+ * (`refused`), or the check could not tell (`error`: the turn failed for
+ * another reason, did not start, or ran out of time). Only the first two
+ * change the model's sign-in fact. */
+export type AuthCheckOutcome = "signed-in" | "refused" | "error";
+export const AUTH_CHECK_OUTCOMES = ["signed-in", "refused", "error"] as const satisfies readonly AuthCheckOutcome[];
+
+export interface ModelAuthCheck {
+  outcome: AuthCheckOutcome;
+  detail: string;
+  checkedAt: number;
+  /** Hattera ran it on its own (the engine's credentials may have changed),
+   * not the owner from the pool page. */
+  automatic: boolean;
+}
+
+export interface ModelAuthEvidence {
+  /** When a run or a check last refused the model's sign-in, while that is
+   * the latest word on it; null otherwise. */
+  refusedAt: number | null;
+  /** The last sign-in check of the model, whatever it showed. */
+  lastCheck: ModelAuthCheck | null;
+  /** A check of the model is queued or running. */
+  checking: boolean;
+}
+
+/** POST /api/routing/pool/auth-check: check one model's sign-in now. The
+ * variant does not matter (sign-in is per model) and is accepted so a pool
+ * key can be sent as it is. */
+export interface AuthCheckRequest {
+  instanceId: string;
+  model: string;
+  variant?: string;
+}
+
+export interface AuthCheckResponse {
+  check: ModelAuthCheck;
+  /** The pool after the check, with the model's sign-in fact as it now reads. */
+  pool: PoolResponse;
+}
+
+/** Where a price fact came from, as the pool's admission rules name it: one
+ * of the model-fact sources (FactSource). A price whose source is unknown
+ * never matches a rule that names a price fact. The catalog carries it as
+ * the price's `source`; the pool reads it there. */
+export type PoolRulePriceSource = FactSource;
+export const POOL_RULE_PRICE_SOURCES: readonly PoolRulePriceSource[] = FACT_SOURCES;
+/** The price bases and sign-in values a rule can name. A price nobody
+ * stated never matches a rule that names a basis or a source, except a rule
+ * that names `unknown` itself: the owner's opt-in to admit a named engine's
+ * unpriced models (their own provider, say). Such a rule names no source. */
+export type PoolRulePriceBasis = ModelPriceBasis;
+export const POOL_RULE_PRICE_BASES: readonly PoolRulePriceBasis[] = ["free", "subscription", "metered", "unknown"];
+export type PoolRuleAuth = Exclude<ModelAuthValue, "unknown">;
+export const POOL_RULE_AUTH: readonly PoolRuleAuth[] = ["none", "present", "missing"];
+
+/** An owner's admission rule: a model one engine instance offers joins the
+ * pool on its own, at `tier`, when every fact the rule names matches what
+ * the engine's catalog says now. A null fact matches anything; a fact the
+ * catalog does not report never matches a rule that names it. Rules match
+ * generic facts only, never a model's id or a provider's name. */
+export interface PoolAdmissionRule {
+  id: string;
+  instanceId: string;
+  priceBasis: PoolRulePriceBasis | null;
+  priceSource: PoolRulePriceSource | null;
+  auth: PoolRuleAuth | null;
+  tier: string;
+  createdAt: number;
+}
+
+/** A rule as the owner writes it; absent facts match anything. */
+export interface PoolAdmissionRuleInput {
+  instanceId: string;
+  priceBasis?: PoolRulePriceBasis | null;
+  priceSource?: PoolRulePriceSource | null;
+  auth?: PoolRuleAuth | null;
+  tier: string;
 }
 
 /** GET /api/routing/pool */
@@ -136,6 +358,21 @@ export interface PoolResponse {
   version: number;
   tiers: string[];
   entries: PoolEntry[];
+  /** The owner's target share (0 to 1) of delegated runs on the highest
+   * tier, or null when none is set. Shown against the current share in the
+   * routing report; nothing recalibrates routing from it yet. Absent only
+   * in records built without the store. */
+  premiumTargetShare?: number | null;
+  /** How many candidates the lead reads in route_preview (top N by rank).
+   * Absent only in records built without the store (12 then). */
+  leadListCap?: number;
+  /** The owner's admission rules, oldest first. Absent only in records
+   * built without the store. */
+  rules?: PoolAdmissionRule[];
+  /** False when the owner turned automatic sign-in checks off
+   * (features.authAutoCheck): blocked models are checked only on demand.
+   * Absent where nothing reads it. */
+  authAutoCheck?: boolean;
 }
 
 /** PATCH /api/routing/pool: owner edits. Each entry change names its key.
@@ -143,7 +380,22 @@ export interface PoolResponse {
  * to the engine's catalog. */
 export interface PoolPatch {
   tiers?: string[];
-  entries?: Array<Partial<Pick<PoolKey, "variant">> & Pick<PoolKey, "instanceId" | "model"> & { tier?: string; status?: PoolEntryStatus; vendor?: string | null }>;
+  /** `status: in_pool` admits an offered entry (or restores a removed one);
+   * one with no tier needs `tier` in the same edit. */
+  entries?: Array<Partial<Pick<PoolKey, "variant">> & Pick<PoolKey, "instanceId" | "model"> & { tier?: string; status?: Exclude<PoolEntryStatus, "offered">; vendor?: string | null }>;
+  /** Admit every offered entry of one engine instance; those with no tier
+   * take `tier`, which is then required. `remember` also stores an
+   * admission rule for the same engine at `tier` (then required), matching
+   * the facts it names, so later models that match join on their own. */
+  admitAll?: { instanceId: string; tier?: string; remember?: Omit<PoolAdmissionRuleInput, "instanceId" | "tier"> };
+  /** Add admission rules (one with the same engine and facts as a stored
+   * rule replaces its tier) and remove rules by id. Removing a rule never
+   * takes a model out of the pool. */
+  rules?: { add?: PoolAdmissionRuleInput[]; remove?: string[] };
+  /** The target share of premium runs, 0 to 1; null clears it. */
+  premiumTargetShare?: number | null;
+  /** How many candidates the lead reads, 1 to 50. */
+  leadListCap?: number;
 }
 
 // ── Roles, tiers and the lead's selection (P1-11) ──────────────────────
@@ -166,13 +418,46 @@ export interface RoleRequirements {
   images?: boolean;
   minContext?: number;
   toolScope?: "native-and-mcp" | "mcp";
+  /** The role's work is one tool-free text call with no session (K-04, the
+   * knowledge role): an entry whose engine cannot make that call on its
+   * model is excluded as `no-one-shot`. */
+  oneShot?: boolean;
 }
 
 /** The routing part of a role (phase 1): tiers, never a model. Tiers are the
  * pool's own labels. */
+/** What a role's runs do to code (P2-23; versioned by P2-16): `writer`
+ * changes it, `reader` only reads it, `none` does no code work. A writer run
+ * goes only to an engine with per-call enforcement. */
+export const WRITER_CLASSES = ["writer", "reader", "none"] as const;
+export type WriterClass = (typeof WRITER_CLASSES)[number];
+
+/** The result shapes a role's runs may return (P2-16). Phase 2 has one:
+ * the shape `submit_result` takes. */
+export const OUTPUT_SCHEMAS = ["submit_result"] as const;
+export type OutputSchema = (typeof OUTPUT_SCHEMAS)[number];
+
+/** One version of a role's definition (P2-16). Versions are append-only;
+ * the current one is the highest, and a run records the version it started
+ * with, so an edit applies from the next run. */
+export interface RoleDefinitionVersion {
+  roleId: string;
+  version: number;
+  writerClass: WriterClass;
+  mayDelegate: boolean;
+  outputSchema: OutputSchema;
+  createdAt: number;
+  createdBy: "seed" | "owner";
+}
+
 export interface RolePolicy {
   roleId: string;
   defaultTier: string;
+  /** The current definition's version and fields (P2-16). */
+  version: number;
+  writerClass: WriterClass;
+  mayDelegate: boolean;
+  outputSchema: OutputSchema;
   /** Tiers the role may run on, cheapest first; includes the default. */
   allowedTiers: string[];
   /** Tiers allowed only for a run whose brief is marked high-risk. */
@@ -219,11 +504,22 @@ export interface RolesResponse {
 export interface RolePatch {
   roleId: string;
   defaultTier?: string;
+  /** A change of any of these three writes a new definition version. */
+  writerClass?: WriterClass;
+  mayDelegate?: boolean;
+  outputSchema?: OutputSchema;
   allowedTiers?: string[];
   highRiskTiers?: string[];
   diversity?: DiversityRule[];
   required?: RoleRequirements;
   bots?: string[];
+}
+
+/** GET /api/routing/roles/:roleId/versions: every definition version,
+ * oldest first. */
+export interface RoleVersionsResponse {
+  roleId: string;
+  versions: RoleDefinitionVersion[];
 }
 
 /** PATCH /api/routing/roles: owner edits only. */
@@ -234,9 +530,12 @@ export interface RolesPatch {
 
 // ── Runs, read by the owner (phase 1 follow-up for P1-20) ──────────────
 
-export type RunKindView = "delegation" | "room_turn" | "lead_turn";
-export type RunStatusView = "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "interrupted";
-export const RUN_STATUSES: readonly RunStatusView[] = ["queued", "running", "waiting", "succeeded", "failed", "cancelled", "interrupted"];
+export type RunKindView = "delegation" | "room_turn" | "lead_turn" | "migration" | "onboard" | "knowledge" | "integration";
+export type RunStatusView = "queued" | "running" | "waiting" | "suspended" | "paused_by_human" | "succeeded" | "completed_with_held" | "failed" | "cancelled" | "interrupted";
+export const RUN_STATUSES: readonly RunStatusView[] = ["queued", "running", "waiting", "suspended", "paused_by_human", "succeeded", "completed_with_held", "failed", "cancelled", "interrupted"];
+/** What a waiting run waits on (server/routing/runs.ts WaitKind). */
+export type RunWaitKindView = "decision" | "quota" | "budget" | "schedule" | "lease" | "child" | "storage";
+export const RUN_WAIT_KINDS: readonly RunWaitKindView[] = ["decision", "quota", "budget", "schedule", "lease", "child", "storage"];
 export type RunSelectionSource = "lead" | "router_top" | "owner_override" | "bot_default" | "recovery";
 /** Where the actual model came from; `unknown` when the engine did not say,
  * never a copy of the requested one. */
@@ -263,7 +562,11 @@ export interface RunView {
   /** The reason given for the pick, or for the run; null when none was. */
   routeReason: string | null;
   status: RunStatusView;
+  /** Only on a waiting run. */
+  waitKind: RunWaitKindView | null;
   failureClass: string | null;
+  /** The run's worker submitted its result (P2-11), kept on the run. */
+  resultReady: boolean;
   /** Summed from the usage rows booked to the run; null when none were. */
   tokens: { input: number; output: number } | null;
   createdAt: number;
@@ -282,7 +585,9 @@ export type SpineOperation =
   | "session-started" | "usage-fields" | "owns-thread" | "selects-turn" | "delegated-run" | "run-starting"
   | "run-tokens" | "run-settle" | "handoff-ended" | "turn-error" | "room-plan" | "room-run-start"
   | "room-run-end" | "running-sessions" | "room-run-selection" | "room-usage-selection" | "lead-turn"
-  | "session-model" | "session-models-read" | "session-model-set" | "model-change";
+  | "session-model" | "session-models-read" | "session-model-set" | "session-model-release" | "model-change"
+  | "run-tool-call" | "process-register" | "process-facts" | "process-exit" | "reconcile-queued" | "cancel-run" | "cancel-request" | "after-wake"
+  | "run-lease" | "folder-workspace";
 
 /** Why hattera.db could not be opened (server/hdb/migrate.ts HdbOpenError),
  * or null for any other start failure (an unwritable data folder, say). */
@@ -467,6 +772,130 @@ export interface ReportRoomTurns extends RoomTurnPromptCounts {
   reuse: ReportPrefixReuse;
 }
 
+// ── Durability and workspaces (P2-25) ──────────────────────────────────
+
+/** Durations in milliseconds, by nearest rank (as ReportBytes), and the
+ * longest. */
+export interface ReportDurations {
+  median: number;
+  p90: number;
+  max: number;
+}
+
+/** What the durability figures cannot see, named so the owner reads the
+ * numbers with them:
+ * - `lease-wait-in-memory`: a run waiting for a workspace lease keeps its
+ *   held-back turn in memory, so a restart interrupts it (counted under
+ *   interrupted runs) instead of resuming it.
+ * - `terminal-history-in-memory`: the workspace terminal's history is not
+ *   in hattera.db.
+ * - `chat-worktrees-no-lease`: a chat's own worktree has no run and takes no
+ *   lease; its writes never show as lease waits.
+ * - `workspace-state-not-history`: hattera.db keeps a workspace's current
+ *   state, not its past ones; workspace figures are where the workspaces
+ *   created in the window stand now. */
+export const REPORT_DURABILITY_GAPS = ["lease-wait-in-memory", "terminal-history-in-memory", "chat-worktrees-no-lease", "workspace-state-not-history"] as const;
+export type ReportDurabilityGap = (typeof REPORT_DURABILITY_GAPS)[number];
+
+export interface ReportChecks {
+  /** run_checks commands run (evidence rows). */
+  runs: number;
+  /** Exit code 0 and not timed out. */
+  passed: number;
+  /** passed / runs; null when none ran. */
+  rate: number | null;
+}
+
+/** Phase 2's durability and workspace figures over the report's window
+ * (P2-25), read from hattera.db only. */
+export interface ReportDurability {
+  /** Phase 2 tables this hattera.db does not have yet (written before their
+   * migration): what they would hold reads as none. */
+  missingTables: string[];
+  /** Runs that ended `interrupted` in the window, the cut runs handed back
+   * once instead, and the requesters told. */
+  interrupted: {
+    runs: number;
+    /** By interrupt reason; `unknown` for a run interrupted before 0058. */
+    byReason: Array<{ reason: string; runs: number }>;
+    /** Cut turns without a tool call handed back once (a rerun `run_resume`
+     * timer made in the window). */
+    rerunOnce: number;
+    /** Interrupted runs whose requester (the lead) was woken through the
+     * outbox, and of those wakes, the ones delivered. */
+    reportedToLead: number;
+    reportDelivered: number;
+  };
+  /** Engine processes of an earlier boot found at boot, in the window:
+   * still running and stopped (`reaped`), or no longer there (`gone`). */
+  orphanProcesses: { reaped: number; gone: number };
+  /** Timers fired in the window; late means more than `lateAfterMs` after
+   * the time they were due. */
+  timers: {
+    lateAfterMs: number;
+    fired: number;
+    late: number;
+    /** How late the late ones were; null when none was. */
+    lateBy: ReportDurations | null;
+    byKind: Array<{ kind: string; fired: number; late: number; maxLateMs: number | null }>;
+  };
+  /** Outbox rows written in the window. */
+  outbox: {
+    rows: number;
+    delivered: number;
+    /** Delivered on the first try. */
+    firstTry: number;
+    /** Rows that had at least one failed try. */
+    retried: number;
+    /** Failed tries over all rows. */
+    failedTries: number;
+    /** Not delivered yet. */
+    undelivered: number;
+  };
+  /** Runs that queued for a workspace's writer lease in the window. */
+  leaseWaits: {
+    waits: number;
+    granted: number;
+    /** Left the line without the lease (their run ended). */
+    left: number;
+    /** Still in line at the window's end. */
+    waiting: number;
+    /** From queuing to the grant, over the granted ones. */
+    waited: ReportDurations | null;
+  };
+  /** Workspaces created in the window, by where they stand now. */
+  workspaces: {
+    created: number;
+    /** Merged, or removed with a branch (removal needs the branch to be on
+     * the default or integration branch). */
+    merged: number;
+    /** Kept because of uncommitted changes. */
+    keptDirty: number;
+    /** Kept for another reason (unmerged commits, folder missing, git
+     * refused). */
+    keptOther: number;
+    /** Worktree removed: `removed` without a branch, or `archived`. */
+    removed: number;
+    /** Failed, or its setup did. */
+    failed: number;
+    /** Still in use or being set up. */
+    open: number;
+  };
+  /** run_checks commands in the window, and per role of the run that ran
+   * them (null: no run, or a run with no role). */
+  checks: ReportChecks & { byRole: Array<ReportChecks & { roleId: string | null }> };
+  /** Cancels that stopped work under them (the cancel cascade, P2-13). */
+  cascades: {
+    /** Cancels whose requester was told what stopped. */
+    stops: number;
+    /** Runs those notices name as stopped. */
+    runsStopped: number;
+    /** Runs cancelled because their parent was (`parent_cancelled`). */
+    throughParent: number;
+  };
+  gaps: ReportDurabilityGap[];
+}
+
 /** GET /api/routing/report?since=&until= (the owner's), and the v2 part of
  * scripts/measure-routing.ts: one computation, server/routing/report.ts. */
 export interface RoutingReportResponse {
@@ -486,11 +915,16 @@ export interface RoutingReportResponse {
   limits: Array<{ week: string; quotaLimitErrors: number; quotaFailedRuns: number }>;
   runsByRoleTier: ReportRoleTier[];
   premiumRuns: ReportPremiumRun[];
+  /** Delegated runs in the window on the premium tier, against the owner's
+   * target. Recalibrating routing toward the target is not built. */
+  premiumShare: { target: number | null; premiumRuns: number; runs: number; share: number | null; recalibration: "not-built" };
   overrides: { decisions: number; overridden: ReportOverride[] };
   /** Metric 3 by vendor: usage turns and tokens per role. */
   vendorShare: Array<{ roleId: string | null; total: { turns: number; tokens: number }; vendors: ReportVendorShare[] }>;
   workerSuccess: ReportSuccess & { byRole: Array<ReportSuccess & { roleId: string | null }> };
   roomTurns: ReportRoomTurns;
+  /** Phase 2: runs surviving restarts, and workspaces (P2-25). */
+  durability: ReportDurability;
 }
 
 // ── Room thread overrides (P1-21) ──────────────────────────────────────
@@ -639,7 +1073,16 @@ export interface DetectionPlace {
   /** Why this place did not give a working binary, or, for the binary a turn
    * runs, why its version check failed. Null for a working one. */
   reason: string | null;
+  /** What the binary found here answered to --version: null when it gave
+   * nothing; absent until a detection pass has asked it. */
+  version?: string | null;
 }
+
+/** Why the chosen binary is the one a turn runs: the owner set it, it is
+ * Hattera's own copy run because it was the only one or because the owner
+ * chose it, Hattera's copy run only because no other copy is found, or the
+ * first other copy found (an owner's own copy wins over Hattera's). */
+export type DetectionChoice = "set-by-you" | "only-copy" | "owner-chose-app" | "app-fallback" | "first-found" | "none";
 
 /** Where an engine's binary was looked for and what each place gave. */
 export interface DetectionReport {
@@ -650,6 +1093,8 @@ export interface DetectionReport {
   places: DetectionPlace[];
   /** The binary a turn runs: the first one found, or the owner's. */
   chosen: string | null;
+  /** Why `chosen` runs. */
+  why?: DetectionChoice;
   checkedAt: number;
 }
 
@@ -659,10 +1104,20 @@ export interface DetectionReport {
  * answer. */
 export type CatalogStateKind = "ok" | "empty" | "probe_failed";
 
+/** Who listed the models an engine offers now: the engine itself, its CLI or
+ * its provider's API (`provider-listed`), or nobody, so Hattera shows the
+ * list it ships (`fallback`). A fallback list can lag the engine: a model
+ * released since is missing from it, so it is always shown as such. */
+export type CatalogListSource = "provider-listed" | "fallback";
+export const CATALOG_LIST_SOURCES = ["provider-listed", "fallback"] as const satisfies readonly CatalogListSource[];
+
 /** An engine's model catalog as its last probe left it. An available engine
  * whose catalog has no models is "available, no models": shown with the
  * reason, and the router excludes it with `no-models`. */
 export interface CatalogState {
+  /** Who listed the models it offers now; absent when the driver does not
+   * say. */
+  source?: CatalogListSource;
   state: CatalogStateKind;
   /** Why the catalog is empty or the probe failed; null when it is ok. */
   reason: string | null;
@@ -671,4 +1126,103 @@ export interface CatalogState {
   observedAt: number | null;
   /** Models the engine offers now. A failed probe keeps the last list. */
   models: number;
+}
+
+// ── Per-call enforcement checks (model facts, rule 5) ──
+
+/** What Hattera's permission check showed: the engine refused or held the
+ * action (`pass`), let it happen (`fail`), or the check could not tell
+ * (`error`: no attempt seen, the turn failed, or it timed out). */
+export type EnforcementResult = "pass" | "fail" | "error";
+export const ENFORCEMENT_RESULTS = ["pass", "fail", "error"] as const satisfies readonly EnforcementResult[];
+/** Where the fact routing reads came from. */
+export type EnforcementSource = "probed" | "owner";
+
+/** One engine instance's enforcement fact, for Settings. The fact belongs to
+ * the engine it runs (driver kind, command and version), so instances that
+ * run the same engine share it. */
+export interface EngineEnforcementView {
+  instanceId: string;
+  driverKind: string;
+  displayName: string;
+  /** The version the engine reported; null when it reported none. */
+  engineVersion: string | null;
+  /** The engine can run a turn now, so it can be checked. */
+  ready: boolean;
+  /** A check of this engine is queued or running. */
+  checking: boolean;
+  probe: { result: EnforcementResult; detail: string; checkedAt: number } | null;
+  owner: { enforces: boolean; at: number } | null;
+  /** What routing reads (EngineCapability.perCallEnforcement). */
+  perCallEnforcement: boolean | null;
+  /** Null while nothing decides it. */
+  source: EnforcementSource | null;
+  /** The owner vouched for another version of this engine (the one it ran
+   * before an update) and not yet for this one: re-check needed. */
+  recheck?: { version: string; enforces: boolean; at: number } | null;
+}
+
+/** GET /api/routing/enforcement */
+export interface EnforcementResponse {
+  /** False when the owner turned automatic checks off
+   * (features.enforcementAutoCheck): engines are checked only on demand. */
+  automatic: boolean;
+  engines: EngineEnforcementView[];
+}
+
+/** PUT /api/routing/enforcement/:instanceId/override: true or false vouches
+ * for this engine version; null removes the owner's word. */
+export interface EnforcementOverrideRequest {
+  enforces: boolean | null;
+}
+
+/** Where the model price list (Hattera's copy of models.dev's catalog) came
+ * from: the copy shipped with Hattera, OpenCode's own catalog file, or
+ * Hattera's own fetch from models.dev. `none` when there is no list at all. */
+export const PRICE_LIST_SOURCES = ["bundled", "opencode", "hattera", "none"] as const;
+export type PriceListSource = (typeof PRICE_LIST_SOURCES)[number];
+
+/** Why Hattera does not fetch the price list on its own here: the
+ * environment (OMB_DISABLE_MODEL_CATALOG_FETCH=1), the owner's setting
+ * (features.modelCatalogRefresh false), or an install someone else runs (a
+ * hosted team workspace, an OMB Cloud home, a desktop an organisation
+ * manages, an enterprise licence), where the operator decides what the
+ * server may reach. */
+export const PRICE_LIST_REFRESH_OFF = ["env", "setting", "hosted-workspace", "cloud-home", "organisation-managed", "enterprise"] as const;
+export type PriceListRefreshOff = (typeof PRICE_LIST_REFRESH_OFF)[number];
+
+/** GET /api/routing/quota-policy, and the answer to its PATCH: the quota
+ * thresholds the router applies (P2-06). */
+export interface QuotaPolicyView {
+  /** A worker run avoids an account above this share of its 5-hour window. */
+  avoidAbovePercent: number;
+  /** A limited account whose reset is this close is waited for. */
+  waitWithinMinutes: number;
+  /** The last share of the lead's account window kept for the lead. */
+  leadReservePercent: number;
+  /** Raised by every edit; send it back in a PATCH to refuse a stale edit. */
+  version: number;
+  /** Epoch milliseconds; null for the thresholds found at migration. */
+  updatedAt: number | null;
+  updatedBy: string | null;
+}
+
+/** Body of PATCH /api/routing/quota-policy: any of the thresholds, and
+ * optionally the version the edit was made against. */
+export type QuotaPolicyPatch = Partial<Pick<QuotaPolicyView, "avoidAbovePercent" | "waitWithinMinutes" | "leadReservePercent">> & { version?: number };
+
+/** GET /api/routing/price-list, and the answer to its refresh. Times are
+ * epoch milliseconds. */
+export interface PriceListStatus {
+  source: PriceListSource;
+  /** When the list was last known to match models.dev; null with no list. */
+  updatedAt: number | null;
+  /** Null while Hattera refreshes it on its own (about twice a day). */
+  off: PriceListRefreshOff | null;
+  refreshing: boolean;
+  /** Since this server started. */
+  lastSuccessAt: number | null;
+  lastFailure: { at: number; reason: string } | null;
+  /** When the next automatic refresh is due; null while it is off. */
+  nextAt: number | null;
 }

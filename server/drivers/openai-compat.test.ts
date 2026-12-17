@@ -1,8 +1,22 @@
+import { createServer, type IncomingHttpHeaders } from "node:http";
+import type { AddressInfo } from "node:net";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { recordEvents } from "../testing/events.ts";
 import { buildTurnContext, NATIVELY_REPLAYING_DRIVER_KINDS } from "../turn-context.ts";
 import { instanceConfigs } from "../config.ts";
 import { OpenAICompatDriver } from "./openai-compat.ts";
+
+// Host names resolve through this table only: no real DNS. "lan-box.test"
+// stands for a server on the owner's network, and points back at a fake
+// server on this computer so the test never leaves the machine.
+vi.mock("node:dns/promises", async (actual) => ({
+  ...await actual<typeof import("node:dns/promises")>(),
+  lookup: async (hostname: string) => {
+    if (hostname === "lan-box.test") return [{ address: "127.0.0.1", family: 4 }];
+    throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${hostname}`), { code: "ENOTFOUND" });
+  },
+}));
 
 describe("OpenAICompatDriver", () => {
   const savedUrl = process.env.OPENAI_COMPAT_URL;
@@ -410,6 +424,111 @@ describe("OpenAICompatDriver", () => {
     expect(inst.models.default).toBe("deepseek/deepseek-v4-flash-0731");
     expect(inst.models.options.some((o) => o.id === "deepseek/deepseek-v4-flash-0731")).toBe(true);
     await inst.dispose();
+  });
+
+  it("never lists another provider's example rows when its own catalog cannot load", async () => {
+    // The shape an isolated account writes (provider-account-setup.ts): its
+    // own address, one model, and /models failing.
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("nope", { status: 500 })));
+    const inst = await OpenAICompatDriver.create({
+      instanceId: "account-x", displayName: "My provider", enabled: true, environment: {},
+      config: OpenAICompatDriver.decodeConfig({ url: "http://127.0.0.1:9/v1", model: "my-own-model", key: "k", provider: "" }),
+    });
+    await inst.refreshModels?.();
+    expect(inst.models.options.map((option) => option.id)).toEqual(["my-own-model"]);
+    await inst.dispose();
+    // OpenRouter's example row stays OpenRouter's, Groq's stays Groq's.
+    for (const [url, id] of [["https://openrouter.ai/api/v1", "meta-llama/llama-3.3-70b-instruct"], ["https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"]] as const) {
+      const seeded = await OpenAICompatDriver.create({
+        instanceId: "seeded", displayName: "Seeded", enabled: true, environment: {},
+        config: OpenAICompatDriver.decodeConfig({ url, key: "k", provider: "" }),
+      });
+      await seeded.refreshModels?.();
+      expect(seeded.models.options.map((option) => option.id)).toEqual([id]);
+      await seeded.dispose();
+    }
+  });
+
+  describe("an owner's own provider", () => {
+    const own = (extra: Record<string, unknown>) => OpenAICompatDriver.decodeConfig({
+      url: "http://192.168.1.20:8080/v1", apiKeyEnv: "HATTERA_PROVIDER_KEY", provider: "", auth: { scheme: "bearer" }, ...extra,
+    });
+
+    it("runs with no key, sends no key header, and lists only the owner's models with their facts", async () => {
+      process.env.OPENAI_COMPAT_MODEL = "workspace/model";
+      const calls: Array<{ url: string; headers: IncomingHttpHeaders }> = [];
+      const server = createServer((request, response) => {
+        calls.push({ url: request.url ?? "", headers: request.headers });
+        request.resume();
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end('data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n');
+      });
+      await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+      const url = `http://lan-box.test:${(server.address() as AddressInfo).port}/v1`;
+      const inst = await OpenAICompatDriver.create({
+        instanceId: "custom-a", displayName: "LAN box", enabled: true,
+        environment: { HATTERA_PROVIDER_KEY: "", HATTERA_PROVIDER_HEADER_0: "abc" },
+        config: own({ url, insecureHttp: true, listModels: false, headers: [{ name: "x-tenant", env: "HATTERA_PROVIDER_HEADER_0" }],
+          ownerModels: [{ id: "qwen-local", contextWindow: 32768, tools: false, images: false, price: { input: 0, output: 0 } }, { id: "big" }] }),
+      });
+      try {
+        delete process.env.OPENAI_COMPAT_MODEL;
+        expect(await inst.snapshot()).toMatchObject({ state: "available" });
+        expect(inst.models).toEqual({ default: "qwen-local", options: [
+          { id: "qwen-local", label: "qwen-local", custom: true, contextWindow: 32768, tools: { value: false, source: "owner" }, images: { value: false, source: "owner" }, price: { basis: "free", source: "owner" } },
+          { id: "big", label: "big", custom: true },
+        ] });
+        // Plain HTTP on the LAN: text only, no screenshots or attachments.
+        expect(inst.adapter.capabilities?.images).toBeUndefined();
+        const recorder = recordEvents(inst.adapter);
+        await inst.adapter.sendTurn({ threadId: "t", text: "hello" });
+        expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: true });
+        recorder.stop();
+        expect(calls).toHaveLength(1);
+        expect(calls[0]!.url).toBe("/v1/chat/completions");
+        expect(calls[0]!.headers).toMatchObject({ "x-tenant": "abc", "content-type": "application/json" });
+        expect(calls[0]!.headers.authorization).toBeUndefined();
+      } finally {
+        await inst.dispose();
+        server.closeAllConnections();
+        await new Promise((done) => server.close(done));
+      }
+    });
+
+    it("connects to plain HTTP only where it was allowed: a LAN address is refused, unsent, for a provider saved for this computer", async () => {
+      const inst = await OpenAICompatDriver.create({
+        instanceId: "custom-c", displayName: "Here only", enabled: true, environment: {},
+        // Saved for this computer (no insecureHttp), but the address leads
+        // to the LAN: refused before any connection is made.
+        config: own({ url: "http://10.1.2.3:9/v1", listModels: false, ownerModels: [{ id: "m" }] }),
+      });
+      try {
+        const recorder = recordEvents(inst.adapter);
+        await inst.adapter.sendTurn({ threadId: "t", text: "hello" });
+        expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: false });
+        recorder.stop();
+        expect(JSON.stringify(recorder.events)).toMatch(/10\.1\.2\.3 now leads to an address on your network, not this computer/);
+      } finally { await inst.dispose(); }
+    });
+
+    it("sends the key in the header the provider names, and lists the endpoint's models beside the owner's", async () => {
+      const calls: Array<{ url: string; headers: Record<string, string>; redirect?: string }> = [];
+      vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        calls.push({ url: String(url), headers: { ...(init?.headers as Record<string, string>) }, redirect: init?.redirect });
+        return new Response(JSON.stringify({ data: [{ id: "listed" }, { id: "described" }] }), { status: 200 });
+      }));
+      const inst = await OpenAICompatDriver.create({
+        instanceId: "custom-b", displayName: "Gateway", enabled: true,
+        environment: { HATTERA_PROVIDER_KEY: "k-123" },
+        config: own({ url: "https://gw.example.test/v1", auth: { scheme: "header", header: "api-key" }, ownerModels: [{ id: "described", contextWindow: 1000 }, { id: "unlisted" }] }),
+      });
+      try {
+        await inst.refreshModels?.();
+        expect(calls.at(-1)).toEqual({ url: "https://gw.example.test/v1/models", headers: { "api-key": "k-123" }, redirect: "error" });
+        expect(inst.models.default).toBe("described");
+        expect(inst.models.options.map((option) => [option.id, option.contextWindow])).toEqual([["listed", undefined], ["described", 1000], ["unlisted", undefined]]);
+      } finally { await inst.dispose(); }
+    });
   });
 
   it("pins the OpenRouter upstream provider in the request body", async () => {

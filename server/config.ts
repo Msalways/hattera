@@ -16,6 +16,7 @@ import { newBotDefaultsSchema, type NewBotDefaults } from "./new-bot-defaults.ts
 import { EFFORT_LEVELS, type EffortLevel, type LiveSettings } from "../shared/wire.ts";
 import { isModelVariant, type InstanceConfigMap, type ModelSelection } from "./contracts.ts";
 import { PROVIDER_ICON_PRESETS, providerIconError } from "../shared/provider-icon.ts";
+import { CUSTOM_PROVIDER_KINDS } from "../shared/custom-provider.ts";
 import type { McpServerSpec } from "./contracts.ts";
 import { isRemoteMcpServer, parseStoredMcpServer } from "./mcp-registry.ts";
 import { parseJson, schemaIssue, type JsonObject, type JsonValue } from "./schema.ts";
@@ -352,10 +353,42 @@ const featureConfigSchema = z.object({
    * and the lead's thread tools. Effective only while routingSpine is on;
    * see taskThreadsEnabled. */
   taskThreads: z.boolean().optional(),
+  /** Hattera v2 knowledge and memory (episodes and facts in hattera.db).
+   * Off by default; effective only while routingSpine is on. See
+   * knowledgeEnabled. */
+  knowledge: z.boolean().optional(),
+  /** The owner's one switch from v1 memory (knowledge-slices owner question
+   * 2): on, every bot's "About the user" and MEMORY.md give way to the
+   * pinned core (K-11). Off by default; effective only with knowledge on.
+   * See knowledgeMemorySwitched. */
+  knowledgeMemory: z.boolean().optional(),
+  /** Model facts rule 5: the routing spine checks each engine's per-call
+   * permission enforcement by itself, at startup and when an engine is set
+   * up or changes version (one short model turn per engine version). On
+   * unless set to false; off, engines are checked only from Settings. See
+   * enforcementAutoCheckEnabled. */
+  enforcementAutoCheck: z.boolean().optional(),
+  /** Model facts rule 3: the routing spine checks the sign-in of a model a
+   * refusal blocks by itself, when the engine's credentials may have
+   * changed (one short model turn per blocked model, rate-limited). On
+   * unless set to false; off, blocked models are checked only from the
+   * pool page. See authAutoCheckEnabled. */
+  authAutoCheck: z.boolean().optional(),
+  /** Hattera fetches models.dev's public model catalog by itself, about
+   * twice a day, so listed prices (a free model staying free) stay current.
+   * On unless set to false; never on a hosted, Cloud, organisation-managed
+   * or enterprise install, whatever this says. See modelCatalogRefreshSetting
+   * and server/model-catalog/refresher.ts. */
+  modelCatalogRefresh: z.boolean().optional(),
   /** P1-22 fallback, for one release: restores the one-turn-per-bot guard
    * (a room turn holds the bot, a busy bot waits in rooms) and room turns in
    * the thread's session. Off by default; see legacyBotLockEnabled. */
   legacyBotLock: z.boolean().optional(),
+  /** P2-14 (Q4): keep this machine from idle sleep while any run is running
+   * or queued, through the desktop app when it runs Hattera, else a
+   * built-in helper (server/keep-awake.ts). Off by default; effective only
+   * while routingSpine is on. See keepAwakeWhileRunningEnabled. */
+  keepAwakeWhileRunning: z.boolean().optional(),
 });
 /** First-run progress. Kept in the workspace config rather than a browser so
  * it survives cleared site data and is shared by every paired client. Hint
@@ -389,6 +422,7 @@ const instanceConfigSchema = z.object({
   accountProfile: z.literal("isolated").optional(),
   enabled: z.boolean().optional(),
   access: z.enum(["subscription", "custom", "api"]).optional(),
+  customProvider: z.enum(CUSTOM_PROVIDER_KINDS).optional(),
   config: z.json().optional(),
 });
 const instanceConfigMapSchema = z.record(z.string(), instanceConfigSchema);
@@ -592,6 +626,10 @@ const appConfigSchema = z.object({
     captureQuietMs: z.number().int().min(1_000).max(24 * 60 * 60_000).optional(),
     /** Local hour (0-23) after which the nightly tidy-up runs. */
     tidyHour: z.number().int().min(0).max(23).optional(),
+    /** Knowledge (features.knowledge): paid model tokens, input plus
+     * output, its background jobs may spend per local day. Free models are
+     * not counted. 0 never pays. */
+    knowledgeDailyTokens: z.number().int().min(0).max(100_000_000).optional(),
   }).strict().optional(),
   threads: threadsConfigSchema.optional(),
   /** The authorization decision log (server/decision-log.ts): days of month
@@ -676,13 +714,13 @@ export interface AppConfig {
   mcp?: { callTimeoutMinutes?: number };
   threads?: { maxConcurrentPerBot: number; eventLogMaxBytes?: number; eventLogRetentionDays?: number };
   context?: { rebuildBytes?: number; compactAt?: number; autoCompact?: boolean };
-  memory?: { captureQuietMs?: number; tidyHour?: number };
+  memory?: { captureQuietMs?: number; tidyHour?: number; knowledgeDailyTokens?: number };
   /** Shared preserves the historical singleton. Per-bot gives every bot a
    * separate container, durable workspace, viewer and lease. Pool runs N
    * seats shared by all conversations, with per-thread affinity (#1654). */
   localVm?: { mode?: "shared" | "per-bot" | "pool"; maxInstances?: number; idleTimeoutMinutes?: number };
   /** Opt-in product experiments. Every flag defaults to disabled. */
-  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; taskThreads?: boolean; legacyBotLock?: boolean };
+  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; taskThreads?: boolean; knowledge?: boolean; knowledgeMemory?: boolean; enforcementAutoCheck?: boolean; authAutoCheck?: boolean; modelCatalogRefresh?: boolean; legacyBotLock?: boolean; keepAwakeWhileRunning?: boolean };
   /** First-run progress; see onboardingConfigSchema. */
   onboarding?: { completedAt?: string; version?: number; outcome?: "finished" | "skipped"; reelSeen?: boolean; hintsSeen?: string[]; firstTurnAt?: string };
   /** Named browser sessions any bot can be pointed at. */
@@ -899,6 +937,14 @@ export function captureQuietMs(cfg: AppConfig): number {
   return cfg.memory?.captureQuietMs ?? DEFAULT_CAPTURE_QUIET_MS;
 }
 
+/** Paid tokens knowledge jobs may spend per local day unless the owner
+ * sets memory.knowledgeDailyTokens (K-03). */
+export const DEFAULT_KNOWLEDGE_DAILY_TOKENS = 200_000;
+
+export function knowledgeDailyTokens(cfg: AppConfig): number {
+  return cfg.memory?.knowledgeDailyTokens ?? DEFAULT_KNOWLEDGE_DAILY_TOKENS;
+}
+
 export function tidyHour(cfg: AppConfig): number {
   return cfg.memory?.tidyHour ?? DEFAULT_TIDY_HOUR;
 }
@@ -968,6 +1014,34 @@ export function routingSpineEnabled(cfg: AppConfig): boolean {
   return cfg.features?.routingSpine === true;
 }
 
+/** Whether Hattera keeps the machine awake while runs are active (P2-14):
+ * the owner turned it on, and the routing spine (which knows the runs) is
+ * on. */
+export function keepAwakeWhileRunningEnabled(cfg: AppConfig): boolean {
+  return cfg.features?.keepAwakeWhileRunning === true && routingSpineEnabled(cfg);
+}
+
+/** Whether the routing spine checks engines' per-call enforcement on its
+ * own (`{"features": {"enforcementAutoCheck": false}}` turns it off). */
+export function enforcementAutoCheckEnabled(cfg: AppConfig): boolean {
+  return cfg.features?.enforcementAutoCheck !== false;
+}
+
+/** Whether the routing spine checks blocked models' sign-in on its own when
+ * an engine's credentials may have changed
+ * (`{"features": {"authAutoCheck": false}}` turns it off). */
+export function authAutoCheckEnabled(cfg: AppConfig): boolean {
+  return cfg.features?.authAutoCheck !== false;
+}
+
+/** The owner's word on Hattera refreshing models.dev's catalog by itself
+ * (`{"features": {"modelCatalogRefresh": false}}` turns it off): undefined
+ * when unset. Only one input of refresher.ts modelCatalogRefreshPolicy,
+ * which keeps it off on installs someone else runs. */
+export function modelCatalogRefreshSetting(cfg: AppConfig): boolean | undefined {
+  return cfg.features?.modelCatalogRefresh;
+}
+
 /** Phase 1b task threads (`{"features": {"routingSpine": true, "taskThreads":
  * true}}`): room threads have a kind, a status and a task card, and the lead
  * gets its thread tools. The records live in hattera.db, so the flag takes
@@ -975,6 +1049,22 @@ export function routingSpineEnabled(cfg: AppConfig): boolean {
  * does after phase 1. */
 export function taskThreadsEnabled(cfg: AppConfig): boolean {
   return routingSpineEnabled(cfg) && cfg.features?.taskThreads === true;
+}
+
+/** Knowledge and memory (`{"features": {"routingSpine": true, "knowledge":
+ * true}}`): episodes, facts and their ledger in hattera.db. The store opens
+ * with the routing spine, so the flag takes effect only while the spine is
+ * on, and is read when the spine starts (a restart applies a change); off,
+ * nothing reads the knowledge tables and v1 memory works as before. */
+export function knowledgeEnabled(cfg: AppConfig): boolean {
+  return routingSpineEnabled(cfg) && cfg.features?.knowledge === true;
+}
+
+/** The owner's switch from v1 memory (`features.knowledgeMemory`, owner
+ * question 2): the pinned core replaces "About the user" and MEMORY.md in
+ * every bot's prompt. Only with knowledge on; off, v1's prompt is unchanged. */
+export function knowledgeMemorySwitched(cfg: AppConfig): boolean {
+  return knowledgeEnabled(cfg) && cfg.features?.knowledgeMemory === true;
 }
 
 /** The P1-22 fallback flag (`{"features": {"legacyBotLock": true}}`), kept

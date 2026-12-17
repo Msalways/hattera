@@ -61,8 +61,8 @@ describe("moving saved bots off the engine", () => {
 
   it("moves the bot's model, each conversation's model and its backups once, and keeps Works on", () => {
     const store = new Store(newBotDefault);
-    const bot = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } }, { seedMessages: false });
-    const other = store.createBot({ modelSelection: { instanceId: "codex", model: "codex-model" } }, { seedMessages: false });
+    const bot = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } });
+    const other = store.createBot({ modelSelection: { instanceId: "codex", model: "codex-model" } });
     store.patchBot(bot.id, { computer: "cloud", fallback: [{ instanceId: "computer", model: "sonnet" }, { instanceId: "codex", model: "codex-model" }] });
     const second = store.createTask(bot.id, "Second", false)!;
     store.patchTask(bot.id, second.threadId, { modelSelection: { instanceId: "computer", model: "gpt-5.4" } });
@@ -90,10 +90,10 @@ describe("moving saved bots off the engine", () => {
 
   it("keeps an Auto bot on its cloud computer, where the removed engine always ran", () => {
     const store = new Store(newBotDefault);
-    const auto = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } }, { seedMessages: false });
-    const vps = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } }, { seedMessages: false });
+    const auto = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } });
+    const vps = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } });
     store.patchBot(vps.id, { cloudBackend: "vps" });
-    const local = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } }, { seedMessages: false });
+    const local = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } });
     store.patchBot(local.id, { computer: "local" });
 
     const moves = store.retireInstances(removed, replacement, boat);
@@ -111,7 +111,7 @@ describe("moving saved bots off the engine", () => {
 
   it("leaves an Auto bot on Auto when this server has no cloud computers", () => {
     const store = new Store(newBotDefault);
-    const auto = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } }, { seedMessages: false });
+    const auto = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } });
     expect(store.retireInstances(removed, replacement, noBoat)).toEqual([
       { botId: auto.id, threadId: auto.threadId, scope: "bot", cloud: false, noComputer: false, askNow: false },
     ]);
@@ -120,7 +120,7 @@ describe("moving saved bots off the engine", () => {
 
   it("moves only the conversation that was on the engine, and keeps it on the cloud computer", () => {
     const store = new Store(newBotDefault);
-    const bot = store.createBot({ modelSelection: { instanceId: "codex", model: "codex-model" } }, { seedMessages: false });
+    const bot = store.createBot({ modelSelection: { instanceId: "codex", model: "codex-model" } });
     const second = store.createTask(bot.id, "On the engine", false)!;
     store.patchTask(bot.id, second.threadId, { modelSelection: { instanceId: "computer", model: "gpt-5.4" } });
 
@@ -143,10 +143,10 @@ describe("moving saved bots off the engine", () => {
 
   it("sets a level the new engine would have to confirm back to Ask, as every engine switch does", () => {
     const store = new Store(newBotDefault);
-    const full = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } }, { seedMessages: false });
+    const full = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } });
     store.patchBot(full.id, { approvalMode: "full", alwaysAllow: ["Bash(ls:*)"] });
     store.patchTask(full.id, full.threadId, { approvalMode: "full", alwaysAllow: ["Bash(ls:*)"] });
-    const auto = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } }, { seedMessages: false });
+    const auto = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } });
     store.patchBot(auto.id, { approvalMode: "auto" });
     store.patchTask(auto.id, auto.threadId, { approvalMode: "auto" });
 
@@ -165,7 +165,7 @@ describe("moving saved bots off the engine", () => {
   it("keeps the level of a conversation on another engine when the bot's own level goes back to Ask", () => {
     const store = new Store(newBotDefault);
     // The first conversation has no level of its own: it follows the bot's.
-    const bot = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } }, { seedMessages: false });
+    const bot = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } });
     store.patchBot(bot.id, { approvalMode: "full", alwaysAllow: ["Bash(ls:*)"] });
     const elsewhere = bot.threadId;
     store.patchTask(bot.id, elsewhere, { modelSelection: { instanceId: "codex", model: "codex-model" } });
@@ -189,7 +189,7 @@ describe("moving saved bots off the engine", () => {
 
   it("tells a moved conversation that follows the bot's level that it is now Ask", () => {
     const store = new Store(newBotDefault);
-    const bot = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } }, { seedMessages: false });
+    const bot = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } });
     store.patchBot(bot.id, { approvalMode: "full" });
     const first = bot.threadId;
     // A newer conversation becomes the open one; the first keeps following the bot.
@@ -203,10 +203,10 @@ describe("moving saved bots off the engine", () => {
 
   it("keeps a bot on Auto when the new engine can't use a computer, and says so", () => {
     const store = new Store(newBotDefault);
-    const auto = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } }, { seedMessages: false });
-    const local = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } }, { seedMessages: false });
+    const auto = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } });
+    const local = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } });
     store.patchBot(local.id, { computer: "local" });
-    const mixed = store.createBot({ modelSelection: { instanceId: "codex", model: "codex-model" } }, { seedMessages: false });
+    const mixed = store.createBot({ modelSelection: { instanceId: "codex", model: "codex-model" } });
     const mixedConversation = store.createTask(mixed.id, "On the engine", false)!;
     store.patchTask(mixed.id, mixedConversation.threadId, { modelSelection: { instanceId: "computer", model: "gpt-5.4" } });
 
@@ -225,10 +225,10 @@ describe("moving saved bots off the engine", () => {
   it("tells a Cloud the person chose apart from Auto when the new engine can't use a computer", () => {
     const store = new Store(newBotDefault);
     // Works on: Cloud, set by the person.
-    const cloud = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } }, { seedMessages: false });
+    const cloud = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } });
     store.patchBot(cloud.id, { computer: "cloud" });
     // Auto, with one conversation the person set to the cloud computer.
-    const pinned = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } }, { seedMessages: false });
+    const pinned = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } });
     store.patchTask(pinned.id, pinned.threadId, { surface: "cloud", surfaceSource: "user" });
 
     const moves = store.retireInstances(removed, replacement, chatOnly);
@@ -245,10 +245,10 @@ describe("moving saved bots off the engine", () => {
 
   it("clears a moved conversation's Auto-recorded cloud pin when the new engine can't use a computer", () => {
     const store = new Store(newBotDefault);
-    const auto = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } }, { seedMessages: false });
+    const auto = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } });
     store.patchTask(auto.id, auto.threadId, { surface: "cloud", surfaceSource: "auto" });
     // Works on: Cloud matches the pin, so it is the setting that still applies.
-    const cloud = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } }, { seedMessages: false });
+    const cloud = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } });
     store.patchBot(cloud.id, { computer: "cloud" });
     store.patchTask(cloud.id, cloud.threadId, { surface: "cloud", surfaceSource: "auto" });
     // A conversation that stays on its own engine keeps its pin.
@@ -273,7 +273,7 @@ describe("moving saved bots off the engine", () => {
 
   it("changes nothing when the save fails, so the next try moves the bot", () => {
     const store = new Store(newBotDefault);
-    const bot = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } }, { seedMessages: false });
+    const bot = store.createBot({ modelSelection: { instanceId: "computer", model: "claude-fable-5" } });
     // An unreadable teams file stops every bots save.
     mkdirSync(DATA_DIR, { recursive: true });
     writeFileSync(SECTION_CONTEXTS_FILE, "not json");

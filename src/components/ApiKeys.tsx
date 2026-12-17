@@ -177,6 +177,17 @@ const CREDENTIALS: Record<
   },
 };
 
+/** The two app integrations keep their keys under Settings, Apps; every other
+ * credential here is a provider key on Settings, Connections. */
+const APP_INTEGRATIONS: ReadonlySet<ConfigSection> = new Set(["composio", "box"]);
+
+/** The provider key rows' names, as Settings search finds them. */
+export function providerKeyLabels(): string[] {
+  return (Object.keys(CREDENTIALS) as ConfigSection[])
+    .filter((section) => !APP_INTEGRATIONS.has(section))
+    .map((section) => t(CREDENTIALS[section].labelKey));
+}
+
 /** The catalog is read when a row renders, not when this module loads. */
 function credentialCopy(section: ConfigSection) {
   const entry = CREDENTIALS[section];

@@ -1,15 +1,34 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import type { spawn } from "node:child_process";
-import { afterEach, describe, expect, it } from "vitest";
-import { PrivateNetwork, parseNetworkStatus, tailnetOrigin } from "./private-network.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { HELPER_PEER_BUSY, PrivateNetwork, PrivateNetworkBusyError, parseNetworkStatus, tailnetOrigin } from "./private-network.ts";
 
 const directories: string[] = [];
-afterEach(() => { for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true }); });
+afterEach(() => { vi.useRealTimers(); for (const path of directories.splice(0)) rmSync(path, { recursive: true, force: true }); });
 const directory = () => { const path = mkdtempSync(join(tmpdir(), "hattera-network-test-")); directories.push(path); return path; };
+
+/** A connected network whose fake helper answers each peer exchange from `reply`. */
+function peerNetwork(reply: (attempt: number) => Record<string, unknown>) {
+  const dir = directory();
+  mkdirSync(join(dir, "private-network"), { recursive: true });
+  writeFileSync(join(dir, "private-network", "settings.json"), JSON.stringify({ enabled: true }));
+  const sent: unknown[] = [];
+  const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true });
+  child.stdin.on("data", (chunk: Buffer) => {
+    for (const line of chunk.toString().split("\n").filter(Boolean)) {
+      const message = JSON.parse(line);
+      if (message.method !== "peer") continue;
+      sent.push(message.body);
+      child.stdout.write(JSON.stringify({ id: message.id, ...reply(sent.length) }) + "\n");
+    }
+  });
+  const network = new PrivateNetwork({ dataDir: dir, port: 9876, helper: () => "packaged-helper", spawn: (() => child) as unknown as typeof spawn });
+  return { network, sent };
+}
 
 describe("private network", () => {
   it("restricts peer origins to literal tailnet application addresses", () => {
@@ -62,5 +81,39 @@ describe("private network", () => {
     expect(JSON.parse(readFileSync(join(dir, "private-network", "settings.json"), "utf8"))).toEqual({ enabled: false });
     expect((await new PrivateNetwork({ dataDir: dir, port: 9876, helper: () => null }).status()).enabled).toBe(false);
     expect(JSON.stringify(config)).not.toMatch(/authKey|token|password/);
+  });
+
+  it("waits for a free peer slot when the helper is busy, then sends the exchange once", async () => {
+    const { network, sent } = peerNetwork(attempt => attempt <= 3 ? { error: HELPER_PEER_BUSY } : { result: { status: 200, body: { ok: true } } });
+    await expect(network.peer("http://100.64.0.1", { packet: 1 })).resolves.toEqual({ status: 200, body: { ok: true } });
+    // Three refusals were never sent; the fourth attempt is the one delivery.
+    expect(sent).toHaveLength(4);
+    network.close();
+  });
+
+  it("keeps the busy identity through the private network layer when no slot frees in time", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { network, sent } = peerNetwork(() => ({ error: HELPER_PEER_BUSY }));
+    const outcome = network.peer("http://100.64.0.1", { packet: 1 }).then(() => null, (error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(25_000);
+    const error = await outcome;
+    expect(error).toBeInstanceOf(PrivateNetworkBusyError);
+    expect(error).toMatchObject({ code: "peer-transport-busy" });
+    expect(sent.length).toBeGreaterThan(1);
+    network.close();
+  });
+
+  it("reports an exchange that may have reached the peer as a plain failure and never resends it", async () => {
+    const { network, sent } = peerNetwork(() => ({ error: "Could not exchange shared group data." }));
+    const error = await network.peer("http://100.64.0.1", { packet: 1 }).then(() => null, (cause: unknown) => cause);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(PrivateNetworkBusyError);
+    expect(sent).toHaveLength(1);
+    network.close();
+  });
+
+  it("matches the helper's own busy reply text", () => {
+    const helper = readFileSync(join(import.meta.dirname, "..", "network", "main.go"), "utf8");
+    expect(helper).toContain(JSON.stringify(HELPER_PEER_BUSY));
   });
 });

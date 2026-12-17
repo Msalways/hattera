@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, sep } from "node:path";
 
-import type { CommandAllowlistCandidate, CommandAllowlistRule } from "../shared/command-allowlist.ts";
+import type { BotCommandAllowlistRule, CommandAllowlistCandidate, CommandAllowlistRule } from "../shared/command-allowlist.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { redactSecretsInText } from "./redact.ts";
 
@@ -103,6 +103,16 @@ export class CommandAllowlistStore {
   list(botId: string): CommandAllowlistRule[] {
     validateBotId(botId);
     return this.rules.filter((rule) => rule.botId === botId).map(({ botId: _botId, ...rule }) => rule);
+  }
+
+  /** Every bot's saved commands, detached, in the order they were saved. */
+  all(): BotCommandAllowlistRule[] {
+    return this.rules.map((rule) => ({ ...rule }));
+  }
+
+  /** False when the store could not be read: no grant applies then. */
+  readable(): boolean {
+    return !this.unreadable;
   }
 
   add(botId: string, value: CommandAllowlistCandidate): CommandAllowlistRule {

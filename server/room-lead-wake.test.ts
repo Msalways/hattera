@@ -11,6 +11,8 @@ import vm from "node:vm";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
+import { leadNotResumedLine, planRoomLeadWake } from "./routing/room-thread-runs.ts";
+
 const source = readFileSync(new URL("./runtime.ts", import.meta.url), "utf8");
 
 function section(start: string, end: string): string {
@@ -34,9 +36,11 @@ function fixture() {
   const speakers = new Map<string, { botId: string }>();
   const lead = { id: "lead", name: "Lead", color: "", hidden: false };
   const room = { id: ROOM, memberIds: ["lead", "builder"], dm: false, threadId: "overview", tasks: [{ threadId: THREAD }] };
-  const state = { status: "open" as "open" | "closed", leadBusy: false, waitResult: "run" as string, cancelled: false, turnThrows: false };
+  const state = { status: "open" as "open" | "closed", leadBusy: false, waitResult: "run" as string, cancelled: false, turnThrows: false, leadIds: ["lead"] as string[] };
   const operations: Array<{ cancelled: boolean }> = [];
+  const budget = { left: Infinity };
   const context = vm.createContext({
+    planRoomLeadWake, leadNotResumedLine,
     taskThreadsEnabled: () => true, cfg: {},
     store: {
       group: (id: string) => (id === ROOM ? room : undefined),
@@ -45,8 +49,8 @@ function fixture() {
       patchGroup() {},
     },
     roomThreadHost: { records: () => ({ get: () => ({ status: state.status }) }) },
-    roomLeadBots: () => ["lead"],
-    delegationWakeBudget: { tryAcquire: () => true },
+    roomLeadBots: () => state.leadIds,
+    delegationWakeBudget: { tryAcquire: () => budget.left-- > 0 },
     pendingRoomLeadWakes: new Map(), roomLeadWakesInFlight: new Set(),
     roomOwnsThread: (group: typeof room, threadId: string) => group.tasks.some((task) => task.threadId === threadId),
     groupSpeakers: speakers,
@@ -79,7 +83,7 @@ function fixture() {
     for (let i = 0; i < 5; i++) await Promise.all((context.groupQueues as Map<string, Promise<void>>).values()).then(() => new Promise((done) => setImmediate(done)));
   };
   return {
-    lines, turns, speakers, state, operations, context,
+    lines, turns, speakers, state, operations, context, budget,
     wake: (worker = "Builder", failure: string | null = null) => context.wakeRoomThreadLead(room, THREAD, worker, failure),
     /** A lead or a room speaker settled: the drains runtime.ts runs then. */
     settled: async () => { context.drainRoomLeadWakes(); await settle(); },
@@ -196,6 +200,41 @@ describe("a room lead wake", () => {
     await f.settled();
     expect(f.turns).toEqual([]);
     expect(f.lines.at(-1)).toBe("The lead was not resumed with the result: it left the room");
+  });
+
+  // Phase 1b section 10: the "lead not resumed" lines had no test of their own.
+  it("says so in the thread, and wakes no one, when no member serves the lead role", async () => {
+    const f = fixture();
+    f.state.leadIds = [];
+    f.wake();
+    await f.settled();
+    expect(f.turns).toEqual([]);
+    expect(f.held()).toBe(0);
+    expect(f.lines).toEqual(["The lead was not resumed with the result: no active member of this room is bound to the lead role"]);
+  });
+
+  it("says so in the thread when the follow-up limit is spent, and wakes the lead for the runs before it", async () => {
+    const f = fixture();
+    f.budget.left = 1;
+    f.wake("Builder");
+    await f.settled();
+    f.wake("Reviewer");
+    await f.settled();
+    expect(f.turns).toEqual([`lead@${THREAD}:revived:Builder`]);
+    expect(f.lines).toEqual(["The lead was not resumed with the result: the delegation follow-up limit was reached; review the runs before delegating again"]);
+  });
+
+  it("says so in the thread when the roles cannot be read, and says nothing in a closed thread", async () => {
+    const f = fixture();
+    (f.context as { roomLeadBots: () => string[] }).roomLeadBots = () => {
+      throw new Error("roles unreadable");
+    };
+    f.wake();
+    expect(f.lines.at(-1)).toMatch(/^The lead was not resumed with the result: roles unreadable$/);
+    const closed = fixture();
+    closed.state.status = "closed";
+    closed.wake();
+    expect(closed.lines).toEqual([]);
   });
 });
 

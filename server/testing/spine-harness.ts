@@ -14,6 +14,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect } from "vitest";
 
 import { removeTempDir, waitForExit } from "./cleanup.ts";
+import { runEnforcementChecks } from "./enforcement-checks.ts";
+import { installFakeSecurity, pathWithFakeSecurity } from "./fake-security.ts";
+import { admitOfferedModels } from "./pool-admission.ts";
 import { freePortBlock } from "./ports.ts";
 import { waitForServerReady } from "./server-ready.ts";
 
@@ -39,6 +42,10 @@ export interface SpineHarness {
   pool(): Promise<any>;
   /** Rows of hattera.db, read-only. */
   query(sql: string, ...values: (string | number)[]): any[];
+  /** Calls the server made to the fake macOS `security` first on its PATH
+   * (always empty off macOS). A test copy never reads the keychain. */
+  securityCalls(): string[];
+  /** Stops the server; throws if it ever ran `security`. */
   stop(): Promise<void>;
 }
 
@@ -63,6 +70,16 @@ export async function startSpineHarness(options: {
   /** Runs with the data folder before the server starts, for files it
    * finds at boot (a hattera.db made to fail the spine's start, say). */
   prepare?: (data: string) => void;
+  /** Instances the per-call enforcement check runs on once the pool is
+   * seeded, each expected to pass; default every Claude instance, `gated`
+   * included, or none when `features` turns the spine off (the check is the
+   * spine's and answers 409 without it). Automatic checks are off, so
+   * nothing else is checked. So are automatic sign-in checks
+   * (features.authAutoCheck), unless `features` turns them on: no check
+   * turn lands on a fake engine a test drives. */
+  enforcementChecks?: readonly string[];
+  /** More top-level config.json sections, such as `memory`. */
+  config?: Record<string, unknown>;
 }): Promise<SpineHarness> {
   chmodSync(FAKE_CLAUDE, 0o755);
   chmodSync(FAKE_ACP, 0o755);
@@ -116,18 +133,25 @@ export async function startSpineHarness(options: {
     'process.env.FAKE_CLAUDE_MODE = "slow";',
     `await import(${JSON.stringify(pathToFileURL(FAKE_CLAUDE).href)});`,
   ].join("\n"), { mode: 0o700 });
+  const instances: Record<string, { driver?: string }> = { gated: { driver: "claudeAgent", displayName: "Gated fixture", config: { cli: gated } }, ...options.instances(home) } as Record<string, { driver?: string }>;
   writeFileSync(join(data, "config.json"), JSON.stringify({
+    ...options.config,
     threads: { maxConcurrentPerBot: 2, ...options.threads },
-    features: { routingSpine: true, ...options.features },
-    instances: { gated: { driver: "claudeAgent", displayName: "Gated fixture", config: { cli: gated } }, ...options.instances(home) },
+    features: { routingSpine: true, enforcementAutoCheck: false, authAutoCheck: false, ...options.features },
+    instances,
   }));
+  // The server is a test copy by its temporary HOME (server/test-copy.ts) and
+  // never reads the macOS keychain; a fake `security` first on its PATH
+  // catches it if it does, and stop() fails the suite.
+  const fakeSecurity = installFakeSecurity(home);
+  const path = pathWithFakeSecurity(fakeSecurity, process.env.PATH);
   const port = await freePortBlock([0, 1]);
   const base = `http://127.0.0.1:${port}`;
   let stderr = "";
   const child: ChildProcess = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
     cwd: ROOT,
     env: {
-      ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+      ...(path ? { PATH: path } : {}),
       HOME: home,
       USERPROFILE: home,
       OMB_PORT: String(port),
@@ -225,9 +249,14 @@ export async function startSpineHarness(options: {
         db.close();
       }
     },
+    securityCalls: () => fakeSecurity?.calls() ?? [],
     async stop() {
       await waitForExit(child, { signal: "SIGTERM" });
-      await removeTempDir(home);
+      try {
+        fakeSecurity?.assertNeverCalled("The spine-harness server");
+      } finally {
+        await removeTempDir(home);
+      }
     },
   };
 
@@ -238,6 +267,13 @@ export async function startSpineHarness(options: {
       if (Date.now() > seeded) throw new Error(`the pool never held ${options.seededInstances} engines: ${JSON.stringify(await harness.pool())}`);
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
+    // The owner admits the fixture engines' models (S1 admission).
+    if (options.seededInstances > 0) await admitOfferedModels(base);
+    const checked = options.enforcementChecks ?? (options.features?.routingSpine === false
+      ? []
+      : Object.entries(instances).filter(([, instance]) => instance.driver === "claudeAgent").map(([id]) => id));
+    const verdicts = await runEnforcementChecks(base, checked);
+    for (const id of checked) expect(verdicts[id], `the permission check of ${id}`).toBe("pass");
   } catch (error) {
     // The caller never gets the harness, so its afterAll cannot stop it.
     await harness.stop();

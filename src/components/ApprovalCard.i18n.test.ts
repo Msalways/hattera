@@ -54,7 +54,9 @@ describe("German approval cards", () => {
     }));
 
     expect(markup).toContain("Mochi möchte einen Befehl ausführen");
-    expect(markup).toContain('aria-label="Details zur Freigabe"');
+    // the command waits in the dock with the decisions; the transcript card only marks the ask
+    expect(markup).not.toContain('aria-label="Details zur Freigabe"');
+    expect(markup).not.toContain("pnpm test");
     expect(markup).toContain("Wartet unten auf deine Antwort");
   });
 
@@ -65,6 +67,7 @@ describe("German approval cards", () => {
     const markup = renderToStaticMarkup(createElement(ApprovalCard, { message }));
 
     expect(markup).toContain("Abgelehnt");
+    expect(markup).toContain('aria-label="Details zur Freigabe"');
   });
 
   it("renders the pending approval strip in German", () => {
@@ -164,7 +167,9 @@ describe("Brazilian Portuguese approval cards", () => {
     }));
 
     expect(markup).toContain("Mochi quer executar um comando");
-    expect(markup).toContain('aria-label="Detalhes da aprovação"');
+    // the command waits in the dock with the decisions; the transcript card only marks the ask
+    expect(markup).not.toContain('aria-label="Detalhes da aprovação"');
+    expect(markup).not.toContain("pnpm test");
     expect(markup).toContain("Aguardando sua resposta abaixo");
   });
 
@@ -175,6 +180,7 @@ describe("Brazilian Portuguese approval cards", () => {
     const markup = renderToStaticMarkup(createElement(ApprovalCard, { message }));
 
     expect(markup).toContain("Negado");
+    expect(markup).toContain('aria-label="Detalhes da aprovação"');
   });
 
   it("renders the pending approval strip in Brazilian Portuguese", () => {

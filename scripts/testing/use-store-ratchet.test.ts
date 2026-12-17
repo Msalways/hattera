@@ -17,7 +17,7 @@ const SRC = join(ROOT, "src");
 const STORE_MODULE = "src/state/store.tsx";
 
 // 202 calls in 153 files before UI-05.
-const EXACT = { useStoreCalls: 99 };
+const EXACT = { useStoreCalls: 97 };
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {

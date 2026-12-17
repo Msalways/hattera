@@ -66,6 +66,10 @@ it("remembers real permission requests, scopes and revokes grants, and preserves
     await api("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { approvalMode: "ask" });
     const rulesPath = `/api/bots/${bot.id}/command-allowlist`;
     expect((await api("GET", rulesPath)).rules).toEqual([]);
+    // The member is paired before the bot's turn starts: while a bot works, a
+    // bare local request may not mint a pairing code (it could be that bot).
+    const pairing = await api("POST", "/api/auth/pairing", { label: "Member fixture", scopes: ["client"] });
+    const paired = await api("POST", "/api/auth/pair", { code: pairing.code });
     const socket = await start(bot);
     const command = "printf 'allowlist fixture'";
     const first = await ask(socket, command);
@@ -75,8 +79,6 @@ it("remembers real permission requests, scopes and revokes grants, and preserves
     expect(candidate.cwd).toBe((await api("GET", rulesPath)).context.cwd);
 
     // A member can approve once, but cannot change all of this bot's threads.
-    const pairing = await api("POST", "/api/auth/pairing", { label: "Member fixture", scopes: ["client"] });
-    const paired = await api("POST", "/api/auth/pair", { code: pairing.code });
     await api("GET", rulesPath, undefined, 403, paired.token);
     await api("POST", rulesPath, candidate, 403, paired.token);
     await api("POST", `/api/threads/${bot.threadId}/respond`, { requestId: first.id, behavior: "allow", rememberCommand: true }, 403, paired.token);

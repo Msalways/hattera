@@ -15,19 +15,27 @@
 // - Each change of the lead's selection or of a backup position is one
 //   `person` row in the ModelChange ledger (P1-09), scope `lead`, written in
 //   the same transaction as the change.
+// - A role's definition (P2-16: writer class, may-delegate, result shape) is
+//   versioned in role_definitions, append-only. An owner edit that changes
+//   any of the three writes the next version; the current one is the
+//   highest. The run store records the version a run starts with, so an edit
+//   applies from the next run.
 import type { DatabaseSync } from "node:sqlite";
 
 import type {
   DiversityRule,
   LeadSelection,
   LeadSelectionView,
+  OutputSchema,
   PoolEntry,
   PoolResponse,
   RolePatch,
+  RoleDefinitionVersion,
   RolePolicy,
   RoleRequirements,
   RolesPatch,
   RolesResponse,
+  WriterClass,
 } from "../../shared/routing.ts";
 import type { EngineFacts } from "./delegate.ts";
 import { LEAD_SELECTION_SCOPE_ID, leadBackupScopeId, type ModelChangeLedger, type NewModelChange } from "./model-changes.ts";
@@ -69,6 +77,9 @@ export interface LeadEditContext {
 export interface RoleStore {
   list(context: RoleReadContext): RolePolicy[];
   get(roleId: string, context: RoleReadContext): RolePolicy | null;
+  /** Every definition version of a role, oldest first; empty for an
+   * unknown role. */
+  versions(roleId: string): RoleDefinitionVersion[];
   /** Owner edits; all or nothing. */
   patchRoles(patches: readonly RolePatch[], context: RoleEditContext): void;
   lead(pool: PoolResponse): RolesResponse["lead"];
@@ -93,7 +104,31 @@ interface RoleRow {
   bots_set_by_owner: number;
   source: "seed" | "owner";
   updated_at: number;
+  /** The current definition, joined in; null only for a role row some
+   * migration added without one (a bug that reads refuse loudly). */
+  version: number | null;
+  writer_class: WriterClass | null;
+  may_delegate: number | null;
+  output_schema: OutputSchema | null;
 }
+
+interface DefinitionRow {
+  role_id: string;
+  version: number;
+  writer_class: WriterClass;
+  may_delegate: number;
+  output_schema: OutputSchema;
+  created_at: number;
+  created_by: "seed" | "owner";
+}
+
+/** A role the owner creates without saying: writes code (the strict class,
+ * so an unstated one never loosens routing, P2-23), does not delegate, and
+ * returns submit_result's shape. */
+const NEW_ROLE_DEFINITION = { writerClass: "writer", mayDelegate: false, outputSchema: "submit_result" } as const;
+
+const ROLE_SELECT = `SELECT p.*, d.version, d.writer_class, d.may_delegate, d.output_schema FROM role_policy p
+  LEFT JOIN role_definitions d ON d.role_id = p.role_id AND d.version = (SELECT max(version) FROM role_definitions WHERE role_id = p.role_id)`;
 
 const selectionText = (selection: LeadSelection) => `${selection.instanceId} · ${selection.model}${selection.variant ? ` (${selection.variant})` : ""}`;
 const sameSelection = (a: LeadSelection, b: LeadSelection) => a.instanceId === b.instanceId && a.model === b.model && (a.variant ?? "") === (b.variant ?? "");
@@ -129,17 +164,24 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
       updatedAt: stored.updated_at === null ? null : Number(stored.updated_at),
     };
   };
-  const rows = () => db.prepare("SELECT * FROM role_policy ORDER BY role_id").all() as unknown as RoleRow[];
-  const row = (roleId: string) => db.prepare("SELECT * FROM role_policy WHERE role_id = ?").get(roleId) as RoleRow | undefined;
+  const rows = () => db.prepare(`${ROLE_SELECT} ORDER BY p.role_id`).all() as unknown as RoleRow[];
+  const row = (roleId: string) => db.prepare(`${ROLE_SELECT} WHERE p.role_id = ?`).get(roleId) as RoleRow | undefined;
   const botsOf = (roleId: string) => (db.prepare("SELECT bot_id FROM bot_roles WHERE role_id = ? ORDER BY bot_id").all(roleId) as { bot_id: string }[]).map((bound) => bound.bot_id);
 
   function toPolicy(found: RoleRow, context: RoleReadContext): RolePolicy {
+    if (found.version === null || found.writer_class === null || found.may_delegate === null || found.output_schema === null) {
+      throw new Error(`Role ${found.role_id} has no definition in role_definitions; every role row needs version 1 (P2-16).`);
+    }
     const bound = botsOf(found.role_id);
     const byDefault = !found.bots_set_by_owner && found.role_id === LEAD_ROLE;
     const bots = byDefault ? [...context.chiefBotIds].sort() : bound;
     return {
       roleId: found.role_id,
       defaultTier: found.default_tier,
+      version: Number(found.version),
+      writerClass: found.writer_class,
+      mayDelegate: Boolean(found.may_delegate),
+      outputSchema: found.output_schema,
       allowedTiers: JSON.parse(found.allowed_tiers_json) as string[],
       highRiskTiers: JSON.parse(found.high_risk_tiers_json) as string[],
       diversity: JSON.parse(found.diversity_json) as DiversityRule[],
@@ -171,7 +213,7 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
   function checkSelection(selection: LeadSelection, label: string, context: LeadEditContext): LeadSelection {
     const entry = context.pool.entries.find((candidate) => sameSelection(candidate, selection));
     if (!entry || entry.status !== "in_pool") {
-      throw new RoleEditError(409, `${label}, ${selectionText(selection)} is not in the model pool${entry ? ": the owner removed it" : ""}.\n${alternatives(context.pool)}`);
+      throw new RoleEditError(409, `${label}, ${selectionText(selection)} is not in the model pool${entry ? entry.status === "offered" ? ": the owner has not admitted it yet" : ": the owner removed it" : ""}.\n${alternatives(context.pool)}`);
     }
     const facts = context.facts(selection.instanceId, selection.model);
     if (selection.variant && !facts?.variants.includes(selection.variant)) {
@@ -190,6 +232,17 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
     get(roleId, context) {
       const found = row(roleId);
       return found ? toPolicy(found, context) : null;
+    },
+    versions(roleId) {
+      return (db.prepare("SELECT * FROM role_definitions WHERE role_id = ? ORDER BY version").all(roleId) as unknown as DefinitionRow[]).map((found) => ({
+        roleId: found.role_id,
+        version: Number(found.version),
+        writerClass: found.writer_class,
+        mayDelegate: Boolean(found.may_delegate),
+        outputSchema: found.output_schema,
+        createdAt: Number(found.created_at),
+        createdBy: found.created_by,
+      }));
     },
     patchRoles(patches, context) {
       inTransaction(db, () => {
@@ -216,6 +269,18 @@ export function createRoleStore(hdb: { db: DatabaseSync }, modelChanges: Pick<Mo
           } else {
             db.prepare(`INSERT INTO role_policy (role_id, default_tier, allowed_tiers_json, high_risk_tiers_json, diversity_json, required_json,
               bots_set_by_owner, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, 'owner', ?, ?)`).run(patch.roleId, ...values, at, at);
+          }
+          const current = existing && existing.version !== null
+            ? { writerClass: existing.writer_class!, mayDelegate: Boolean(existing.may_delegate), outputSchema: existing.output_schema! }
+            : null;
+          const next = {
+            writerClass: patch.writerClass ?? current?.writerClass ?? NEW_ROLE_DEFINITION.writerClass,
+            mayDelegate: patch.mayDelegate ?? current?.mayDelegate ?? NEW_ROLE_DEFINITION.mayDelegate,
+            outputSchema: patch.outputSchema ?? current?.outputSchema ?? NEW_ROLE_DEFINITION.outputSchema,
+          };
+          if (!current || next.writerClass !== current.writerClass || next.mayDelegate !== current.mayDelegate || next.outputSchema !== current.outputSchema) {
+            db.prepare(`INSERT INTO role_definitions (role_id, version, writer_class, may_delegate, output_schema, created_at, created_by)
+              VALUES (?, ?, ?, ?, ?, ?, 'owner')`).run(patch.roleId, (existing?.version ?? 0) + 1, next.writerClass, next.mayDelegate ? 1 : 0, next.outputSchema, at);
           }
           if (patch.bots !== undefined) {
             const missing = patch.bots.find((botId) => !context.botExists(botId));

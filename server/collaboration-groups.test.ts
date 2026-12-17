@@ -39,7 +39,7 @@ it("projects shared text into existing groups without exporting private state or
     async peer(endpoint: string, body: unknown) { if (offline) throw new Error("Fixture offline"); try { return { status: 200, body: await peers.get(endpoint)!.handlePeer(body) }; } catch { return { status: 403, body: {} }; } },
   });
   const store = new Store(() => ({ instanceId: "fixture", model: "fixture" }));
-  const bot = store.createBot({ name: "Local coder" }, { seedMessages: false });
+  const bot = store.createBot({ name: "Local coder" });
   const group = store.createGroup("Feature", [bot.id], false, undefined, { completed: true });
   store.appendMessage(group.threadId, { kind: "text", role: "user", text: "Private old history", at: 1 });
   let adapter: CollaborationGroups;

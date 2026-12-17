@@ -16,7 +16,7 @@ import {
   planLabel,
   pushAssignedLines,
   secretString,
-  signInAgain,
+  signInRow,
   sortModelWindows,
   timeMs,
   unexpectedUsage,
@@ -105,7 +105,7 @@ async function fetchCodex(
   };
   if (accountId) headers["ChatGPT-Account-Id"] = accountId;
   const result = await fetchJson(deps.fetch, CODEX_USAGE_URL, headers, deps.timeoutMs ?? PROVIDER_TIMEOUT_MS);
-  if (authRejected(result.status)) return errorRow(account, signInAgain("Codex"));
+  if (authRejected(result.status)) return signInRow(account, "Codex");
   if (!result.ok || result.body === null || typeof result.body !== "object") {
     return errorRow(account, result.status === 0 || result.status >= 500 ? couldNotReach("Codex") : unexpectedUsage("Codex"));
   }

@@ -3,6 +3,7 @@
 // computer control and provisioning.
 import { z } from "zod";
 import type { NewBotDefaults } from "../new-bot-defaults.ts";
+import type { ShowsIn } from "../shows-in.ts";
 import type { ToolScope } from "../tool-scope.ts";
 import type { BotQueuedMessages, ModelSelection, Surface, WireBot, WireGroup, WireMessage, WireTask } from "../wire.ts";
 import { recordWith, route } from "./contract.ts";
@@ -52,6 +53,8 @@ export type BotPatchRequest = Partial<Pick<WireBot,
   /** null clears the explicit list: every enabled MCP server again. */
   mcpServers?: string[] | null;
   section?: string | null;
+  /** SV-10: personal, code, or both (null is both too). */
+  showsIn?: ShowsIn | null;
   pinnedMessageId?: string | null;
   toolScope?: ToolScope | null;
   /** Refuse a model the engine does not list right now. */
@@ -179,4 +182,7 @@ export const botRoutes = {
   defaults: route()("GET", "/api/bot-defaults", defaults),
   computerControl: route<ComputerControlRequest>()("POST", "/api/bots/:botId/computer/control", control),
   computerProvision: route<Record<string, never>>()("POST", "/api/bots/:botId/computer/provision", provision),
+  /** Summarize the thread's context now. A turn of its own: it shares turn
+   * admission and Stop, keeps the full history, and runs no agent step. */
+  compact: route<{ threadId: string }>()("POST", "/api/bots/:botId/compact", z.object({ ok: z.literal(true), threadId: z.string() })),
 } as const;

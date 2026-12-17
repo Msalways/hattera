@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { formatModelName } from "@/lib/display-format";
 import { type Bot } from "@/state/store";
 import { t } from "@/lib/i18n";
@@ -6,7 +7,7 @@ import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store
 /** "Next request: {server} · Account profile: {profile} · {model} · {group status}".
  * Real values only; the model reads as the provider's display name, with the
  * real ID kept in the tooltip. */
-export function NextRequestStrip({ bot }: { bot: Bot }) {
+export function NextRequestStrip({ bot, onClose }: { bot: Bot; onClose?: () => void }) {
   const state = useAppSelector((store) => ({ groups: store.groups, instances: store.instances }), shallowEqual);
   const { dispatch } = useStoreActions();
   const instance = state.instances.find((candidate) => candidate.instanceId === bot.modelSelection.instanceId);
@@ -23,6 +24,9 @@ export function NextRequestStrip({ bot }: { bot: Bot }) {
       {sharedGroups.length ? sharedGroups.map(group =>
         <button key={group.id} type="button" onClick={() => dispatch({ type: "select", id: group.id })} className="min-w-0 break-words text-accent hover:underline">{t("execution.openTeam", { name: group.name })}</button>
       ) : <span>{t("execution.noGroups")}</span>}
+      {onClose && <button type="button" onClick={onClose} aria-label={t("chat.requestRoute.close")} title={t("chat.requestRoute.close")} className="ml-auto shrink-0 rounded p-0.5 hover:bg-raised hover:text-ink">
+        <X size={13} aria-hidden="true" />
+      </button>}
     </div>
   );
 }

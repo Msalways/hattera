@@ -8,6 +8,7 @@ import { renderSidebarHeadPanels, renderSidebarResizeHandle } from "./sidebar/Si
 import { renderSidebarSections } from "./sidebar/SidebarSections";
 import { renderSidebarFooter } from "./sidebar/SidebarFooter";
 import { renderSidebarDialogs } from "./sidebar/SidebarDialogs";
+import { nextSidebarRow, sidebarRows } from "@/lib/sidebar-roving";
 
 export { ArchivedBotRow } from "./sidebar/ArchivedBots";
 export { BotContextMenu, currentArchivableBot, botConfirmCopy, archivedDeleteAllCopy, BotDeleteMenuItem } from "./sidebar/BotContextMenu";
@@ -41,6 +42,7 @@ export function Sidebar({ open, onClose, collapseToIcons = false }: {
       aria-label={t("sidebar.aria")}
       data-native-view-overlay
       data-sidebar
+      data-tour="sidebar"
       onClick={event => {
         // Selecting the current conversation does not change selectedId,
         // so the app's navigation effect alone cannot close the drawer.
@@ -50,6 +52,14 @@ export function Sidebar({ open, onClose, collapseToIcons = false }: {
         // Custom bot rows handle activation themselves; native buttons
         // close through their click event after keyboard activation.
         if (open && (event.key === "Enter" || event.key === " ") && event.target instanceof Element && event.target.closest("[data-sidebar-bot-row][role=button]")) onClose();
+        // Up and Down walk the conversation rows (SB3); Alt+arrows stay
+        // the section headings' reorder.
+        if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.defaultPrevented) return;
+        const next = nextSidebarRow(sidebarRows(event.currentTarget), event.target as Element, event.key);
+        if (!next) return;
+        event.preventDefault();
+        next.focus();
+        next.scrollIntoView?.({ block: "nearest" });
       }}
       style={{ "--sidebar-width": `${widthRef.current ?? defaultWidth}px` } as CSSProperties}
       className={cn(

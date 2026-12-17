@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import { DATA_DIR, stripWorkspaceCredentialEnv } from "./config.ts";
-import { augmentedPath, findCliCandidates, registerPathDir, resetPathCache } from "./env-path.ts";
+import { augmentedPath, findCliCandidates, resetPathCache } from "./env-path.ts";
+import { registerAppDir, settleAppCopy } from "./engine-copies.ts";
 import { execCli, killCliTree, spawnCli } from "./procs.ts";
 
 export type OfficialEngine = "cursor" | "hermes";
@@ -40,8 +41,12 @@ export function officialEngineBinDir(vendor: OfficialEngine, baseDir = DATA_DIR,
   return platform === "win32" ? join(home, "cursor-agent") : join(home, ".local", "bin");
 }
 
+const officialCli = (vendor: OfficialEngine) => vendor === "cursor" ? "cursor-agent" : "hermes";
+
+/** Each official installer's folder goes on the engines' PATH where the
+ * recorded choice of which copy runs puts it (engine-copies.ts). */
 export function registerOfficialEngineBins(baseDir = DATA_DIR): void {
-  for (const vendor of ["cursor", "hermes"] as const) registerPathDir(officialEngineBinDir(vendor, baseDir));
+  for (const vendor of ["cursor", "hermes"] as const) registerAppDir(baseDir, `official:${vendor}`, officialEngineBinDir(vendor, baseDir), [officialCli(vendor)]);
 }
 
 /** A managed Hermes launch must use the same profile the installer created. */
@@ -113,17 +118,27 @@ async function installOnce(vendor: OfficialEngine, baseDir: string): Promise<voi
   } finally {
     unlinkSync(script);
   }
-  registerPathDir(binDir);
+  registerAppDir(baseDir, `official:${vendor}`, binDir, [officialCli(vendor)]);
   resetPathCache();
-  const cli = vendor === "cursor" ? "cursor-agent" : "hermes";
+  const cli = officialCli(vendor);
   const installed = findCliCandidates(cli).find((path) => path.startsWith(binDir));
   if (!installed) throw new Error(`${vendor}'s installer finished but did not provide a ${cli} command in Hattera's tools folder.`);
   await new Promise<void>((resolve, reject) => {
-    execCli(installed, ["--version"], { env: { ...env, PATH: augmentedPath() }, timeout: 30_000, maxBuffer: MAX_OUTPUT }, (error) => {
-      if (error) reject(new Error(`${vendor} installed, but its command could not start. Check the server's installation log and try again.`));
-      else resolve();
+    execCli(installed, ["--version"], { env: { ...env, PATH: augmentedPath() }, timeout: 30_000, maxBuffer: MAX_OUTPUT }, (error, _stdout, stderr) => {
+      if (!error) return resolve();
+      // Say how the probe failed and what it printed: "could not start" alone
+      // left an intermittent CI failure with nothing to go on.
+      const failed = error as Error & { killed?: boolean; signal?: NodeJS.Signals | null; code?: number | string | null };
+      const how = failed.killed ? "did not answer within 30 s"
+        : failed.signal ? `was stopped by ${failed.signal}`
+        : typeof failed.code === "number" ? `exited with code ${failed.code}`
+        : `could not start (${failed.code ?? failed.message})`;
+      const said = stripVTControlCharacters(String(stderr ?? "")).trim().slice(-2_000);
+      reject(new Error(`${vendor} installed, but \`${cli} --version\` ${how}.${said ? ` It printed: ${said}` : ""}`));
     });
   });
+  // Verified: record why this copy runs (it is the only one), in place.
+  settleAppCopy(baseDir, cli);
 }
 
 function runScript(command: string, args: string[], env: NodeJS.ProcessEnv, cwd: string, vendor: OfficialEngine): Promise<void> {

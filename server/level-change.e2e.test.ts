@@ -22,6 +22,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { WIDEN_NEEDS_PERSON_CODE } from "./request-auth.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 
@@ -283,7 +284,9 @@ describe("a bot's own shell forging browser headers", () => {
       for (const [route, send] of routes) {
         const res = await send(headers);
         expect(res.status, `${route} with ${label}: ${JSON.stringify(res.body)}`).toBe(409);
-        expect(res.body.error).toMatch(/signed-in session or the desktop app/);
+        // The refusal names the bot at work and says how to sign this browser in.
+        expect(res.body).toMatchObject({ code: WIDEN_NEEDS_PERSON_CODE, workingBots: [bot.name] });
+        expect(res.body.error).toContain("hattera open");
       }
       const forgedHost = await bareWithHost("PATCH", taskPath, { approvalMode: "edits" }, "localhost");
       expect(forgedHost.status, JSON.stringify(forgedHost.body)).toBe(409);

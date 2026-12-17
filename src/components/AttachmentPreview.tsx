@@ -35,6 +35,7 @@ import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { TableFileButton } from "./TableFilePreview";
 import { DocumentPreviewButton } from "./DocumentPreview";
+import { openSharedFile } from "@/lib/shared-files";
 
 export interface PreviewImage {
   src: string;
@@ -235,22 +236,15 @@ export async function requestMessageFile(
   signal: AbortSignal,
   folder?: { entry?: string; list?: boolean },
 ): Promise<Response> {
-  const response = await fetch(`/api/threads/${encodeURIComponent(message.threadId)}/messages/${encodeURIComponent(message.messageId)}/file`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    // A linked folder answers with its files instead of a 400; an entry is
-    // one of those files, fetched by name under the same message grant.
-    body: JSON.stringify({
-      path: filePath,
-      ...(folder?.entry !== undefined ? { entry: folder.entry } : folder?.list ? { listFolder: true } : {}),
-    }),
+  // A linked folder answers with its files instead of a 400; an entry is
+  // one of those files, fetched by name under the same message grant.
+  return openSharedFile(
+    { kind: "message", threadId: message.threadId, messageId: message.messageId, path: filePath },
     signal,
-  });
-  if (!response.ok) {
-    const body = await response.json().catch(() => null) as { error?: string; code?: string } | null;
-    throw Object.assign(new Error(body?.error ?? t("attach.downloadFailed")), { code: body?.code });
-  }
-  return response;
+    undefined,
+    folder?.entry !== undefined ? { entry: folder.entry } : folder?.list ? { listFolder: true } : {},
+    t("attach.downloadFailed"),
+  );
 }
 
 /** Shared save state for transcript file chips and bot-authored file links. */

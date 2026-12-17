@@ -62,7 +62,55 @@ const status: z.ZodType<ApproveForMeStatus> = z.object({
   needsLocalWarning: z.boolean(),
 });
 
+// "Apply all in this turn" and "Skip all" (SV-06): the owner answers the
+// open file-edit approvals of one turn at once, from the turn's edit card or
+// the Needs you tray. The client names the cards it showed when the owner
+// clicked, and only those are answered: a card the turn raises after the
+// click is never answered by it. Each card is answered the same way as
+// POST /api/threads/:threadId/respond, one after the other, with the same
+// rules for who may answer.
+
+/** At most this many cards in one answer. */
+export const TURN_ANSWER_MAX_CARDS = 100;
+
+/** Why a card the client named was not answered:
+ * - settled: it was answered, dismissed or expired already
+ * - other-turn: it belongs to another turn
+ * - not-edit: it is not a file-edit approval (a command, a send, a question)
+ * - missing: no card in this conversation has that request id
+ * - refused: the caller may not answer it (the reason is in `message`) */
+export const TURN_ANSWER_SKIPS = ["settled", "other-turn", "not-edit", "missing", "refused"] as const;
+export type TurnAnswerSkip = (typeof TURN_ANSWER_SKIPS)[number];
+
+export interface TurnAnswerRequest {
+  turnId: string;
+  /** allow: Apply all in this turn. deny: Skip all. */
+  behavior: "allow" | "deny";
+  /** The request ids of the edit cards the owner saw open when they clicked. */
+  requestIds: string[];
+}
+
+export interface TurnAnswerResponse {
+  /** Each card answered, in the order given, with what the engine did. */
+  answered: Array<{ requestId: string; outcome: "allowed-once" | "rejected" | "answered" | "unavailable" }>;
+  skipped: Array<{ requestId: string; reason: TurnAnswerSkip; message?: string }>;
+}
+
+const turnAnswer: z.ZodType<TurnAnswerResponse> = z.object({
+  answered: z.array(z.object({
+    requestId: z.string(),
+    outcome: z.enum(["allowed-once", "rejected", "answered", "unavailable"]),
+  })),
+  skipped: z.array(z.object({
+    requestId: z.string(),
+    reason: z.enum(TURN_ANSWER_SKIPS),
+    message: z.string().optional(),
+  })),
+});
+
 export const approvalRoutes = {
+  /** Apply all in this turn, or Skip all (SV-06). */
+  answerTurn: route<TurnAnswerRequest>()("POST", "/api/threads/:threadId/answer-turn", turnAnswer),
   approveForMe: route()("GET", "/api/approvals/approve-for-me", status),
   setApproveForMe: route<ApproveForMeRequest>()("PUT", "/api/approvals/approve-for-me", status),
 } as const;

@@ -16,8 +16,9 @@
 //   override still wins (room-turns.ts). A selection no longer usable, or an
 //   ask that cannot be read, fails the ask back to the lead with the reason.
 //   The bot's default is never used instead.
-// - An asked bot that waited out the room's capacity wait goes back to the
-//   lead as `capacity_wait_expired`.
+// - An asked bot that is busy waits for a free slot in the capacity queue
+//   (P2-12, queue.ts), in order and with no time cap; the 30-minute wait
+//   and `capacity_wait_expired` are gone.
 // - The run an asked bot's turn starts is noted in `room_ask_runs`, in the
 //   run's own transaction. `roundsRun` counts asks that reached a run: the
 //   hook a discussion budget (1b-05) counts rounds with.
@@ -288,6 +289,7 @@ export function askSelectionProblem(selection: { instanceId: string; model: stri
   const label = leadLabel({ instanceId: selection.instanceId, model: selection.model, variant: "" });
   const entry = pool.entries.find((candidate) => sameEntry(candidate, selection));
   if (!entry) return `${label} is no longer in the model pool`;
+  if (entry.status === "offered") return `${label} is not in the model pool: the owner has not admitted it yet`;
   if (entry.status !== "in_pool") return `${label} was removed from the pool by the owner`;
   if (!entry.available) return `${label} cannot run now (${entry.unavailableReason ?? "unavailable"})`;
   return null;
@@ -297,10 +299,3 @@ export function askSelectionProblem(selection: { instanceId: string; model: stri
  * cannot run. */
 export const askFailedText = (botName: string, why: string) =>
   `The lead's ask for ${botName} failed: ${why}. ${botName}'s own model was not used instead; ask again.`;
-
-export const CAPACITY_WAIT_EXPIRED = "capacity_wait_expired";
-
-/** The result the lead reads when an asked bot stayed busy past the
- * room's wait. */
-export const capacityWaitExpiredText = (botName: string, minutes: number) =>
-  `${CAPACITY_WAIT_EXPIRED}: ${botName} stayed busy for ${minutes} minute${minutes === 1 ? "" : "s"}, so the ask did not run. Ask again when ${botName} is free.`;

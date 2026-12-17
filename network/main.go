@@ -91,33 +91,17 @@ func run(input io.Reader, output io.Writer) error {
 		web := &http.Server{Handler: proxy, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 * 1024}
 		_ = web.Serve(listener)
 	}()
-	peerSlots := make(chan struct{}, 2)
-	var peerRequests sync.WaitGroup
-	defer peerRequests.Wait()
+	peers := newPeerGate(2, 8*time.Second, func(ctx context.Context, endpoint string, body json.RawMessage) (any, error) {
+		return peerExchange(ctx, srv.Dial, endpoint, body)
+	}, emit)
+	defer peers.wait()
 	for scanner.Scan() {
 		var req request
 		if json.Unmarshal(scanner.Bytes(), &req) != nil {
 			continue
 		}
 		if req.Method == "peer" {
-			select {
-			case peerSlots <- struct{}{}:
-				peerRequests.Add(1)
-				go func(req request) {
-					defer peerRequests.Done()
-					defer func() { <-peerSlots }()
-					ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-					defer cancel()
-					result, err := peerExchange(ctx, srv.Dial, req.Endpoint, req.Body)
-					if err != nil {
-						emit(response{ID: req.ID, Error: "Could not exchange shared group data."})
-					} else {
-						emit(response{ID: req.ID, Result: result})
-					}
-				}(req)
-			default:
-				emit(response{ID: req.ID, Error: "Shared group transport is busy. Retry later."})
-			}
+			peers.dispatch(req)
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
@@ -161,6 +145,55 @@ func run(input io.Reader, output io.Writer) error {
 	}
 	return scanner.Err()
 }
+
+// The Node side matches this reply text exactly (server/private-network.ts).
+const peerBusy = "Shared group transport is busy. Retry later."
+
+type peerExchangeFunc func(ctx context.Context, endpoint string, body json.RawMessage) (any, error)
+
+// peerGate runs at most len(slots) peer exchanges at once and refuses the rest
+// with peerBusy before dialing.
+type peerGate struct {
+	slots    chan struct{}
+	requests sync.WaitGroup
+	timeout  time.Duration
+	exchange peerExchangeFunc
+	emit     func(response)
+}
+
+func newPeerGate(limit int, timeout time.Duration, exchange peerExchangeFunc, emit func(response)) *peerGate {
+	return &peerGate{slots: make(chan struct{}, limit), timeout: timeout, exchange: exchange, emit: emit}
+}
+
+func (g *peerGate) dispatch(req request) {
+	select {
+	case g.slots <- struct{}{}:
+		g.requests.Add(1)
+		go func() {
+			defer g.requests.Done()
+			result, err := g.exchangeInSlot(req)
+			if err != nil {
+				g.emit(response{ID: req.ID, Error: "Could not exchange shared group data."})
+			} else {
+				g.emit(response{ID: req.ID, Result: result})
+			}
+		}()
+	default:
+		g.emit(response{ID: req.ID, Error: peerBusy})
+	}
+}
+
+// exchangeInSlot frees the slot on every return path before the caller emits
+// the reply: once the client reads a reply it may send its next exchange at
+// once, and that exchange must find the slot free rather than be refused busy.
+func (g *peerGate) exchangeInSlot(req request) (any, error) {
+	defer func() { <-g.slots }()
+	ctx, cancel := context.WithTimeout(context.Background(), g.timeout)
+	defer cancel()
+	return g.exchange(ctx, req.Endpoint, req.Body)
+}
+
+func (g *peerGate) wait() { g.requests.Wait() }
 
 // The helper is not a general HTTP proxy: it can POST only to a Hattera peer
 // endpoint on a literal tailnet address, through this app's userspace network.

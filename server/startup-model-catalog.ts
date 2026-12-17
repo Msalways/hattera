@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { routingRowSchema } from "../shared/provider-policy.ts";
-import { modelPriceOf } from "../shared/routing.ts";
+import { CATALOG_LIST_SOURCES, modelPriceOf, type CatalogListSource } from "../shared/routing.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import type { ModelCatalog } from "./contracts.ts";
@@ -60,6 +60,7 @@ function catalogFrom(value: unknown): ModelCatalog | null {
       variants?: unknown;
       routing?: unknown;
       price?: unknown;
+      listedAs?: unknown;
     };
     if (typeof option.id !== "string" || typeof option.label !== "string") return null;
     const variants = variantList(option.variants);
@@ -77,10 +78,20 @@ function catalogFrom(value: unknown): ModelCatalog | null {
         : {}),
       ...(variants ? { variants } : {}),
       ...(routing.success ? { routing: routing.data } : {}),
-      ...(price ? { price } : {}),
+      // A price stored before prices carried a source reads back with source
+      // `unknown` (modelPriceOf), never as a trusted one.
+      ...(price.basis !== "unknown" ? { price } : {}),
+      ...(typeof option.listedAs === "string" && option.listedAs ? { listedAs: option.listedAs } : {}),
     });
   }
-  return { default: raw.default, options };
+  const source = (raw as { source?: unknown }).source;
+  return {
+    default: raw.default,
+    // Who listed it survives a restart, so a saved fallback is still shown
+    // as one; anything else reads as unsaid.
+    ...(CATALOG_LIST_SOURCES.includes(source as CatalogListSource) ? { source: source as CatalogListSource } : {}),
+    options,
+  };
 }
 
 export function readStartupModelCache(instanceId: string): ModelCatalog | null {

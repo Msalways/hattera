@@ -20,6 +20,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "../testing/cleanup.ts";
+import { runEnforcementChecks } from "../testing/enforcement-checks.ts";
+import { admitOfferedModels } from "../testing/pool-admission.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import { flushUsageLedger, readUsage } from "../usage-ledger.ts";
 import type { PoolResponse, RoomOverridesResponse } from "../../shared/routing.ts";
@@ -135,7 +137,7 @@ beforeAll(async () => {
     `await import(${JSON.stringify(pathToFileURL(FAKE_CLAUDE).href)});`,
   ].join("\n"), { mode: 0o700 });
   writeFileSync(join(data, "config.json"), JSON.stringify({
-    features: { routingSpine: true },
+    features: { routingSpine: true, enforcementAutoCheck: false },
     instances: { gated: { driver: "claudeAgent", displayName: "Gated fixture", config: { cli: gated } } },
   }));
   const port = await freePortBlock([0, 1]);
@@ -164,10 +166,13 @@ beforeAll(async () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   const seeded = Date.now() + 30_000;
-  while (((await pool()).entries ?? []).filter((entry) => entry.instanceId === "gated" && entry.status === "in_pool").length < 3) {
+  // The owner admits the fixture's models as they appear (S1 admission).
+  while ((await admitOfferedModels(base)).entries.filter((entry) => entry.instanceId === "gated" && entry.status === "in_pool").length < 3) {
     if (Date.now() > seeded) throw new Error(`the pool never held three fixture models: ${JSON.stringify(await pool())}`);
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
+  // Writer roles go only to engines that passed the permission check.
+  expect(await runEnforcementChecks(base, ["gated"])).toEqual({ gated: "pass" });
 }, 60_000);
 
 afterAll(async () => {

@@ -34,15 +34,20 @@
 // Changed for Hattera:
 // - plain Node instead of Effect; one server process owns DATA_DIR, so a
 //   single in-flight promise stands in for OpenCode's cross-process flock;
-// - data counts as fresh for 24 hours, and a refresh runs only when asked
-//   (Settings or the model picker opening), not on a timer;
+// - data counts as fresh for 24 hours unless the caller asks for a shorter
+//   age; the schedule lives in refresher.ts (about twice a day) and
+//   Settings' "Refresh now" forces one;
 // - If-None-Match with the stored ETag, a 20 MB cap, redirects refused;
 // - every source is trimmed and brace-filtered (trim.ts) before use;
 // - the source is the newest of: our cache, OpenCode's own cache
 //   (~/.cache/opencode/models.json, read only), the bundled snapshot. On a tie
 //   that order decides, so a newer snapshot beats an older cache;
 // - switched off by OMB_DISABLE_MODEL_CATALOG_FETCH=1, and by the caller on
-//   managed or hosted installs.
+//   managed or hosted installs (refresher.ts modelCatalogRefreshPolicy);
+// - the request is a plain GET of the public JSON: no cookies, a generic
+//   user agent, and nothing about the person, project or account in the URL
+//   or headers. The only header that varies is If-None-Match, which echoes
+//   the ETag models.dev itself sent.
 //
 // This list is never the last word on what a key can use: the provider's own
 // /models, called with the key, is. The catalog supplies names, key variable
@@ -84,8 +89,9 @@ export type CatalogRefreshResult = "disabled" | "fresh" | "updated" | "not-modif
 export interface ModelCatalogOptions {
   dataDir: string;
   env?: NodeJS.ProcessEnv;
-  /** True on managed and hosted installs: never fetch. */
-  fetchDisabled?: boolean;
+  /** True on managed and hosted installs: never fetch. A function is asked
+   * on every refresh, for a policy that can change while the server runs. */
+  fetchDisabled?: boolean | (() => boolean);
   fetch?: typeof fetch;
   now?: () => number;
   /** The bundled snapshot's text. Defaults to the file shipped beside this module. */
@@ -102,9 +108,11 @@ export function modelCatalogCachePath(dataDir: string): string {
   return join(dataDir, "providers", "model-providers", "models-dev.json");
 }
 
-/** Where OpenCode keeps models.dev (xdg-basedir's cache dir, on every OS). */
-export function openCodeCatalogCachePath(env: NodeJS.ProcessEnv = process.env): string {
-  return join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "opencode", "models.json");
+/** Where OpenCode keeps models.dev (xdg-basedir's cache dir, on every OS),
+ * for an OpenCode process run with `env`: its home is that environment's
+ * HOME (USERPROFILE on Windows), as os.homedir() reads it there. */
+export function openCodeCatalogCachePath(env: Record<string, string | undefined> = process.env): string {
+  return join(env.XDG_CACHE_HOME || join(env.HOME || env.USERPROFILE || homedir(), ".cache"), "opencode", "models.json");
 }
 
 /** The snapshot sits beside this module in a checkout, and under
@@ -143,6 +151,7 @@ export class ModelCatalogStore {
   private readonly cachePath: string;
   private memo: ModelCatalog | undefined;
   private inflight: Promise<CatalogRefreshResult> | undefined;
+  private failure: string | undefined;
 
   constructor(options: ModelCatalogOptions) {
     this.options = options;
@@ -158,7 +167,19 @@ export class ModelCatalogStore {
   }
 
   get fetchDisabled(): boolean {
-    return Boolean(this.options.fetchDisabled) || (this.options.env ?? process.env)[CATALOG_DISABLE_ENV] === "1";
+    const disabled = this.options.fetchDisabled;
+    return (typeof disabled === "function" ? disabled() : Boolean(disabled)) || (this.options.env ?? process.env)[CATALOG_DISABLE_ENV] === "1";
+  }
+
+  /** When our own cache was last known to match models.dev (epoch ms), or
+   * undefined when there is no readable cache. The schedule is kept from it. */
+  cachedAt(): number | undefined {
+    return this.readDocument()?.updatedAt;
+  }
+
+  /** Why the last fetch failed, until one succeeds. */
+  get lastFailureReason(): string | undefined {
+    return this.failure;
   }
 
   /** The newest usable catalog. Never throws; worst case an empty catalog. */
@@ -183,11 +204,12 @@ export class ModelCatalogStore {
     return this.memo;
   }
 
-  /** Refresh from models.dev unless the cache is under 24 hours old (or
-   * `force`). Concurrent calls share one request. Never throws. */
-  refresh(options: { force?: boolean } = {}): Promise<CatalogRefreshResult> {
+  /** Refresh from models.dev unless the cache is younger than `maxAgeMs`
+   * (24 hours by default), or `force`. Concurrent calls share one request.
+   * Never throws. */
+  refresh(options: { force?: boolean; maxAgeMs?: number } = {}): Promise<CatalogRefreshResult> {
     if (this.fetchDisabled) return Promise.resolve("disabled");
-    this.inflight ??= this.fetchAndStore(Boolean(options.force)).finally(() => {
+    this.inflight ??= this.fetchAndStore(Boolean(options.force), options.maxAgeMs ?? CATALOG_MAX_AGE_MS).finally(() => {
       this.inflight = undefined;
     });
     return this.inflight;
@@ -248,11 +270,11 @@ export class ModelCatalogStore {
     }
   }
 
-  private async fetchAndStore(force: boolean): Promise<CatalogRefreshResult> {
+  private async fetchAndStore(force: boolean, maxAgeMs: number): Promise<CatalogRefreshResult> {
     const cached = this.readDocument();
     const age = cached ? this.now - cached.updatedAt : Infinity;
     // A cache stamped in the future (clock moved back) counts as stale.
-    if (!force && age >= 0 && age < CATALOG_MAX_AGE_MS) return "fresh";
+    if (!force && age >= 0 && age < maxAgeMs) return "fresh";
     try {
       const etag = cached ? safeEtag(cached.doc.source?.etag) : undefined;
       const response = await this.download(etag);
@@ -260,6 +282,7 @@ export class ModelCatalogStore {
         if (!cached) throw new Error("models.dev answered 304 without a cached copy");
         this.write({ ...cached.doc, updatedAt: new Date(this.now).toISOString() });
         this.memo = undefined;
+        this.failure = undefined;
         return "not-modified";
       }
       let raw: unknown;
@@ -275,12 +298,14 @@ export class ModelCatalogStore {
         providers: packCatalog(providers),
       });
       this.memo = undefined;
+      this.failure = undefined;
       const stats = catalogStats(providers);
       this.log(`updated from models.dev: ${stats.providers} providers, ${stats.models} models` +
         (drops ? `; left out ${drops} entries that were malformed or contained { or }` : ""));
       return "updated";
     } catch (error) {
-      this.log(`could not refresh from models.dev (${message(error)}); keeping the current catalog`);
+      this.failure = message(error);
+      this.log(`could not refresh from models.dev (${this.failure}); keeping the current catalog`);
       return "failed";
     }
   }
@@ -296,7 +321,10 @@ export class ModelCatalogStore {
     const timer = setTimeout(() => controller.abort(), this.options.timeoutMs ?? CATALOG_FETCH_TIMEOUT_MS);
     try {
       const response = await (this.options.fetch ?? fetch)(MODELS_DEV_URL, {
+        // A generic agent with no version, and no cookies: nothing here says
+        // who runs this server or what it is used for.
         headers: { accept: "application/json", "user-agent": "Hattera", ...(etag ? { "if-none-match": etag } : {}) },
+        credentials: "omit",
         // Nothing secret is sent, but the catalog comes from models.dev only.
         redirect: "error",
         signal: controller.signal,
@@ -412,4 +440,15 @@ export function catalogEntries(catalog: ModelCatalog, presets: readonly Provider
     (a.recommended ?? Infinity) - (b.recommended ?? Infinity) ||
     a.label.localeCompare(b.label, "en", { sensitivity: "base" }) ||
     a.id.localeCompare(b.id));
+}
+
+/** Per-model facts the router reads (S1): whether a model of a catalog
+ * provider calls tools (every model the catalog keeps does), reasons, and
+ * reads images. Undefined when the catalog does not list the model. */
+export function catalogModelLookup(store: Pick<ModelCatalogStore, "get">): (vendor: string, model: string) => { tools: boolean; reasoning: boolean; images: boolean } | undefined {
+  return (vendor, model) => {
+    const found = store.get().providers[vendor]?.models[model];
+    if (!found) return undefined;
+    return { tools: found.tool_call === true, reasoning: found.reasoning === true, images: found.modalities?.input?.includes("image") === true };
+  };
 }

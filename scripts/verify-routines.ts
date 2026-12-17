@@ -1,12 +1,13 @@
 // Real scheduler, routes, MCP proposal and renderer, only in a disposable home.
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { launchVerificationServer, runControlOmb } from "./control-hattera.ts";
 import { fixtureApi, mountPreview, parkUntilSignal, type MountedPreview } from "./testing/preview-fixture.ts";
 import { waitForExit } from "../server/testing/cleanup.ts";
+import { sealedNodePath } from "../server/testing/sealed-path.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const fixture = await launchVerificationServer();
@@ -48,7 +49,7 @@ try {
   await until(() => existsSync(fixture.fixtureDumpPath));
   const captured = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")).mcpConfig.mcpServers.agents;
   const proxy = spawn(process.execPath, ["--experimental-strip-types", join(root, "server/drivers/agents-proxy.ts")], {
-    env: { HOME: fixture.info.dataDir, USERPROFILE: fixture.info.dataDir, PATH: dirname(process.execPath), ...captured.env },
+    env: { HOME: fixture.info.dataDir, USERPROFILE: fixture.info.dataDir, PATH: sealedNodePath(), ...captured.env },
     stdio: ["pipe", "pipe", "pipe"],
   });
   try {

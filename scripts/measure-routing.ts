@@ -4,7 +4,8 @@
 // and, when the folder has a hattera.db, the routing report over a window
 // (P1-25: exact quota limit hits, runs per role and tier, premium runs,
 // lead overrides, vendor share per role, first-try success per brief, room
-// turn prompt size per thread kind). The report's maths is
+// turn prompt size per thread kind; P2-25: restarts and workspaces). The
+// report's maths is
 // server/routing/report.ts, which GET /api/routing/report uses as well.
 //
 //   pnpm measure:routing <data folder> [--factory <software-factory>] [--lead-bot <id or name>]... [--since <date>] [--until <date>] [--json]
@@ -29,7 +30,9 @@ import {
 } from "../server/routing/report.ts";
 import { readUsage, type UsageRow } from "../server/usage-ledger.ts";
 import { failedTurnCause } from "../shared/failed-turn.ts";
-import type { ReportBytes, ReportPrefixReuse, ReportRoomTurns, ReportSelection, ReportWindow, RoutingReportResponse } from "../shared/routing.ts";
+import type {
+  ReportBytes, ReportDurability, ReportDurabilityGap, ReportDurations, ReportPrefixReuse, ReportRoomTurns, ReportSelection, ReportWindow, RoutingReportResponse,
+} from "../shared/routing.ts";
 
 export class MeasureRoutingError extends Error {}
 
@@ -620,7 +623,50 @@ function renderRouting(routing: RoutingReportResponse): string[] {
     "A brief is a delegated run that starts its work (not a recovery or a re-delegation of earlier work). It counts as done on the first try when that run succeeded and the worker's submit_result status was `done`; partial or unstructured results, failures and re-delegations do not. The rate is over briefs that have ended.",
     "",
   );
-  lines.push(...renderRoomTurns(routing.roomTurns));
+  lines.push(...renderRoomTurns(routing.roomTurns), ...renderDurability(routing.durability));
+  return lines;
+}
+
+const minutes = (ms: number) => `${(ms / 60_000).toLocaleString("en-US", { maximumFractionDigits: 1 })} min`;
+const durationsText = (value: ReportDurations | null) => (value === null ? "none" : `median ${minutes(value.median)}, p90 ${minutes(value.p90)}, longest ${minutes(value.max)}`);
+const GAP_TEXT: Record<ReportDurabilityGap, string> = {
+  "lease-wait-in-memory": "A run waiting for a workspace lease keeps its held-back turn in memory: a restart interrupts it (counted above) instead of resuming it.",
+  "terminal-history-in-memory": "The workspace terminal's history lives in memory and is not in hattera.db.",
+  "chat-worktrees-no-lease": "A chat's own worktree has no run and takes no lease: its writes never show as lease waits.",
+  "workspace-state-not-history": "hattera.db keeps a workspace's current state, not its past ones: the workspace figures are where the workspaces made in the window stand now.",
+};
+
+/** Restarts and workspaces (P2-25). */
+function renderDurability(figures: ReportDurability): string[] {
+  const { interrupted, timers, outbox, leaseWaits: lease, workspaces, checks, cascades } = figures;
+  const lines = ["## R9. Restarts and workspaces (phase 2)", ""];
+  if (figures.missingTables.length) lines.push(`This hattera.db was written before these tables existed; what they would hold counts as none: ${figures.missingTables.join(", ")}.`, "");
+  lines.push(
+    `- Runs interrupted: ${interrupted.runs} (${interrupted.byReason.map((row) => `${row.reason} ${row.runs}`).join(", ") || "none"}); cut runs handed back once: ${interrupted.rerunOnce}; the lead told of ${interrupted.reportedToLead}, ${interrupted.reportDelivered} delivered`,
+    `- Orphan engine processes found at boot: ${figures.orphanProcesses.reaped} reaped, ${figures.orphanProcesses.gone} already gone`,
+    `- Timers fired: ${timers.fired}; late (more than ${minutes(timers.lateAfterMs)} after due): ${timers.late}; how late: ${durationsText(timers.lateBy)}`,
+    `- Outbox rows: ${outbox.rows}; delivered ${outbox.delivered} (${outbox.firstTry} on the first try); retried ${outbox.retried} (${outbox.failedTries} failed tries); not delivered yet ${outbox.undelivered}`,
+    `- Lease waits: ${lease.waits}; granted ${lease.granted}, left the line ${lease.left}, still waiting ${lease.waiting}; waited: ${durationsText(lease.waited)}`,
+    `- Workspaces made: ${workspaces.created}; now merged ${workspaces.merged}, kept dirty ${workspaces.keptDirty}, kept for another reason ${workspaces.keptOther}, removed ${workspaces.removed}, failed ${workspaces.failed}, open ${workspaces.open}`,
+    `- Cascade stops: ${cascades.stops}, naming ${cascades.runsStopped} runs stopped; runs cancelled through their parent: ${cascades.throughParent}`,
+    `- run_checks commands: ${checks.runs}; passed ${checks.passed} (${rate(checks.rate)})`,
+    "",
+  );
+  if (timers.byKind.length) {
+    lines.push("| Timer kind | Fired | Late | Latest by |", "|---|---:|---:|---:|",
+      ...timers.byKind.map((kind) => `| ${kind.kind} | ${kind.fired} | ${kind.late} | ${kind.maxLateMs === null ? "" : minutes(kind.maxLateMs)} |`), "");
+  }
+  if (checks.byRole.length) {
+    lines.push("| Role | Checks | Passed | Pass rate |", "|---|---:|---:|---:|",
+      ...checks.byRole.map((role) => `| ${roleName(role.roleId)} | ${role.runs} | ${role.passed} | ${rate(role.rate)} |`), "");
+  }
+  lines.push(
+    "Interrupted runs count by when they ended; the rest by when they were made (outbox rows, workspaces, checks, lease waits), fired (timers) or found (processes). A check passed when it exited 0 within its time limit; its role is its run's. Merged counts a workspace removed with its branch, since removal needs the branch on the default or integration branch.",
+    "",
+    "Not counted here:",
+    ...figures.gaps.map((gap) => `- ${GAP_TEXT[gap]}`),
+    "",
+  );
   return lines;
 }
 

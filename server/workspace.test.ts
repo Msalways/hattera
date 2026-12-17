@@ -83,6 +83,16 @@ describe("workspace", () => {
     expect(workspaceLocationsPrompt(BOT, thread)).toContain("Save a file or picture you want to show in chat there.");
   });
 
+  it("sends a legacy conversation's shared output to its own thread folder, which chat links open", () => {
+    const thread = ensureTaskWorkspace(BOT, "thread-legacy");
+    const prompt = workspaceLocationsPrompt(BOT, undefined, undefined, { threadFolder: thread });
+    expect(prompt).toContain(`"outputFolder":${JSON.stringify(thread)}`);
+    expect(prompt).toContain("put new task output in the outputFolder");
+    expect(prompt).toContain("Chat links and inline images open only files in outputFolder, otherThreadFiles and sharedBotFolder.");
+    // A conversation with a folder keeps it as the place for output.
+    expect(workspaceLocationsPrompt(BOT, thread, undefined, { threadFolder: thread })).not.toContain("outputFolder");
+  });
+
   it("creates distinct private task desks outside shared memory and refuses path traversal", () => {
     const shared = ensureWorkspace(BOT);
     const first = ensureTaskWorkspace(BOT, "thread-first");

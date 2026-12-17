@@ -9,7 +9,7 @@ import { useGrowToEnd } from "../LiveTurn";
 import { resolveThoughtAnchor, visibleLiveTurn } from "@/lib/live-turn";
 import { showToolCallsEnabled, skillAuthoringEnabled } from "@/lib/feature-flags";
 import { peerLine } from "@/lib/peer-message";
-import { showWorkingDots } from "@/lib/turn-tail";
+import { sendAwaitingTurn, showWorkingDots } from "@/lib/turn-tail";
 import { runSteps, runSummary } from "@/lib/verify-steps";
 import { useShowRunCard } from "@/lib/run-card-preferences";
 import { effectivePlace } from "@/lib/place";
@@ -48,6 +48,9 @@ export function useChatViewController(profile: Bot) {
   const computerStarting = computerStartLine(state.computerStarts[bot.id], bot.name);
   const mascotMotion = state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
   const [findOpen, setFindOpen] = useState(false);
+  // More, Rename: opens the header's conversation title editor (SB5).
+  const [titleRename, setTitleRename] = useState(0);
+  // The request route strip ("Next request: ..."), opened from More (UI-12).
   const { replyTo, selectReply, clearReply, consumeReply, restoreReply } = useReplyDraft(
     bot.threadId,
     `bot:${bot.id}:${bot.threadId}`,
@@ -90,6 +93,8 @@ export function useChatViewController(profile: Bot) {
   const lastRunStep = recordedRun.at(-1);
   const showRunCard = useShowRunCard();
 
+  // one message at a time may be in edit mode
+  const [editingId, setEditingId] = useState<string | null>(null);
   // Only a tail of the thread mounts; everything derived below (lastBotTextId,
   // lastUserMessage, working dots) stays computed from the FULL list.
   const {
@@ -111,6 +116,7 @@ export function useChatViewController(profile: Bot) {
     messages,
     pinOn: [bot.busy, composerDock.pad],
     hasMore: bot.hasMore,
+    holdStill: editingId !== null,
   });
 
   const lastBotTextId = useMemo(
@@ -175,8 +181,6 @@ export function useChatViewController(profile: Bot) {
   // Where this conversation works, for the place icon on screen and page tools.
   const place = effectivePlace(bot, bot.tasks?.find((task) => task.threadId === bot.threadId));
 
-  // one message at a time may be in edit mode
-  const [editingId, setEditingId] = useState<string | null>(null);
   useEffect(() => setEditingId(null), [bot.id, bot.threadId]);
   // stable handler identities — MessagesList is memo'd on them
   const startEdit = useCallback((id: string) => setEditingId(id), []);
@@ -203,10 +207,13 @@ export function useChatViewController(profile: Bot) {
   // is finished, the whole bubble pops in above the mascot.
   const lastMessage = messages.at(-1);
   const toolInFlight = lastMessage?.kind === "activity" && lastMessage.tool?.ok === undefined;
+  // A message on its way starts a turn: the working row shows from the send,
+  // not from the server's busy frame (C4).
+  const working = Boolean(bot.busy) || sendAwaitingTurn(messages);
   const waiting = Boolean(
-    bot.busy &&
+    working &&
       bot.activity !== "waiting-on-you" &&
-      showWorkingDots(bot.busy, lastMessage),
+      showWorkingDots(working, lastMessage),
   );
   const wasWaiting = useRef(false);
   const [popping, setPopping] = useState<string | null>(null);
@@ -273,6 +280,7 @@ export function useChatViewController(profile: Bot) {
   return {
     bot, state, dispatch, showThreads, remoteClient, headerDragProps, headerNoDragStyle, controlsShiftStyle,
     composerDockRef, composerDock, advanced, canWrite, computerStarting, mascotMotion, findOpen, setFindOpen,
+    titleRename, setTitleRename,
     replyTo, selectReply, clearReply, consumeReply, restoreReply, messages, lookups, recordedRun, canSaveRun,
     runDismissed, setRunDismissed, lastRunStep, showRunCard, lastBotTextId, unreadDivider, live,
     resolveThoughtAnchorFor, thoughtAnchors, growToEnd, mentionPeers, headerAnimated, rows, place, editingId,

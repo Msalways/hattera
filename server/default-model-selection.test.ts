@@ -10,6 +10,7 @@ import { ManagedDesktopPolicy } from "./managed-policy.ts";
 import { openHdb, type Hdb } from "./hdb/open.ts";
 import { createPoolStore, type PoolStore } from "./routing/pool.ts";
 import { modelChoiceNeeded } from "../shared/wire.ts";
+import { admitOfferedInStore } from "./testing/pool-admission.ts";
 
 const codex = {
   instanceId: "codex",
@@ -84,6 +85,19 @@ describe("new bot default model selection", () => {
     { label: "removed model", instances: [claude, { ...codex, models: { default: "new-model", options: [] } }] },
   ])("returns setup for a saved $label without changing provider", ({ instances }) => {
     expect(selectDefaultModelSelection(instances, { instanceId: "codex", model: "selected-model" }))
+      .toEqual({ instanceId: "", model: "" });
+  });
+
+  it("keeps a saved model the engine no longer lists when the engine runs unlisted ids as asked", () => {
+    // The engine's list changed under the saved default (it now lists its
+    // own models, not the ones shipped before): the choice still runs.
+    const relisted = { ...codex, models: { default: "new-model", source: "provider-listed" as const, options: [{ id: "new-model", label: "New" }] } };
+    const preferred = { instanceId: "codex", model: "selected-model" };
+    expect(selectDefaultModelSelection([claude, { ...relisted, capabilities: { ...relisted.capabilities, runsUnlistedModels: true } }], preferred)).toEqual(preferred);
+    // Not on an engine that would run something else instead.
+    expect(selectDefaultModelSelection([claude, relisted], preferred)).toEqual({ instanceId: "", model: "" });
+    // Nor when the engine cannot run a turn now.
+    expect(selectDefaultModelSelection([claude, { ...relisted, capabilities: { runsUnlistedModels: true }, snapshot: { state: "unavailable" as const } }], preferred))
       .toEqual({ instanceId: "", model: "" });
   });
 
@@ -224,6 +238,7 @@ describe("new bot default model selection from the owner's pool (P1-10)", () => 
     opened.push(hdb);
     const pool = createPoolStore(hdb);
     pool.sync(engines);
+    admitOfferedInStore(pool);
     return pool;
   }
   const opencode = {

@@ -18,18 +18,21 @@
 // as in P1-08. A run for a role alone goes to a bot Hattera picks
 // (role-target.ts, P1-15).
 import { classifyError } from "../drivers/retry.ts";
+import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import type { PoolEntry, PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import { isEffortLevel, type ModelSelection } from "../../shared/wire.ts";
 import {
-  avoidedBy, continuationNote, ENGINE_STARTUP_CLASS, failureAction, NO_CANDIDATE_CLASS, reportHint, rerouteDecision, resumeNote,
+  avoidedBy, continuationNote, ENGINE_STARTUP_CLASS, failureAction, isCapabilityFailure, NO_CANDIDATE_CLASS, reportHint, rerouteDecision, resumeNote,
   WORKER_FAILURE_CLASSES, type FailureAction, type ReportReason,
 } from "./failures.ts";
 import { leadLabel, policyFor, refusalText, requesterVendorOf, resolvePick, selectionSourceOf, type PickInput } from "./lead-routing.ts";
 import type { ModelChangeLedger } from "./model-changes.ts";
 import type { Headroom } from "./quota.ts";
 import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
-import { decide, type RelatedRun, type RouteDecisionDraft, type RouterWorld } from "./router.ts";
-import type { RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
+import { decide, isComplexity, type Complexity, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { PARENT_CANCELLED } from "./cancel.ts";
+import type { InterruptReason, OnParentCancel, Requester, RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
+import { parseWorkspaceAsk, stampLine, type WorkspaceAsk, type WorkspaceStamp } from "../workspaces/delegated.ts";
 
 /** The harness enforces this; the model is told, not trusted. */
 export const RESULT_SUMMARY_LIMIT = 1_500;
@@ -48,6 +51,10 @@ export interface DelegateBrief {
   scopeOut?: string;
   files?: string[];
   doneCheck: string;
+  /** Facts from the lead's memory the run should know, by id (`f:12`, or a
+   * short id of the lead's session such as `f3`), never by text (knowledge
+   * R7): the run's envelope turns them into text under its own audience. */
+  facts?: string[];
 }
 
 export interface DelegateRequest {
@@ -55,11 +62,16 @@ export interface DelegateRequest {
   role?: string;
   title: string;
   brief: DelegateBrief;
+  /** The project the slice works on, for a role's project memory
+   * (knowledge K-09's `project:{project}` scopes, K-12). */
+  project?: string;
   /** A candidate id from route_preview, or an instance and model. */
   selection?: PickInput;
   tier?: string;
   /** The brief is marked high-risk: the role's high-risk tiers open up. */
   highRisk?: boolean;
+  /** The lead's judgement of the work's difficulty (S1, router.ts). */
+  complexity?: Complexity;
   effort?: string;
   reason?: string;
   /** The failed run this one redoes (P1-16): a re-delegation after the
@@ -67,6 +79,13 @@ export interface DelegateRequest {
   previousRun?: string;
   /** Another role's run on the same slice, for the role's diversity rules. */
   relatedRun?: string;
+  /** Where the run works (P2-20): a slice, review or integration workspace,
+   * or an existing one. Without it the run works where its bot does, and
+   * its result says "not isolated". */
+  workspace?: WorkspaceAsk;
+  /** What the run does when the lead's request is stopped (P2-13): it is
+   * cancelled (the default), or `detach` keeps it running. */
+  onParentCancel?: "cancel" | "detach";
 }
 
 export interface DelegatedResult {
@@ -78,6 +97,12 @@ export interface DelegatedResult {
   artifacts: string[];
   openQuestions: string[];
   proposedSplit: { title: string; goal: string }[];
+  /** Stamped by the harness, never the model (P2-22): the project's tests
+   * Hattera ran in the run's workspace before it took "done". */
+  checks?: { kind: string; passed: boolean; evidenceId: string; sha: string | null }[];
+  /** Stamped by the harness, never the model (P2-20): the workspace, the
+   * commit the run left and its change against the merge base. */
+  workspace?: WorkspaceStamp;
 }
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -109,6 +134,11 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
   if ([goal, doneCheck, scopeIn, scopeOut].some((field) => field.length > MAX_BRIEF_FIELD)) return { ok: false, error: `each brief field is at most ${MAX_BRIEF_FIELD} characters` };
   const files = list(briefRaw.files, "brief.files");
   if (!files.ok) return files;
+  const facts = list(briefRaw.facts, "brief.facts");
+  if (!facts.ok) return facts;
+  if (facts.value.some((ref) => !/^f:?[1-9]\d*$/.test(ref))) return { ok: false, error: "brief.facts names facts by id only, such as f:12 or f3" };
+  const project = text(raw.project);
+  if (project.length > MAX_TITLE || /[\s:*]/.test(project)) return { ok: false, error: `project is one project id of at most ${MAX_TITLE} characters, without spaces, colons or stars` };
   let selection: DelegateRequest["selection"];
   if (raw.selection !== undefined) {
     const sel = raw.selection as Record<string, unknown>;
@@ -120,21 +150,32 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
     selection = id ? { id } : { instanceId, model, ...(variant ? { variant } : {}) };
   }
   if (raw.highRisk !== undefined && typeof raw.highRisk !== "boolean") return { ok: false, error: "high_risk is true or false" };
+  const workspace = parseWorkspaceAsk(raw.workspace);
+  if (!workspace.ok) return workspace;
+  if (raw.complexity !== undefined && !isComplexity(raw.complexity)) return { ok: false, error: "complexity is low, medium or high" };
+  if (raw.onParentCancel !== undefined && raw.onParentCancel !== "cancel" && raw.onParentCancel !== "detach") {
+    return { ok: false, error: "on_parent_cancel is cancel (the default: the run stops when your request is stopped) or detach (it keeps running)" };
+  }
   const optional = (key: string) => (text(raw[key]) ? { [key]: text(raw[key]) } : {});
   return {
     ok: true,
     value: {
       title,
-      brief: { goal, doneCheck, ...(scopeIn ? { scopeIn } : {}), ...(scopeOut ? { scopeOut } : {}), ...(files.value.length ? { files: files.value } : {}) },
+      brief: { goal, doneCheck, ...(scopeIn ? { scopeIn } : {}), ...(scopeOut ? { scopeOut } : {}), ...(files.value.length ? { files: files.value } : {}),
+        ...(facts.value.length ? { facts: [...new Set(facts.value)] } : {}) },
+      ...(project ? { project } : {}),
       ...(selection ? { selection } : {}),
       ...(text(raw.toBotId) ? { toBotId: text(raw.toBotId) } : {}),
       ...optional("role"),
       ...optional("tier"),
       ...(raw.highRisk === true ? { highRisk: true } : {}),
+      ...(isComplexity(raw.complexity) ? { complexity: raw.complexity } : {}),
       ...optional("effort"),
       ...optional("reason"),
       ...optional("previousRun"),
       ...optional("relatedRun"),
+      ...(workspace.value ? { workspace: workspace.value } : {}),
+      ...(raw.onParentCancel === "detach" ? { onParentCancel: "detach" as const } : {}),
     },
   };
 }
@@ -173,8 +214,10 @@ export function checkSelection(chosen: { instanceId: string; model: string; vari
   const entry = pool.entries.find((candidate) => candidate.instanceId === chosen.instanceId && candidate.model === chosen.model && candidate.variant === "");
   const refuse = (why: string): Parsed<ModelSelection> => ({ ok: false, error: `${chosen.instanceId} · ${chosen.model} ${why}.\n${alternatives(pool, chosen.instanceId)}` });
   if (!entry) return refuse("is not in the model pool");
+  if (entry.status === "offered") return refuse("is not in the model pool: the owner has not admitted it yet");
   if (entry.status !== "in_pool") return refuse("is not in the model pool: the owner removed it");
   if (!entry.available) return refuse(`cannot run now (${entry.unavailableReason ?? "unavailable"})`);
+  if (entry.auth?.value === "missing") return refuse("cannot run now: it needs a key or sign-in its engine does not have");
   return freeze(chosen, effort, facts);
 }
 
@@ -201,7 +244,7 @@ function freeze(chosen: { instanceId: string; model: string; variant?: string },
 
 /** What routing reads of a request: a delegate's, or a lead's room ask
  * (room-asks.ts), which has no title or brief. */
-export type RouteRequest = Pick<DelegateRequest, "toBotId" | "role" | "selection" | "tier" | "highRisk" | "effort" | "reason">;
+export type RouteRequest = Pick<DelegateRequest, "toBotId" | "role" | "selection" | "tier" | "highRisk" | "complexity" | "effort" | "reason">;
 
 /** How a run's selection was made: the router's decision when a role
  * routed it, null for a bot's explicit pick outside any role. */
@@ -237,6 +280,23 @@ export function checkRedo(previousRunId: string, runs: Pick<RunStore, "get" | "l
   return { ok: true, value: { run, workerFailures } };
 }
 
+/** The escalation ladder (S1): after a capability failure, the redo may run
+ * one tier above the failed run's, with the failure as its reason. Null when
+ * the redo's failure is no capability failure, its run had no pool tier, or
+ * the role has no higher tier for this brief. */
+function escalation(redo: Redo | undefined, world: RouterWorld, role: RolePolicy, profile: RouteProfile): { tier: string; ceiling: number; reason: string } | null {
+  if (!redo || !isCapabilityFailure(redo.run.failureClass)) return null;
+  const { requested } = redo.run;
+  const failedTier = world.pool.entries.find((entry) => entry.instanceId === requested.instanceId && entry.model === requested.model
+    && entry.variant === (requested.variant ?? ""))?.tier ?? null;
+  if (failedTier === null) return null;
+  const tiers = world.pool.tiers;
+  const allowed = new Set([...role.allowedTiers, ...(profile.highRisk || profile.complexity === "high" ? role.highRiskTiers : [])]);
+  const next = tiers[tiers.indexOf(failedTier) + 1];
+  if (next === undefined || !allowed.has(next)) return null;
+  return { tier: next, ceiling: tiers.indexOf(next), reason: `escalation: run ${redo.run.id} failed (${redo.run.failureClass}) on tier ${failedTier}` };
+}
+
 function firstFailureText(redo: Redo, role: RolePolicy): string {
   return `Run ${redo.run.id} failed once (${redo.run.failureClass ?? redo.run.status}). Re-split the task or sharpen the brief first: a tier above the ${role.roleId} role's default (${role.defaultTier}) on a first failure needs a reason that says why a better brief is not enough.`;
 }
@@ -247,8 +307,11 @@ function firstFailureText(redo: Redo, role: RolePolicy): string {
  * lead: entries by candidate id, no brand. A re-delegation (`redo`) of work
  * that failed once on the worker's report may not go above the role's
  * default tier without a reason, whoever picked the tier. `related` is the
- * run the request's related_run names (lead-routing relatedRunOf). */
-export function routeSelection(request: RouteRequest, world: RouterWorld, roles: readonly RolePolicy[], requester: RouteRequesterInfo, facts: EngineFactsOf, redo?: Redo, related?: RelatedRun): Parsed<RoutedSelection> {
+ * run the request's related_run names (lead-routing relatedRunOf).
+ * `approvalMode` is the level the run will ask for (P2-23): the router keeps
+ * it on engines that have it. */
+export function routeSelection(request: RouteRequest, world: RouterWorld, roles: readonly RolePolicy[], requester: RouteRequesterInfo, facts: EngineFactsOf, redo?: Redo, related?: RelatedRun,
+  approvalMode?: ApprovalMode): Parsed<RoutedSelection> {
   const policy = policyFor({ ...(request.role ? { role: request.role } : {}), ...(request.toBotId ? { botId: request.toBotId } : {}) }, roles);
   if (!policy.ok) return policy;
   let pick: PoolKey | undefined;
@@ -265,23 +328,31 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
     const checked = checkSelection(pick, request.effort, world.pool, facts);
     return checked.ok ? { ok: true, value: { selection: checked.value, source: "lead", roleId: null, decision: null } } : checked;
   }
+  const asked: RouteProfile = { ...(request.highRisk ? { highRisk: true } : {}), ...(request.complexity ? { complexity: request.complexity } : {}) };
+  // The ladder: with no tier or pick of its own, the redo runs one tier up;
+  // a tier or pick at or below that step carries the failure as its reason.
+  const step = escalation(redo, world, policy.value, asked);
+  const tier = request.tier ?? (step && !pick ? step.tier : undefined);
+  const pickTier = pick ? world.pool.entries.find((entry) => entry.instanceId === pick!.instanceId && entry.model === pick!.model && entry.variant === pick!.variant)?.tier ?? null : null;
+  const climbing = step !== null && world.pool.tiers.indexOf((pick ? pickTier : tier) ?? policy.value.defaultTier) <= step.ceiling;
+  const reason = request.reason?.trim() || (climbing ? step.reason : undefined);
   const decided = decide(world, {
     role: policy.value,
-    profile: { ...(request.highRisk ? { highRisk: true } : {}), ...(request.tier ? { tier: request.tier } : {}) },
-    ...(related ? { constraints: { related: [related] } } : {}),
+    profile: { ...asked, ...(tier ? { tier } : {}) },
+    constraints: { ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}) },
     requestedBy: { kind: "lead", botId: requester.botId },
     requesterVendor: requesterVendorOf(world.pool, requester.selection),
     ...(pick ? { pick } : {}),
-    ...(request.reason ? { reason: request.reason } : {}),
+    ...(reason ? { reason } : {}),
     brandFree: leadLabel,
   });
   const firstFailure = redo?.workerFailures === 1;
   if (!decided.ok) {
-    const text = refusalText(world, decided, requesterVendorOf(world.pool, requester.selection));
+    const text = refusalText(world, decided, requesterVendorOf(world.pool, requester.selection), policy.value.roleId);
     return { ok: false, error: firstFailure && decided.code === "reason-required" ? `${firstFailureText(redo!, policy.value)}\n${text}` : text };
   }
   const tiers = world.pool.tiers;
-  if (firstFailure && !request.reason?.trim() && tiers.indexOf(decided.decision.chosen.tier) > tiers.indexOf(policy.value.defaultTier)) {
+  if (firstFailure && !reason && tiers.indexOf(decided.decision.chosen.tier) > tiers.indexOf(policy.value.defaultTier)) {
     return { ok: false, error: firstFailureText(redo!, policy.value) };
   }
   const frozen = freeze(decided.decision.chosen, request.effort, facts);
@@ -289,9 +360,10 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
   return { ok: true, value: { selection: frozen.value, source: selectionSourceOf(decided.decision), roleId: policy.value.roleId, decision: decided.decision } };
 }
 
-/** The worker's first message: the brief, and how to report back when the
- * worker's engine can mount the tool. */
-export function briefText(request: DelegateRequest, runId: string, canSubmit: boolean): string {
+/** The worker's first message: the brief, the run's knowledge section when
+ * it has one (knowledge K-12, frozen with this message), and how to report
+ * back when the worker's engine can mount the tool. */
+export function briefText(request: DelegateRequest, runId: string, canSubmit: boolean, knowledge = ""): string {
   const { brief } = request;
   return [
     `[Delegated run ${runId}: ${request.title}]`,
@@ -300,6 +372,7 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
     ...(brief.scopeOut ? [`Out of scope: ${brief.scopeOut}`] : []),
     ...(brief.files?.length ? [`Files: ${brief.files.join(", ")}`] : []),
     `Done when: ${brief.doneCheck}`,
+    ...(knowledge ? ["", knowledge] : []),
     "",
     canSubmit
       ? `When you finish, call submit_result once: status (done, partial, blocked, too_big or failed), a summary of at most ${RESULT_SUMMARY_LIMIT} characters, the artifacts you produced, open questions, and a proposed split if the task is too big. Only that result goes back; this thread keeps your full work.`
@@ -373,12 +446,38 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
     if (result.artifacts.length) lines.push(`artifacts: ${result.artifacts.join(", ")}`);
     if (result.openQuestions.length) lines.push(`open questions: ${result.openQuestions.join(" | ")}`);
     if (result.proposedSplit.length) lines.push(`proposed split: ${result.proposedSplit.map((slice, index) => `${index + 1}. ${slice.title}: ${slice.goal}`).join(" ")}`);
+    lines.push(stampLine(result.workspace, run.workspaceId));
+    if (result.checks?.length) lines.push(`checks run by Hattera: ${result.checks.map((check) => `${check.kind} ${check.passed ? "passed" : "failed"} (evidence ${check.evidenceId}${check.sha ? `, at ${check.sha.slice(0, 12)}` : ""})`).join("; ")}`);
   } else {
     lines.push(`failure: ${outcome.failure.slice(0, RESULT_SUMMARY_LIMIT)}`);
   }
   if (hint) lines.push(hint);
   lines.push("The full transcript stays in the run's thread.");
   return lines.join("\n");
+}
+
+/** What the lead reads when a restart interrupted its run (P2-11): why,
+ * and the result the worker submitted, else its last message. */
+export function interruptedReport(run: Run, reason: InterruptReason, lastText: string | null): string {
+  const why = reason === "upgrade" ? "Hattera restarted" : reason === "crash" ? "Hattera stopped unexpectedly" : reason.replace(/_/g, " ");
+  const lines = [`Delegated run interrupted (${why}) [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`, `requested: ${selectionText(run)} · actual: ${actualText(run)}`];
+  const result = run.result as DelegatedResult | null;
+  if (result) {
+    lines.push(`status: ${result.status} (submitted before the interruption)`, `summary: ${result.summary}${result.truncated ? " [cut]" : ""}`);
+    if (result.artifacts.length) lines.push(`artifacts: ${result.artifacts.join(", ")}`);
+    if (result.openQuestions.length) lines.push(`open questions: ${result.openQuestions.join(" | ")}`);
+  } else {
+    lines.push(lastText ? `last message: ${lastText.trim().slice(0, RESULT_SUMMARY_LIMIT)}` : "last message: none");
+    lines.push(`hint: the run did not finish. Check its thread for what is done, then delegate again with previous_run ${run.id} if the work is still needed.`);
+  }
+  lines.push("The full transcript stays in the run's thread.");
+  return lines.join("\n");
+}
+
+/** The first line a worker reads when the reconciler hands its cut turn
+ * back after a restart (P2-11). */
+export function rerunNote(run: Pick<Run, "id">): string {
+  return `[Run ${run.id} runs again: Hattera restarted during your last turn, before you made any tool call. Carry on with the brief above.]`;
 }
 
 /** How a worker's turn ended, as the runtime saw it. */
@@ -417,12 +516,25 @@ export interface RecoveryDeps {
   decisions: Pick<RouteDecisionStore, "get" | "record">;
   modelChanges: Pick<ModelChangeLedger, "append">;
   markUnavailable(key: PoolKey, reason: string): void;
+  /** A durable timer resumes the waiting run at `until` (P2-10); called in
+   * the transaction that parks it. */
+  resumeAt(runId: string, until: number): void;
 }
 
 export interface Delegations {
   /** A queued run for a new delegated thread. `request` is kept in process
    * so a recovery can brief the next run the same way. */
-  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string }): Run;
+  /** `audience` is the delegating turn's (knowledge K-09): the child run
+   * sees only what all of them may see. */
+  /** `requester` is the lead bot and the thread it delegated from, kept on
+   * the run so a resume after a restart reports back there (P2-10). */
+  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester?: Requester; onParentCancel?: OnParentCancel; workspaceId?: string }): Run;
+  /** A queued run that waits in the capacity queue (P2-12) on its role, or
+   * on a named bot, with no thread until a slot frees. */
+  openWaiting(input: { botId?: string; roleId?: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester: Requester; onParentCancel?: OnParentCancel; workspaceId?: string }): Run;
+  /** A waiting run's slot freed: it gets the bot and the thread its turn
+   * runs in (a fresh thread is a fresh session). */
+  assign(runId: string, botId: string, threadId: string, request?: DelegateRequest): Run;
   /** The handoff that will start the run, so a handoff that never starts
    * ends its run. */
   bindHandoff(runId: string, handoffId: string): void;
@@ -430,8 +542,9 @@ export interface Delegations {
   abandon(runId: string, why: string): void;
   /** The delegation run that owns this thread, in any status. */
   owning(threadId: string): Run | null;
-  /** The worker's turn is about to start (a queued run, or a waiting one
-   * resuming). */
+  /** The worker's turn is about to start: a queued run starts, a waiting
+   * one resumes (returned), and a running one opens a continuation segment
+   * (null: its status does not change). */
   starting(threadId: string): Run | null;
   /** The live run of this worker in this thread, if any. */
   live(threadId: string, botId: string): Run | null;
@@ -474,18 +587,19 @@ interface PendingFailure {
 }
 
 export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedOut, now: () => number = Date.now, recovery?: RecoveryDeps): Delegations {
-  // In process only: a restart marks every unfinished run interrupted (the
-  // runs boot pass), so nothing here has to outlive the process.
-  const submitted = new Map<string, DelegatedResult>();
+  // In process only: figures and recovery details of the turn in flight. The
+  // worker's result is on the run (P2-11), and a restart hands a cut run to
+  // the reconciler, which needs nothing from here.
   const tokens = new Map<string, { input: number; output: number }>();
   const handoffs = new Map<string, string>();
   const requests = new Map<string, DelegateRequest>();
   const errors = new Map<string, { message: string; setup: boolean }>();
   const pending = new Map<string, PendingFailure>();
 
+  /** The worker's submit_result, kept on its run (P2-11). */
+  const submittedOf = (run: Run): DelegatedResult | undefined => (run.result ?? undefined) as DelegatedResult | undefined;
   const owning = (threadId: string): Run | null => runs.list({ threadId, kind: "delegation" }).at(-1) ?? null;
   const forget = (runId: string) => {
-    submitted.delete(runId);
     tokens.delete(runId);
     requests.delete(runId);
     errors.delete(runId);
@@ -515,7 +629,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
   }
 
   return {
-    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId }) {
+    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId }) {
       const run = runs.create({
         kind: "delegation",
         requested,
@@ -529,7 +643,34 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(roleId ? { roleId } : {}),
         ...(reason ? { reason } : {}),
         ...(previousRunId ? { previousRunId } : {}),
+        ...(requester ? { requester } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(onParentCancel ? { onParentCancel } : {}),
+        audience,
       });
+      if (request) requests.set(run.id, request);
+      return run;
+    },
+    openWaiting({ botId, roleId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId }) {
+      const run = runs.create({
+        kind: "delegation",
+        requested,
+        selectionSource: selectionSource ?? "lead",
+        ...(routeDecisionId ? { routeDecisionId } : {}),
+        ...(botId ? { botId } : {}),
+        ...(roleId ? { roleId } : {}),
+        ...(reason ? { reason } : {}),
+        ...(previousRunId ? { previousRunId } : {}),
+        requester,
+        ...(onParentCancel ? { onParentCancel } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
+        audience,
+      });
+      if (request) requests.set(run.id, request);
+      return run;
+    },
+    assign(runId, botId, threadId, request) {
+      const run = runs.assign(runId, { botId, threadId, sessionKey: threadId });
       if (request) requests.set(run.id, request);
       return run;
     },
@@ -545,7 +686,18 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
     starting(threadId) {
       const run = owning(threadId);
       if (run?.status === "queued") return runs.transition(run.id, "running", { reason: "dispatched" });
-      if (run?.status === "waiting") return runs.transition(run.id, "running", { reason: "resumed after the quota reset" });
+      // A run that waited for its workspace's lease, or that the owner
+      // paused and handed back, has the lease now (P2-18, P2-20).
+      if (run?.status === "waiting") return runs.transition(run.id, "running", { reason: run.waitKind === "lease" ? "took its workspace's lease" : "resumed after the quota reset" });
+      if (run?.status === "paused_by_human") return runs.transition(run.id, "running", { reason: "the owner handed the workspace back" });
+      // Another turn of a run that is still running: its own segment, written
+      // before the turn is dispatched (P2-08). A running run with no open
+      // turn is one the boot reconciler hands back after a restart cut its
+      // turn (P2-11): this is that rerun.
+      if (run?.status === "running") {
+        if (runs.segments.open(run.id)) runs.segments.next(run, "continuation");
+        else runs.segments.begin(run, "rerun_after_restart");
+      }
       return null;
     },
     live(threadId, botId) {
@@ -555,9 +707,10 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
     submit(threadId, botId, result) {
       const run = runs.liveRunFor(threadId, botId);
       if (!run || run.kind !== "delegation") return { ok: false, error: "this thread has no live delegated run" };
-      if (submitted.has(run.id)) return { ok: false, error: "this run already submitted its result" };
-      submitted.set(run.id, result);
-      return { ok: true, value: run };
+      if (run.result !== null) return { ok: false, error: "this run already submitted its result" };
+      // On the run before the worker hears it was taken (P2-11): a restart
+      // from here on still hands the lead this result.
+      return { ok: true, value: runs.recordResult(run.id, result) };
     },
     noteTokens(threadId, botId, input, output) {
       const run = runs.liveRunFor(threadId, botId);
@@ -581,7 +734,13 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
           const said = failureClassOf(noted?.message ?? outcome.failure, engineSignedOut(run.requested.instanceId));
           const failureClass = noted?.setup && (said === "unknown" || said === "terminal_exit") ? ENGINE_STARTUP_CLASS : said;
           const failure = noted?.message ? `${outcome.failure}\n${noted.message}` : outcome.failure;
-          const partial = submitted.get(run.id);
+          const partial = submittedOf(run);
+          // A run asked to finish its turn and stop (P2-13) is not kept
+          // going by the failure table: it ends here.
+          if (run.cancelRequestedAt !== null) {
+            runs.transition(run.id, "cancelled", { reason: PARENT_CANCELLED });
+            return { ok: false, reply: "", failure: `${failure}\nThe run was cancelled with its parent's request; it is not retried.` };
+          }
           const action = actionFor(run, failureClass);
           if (action.kind === "report") return { ok: false, reply: "", failure: failWith(run, failureClass, failure, action.reason, partial) };
           keep = true;
@@ -593,13 +752,18 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
           const progress = Boolean(partial) || (tokens.get(run.id)?.output ?? 0) > 0;
           pending.set(run.id, { failureClass, failure, progress, lastText: partial?.summary ?? (outcome.lastText?.trim() || null) });
           if (action.kind === "wait") {
-            runs.transition(run.id, "waiting", { waitKind: "quota", reason: `quota: resumes at ${new Date(action.until).toISOString()}` });
+            // Parked and its resume written together, so a restart finds
+            // a waiting run with its timer, never one without.
+            runs.atomic(() => {
+              runs.transition(run.id, "waiting", { waitKind: "quota", reason: `quota: resumes at ${new Date(action.until).toISOString()}` });
+              recovery!.resumeAt(run.id, action.until);
+            });
             return { ok: false, reply: "", failure, recovery: { kind: "wait", runId: run.id, until: action.until } };
           }
           if (failureClass === "unknown_model") recovery?.markUnavailable(keyOf(run), `the engine did not know ${run.requested.model} (run ${run.id})`);
           return { ok: false, reply: "", failure, recovery: { kind: "reroute", runId: run.id } };
         }
-        const result = submitted.get(run.id) ?? unstructuredResult(outcome.reply);
+        const result = submittedOf(run) ?? unstructuredResult(outcome.reply);
         const workerClass = result.status === "failed" || result.status === "too_big" || result.status === "blocked" ? WORKER_FAILURE_CLASSES[result.status] : null;
         if (workerClass) {
           const failed = runs.transition(run.id, "failed", { failureClass: workerClass, reason: `the worker reported ${result.status}`, result });
@@ -615,8 +779,10 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       const runId = handoffs.get(handoffId);
       if (!runId) return null;
       const run = runs.get(runId);
-      // A handoff that resumes a waiting run ends that run too.
-      if (run?.status !== "queued" && run?.status !== "waiting") {
+      // A handoff that resumes a waiting run ends that run too, and so does
+      // one that reruns a turn a restart cut (running, with no open turn).
+      const pendingRerun = run?.status === "running" && runs.segments.open(run.id) === null;
+      if (run?.status !== "queued" && run?.status !== "waiting" && !pendingRerun) {
         handoffs.delete(handoffId);
         return null;
       }
@@ -634,15 +800,19 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       const decision: RouteDecision | null = run.routeDecisionId ? recovery?.decisions.get(run.routeDecisionId) ?? null : null;
       const role = roles.find((candidate) => candidate.roleId === run.roleId);
       if (!decision || !role) {
-        const report = failWith(run, failed.failureClass, failed.failure, "no-role", submitted.get(runId));
+        const report = failWith(run, failed.failureClass, failed.failure, "no-role", submittedOf(run));
         forget(runId);
         return { ok: false, report };
       }
       const chain = runs.list({ rootRunId: run.rootRunId }).filter((candidate) => candidate.id !== run.id);
       const avoid = avoidedBy([...chain, { failureClass: failed.failureClass, requested: run.requested }]);
-      const rerouted = rerouteDecision(world, { failed: run, failureClass: failed.failureClass, role, profile: decision.profile, constraints: decision.constraints.related ? { related: decision.constraints.related } : {}, avoid });
+      const rerouted = rerouteDecision(world, { failed: run, failureClass: failed.failureClass, role, profile: decision.profile, constraints: {
+        ...(decision.constraints.related ? { related: decision.constraints.related } : {}),
+        // The level the run was routed for still holds for its retry (P2-23).
+        ...(decision.constraints.approvalMode ? { approvalMode: decision.constraints.approvalMode } : {}),
+      }, avoid });
       if (!rerouted.ok) {
-        const report = failWith(run, NO_CANDIDATE_CLASS, `${failed.failure}\n${failed.failureClass}, then ${rerouted.text}`, null, submitted.get(runId));
+        const report = failWith(run, NO_CANDIDATE_CLASS, `${failed.failure}\n${failed.failureClass}, then ${rerouted.text}`, null, submittedOf(run));
         forget(runId);
         return { ok: false, report };
       }
@@ -663,7 +833,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       const failed = pending.get(plan.runId);
       if (!run || !failed) throw new Error(`Run ${plan.runId} has no recovery in progress.`);
       const request = requests.get(run.id);
-      runs.transition(run.id, "failed", { failureClass: failed.failureClass, reason: failed.failure.slice(0, 500), ...(submitted.has(run.id) ? { result: submitted.get(run.id) } : {}) });
+      runs.transition(run.id, "failed", { failureClass: failed.failureClass, reason: failed.failure.slice(0, 500), ...(submittedOf(run) ? { result: submittedOf(run) } : {}) });
       const recorded = recovery?.decisions.record(plan.decision) ?? null;
       const reason = `recovery: run ${run.id} failed (${failed.failureClass})`;
       const next = runs.retryWith(run.id, {
@@ -691,7 +861,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       if (!run || (run.status !== "running" && run.status !== "queued" && run.status !== "waiting")) return null;
       const failed = pending.get(runId);
       const failureClass = failed?.failureClass ?? (run.status === "waiting" ? "quota" : "unknown");
-      const report = failWith(run, failureClass, `${failed?.failure ?? ""}\n${why}`.trim(), null, submitted.get(runId));
+      const report = failWith(run, failureClass, `${failed?.failure ?? ""}\n${why}`.trim(), null, submittedOf(run));
       forget(runId);
       return report;
     },

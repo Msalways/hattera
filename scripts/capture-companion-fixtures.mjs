@@ -24,6 +24,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { sealedNodePath } from "../server/testing/sealed-path.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 // `--out <dir>`: the fixtures directory to write.
@@ -72,7 +73,7 @@ const write = (name, value) => {
 const start = (label, args, env) => {
   const child = spawn(process.execPath, args, {
     cwd: ROOT,
-    env: { PATH: dirname(process.execPath), TZ: "UTC", ...env },
+    env: { PATH: sealedNodePath(), TZ: "UTC", ...env },
     stdio: ["ignore", "ignore", "pipe"],
   });
   child.stderr.on("data", (c) => (child.err = (child.err ?? "") + c));
@@ -165,6 +166,8 @@ async function main() {
     HOME: home,
     USERPROFILE: home,
     OMB_PORT: String(HARNESS_PORT),
+    // Capturing fixtures never reaches models.dev: the bundled catalog is enough.
+    OMB_DISABLE_MODEL_CATALOG_FETCH: "1",
     FAKE_CLAUDE_MODE: "happy",
     // the receiver would otherwise take the port above, which is nothing
     // to do with this but makes the log noisy

@@ -9,7 +9,7 @@ import type { SelectableInstance } from "../default-model-selection.ts";
 import type { PlanProviderRow, PlanWindow } from "../plan-usage.ts";
 import { engineCapability } from "./capabilities.ts";
 import { candidates } from "./router.ts";
-import { currentRoutingSpine, noteTurnError, startRoutingSpine, stopRoutingSpine } from "./spine.ts";
+import { currentRoutingSpine, noteTurnError, onRoutingFactsChanged, startRoutingSpine, stopRoutingSpine } from "./spine.ts";
 
 afterEach(() => stopRoutingSpine());
 
@@ -51,6 +51,32 @@ describe("routing spine lifecycle", () => {
     stopRoutingSpine();
     const second = startRoutingSpine({ dataDir, appVersion: "1.2.3" });
     expect(second.runs.get(run.id)?.status).toBe("interrupted");
+  });
+
+  it("tells its facts listeners when what the owner's setup notices read may have changed", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-spine-"));
+    let heard = 0;
+    const stop = onRoutingFactsChanged(() => { heard += 1; });
+    try {
+      const spine = startRoutingSpine({ dataDir, appVersion: "1.2.3" });
+      expect(heard).toBe(1);
+      const run = spine.runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-a" }, selectionSource: "lead", botId: "bot-1" });
+      expect(heard).toBe(1);
+      spine.runs.transition(run.id, "running");
+      expect(heard).toBe(2);
+      spine.pool.sync([]);
+      expect(heard).toBe(3);
+      spine.pool.patch({ leadListCap: 7 });
+      expect(heard).toBe(4);
+      spine.authChecks.record({ instanceId: "instance-a", model: "model-a" }, { outcome: "refused", detail: "401", checkedAt: 1, automatic: false });
+      expect(heard).toBe(5);
+      stopRoutingSpine();
+      expect(heard).toBe(6);
+    } finally {
+      stop();
+    }
+    startRoutingSpine({ dataDir, appVersion: "1.2.3" });
+    expect(heard).toBe(6);
   });
 
   it("refuses a second start while one is running", () => {
@@ -128,7 +154,7 @@ describe("routing spine: the router reads the quota ledger (P1-12 into P1-13)", 
   it("excludes a limited account and the lead's reserved one with quota-limited, and ranks a low one after an ok one", () => {
     const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-spine-")), appVersion: "1.2.3" });
     spine.pool.sync(engines);
-    spine.pool.patch({ entries: ACCOUNTS.map((instanceId) => ({ instanceId, model: "model-x", tier: "standard" })) });
+    spine.pool.patch({ entries: ACCOUNTS.map((instanceId) => ({ instanceId, model: "model-x", tier: "standard", status: "in_pool" as const })) });
     const pool = spine.pool.list(engines);
     spine.roles.setLead({ selection: { instanceId: "account-lead", model: "model-x" } }, { pool, facts: () => ({ effortLevels: null, variants: [] }) });
     const now = Date.now();
@@ -140,7 +166,8 @@ describe("routing spine: the router reads the quota ledger (P1-12 into P1-13)", 
 
     const builder = spine.roles.get("builder", { chiefBotIds: [] })!;
     const list = candidates({
-      pool, engines: engines.map((engine) => engineCapability(engine, null)), models: () => null, quota: spine.headroom, now,
+      // Engines that enforce permissions per call: the builder writes (P2-23).
+      pool, engines: engines.map((engine) => ({ ...engineCapability(engine, null), perCallEnforcement: true })), models: () => null, quota: spine.headroom, now,
     }, { ...builder, allowedTiers: ["standard"], required: {} });
     expect(list.candidates.map((candidate) => [candidate.key.instanceId, candidate.headroom])).toEqual([["account-ok", "ample"], ["account-low", "low"]]);
     expect(Object.fromEntries(list.excluded.map((excluded) => [excluded.key.instanceId, [excluded.code, excluded.detail]]))).toEqual({

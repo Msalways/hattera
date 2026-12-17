@@ -195,11 +195,16 @@ posixOnly("per-bot visibility on a shared workspace", () => {
     ids.hrHook = hook.body.webhook.id;
 
     // An image sent in Payroll's thread, Payroll's avatar, and an image nothing uses yet.
+    // The message names the bot so search has a private row to find: a new
+    // bot's chat opens empty, with no greeting naming it (M12).
     const inThread = await upload();
     ids.hrImage = nameOf(inThread);
-    const sent = await api("POST", `/api/bots/${hr.id}/messages`, { text: `Salary sheet <attached-image path="${inThread}" />`, threadId: hr.threadId }, BOSS);
+    const sent = await api("POST", `/api/bots/${hr.id}/messages`, { text: `Salary sheet for Payroll Zebra <attached-image path="${inThread}" />`, threadId: hr.threadId }, BOSS);
     expect(sent.status, JSON.stringify(sent.body)).toBe(202);
     expect(await settledReply(hr.threadId, "Salary sheet"), log.slice(-2_000)).not.toBeNull();
+    // and one in the helpdesk's open chat, for the search every member may see
+    expect((await api("POST", `/api/bots/${pub.id}/messages`, { text: "Hello Helpdesk Otter", threadId: pub.threadId }, BOSS)).status).toBe(202);
+    expect(await settledReply(pub.threadId, "Hello Helpdesk Otter"), log.slice(-2_000)).not.toBeNull();
     const avatar = await upload();
     ids.avatar = nameOf(avatar);
     expect((await api("PATCH", `/api/bots/${hr.id}`, { avatarUrl: `/api/attachments/${ids.avatar}` }, BOSS)).status).toBe(200);

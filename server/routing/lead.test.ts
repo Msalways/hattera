@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SelectableInstance } from "../default-model-selection.ts";
 import { planLeadTurn } from "./lead.ts";
 import { startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import { admitOfferedInStore } from "../testing/pool-admission.ts";
 
 afterEach(() => {
   stopRoutingSpine();
@@ -27,6 +28,7 @@ function leadSpine(backups: string[]): RoutingSpine {
   const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-lead-")), appVersion: "1.2.3" });
   const engines = ACCOUNTS.map((instanceId) => engine(instanceId));
   spine.pool.sync(engines);
+  admitOfferedInStore(spine.pool);
   spine.roles.setLead({ selection: pick("acct-lead"), backups: backups.map(pick) }, { pool: spine.pool.list(engines), facts: () => ({ effortLevels: null, variants: [] }) });
   return spine;
 }

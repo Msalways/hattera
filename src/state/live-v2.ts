@@ -4,6 +4,7 @@
 // object, so a view that selects one bot's presence is not woken by another's.
 import type { Presence } from "../../shared/api/presence";
 import type { ToolEvent } from "../../shared/tool-events";
+import type { V2Frame } from "../../shared/wire";
 
 /** Tool events kept per thread: enough for a turn's steps, bounded so a long
  * session does not grow the store. The transcript keeps every row. */
@@ -38,4 +39,27 @@ export function withToolEvent(all: Record<string, ToolEvent[]>, threadId: string
 
 function samePresence(a: Presence, b: Presence): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
+}
+
+export type TurnChangesFrame = Extract<V2Frame, { kind: "turn.changes" }>;
+
+/** Turns kept per thread from live frames; the Changes tab reads the rest. */
+export const MAX_TURN_CHANGES_PER_THREAD = 20;
+
+/** A turn's frame replaces an earlier one for the same turn. */
+export function withTurnChanges(all: Record<string, TurnChangesFrame[]>, frame: TurnChangesFrame): Record<string, TurnChangesFrame[]> {
+  const current = (all[frame.threadId] ?? []).filter((held) => held.turnId !== frame.turnId);
+  const next = [...current, frame];
+  return { ...all, [frame.threadId]: next.length > MAX_TURN_CHANGES_PER_THREAD ? next.slice(-MAX_TURN_CHANGES_PER_THREAD) : next };
+}
+
+/** A file a chat card or an edit line asked a panel tab to show. `at`
+ * makes a second ask for the same file a new one (it scrolls again). */
+export interface PanelFileFocus {
+  threadId: string;
+  path: string;
+  snapshotId?: string;
+  /** A line of the file to show (UI-42: a reply's "total.ts line 14"). */
+  line?: number;
+  at: number;
 }

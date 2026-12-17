@@ -6,6 +6,7 @@ import { CalendarSidebar } from "@/components/routines/CalendarSidebar";
 import { RoutineList } from "@/components/routines/RoutineList";
 import { RoutineLogs } from "@/components/routines/RoutineLogs";
 import { useAdvancedMode } from "@/lib/interface-mode";
+import { PHONE_SCREEN, useMediaQuery } from "@/lib/use-media-query";
 import { t } from "@/lib/i18n";
 import { useDesktopCapabilities } from "@/components/DesktopCapabilities";
 import { WebhooksPanel } from "@/components/WebhooksPanel";
@@ -34,7 +35,10 @@ export function RoutinesPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
   const routinesOnly = window.ogb?.remoteClient?.active === true;
   const backButtonRef = useRef<HTMLButtonElement>(null);
   const [section, setSection] = useState<"calendar" | "logs" | "webhooks">(state.routinesFocus?.section === "logs" ? "logs" : "calendar");
-  const [layout, setLayout] = useState<RoutinesLayout>(state.routinesFocus?.view === "list" ? "list" : "week");
+  // UI-52: List is the default on a phone, where a week grid does not fit.
+  const phone = useMediaQuery(PHONE_SCREEN);
+  const defaultLayout = (view: "calendar" | "list" | undefined): RoutinesLayout => view === "list" || (view === undefined && phone) ? "list" : "week";
+  const [layout, setLayout] = useState<RoutinesLayout>(defaultLayout(state.routinesFocus?.view));
   const [anchor, setAnchor] = useState(() => startOfDay(Date.now()));
   const [botFilter, setBotFilter] = useState(state.routinesFocus?.botId ?? "all");
   const [routineFilter, setRoutineFilter] = useState<string | undefined>(state.routinesFocus?.routineId);
@@ -58,10 +62,15 @@ export function RoutinesPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
   useEffect(() => {
     const focus = state.routinesFocus;
     setSection(focus?.section === "logs" ? "logs" : "calendar");
-    setLayout(focus?.view === "list" ? "list" : "week");
+    setLayout(defaultLayout(focus?.view));
     setBotFilter(focus?.botId ?? "all");
     setRoutineFilter(focus?.routineId);
     setStatusFilter(focus?.runStatus ?? "all");
+    // A routine named outside the logs (the palette, UI-54) opens its details.
+    const named = focus?.routineId && focus.section !== "logs" ? state.routines.find((routine) => routine.id === focus.routineId) : undefined;
+    if (named) openRoutine(named);
+    // Only a new focus opens it, not a routine list that changed meanwhile.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.routinesFocus]);
 
   const loadCalls = useCallback(async () => {
@@ -221,7 +230,10 @@ export function RoutinesPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
   return (
     <main className="flex h-full min-w-0 flex-1 flex-col bg-app animate-workspace-in">
       <header
-        className={cn("shrink-0 border-b border-hairline/35 bg-app py-3 pr-4", macInset ? "pl-[86px]" : "pl-4")}
+        // Inside the layout (UI-52): the sidebar sits to the left, so no inset
+        // for the window's buttons; on a phone the drawer button overlays
+        // this corner, as on the team map.
+        className="shrink-0 border-b border-hairline/35 bg-app py-3 pl-4 pr-4 max-md:pl-12"
         style={windowDragStyle}
       >
         <div className="flex flex-wrap items-center gap-2">
@@ -322,7 +334,9 @@ function RoutineWakeBar() {
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [bridge]);
   if (!bridge || !state) return null;
-  const status = !state.keepAwake
+  const status = state.hold && state.reason === "runs"
+    ? t("routines.wakeRuns")
+    : !state.keepAwake
     ? "Off — this computer may sleep through a scheduled routine."
     : state.onBattery
       ? "On battery, so not holding; plug in to keep it awake."

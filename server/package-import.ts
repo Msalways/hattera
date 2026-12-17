@@ -349,17 +349,13 @@ function runImport(source: ImportSource, options: PackageImportOptions, deps: Pa
     const skillByName = new Map((pkg?.skills?.entries ?? []).map((skill) => [skill.name, skill]));
     for (const { member, agent } of members) {
       // importedMemberProfile is the authority boundary: persona fields
-      // only, colliding names numbered. seedMessages: false — an imported
-      // bot must not open by greeting the user as though it were new.
-      const created = store.createBot(
-        {
-          ...importedMemberProfile(member, takenNames),
-          modelSelection: selection,
-          section,
-          ...(options.visibility ? { visibility: options.visibility } : {}),
-        },
-        { seedMessages: false },
-      );
+      // only, colliding names numbered.
+      const created = store.createBot({
+        ...importedMemberProfile(member, takenNames),
+        modelSelection: selection,
+        section,
+        ...(options.visibility ? { visibility: options.visibility } : {}),
+      });
       importedBots.push(created);
       botIds.set(member.key, created.id);
       const playbooks = (agent?.playbooks ?? []).flatMap((key) => {
@@ -384,6 +380,11 @@ function runImport(source: ImportSource, options: PackageImportOptions, deps: Pa
             installId,
             agentKey: member.key,
             ...(agent?.approval ? { suggestedApproval: agent.approval } : {}),
+            // H-1: suggestions only. The import grants none of them; an
+            // admin's one confirmation of the setup (import-setup.ts) does.
+            ...(agent?.role ? { suggestedRole: agent.role } : {}),
+            ...(agent?.workingFolder ? { suggestedFolder: agent.workingFolder } : {}),
+            ...(agent?.skills?.length && !org ? { packageSkills: [...agent.skills] } : {}),
             ...(org ? { publisher: { ...org.publisher }, ref: org.ref, sha256: org.sha256 } : {}),
           }
         : undefined;

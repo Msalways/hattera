@@ -28,6 +28,48 @@ import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store
 
 export const AUTO_EXPAND_TOP_THRESHOLD = 250;
 
+/** Where a reader who scrolled away left a conversation: the row at the top
+ * of the pane and how far below the pane's top edge it sat. Kept for this
+ * window's session, per conversation, so coming back lands there instead of
+ * at the bottom (S6). A reader who was following the end has no entry and
+ * comes back to the end, as before. */
+type ReadingPlace = { anchorId: string; offset: number };
+const readingPlaces = new Map<string, ReadingPlace>();
+const MAX_READING_PLACES = 100;
+function rememberPlace(key: string, place: ReadingPlace | null): void {
+  readingPlaces.delete(key);
+  if (!place) return;
+  readingPlaces.set(key, place);
+  if (readingPlaces.size > MAX_READING_PLACES) readingPlaces.delete(readingPlaces.keys().next().value!);
+}
+/** Test seam: forget every remembered place. */
+export function forgetReadingPlaces(): void {
+  readingPlaces.clear();
+}
+
+/** Where a row is drawn. Most rows are `display: contents` wrappers with no
+ * box of their own: their children's boxes, top to bottom, are the row. */
+function rowBox(row: Element): { top: number; bottom: number } | null {
+  const own = row.getBoundingClientRect();
+  if (own.width > 0 || own.height > 0) return own;
+  let box: { top: number; bottom: number } | null = null;
+  for (const child of row.children) {
+    const part = rowBox(child);
+    if (part) box = box ? { top: Math.min(box.top, part.top), bottom: Math.max(box.bottom, part.bottom) } : part;
+  }
+  return box;
+}
+
+/** The first row whose bottom is below the pane's top edge, and its offset. */
+function readingPlaceIn(pane: HTMLElement): ReadingPlace | null {
+  const top = pane.getBoundingClientRect().top;
+  for (const row of pane.querySelectorAll<HTMLElement>("[data-mid]")) {
+    const box = rowBox(row);
+    if (box && box.bottom > top) return { anchorId: row.dataset.mid!, offset: box.top - top };
+  }
+  return null;
+}
+
 export function useTranscriptViewport<T extends { id: string; role?: string }>({
   ownerId,
   threadId,
@@ -35,6 +77,7 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
   pinOn,
   transcriptShown = true,
   hasMore = false,
+  holdStill = false,
 }: {
   /** The bot or room. Opening another conversation — another owner, or
    * another thread of this owner — re-arms bottom-follow. */
@@ -49,6 +92,10 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
   transcriptShown?: boolean;
   /** True when older messages remain on the server before messages[0]. */
   hasMore?: boolean;
+  /** True while the person works inside the transcript (editing a message):
+   * the pane stops following the bottom, so a row growing or a new row does
+   * not scroll their place away. Scrolling back to the end re-arms it. */
+  holdStill?: boolean;
 }) {
   const state = useAppSelector((store) => ({ focusMessage: store.focusMessage, loadingOlder: store.loadingOlder }), shallowEqual);
   const { dispatch } = useStoreActions();
@@ -116,9 +163,64 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
   }, []);
   useBottomFollowResize(scrollRef, transcriptRef, followRef, transcriptShown ? transcriptKey : null);
 
-  // A thread switch keeps the same owner, so the key is the transcript.
-  // The search-focus effect below still turns follow off for a jump.
-  useEffect(() => setBottomFollow(true), [transcriptKey, setBottomFollow]);
+  // Before the browser reports the edit box's new size, so the resize
+  // observer above does not pin the pane back to the end.
+  useLayoutEffect(() => {
+    if (holdStill) setBottomFollow(false);
+  }, [holdStill, setBottomFollow]);
+
+  // Where the reader is, kept current while they read away from the end and
+  // stored for this conversation when they leave it (S6).
+  const place = useRef<{ key: string; place: ReadingPlace | null }>({ key: transcriptKey, place: null });
+  const notePlace = () => {
+    const el = scrollRef.current;
+    place.current = { key: transcriptKey, place: el && !followRef.current ? readingPlaceIn(el) : null };
+  };
+  // A reader coming back to a conversation they left mid-scroll lands on the
+  // row they were reading, once its rows are here; anyone else lands at the
+  // end. The search-focus effect below still turns follow off for a jump.
+  const restoring = useRef<{ key: string; place: ReadingPlace } | null>(null);
+  const arrived = useRef<string | null>(null);
+  useEffect(() => {
+    setBottomFollow(true);
+    place.current = { key: transcriptKey, place: readingPlaces.get(transcriptKey) ?? null };
+    return () => {
+      // leaving this conversation (another thread, or the view unmounting)
+      if (place.current.key === transcriptKey) rememberPlace(transcriptKey, place.current.place);
+    };
+  }, [transcriptKey, setBottomFollow]);
+  useEffect(() => {
+    if (arrived.current === transcriptKey || !messages.length) return;
+    arrived.current = transcriptKey;
+    const saved = readingPlaces.get(transcriptKey);
+    const anchorIndex = saved ? messages.findIndex((message) => message.id === saved.anchorId) : -1;
+    if (!saved || anchorIndex < 0) {
+      // nothing remembered, or the row is gone (another branch, a cleared
+      // thread): the pane follows the end, as before
+      place.current = { key: transcriptKey, place: null };
+      return;
+    }
+    // Declared before the effect that pins a following pane to its end, so
+    // that one sees the pane no longer following and leaves it here.
+    setBottomFollow(false);
+    restoring.current = { key: transcriptKey, place: saved };
+    // the row may already be mounted; otherwise the wider window mounts it
+    applyRestore();
+    setTranscriptWindow({ key: transcriptKey, start: Math.min(tailWindowStart(messages.length), Math.max(0, anchorIndex - 2)), end: null });
+  }, [transcriptKey, messages, setBottomFollow]);
+  // Put the remembered row back where it sat, once it is mounted.
+  const applyRestore = () => {
+    const pending = restoring.current;
+    const el = scrollRef.current;
+    if (!pending || pending.key !== transcriptKey || !el) return;
+    const row = [...el.querySelectorAll<HTMLElement>("[data-mid]")].find((node) => node.dataset.mid === pending.place.anchorId);
+    const box = row && rowBox(row);
+    if (!box) return;
+    restoring.current = null;
+    el.scrollTop += box.top - el.getBoundingClientRect().top - pending.place.offset;
+    previousScrollTop.current = el.scrollTop;
+  };
+  useLayoutEffect(applyRestore);
 
   // A search result may be hundreds of rows before the mounted tail. Open a
   // bounded window around it first; useFocusMessage then scrolls and flashes
@@ -259,6 +361,7 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
   };
   const jumpToLatest = () => {
     setBottomFollow(true);
+    place.current = { key: transcriptKey, place: null };
     setTranscriptWindow({ key: transcriptKey, start: tailStart, end: null });
     requestAnimationFrame(() => {
       scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
@@ -302,6 +405,7 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
     onScroll: () => {
       const el = scrollRef.current;
       if (!el) return;
+      notePlace();
       const scrollTop = el.scrollTop;
       const resume = shouldResumeBottomFollow({
         following: followRef.current,
@@ -312,6 +416,7 @@ export function useTranscriptViewport<T extends { id: string; role?: string }>({
       previousScrollTop.current = scrollTop;
       if (resume) {
         setBottomFollow(true);
+        place.current = { key: transcriptKey, place: null };
       } else if (!followRef.current && scrollTop <= AUTO_EXPAND_TOP_THRESHOLD) {
         triggerAutoEarlier();
       }

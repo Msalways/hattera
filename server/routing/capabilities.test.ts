@@ -30,6 +30,7 @@ describe("engineCapability", () => {
       needsLogin: null,
       images: null,
       agentsMcp: null,
+      oneShot: null,
       effortLevels: null,
       variants: null,
       contextWindow: null,
@@ -55,13 +56,29 @@ describe("engineCapability", () => {
       variants: null,
       toolScopeSupport: null,
       approvalModes: null,
+      perCallEnforcement: null,
       images: null,
       contextWindow: null,
       agentsMcp: null,
+      oneShot: null,
       place: "host",
       provenance: {},
       catalog: null,
     });
+  });
+
+  it("reads per-call enforcement from the stored check, never from the driver kind; unknown without one (model facts, rule 5)", () => {
+    const declared: Declared = { sessionModelSwitch: "unsupported" };
+    // No stored fact: unknown for every engine, whatever it is.
+    expect(engineCapability(engine({ driverKind: "claudeAgent" }), declared).perCallEnforcement).toBeNull();
+    expect(engineCapability(engine({ driverKind: "codex" }), declared).perCallEnforcement).toBeNull();
+    const facts: Record<string, boolean | null> = { passed: true, failed: false, unchecked: null };
+    const enforcement = (instance: SelectableInstance) => facts[instance.instanceId] ?? null;
+    expect(engineCapability(engine({ instanceId: "passed", driverKind: "opencodeGo" }), declared, { enforcement }).perCallEnforcement).toBe(true);
+    expect(engineCapability(engine({ instanceId: "failed", driverKind: "claudeAgent" }), declared, { enforcement }).perCallEnforcement).toBe(false);
+    expect(engineCapability(engine({ instanceId: "unchecked", driverKind: "claudeAgent" }), declared, { enforcement }).perCallEnforcement).toBeNull();
+    // An instance with no live driver has no fact, even one stored.
+    expect(engineCapability(engine({ instanceId: "passed" }), null, { enforcement }).perCallEnforcement).toBeNull();
   });
 
   it("passes declared facts through as declared", () => {
@@ -72,6 +89,7 @@ describe("engineCapability", () => {
       agentsMcp: true,
       effortLevels: ["low", "high"],
       modelVariants: true,
+      oneShot: "any-model",
     };
     expect(engineCapability(engine({ driverKind: "claudeAgent" }), declared)).toMatchObject({
       sessionModelSwitch: "in-session",
@@ -80,6 +98,7 @@ describe("engineCapability", () => {
       agentsMcp: true,
       effortLevels: ["low", "high"],
       variants: true,
+      oneShot: "any-model",
     });
   });
 

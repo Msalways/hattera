@@ -11,9 +11,10 @@
 // Each item names its bot, its place (a bot's thread or a room's thread) and
 // a link the router opens; an item whose conversation the app cannot open is
 // left out, except a routine run, which links to the routines calendar.
+import { isFileEditTool } from "../../shared/approval-mode.ts";
 import { isPersistentQuestionCard } from "../../shared/ask-question.ts";
 import { botPath, roomPath, ROUTINES_PATH } from "../../shared/app-paths.ts";
-import type { NeedsYouKind, NeedsYouMode, NeedsYouWhere } from "../../shared/api/needs-you.ts";
+import type { NeedsYouBotKind, NeedsYouMode, NeedsYouWhere } from "../../shared/api/needs-you.ts";
 import { isRoutineProblemRun, type RoutineRun } from "../../shared/routines.ts";
 import type { OptionCardData, WireMessage } from "../../shared/wire.ts";
 import { boundText } from "../live/tool-events.ts";
@@ -31,7 +32,7 @@ export interface Place {
 
 /** What the sources read from the store. */
 export interface PlaceStore {
-  bot(botId: string): { id: string; hidden?: boolean } | null | undefined;
+  bot(botId: string): { id: string; hidden?: boolean; showsIn?: unknown } | null | undefined;
   botByThread(threadId: string): { id: string; hidden?: boolean } | null | undefined;
   groupByThread(threadId: string): { id: string } | null | undefined;
 }
@@ -43,8 +44,8 @@ export interface Places {
   mode(botId: string, roomId: string | undefined): NeedsYouMode;
 }
 
-/** `mode` reads a bot's or room's Personal or Code tag; until SV-10 adds
- * that tag, every one is "both". */
+/** `mode` reads a bot's or room's Personal or Code tag (SV-10; server.ts
+ * passes it). Without one, every item is "both". */
 export function createPlaces(store: PlaceStore, mode: Places["mode"] = () => "both"): Places {
   return {
     place(threadId) {
@@ -69,15 +70,18 @@ const text = (value: string | undefined) => (value?.trim() ? boundText(value.tri
 interface OpenCard {
   threadId: string;
   messageId: string;
+  requestId: string;
   at: number;
   fromBotId?: string;
-  kind: NeedsYouKind;
+  kind: NeedsYouBotKind;
   text?: string;
+  /** The turn of an open file-edit approval (SV-06). */
+  editTurnId?: string;
 }
 
 /** What an open card is, or null for a settled card or one that is not a
  * provider's ask (a routine, skill or profile proposal is the harness's). */
-export function cardKind(card: OptionCardData | undefined, fromBeforeStart: boolean): NeedsYouKind | null {
+export function cardKind(card: OptionCardData | undefined, fromBeforeStart: boolean): NeedsYouBotKind | null {
   if (!card?.requestId || card.answered || card.dismissed || card.expired) return null;
   if (isPersistentQuestionCard(card)) return "question";
   if (card.requestType === "permission" && fromBeforeStart) return "closed_by_restart";
@@ -112,10 +116,12 @@ export function createCardSource(deps: {
     cards.set(id, {
       threadId,
       messageId: message.id,
+      requestId: card.requestId!,
       at: message.at,
       fromBotId: message.from?.botId,
       kind,
       text: text(card.questionRequest?.questions[0]?.question ?? card.subtitle),
+      ...(kind === "approval" && message.turnId && isFileEditTool(card.tool) ? { editTurnId: message.turnId } : {}),
     });
     return true;
   };
@@ -138,6 +144,8 @@ export function createCardSource(deps: {
           mode: deps.places.mode(botId, place.where.roomId),
           blocking: card.kind !== "closed_by_restart",
           durable: false,
+          ...(card.kind !== "closed_by_restart" ? { requestId: card.requestId } : {}),
+          ...(card.editTurnId ? { edit: { turnId: card.editTurnId } } : {}),
           ...(card.text ? { text: card.text } : {}),
         });
       }
@@ -186,6 +194,7 @@ export function createRoutineSource(deps: {
           mode: deps.places.mode(run.botId, place?.where.roomId ?? run.groupId),
           blocking: false,
           durable: true,
+          routine: { routineId: run.routineId, runId: run.id },
           ...(detail ? { text: detail } : {}),
         }];
       });

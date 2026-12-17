@@ -11,7 +11,10 @@
 //   the router's next candidate.
 // - auth, unknown model, engine startup failure: a new run on the router's
 //   next candidate (unknown model also marks the pool entry unavailable for
-//   that account).
+//   that account). A sign-in failure rules out only the model that failed
+//   (any variant), never the rest of its account: sign-in is per model
+//   (model-facts rule 3). The run's record also marks the model `missing`
+//   for later routing until a run on it gets through (model-auth.ts).
 // - invalid request, provider safety: no fallback; back to the lead.
 // - the worker's own `failed`, `too_big` or `blocked`: back to the lead with
 //   the result and a hint to re-split or sharpen the brief.
@@ -22,16 +25,22 @@
 // with one `recovery` ModelChange of scope `run`. It never moves above the
 // failed run's tier, and so never to a tier the role does not allow.
 //
-// Pure functions, plus the in-process waiter for `waiting(quota)` runs. A
-// restart turns a waiting run `interrupted` (the runs boot pass); durable
-// timers are build step 3.
+// Pure functions. A `waiting(quota)` run resumes through a durable
+// `run_resume` timer (P2-10, timers.ts), so it outlasts a restart.
 import type { PoolKey, RolePolicy } from "../../shared/routing.ts";
 import type { Headroom } from "./quota.ts";
+import { AUTH_FAILURE_CLASS, type ModelRef } from "./model-auth.ts";
 import { candidates, decide, type Decided, type Exclusion, type RouteConstraints, type RouteProfile, type RouterWorld } from "./router.ts";
 import type { Run } from "./runs.ts";
 
 /** A worker's own report, as a failure class. */
 export const WORKER_FAILURE_CLASSES = { failed: "worker_reported", too_big: "worker_too_big", blocked: "worker_blocked" } as const;
+/** Failures that say the model could not do the work (S1 escalation
+ * ladder): the worker itself reported `failed`. Not a quota, sign-in or
+ * engine failure (those move to another candidate at the same tier), and
+ * not too_big or blocked, which a better split or brief fixes. */
+export const CAPABILITY_FAILURE_CLASSES: readonly string[] = [WORKER_FAILURE_CLASSES.failed];
+export const isCapabilityFailure = (failureClass: string | null): boolean => failureClass !== null && CAPABILITY_FAILURE_CLASSES.includes(failureClass);
 /** The engine could not start the turn (a setup error). */
 export const ENGINE_STARTUP_CLASS = "engine_startup";
 /** Recovery found no pool entry to move the run to. */
@@ -41,7 +50,7 @@ const TRANSIENT = new Set(["rate_limited", "overloaded", "server_error", "connec
 const NO_FALLBACK = new Set(["invalid_request", "provider_safety"]);
 const WORKER = new Set<string>(Object.values(WORKER_FAILURE_CLASSES));
 /** Classes that move the run to another candidate, and what they rule out. */
-const REROUTE: Record<string, "limited" | "account" | "entry"> = { quota: "limited", auth: "account", [ENGINE_STARTUP_CLASS]: "account", unknown_model: "entry" };
+const REROUTE: Record<string, "limited" | "account" | "sign-in" | "entry"> = { quota: "limited", [AUTH_FAILURE_CLASS]: "sign-in", [ENGINE_STARTUP_CLASS]: "account", unknown_model: "entry" };
 
 export type ReportReason = "no-fallback" | "worker" | "transient" | "no-role" | "other";
 
@@ -86,22 +95,26 @@ export function reportHint(reason: ReportReason, run: Pick<Run, "id">): string {
 }
 
 /** What earlier attempts of one piece of work rule out for the next one:
- * an account that failed on sign-in or startup, and a model an account did
- * not know. A quota limit is the ledger's, not this list's. */
+ * an account whose engine could not start, a model that failed on sign-in,
+ * and a model an account did not know. A quota limit is the ledger's, not
+ * this list's. */
 export interface RouteAvoid {
   accounts: string[];
+  signInModels: ModelRef[];
   entries: PoolKey[];
 }
 
 export function avoidedBy(chain: readonly Pick<Run, "failureClass" | "requested">[]): RouteAvoid {
   const accounts = new Set<string>();
+  const signInModels = new Map<string, ModelRef>();
   const entries: PoolKey[] = [];
   for (const run of chain) {
     const rule = run.failureClass ? REROUTE[run.failureClass] : undefined;
     if (rule === "account") accounts.add(run.requested.instanceId);
+    if (rule === "sign-in") signInModels.set(`${run.requested.instanceId}\u0000${run.requested.model}`, { instanceId: run.requested.instanceId, model: run.requested.model });
     if (rule === "entry") entries.push({ instanceId: run.requested.instanceId, model: run.requested.model, variant: run.requested.variant ?? "" });
   }
-  return { accounts: [...accounts].sort(), entries };
+  return { accounts: [...accounts].sort(), signInModels: [...signInModels.values()], entries };
 }
 
 /** The original route of the failed run: the role and the brief's profile
@@ -130,7 +143,7 @@ export function rerouteDecision(world: RouterWorld, input: RerouteInput): Rerout
   const constraints: RouteConstraints = { ...input.constraints, avoid: input.avoid };
   const list = candidates(world, role, profile, constraints);
   const failedTier = world.pool.entries.find((entry) => entry.instanceId === failed.requested.instanceId && entry.model === failed.requested.model
-    && entry.variant === (failed.requested.variant ?? ""))?.tier;
+    && entry.variant === (failed.requested.variant ?? ""))?.tier ?? undefined;
   const ceiling = failedTier === undefined ? world.pool.tiers.indexOf(role.defaultTier) : world.pool.tiers.indexOf(failedTier);
   const next = list.candidates.find((candidate) => world.pool.tiers.indexOf(candidate.tier) <= ceiling);
   if (!next) {
@@ -145,7 +158,8 @@ export function rerouteDecision(world: RouterWorld, input: RerouteInput): Rerout
   const decided = decide(world, {
     role,
     profile: { ...profile, tier: next.tier },
-    constraints: input.constraints.related ? { related: input.constraints.related, avoid: input.avoid } : { avoid: input.avoid },
+    // The same constraints the candidates above were listed under.
+    constraints,
     requestedBy: { kind: "system", component: "failure-table" },
     reason: `recovery: run ${failed.id} failed (${input.failureClass})`,
   });
@@ -167,54 +181,4 @@ export function continuationNote(previous: Pick<Run, "id" | "threadId">, failure
 /** The first line a resumed run's worker reads. */
 export function resumeNote(run: Pick<Run, "id">): string {
   return `[Run ${run.id} resumes: the account's usage window has reset. Carry on with the brief above from where you stopped.]`;
-}
-
-// ── waiting(quota) ──────────────────────────────────────────────────────
-
-export interface Timers {
-  set(callback: () => void, ms: number): unknown;
-  clear(handle: unknown): void;
-}
-
-const REAL_TIMERS: Timers = {
-  set(callback, ms) {
-    const handle = setTimeout(callback, Math.max(0, ms));
-    handle.unref?.();
-    return handle;
-  },
-  clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-};
-
-/** Resumes waiting runs at their reset, in process only. */
-export interface RunWaiter {
-  /** Calls `resume` once at `until` (or at once when it has passed). */
-  schedule(runId: string, until: number, resume: () => void): void;
-  /** Runs waiting now. */
-  waiting(): string[];
-  cancel(runId: string): void;
-  stop(): void;
-}
-
-export function createRunWaiter(now: () => number = Date.now, timers: Timers = REAL_TIMERS): RunWaiter {
-  const pending = new Map<string, unknown>();
-  return {
-    schedule(runId, until, resume) {
-      const earlier = pending.get(runId);
-      if (earlier !== undefined) timers.clear(earlier);
-      pending.set(runId, timers.set(() => {
-        pending.delete(runId);
-        resume();
-      }, until - now()));
-    },
-    waiting: () => [...pending.keys()],
-    cancel(runId) {
-      const handle = pending.get(runId);
-      if (handle !== undefined) timers.clear(handle);
-      pending.delete(runId);
-    },
-    stop() {
-      for (const handle of pending.values()) timers.clear(handle);
-      pending.clear();
-    },
-  };
 }

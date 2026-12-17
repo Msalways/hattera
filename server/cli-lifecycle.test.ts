@@ -1,10 +1,10 @@
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { isWorkspaceRunning, qrToString, runOnboardingCommand, runServe, type CliOptions } from "./cli.ts";
+import { isWorkspaceRunning, openSignInLink, parseArgs, qrToString, runOnboardingCommand, runOpen, runServe, type CliOptions } from "./cli.ts";
 
 const mocks = vi.hoisted(() => ({
   // the fleet path is off in these tests: no credential in the environment
@@ -268,6 +268,7 @@ describe("CLI startup lifecycle", () => {
       if (address.endsWith("/api/health")) {
         return ++healthRequests === 1 ? Response.json({}, { status: 503 }) : Response.json({ app: "openmausbot", pid: childPid });
       }
+      if (address === `http://127.0.0.1:${options.port}/api/auth/browser-signin`) return Response.json({ credential, expiresAt });
       if (address === `http://127.0.0.1:${options.port}/api/auth/pairing`) {
         expect(init?.method).toBe("POST");
         expect(JSON.parse(String(init?.body))).toEqual({ label: "Android", scopes: ["client"] });
@@ -305,5 +306,142 @@ describe("CLI startup lifecycle", () => {
     expect(output).toContain("Scanning a QR does not mean the phone is paired.");
     expect(output).toContain("Waiting for you to connect on the phone.");
     expect(output).not.toMatch(/pairing complete|phone (?:is |successfully )?connected|paired successfully/i);
+  });
+});
+
+describe("the owner's browser sign-in", () => {
+  const credential = `omb_pair_${"k".repeat(43)}`;
+  const terminal = (stdout: boolean, stdin = false) => {
+    Object.defineProperty(process.stdout, "isTTY", { value: stdout, configurable: true });
+    Object.defineProperty(process.stdin, "isTTY", { value: stdin, configurable: true });
+  };
+  /** A server that comes up, and answers the sign-in route with a link only
+   * for a request carrying `secret()`. */
+  const server = (secret: () => string | undefined) => {
+    let healthRequests = 0;
+    const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const address = String(url);
+      if (address.endsWith("/api/health")) return ++healthRequests === 1 ? Response.json({}, { status: 503 }) : Response.json({ app: "openmausbot", pid: childPid });
+      expect(address).toBe(`http://127.0.0.1:${options.port}/api/auth/browser-signin`);
+      const presented = (init?.headers as Record<string, string> | undefined)?.["x-openmausbot-cli-owner"];
+      return presented !== undefined && presented === secret()
+        ? Response.json({ credential, expiresAt: Date.now() + 60_000 })
+        : Response.json({ error: "Pip is working" }, { status: 409 });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    return fetcher;
+  };
+  const withStdin = () => {
+    const written: string[] = [];
+    mocks.spawn.mockImplementation(() => Object.assign(childProcess(), { stdin: { on: vi.fn(), end: vi.fn((chunk: string) => { written.push(chunk); }) } }));
+    return written;
+  };
+  const serve = async (overrides: Partial<CliOptions>) => {
+    const log = vi.fn((line: string) => { if (line.includes("stop with Ctrl+C") || line.includes("Keep this terminal open")) interrupt(); });
+    expect(await runServe({ ...options, guided: false, ...overrides }, log)).toBe(0);
+    return log.mock.calls.map(([line]) => line).join("\n");
+  };
+
+  it("hands the server its secret on stdin only, and shows the link on a terminal", async () => {
+    terminal(true);
+    const written = withStdin();
+    const secret = () => written[0]?.trim();
+    const fetcher = server(secret);
+    const output = await serve({});
+    expect(written).toHaveLength(1);
+    expect(secret()).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    // Never in the server's environment or arguments: every engine inherits the one, and any process lists the other.
+    const [command, args, spawnOptions] = mocks.spawn.mock.calls[0]!;
+    expect(JSON.stringify([command, args])).not.toContain(secret()!);
+    expect(JSON.stringify(spawnOptions.env)).not.toContain(secret()!);
+    expect(spawnOptions.env.OMB_CLI_OWNER_STDIN).toBe("1");
+    expect(spawnOptions.stdio[0]).toBe("pipe");
+    expect(fetcher.mock.calls.some(([url]) => String(url).endsWith("/api/auth/browser-signin"))).toBe(true);
+    expect(output).toContain(`sign in this browser:  http://127.0.0.1:${options.port}/pair#signin=${credential}`);
+    expect(output).toContain("works once, within a minute");
+  });
+
+  it("keeps the link out of a log that stdout was redirected to", async () => {
+    terminal(false);
+    const written = withStdin();
+    server(() => written[0]?.trim());
+    const output = await serve({});
+    expect(output).not.toContain("omb_pair_");
+    expect(output).toContain("A browser sign-in link is shown only in a terminal");
+  });
+
+  it("explains a refused link and keeps the server running", async () => {
+    terminal(true);
+    withStdin();
+    server(() => "not the secret");
+    const output = await serve({});
+    expect(output).toContain("no browser sign-in link: Pip is working");
+  });
+
+  it("opens the link through a private file, never on the opener's command line, and removes the file when it cannot", async () => {
+    const link = { url: `http://127.0.0.1:${options.port}/pair#signin=${credential}`, expiresAt: Date.now() + 60_000 };
+    const targets: string[] = [];
+    expect(await openSignInLink(link, dataDir, { open: async (target) => {
+      targets.push(target);
+      // Windows has no POSIX permission bits (stat reports 0o666 and 0o777);
+      // there the private data folder's ACL keeps the page to its owner.
+      if (process.platform !== "win32") {
+        expect(statSync(target).mode & 0o777).toBe(0o600);
+        expect(statSync(join(dataDir, "browser-signin")).mode & 0o777).toBe(0o700);
+      }
+      const page = readFileSync(target, "utf8");
+      expect(page).toContain(`location.replace(${JSON.stringify(link.url)})`);
+      expect(page).toContain('<meta name="referrer" content="no-referrer">');
+      return false;
+    } })).toBe(false);
+    expect(targets).toHaveLength(1);
+    expect(targets[0]).not.toContain("omb_pair_");
+    expect(existsSync(targets[0]!)).toBe(false);
+    // Opened: the page stays until the link has expired, then a later run sweeps it.
+    let opened = "";
+    expect(await openSignInLink(link, dataDir, { open: async (target) => { opened = target; return true; } })).toBe(true);
+    expect(existsSync(opened)).toBe(true);
+    await openSignInLink(link, dataDir, { open: async () => false, now: () => Date.now() + 10 * 60_000 });
+    expect(readdirSync(join(dataDir, "browser-signin"))).toEqual([]);
+  });
+
+  it("hattera open: only against a running server, and says why a link was refused", async () => {
+    const io = { log: vi.fn(), error: vi.fn(), ask: vi.fn() };
+    const open = vi.fn(async () => true);
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("connection refused"); }));
+    expect(await runOpen({ ...options, open: undefined }, io, open)).toBe(1);
+    expect(io.error).toHaveBeenCalledWith(expect.stringContaining(`No Hattera server answers on http://127.0.0.1:${options.port}`));
+    expect(open).not.toHaveBeenCalled();
+
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request) => String(url).endsWith("/api/health")
+      ? Response.json({ app: "openmausbot", pid: childPid })
+      : Response.json({ error: "Pip is working, and this browser is not signed in", code: "widen_needs_person", workingBots: ["Pip"] }, { status: 409 })));
+    expect(await runOpen({ ...options, open: undefined }, io, open)).toBe(1);
+    expect(io.error).toHaveBeenCalledWith("No sign-in link: Pip is working. While a bot works, only the terminal running Hattera can sign a browser in: press Enter there, or try again when no bot is working.");
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("hattera open: opens a fresh single-use link, or prints it with --no-open", async () => {
+    const io = { log: vi.fn(), error: vi.fn(), ask: vi.fn() };
+    const open = vi.fn(async () => true);
+    const requests: Array<{ url: string; headers: Record<string, string> }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      requests.push({ url: String(url), headers: init?.headers as Record<string, string> });
+      return String(url).endsWith("/api/health") ? Response.json({ app: "openmausbot", pid: childPid }) : Response.json({ credential, expiresAt: Date.now() + 60_000 });
+    }));
+    const parsed = parseArgs(["open", "--port", String(options.port), "--data-dir", dataDir], {});
+    expect(parsed).toMatchObject({ command: "open" });
+    expect(await runOpen(parsed as CliOptions, io, open)).toBe(0);
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ url: `http://127.0.0.1:${options.port}/pair#signin=${credential}` }), dataDir);
+    // A separate command holds no serving secret: the server decides on a bare local request.
+    expect(requests.find((request) => request.url.endsWith("/api/auth/browser-signin"))?.headers).not.toHaveProperty("x-openmausbot-cli-owner");
+
+    terminal(true);
+    open.mockClear();
+    expect(await runOpen({ ...(parsed as CliOptions), open: false }, io, open)).toBe(0);
+    expect(open).not.toHaveBeenCalled();
+    expect(io.log).toHaveBeenCalledWith(`sign in this browser:  http://127.0.0.1:${options.port}/pair#signin=${credential}`);
+    terminal(false);
+    expect(await runOpen({ ...(parsed as CliOptions), open: false }, io, open)).toBe(1);
   });
 });

@@ -2,26 +2,26 @@
 // do, with the owner's read state, and `needs_you.changed` frames when an item
 // opens, changes or leaves the list.
 //
-// Sources today (./sources.ts): open v1 approval and question cards, the
-// approvals a restart dropped, failed routine runs, and room discussions
-// waiting for the owner. The sources phase 2 brings (results ready P2-11,
-// failed runs P2-07, spine health P2-01: NeedsYouLaterKind in
-// shared/api/needs-you.ts) plug in the same way, one NeedsYouSource each,
-// with their kind moved into NEEDS_YOU_KINDS.
+// Sources (./sources.ts): open v1 approval and question cards, the approvals
+// a restart dropped, failed routine runs, and room discussions waiting for
+// the owner; runs' results and failed runs (./runs.ts, P2-07 and P2-11); and
+// items that belong to no bot: setup items about engines and models
+// (./setup-notices.ts), memory to review (./memory-notice.ts) and the
+// routing spine's health (./health.ts, P2-01). One NeedsYouSource each.
 //
 // Frames are coalesced: a source that changed is marked dirty, and once per
 // `intervalMs` the dirty sources are read again and the list compared with
 // the one last announced. One frame goes out per item that opened, changed
 // or closed, however many changes led there; an item that opened and closed
 // inside the window sends nothing.
-import { NEEDS_YOU_KINDS, type NeedsYouItem, type NeedsYouRead } from "../../shared/api/needs-you.ts";
+import { isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouSeenOnceKind, isNeedsYouSetupKind, isNeedsYouWorkspaceKind, NEEDS_YOU_KINDS, type NeedsYouItem, type NeedsYouRead } from "../../shared/api/needs-you.ts";
 import type { V2Frame } from "../../shared/wire.ts";
 import type { NeedsYouReadState } from "./read-state.ts";
 
 export const NEEDS_YOU_INTERVAL_MS = 250;
 
 /** An item as its source sees it: everything but the owner's read state. */
-export type NeedsYouOpen = Omit<NeedsYouItem, "read">;
+export type NeedsYouOpen = NeedsYouItem extends infer Item ? Item extends NeedsYouItem ? Omit<Item, "read"> : never : never;
 
 export interface NeedsYouSource {
   /** Every item id this source makes starts with `${name}:`. */
@@ -40,8 +40,19 @@ export interface NeedsYouDeps {
 
 const KINDS: ReadonlySet<string> = new Set(NEEDS_YOU_KINDS);
 
-/** A restart notice informs once: seen, it leaves the list. */
-const listed = (item: NeedsYouItem) => !(item.kind === "closed_by_restart" && item.read === "seen");
+/** The frame for an item that opened or changed, or closed. A setup item's
+ * names no bot: the stream sends it to the owner only (bot-visibility.ts). */
+const frame = (item: NeedsYouItem, open: boolean): Extract<V2Frame, { kind: "needs_you.changed" }> => ({
+  kind: "needs_you.changed",
+  itemId: item.id,
+  ...(item.botId !== undefined ? { botId: item.botId } : {}),
+  ...(item.where ? { threadId: item.where.threadId } : {}),
+  open,
+});
+
+/** A restart notice, a result and a failed run inform once: seen, they
+ * leave the list. */
+const listed = (item: NeedsYouItem) => !(isNeedsYouSeenOnceKind(item.kind) && item.read === "seen");
 
 export function createNeedsYou(deps: NeedsYouDeps) {
   const interval = deps.intervalMs ?? NEEDS_YOU_INTERVAL_MS;
@@ -74,6 +85,20 @@ export function createNeedsYou(deps: NeedsYouDeps) {
       for (const item of items ?? []) {
         if (!item.id.startsWith(`${source.name}:`)) throw new Error(`needs-you source ${source.name} made item ${item.id}`);
         if (!KINDS.has(item.kind)) throw new Error(`needs-you source ${source.name} made kind ${item.kind}`);
+        // A setup item is about an engine or a model, a memory item about
+        // the owner's knowledge, a health item about Hattera itself, a
+        // workspace item about the owner's workspaces, never a bot: the
+        // teammate filters read a bot to decide who sees an item, so an item
+        // without one is the owner's alone.
+        const setup = isNeedsYouSetupKind(item.kind);
+        const memory = isNeedsYouMemoryKind(item.kind);
+        const health = isNeedsYouHealthKind(item.kind);
+        const workspace = isNeedsYouWorkspaceKind(item.kind);
+        if ((setup || memory || health || workspace) !== (item.botId === undefined) || setup !== (item.subject !== undefined)
+          || memory !== ("memory" in item && item.memory !== undefined) || health !== ("health" in item && item.health !== undefined)
+          || workspace !== ("workspace" in item && item.workspace !== undefined)) {
+          throw new Error(`needs-you source ${source.name} made ${item.kind} item ${item.id} with the wrong shape for its kind`);
+        }
       }
       bySource.set(source.name, items);
       if (items && !pruned.has(source.name)) prune(source.name, items);
@@ -100,12 +125,12 @@ export function createNeedsYou(deps: NeedsYouDeps) {
     if (announce) {
       for (const [id, entry] of next) {
         if (announced.get(id)?.json !== entry.json) {
-          deps.emit({ kind: "needs_you.changed", itemId: id, botId: entry.item.botId, ...(entry.item.where ? { threadId: entry.item.where.threadId } : {}), open: true });
+          deps.emit(frame(entry.item, true));
         }
       }
       for (const [id, entry] of announced) {
         if (!next.has(id)) {
-          deps.emit({ kind: "needs_you.changed", itemId: id, botId: entry.item.botId, ...(entry.item.where ? { threadId: entry.item.where.threadId } : {}), open: false });
+          deps.emit(frame(entry.item, false));
         }
       }
     }

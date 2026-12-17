@@ -64,6 +64,16 @@ describe("ACP memory one-shot (generateMemoryText)", () => {
     expect(usage).toEqual([expect.objectContaining({ input: 12, output: 4 })]);
   });
 
+  it("runs the model the caller names, as a turn would, and declares that it can (K-04)", async () => {
+    process.env.FAKE_ACP_TEXT_REPLY = "[]";
+    process.env.FAKE_ACP_DUMP = join(scratch, "dump.json");
+    const engine = await create(GeminiAgentDriver);
+    expect(engine.adapter.capabilities.oneShot).toBe("any-model");
+    await engine.generateMemoryText!("prompt", { model: "named-model" });
+    const { argv } = JSON.parse(readFileSync(process.env.FAKE_ACP_DUMP, "utf8"));
+    expect(argv[argv.indexOf("-m") + 1]).toBe("named-model");
+  });
+
   it("runs in the interactive mode even on an instance set to full auto", async () => {
     process.env.FAKE_ACP_TEXT_REPLY = "[]";
     process.env.FAKE_ACP_DUMP = join(scratch, "dump.json");
@@ -128,6 +138,8 @@ describe("ACP memory one-shot (generateMemoryText)", () => {
       defaultCli: FAKE_CLI, nativeSource: "opt-out-test.acp", loginNote: "sign in", spawnArgs: () => [],
       pickAuthMethod: () => null, authFailure: "continue", isAuthenticated: () => true, backgroundText: false,
     };
-    expect((await create(createAcpDriver(support))).generateMemoryText).toBeUndefined();
+    const engine = await create(createAcpDriver(support));
+    expect(engine.generateMemoryText).toBeUndefined();
+    expect(engine.adapter.capabilities.oneShot).toBeUndefined();
   });
 });

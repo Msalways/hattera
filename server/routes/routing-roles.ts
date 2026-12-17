@@ -6,6 +6,10 @@
 // request that carries a bot's turn capability is a bot, refused with 403
 // whatever scope its loopback origin gives it. The router reads the lead's
 // selection and never writes it.
+//
+// GET /api/routing/roles/:roleId/versions lists a role's definition
+// versions (P2-16), oldest first; reading it needs no admin scope, like GET
+// of the roles.
 import type { IncomingMessage } from "node:http";
 import { z } from "zod";
 
@@ -14,7 +18,7 @@ import type { EngineFacts } from "../routing/delegate.ts";
 import { syncedPool } from "./routing-pool.ts";
 import type { PoolContext, PoolStore } from "../routing/pool.ts";
 import { RoleEditError, type RoleStore } from "../routing/roles.ts";
-import type { RolesPatch, RolesResponse } from "../../shared/routing.ts";
+import { OUTPUT_SCHEMAS, WRITER_CLASSES, type RolesPatch, type RolesResponse } from "../../shared/routing.ts";
 import { EFFORT_LEVELS } from "../../shared/wire.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
@@ -33,6 +37,7 @@ export interface RoutingRolesDeps extends PoolContext {
 
 const SPINE_OFF = "The routing spine is off. Turn on features.routingSpine in config.json and restart Hattera to use roles.";
 const PATH = "/api/routing/roles";
+const VERSIONS_PATH = /^\/api\/routing\/roles\/([a-z][a-z0-9_-]{0,39})\/versions$/;
 
 const label = z.string().trim().min(1).max(80);
 const tierList = z.array(label).max(12);
@@ -41,10 +46,13 @@ const selection = z.strictObject({ instanceId: label, model: z.string().trim().m
 const rolePatch = z.strictObject({
   roleId: z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/),
   defaultTier: label.optional(),
+  writerClass: z.enum(WRITER_CLASSES).optional(),
+  mayDelegate: z.boolean().optional(),
+  outputSchema: z.enum(OUTPUT_SCHEMAS).optional(),
   allowedTiers: tierList.min(1).optional(),
   highRiskTiers: tierList.optional(),
   diversity: z.array(z.strictObject({ differentFrom: z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/), level: z.enum(["vendor", "account", "model"]), required: z.boolean() })).max(8).optional(),
-  required: z.strictObject({ images: z.boolean().optional(), minContext: z.number().int().positive().optional(), toolScope: z.enum(["native-and-mcp", "mcp"]).optional() }).optional(),
+  required: z.strictObject({ images: z.boolean().optional(), minContext: z.number().int().positive().optional(), toolScope: z.enum(["native-and-mcp", "mcp"]).optional(), oneShot: z.boolean().optional() }).optional(),
   bots: z.array(label).max(50).optional(),
 });
 const rolesPatch = z.strictObject({
@@ -52,7 +60,7 @@ const rolesPatch = z.strictObject({
   lead: z.strictObject({ selection: selection.nullable(), backups: z.array(selection).max(8).optional() }).optional(),
 });
 
-const USAGE = "Send { roles?: [{ roleId, defaultTier?, allowedTiers?, highRiskTiers?, diversity?, required?, bots? }], lead?: { selection: { instanceId, model, variant?, effort? } | null, backups?: [...] } }. A role names tiers, never a model.";
+const USAGE = "Send { roles?: [{ roleId, defaultTier?, writerClass?, mayDelegate?, outputSchema?, allowedTiers?, highRiskTiers?, diversity?, required?, bots? }], lead?: { selection: { instanceId, model, variant?, effort? } | null, backups?: [...] } }. A role names tiers, never a model.";
 
 async function read(deps: RoutingRolesDeps, spine: { pool: PoolStore; roles: RoleStore }): Promise<RolesResponse> {
   const pool = await syncedPool(deps, spine.pool);
@@ -61,6 +69,15 @@ async function read(deps: RoutingRolesDeps, spine: { pool: PoolStore; roles: Rol
 
 export function createRoutingRolesRoutes(deps: RoutingRolesDeps): RouteHandler {
   return async ({ req, res, path, method, auth, json, readBody }) => {
+    const versionsOf = method === "GET" ? VERSIONS_PATH.exec(path)?.[1] : undefined;
+    if (versionsOf !== undefined) {
+      res.setHeader("cache-control", "no-store");
+      const spine = deps.spine();
+      if (!spine) return json(res, 409, { error: SPINE_OFF });
+      const versions = spine.roles.versions(versionsOf);
+      if (!versions.length) return json(res, 404, { error: `there is no role ${versionsOf}` });
+      return json(res, 200, { roleId: versionsOf, versions });
+    }
     if (path !== PATH || (method !== "GET" && method !== "PATCH")) return PASS;
     res.setHeader("cache-control", "no-store");
     const spine = deps.spine();
