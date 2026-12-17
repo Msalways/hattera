@@ -117,4 +117,18 @@ describe("settings in six groups (UI-50)", () => {
     expect(["diagnostics", "threadConcurrency", "mcpCalls", "threadCleanup", "decisionModel", "experimental", "replayTour"].map((id) => home(id as SettingRowId)))
       .toEqual(["advanced", "advanced", "advanced", "advanced", "advanced", "advanced", "advanced"]);
   });
+
+  // UI-09: no engine or vendor is named in the index; search reads them from data.
+  it.each(["OpenRouter", "OpenAI", "Anthropic", "xAI", "Mistral", "MiniMax", "Cerebras", "Groq", "OpenCode"])(
+    "finds the %s key row through the credential registry", (name) => {
+      expect(searchSettings(name)).toContain("connections");
+    },
+  );
+
+  it("finds an engine by the name its instance reports, and only from that data", () => {
+    const data = { engines: ["Acme Agent", "Second Engine"] };
+    expect(searchSettings("acme agent", data)).toContain("engines");
+    expect(searchSettings("Second", data)).toContain("engines");
+    expect(searchSettings("acme agent")).not.toContain("engines");
+  });
 });

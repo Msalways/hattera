@@ -58,6 +58,7 @@ vi.mock("./ApiKeys", () => ({
   OpenAiCompatUrl: marker("compatUrl"),
   OpenCodeProviderKeys: marker("opencodeProviderKeys"),
   VpsConnection: marker("vps"),
+  providerKeyLabels: () => [],
 }));
 vi.mock("./RemoteComputerSection", () => ({ RemoteComputerSection: marker("companion") }));
 vi.mock("./CustomDomainSettings", () => ({ CustomDomainSettings: () => null }));
