@@ -161,6 +161,18 @@ export async function restoreHdb(options: RestoreOptions): Promise<RestoreReport
           const count = carryTable(db, table);
           if (count) carried[table] = count;
         }
+        // The quota thresholds rewind with the other settings, but their
+        // versions are a ledger (0071) and were carried forward: record the
+        // rewind as the next version, so the current row's version stays the
+        // newest and the next change does not reuse a carried version.
+        const policy = db.prepare("SELECT version FROM main.quota_policy WHERE id = 1").get() as { version: number | bigint } | undefined;
+        const newest = Number((db.prepare("SELECT max(version) AS v FROM main.quota_policy_versions").get() as { v: number | bigint | null }).v ?? 0);
+        if (policy && newest > Number(policy.version)) {
+          db.prepare("UPDATE main.quota_policy SET version = ?, updated_at = ?, updated_by = 'restore' WHERE id = 1").run(newest + 1, at);
+          db.prepare(`INSERT INTO main.quota_policy_versions (version, avoid_above_percent, wait_within_minutes, lead_reserve_percent, set_at, set_by)
+            SELECT version, avoid_above_percent, wait_within_minutes, lead_reserve_percent, ?, 'restore' FROM main.quota_policy WHERE id = 1`).run(at);
+        }
+
         // An announcement already delivered stays delivered (at most once).
         db.exec(`UPDATE main.outbox SET delivered_at = (SELECT c.delivered_at FROM cur.outbox c WHERE c.key = outbox.key), attempts = (SELECT c.attempts FROM cur.outbox c WHERE c.key = outbox.key)
           WHERE delivered_at IS NULL AND EXISTS (SELECT 1 FROM cur.outbox c WHERE c.key = outbox.key AND c.delivered_at IS NOT NULL)`);

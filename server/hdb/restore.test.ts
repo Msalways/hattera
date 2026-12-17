@@ -10,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createModelChangeLedger } from "../routing/model-changes.ts";
+import { createQuotaLedger } from "../routing/quota.ts";
 import { createOutbox } from "../routing/outbox.ts";
 import { createRunQueue } from "../routing/queue.ts";
 import { createRunStore } from "../routing/runs.ts";
@@ -157,11 +158,39 @@ describe("restore with ledgers carried forward (P2-15)", () => {
     expect(readdirSync(dataDir).filter((name) => name.startsWith("restore-"))).toEqual([]);
   });
 
+  it("records the rewound quota thresholds as the next version, so the next change does not reuse a carried one", async () => {
+    const dataDir = tempDir();
+    const hdb = open(dataDir);
+    const quota = createQuotaLedger(hdb);
+    quota.setPolicy({ avoidAbovePercent: 70 }, { actor: "owner" });
+    const backupFile = takeScheduledBackup(hdb.db, dataDir, "daily", Date.now());
+    quota.setPolicy({ avoidAbovePercent: 60 }, { actor: "owner" });
+    quota.setPolicy({ avoidAbovePercent: 50 }, { actor: "owner" });
+    close(hdb);
+    const report = await restoreHdb({ dataDir, backupFile, appVersion: "9.9.9", serverRunning: notRunning });
+    expect(report.carried).toMatchObject({ quota_policy_versions: 2 });
+    const restored = open(dataDir);
+    const after = createQuotaLedger(restored);
+    // The settings are the backup's; the version history keeps every change and the rewind.
+    expect(after.policyState()).toMatchObject({ version: 5, updatedBy: "restore", policy: { avoidAbovePercent: 70 } });
+    expect(restored.db.prepare("SELECT version, avoid_above_percent AS avoid, set_by FROM quota_policy_versions ORDER BY version").all())
+      .toEqual([{ version: 1, avoid: 80, set_by: null }, { version: 2, avoid: 70, set_by: "owner" }, { version: 3, avoid: 60, set_by: "owner" },
+        { version: 4, avoid: 50, set_by: "owner" }, { version: 5, avoid: 70, set_by: "restore" }]);
+    expect(after.setPolicy({ avoidAbovePercent: 65 }, { actor: "owner" })).toMatchObject({ avoidAbovePercent: 65 });
+    expect(after.policyState().version).toBe(6);
+  });
+
   it("finds every table appendOnlySql made append-only, so a new ledger cannot be missed", () => {
     const migrations = join(dirname(fileURLToPath(import.meta.url)), "migrations");
     const named = new Set<string>();
     for (const file of readdirSync(migrations).filter((name) => /^\d{4}_.*\.ts$/.test(name))) {
-      for (const match of readFileSync(join(migrations, file), "utf8").matchAll(/appendOnlySql\("([a-z_0-9]+)"\)/g)) named.add(match[1]!);
+      const text = readFileSync(join(migrations, file), "utf8");
+      for (const match of text.matchAll(/appendOnlySql\("([a-z_0-9]+)"\)/g)) named.add(match[1]!);
+      // A migration may write appendOnlySql's two triggers out by hand
+      // (0056, 0071); restore finds those too, and so must this list.
+      for (const match of text.matchAll(/CREATE TRIGGER ([a-z_0-9]+)_no_update BEFORE UPDATE ON \1\s+BEGIN SELECT RAISE\(ABORT, '\1 is append-only'\); END;/g)) {
+        if (text.includes(`CREATE TRIGGER ${match[1]}_no_delete BEFORE DELETE ON ${match[1]}`)) named.add(match[1]!);
+      }
     }
     expect(named.size).toBeGreaterThanOrEqual(11);
     expect(named.has("restores")).toBe(true);
