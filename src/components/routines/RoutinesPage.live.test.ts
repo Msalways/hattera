@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // The Routines page in a live DOM. UI-54: a routine picked in the palette
-// (showRoutines with its id) opens on the page with its details.
+// (showRoutines with its id) opens on the page with its details. UI-52: List
+// is the default on a phone; a routine's details have one "Open its thread".
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -61,5 +62,31 @@ describe("a routine named from the palette (UI-54)", () => {
   it("does not open details for the logs' routine filter", async () => {
     await render({ section: "logs", routineId: "r-brief", nonce: 1 });
     expect(host.textContent).not.toContain("Summarise the news");
+  });
+});
+
+describe("Routines in the layout (UI-52)", () => {
+  const phone = (matches: boolean) => vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width: 767.98px") ? matches : false, addEventListener: () => {}, removeEventListener: () => {} }));
+  const pressed = () => [...host.querySelectorAll<HTMLButtonElement>('[aria-pressed="true"]')].map((button) => button.textContent).filter((text) => ["Day", "Week", "List"].includes(text ?? ""));
+
+  it("opens on the List on a phone, and on the Week on a wide window", async () => {
+    phone(true);
+    await render({ nonce: 0 });
+    expect(pressed()).toEqual(["List"]);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    phone(false);
+    await render({ nonce: 0 });
+    expect(pressed()).toEqual(["Week"]);
+  });
+
+  it("gives a routine's details one Open its thread, to where its results go", async () => {
+    fixture.state = { ...initialState, bots: [{ ...bot, mainThreadId: "pepper-main" } as Bot], routines: [routine], routinesFocus: { view: "list", routineId: "r-brief", nonce: 1 } };
+    await act(async () => root.render(createElement(RoutinesPage, { onBack: vi.fn(), onOpenRoom: vi.fn() })));
+    const open = [...host.querySelectorAll<HTMLButtonElement>("button")].filter((button) => /^Open .*thread$/.test(button.textContent ?? ""));
+    expect(open.map((button) => button.textContent)).toEqual(["Open its thread"]);
+    expect(open[0]!.dataset.openItsThread).toBe("results");
+    await act(async () => open[0]!.click());
+    expect(fixture.dispatch).toHaveBeenCalledWith({ type: "select", id: "pepper" });
   });
 });

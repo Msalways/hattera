@@ -3828,6 +3828,7 @@
   "routines.results.unavailable": "Thread unavailable — choose another",
   "routines.results.help": "Each run starts with fresh context. Dated results collect here; full execution details stay in Run logs. A dedicated results thread is reused for every run and can be moved into a folder.",
   "routines.results.open": "Open results thread",
+  "routines.openItsThread": "Open its thread",
   "routines.results.back": "Back to results",
   "routines.results.showReport": "Show report",
   "routines.executionDetails": "Run details · {name}",
