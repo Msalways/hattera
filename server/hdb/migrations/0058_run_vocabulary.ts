@@ -26,11 +26,29 @@
 // child three times. The four triggers on runs are recreated with their
 // original text (0002 and 0005). The data step names any violation instead
 // of the bare commit error.
+//
+// Lane W's 0066 adds runs.role_version when runs lacks it, and slices land
+// in any order, so a database may reach this rebuild with role_version
+// already filled in. The copy therefore takes every column runs has, and the
+// data step moves the rows back with the phase 1 columns plus whichever new
+// columns the copy holds, so no value is dropped. role_version carries
+// 0066's CHECK, so the table ends the same whichever migration ran first.
 import type { DatabaseSync } from "node:sqlite";
 
 import type { HdbMigration } from "../migrate.ts";
 
-const PHASE_1_COLUMNS = "id, parent_run_id, root_run_id, previous_run_id, kind, bot_id, role_id, thread_id, session_key, principal_id, place_id, requested_json, route_decision_id, selection_source, actual_model, actual_source, status, wait_kind, failure_class, result_json, boot_id, created_at, updated_at";
+const PHASE_1_COLUMNS: readonly string[] = ("id, parent_run_id, root_run_id, previous_run_id, kind, bot_id, role_id, thread_id, session_key, principal_id, place_id, requested_json, route_decision_id, selection_source, actual_model, actual_source, status, wait_kind, failure_class, result_json, boot_id, created_at, updated_at").split(", ");
+
+/** Columns of the new runs that a later migration of another lane may have
+ * added to the old table before this rebuild ran. */
+const CARRIED_IF_PRESENT: readonly string[] = ["role_version"];
+
+function moveRowsBack(db: DatabaseSync): void {
+  const copied = new Set((db.prepare("SELECT name FROM pragma_table_info('runs_before_0058', 'temp')").all() as { name: string }[]).map((row) => row.name));
+  const columns = [...PHASE_1_COLUMNS, ...CARRIED_IF_PRESENT.filter((column) => copied.has(column))].join(", ");
+  db.exec(`INSERT INTO runs (${columns}) SELECT ${columns} FROM temp.runs_before_0058 ORDER BY created_at, id`);
+  db.exec("DROP TABLE temp.runs_before_0058");
+}
 
 function checkReferences(db: DatabaseSync): void {
   const broken = db.prepare("PRAGMA foreign_key_check").all() as { table: string; rowid: number | null; parent: string; fkid: number }[];
@@ -45,7 +63,7 @@ export const migration0058RunVocabulary: HdbMigration = {
   sql: `
     PRAGMA defer_foreign_keys = ON;
     CREATE INDEX room_ask_runs_run ON room_ask_runs(run_id);
-    CREATE TEMP TABLE runs_before_0058 AS SELECT ${PHASE_1_COLUMNS} FROM runs;
+    CREATE TEMP TABLE runs_before_0058 AS SELECT * FROM runs;
     DROP TABLE runs;
     CREATE TABLE runs (
       id TEXT PRIMARY KEY,
@@ -76,7 +94,7 @@ export const migration0058RunVocabulary: HdbMigration = {
       cancel_requested_at INTEGER,
       cancel_requested_by TEXT,
       workspace_id TEXT,
-      role_version INTEGER,
+      role_version INTEGER CHECK (role_version IS NULL OR (role_version >= 1 AND role_id IS NOT NULL)),
       CHECK ((actual_source = 'unknown') = (actual_model IS NULL)),
       CHECK ((status = 'waiting') = (wait_kind IS NOT NULL)),
       CHECK (interrupt_reason IS NULL OR status = 'interrupted'),
@@ -90,8 +108,6 @@ export const migration0058RunVocabulary: HdbMigration = {
     CREATE INDEX runs_status ON runs(status);
     CREATE INDEX runs_thread ON runs(thread_id);
     CREATE INDEX runs_session_key ON runs(session_key);
-    INSERT INTO runs (${PHASE_1_COLUMNS}) SELECT ${PHASE_1_COLUMNS} FROM temp.runs_before_0058 ORDER BY created_at, id;
-    DROP TABLE temp.runs_before_0058;
     CREATE TRIGGER runs_requested_frozen BEFORE UPDATE OF requested_json ON runs
       WHEN NEW.requested_json IS NOT OLD.requested_json
     BEGIN
@@ -119,5 +135,8 @@ export const migration0058RunVocabulary: HdbMigration = {
           AND observed_at <= (SELECT reserved_at FROM quota_reservations WHERE run_id = NEW.id);
     END;
   `,
-  data: checkReferences,
+  data: (db) => {
+    moveRowsBack(db);
+    checkReferences(db);
+  },
 };
