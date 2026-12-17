@@ -171,6 +171,18 @@ beforeEach(async () => {
       { kind: "decision", turns: 0, measured: 0, notMeasured: 0, totalBytes: null, turnBytes: null, reuse: { pairs: 0, sameStable: 0, share: null, notMeasured: 0 } },
       { kind: "question", turns: 1, measured: 0, notMeasured: 1, totalBytes: null, turnBytes: null, reuse: { pairs: 0, sameStable: 0, share: null, notMeasured: 0 } },
     ] },
+    durability: {
+      missingTables: [],
+      interrupted: { runs: 3, byReason: [{ reason: "crash", runs: 2 }, { reason: "upgrade", runs: 1 }], rerunOnce: 1, reportedToLead: 2, reportDelivered: 1 },
+      orphanProcesses: { reaped: 2, gone: 1 },
+      timers: { lateAfterMs: 60_000, fired: 6, late: 3, lateBy: { median: 30 * 60_000, p90: 120 * 60_000, max: 120 * 60_000 }, byKind: [] },
+      outbox: { rows: 6, delivered: 4, firstTry: 3, retried: 2, failedTries: 4, undelivered: 2 },
+      leaseWaits: { waits: 4, granted: 2, left: 1, waiting: 1, waited: { median: 30 * 60_000, p90: 40 * 60_000, max: 40 * 60_000 } },
+      workspaces: { created: 10, merged: 2, keptDirty: 1, keptOther: 1, removed: 2, failed: 2, open: 2 },
+      checks: { runs: 7, passed: 4, rate: 4 / 7, byRole: [{ roleId: "builder", runs: 3, passed: 2, rate: 2 / 3 }, { roleId: null, runs: 2, passed: 1, rate: 0.5 }] },
+      cascades: { stops: 2, runsStopped: 4, throughParent: 3 },
+      gaps: ["lease-wait-in-memory", "terminal-history-in-memory", "chat-worktrees-no-lease", "workspace-state-not-history"],
+    },
   };
   health = { ...HEALTH_OK };
   server.calls.length = 0;
@@ -505,6 +517,36 @@ describe("Model routing settings", () => {
       ["Decision", "0", "0", "not measured", "not measured", "0 of 0 (n/a)"],
       ["Question", "1", "1", "not measured", "not measured", "0 of 0 (n/a)"],
     ]);
+  });
+
+  it("shows restarts and workspaces (P2-25), and what those figures cannot see", () => {
+    const figures = q("[data-report-durability]")!;
+    const lines = [...figures.querySelectorAll("p")].map((line) => line.textContent);
+    const m = (value: number) => `${value.toLocaleString()} min`;
+    expect(lines).toEqual([
+      "3 runs interrupted, 1 cut runs handed back once. The lead was told of 2 (1 delivered).",
+      "Engine processes left by an earlier start: 2 stopped, 1 already gone.",
+      `6 timers fired, 3 of them more than a minute late (median ${m(30)}, longest ${m(120)}).`,
+      "6 deliveries after a change: 4 delivered (3 on the first try), 2 needed a retry, 2 not delivered yet.",
+      `4 waits for a workspace's writer lease: 2 granted (median wait ${m(30)}, longest ${m(40)}), 1 left the line, 1 still waiting.`,
+      "10 workspaces made. Now: 2 merged, 1 kept with uncommitted changes, 1 kept for another reason, 2 removed, 2 failed, 2 still open.",
+      "2 stops reached the work under them: 4 runs stopped, 3 of them through their parent.",
+      "Checks run by Hattera: 4 of 7 passed (57.1%).",
+    ]);
+    expect(q("[data-report-durability-missing]")).toBeNull();
+    const rows = [...q('[data-report-table="checks"]')!.querySelectorAll("tbody tr")].map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent));
+    expect(rows).toEqual([["builder", "3", "2", "66.7%"], ["no role", "2", "1", "50.0%"]]);
+    expect(q("[data-report-gaps]")!.querySelectorAll("li")).toHaveLength(4);
+    expect(q("[data-report-gaps]")!.textContent).toContain("a restart interrupts it instead of resuming it");
+  });
+
+  it("names the records a hattera.db from before phase 2 does not have", async () => {
+    report = { ...report, durability: { ...report.durability, missingTables: ["outbox", "evidence"] } };
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(withCache(createElement(ModelRoutingSettings))));
+    await expect.poll(() => q("[data-report-durability-missing]")?.textContent)
+      .toBe("This hattera.db was written before these records existed, so they count as none: outbox, evidence.");
   });
 
   it("asks for the report from the date the owner picks", async () => {
