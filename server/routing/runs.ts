@@ -73,6 +73,9 @@ export interface NewRun {
    * audience.ts), frozen with the run in run_audience. Without one, the run
    * inherits its parent's, else the run it redoes. */
   audience?: readonly string[];
+  /** The workspace the run writes in (P2-18). The writer lease is taken
+   * separately, before the engine starts (server/workspaces/run-leases.ts). */
+  workspaceId?: string;
 }
 
 /** What a run on another selection may set beyond its selection: a fresh
@@ -188,7 +191,9 @@ const HOST_PLACE = "host";
 // again. `completed_with_held` is done with some of its output held for
 // the owner, and ends the run like the other final statuses.
 const MOVES: Record<RunStatus, readonly RunStatus[]> = {
-  queued: ["running", "paused_by_human", "failed", "cancelled", "interrupted"],
+  // A queued writer run whose workspace lease is held waits before its
+  // first turn (waiting(lease), P2-18).
+  queued: ["running", "waiting", "paused_by_human", "failed", "cancelled", "interrupted"],
   running: ["waiting", "suspended", "paused_by_human", "succeeded", "completed_with_held", "failed", "cancelled", "interrupted"],
   waiting: ["running", "suspended", "paused_by_human", "failed", "cancelled", "interrupted"],
   suspended: ["running", "waiting", "failed", "cancelled", "interrupted"],
@@ -310,6 +315,11 @@ export interface RunStoreOptions {
   /** A run changed status or recorded the model it runs on: what runs
    * showed of a model's sign-in may have changed (model-auth.ts). */
   written?(): void;
+  /** A run moved to a final status. Called inside the transition's
+   * transaction, so what it writes (the workspace lease release, P2-18)
+   * commits or rolls back with the status; it must not start other work
+   * synchronously. */
+  ended?(run: Run): void;
 }
 
 export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: () => number = Date.now, options: RunStoreOptions = {}): RunStore {
@@ -375,11 +385,11 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       db.prepare(`INSERT INTO runs (
         id, parent_run_id, root_run_id, previous_run_id, kind, bot_id, role_id, role_version, thread_id, session_key,
         principal_id, place_id, requested_json, route_decision_id, selection_source, actual_source,
-        status, boot_id, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?)`).run(
+        status, boot_id, created_at, updated_at, workspace_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?, ?)`).run(
         id, parent?.id ?? null, rootRunId, previousRunId, input.kind, input.botId ?? null, roleId, roleVersion,
         input.threadId ?? null, sessionKey, OWNER_PRINCIPAL, HOST_PLACE, JSON.stringify(requested),
-        input.routeDecisionId ?? null, input.selectionSource, bootId, at, at,
+        input.routeDecisionId ?? null, input.selectionSource, bootId, at, at, input.workspaceId ?? null,
       );
       writeTransition(id, null, "queued", input.reason ?? null, at);
       if (audience) {
@@ -410,8 +420,12 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       );
       writeTransition(id, run.status, to, details.reason ?? null, at);
       if (run.status === "running") segments.end(id, to === "interrupted" ? "interrupted" : "ended", to);
-      if (to === "running") segments.begin(run, run.status === "waiting" ? "resume" : "initial");
-      return mustGet(id);
+      // A run that waited before its first turn (on a lease) starts its
+      // initial turn; a run that waited after a turn resumes.
+      if (to === "running") segments.begin(run, run.status === "waiting" && segments.list(id).length > 0 ? "resume" : "initial");
+      const moved = mustGet(id);
+      if (MOVES[to].length === 0) options.ended?.(moved);
+      return moved;
     });
   }
 
@@ -500,6 +514,8 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
           ...(ownSession ? { ownSession: true } : {}),
           ...(next.routeDecisionId ? { routeDecisionId: next.routeDecisionId } : {}),
           ...(next.reason ? { reason: next.reason } : {}),
+          // A redo is the same work: it writes in the same workspace.
+          ...(previous.workspaceId ? { workspaceId: previous.workspaceId } : {}),
         }, previous.id, previous.rootRunId, previous.roleVersion);
       });
     },

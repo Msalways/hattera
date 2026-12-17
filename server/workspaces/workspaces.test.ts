@@ -16,6 +16,7 @@ import type { RequestAuth } from "../request-auth.ts";
 import { dispatchRoutes } from "../routes/table.ts";
 import { createWorkspaceRoutes } from "../routes/workspaces.ts";
 import { createRunStore, runHasEnded, type RunStore } from "../routing/runs.ts";
+import { createRunLeases } from "./run-leases.ts";
 import { createWorkspaceStore, DEFAULT_LEASE_TTL_MS, type WorkspaceStore } from "./workspaces.ts";
 
 const opened: Hdb[] = [];
@@ -174,7 +175,8 @@ describe("workspace record and writer lease (P2-18)", () => {
 describe("workspace lease routes (P2-18)", () => {
   async function serve(scopes: RequestAuth["scopes"] = ["admin"]) {
     const { hdb, runs, workspaces } = open();
-    const routes = [createWorkspaceRoutes({ spine: () => ({ hdb, runEnded: runHasEnded(runs) }), fromBot: (req: IncomingMessage) => Boolean(req.headers.authorization) })];
+    const leases = createRunLeases({ db: hdb.db, runs, workspaces, granted: () => {} });
+    const routes = [createWorkspaceRoutes({ spine: () => ({ workspaces, leases }), fromBot: (req: IncomingMessage) => Boolean(req.headers.authorization) })];
     const server = createServer(async (req, res) => {
       const url = new URL(req.url ?? "/", "http://localhost");
       const handled = await dispatchRoutes(routes, { req, res, url, path: url.pathname, method: req.method ?? "GET", auth: { kind: "loopback", scopes } as RequestAuth, json, readBody });
@@ -187,13 +189,16 @@ describe("workspace lease routes (P2-18)", () => {
   const post = (base: string, path: string, body: unknown, headers: Record<string, string> = {}) =>
     fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
 
-  it("lets the owner take a free lease and release it, refuses to take one a live run holds, and refuses bots", async () => {
+  it("lets the owner take the lease, pausing the run mid-turn after it, release it, and refuses bots", async () => {
     const { base, hdb, runs, workspaces } = await serve();
     const workspace = slice(workspaces, hdb);
     const run = writerRun(runs);
+    runs.transition(run.id, "running");
     workspaces.takeForRun(workspace.id, run.id);
-    const refused = await post(base, `/api/workspaces/${workspace.id}/lease`, { action: "take" });
-    expect([refused.status, ((await refused.json()) as { error: string }).error]).toEqual([409, expect.stringMatching(/cannot be paused yet/)]);
+    const taken = await post(base, `/api/workspaces/${workspace.id}/lease`, { action: "take" });
+    expect([taken.status, await taken.json()]).toEqual([200, expect.objectContaining({ paused: run.id, afterTurn: true, lease: expect.objectContaining({ holder: "owner" }) })]);
+    const handed = await post(base, `/api/workspaces/${workspace.id}/lease`, { action: "release" });
+    expect(await handed.json()).toMatchObject({ handedTo: run.id, lease: { holder: `run:${run.id}` } });
     workspaces.release(workspace.id, run.id, "done");
     expect((await post(base, `/api/workspaces/${workspace.id}/lease`, { action: "take" })).status).toBe(200);
     const listed = await (await fetch(`${base}/api/workspaces`)).json() as { workspaces: { lease: { holder: string } | null }[] };

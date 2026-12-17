@@ -4,20 +4,20 @@
 // Owner only (admin scope; a bot's capability is refused). Live in
 // hattera.db, so they answer only while the routing spine runs.
 //
-// Taking the lease from a run means pausing that run after its current turn,
-// and runs cannot be paused yet (`paused_by_human` arrives with P2-07). Until
-// then a take while a run holds the lease is refused with that reason rather
-// than leave the owner believing the agent has stopped writing.
+// Taking the lease from a run pauses that run: at once when it is between
+// turns, else after its current turn (`paused_by_human`); the answer says
+// which. Releasing hands the lease back to the paused run first.
 import type { IncomingMessage } from "node:http";
-import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 
-import { createWorkspaceStore, WorkspaceError, type RunEnded, type WorkspaceStore } from "../workspaces/workspaces.ts";
+import type { RunLeases } from "../workspaces/run-leases.ts";
+import { WorkspaceError, type WorkspaceStore } from "../workspaces/workspaces.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface WorkspaceRoutesDeps {
-  /** hattera.db and whether a run has ended, or null while the spine is off. */
-  spine(): { hdb: { db: DatabaseSync }; runEnded: RunEnded } | null;
+  /** The spine's workspace store and lease run side, or null while the
+   * spine is off. */
+  spine(): { workspaces: WorkspaceStore; leases: RunLeases } | null;
   fromBot(req: IncomingMessage): boolean;
 }
 
@@ -35,7 +35,7 @@ export function createWorkspaceRoutes(deps: WorkspaceRoutesDeps): RouteHandler {
     if (deps.fromBot(req) || !auth.scopes.includes("admin")) return json(res, 403, { error: OWNER_ONLY });
     const spine = deps.spine();
     if (!spine) return json(res, 409, { error: SPINE_OFF });
-    const store: WorkspaceStore = createWorkspaceStore(spine.hdb, spine.runEnded);
+    const store = spine.workspaces;
     const view = (projectId?: string) => ({
       workspaces: store.list(projectId ? { projectId } : {}).map((workspace) => ({ ...workspace, lease: store.lease(workspace.id) })),
     });
@@ -44,18 +44,10 @@ export function createWorkspaceRoutes(deps: WorkspaceRoutesDeps): RouteHandler {
       const parsed = leaseAction.safeParse(await readBody(req, 8 * 1024).catch(() => undefined));
       if (!parsed.success) return json(res, 400, { error: "Send { action: \"take\" | \"release\", reason? }" });
       const workspaceId = lease[1]!;
-      if (parsed.data.action === "take") {
-        const current = store.lease(workspaceId);
-        if (current && current.holder !== "owner" && !spine.runEnded(current.holder.slice("run:".length))) {
-          return json(res, 409, { error: `Run ${current.holder.slice("run:".length)} holds this workspace's lease. Taking it would pause that run, and runs cannot be paused yet; wait for it to finish or stop it.` });
-        }
-        store.ownerTake(workspaceId, parsed.data.reason);
-      } else {
-        // A run that gets the lease back is started by the run code that
-        // parks it (P2-20); this route only records the hand-back.
-        store.ownerRelease(workspaceId, parsed.data.reason);
-      }
-      return json(res, 200, { workspace: store.get(workspaceId), lease: store.lease(workspaceId) });
+      const outcome = parsed.data.action === "take"
+        ? spine.leases.ownerTake(workspaceId, parsed.data.reason)
+        : spine.leases.ownerRelease(workspaceId, parsed.data.reason);
+      return json(res, 200, { workspace: store.get(workspaceId), lease: store.lease(workspaceId), ...outcome });
     } catch (error) {
       if (error instanceof WorkspaceError) return json(res, error.status, { error: error.message });
       throw error;

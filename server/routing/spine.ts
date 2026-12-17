@@ -25,7 +25,8 @@ import { createRoomTurns, type LeadAsk, type RoomTurnPlan, type RoomTurns } from
 import { createRouteDecisionStore, type RouteDecisionStore } from "./route-decisions.ts";
 import type { QuotaHeadroom, RouterWorld } from "./router.ts";
 import { createRunStore, runHasEnded, type Run, type RunStore } from "./runs.ts";
-import { createWorkspaceStore } from "../workspaces/workspaces.ts";
+import { createWorkspaceStore, type WorkspaceStore } from "../workspaces/workspaces.ts";
+import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
 import { writtenFilesOf, type Segment } from "./segments.ts";
 import { createProcessStore, readProcessFacts, type ProcessStore, type SweepReport } from "./processes.ts";
 import { setCliProcessRecorder, type CliProcessRecorder } from "../procs.ts";
@@ -98,6 +99,16 @@ export interface RoutingSpine {
   /** The knowledge store (K-01), or null while features.knowledge was off
    * when the spine started (config.ts knowledgeEnabled). */
   readonly knowledge: KnowledgeStore | null;
+  /** Workspace records and their writer lease (P2-18). */
+  readonly workspaces: WorkspaceStore;
+  /** The lease's run side: waiting(lease), pausing for the owner, release
+   * at a run's end. */
+  readonly leases: RunLeases;
+  /** Who starts a run once it holds its workspace's lease (it waited, or the
+   * owner handed it back). The delegation dispatcher sets it (P2-20); until
+   * then such a run stays in its waiting or paused status, holding the
+   * lease, and the owner sees it there. */
+  onLeaseGranted(start: ((runId: string) => void) | null): void;
   /** Runtime hook for every session.started: keeps the engine's answer for
    * the bot's session in the thread and writes it to that bot's live run.
    * Returns the run it wrote to, if any. */
@@ -149,13 +160,21 @@ export function startRoutingSpine(options: {
   }
   resetSpineHealth();
   try {
-    const runs = createRunStore(hdb, undefined, { written: noteRoutingFactsChanged });
+    // A run's final status releases its workspace lease in the same
+    // transaction (P2-18). `leases` is set just below; the boot pass that
+    // runs before it is covered by the lease reconcile after it.
+    let leases: RunLeases | null = null;
+    const runs = createRunStore(hdb, undefined, { written: noteRoutingFactsChanged, ended: (run) => leases?.runEnded(run) });
     const processes = createProcessStore(hdb, options.now);
     const boot = bootPass(runs, processes, options.orphanGraceMs);
     // P2-18: a writer lease held or awaited by a run that has ended (the
     // pass above ended every run an earlier boot left unfinished) is freed.
-    const leases = createWorkspaceStore(hdb, runHasEnded(runs), options.now).reconcile();
-    if (leases.length) console.log(`[routing-spine] ${leases.length} workspace lease(s) of ended runs released`);
+    const workspaces = createWorkspaceStore(hdb, runHasEnded(runs), options.now);
+    const freed = workspaces.reconcile();
+    if (freed.length) console.log(`[routing-spine] ${freed.length} workspace lease(s) of ended runs released`);
+    let startOnGrant: ((runId: string) => void) | null = null;
+    leases = createRunLeases({ db: hdb.db, runs, workspaces, granted: (runId) => startOnGrant?.(runId) });
+    const workspaceLeases = { workspaces, leases, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now);
@@ -175,7 +194,7 @@ export function startRoutingSpine(options: {
     const sessionModels = createSessionModels({ db: hdb.db, decisions: routeDecisions, ledger: modelChanges, ...(options.now ? { now: options.now } : {}) });
     current = createSpine(hdb, runs, processes, boot, pool, roles, routeDecisions, delegations, quota, modelChanges, createRunWaiter(options.now), roomTurns, createRoomThreads(hdb.db, options.now), roomAsks,
       createRoomDiscussions(hdb.db, roomAsks, options.now), sessionModels,
-      options.knowledge ? createKnowledgeStore(hdb.db, options.now ? { now: options.now } : {}) : null);
+      options.knowledge ? createKnowledgeStore(hdb.db, options.now ? { now: options.now } : {}) : null, workspaceLeases);
     if (options.v1Models) {
       // The import is bookkeeping: a failure leaves the choices unimported
       // (the next start tries again), never the spine off.
@@ -566,7 +585,8 @@ export function stopRoutingSpine(): void {
   spine?.hdb.close();
 }
 
-function createSpine(hdb: Hdb, runs: RunStore, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, waiter: RunWaiter, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null): RoutingSpine {
+function createSpine(hdb: Hdb, runs: RunStore, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, waiter: RunWaiter, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null,
+  workspaceLeases: Pick<RoutingSpine, "workspaces" | "leases" | "onLeaseGranted">): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.
@@ -596,6 +616,7 @@ function createSpine(hdb: Hdb, runs: RunStore, processes: ProcessStore, boot: Bo
     enforcement: createEnforcementStore(hdb.db),
     authChecks: createAuthCheckStore(hdb.db, { written: noteRoutingFactsChanged }),
     knowledge,
+    ...workspaceLeases,
     onSessionStarted(event) {
       const actual = actualModelOf(event);
       sessions.set(key(event.threadId, event.botId), actual);

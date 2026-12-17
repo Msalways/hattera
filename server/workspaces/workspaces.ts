@@ -8,17 +8,17 @@
 // - At most one writer: a run or the owner. Every change is one
 //   workspace_lease_events row in the same transaction.
 // - A run that asks while another writer holds the lease waits in order and
-//   is told so; the caller parks it (`waiting(lease)` once P2-07 has that
-//   wait kind) without a capacity slot. When the lease frees, it goes to the
+//   is told so; run-leases.ts parks it as `waiting(lease)`, which holds no
+//   capacity slot. When the lease frees, it goes to the
 //   oldest waiter still waiting, and the caller starts that run.
 // - A run's hold ends with the run: `release` at its end, and a holder or
 //   waiter whose run has ended (any terminal status, or interrupted by a
 //   restart) is reclaimed the next time anyone asks, and by `reconcile` at
 //   boot. A run's lease also has an expiry; `expireDue` releases what is
-//   past it (called by the durable timer, P2-10, once that exists).
+//   past it (see run-leases.ts for the timer seam, P2-10).
 // - The owner taking the lease pauses the holding run after its current turn
-//   (the caller does the pausing; `paused_by_human` arrives with P2-07). The
-//   paused run gets the lease back first when the owner releases it.
+//   (run-leases.ts does the pausing, as `paused_by_human`). The paused run
+//   gets the lease back first when the owner releases it.
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
@@ -138,6 +138,9 @@ export interface WorkspaceStore {
   /** Releases every run lease past its expiry. The caller stops each
    * expired run's writes and starts each `outcome.start`. */
   expireDue(): { workspaceId: string; expiredRunId: string; outcome: LeaseOutcome }[];
+  /** When the next run lease runs out, or null when none can (what the
+   * durable expiry timer arms itself for, P2-10). */
+  nextExpiry(): number | null;
   /** Boot pass: drops holders and waiters whose runs have ended, and hands
    * each freed lease on. */
   reconcile(): { workspaceId: string; endedRunId: string | null; outcome: LeaseOutcome }[];
@@ -414,6 +417,10 @@ export function createWorkspaceStore(hdb: { db: DatabaseSync }, runEnded: RunEnd
           return { workspaceId, expiredRunId: runId, outcome: handOn(workspaceId, at) };
         });
       });
+    },
+    nextExpiry() {
+      const found = db.prepare("SELECT min(expires_at) AS at FROM workspace_lease_holders WHERE holder_kind = 'run'").get() as { at: number | null };
+      return found.at === null ? null : Number(found.at);
     },
     reconcile() {
       return inTransaction(db, () => {
