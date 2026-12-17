@@ -77,6 +77,9 @@ const ENTRY_POINTS = [
   "drivers/agents-proxy.ts",
   "drivers/dweb-proxy.ts",
   "drivers/phone-proxy.ts",
+  // K-18: the embedder child. Hattera's own code only: the runtime it loads
+  // is downloaded on demand and never bundled.
+  "knowledge/embedder/process.ts",
 ];
 
 await build({

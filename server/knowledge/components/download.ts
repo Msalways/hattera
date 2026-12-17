@@ -21,12 +21,13 @@ import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { extractListed } from "./extract.ts";
+
+export { READY_MARKER } from "./manifest.ts";
 import {
-  allowedComponentPath, COMPONENT_KINDS, downloadBytes, entriesFor, platformKey, unpinnedReasons,
+  allowedComponentPath, COMPONENT_KINDS, READY_MARKER, downloadBytes, entriesFor, platformKey, unpinnedReasons,
   type ComponentEntry, type ComponentKind, type ComponentLicence, type ComponentManifest, type ComponentSpec,
 } from "./manifest.ts";
 
-export const READY_MARKER = "ready";
 const TEMP_FOLDER = ".tmp";
 const MAX_REDIRECTS = 5;
 

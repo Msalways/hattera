@@ -35,9 +35,10 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 
 import { componentFolder, componentReady, type DownloadTarget } from "./components/download.ts";
 import { entriesFor, type ComponentSpec } from "./components/manifest.ts";
+import { checkVector, l2, vectorBytes, vectorFromBytes, VECTOR_DIMS } from "./vector-math.ts";
 
-/** Vectors are cut to this many dimensions and normalised again (SP-7). */
-export const VECTOR_DIMS = 256;
+export { checkVector, l2, similarity, truncateAndNormalise, vectorBytes, vectorFromBytes, VECTOR_DIMS, VectorMathError as VectorIndexError } from "./vector-math.ts";
+
 /** The side file holding the vec0 table. */
 export const VECTORS_FILE = "vectors.db";
 /** vec0 rows fetched per partition for each row asked for, so the audience
@@ -70,61 +71,6 @@ export interface VectorIndex {
   /** Turning off: every vector goes, and the vec0 table and file with them. */
   clear(): void;
 }
-
-export class VectorIndexError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "VectorIndexError";
-  }
-}
-
-/** A unit-length vector of VECTOR_DIMS finite numbers, or an error. */
-export function checkVector(vector: Float32Array): Float32Array {
-  if (!(vector instanceof Float32Array) || vector.length !== VECTOR_DIMS) throw new VectorIndexError(`A vector has ${VECTOR_DIMS} dimensions.`);
-  let norm = 0;
-  for (const value of vector) {
-    if (!Number.isFinite(value)) throw new VectorIndexError("A vector holds only finite numbers.");
-    norm += value * value;
-  }
-  if (Math.abs(Math.sqrt(norm) - 1) > 1e-3) throw new VectorIndexError("A vector is normalised to unit length.");
-  return vector;
-}
-
-/** Cuts a model's vector to VECTOR_DIMS and normalises it again (SP-7). */
-export function truncateAndNormalise(values: ArrayLike<number>): Float32Array {
-  if (values.length < VECTOR_DIMS) throw new VectorIndexError(`The model gave ${values.length} dimensions; at least ${VECTOR_DIMS} are needed.`);
-  const out = new Float32Array(VECTOR_DIMS);
-  let norm = 0;
-  for (let index = 0; index < VECTOR_DIMS; index += 1) {
-    out[index] = values[index]!;
-    norm += out[index]! * out[index]!;
-  }
-  const length = Math.sqrt(norm);
-  if (!(length > 0) || !Number.isFinite(length)) throw new VectorIndexError("The model gave a zero or broken vector.");
-  for (let index = 0; index < VECTOR_DIMS; index += 1) out[index]! /= length;
-  return out;
-}
-
-/** The bytes SQLite stores and sqlite-vec reads: little-endian float32. */
-export const vectorBytes = (vector: Float32Array): Uint8Array => new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength);
-
-export function vectorFromBytes(bytes: Uint8Array): Float32Array {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  return new Float32Array(copy.buffer);
-}
-
-export function l2(a: Float32Array, b: Float32Array): number {
-  let sum = 0;
-  for (let index = 0; index < a.length; index += 1) {
-    const d = a[index]! - b[index]!;
-    sum += d * d;
-  }
-  return Math.sqrt(sum);
-}
-
-/** Cosine similarity of two unit vectors, from their L2 distance. */
-export const similarity = (distance: number): number => 1 - (distance * distance) / 2;
 
 /** Only the named parameters a statement uses: node:sqlite refuses others. */
 function bound(sql: string, params: Record<string, SQLInputValue>): Record<string, SQLInputValue> {

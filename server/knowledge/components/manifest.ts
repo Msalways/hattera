@@ -19,6 +19,9 @@
 import { EMBEDDING_COMPONENT_KINDS, type EmbeddingComponentKind } from "../../../shared/knowledge.ts";
 
 export const COMPONENT_KINDS = EMBEDDING_COMPONENT_KINDS;
+
+/** The file a component folder gets once all of it is in place. */
+export const READY_MARKER = "ready";
 export type ComponentKind = EmbeddingComponentKind;
 
 export interface ComponentLicence {
