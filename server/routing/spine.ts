@@ -164,7 +164,7 @@ export function startRoutingSpine(options: {
   }
   resetSpineHealth();
   try {
-    const runs = createRunStore(hdb, undefined, { written: noteRoutingFactsChanged });
+    const runs = createRunStore(hdb, undefined, { written: noteRoutingFactsChanged, changed: noteRunChanged });
     const processes = createProcessStore(hdb, options.now);
     const timers = createTimerService(hdb, { ...(options.now ? { now: options.now } : {}), ...(options.timerAlarm ? { alarm: options.timerAlarm } : {}) });
     const outbox = createOutbox(hdb, timers, options.now ? { now: options.now } : {});
@@ -491,6 +491,28 @@ export function noteRoutingFactsChanged(): void {
       listener();
     } catch (error) {
       console.error(`[routing-spine] a facts listener failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
+
+const runListeners = new Set<(run: Run) => void>();
+
+/** Each run write, once it committed and in order (UI-06's run frames): a
+ * run was created, changed status, recorded its result or its actual model.
+ * The run is as that write left it. Writes the boot pass makes before a
+ * listener is added are not replayed; a client reads runs whole when it
+ * connects. */
+export function onRunChanged(listener: (run: Run) => void): () => void {
+  runListeners.add(listener);
+  return () => runListeners.delete(listener);
+}
+
+function noteRunChanged(run: Run): void {
+  for (const listener of runListeners) {
+    try {
+      listener(run);
+    } catch (error) {
+      console.error(`[routing-spine] a run listener failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 }

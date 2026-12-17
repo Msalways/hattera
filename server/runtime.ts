@@ -581,7 +581,7 @@ import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
   currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, type RoutingSpine,
-  endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText,
+  endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText,
   chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute,
 } from "./routing/spine.ts";
 import type { Timer } from "./routing/timers.ts";
@@ -9261,6 +9261,9 @@ const liveFrames = createLiveFrames({ broadcast, store, botFor: (threadId) => st
   onToolEvent: (botId, threadId, event) => {
     if (event.type === "file_saved" && event.status === "done") void fileShares.captureSavedFile(threadId, botId, event);
   } });
+// Each run write, once it is on disk and in order: the runs list follows
+// live instead of asking for a refresh (UI-06).
+onRunChanged((run) => liveFrames.runChanged(run));
 ROUTES.push(createRoomApprovalRoutes({
   group: (groupId) => store.group(groupId),
   setLevel: (groupId, mode) => store.patchGroup(groupId, { approvalMode: mode ?? undefined }),

@@ -65,7 +65,7 @@ describe("readServerFrame", () => {
       { kind: "needs_you.changed", itemId: "i", botId: "bot", open: true },
       // A setup notice names an engine or model, not a bot.
       { kind: "needs_you.changed", itemId: "setup", open: false },
-      { kind: "run.changed", runId: "r", status: "running" },
+      { kind: "run.changed", runId: "r", threadId: "t", botId: "b", status: "waiting", waitKind: "quota", resultReady: false },
       { kind: "thread.changed", threadId: "thread" },
       { kind: "card.changed", threadId: "thread", messageId: "m", open: false },
       { kind: "health.changed", component: "spine", status: "degraded" },
@@ -79,7 +79,8 @@ describe("readServerFrame", () => {
       { kind: "presence.changed", presence: { ...presence, state: "busy" } },
       { kind: "tool.event", botId: "bot", threadId: "thread", event: { ...edit, added: "1" } },
       { kind: "tool.event", botId: "bot", threadId: "thread", event: { ...edit, type: "patch" } },
-      { kind: "run.changed", runId: "r", status: "maybe" },
+      { kind: "run.changed", runId: "r", status: "maybe", resultReady: false },
+      { kind: "run.changed", runId: "r", status: "waiting", waitKind: "forever", resultReady: false },
     ])("drops a $kind frame that breaks its shape", (frame) => {
       const report = vi.fn();
       expect(readServerFrame(frame, report)).toBeNull();

@@ -27,8 +27,8 @@ export function isStreamDelta(payload: Record<string, unknown>): boolean {
   return event?.type === "content.delta";
 }
 
-/** Frames a later one replaces whole (S-UI-7): a bot's presence, and one
- * tool step from running to finished. Only the newest of each is kept, so
+/** Frames a later one replaces whole (S-UI-7): a bot's presence, one tool
+ * step from running to finished, and one run's state (UI-06). Only the newest of each is kept, so
  * presence at a few frames a second per busy bot holds one slot per bot
  * instead of pushing durable frames out of the buffer. A client resuming
  * after the older one gets the newer, which says all the older did. */
@@ -41,6 +41,7 @@ export function supersedeKey(payload: Record<string, unknown>): string | undefin
     const id = (payload.event as { id?: unknown } | null | undefined)?.id;
     return typeof id === "string" && typeof payload.threadId === "string" ? `tool:${payload.threadId}:${id}` : undefined;
   }
+  if (payload.kind === "run.changed") return typeof payload.runId === "string" ? `run:${payload.runId}` : undefined;
   return undefined;
 }
 

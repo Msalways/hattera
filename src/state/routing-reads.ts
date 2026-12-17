@@ -4,7 +4,7 @@
 // asks again for whichever of these is on screen.
 import { request } from "@/lib/api";
 import { routingRoutes } from "../../shared/api/routing";
-import type { EnforcementResponse, PoolResponse, PriceListStatus, RolesResponse, RoomOverridesResponse, SpineHealthResponse } from "../../shared/routing";
+import type { EnforcementResponse, PoolResponse, PriceListStatus, RolesResponse, RoomOverridesResponse, RunsResponse, RunStatusView, SpineHealthResponse } from "../../shared/routing";
 import { useServerResource } from "./server-cache";
 
 const loadPool = () => request(routingRoutes.pool);
@@ -33,6 +33,15 @@ export function useRoutingEnforcement() {
 /** Where the model price list came from, its date and its refreshes. */
 export function useRoutingPriceList() {
   return useServerResource<PriceListStatus>("routing.priceList", loadPriceList);
+}
+
+/** Every runs key starts with this: a `run.changed` frame asks each again. */
+export const RUNS_KEY_PREFIX = "routing.runs";
+
+/** The runs list, newest first, optionally of one status. Kept live by
+ * `run.changed` frames (UI-06): no Refresh. */
+export function useRoutingRuns(status: RunStatusView | "") {
+  return useServerResource<RunsResponse>(`${RUNS_KEY_PREFIX}:${status || "all"}`, () => request(routingRoutes.runs, { query: { status: status || undefined } }));
 }
 
 /** Per thread: an override belongs to one room thread. */

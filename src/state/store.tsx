@@ -49,6 +49,7 @@ import { useChatErrorClear } from "./chat-error";
 import { createAppStore, fixedSource, StateSourceContext, StoreActionsContext, type StoreActions } from "./app-store";
 import { createGapRefetch } from "./gap-refetch";
 import { createServerCache, ServerCacheContext } from "./server-cache";
+import { RUNS_KEY_PREFIX } from "./routing-reads";
 import { presenceFromList, withPresence, withToolEvent, withTurnChanges, type PanelFileFocus, type TurnChangesFrame } from "./live-v2";
 import { api, ApiError, ContractError, request } from "@/lib/api";
 import { botRoutes, type MessagePage } from "../../shared/api/bots";
@@ -3695,9 +3696,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "turn.changes":
           rawDispatch({ type: "turnChanges", frame });
           break;
-        // No view reads these yet: each lands with the resource it names
-        // (runs after P2-07 and P2-11).
         case "run.changed":
+          // The runs list asks again; a burst of frames costs one request.
+          serverCache.invalidate((key) => key.startsWith(`${RUNS_KEY_PREFIX}:`));
+          break;
+        // No view reads these yet: each lands with the resource it names.
         case "thread.changed":
         case "card.changed":
         case "health.changed":

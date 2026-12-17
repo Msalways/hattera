@@ -32,7 +32,7 @@ import type { RuntimeEvent } from "./runtime-events.ts";
 import type { Notification } from "./notification.ts";
 import type { ToolEvent } from "./tool-events.ts";
 import type { Presence } from "./api/presence.ts";
-import type { RunStatusView } from "./routing.ts";
+import type { RunStatusView, RunWaitKindView } from "./routing.ts";
 import type { Routine, RoutineRun } from "./routines.ts";
 import type { WebhookAttempt, WebhookTrigger } from "./webhooks.ts";
 import type { ConfigStatus } from "./api/config.ts";
@@ -907,9 +907,9 @@ export interface BotAssignedSkillsWire {
 // ── v2 live frames (UI-06) ─────────────────────────────────────────────
 // Each says what changed in one resource. Presence and tool events carry the
 // new record; the others name what changed, and the client asks for that
-// resource again. Emitters: presence and tool events now (SV-02, SV-03);
-// turn changes with SV-04; needs-you with UI-07; runs after phase 2 (P2-07,
-// P2-11); threads, cards and health with the views that read them.
+// resource again. Emitters: presence and tool events (SV-02, SV-03), turn
+// changes (SV-04), needs-you (UI-07), runs (UI-06, on P2-07 and P2-11);
+// threads, cards and health with the views that read them.
 
 /** One file a turn changed, and whether Undo can restore it (SV-04). Paths
  * are relative to the folder the turn worked in. */
@@ -933,7 +933,10 @@ export type V2Frame =
   | { kind: "turn.changes"; threadId: string; turnId: string; files: TurnFileChange[] }
   /** No `botId` for a setup item (an engine or a model): owner-only. */
   | { kind: "needs_you.changed"; itemId: string; botId?: string; threadId?: string; open: boolean }
-  | { kind: "run.changed"; runId: string; threadId?: string; status: RunStatusView }
+  /** A run was created, changed status (with what it waits on), recorded
+   * its worker's result or the model it ran on; sent once the write is on
+   * disk, in order. The runs list asks again. */
+  | { kind: "run.changed"; runId: string; threadId?: string; botId?: string; status: RunStatusView; waitKind?: RunWaitKindView; resultReady: boolean }
   | { kind: "thread.changed"; threadId: string; botId?: string; roomId?: string }
   | { kind: "card.changed"; threadId: string; messageId: string; open: boolean }
   /** Owner-only: never sent to a teammate's stream. */
