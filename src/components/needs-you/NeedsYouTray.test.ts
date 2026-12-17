@@ -293,6 +293,46 @@ describe("the tray", () => {
     expect(routes).toEqual([{ view: { kind: "home" }, settings: "general" }]);
   });
 
+  it("a run's result has Open result and goes to its conversation; without one, to the run in Model routing", async () => {
+    const result = bot("run:result:r1", { kind: "result", blocking: false, durable: true, run: { runId: "r1" }, text: "Cart totals fixed and tested" });
+    const loose = bot("run:result:r2", { kind: "result", botId: "scout", where: null, link: "/?settings=routing#routing-run-r2", blocking: false, durable: true, run: { runId: "r2" } });
+    await render([result, loose]);
+    await openTray();
+    const [first, second] = items();
+    expect([first!.dataset.needsYouItem, first!.querySelector("[data-needs-you-chip]")!.textContent, main(first!).textContent]).toEqual(["result", "Result", "Open result"]);
+    expect(main(second!).textContent).toBe("Open result");
+    await click(main(first!));
+    expect(routes).toEqual([{ view: { kind: "bot", botId: "pepper", threadId: "t-pepper" } }]);
+    expect(tray()).toBeNull();
+    await render([loose]);
+    await openTray();
+    await click(main(itemOf("result")));
+    expect(spot.asked).toEqual(["routing-run-r2"]);
+    expect(routes.at(-1)).toEqual({ view: { kind: "home" }, settings: "routing" });
+  });
+
+  it("a failed run keeps the plain Open", async () => {
+    await render([bot("run:failed:r3", { kind: "run_failed", blocking: false, durable: true, run: { runId: "r3" } })]);
+    await openTray();
+    expect(main(itemOf("run_failed")).textContent).toBe("Open");
+  });
+
+  it("a workspace notice shows the server's line and opens Workspace cleanup in Model routing", async () => {
+    const notice: NeedsYouItem = { id: "workspace:notice:7", kind: "workspace_notice", where: null,
+      workspace: { topic: "janitor", workspaceId: null, message: "2 workspaces can be removed." },
+      link: "/?settings=routing#routing-workspaces", createdAt: NOW - 60_000, mode: "code", blocking: false, durable: true, read: "new" };
+    await render([notice]);
+    await openTray();
+    const item = itemOf("workspace_notice");
+    expect(item.querySelector("[data-needs-you-chip]")!.textContent).toBe("Workspace");
+    expect(item.textContent).toContain("2 workspaces can be removed.");
+    expect(main(item).textContent).toBe("Open in Settings");
+    expect(button(item, "Dismiss")).toBeTruthy();
+    await click(main(item));
+    expect(spot.asked).toEqual(["routing-workspaces"]);
+    expect(routes).toEqual([{ view: { kind: "home" }, settings: "routing" }]);
+  });
+
   it("a setup notice opens Settings, Model routing, on its spot", async () => {
     await render([price, check]);
     await openTray();

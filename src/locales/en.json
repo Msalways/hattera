@@ -2368,6 +2368,7 @@
   "needsYou.action.deny": "Deny",
   "needsYou.action.answer": "Answer",
   "needsYou.action.open": "Open",
+  "needsYou.action.openResult": "Open result",
   "needsYou.action.runAgain": "Run again",
   "needsYou.action.settings": "Open in Settings",
   "needsYou.action.later": "Later",

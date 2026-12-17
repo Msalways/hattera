@@ -135,6 +135,7 @@ export type MainAction =
   | { kind: "runAgain"; routineId: string; runId: string }
   | { kind: "answer" }
   | { kind: "settings" }
+  | { kind: "openResult" }
   | { kind: "open" };
 
 export function mainAction(item: NeedsYouItem): MainAction {
@@ -144,5 +145,8 @@ export function mainAction(item: NeedsYouItem): MainAction {
   }
   if (item.kind === "routine_failed" && item.routine) return { kind: "runAgain", ...item.routine };
   if (item.kind === "question" || item.kind === "discussion") return { kind: "answer" };
+  // A run's result (UI-07): its conversation, or the run in Model routing
+  // when it has none; the plan's "Open result".
+  if (item.kind === "result") return { kind: "openResult" };
   return { kind: "open" };
 }

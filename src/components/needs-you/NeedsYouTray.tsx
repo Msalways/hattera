@@ -8,8 +8,9 @@
 // card's request), so answering in either place settles both: the thread's
 // card by its message patch, the tray's item by its needs_you.changed frame.
 // A question or a room discussion is answered on its own card, so Answer
-// opens its place. A failed routine runs again. A setup notice opens its spot
-// in Settings.
+// opens its place. A failed routine runs again. A run's result has Open result
+// (its conversation, else the run in Model routing). A setup or workspace
+// notice opens its spot in Settings.
 //
 // Keyboard: the row toggles the tray; opening it focuses the first item's
 // main button; Up and Down move between items; Escape closes it and returns
@@ -47,6 +48,7 @@ const MAIN_LABEL: Record<MainAction["kind"], Parameters<typeof t>[0]> = {
   runAgain: "needsYou.action.runAgain",
   answer: "needsYou.action.answer",
   settings: "needsYou.action.settings",
+  openResult: "needsYou.action.openResult",
   open: "needsYou.action.open",
 };
 
@@ -270,6 +272,7 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
         onClose(false);
         return openNeedsYouLink(item.link);
       case "answer":
+      case "openResult":
       case "open":
         return go(item);
     }
