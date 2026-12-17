@@ -10,7 +10,9 @@ let home: string;
 let project: string;
 
 beforeEach(() => {
-  root = realpathSync(mkdtempSync(join(tmpdir(), "omb-terminal-folder-")));
+  // .native, as the product resolves: it expands 8.3 names (C:\Users\RUNNER~1
+  // on the Windows runner) where plain realpathSync keeps them.
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), "omb-terminal-folder-")));
   home = join(root, "home");
   project = join(home, "code", "app");
   mkdirSync(project, { recursive: true });

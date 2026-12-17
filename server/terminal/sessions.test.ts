@@ -43,6 +43,10 @@ function manager(options: { maxSessions?: number; idleMs?: number; platform?: No
     killGroup: (pid, signal) => { groupSignals.push([pid, signal]); },
     now: () => clock,
     killGraceMs: 2_000,
+    // The POSIX path (process groups, SIGHUP) unless a test asks for Windows:
+    // the default, process.platform, made these cases test the Windows path
+    // on the Windows runner.
+    platform: "linux",
     ...options,
   });
 }

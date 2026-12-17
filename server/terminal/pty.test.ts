@@ -47,7 +47,10 @@ describe("where node-pty comes from", () => {
 });
 
 describe("node-pty's spawn-helper on macOS", () => {
-  it("is made executable when the install left it 0644, and left alone otherwise", () => {
+  // These two read POSIX mode bits back from disk, which a Windows filesystem
+  // does not keep (chmod there only toggles read-only); the helper only exists
+  // on macOS, where they run.
+  it.skipIf(process.platform === "win32")("is made executable when the install left it 0644, and left alone otherwise", () => {
     const pkg = join(root, "pkg");
     const prebuilt = join(pkg, "prebuilds", "darwin-arm64");
     mkdirSync(prebuilt, { recursive: true });
@@ -59,7 +62,7 @@ describe("node-pty's spawn-helper on macOS", () => {
     expect(ensureSpawnHelper(pkg, "darwin", "arm64")).toBeNull();
   });
 
-  it("prefers a helper node-gyp built, as node-pty itself does", () => {
+  it.skipIf(process.platform === "win32")("prefers a helper node-gyp built, as node-pty itself does", () => {
     const pkg = join(root, "pkg");
     const built = join(pkg, "build", "Release");
     mkdirSync(built, { recursive: true });

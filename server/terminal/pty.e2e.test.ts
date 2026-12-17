@@ -5,12 +5,13 @@
 // It checks what the unit tests cannot: the shell starts in the folder, with
 // the allowlisted environment and none of this server's secrets; output and
 // input flow; and closing the session ends the shell and the jobs it started.
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { terminalShell } from "./env.ts";
+import { checkTerminalFolder } from "./folder.ts";
 import { loadPty, type Pty } from "./pty.ts";
 import { createTerminalSessions, type TerminalSession } from "./sessions.ts";
 
@@ -19,7 +20,14 @@ let folder: string;
 let sessions: ReturnType<typeof createTerminalSessions<string>>;
 
 beforeEach(() => {
-  folder = realpathSync(mkdtempSync(join(tmpdir(), "omb-terminal-e2e-")));
+  // The folder the server hands the shell: checkTerminalFolder resolves it
+  // with realpathSync.native, which expands 8.3 names (C:\Users\RUNNER~1 on
+  // the Windows runner) to the long form the shell reports. Plain
+  // realpathSync kept the short form, so the test expected a folder the
+  // product never passes.
+  const checked = checkTerminalFolder(mkdtempSync(join(tmpdir(), "omb-terminal-e2e-")));
+  if (!checked.ok) throw new Error(checked.reason);
+  folder = checked.folder;
   sessions = createTerminalSessions<string>({
     spawn: (shell, cwd, cols, rows) => {
       const loaded = loadPty();
