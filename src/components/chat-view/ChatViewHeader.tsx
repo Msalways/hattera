@@ -13,6 +13,8 @@ import { CHATHEAD_PILL, ChatHeaderMenu, PinnedBanner, chiefOfStaffBadge } from "
 import { ChatFullAccessBanner } from "./FullAccessBanner";
 import { archiveOpenConversation, openConversationTitle } from "@/lib/conversations";
 import type { ChatViewController } from "./useChatViewController";
+import { PhoneNeedsYouButton } from "../needs-you/PhoneNeedsYouButton";
+import { PhoneStatus } from "../phone/PhoneStatus";
 
 export function renderChatViewHeader(s: ChatViewController) {
   const {
@@ -130,6 +132,8 @@ export function renderChatViewHeader(s: ChatViewController) {
             pill keeps one width either way, and a screen reader still
             hears when the bot starts working. */}
         <span role="status" className="sr-only" data-chathead-status>{bot.busy ? t("sidebar.preview.working") : ""}</span>
+        {/* A phone has no sidebar beside it: the status shows here (UI-61). */}
+        <PhoneStatus botId={bot.id} busy={Boolean(bot.busy)} />
         {!bot.busy && bot.waitingForTeammates && <span className="truncate text-[12px] text-ink-secondary" role="status">Teammates working</span>}
       </div>
       <div
@@ -144,6 +148,8 @@ export function renderChatViewHeader(s: ChatViewController) {
             Model, permission mode and context sit by the message box too
             (UI-12): the header keeps the bot's face, name and badge, the
             panel button and More. A Live call shows here only while one runs. */}
+        {/* A phone's one-row header ends with what waits for the owner (UI-61). */}
+        <PhoneNeedsYouButton />
         <LiveCallChip currentBotId={bot.id} onOpen={(botId, threadId) => openThread(dispatch, { botId, threadId }, state, showThreads)} />
         {/* The right panel: Details, Library, Computer (UI-11), on the tab
             it last showed. */}

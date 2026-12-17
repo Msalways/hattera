@@ -5358,5 +5358,15 @@
   "botSettings.roles.none": "No roles yet. Roles come from Model routing in Settings.",
   "botSettings.roles.loading": "Loading roles…",
   "botSettings.roles.loadError": "Couldn't load roles: {error}",
-  "botSettings.roles.chiefDefault": "The Chief of Staff serves this role until you choose its bots."
+  "botSettings.roles.chiefDefault": "The Chief of Staff serves this role until you choose its bots.",
+  "phone.terminal.readOnly": "Commands the bots ran in this chat, read only. Type commands on your computer.",
+  "phone.terminal.waiting": "Waiting for you",
+  "phone.terminal.empty": "No commands in this chat yet.",
+  "phone.terminal.running": "Running",
+  "phone.terminal.stopped": "Stopped",
+  "phone.terminal.failed": "Failed",
+  "phone.terminal.done": "Done",
+  "phone.terminal.exit": "exit {code}",
+  "phone.status.working": "Working",
+  "phone.status.needsYou": "Needs you"
 }

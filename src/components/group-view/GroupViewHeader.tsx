@@ -14,6 +14,7 @@ import { RoomSetupSheet } from "./RoomSetup";
 import { RightNowStrip } from "./RightNowStrip";
 import { taskDoneMet } from "@/lib/room-activity";
 import type { GroupViewController } from "./useGroupViewController";
+import { PhoneNeedsYouButton } from "../needs-you/PhoneNeedsYouButton";
 
 const CHIP = "flex h-8 shrink-0 items-center gap-1 rounded-full border border-hairline/40 bg-raised/60 px-2.5 text-[12.5px] font-medium text-ink hover:bg-raised";
 
@@ -158,6 +159,8 @@ export function GroupViewHeader({ s }: { s: GroupViewController }) {
               </span>
             </button>
           )}
+          {/* A phone's one-row header ends with what waits for the owner (UI-61). */}
+          <PhoneNeedsYouButton />
           <RoomMoreMenu onSearch={() => setFindOpen(true)} onSetup={openSetup} />
         </div>
       </div>
