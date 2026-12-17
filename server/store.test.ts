@@ -2564,7 +2564,9 @@ describe("soul", () => {
 
   it("keeps all profile fields, the receipt and mirror unchanged when persistence fails", () => {
     const store = new Store(selection);
-    const bot = store.createBot();
+    // A fixed name: a default one is drawn at random from server/names.ts,
+    // which holds "Kiwi", and renaming Kiwi to Kiwi retitles no greeting.
+    const bot = store.createBot({ name: "Scout" });
     const before = JSON.parse(JSON.stringify(bot));
     const save = vi.spyOn(store as unknown as { saveBots(bots: BotRecord[]): void }, "saveBots")
       .mockImplementationOnce(() => { throw new Error("disk full"); });
