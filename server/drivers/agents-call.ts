@@ -803,6 +803,20 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
         : " Its short result is delivered here automatically."} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
     };
   }
+  if (name === "list_runs") {
+    const body: Record<string, unknown> = {};
+    for (const key of ["root", "status", "since"] as const) if (typeof args[key] === "string") body[key] = args[key];
+    if (args.page !== undefined) body.page = args.page;
+    if (typeof args.response_format === "string") body.responseFormat = args.response_format;
+    const { ok, body: r } = await apiResponse("/api/internal/runs/list", { method: "POST", body: JSON.stringify(body) });
+    if (!ok || r.error) return { text: `Couldn't list runs: ${String(r.error ?? "unknown reason")}`, isError: true };
+    return { text: String(r.text) };
+  }
+  if (name === "get_run") {
+    const { ok, body: r } = await apiResponse("/api/internal/runs/get", { method: "POST", body: JSON.stringify({ runId: args.run_id }) });
+    if (!ok || r.error) return { text: `Couldn't read that run: ${String(r.error ?? "unknown reason")}`, isError: true };
+    return { text: String(r.text) };
+  }
   if (name === "submit_result") {
     const split = Array.isArray(args.proposed_split) ? args.proposed_split : undefined;
     const { ok, body: r } = await apiResponse("/api/internal/delegated-run/result", { method: "POST", body: JSON.stringify({

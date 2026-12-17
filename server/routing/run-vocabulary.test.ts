@@ -260,7 +260,7 @@ describe("run store moves (P2-07)", () => {
     close(first);
 
     const later = createRunStore(open(dataDir));
-    expect(later.interruptStale().map((run) => run.id)).toEqual([running.id]);
+    expect(later.leftByEarlierBoots().map((run) => run.id)).toEqual([running.id]);
     expect(later.get(paused.id)?.status).toBe("paused_by_human");
     expect(later.get(suspended.id)?.status).toBe("suspended");
   });

@@ -190,7 +190,7 @@ describe("delegated run failures (P1-16)", () => {
       return spine;
     };
     const spine = await restart();
-    expect(spine.boot.interrupted).toEqual([]);
+    expect(spine.boot.reconciled.interrupted).toEqual([]);
     expect(spine.runs.get(run.id)).toMatchObject({ status: "waiting", waitKind: "quota" });
     // Who to hand the resume back through is on the run itself.
     expect(spine.runs.get(run.id)?.requester).toEqual({ botId: "lead", threadId: "lead-thread" });
@@ -204,6 +204,7 @@ describe("delegated run failures (P1-16)", () => {
     expect(spine.runs.segments.list(run.id).map((segment) => segment.reason)).toEqual(["initial", "resume"]);
 
     // Another restart never fires it again.
+    settleDelegatedRun("thread-1", { ok: true, reply: "done", failure: "" });
     stopRoutingSpine();
     await restart();
     await clock.advance(60 * 60_000);
@@ -226,11 +227,11 @@ describe("delegated run failures (P1-16)", () => {
     stopRoutingSpine();
 
     const spine = startRoutingSpine({ dataDir, appVersion: "1.2.3" });
-    expect(spine.boot.order).toEqual(["orphan-sweep", "cut-turns", "waiting-runs", "interrupt-stale"]);
+    expect(spine.boot.order).toEqual(["orphan-sweep", "cut-turns", "waiting-runs", "reconcile"]);
     expect(spine.boot.resumesRearmed.map((run) => run.id)).toEqual([cut.id]);
     expect(spine.timers.pending({ kind: "run_resume" })).toEqual([expect.objectContaining({ ref: cut.id, payload: { taskId: "task-1" } })]);
     expect(spine.runs.get(cut.id)?.status).toBe("waiting");
-    expect(spine.boot.interrupted.map((run) => run.id)).toEqual([old.id]);
+    expect(spine.boot.reconciled.interrupted.map((run) => run.id)).toEqual([old.id]);
   });
 
   it("a waiting run that is cancelled, fails or resumes another way takes its resume timer with it (P2-10)", () => {

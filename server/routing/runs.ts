@@ -7,10 +7,9 @@
 // transaction. Moving into running opens the run's next segment (one engine
 // turn, P2-08: `initial` from queued, `resume` from waiting) and moving out
 // of running ends it, in that same transaction, so a segment is on disk
-// before its turn is dispatched. A boot pass marks runs an earlier boot left unfinished as
-// interrupted (reason restart), except a waiting run whose resume timer is
-// still pending (P2-10); a run that stops waiting cancels that timer in the
-// same transaction.
+// before its turn is dispatched. The boot reconciler (reconcile.ts, P2-11)
+// decides what happens to runs an earlier boot left unfinished. A run that
+// stops waiting cancels its resume timer (P2-10) in the same transaction.
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
@@ -144,6 +143,8 @@ export interface TransitionDetails {
   failureClass?: string;
   /** Only with `succeeded` or `failed`. */
   result?: unknown;
+  /** Only with `interrupted`: why, when it is known (P2-11). */
+  interruptReason?: InterruptReason;
 }
 
 export interface RunFilter {
@@ -178,9 +179,15 @@ export interface RunStore {
   recordActual(id: string, actual: ActualModel): Run;
   /** A new run on another selection, after `previousId` ended. */
   retryWith(previousId: string, next: NextSelection): Run;
-  /** Boot pass: unfinished runs from an earlier boot become interrupted,
-   * except a waiting run a pending `run_resume` timer will resume (P2-10). */
-  interruptStale(): Run[];
+  /** A live run's worker submitted its result (P2-11): kept on the run
+   * before the worker is told, so a restart does not lose it. */
+  recordResult(id: string, result: unknown): Run;
+  /** Runs an earlier boot left queued, running or waiting, oldest first:
+   * what the boot reconciler decides (P2-11). */
+  leftByEarlierBoots(): Run[];
+  /** Runs `botId` asked for, and the runs in their trees (list_runs,
+   * P2-11), oldest first. */
+  askedBy(botId: string, filter?: { rootRunId?: string; status?: RunStatus; since?: number }): Run[];
   /** Runs `work` in one write transaction with the run writes it makes, or
    * inside the caller's: a status change and the timer or record that goes
    * with it land together. */
@@ -212,10 +219,10 @@ const MOVES: Record<RunStatus, readonly RunStatus[]> = {
 /** Not ended: such a run holds its session, and nothing redoes it. */
 const UNFINISHED: readonly RunStatus[] = (Object.keys(MOVES) as RunStatus[]).filter((status) => MOVES[status].length > 0);
 const UNFINISHED_SQL = UNFINISHED.map((status) => `'${status}'`).join(", ");
-/** What the boot pass marks interrupted. A suspended or paused run is
- * meant to outlast a restart; P2-11's reconciler decides those. */
+/** What the boot reconciler looks at (P2-11). A suspended or paused run is
+ * meant to outlast a restart. */
 const CUT_BY_RESTART: readonly RunStatus[] = ["queued", "running", "waiting"];
-const DETAIL_KEYS = new Set(["reason", "waitKind", "failureClass", "result"]);
+const DETAIL_KEYS = new Set(["reason", "waitKind", "failureClass", "result", "interruptReason"]);
 
 /** A runs row as SQLite returns it; toRun reads it. */
 export interface RunRow {
@@ -395,14 +402,15 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     }
     if (details.failureClass !== undefined && to !== "failed") throw new Error(`A failure class belongs only to a failed run, not ${to}.`);
     if (details.result !== undefined && to !== "succeeded" && to !== "failed") throw new Error(`A result belongs only to a finished run, not ${to}.`);
+    if (details.interruptReason !== undefined && to !== "interrupted") throw new Error(`An interrupt reason belongs only to an interrupted run, not ${to}.`);
     return inTransaction(db, () => {
       const run = mustGet(id);
       if (!MOVES[run.status].includes(to)) throw new Error(`Run ${id} cannot move from ${run.status} to ${to}.`);
       const at = now();
       db.prepare(`UPDATE runs SET status = ?, wait_kind = ?, failure_class = coalesce(?, failure_class),
-        result_json = coalesce(?, result_json), boot_id = ?, updated_at = ? WHERE id = ?`).run(
+        result_json = coalesce(?, result_json), interrupt_reason = ?, boot_id = ?, updated_at = ? WHERE id = ?`).run(
         to, details.waitKind ?? null, details.failureClass ?? null,
-        details.result === undefined ? null : JSON.stringify(details.result), bootId, at, id,
+        details.result === undefined ? null : JSON.stringify(details.result), details.interruptReason ?? null, bootId, at, id,
       );
       writeTransition(id, run.status, to, details.reason ?? null, at);
       // A run that stops waiting, however it does, needs no resume (P2-10).
@@ -505,16 +513,34 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     },
     audience: audienceOf,
     atomic: (work) => inTransaction(db, work),
-    interruptStale() {
+    recordResult(id, result) {
       return inTransaction(db, () => {
-        const marks = CUT_BY_RESTART.map(() => "?").join(", ");
-        // A waiting run with a pending resume timer outlasts the restart:
-        // the timer resumes it (P2-10).
-        const stale = db.prepare(`SELECT id FROM runs WHERE status IN (${marks}) AND boot_id != ?
-          AND NOT (status = 'waiting' AND EXISTS (SELECT 1 FROM timers WHERE kind = 'run_resume' AND ref = runs.id AND state = 'pending'))
-          ORDER BY created_at, id`).all(...CUT_BY_RESTART, bootId) as { id: string }[];
-        return stale.map((row) => transition(row.id, "interrupted", { reason: "restart" }));
+        const run = mustGet(id);
+        if (run.status !== "running") throw new Error(`Run ${id} is ${run.status}; only a running run records its worker's result.`);
+        db.prepare("UPDATE runs SET result_json = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(result), now(), id);
+        return mustGet(id);
       });
+    },
+    askedBy(botId, filter = {}) {
+      const clauses = ["(r.requester_bot_id = ? OR EXISTS (SELECT 1 FROM runs root WHERE root.id = r.root_run_id AND root.requester_bot_id = ?))"];
+      const values: (string | number)[] = [botId, botId];
+      if (filter.rootRunId) {
+        clauses.push("r.root_run_id = ?");
+        values.push(filter.rootRunId);
+      }
+      if (filter.status) {
+        clauses.push("r.status = ?");
+        values.push(filter.status);
+      }
+      if (filter.since !== undefined) {
+        clauses.push("r.created_at >= ?");
+        values.push(filter.since);
+      }
+      return (db.prepare(`SELECT r.* FROM runs r WHERE ${clauses.join(" AND ")} ORDER BY r.created_at, r.id`).all(...values) as unknown as RunRow[]).map(toRun);
+    },
+    leftByEarlierBoots() {
+      const marks = CUT_BY_RESTART.map(() => "?").join(", ");
+      return (db.prepare(`SELECT * FROM runs WHERE status IN (${marks}) AND boot_id != ? ORDER BY created_at, id`).all(...CUT_BY_RESTART, bootId) as unknown as RunRow[]).map(toRun);
     },
   };
 }

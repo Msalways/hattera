@@ -18,6 +18,8 @@ describe("built-in agent tool read policy", () => {
       "skills_list",
       "knowledge_search",
       "knowledge_get",
+      "list_runs",
+      "get_run",
     ]);
     for (const name of READ_ONLY_AGENT_TOOL_NAMES) {
       expect(isReadOnlyAgentTool(name)).toBe(true);
