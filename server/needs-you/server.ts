@@ -1,9 +1,11 @@
 // Needs you as the server runs it (UI-07): the sources over the store, the
 // routine scheduler, the room discussions, the approvals a lead was unsure
 // about (server/lead-review/needs-you.ts), the owner's setup (engines and
-// models, ./setup-notices.ts) and memory to review (./memory-notice.ts), the owner's read state in the data folder,
-// and the changes marking which source to read again.
-// server/runtime.ts builds it once and tells it when a routine run changes.
+// models, ./setup-notices.ts), memory to review (./memory-notice.ts), runs'
+// results and failures (./runs.ts) and the routing spine's health
+// (./health.ts), the owner's read state in the data folder, and the changes
+// marking which source to read again. server/runtime.ts builds it once and
+// tells it when a routine run, a run or the spine's health changes.
 import type { RoutineRun } from "../../shared/routines.ts";
 import type { V2Frame, WireMessage } from "../../shared/wire.ts";
 import type { StoreChange } from "../store.ts";
@@ -13,6 +15,9 @@ import { createCardSource, createDiscussionSource, createPlaces, createRoutineSo
 import { createLeadReviewSource } from "../lead-review/needs-you.ts";
 import { createSetupSource, SETUP_SOURCE, type SetupFacts } from "./setup-notices.ts";
 import { createMemorySource, MEMORY_SOURCE } from "./memory-notice.ts";
+import { createRunSource, RUN_SOURCE, type RunReader } from "./runs.ts";
+import { createHealthSource, HEALTH_SOURCE, type SpineHealthFacts } from "./health.ts";
+import type { Run } from "../routing/runs.ts";
 import { showsInOf, type ShowsIn } from "../../shared/shows-in.ts";
 
 export { createNeedsYouRoutes } from "../routes/needs-you.ts";
@@ -39,6 +44,13 @@ export interface ServerNeedsYouDeps {
   /** Knowledge items waiting for the owner's review, or null while
    * knowledge is off (memory-notice.ts). */
   memoryReviewCount?(): number | null;
+  /** The routing spine's runs, or null while the spine is off (runs.ts). */
+  runs?(): RunReader | null;
+  /** Why a run ended, as its last transition says. */
+  runEndReason?(run: Run): string | null;
+  /** The routing spine's health, or null while features.routingSpine is
+   * off (health.ts). */
+  spineHealth?(): SpineHealthFacts | null;
   broadcast(frame: V2Frame): void;
   intervalMs?: number;
 }
@@ -59,6 +71,8 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
       createDiscussionSource({ places, waitingOwner: deps.waitingOwner }),
       createSetupSource({ facts: deps.setupFacts }),
       createMemorySource({ count: deps.memoryReviewCount ?? (() => null) }),
+      createRunSource({ places, runs: deps.runs ?? (() => null), ...(deps.runEndReason ? { endReason: deps.runEndReason } : {}) }),
+      createHealthSource({ facts: deps.spineHealth ?? (() => null) }),
     ],
     readState: createNeedsYouReadState(deps.file),
     emit: deps.broadcast,
@@ -102,6 +116,10 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
     routineRunChanged: () => needsYou.changed("routine"),
     /** What waits for memory review may have changed, or the day has. */
     memoryChanged: () => needsYou.changed(MEMORY_SOURCE),
+    /** A run was written (routing/spine.ts onRunChanged). */
+    runChanged: () => needsYou.changed(RUN_SOURCE),
+    /** The routing spine's health changed (spine-health.ts). */
+    healthChanged: () => needsYou.changed(HEALTH_SOURCE),
   };
 }
 

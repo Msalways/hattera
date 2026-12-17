@@ -14,10 +14,14 @@
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import type { WorkMode } from "../../../shared/shows-in";
-import { isNeedsYouMemoryKind, isNeedsYouSetupKind, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouSetupItem } from "../../../shared/api/needs-you";
+import {
+  isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouSetupKind,
+  type NeedsYouHealthItem, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouSetupItem,
+} from "../../../shared/api/needs-you";
 
 export const isSetupItem = (item: NeedsYouItem): item is NeedsYouSetupItem => isNeedsYouSetupKind(item.kind);
 export const isMemoryItem = (item: NeedsYouItem): item is NeedsYouMemoryItem => isNeedsYouMemoryKind(item.kind);
+export const isHealthItem = (item: NeedsYouItem): item is NeedsYouHealthItem => isNeedsYouHealthKind(item.kind);
 
 export interface TrayGroups {
   /** This mode's items and those in both, newest first as the server sends them. */
@@ -56,18 +60,21 @@ const CHIP: Record<NeedsYouKind, LocaleKey> = {
   discussion: "needsYou.kind.question",
   routine_failed: "needsYou.kind.failed",
   closed_by_restart: "needsYou.kind.closed",
+  result: "needsYou.kind.result",
+  run_failed: "needsYou.kind.failed",
   price_change: "needsYou.kind.setup",
   permission_check: "needsYou.kind.setup",
   sign_in_blocked: "needsYou.kind.setup",
   model_change: "needsYou.kind.setup",
   memory_review: "needsYou.kind.memory",
+  health: "needsYou.kind.health",
 };
 
 export const kindChip = (item: NeedsYouItem): string => t(CHIP[item.kind]);
 
 /** Tone of the chip: an ask, a failure, or a note. */
 export function kindTone(item: NeedsYouItem): "ask" | "failed" | "note" {
-  if (item.kind === "routine_failed") return "failed";
+  if (item.kind === "routine_failed" || item.kind === "run_failed" || item.kind === "health") return "failed";
   return item.blocking ? "ask" : "note";
 }
 
@@ -99,6 +106,7 @@ export function setupNoticeText(item: NeedsYouSetupItem): string {
 export function itemLine(item: NeedsYouItem, botName: string): string {
   if (isSetupItem(item)) return setupNoticeText(item);
   if (isMemoryItem(item)) return t("needsYou.memory.review", { count: item.memory.count });
+  if (isHealthItem(item)) return t(item.health.status === "not_started" ? "needsYou.health.notStarted" : "needsYou.health.failing");
   const bot = botName || t("needsYou.unknownBot");
   switch (item.kind) {
     case "approval": return t("needsYou.line.approval", { bot });
@@ -107,6 +115,8 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
     case "discussion": return t("needsYou.line.discussion", { bot });
     case "routine_failed": return t("needsYou.line.routineFailed", { bot });
     case "closed_by_restart": return t("needsYou.line.closedByRestart", { bot });
+    case "result": return t("needsYou.line.result", { bot });
+    case "run_failed": return t("needsYou.line.runFailed", { bot });
   }
 }
 
@@ -124,7 +134,7 @@ export type MainAction =
   | { kind: "open" };
 
 export function mainAction(item: NeedsYouItem): MainAction {
-  if (isSetupItem(item) || isMemoryItem(item)) return { kind: "settings" };
+  if (isSetupItem(item) || isMemoryItem(item) || isHealthItem(item)) return { kind: "settings" };
   if ((item.kind === "approval" || item.kind === "lead_review") && item.requestId && item.where) {
     return { kind: "decide", threadId: item.where.threadId, requestId: item.requestId };
   }

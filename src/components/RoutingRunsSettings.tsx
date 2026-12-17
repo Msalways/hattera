@@ -8,6 +8,7 @@ import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { RUN_STATUSES, type RunActualSource, type RunSelectionSource, type RunStatusView, type RunView, type RunWaitKindView } from "../../shared/routing";
 import { useRoutingRuns } from "@/state/routing-reads";
+import { settingsSpot } from "../../shared/app-paths";
 import { errorText, useSelectionLabel } from "./ModelPoolSettings";
 import { RoutingReportSettings } from "./RoutingReportSettings";
 import { Card } from "./SettingsPrimitives";
@@ -60,7 +61,7 @@ function RunRow({ run }: { run: RunView }) {
   const label = useSelectionLabel();
   const bot = run.botId ? state.bots.find((candidate) => candidate.id === run.botId)?.name ?? run.botId : null;
   return (
-    <li data-run={run.id} className="rounded-lg bg-inset px-3 py-2 text-[12px]">
+    <li id={settingsSpot.run(run.id)} data-run={run.id} className="rounded-lg bg-inset px-3 py-2 text-[12px]">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-medium text-ink">
           {t(STATUS_KEYS[run.status])}{run.failureClass ? ` (${run.failureClass})` : ""}

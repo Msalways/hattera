@@ -49,7 +49,7 @@ import { useChatErrorClear } from "./chat-error";
 import { createAppStore, fixedSource, StateSourceContext, StoreActionsContext, type StoreActions } from "./app-store";
 import { createGapRefetch } from "./gap-refetch";
 import { createServerCache, ServerCacheContext } from "./server-cache";
-import { RUNS_KEY_PREFIX } from "./routing-reads";
+import { ROUTING_HEALTH_KEY, RUNS_KEY_PREFIX } from "./routing-reads";
 import { presenceFromList, withPresence, withToolEvent, withTurnChanges, type PanelFileFocus, type TurnChangesFrame } from "./live-v2";
 import { api, ApiError, ContractError, request } from "@/lib/api";
 import { botRoutes, type MessagePage } from "../../shared/api/bots";
@@ -3700,10 +3700,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // The runs list asks again; a burst of frames costs one request.
           serverCache.invalidate((key) => key.startsWith(`${RUNS_KEY_PREFIX}:`));
           break;
+        case "health.changed":
+          // The spine's health notice in Settings asks again (owner-only frame).
+          serverCache.invalidate((key) => key === ROUTING_HEALTH_KEY);
+          break;
         // No view reads these yet: each lands with the resource it names.
         case "thread.changed":
         case "card.changed":
-        case "health.changed":
           break;
         case "sections":
           rawDispatch({ type: "sections", sections: frame.sections });

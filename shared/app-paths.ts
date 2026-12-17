@@ -32,4 +32,9 @@ export const settingsSpot = {
   poolModel: (instanceId: string, model: string) => `routing-pool-${instanceId}/${model}`,
   /** Memory to review, under About me in Settings, General (knowledge K-14). */
   knowledgeReview: "knowledge-review",
+  /** One run in Model routing, Runs (a result or a failed run with no
+   * conversation to open). */
+  run: (runId: string) => `routing-run-${runId}`,
+  /** The routing spine's health notice in Model routing (P2-01). */
+  routingHealth: "routing-health",
 } as const;

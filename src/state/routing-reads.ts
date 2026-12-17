@@ -21,8 +21,11 @@ export function useRoutingRoles() {
   return useServerResource<RolesResponse>("routing.roles", loadRoles);
 }
 
+/** The spine's health: a `health.changed` frame asks it again. */
+export const ROUTING_HEALTH_KEY = "routing.health";
+
 export function useRoutingHealth() {
-  return useServerResource<SpineHealthResponse>("routing.health", loadHealth);
+  return useServerResource<SpineHealthResponse>(ROUTING_HEALTH_KEY, loadHealth);
 }
 
 /** Each engine's per-call enforcement check and the owner's word. */

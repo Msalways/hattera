@@ -189,6 +189,11 @@ export interface RunStore {
   /** Runs `botId` asked for, and the runs in their trees (list_runs,
    * P2-11), oldest first. */
   askedBy(botId: string, filter?: { rootRunId?: string; status?: RunStatus; since?: number }): Run[];
+  /** Runs with no parent that ended in one of `statuses` at or after
+   * `since`, newest first, each with the first run that redoes it (its
+   * previous_run_id), if any: what Needs you lists as results and failures
+   * (UI-07). Only an ended status is asked for. */
+  endedRoots(statuses: readonly RunStatus[], since: number): Array<{ run: Run; redoneBy: string | null }>;
   /** Runs `work` in one write transaction with the run writes it makes, or
    * inside the caller's: a status change and the timer or record that goes
    * with it land together. */
@@ -551,6 +556,15 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         values.push(filter.since);
       }
       return (db.prepare(`SELECT r.* FROM runs r WHERE ${clauses.join(" AND ")} ORDER BY r.created_at, r.id`).all(...values) as unknown as RunRow[]).map(toRun);
+    },
+    endedRoots(statuses, since) {
+      if (!statuses.length) return [];
+      if (statuses.some((status) => UNFINISHED.includes(status))) throw new Error(`Only an ended status is asked for, not ${statuses.join(", ")}.`);
+      const marks = statuses.map(() => "?").join(", ");
+      const rows = db.prepare(`SELECT r.*, (SELECT n.id FROM runs n WHERE n.previous_run_id = r.id ORDER BY n.created_at, n.id LIMIT 1) AS redone_by
+        FROM runs r WHERE r.parent_run_id IS NULL AND r.status IN (${marks}) AND r.updated_at >= ? ORDER BY r.updated_at DESC, r.id DESC`)
+        .all(...statuses, since) as unknown as Array<RunRow & { redone_by: string | null }>;
+      return rows.map((row) => ({ run: toRun(row), redoneBy: row.redone_by }));
     },
     leftByEarlierBoots() {
       const marks = CUT_BY_RESTART.map(() => "?").join(", ");

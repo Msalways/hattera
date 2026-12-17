@@ -2,20 +2,19 @@
 // do, with the owner's read state, and `needs_you.changed` frames when an item
 // opens, changes or leaves the list.
 //
-// Sources today (./sources.ts): open v1 approval and question cards, the
-// approvals a restart dropped, failed routine runs, and room discussions
-// waiting for the owner; and setup items about engines and models
-// (./setup-notices.ts), which belong to no bot. The sources phase 2 brings (results ready P2-11,
-// failed runs P2-07, spine health P2-01: NeedsYouLaterKind in
-// shared/api/needs-you.ts) plug in the same way, one NeedsYouSource each,
-// with their kind moved into NEEDS_YOU_KINDS.
+// Sources (./sources.ts): open v1 approval and question cards, the approvals
+// a restart dropped, failed routine runs, and room discussions waiting for
+// the owner; runs' results and failed runs (./runs.ts, P2-07 and P2-11); and
+// items that belong to no bot: setup items about engines and models
+// (./setup-notices.ts), memory to review (./memory-notice.ts) and the
+// routing spine's health (./health.ts, P2-01). One NeedsYouSource each.
 //
 // Frames are coalesced: a source that changed is marked dirty, and once per
 // `intervalMs` the dirty sources are read again and the list compared with
 // the one last announced. One frame goes out per item that opened, changed
 // or closed, however many changes led there; an item that opened and closed
 // inside the window sends nothing.
-import { isNeedsYouMemoryKind, isNeedsYouSetupKind, NEEDS_YOU_KINDS, type NeedsYouItem, type NeedsYouRead } from "../../shared/api/needs-you.ts";
+import { isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouSeenOnceKind, isNeedsYouSetupKind, NEEDS_YOU_KINDS, type NeedsYouItem, type NeedsYouRead } from "../../shared/api/needs-you.ts";
 import type { V2Frame } from "../../shared/wire.ts";
 import type { NeedsYouReadState } from "./read-state.ts";
 
@@ -51,8 +50,9 @@ const frame = (item: NeedsYouItem, open: boolean): Extract<V2Frame, { kind: "nee
   open,
 });
 
-/** A restart notice informs once: seen, it leaves the list. */
-const listed = (item: NeedsYouItem) => !(item.kind === "closed_by_restart" && item.read === "seen");
+/** A restart notice, a result and a failed run inform once: seen, they
+ * leave the list. */
+const listed = (item: NeedsYouItem) => !(isNeedsYouSeenOnceKind(item.kind) && item.read === "seen");
 
 export function createNeedsYou(deps: NeedsYouDeps) {
   const interval = deps.intervalMs ?? NEEDS_YOU_INTERVAL_MS;
@@ -86,12 +86,14 @@ export function createNeedsYou(deps: NeedsYouDeps) {
         if (!item.id.startsWith(`${source.name}:`)) throw new Error(`needs-you source ${source.name} made item ${item.id}`);
         if (!KINDS.has(item.kind)) throw new Error(`needs-you source ${source.name} made kind ${item.kind}`);
         // A setup item is about an engine or a model, a memory item about
-        // the owner's knowledge, never a bot: the teammate filters read a
-        // bot to decide who sees an item, so an item without one is the
-        // owner's alone.
+        // the owner's knowledge, a health item about Hattera itself, never a
+        // bot: the teammate filters read a bot to decide who sees an item,
+        // so an item without one is the owner's alone.
         const setup = isNeedsYouSetupKind(item.kind);
         const memory = isNeedsYouMemoryKind(item.kind);
-        if ((setup || memory) !== (item.botId === undefined) || setup !== (item.subject !== undefined) || memory !== ("memory" in item && item.memory !== undefined)) {
+        const health = isNeedsYouHealthKind(item.kind);
+        if ((setup || memory || health) !== (item.botId === undefined) || setup !== (item.subject !== undefined)
+          || memory !== ("memory" in item && item.memory !== undefined) || health !== ("health" in item && item.health !== undefined)) {
           throw new Error(`needs-you source ${source.name} made ${item.kind} item ${item.id} with the wrong shape for its kind`);
         }
       }

@@ -782,7 +782,7 @@ import { createKnowledgeTools } from "./knowledge/tools.ts";
 import { extractEpisodes, queueImportedEpisodes } from "./knowledge/extract.ts";
 import { knowledgeText, type KnowledgeRouteDeps } from "./knowledge/extract-route.ts";
 import { importLegacyMemory, importLegacyMemoryOnce, type LegacyImportReport, type LegacySources } from "./knowledge/import-legacy.ts";
-import { recordSpineFailure, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
+import { onSpineHealthChanged, recordSpineFailure, spineFailingSince, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
 import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts";
 import { createTokenLedgerRoutes } from "./routes/token-ledger.ts";
@@ -9376,7 +9376,21 @@ ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibl
 const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.json"), openCardsAtStart: openRequestCardMessages, broadcast, routineRuns: () => routines?.listRuns() ?? null,
   routineReportsTo: (run) => routineSourceOwner(run)?.threadId, waitingOwner: () => discussionHost.discussions()?.waitingOwner() ?? null,
   setupFacts, onSetupFactsChanged: onRoutingFactsChanged,
-  memoryReviewCount: () => (knowledgeSpine?.knowledge ? reviewCount(knowledgeSpine.hdb.db) : null) });
+  memoryReviewCount: () => (knowledgeSpine?.knowledge ? reviewCount(knowledgeSpine.hdb.db) : null),
+  runs: () => currentRoutingSpine()?.runs ?? null,
+  runEndReason: (run) => currentRoutingSpine()?.runs.transitions(run.id).at(-1)?.reason ?? null,
+  spineHealth: () => {
+    const health = spineHealthIfOn();
+    return health ? { health, failingSince: spineFailingSince() } : null;
+  } });
+onRunChanged(() => needsYou.runChanged());
+// The spine's health: Needs you lists a failed start or failing store, and
+// the owner's Settings notice reads it again (owner-only frame).
+onSpineHealthChanged(() => {
+  needsYou.healthChanged();
+  const health = spineHealthIfOn();
+  if (health) broadcast({ kind: "health.changed", component: "spine", status: health.status === "not_started" ? "down" : health.status === "failing" ? "degraded" : "ok" });
+});
 // The memory notice is a daily one: read again every few minutes, so a new
 // day or a finished extraction job reaches the list without a hook of its own.
 const MEMORY_NOTICE_REFRESH_MS = 5 * 60_000;
