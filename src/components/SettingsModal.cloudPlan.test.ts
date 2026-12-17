@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppSettingsSection } from "@/state/store";
 import { SettingsModal } from "./SettingsModal";
+import * as stubbedStore from "@/state/store";
 
 // Every main window of the packaged app has the read-only plan bridge
 // (cloudPlan), on any server it opens. Settings → OMB Cloud shows it only on
@@ -11,12 +12,17 @@ import { SettingsModal } from "./SettingsModal";
 const fixture = vi.hoisted(() => ({ section: "cloudAccount" as AppSettingsSection, config: undefined as { cloudHome?: boolean } | undefined, advanced: false }));
 vi.mock("@/lib/interface-mode", () => ({ useAdvancedMode: () => fixture.advanced, setAdvancedMode: vi.fn() }));
 vi.mock("./DesktopCapabilities", () => ({ useDesktopCapabilities: () => ({ capabilities: {} }) }));
+vi.mock("@/state/app-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/state/app-store")>(),
+  ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
+}));
 vi.mock("@/state/store", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/state/store")>(),
   api: vi.fn(),
-  // Simple's Account page also lists Usage (3e7fe970), which reads the bots.
+  // Simple's You page stacks the profile, Usage (3e7fe970) and the account pages.
   useStore: () => ({ state: { appSettingsSection: fixture.section, config: fixture.config, bots: [] }, dispatch: vi.fn() }),
 }));
+vi.mock("./ProIntroduction", () => ({ ProSettingsCard: () => null }));
 vi.mock("./CloudAccountSettings", () => ({ CloudAccountSettings: ({ cloudHome }: { cloudHome?: boolean }) => `CLOUD_PLAN_MARKER${cloudHome ? " home" : ""}` }));
 
 const plan = { state: vi.fn(), manage: vi.fn(), useThisComputer: vi.fn() };
@@ -40,7 +46,7 @@ describe.each(["Simple", "Advanced"] as const)("%s Settings → OMB Cloud on a s
     fixture.config = { cloudHome: true };
     const html = render();
     expect(html).toContain("CLOUD_PLAN_MARKER home"); expect(html).toContain(reachable());
-    expect(html).toContain(fixture.advanced ? 'value="cloudAccount"' : 'data-settings-page="account"');
+    expect(html).toContain(fixture.advanced ? 'value="cloudAccount"' : 'data-settings-page="you"');
   });
   it("is the full account section in the app on this computer", () => {
     vi.stubGlobal("window", { ogb: { cloudAccount: {}, cloudPlan: plan } });

@@ -101,41 +101,51 @@ function rail(html: string): Record<string, string[]> {
 }
 
 describe("Settings rail groups", () => {
-  it("files every page under You, AI, Computers or Account, in that order", () => {
-    expect(SETTINGS_GROUPS.map((group) => group.id)).toEqual(["you", "ai", "computers", "account"]);
+  it("files every page under the six groups, in order (UI-50)", () => {
+    expect(SETTINGS_GROUPS.map((group) => group.id)).toEqual(["you", "bots", "safety", "connect", "appearance", "advanced"]);
     const ids = SECTIONS.map((entry) => entry.id);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(ids).toHaveLength(18); // 16 + the shared Skills library and Model routing (AI group)
+    expect(ids).toHaveLength(22); // the 18 old pages + New bots, Permissions, Apps, Limits and upkeep
     for (const entry of SECTIONS) expect(SETTINGS_GROUPS.map((group) => group.id)).toContain(entry.group);
   });
 
   it("shows every desktop page under its labelled group", () => {
     vi.stubGlobal("window", { ogb: { environments: {}, organization: {}, cloudAccount: {} } });
     const html = render();
-    for (const label of ["You", "AI", "Computers", "Account"]) expect(html).toContain(`>${label}</div>`);
+    for (const label of ["You and account", "Bots and models", "Permissions and safety", "Connections", "Appearance", "Advanced"]) expect(html).toContain(`>${label}</div>`);
     expect(html).toContain("glass-surface");
     expect(rail(html)).toEqual({
-      you: ["general", "appearance", "companion"],
-      ai: ["engines", "connections", "decisionModel"],
-      computers: ["desktopWorkspaces", "computer"],
-      account: ["cloudAccount", "organization", "usage", "backups", "experimental"],
+      you: ["general", "usage", "backups", "cloudAccount", "organization"],
+      bots: ["engines", "connections", "newBots"],
+      safety: ["permissions"],
+      connect: ["companion", "desktopWorkspaces", "computer", "apps"],
+      appearance: ["appearance"],
+      advanced: ["advanced", "decisionModel", "experimental"],
     });
     // the narrow-window picker carries the same groups
-    expect(html).toContain('<optgroup label="AI">');
+    expect(html).toContain('<optgroup label="Bots and models">');
   });
 
   it("keeps the browser-only pages for a hosted workspace's admins", () => {
     fixture.ownerOrAdmin = true;
     const groups = rail(render());
-    expect(groups.account).toEqual(["usage", "backups", "people", "activity", "experimental"]);
+    expect(groups.you).toEqual(["general", "usage", "backups", "people"]);
+    expect(groups.safety).toEqual(["permissions", "activity"]);
     // desktop-only pages stay out of a browser
     expect(Object.values(groups).flat()).not.toContain("desktopWorkspaces");
     expect(Object.values(groups).flat()).not.toContain("cloudAccount");
   });
 
-  it("shows a paired remote client only Appearance, Remote access and Servers", () => {
+  it("shows a paired remote client only this device's rows, Remote access and Servers", () => {
     vi.stubGlobal("window", { ogb: { remoteClient: { active: true }, environments: {}, organization: {}, cloudAccount: {} } });
-    expect(rail(render())).toEqual({ you: ["appearance", "companion"], computers: ["desktopWorkspaces"] });
+    expect(rail(render())).toEqual({ you: ["general"], connect: ["companion", "desktopWorkspaces"], appearance: ["appearance"] });
+  });
+
+  it("draws a page from its rows, each marked with its id", () => {
+    vi.stubGlobal("window", { ogb: { environments: {}, organization: {}, cloudAccount: {} } });
+    fixture.section = "appearance";
+    const rows = [...render().matchAll(/data-setting-row="([^"]+)"/g)].map((match) => match[1]);
+    expect(rows).toEqual(["skin", "font", "sidebarDensity", "showThreads", "pinnedCircles", "universalPins", "notificationSounds", "notifyNews", "toolCalls", "runCard"]);
   });
 
   it("keeps the old deep links landing on the same page", () => {

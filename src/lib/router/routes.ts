@@ -41,7 +41,7 @@ export const SETTINGS_PARAM = "settings";
 export const APP_SETTINGS_SECTIONS = [
   "general", "desktopWorkspaces", "organization", "cloudAccount", "appearance", "experimental", "connections",
   "decisionModel", "engines", "routing", "companion", "remote", "computer", "usage", "people", "activity",
-  "backups", "workspaces", "skills",
+  "backups", "workspaces", "skills", "newBots", "permissions", "apps", "advanced",
 ] as const satisfies readonly AppSettingsSection[];
 // A section added to AppSettingsSection must be added above too: this fails to compile until it is.
 const everySection: Record<Exclude<AppSettingsSection, (typeof APP_SETTINGS_SECTIONS)[number]>, never> = {};

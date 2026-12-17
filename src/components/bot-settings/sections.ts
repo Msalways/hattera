@@ -49,3 +49,30 @@ export const BOT_SECTIONS: Array<{
   { id: "history", label: "History", icon: History, keywords: ["history", "changes", "undo", "rollback", "log"] },
   { id: "usage", label: "Usage", icon: Coins, keywords: ["tokens", "cost", "billing"] },
 ];
+
+/** The bot page's rows (UI-51): the sections above folded into fewer, each
+ * page stacking its sections in order. A page's id is its first section's,
+ * so a deep link to any section opens the page that holds it. */
+export type BotSettingsPage = {
+  id: BotSettingsSection;
+  label: string;
+  labelKey?: LocaleKey;
+  icon: LucideIcon;
+  sections: BotSettingsSection[];
+};
+
+export const BOT_PAGES: BotSettingsPage[] = [
+  { id: "overview", label: "About", labelKey: "botSettings.page.about", icon: LayoutDashboard, sections: ["overview", "identity", "slack", "visibility"] },
+  { id: "soul", label: "Instructions", labelKey: "botSettings.section.instructions", icon: Sparkles, sections: ["soul"] },
+  { id: "model", label: "Model", icon: Cpu, sections: ["model"] },
+  { id: "skills", label: "Skills and memory", labelKey: "botSettings.page.skillsMemory", icon: BookOpen, sections: ["skills", "memory"] },
+  { id: "routines", label: "Routines", icon: CalendarClock, sections: ["routines"] },
+  { id: "access", label: "Access and permissions", labelKey: "botSettings.page.access", icon: ShieldCheck, sections: ["access", "permissions"] },
+  { id: "voice", label: "Voice & alerts", icon: Mic, sections: ["voice"] },
+  { id: "history", label: "History and usage", labelKey: "botSettings.page.history", icon: History, sections: ["history", "usage"] },
+];
+
+/** The page that holds a section. */
+export function botPageOf(section: BotSettingsSection): BotSettingsPage {
+  return BOT_PAGES.find((page) => page.sections.includes(section)) ?? BOT_PAGES[0]!;
+}
