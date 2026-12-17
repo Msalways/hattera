@@ -5409,5 +5409,10 @@
   "settings.workspaces.class.foreign": "Outside the workspace folder",
   "settings.workspaces.removeStale": "Remove this worktree too (the branch stays)",
   "settings.workspaces.adopt": "Adopt",
-  "settings.workspaces.apply": "Clean up ({count})"
+  "settings.workspaces.apply": "Clean up ({count})",
+  "settings.keepAwake.title": "Keep awake while runs are active",
+  "settings.keepAwake.subtitle": "While any run is running or waiting its turn, this computer does not go to sleep on its own. It may still sleep when you close the lid or choose Sleep.",
+  "settings.keepAwake.aria": "Keep this computer awake while runs are active",
+  "settings.keepAwake.unavailable": "Not available here",
+  "settings.keepAwake.error": "Couldn't change keep awake."
 }

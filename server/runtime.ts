@@ -18892,7 +18892,12 @@ function configStatus() {
       // on in config but failed to start at boot (A3): Settings still offers
       // the page, which shows only why and the way out
       ...(spineStart().state === "failed" ? { routingSpineFailed: true } : {}),
+      // the owner's switch (P2-14); effective only while the spine runs
+      keepAwakeWhileRunning: cfg.features?.keepAwakeWhileRunning === true,
     },
+    // who holds this machine awake while runs are active, or null when no
+    // helper exists here, so Settings says the switch is not available
+    keepAwake: { helper: keepAwake.helperName() },
     // first-run progress — not a secret; the app decides whether to show
     // the welcome tour from this, never from browser storage
     onboarding: {
@@ -29270,6 +29275,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         sharedComputerControl.close();
       }
       if (disablingBuiltInBrowser) browserLive.closeAll();
+      // The owner's keep-awake switch holds or releases at once, not at the
+      // next minute's check.
+      if (patch.features?.keepAwakeWhileRunning !== undefined) keepAwake.sync();
       for (const request of browserCleanupRequests) {
         if (request.kind === "profile") browserLive.closeForSession(browserSessionId("", request.partitionId));
       }

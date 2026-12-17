@@ -40,6 +40,7 @@ import { shortcutLabel } from "./ShortcutHint";
 import { UsageSection } from "./UsageSection";
 import { PrivateNetworkSettings } from "./PrivateNetworkSettings";
 import { LocalRuntimeSettings } from "./LocalRuntimeSettings";
+import { KeepAwakeRow } from "./KeepAwakeRow";
 import { SkillsSection } from "./SkillsSection";
 import { LicenseExpiryBanner } from "./LicenseExpiryBanner";
 import { WorkspacesSection, workspacesAvailable } from "./WorkspacesSection";
@@ -1086,6 +1087,8 @@ export function SettingsModal() {
           </Card>
         );
       case "routinesInConversation": return <RoutinesInConversationRow />;
+      // Runs exist only while the routing spine runs.
+      case "keepAwake": return routingSpineRunning(state.config) ? <KeepAwakeRow /> : null;
       case "localRuntime": return <LocalRuntimeSettings />;
       case "replayTour": return <ReplayTourRow />;
       case "decisionModel": return <DecisionModelSettings />;

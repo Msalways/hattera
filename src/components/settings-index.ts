@@ -77,7 +77,7 @@ export type SettingRowId =
   | "remoteClient" | "privateNetwork" | "customDomain" | "serverPairing" | "phone" | "desktopWorkspaces"
   | "builtInBrowser" | "browserProfiles" | "localComputer" | "apps"
   | "skin" | "font" | "sidebarDensity" | "showThreads" | "pinnedCircles" | "universalPins" | "notificationSounds" | "notifyNews" | "toolCalls" | "runCard"
-  | "diagnostics" | "threadConcurrency" | "mcpCalls" | "threadCleanup" | "roomTurns" | "routinesInConversation" | "localRuntime" | "replayTour"
+  | "diagnostics" | "threadConcurrency" | "mcpCalls" | "threadCleanup" | "roomTurns" | "routinesInConversation" | "keepAwake" | "localRuntime" | "replayTour"
   | "decisionModel" | "experimental";
 
 export type SettingRowEntry = {
@@ -150,6 +150,7 @@ export const SETTING_ROWS: SettingRowEntry[] = [
   { id: "threadCleanup", section: "advanced", labelKey: "settings.threadCleanup.title", keywords: ["cleanup", "retention", "event log", "event-log", "log size", "trim"] },
   { id: "roomTurns", section: "advanced", labelKey: "settings.roomTurns.title", keywords: ["room turns", "turn length", "rooms"] },
   { id: "routinesInConversation", section: "advanced", labelKey: "settings.routinesInConversation.title", keywords: ["routines", "conversation", "schedule"] },
+  { id: "keepAwake", section: "advanced", labelKey: "settings.keepAwake.title", keywords: ["sleep", "awake", "keep awake", "power", "caffeinate", "runs"] },
   { id: "localRuntime", section: "advanced", labelKey: "localRuntime.title", keywords: ["runtime", "background"] },
   { id: "replayTour", section: "advanced", labelKey: "settings.welcome.title", keywords: ["welcome", "tour", "replay"] },
   { id: "decisionModel", section: "decisionModel", labelKey: "settings.section.decisionModel", keywords: [] },
