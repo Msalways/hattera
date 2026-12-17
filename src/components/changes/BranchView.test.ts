@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // UI-40: the Changes tab's branch view. In a chat that works in a git
-// workspace: the branch and where it starts, "Own worktree" for the chat's
+// workspace: the branch and where it starts, "Its own folder" for the chat's
 // own, the head, the total against the default branch, the checks row from
 // run_checks evidence (passed, failed, stopped, and a run at an older commit
 // marked), every file the branch changed with its diff against the merge
@@ -79,7 +79,7 @@ describe("Changes tab, branch view (UI-40)", () => {
     await vi.waitFor(async () => { await settle(); expect(host.querySelector("[data-branch-view]")).not.toBeNull(); });
     expect(host.querySelector("[data-branch-name]")!.textContent).toBe("hattera/chat-t1");
     expect(host.querySelector("[data-branch-view]")!.textContent).toContain("from main");
-    expect(host.querySelector("[data-branch-own]")!.textContent).toBe("Own worktree, so your main checkout stays clean.");
+    expect(host.querySelector("[data-branch-own]")!.textContent).toBe("Its own folder, so your main checkout stays clean.");
     expect(host.querySelector("[data-branch-totals]")!.textContent).toBe("Head 1a2b3c4 · 3 files changed against main +12 -4");
     // The turns below say commands' changes are listed and undone too.
     expect(host.textContent).toContain("Changes made by commands are listed and undone like edits");
