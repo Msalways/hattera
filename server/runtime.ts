@@ -19715,7 +19715,8 @@ ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
   chiefBotIds: () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createProjectRoutes({ hdb: () => currentRoutingSpine()?.hdb ?? null,
-  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
+  workspaceRoot: () => currentRoutingSpine()?.workspaceRoot ?? null }));
 /** A chat's own worktree, made at its first turn (ui-plan 8.2 Q2). */
 async function pinChatWorktree(bot: BotRecord, threadId: string): Promise<void> {
   const spine = currentRoutingSpine();

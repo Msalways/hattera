@@ -2,13 +2,14 @@
 // runs (projects live in hattera.db). A plain list and a register form: each
 // component is a git repository on this machine, named by its git dir
 // (`.git`, or `.pgit`); the folder path is this machine's registry entry,
-// never part of the project record. Commands are shown, and edited through
-// the API for now.
+// never part of the project record. Commands are registered through the
+// API; each command's run_checks time limit (P2-22) is edited here, and the
+// card names this machine's workspace root, where the worktrees live.
 import { useState } from "react";
 import { request } from "@/lib/api";
 import { t } from "@/lib/i18n";
 import { projectRoutes } from "../../shared/api/projects";
-import type { NewProject, ProjectsResponse, ProjectView } from "../../shared/projects";
+import { COMMAND_TIMEOUT_MS, type NewProject, type ProjectCommand, type ProjectsResponse, type ProjectView } from "../../shared/projects";
 import { useServerResource } from "@/state/server-cache";
 import { errorText } from "./ModelPoolSettings";
 import { Card } from "./SettingsPrimitives";
@@ -44,7 +45,64 @@ export function draftToProject(draft: Draft): NewProject {
   };
 }
 
-function ProjectRow({ project, busy, onRemove }: { project: ProjectView; busy: boolean; onRemove: () => void }) {
+const MINUTE_MS = 60_000;
+/** run_checks' limit when a command sets none (server/workspaces/checks.ts). */
+export const DEFAULT_TIME_LIMIT_MINUTES = 10;
+export const TIME_LIMIT_MINUTES = { min: Math.ceil(COMMAND_TIMEOUT_MS.min / MINUTE_MS), max: Math.floor(COMMAND_TIMEOUT_MS.max / MINUTE_MS) } as const;
+
+/** A time limit typed in minutes: null for empty (the default), the
+ * milliseconds when a whole number in bounds, else undefined (refused). */
+export function parseTimeLimit(text: string): number | null | undefined {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const minutes = Number(trimmed);
+  if (minutes < TIME_LIMIT_MINUTES.min || minutes > TIME_LIMIT_MINUTES.max) return undefined;
+  return minutes * MINUTE_MS;
+}
+
+/** The component's commands with one command's time limit set (or left to
+ * the default when null): the PATCH replaces the whole list. */
+export function commandsWithTimeLimit(commands: readonly ProjectCommand[], index: number, timeoutMs: number | null): ProjectCommand[] {
+  return commands.map((command, at) => {
+    if (at !== index) return command;
+    const { timeoutMs: _old, ...rest } = command;
+    return timeoutMs === null ? rest : { ...rest, timeoutMs };
+  });
+}
+
+const minutesText = (command: ProjectCommand) => (command.timeoutMs === undefined ? "" : String(Math.round(command.timeoutMs / MINUTE_MS)));
+
+function CommandLimit({ command, busy, onSave }: { command: ProjectCommand; busy: boolean; onSave: (timeoutMs: number | null) => void }) {
+  const [text, setText] = useState(minutesText(command));
+  const parsed = parseTimeLimit(text);
+  const changed = parsed !== undefined && parsed !== (command.timeoutMs ?? null);
+  const label = t("settings.projects.timeLimit", { kind: command.kind });
+  return (
+    <li data-command={command.kind} className="flex flex-wrap items-center gap-2">
+      <span className="min-w-0 flex-1 truncate font-mono">{`${command.kind}: ${command.cmd.join(" ")}`}</span>
+      <label className="flex items-center gap-1">
+        <input inputMode="numeric" value={text} disabled={busy} aria-label={label} placeholder={String(DEFAULT_TIME_LIMIT_MINUTES)}
+          aria-invalid={parsed === undefined} className="w-14 rounded-lg border border-hairline/40 bg-inset px-2 py-0.5 text-right text-[12px] text-ink disabled:opacity-50"
+          onChange={(event) => setText(event.target.value)} />
+        {t("settings.projects.minutes")}
+      </label>
+      <button type="button" className="ui-button ui-button-sm rounded-lg" disabled={busy || !changed} onClick={() => parsed !== undefined && onSave(parsed)}>
+        {t("settings.projects.saveLimit")}
+      </button>
+      {parsed === undefined && (
+        <span role="alert" className="w-full text-danger">{t("settings.projects.timeLimitInvalid", { min: TIME_LIMIT_MINUTES.min, max: TIME_LIMIT_MINUTES.max })}</span>
+      )}
+    </li>
+  );
+}
+
+export function ProjectRow({ project, busy, onRemove, onCommands }: {
+  project: ProjectView;
+  busy: boolean;
+  onRemove: () => void;
+  onCommands: (componentId: string, commands: ProjectCommand[]) => void;
+}) {
   return (
     <li data-project={project.id} className="rounded-lg bg-inset px-3 py-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -65,12 +123,30 @@ function ProjectRow({ project, busy, onRemove }: { project: ProjectView; busy: b
                 : t("settings.projects.noIdentity")}
             </div>
             {component.commands.length > 0 && (
-              <div className="font-mono">{component.commands.map((command) => `${command.kind}: ${command.cmd.join(" ")}`).join(" · ")}</div>
+              <div className="mt-1">
+                <div>{t("settings.projects.timeLimitHint", { minutes: DEFAULT_TIME_LIMIT_MINUTES })}</div>
+                <ul className="mt-1 space-y-1">
+                  {component.commands.map((command, index) => (
+                    <CommandLimit key={`${index}:${command.kind}:${command.timeoutMs ?? ""}`} command={command} busy={busy}
+                      onSave={(timeoutMs) => onCommands(component.componentId, commandsWithTimeLimit(component.commands, index, timeoutMs))} />
+                  ))}
+                </ul>
+              </div>
             )}
           </li>
         ))}
       </ul>
     </li>
+  );
+}
+
+/** Where Hattera makes this machine's worktrees; read only here. */
+export function WorkspaceRootLine({ root }: { root: string | null }) {
+  if (!root) return null;
+  return (
+    <p data-workspace-root className="mb-2 text-[12px] text-ink-secondary">
+      {t("settings.projects.workspaceRoot")} <span className="font-mono text-ink">{root}</span>
+    </p>
   );
 }
 
@@ -103,6 +179,7 @@ export function ProjectsSettings() {
   const ready = draft.name.trim() && draft.path.trim() && draft.gitDirName.trim() && draft.defaultBranch.trim();
   return (
     <Card title={t("settings.projects.title")} subtitle={t("settings.projects.subtitle")}>
+      <WorkspaceRootLine root={read.data?.workspaceRoot ?? null} />
       {read.status === "error" && <p role="alert" className="text-[12px] text-danger">{errorText(read.error)}</p>}
       {error && <p role="alert" className="mb-2 text-[12px] text-danger">{error}</p>}
       {projects.length === 0
@@ -111,14 +188,18 @@ export function ProjectsSettings() {
           <ul className="space-y-2">
             {projects.map((project) => (
               <ProjectRow key={project.id} project={project} busy={busy}
-                onRemove={() => void run(() => request(projectRoutes.remove, { params: { projectId: project.id } }))} />
+                onRemove={() => void run(() => request(projectRoutes.remove, { params: { projectId: project.id } }))}
+                onCommands={(componentId, commands) => void run(() => request(projectRoutes.editComponent, { params: { projectId: project.id, componentId }, body: { commands } }))} />
             ))}
           </ul>
         )}
       <form className="mt-4 grid gap-2 sm:grid-cols-2"
         onSubmit={(event) => {
           event.preventDefault();
-          void run(async () => ({ projects: (await request(projectRoutes.register, { body: draftToProject(draft) })).projects }), () => setDraft(EMPTY));
+          void run(async () => {
+            const { projects: next, workspaceRoot } = await request(projectRoutes.register, { body: draftToProject(draft) });
+            return { projects: next, workspaceRoot };
+          }, () => setDraft(EMPTY));
         }}>
         {field("name", t("settings.projects.name"))}
         {field("path", t("settings.projects.path"), t("settings.projects.pathPlaceholder"))}

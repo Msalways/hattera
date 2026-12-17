@@ -149,7 +149,8 @@ describe("project routes (P2-17)", () => {
   async function serve(scopes: RequestAuth["scopes"] = ["admin", "client"], spineOn = true) {
     const hdb = openHdb({ dataDir: temp("omb-projects-route-"), appVersion: "9.9.9" });
     opened.push(hdb);
-    const routes = [createProjectRoutes({ hdb: () => (spineOn ? hdb : null), fromBot: (req: IncomingMessage) => req.headers.authorization === BOT })];
+    const routes = [createProjectRoutes({ hdb: () => (spineOn ? hdb : null), fromBot: (req: IncomingMessage) => req.headers.authorization === BOT,
+      workspaceRoot: () => (spineOn ? "/data/wt" : null) })];
     const server = createServer(async (req, res) => {
       const url = new URL(req.url ?? "/", "http://localhost");
       try {
@@ -174,8 +175,15 @@ describe("project routes (P2-17)", () => {
     const { project } = await created.json() as { project: { id: string } };
     const edited = await call(base, "PATCH", `/api/projects/${project.id}/components/app`, { commands: [{ kind: "typecheck", cmd: ["pnpm", "exec", "tsc", "-b"] }] });
     expect(edited.status).toBe(200);
-    const listed = await (await call(base, "GET", "/api/projects")).json() as { projects: { components: { commands: unknown[]; path: string }[] }[] };
+    const listed = await (await call(base, "GET", "/api/projects")).json() as { projects: { components: { commands: unknown[]; path: string }[] }[]; workspaceRoot: string };
     expect(listed.projects[0]!.components[0]).toMatchObject({ path: root, commands: [{ kind: "typecheck", cmd: ["pnpm", "exec", "tsc", "-b"], cwdRel: "" }] });
+    expect(listed.workspaceRoot).toBe("/data/wt");
+    // The time limit Settings edits (P2-22): kept, cleared, and bounded.
+    const limited = await call(base, "PATCH", `/api/projects/${project.id}/components/app`, { commands: [{ kind: "typecheck", cmd: ["pnpm", "exec", "tsc", "-b"], cwdRel: "", timeoutMs: 1_200_000 }] });
+    expect(((await limited.json()) as { projects: { components: { commands: unknown[] }[] }[] }).projects[0]!.components[0]!.commands).toEqual([{ kind: "typecheck", cmd: ["pnpm", "exec", "tsc", "-b"], cwdRel: "", timeoutMs: 1_200_000 }]);
+    expect((await call(base, "PATCH", `/api/projects/${project.id}/components/app`, { commands: [{ kind: "typecheck", cmd: ["tsc"], timeoutMs: 3 * 60 * 60 * 1000 }] })).status).toBe(400);
+    const cleared = await call(base, "PATCH", `/api/projects/${project.id}/components/app`, { commands: [{ kind: "typecheck", cmd: ["pnpm", "exec", "tsc", "-b"], cwdRel: "" }] });
+    expect(((await cleared.json()) as { projects: { components: { commands: unknown[] }[] }[] }).projects[0]!.components[0]!.commands).toEqual([{ kind: "typecheck", cmd: ["pnpm", "exec", "tsc", "-b"], cwdRel: "" }]);
     expect((await call(base, "POST", "/api/projects", { name: "x", components: [component(root, { defaultBranch: "--orphan" })] })).status).toBe(400);
     expect((await call(base, "POST", "/api/projects", { name: "x", components: [component(root)], extra: true })).status).toBe(400);
     expect((await call(base, "GET", "/api/projects", undefined, { authorization: BOT })).status).toBe(403);

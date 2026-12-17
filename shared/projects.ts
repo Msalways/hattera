@@ -51,6 +51,8 @@ export interface ProjectView {
 /** GET /api/projects */
 export interface ProjectsResponse {
   projects: ProjectView[];
+  /** Where this machine's workspaces (worktrees) live; null when unknown. */
+  workspaceRoot: string | null;
 }
 
 export interface NewComponent {

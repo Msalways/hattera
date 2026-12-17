@@ -21,8 +21,8 @@ const project: z.ZodType<ProjectView> = z.object({
     updatedAt: z.number(),
   })),
 });
-const projects: z.ZodType<ProjectsResponse> = z.object({ projects: z.array(project) });
-const registered = z.object({ project, projects: z.array(project) });
+const projects: z.ZodType<ProjectsResponse> = z.object({ projects: z.array(project), workspaceRoot: z.string().nullable() });
+const registered = z.object({ project, projects: z.array(project), workspaceRoot: z.string().nullable() });
 
 export const projectRoutes = {
   list: route()("GET", "/api/projects", projects),
