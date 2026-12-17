@@ -69,7 +69,7 @@ import { parseSendKey, SEND_KEYS, sendKeyLabel, setSendKey, useSendKey } from "@
 import { effectiveLanguage, setLanguageChoice, useLanguageChoice } from "@/lib/language-preference";
 import { useStoreActions } from "@/state/app-store";
 
-import { SECTIONS, SETTINGS_GROUPS, SETTING_ROWS, rowsOf, sectionMatches, type SettingRowId } from "./settings-index";
+import { SECTIONS, SETTINGS_GROUPS, SETTING_ROWS, rowsOf, sectionMatches, type SettingRowId, type SettingsSearchData } from "./settings-index";
 
 const SETTING_ROWS_BY_ID = new Map(SETTING_ROWS.map((row) => [row.id, row]));
 export { SECTIONS, SETTINGS_GROUPS, SETTING_ROWS, sectionMatches, type SettingsGroup } from "./settings-index";
@@ -131,12 +131,12 @@ export function revealSettingsBlock(
   scroller.querySelector(`[data-settings-block="${section}"]`)?.scrollIntoView?.({ block: "start" });
 }
 
-function simplePageMatches(page: SimpleSettingsPage, query: string): boolean {
+function simplePageMatches(page: SimpleSettingsPage, query: string, data: SettingsSearchData): boolean {
   if (!query) return true;
   if (t(page.labelKey).toLowerCase().includes(query)) return true;
   return page.sections.some((id) => {
     const entry = SECTIONS.find((candidate) => candidate.id === id);
-    return entry ? sectionMatches(entry, query) : false;
+    return entry ? sectionMatches(entry, query, data) : false;
   });
 }
 
@@ -890,6 +890,8 @@ export function SettingsModal() {
   useEffect(() => window.ogb?.environments?.onOpenSettings?.(() => setQuery("")), []);
   useEffect(() => window.ogb?.onOpenAppSettings?.(() => setQuery("")), []);
   const q = query.trim().toLowerCase();
+  // the engines this server runs are found by their own names, from its instances
+  const searchData: SettingsSearchData = { engines: state.instances.map((instance) => instance.displayName) };
   const ownerOrAdmin = useOwnerOrAdmin();
   const baseSections = SECTIONS.filter((entry) => !remoteActive || REMOTE_SECTIONS.has(entry.id))
     .filter((entry) => entry.id !== "desktopWorkspaces" || Boolean(window.ogb?.environments))
@@ -910,12 +912,12 @@ export function SettingsModal() {
     // pool, roles and runs answer only while the routing spine runs; a spine
     // that failed to start still gets the page, to say why
     .filter((entry) => entry.id !== "routing" || routingSpineRunning(state.config) || routingSpineStartFailed(state.config));
-  const visibleSections = availableSections.filter((entry) => sectionMatches(entry, q));
+  const visibleSections = availableSections.filter((entry) => sectionMatches(entry, q, searchData));
 
   // Simple mode stacks several sections on one page. The open section picks
   // the page; scrolling brings that section into view.
   const simplePages = advanced ? [] : simpleSettingsPages(availableSections, section);
-  const visiblePages = simplePages.filter((page) => simplePageMatches(page, q));
+  const visiblePages = simplePages.filter((page) => simplePageMatches(page, q, searchData));
   const currentPage = simplePages.find((page) => page.sections.includes(section));
 
   const sectionLabelKey = advanced
