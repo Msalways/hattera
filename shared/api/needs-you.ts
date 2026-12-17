@@ -3,34 +3,42 @@
 // GET /api/needs-you and kept current by `needs_you.changed` frames. The tray
 // that shows it is UI-M2; filtering by Personal or Code is SV-06.
 //
-// Two shapes of item. A bot item belongs to a bot and, mostly, a thread: an
-// approval, a question, a discussion, a failed routine. A setup item belongs
-// to no bot: it is about an engine or a model the owner set up (model facts),
-// and names it as its `subject`: a hand-admitted model whose free price
-// changed, an engine whose permission check failed or could not tell, a model
-// a sign-in refusal blocks. A setup item links to its place in Settings.
+// Shapes of item. A bot item belongs to a bot and, mostly, a thread: an
+// approval, a question, a discussion, a failed routine, a run's result, a
+// failed run. A setup item belongs to no bot: it is about an engine or a
+// model the owner set up (model facts), and names it as its `subject`: a
+// hand-admitted model whose free price changed, an engine whose permission
+// check failed or could not tell, a model a sign-in refusal blocks. A memory
+// item counts what waits for review; a health item says Hattera's routing
+// spine did not start or keeps failing. These three link to their place in
+// Settings.
 //
 // Read state (seen, later) is the only thing stored about an item. Everything
 // else is read from its source each time, so an item answered elsewhere (the
 // approval resolved in its thread, the question answered, the discussion moved
-// on, the failed routine acknowledged, the price back to free or kept, the
-// check passed or the engine vouched for, the sign-in check through) leaves
-// the list on its own.
+// on, the failed routine acknowledged, the failed run redone, the price back
+// to free or kept, the check passed or the engine vouched for, the sign-in
+// check through, the spine started or working again) leaves the list on its
+// own.
 //
 // Owner-only: `text` (an approval's command, a question, a routine's error, a
 // lead's question to the owner, a lead's recommendation on a request, a
-// permission check's finding), and every setup item whole. A teammate's
-// stream and answer get the kind, bot, place, link and time of bot items for
-// bots they may see, never the text (needsYouForPeer), and no setup item.
+// permission check's finding, a run's result summary or failure), and every
+// setup, memory and health item whole. A teammate's stream and answer get the
+// kind, bot, place, link and time of bot items for bots they may see, never
+// the text (needsYouForPeer), and none of the owner's own items.
 import { z } from "zod";
 import { route } from "./contract.ts";
 import type { EnforcementResult, PoolPriceChange } from "../routing.ts";
 
-/** Bot kinds a source yields today. `closed_by_restart`: a v1 approval whose
- * live request a server restart dropped; it is listed until seen.
- * `lead_review`: an approval the lead reviewed and was unsure about (SV-12);
- * its owner-only text is the lead's recommendation. */
-export const NEEDS_YOU_BOT_KINDS = ["approval", "question", "discussion", "routine_failed", "closed_by_restart", "lead_review"] as const;
+/** Bot kinds. `closed_by_restart`: a v1 approval whose live request a server
+ * restart dropped; it is listed until seen. `lead_review`: an approval the
+ * lead reviewed and was unsure about (SV-12); its owner-only text is the
+ * lead's recommendation. `result`: a run of work out of the owner's sight (a
+ * delegation, not a chat or room turn) ended with its worker's result in
+ * (P2-11); `run_failed`: such a run failed or was interrupted (P2-07) and
+ * nothing redoes it. Both inform, are listed until seen, and carry `run`. */
+export const NEEDS_YOU_BOT_KINDS = ["approval", "question", "discussion", "routine_failed", "closed_by_restart", "lead_review", "result", "run_failed"] as const;
 export type NeedsYouBotKind = (typeof NEEDS_YOU_BOT_KINDS)[number];
 
 /** Setup kinds (model facts), about an engine or a model, not a bot:
@@ -59,6 +67,15 @@ export type NeedsYouSetupKind = (typeof NEEDS_YOU_SETUP_KINDS)[number];
 export const NEEDS_YOU_MEMORY_KINDS = ["memory_review"] as const;
 export type NeedsYouMemoryKind = (typeof NEEDS_YOU_MEMORY_KINDS)[number];
 
+/** Health kinds, about Hattera itself, not a bot or the setup:
+ * - `health`: the routing spine (P2-01) did not start (`not_started`, with
+ *   the reason and the way back in Settings), or a hattera.db read or write
+ *   behind it keeps failing (`failing`). It leaves when the spine starts or
+ *   every failing operation worked again; the same trouble later is a new
+ *   item. */
+export const NEEDS_YOU_HEALTH_KINDS = ["health"] as const;
+export type NeedsYouHealthKind = (typeof NEEDS_YOU_HEALTH_KINDS)[number];
+
 /** Workspace kinds (P2-21), about the owner's code workspaces, not a bot:
  * - `workspace_notice`: an owner notice the outbox delivered (a workspace
  *   missing on disk at boot, the janitor's daily count of workspaces that
@@ -66,7 +83,7 @@ export type NeedsYouMemoryKind = (typeof NEEDS_YOU_MEMORY_KINDS)[number];
 export const NEEDS_YOU_WORKSPACE_KINDS = ["workspace_notice"] as const;
 export type NeedsYouWorkspaceKind = (typeof NEEDS_YOU_WORKSPACE_KINDS)[number];
 
-export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS, ...NEEDS_YOU_MEMORY_KINDS, ...NEEDS_YOU_WORKSPACE_KINDS] as const;
+export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS, ...NEEDS_YOU_MEMORY_KINDS, ...NEEDS_YOU_HEALTH_KINDS, ...NEEDS_YOU_WORKSPACE_KINDS] as const;
 export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number];
 
 export const isNeedsYouSetupKind = (kind: NeedsYouKind): kind is NeedsYouSetupKind =>
@@ -75,16 +92,16 @@ export const isNeedsYouSetupKind = (kind: NeedsYouKind): kind is NeedsYouSetupKi
 export const isNeedsYouMemoryKind = (kind: NeedsYouKind): kind is NeedsYouMemoryKind =>
   (NEEDS_YOU_MEMORY_KINDS as readonly string[]).includes(kind);
 
+export const isNeedsYouHealthKind = (kind: NeedsYouKind): kind is NeedsYouHealthKind =>
+  (NEEDS_YOU_HEALTH_KINDS as readonly string[]).includes(kind);
 export const isNeedsYouWorkspaceKind = (kind: NeedsYouKind): kind is NeedsYouWorkspaceKind =>
   (NEEDS_YOU_WORKSPACE_KINDS as readonly string[]).includes(kind);
 
 /** Kinds that name no bot: the owner's own, never shown to a teammate. */
-export const isNeedsYouOwnerKind = (kind: NeedsYouKind): boolean => isNeedsYouSetupKind(kind) || isNeedsYouMemoryKind(kind) || isNeedsYouWorkspaceKind(kind);
+export const isNeedsYouOwnerKind = (kind: NeedsYouKind): boolean => isNeedsYouSetupKind(kind) || isNeedsYouMemoryKind(kind) || isNeedsYouHealthKind(kind) || isNeedsYouWorkspaceKind(kind);
 
-/** Kinds whose sources wait for phase 2, each added to NEEDS_YOU_KINDS when
- * its source lands in server/needs-you: results ready (P2-11), failed runs
- * (P2-07) and spine health (P2-01). Nothing yields them yet. */
-export type NeedsYouLaterKind = "result" | "run_failed" | "health";
+/** Kinds that only inform and leave the list once seen. */
+export const isNeedsYouSeenOnceKind = (kind: NeedsYouKind): boolean => kind === "closed_by_restart" || kind === "result" || kind === "run_failed" || kind === "workspace_notice";
 
 /** Which side of the app an item shows in: a bot's or room's Personal or
  * Code tag (SV-10). Every bot and room is "both" until that tag exists. */
@@ -132,9 +149,16 @@ export interface NeedsYouBotItem extends NeedsYouItemBase {
    * card sends, so either place settles both. Absent on a restart notice:
    * its request is gone. */
   requestId?: string;
+  /** An `approval` to change a file (SV-06): the tray can answer it with the
+   * other open edits of its turn, "Apply all in this turn" or "Skip all"
+   * (POST /api/threads/:threadId/answer-turn with `turnId`). */
+  edit?: { turnId: string };
   /** `routine_failed`: the routine the tray runs again, and the failed or
    * missed run that answers. */
   routine?: { routineId: string; runId: string };
+  /** `result` and `run_failed`: the run (the runs list in Settings shows it
+   * as `settingsSpot.run`). */
+  run?: { runId: string };
 }
 
 /** The engine or model a setup item is about. */
@@ -165,7 +189,9 @@ export interface NeedsYouSetupItem extends NeedsYouItemBase {
   where: null;
   subject: NeedsYouSubject;
   requestId?: undefined;
+  edit?: undefined;
   routine?: undefined;
+  run?: undefined;
 }
 
 /** Owner-only, whole: about the owner's own memory, never a bot. Its count
@@ -177,7 +203,29 @@ export interface NeedsYouMemoryItem extends NeedsYouItemBase {
   subject?: undefined;
   memory: { count: number };
   requestId?: undefined;
+  edit?: undefined;
   routine?: undefined;
+  run?: undefined;
+}
+
+/** What a health item is about. Only the routing spine reports health today. */
+export interface NeedsYouHealth {
+  component: "spine";
+  status: "not_started" | "failing";
+}
+
+/** Owner-only, whole: about Hattera itself, never a bot. Its owner-only
+ * text is the reason (a failed start) or the last failure's message. */
+export interface NeedsYouHealthItem extends NeedsYouItemBase {
+  kind: NeedsYouHealthKind;
+  botId?: undefined;
+  where: null;
+  subject?: undefined;
+  health: NeedsYouHealth;
+  requestId?: undefined;
+  edit?: undefined;
+  routine?: undefined;
+  run?: undefined;
 }
 
 /** Owner-only, whole: about the owner's workspaces, never a bot. */
@@ -196,10 +244,12 @@ export interface NeedsYouWorkspaceItem extends NeedsYouItemBase {
     message: string;
   };
   requestId?: undefined;
+  edit?: undefined;
   routine?: undefined;
+  run?: undefined;
 }
 
-export type NeedsYouItem = NeedsYouBotItem | NeedsYouSetupItem | NeedsYouMemoryItem | NeedsYouWorkspaceItem;
+export type NeedsYouItem = NeedsYouBotItem | NeedsYouSetupItem | NeedsYouMemoryItem | NeedsYouHealthItem | NeedsYouWorkspaceItem;
 
 /** What a teammate may see of a bot item. */
 export function needsYouForPeer(item: NeedsYouBotItem): NeedsYouBotItem {
@@ -225,7 +275,9 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     botId: z.string(),
     where: z.object({ threadId: z.string(), roomId: z.string().optional() }).nullable(),
     requestId: z.string().optional(),
+    edit: z.object({ turnId: z.string() }).optional(),
     routine: z.object({ routineId: z.string(), runId: z.string() }).optional(),
+    run: z.object({ runId: z.string() }).optional(),
   }),
   z.object({
     ...itemBase,
@@ -247,6 +299,12 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     kind: z.enum(NEEDS_YOU_MEMORY_KINDS),
     where: z.null(),
     memory: z.object({ count: z.number() }),
+  }),
+  z.object({
+    ...itemBase,
+    kind: z.enum(NEEDS_YOU_HEALTH_KINDS),
+    where: z.null(),
+    health: z.object({ component: z.literal("spine"), status: z.enum(["not_started", "failing"]) }),
   }),
   z.object({
     ...itemBase,

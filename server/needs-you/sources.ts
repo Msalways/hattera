@@ -11,6 +11,7 @@
 // Each item names its bot, its place (a bot's thread or a room's thread) and
 // a link the router opens; an item whose conversation the app cannot open is
 // left out, except a routine run, which links to the routines calendar.
+import { isFileEditTool } from "../../shared/approval-mode.ts";
 import { isPersistentQuestionCard } from "../../shared/ask-question.ts";
 import { botPath, roomPath, ROUTINES_PATH } from "../../shared/app-paths.ts";
 import type { NeedsYouBotKind, NeedsYouMode, NeedsYouWhere } from "../../shared/api/needs-you.ts";
@@ -74,6 +75,8 @@ interface OpenCard {
   fromBotId?: string;
   kind: NeedsYouBotKind;
   text?: string;
+  /** The turn of an open file-edit approval (SV-06). */
+  editTurnId?: string;
 }
 
 /** What an open card is, or null for a settled card or one that is not a
@@ -118,6 +121,7 @@ export function createCardSource(deps: {
       fromBotId: message.from?.botId,
       kind,
       text: text(card.questionRequest?.questions[0]?.question ?? card.subtitle),
+      ...(kind === "approval" && message.turnId && isFileEditTool(card.tool) ? { editTurnId: message.turnId } : {}),
     });
     return true;
   };
@@ -141,6 +145,7 @@ export function createCardSource(deps: {
           blocking: card.kind !== "closed_by_restart",
           durable: false,
           ...(card.kind !== "closed_by_restart" ? { requestId: card.requestId } : {}),
+          ...(card.editTurnId ? { edit: { turnId: card.editTurnId } } : {}),
           ...(card.text ? { text: card.text } : {}),
         });
       }

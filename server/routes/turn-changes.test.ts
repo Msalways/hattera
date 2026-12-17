@@ -1,7 +1,7 @@
 // The Changes tab's routes (SV-04) over a real shadow repo: a fixture turn's
-// edit with its diff, Undo that restores and Undo that refuses, and the
+// edit with its diff, Undo and Redo that restore and that refuse, and the
 // retention that lets old turns go.
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -37,13 +37,14 @@ async function fixture(keep?: number) {
   const bot = `changes-bot-${++seq}`;
   const turns = createTurnChanges({ dir: temp("omb-changes-data-"), dropTurn: checkpoints.dropTurn, ...(keep ? { keep } : {}) });
   const undone: string[][] = [];
+  const redone: string[][] = [];
   const routes = [createTurnChangesRoutes({
     folderStatus: (threadId) => threadId === "thread" ? { tracked: true, folder: cwd } : threadId === "private" ? { tracked: false, reason: "no_project_folder" } : null,
     turns,
     diff: (turn, path) => checkpoints.turnFileDiff(turn.botId, turn.cwd, turn, path),
-    check: (turn, paths) => checkpoints.checkTurnFiles(turn.botId, turn.cwd, turn, paths),
-    restore: (turn, path) => checkpoints.restoreTurnFile(turn.botId, turn.cwd, turn, path),
-    logUndo: (_threadId, _turn, paths) => undone.push([...paths]),
+    check: (turn, paths, direction) => checkpoints.checkTurnFiles(turn.botId, turn.cwd, turn, paths, direction),
+    restore: (turn, path, direction) => checkpoints.restoreTurnFile(turn.botId, turn.cwd, turn, path, direction),
+    logUndo: (_threadId, _turn, paths, direction) => (direction === "undo" ? undone : redone).push([...paths]),
   })];
   const auth = { kind: "loopback", scopes: ["admin"] } as unknown as RequestAuth;
   const server = createServer(async (req, res) => {
@@ -65,11 +66,12 @@ async function fixture(keep?: number) {
     return turn;
   };
   const get = async <T>(path: string) => { const r = await fetch(base + path); return { status: r.status, body: await r.json() as T }; };
-  const undo = async (turnId: string, body: unknown = {}) => {
-    const r = await fetch(`${base}/api/threads/thread/changes/${turnId}/undo`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const post = (action: "undo" | "redo") => async (turnId: string, body: unknown = {}) => {
+    const r = await fetch(`${base}/api/threads/thread/changes/${turnId}/${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     return { status: r.status, body: await r.json() as Record<string, unknown> };
   };
-  return { cwd, bot, turns, runTurn, get, undo, undone };
+  const undoneIn = async (turnId: string) => (await get<ChangesResponse>("/api/threads/thread/changes")).body.turns.find((turn) => turn.turnId === turnId)?.undone;
+  return { cwd, bot, turns, runTurn, get, undo: post("undo"), redo: post("redo"), undoneIn, undone, redone };
 }
 
 describe("Changes routes", () => {
@@ -77,6 +79,7 @@ describe("Changes routes", () => {
     expect(requiredScope("GET", "/api/threads/t/changes")).toBe("admin");
     expect(requiredScope("GET", "/api/threads/t/changes/turn/diff")).toBe("admin");
     expect(requiredScope("POST", "/api/threads/t/changes/turn/undo")).toBe("admin");
+    expect(requiredScope("POST", "/api/threads/t/changes/turn/redo")).toBe("admin");
     // the phone's stat too: a guest's or a peer's client session is refused
     expect(requiredScope("GET", "/api/threads/t/changes/stat")).toBe("admin");
   });
@@ -105,7 +108,7 @@ describe("Changes routes", () => {
     writeFileSync(join(f.cwd, "app.ts"), "export const a = 1;\nexport const b = 2;\n");
     await f.runTurn("turn-1", () => writeFileSync(join(f.cwd, "app.ts"), "export const a = 1;\nexport const b = 20;\n"));
     const list = await f.get<ChangesResponse>("/api/threads/thread/changes");
-    expect(list.body).toMatchObject({ tracked: true, folder: f.cwd, turns: [{ turnId: "turn-1", files: [{ path: "app.ts", status: "changed", added: 1, removed: 1, binary: false, undoable: true }] }] });
+    expect(list.body).toMatchObject({ tracked: true, folder: f.cwd, turns: [{ turnId: "turn-1", files: [{ path: "app.ts", status: "changed", added: 1, removed: 1, binary: false, undoable: true }], undone: [] }] });
     const diff = await f.get<FileDiffResponse>("/api/threads/thread/changes/turn-1/diff?path=app.ts");
     expect(diff.status).toBe(200);
     expect(diff.body.diff).toContain("-export const b = 2;\n+export const b = 20;");
@@ -129,11 +132,60 @@ describe("Changes routes", () => {
     });
     expect(await f.undo("turn-1", { path: "a.txt" })).toEqual({ status: 200, body: { restored: ["a.txt"] } });
     expect(readFileSync(join(f.cwd, "a.txt"), "utf8")).toBe("a1\n");
-    // a.txt is no longer what the turn left: the whole turn now refuses.
-    const refused = await f.undo("turn-1");
-    expect(refused).toMatchObject({ status: 409, body: { code: "changed_since", error: "changed since; open in Changes", changed: ["a.txt"] } });
+    expect(await f.undoneIn("turn-1")).toEqual(["a.txt"]);
+    // Undo all takes the files still kept; a.txt is already undone.
+    expect(await f.undo("turn-1")).toEqual({ status: 200, body: { restored: ["b.txt", "c.txt"] } });
+    expect(readFileSync(join(f.cwd, "b.txt"), "utf8")).toBe("b1\n");
+    expect(existsSync(join(f.cwd, "c.txt"))).toBe(false);
+    expect(await f.undoneIn("turn-1")).toEqual(["a.txt", "b.txt", "c.txt"]);
+    expect(f.undone).toEqual([["a.txt"], ["b.txt", "c.txt"]]);
+    // Nothing left to undo: an empty answer, no log line.
+    expect(await f.undo("turn-1")).toEqual({ status: 200, body: { restored: [] } });
+    expect(f.undone).toHaveLength(2);
+  });
+
+  it("redo puts back one file, and the rest of the turn, and log it", async () => {
+    const f = await fixture();
+    writeFileSync(join(f.cwd, "a.txt"), "a1\n");
+    writeFileSync(join(f.cwd, "b.txt"), "b1\n");
+    await f.runTurn("turn-1", () => {
+      writeFileSync(join(f.cwd, "a.txt"), "a2\n");
+      writeFileSync(join(f.cwd, "b.txt"), "b2\n");
+      writeFileSync(join(f.cwd, "c.txt"), "new\n");
+    });
+    expect((await f.undo("turn-1")).status).toBe(200);
+    expect(await f.redo("turn-1", { path: "a.txt" })).toEqual({ status: 200, body: { restored: ["a.txt"] } });
+    expect(readFileSync(join(f.cwd, "a.txt"), "utf8")).toBe("a2\n");
+    expect(await f.undoneIn("turn-1")).toEqual(["b.txt", "c.txt"]);
+    // Redo all takes the files still undone.
+    expect(await f.redo("turn-1")).toEqual({ status: 200, body: { restored: ["b.txt", "c.txt"] } });
     expect(readFileSync(join(f.cwd, "b.txt"), "utf8")).toBe("b2\n");
-    expect(f.undone).toEqual([["a.txt"]]);
+    expect(readFileSync(join(f.cwd, "c.txt"), "utf8")).toBe("new\n");
+    expect(await f.undoneIn("turn-1")).toEqual([]);
+    expect(f.redone).toEqual([["a.txt"], ["b.txt", "c.txt"]]);
+    // Undo, Undo all and Redo all in a row land on the same files each time.
+    expect((await f.undo("turn-1", { path: "b.txt" })).status).toBe(200);
+    expect((await f.undo("turn-1")).body).toEqual({ restored: ["a.txt", "c.txt"] });
+    expect([readFileSync(join(f.cwd, "a.txt"), "utf8"), readFileSync(join(f.cwd, "b.txt"), "utf8"), existsSync(join(f.cwd, "c.txt"))]).toEqual(["a1\n", "b1\n", false]);
+    expect((await f.redo("turn-1")).body).toEqual({ restored: ["a.txt", "b.txt", "c.txt"] });
+    expect([readFileSync(join(f.cwd, "a.txt"), "utf8"), readFileSync(join(f.cwd, "b.txt"), "utf8"), readFileSync(join(f.cwd, "c.txt"), "utf8")]).toEqual(["a2\n", "b2\n", "new\n"]);
+  });
+
+  it("redo refuses a file changed after the undo, and touches nothing", async () => {
+    const f = await fixture();
+    writeFileSync(join(f.cwd, "a.txt"), "before\n");
+    writeFileSync(join(f.cwd, "b.txt"), "before\n");
+    await f.runTurn("turn-1", () => {
+      writeFileSync(join(f.cwd, "a.txt"), "turn\n");
+      writeFileSync(join(f.cwd, "b.txt"), "turn\n");
+    });
+    expect((await f.undo("turn-1")).status).toBe(200);
+    writeFileSync(join(f.cwd, "b.txt"), "person\n");
+    expect(await f.redo("turn-1")).toMatchObject({ status: 409, body: { code: "changed_since", changed: ["b.txt"] } });
+    expect(readFileSync(join(f.cwd, "a.txt"), "utf8")).toBe("before\n");
+    expect(readFileSync(join(f.cwd, "b.txt"), "utf8")).toBe("person\n");
+    expect(await f.undoneIn("turn-1")).toEqual(["a.txt", "b.txt"]);
+    expect(f.redone).toEqual([]);
   });
 
   it("undo refuses a file changed after the turn, and touches nothing", async () => {

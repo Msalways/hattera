@@ -69,3 +69,12 @@ it("bounds model output without losing the latest source correction", async () =
   expect(result).toContain("may be incomplete");
   expect(result).toContain("Cancel deployment");
 });
+
+it("estimates what a fold leaves: the reading before, less what it folded, plus the summary (SV-07)", async () => {
+  const { compactedTokens } = await import("./compaction-summary.ts");
+  const folded = [{ id: "u1", role: "user" as const, text: "x".repeat(40_000) }, { id: "b1", role: "assistant" as const, text: "y".repeat(40_000) }];
+  // 62% of a 200k window before; 20k tokens folded; a 1k-token summary.
+  expect(compactedTokens(124_000, folded, "s".repeat(4_000))).toBe(124_000 - 20_000 + 1_000);
+  // Never below the summary, even when the reading undercounted.
+  expect(compactedTokens(100, folded, "s".repeat(4_000))).toBe(1_000);
+});

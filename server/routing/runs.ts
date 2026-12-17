@@ -10,7 +10,8 @@
 // before its turn is dispatched. The boot reconciler (reconcile.ts, P2-11)
 // decides what happens to runs an earlier boot left unfinished. A run that
 // stops waiting cancels its resume timer (P2-10) in the same transaction,
-// and a run that leaves queued leaves the capacity queue (P2-12).
+// and a run that leaves queued leaves the capacity queue (P2-12). Each write
+// is announced once it commits (UI-06's run frames), in order.
 //
 // A run with a role records the role's definition version it starts with
 // (P2-16, role_definitions), read in the same transaction as the insert, so
@@ -22,7 +23,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { ulid } from "../hdb/ulid.ts";
 import type { ActualModel } from "./actual-model.ts";
 import { createSegmentStore, type SegmentStore } from "./segments.ts";
-import { inTransaction } from "./transaction.ts";
+import { afterCommit, inTransaction } from "./transaction.ts";
 
 // The plan's whole run vocabulary (P2-07, migration 0058). Values no slice
 // produces yet are here so that one table rebuild serves all of phase 2.
@@ -224,6 +225,11 @@ export interface RunStore {
   /** Runs `botId` asked for, and the runs in their trees (list_runs,
    * P2-11), oldest first. */
   askedBy(botId: string, filter?: { rootRunId?: string; status?: RunStatus; since?: number }): Run[];
+  /** Runs with no parent that ended in one of `statuses` at or after
+   * `since`, newest first, each with the first run that redoes it (its
+   * previous_run_id), if any: what Needs you lists as results and failures
+   * (UI-07). Only an ended status is asked for. */
+  endedRoots(statuses: readonly RunStatus[], since: number): Array<{ run: Run; redoneBy: string | null }>;
   /** Runs `work` in one write transaction with the run writes it makes, or
    * inside the caller's: a status change and the timer or record that goes
    * with it land together. */
@@ -368,6 +374,11 @@ export interface RunStoreOptions {
   /** A run changed status or recorded the model it runs on: what runs
    * showed of a model's sign-in may have changed (model-auth.ts). */
   written?(): void;
+  /** A run was created, changed status, recorded its result or its actual
+   * model: the run as that write left it. Called once the write's
+   * transaction commits, in the order of the writes, and never for a write
+   * that was rolled back. */
+  changed?(run: Run): void;
   /** A run moved to a final status. Called inside the transition's
    * transaction, so what it writes (the workspace lease release, P2-18)
    * commits or rolls back with the status; it must not start other work
@@ -391,6 +402,14 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
   function mustGet(id: string): Run {
     const run = get(id);
     if (!run) throw new Error(`There is no run ${id}.`);
+    return run;
+  }
+
+  /** The run as a write left it, announced after that write commits. */
+  function announce(id: string): Run {
+    const run = mustGet(id);
+    const changed = options.changed;
+    if (changed) afterCommit(db, () => changed(run));
     return run;
   }
 
@@ -450,7 +469,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         const row = db.prepare("INSERT INTO run_audience (run_id, principal) VALUES (?, ?)");
         for (const principal of audience) row.run(id, principal);
       }
-      return mustGet(id);
+      return announce(id);
     });
   }
 
@@ -483,7 +502,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       // A run that waited before its first turn (on a lease) starts its
       // initial turn; a run that waited after a turn resumes.
       if (to === "running") segments.begin(run, run.status === "waiting" && segments.list(id).length > 0 ? "resume" : "initial");
-      const moved = mustGet(id);
+      const moved = announce(id);
       if (MOVES[to].length === 0) options.ended?.(moved);
       return moved;
     });
@@ -540,7 +559,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         if (run.status !== "running" && run.status !== "waiting") throw new Error(`Run ${id} is ${run.status}; only a live run records the model it runs on.`);
         db.prepare("UPDATE runs SET actual_model = ?, actual_source = ?, updated_at = ? WHERE id = ?").run(actual.actualModel, actual.actualSource, now(), id);
         segments.noteActual(id, actual);
-        return mustGet(id);
+        return announce(id);
       }));
     },
     transitions(id) {
@@ -624,7 +643,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         const run = mustGet(id);
         if (run.status !== "running") throw new Error(`Run ${id} is ${run.status}; only a running run records its worker's result.`);
         db.prepare("UPDATE runs SET result_json = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(result), now(), id);
-        return mustGet(id);
+        return announce(id);
       });
     },
     askedBy(botId, filter = {}) {
@@ -643,6 +662,15 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         values.push(filter.since);
       }
       return (db.prepare(`SELECT r.* FROM runs r WHERE ${clauses.join(" AND ")} ORDER BY r.created_at, r.id`).all(...values) as unknown as RunRow[]).map(toRun);
+    },
+    endedRoots(statuses, since) {
+      if (!statuses.length) return [];
+      if (statuses.some((status) => UNFINISHED.includes(status))) throw new Error(`Only an ended status is asked for, not ${statuses.join(", ")}.`);
+      const marks = statuses.map(() => "?").join(", ");
+      const rows = db.prepare(`SELECT r.*, (SELECT n.id FROM runs n WHERE n.previous_run_id = r.id ORDER BY n.created_at, n.id LIMIT 1) AS redone_by
+        FROM runs r WHERE r.parent_run_id IS NULL AND r.status IN (${marks}) AND r.updated_at >= ? ORDER BY r.updated_at DESC, r.id DESC`)
+        .all(...statuses, since) as unknown as Array<RunRow & { redone_by: string | null }>;
+      return rows.map((row) => ({ run: toRun(row), redoneBy: row.redone_by }));
     },
     leftByEarlierBoots() {
       const marks = CUT_BY_RESTART.map(() => "?").join(", ");

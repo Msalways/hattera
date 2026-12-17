@@ -9,7 +9,7 @@
 // grants. Questions never come through here: a bot's question always reaches
 // a human.
 
-import { supportsApprovalMode, type ApprovalMode } from "../shared/approval-mode.ts";
+import { isFileEditTool, supportsApprovalMode, type ApprovalMode } from "../shared/approval-mode.ts";
 import { isOutboundTool } from "../shared/outbound.ts";
 import type { ProviderAdapter, RequestOutcome } from "./contracts.ts";
 
@@ -174,10 +174,6 @@ export function autoVerdict(
   return { approve: null, source: "no-grant" };
 }
 
-// File edits are what "Auto-accept edits" accepts. Names are the bare tool
-// names the engines raise (Claude's Edit/Write/MultiEdit/NotebookEdit).
-const FILE_EDIT_TOOLS = new Set(["edit", "write", "multiedit", "notebookedit"]);
-
 export interface LevelChangeVerdict {
   /** Chip text when the new level covers the waiting card, null when it
    * still needs a person. */
@@ -205,7 +201,7 @@ export function levelChangeVerdict(
   const fresh = autoVerdict(mode, tool, context);
   if (fresh.approve) return fresh;
   if (fresh.source === "outbound-guard" || fresh.source === "explicit-approval-block") return fresh;
-  if ((mode === "edits" || mode === "auto") && FILE_EDIT_TOOLS.has(bareToolName(tool))) {
+  if ((mode === "edits" || mode === "auto") && isFileEditTool(tool)) {
     return { approve: `allowed by level change: ${tool}`, source: "level-change" };
   }
   return fresh;

@@ -55,6 +55,22 @@ describe("worktree turn checkpoints (SV-04b)", () => {
     expect(readFileSync(join(path, "README.md"), "utf8")).toBe("fixture\n");
   });
 
+  it("Redo puts back what the turn left, shell edits included, only while the file is what the undo put back", async () => {
+    const { turns, workspace, path } = await setUp();
+    const before = await turns.start(workspace.id);
+    sedInPlace(join(path, "price.ts"), "s/price/price * qty/");
+    writeFileSync(join(path, "new.ts"), "x\n");
+    const kept = await turns.keep(workspace.id, before, "thread-1:turn-redo");
+    for (const file of ["price.ts", "new.ts"]) expect(await turns.restore(workspace.id, kept, file)).toEqual({ status: "restored" });
+    expect([...(await turns.check(workspace.id, kept, ["price.ts", "new.ts"], "redo"))!.values()]).toEqual(["same", "same"]);
+    expect(await turns.restore(workspace.id, kept, "price.ts", "redo")).toEqual({ status: "restored" });
+    expect(await turns.restore(workspace.id, kept, "new.ts", "redo")).toEqual({ status: "restored" });
+    expect(readFileSync(join(path, "price.ts"), "utf8")).toBe("export const total = price * qty;\n");
+    expect(readFileSync(join(path, "new.ts"), "utf8")).toBe("x\n");
+    // Redone already: the file is what the turn left, not what the undo put back.
+    expect(await turns.restore(workspace.id, kept, "price.ts", "redo")).toEqual({ status: "changed" });
+  });
+
   it("a file changed after the turn is refused and left alone; dropping the turn lets its refs go", async () => {
     const { turns, workspace, path, repo } = await setUp();
     const before = await turns.start(workspace.id);

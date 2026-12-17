@@ -90,6 +90,27 @@ describe("server cache", () => {
     expect(cache.read("routing.health").status).toBe("loading");
   });
 
+  it("on a frame asks again for matching keys on screen, never shows an answer the frame made old, and forgets the rest", async () => {
+    const cache = createServerCache();
+    const answers = [deferred<string>(), deferred<string>()];
+    let calls = 0;
+    const load = vi.fn(() => answers[calls++]!.promise);
+    void cache.fetch("routing.runs:unread", vi.fn(async () => "nobody reads this"));
+    await settle();
+    const text = mount(cache, [{ name: "settings", load }]);
+    // a frame lands while the first read is out: its answer is already old
+    cache.invalidate((key) => key.startsWith("routing.runs:") || key === "routing.pool");
+    cache.invalidate((key) => key === "routing.pool");
+    answers[0]!.resolve("pool v1");
+    await settle();
+    expect(text("settings")).toBe("loading");
+    answers[1]!.resolve("pool v2");
+    await settle();
+    expect(text("settings")).toBe("pool v2");
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(cache.read("routing.runs:unread").status).toBe("loading");
+  });
+
   it("keeps the last answer beside a failed refresh", async () => {
     const cache = createServerCache();
     let fail = false;

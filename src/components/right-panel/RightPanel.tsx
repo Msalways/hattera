@@ -10,10 +10,11 @@
 //
 // The frames are CSS breakpoints, not JS: the panel renders once and the
 // stylesheet decides, so there is no flash of the wrong frame on load.
-// UI-60 adds the phone sheet's peek, half and full heights and Details rows
-// as their own pages.
+// UI-60: the phone sheet has peek, half and full heights (drag or tap its
+// handle, arrow keys on it), kept on this device across reloads; Details
+// rows open as their own pages there (DetailsTab).
 import { BookOpen, Info, Monitor, SquareTerminal, X, GitCompareArrows, type LucideIcon } from "lucide-react";
-import { useEffect, useId, useRef, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { Bot } from "@/state/store";
 import { useAppSelector, useStoreActions } from "@/state/app-store";
 import { useCaptionChrome } from "@/components/DesktopCapabilities";
@@ -24,6 +25,7 @@ import { closesOverlayPanel, isPanelToggleShortcut, panelTabsFor, type PanelTab 
 import { useWorkMode } from "@/lib/work-mode";
 import { PHONE_SCREEN, RIGHT_PANEL_INLINE, useMediaQuery } from "@/lib/use-media-query";
 import { useReturnFocusToMessageBox } from "@/lib/message-box-focus";
+import { SHEET_FRACTION, SHEET_TAP_SLOP_PX, draggedSheetPx, nextSheetHeight, readSheetHeight, settleSheetDrag, stepSheetHeight, writeSheetHeight, type SheetHeight } from "@/lib/panel-sheet";
 import type { ChangesState } from "@/state/changes";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
@@ -31,6 +33,7 @@ import type { LocaleKey } from "@/locales";
 import { DetailsTab } from "./DetailsTab";
 import { LibraryTab } from "./LibraryTab";
 import { ChangesTab } from "./ChangesTab";
+import { PhoneTerminal } from "@/components/phone/PhoneTerminal";
 
 const TAB_META: Record<PanelTab, { icon: LucideIcon; label: LocaleKey }> = {
   details: { icon: Info, label: "panel.tab.details" },
@@ -61,8 +64,9 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace, changes, mode
   const workMode = useWorkMode();
   const tabs = panelTabsFor(mode, workMode);
   const tab = tabs.includes(storedTab) ? storedTab : tabs[0]!;
-  // The terminal is desktop-only: on a phone the tab says so instead of
-  // opening a shell (no typing into a computer's shell from a phone).
+  // On a phone the Terminal tab is read-only (UI-61): the commands this
+  // thread's bots ran and the ones waiting for the owner, never a shell
+  // (no typing into a computer's shell from a phone, UI-08).
   const phone = useMediaQuery(PHONE_SCREEN, false);
   const { padClass, dragProps } = useCaptionChrome();
   const { panelWidth, onResizeStart, onResizeMove, onResizeEnd, separatorRef, separatorWidth, onSeparatorKeyDown } = usePanelResize();
@@ -88,6 +92,7 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace, changes, mode
     return () => window.removeEventListener("keydown", onKey);
   }, [overlay, dispatch]);
   useReturnFocusToMessageBox();
+  const sheet = useSheetHeight(close);
   const select = (next: PanelTab) => dispatch({ type: "togglePanel", open: true, tab: next });
 
   // Arrow keys move between tabs (both orientations), Home and End jump.
@@ -108,11 +113,13 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace, changes, mode
       <aside
         data-right-panel
         aria-label={t("panel.aria", { name: bot.name })}
-        style={{ "--panel-width": `${panelWidth}px` } as React.CSSProperties}
+        data-sheet-height={sheet.height}
+        style={{ "--panel-width": `${panelWidth}px`, "--sheet-height": sheet.cssHeight } as React.CSSProperties}
         className={cn(
           "z-40 flex flex-col bg-panel",
           // phone: a bottom sheet
-          "max-md:motion-safe:animate-sheet-in max-md:absolute max-md:inset-x-0 max-md:bottom-0 max-md:h-[88dvh] max-md:rounded-t-2xl max-md:border-t max-md:border-hairline/40 max-md:shadow-2xl",
+          "max-md:motion-safe:animate-sheet-in max-md:absolute max-md:inset-x-0 max-md:bottom-0 max-md:h-(--sheet-height) max-md:rounded-t-2xl max-md:border-t max-md:border-hairline/40 max-md:shadow-2xl",
+          !sheet.dragging && "max-md:motion-safe:transition-[height] max-md:motion-safe:duration-200 max-md:motion-safe:ease-out",
           // tablet: a drawer from the right edge
           "md:motion-safe:animate-panel-in md:max-lg:absolute md:max-lg:inset-y-0 md:max-lg:right-0 md:max-lg:w-[min(440px,92vw)] md:max-lg:border-l md:max-lg:border-hairline/40 md:max-lg:shadow-2xl",
           // laptop and wide: a column beside the chat
@@ -142,9 +149,19 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace, changes, mode
           <span aria-hidden className="absolute inset-y-0 left-0 w-px bg-transparent transition-colors group-hover:bg-accent/50 group-focus-visible:bg-focus group-active:bg-accent/70" />
           <span aria-hidden data-panel-grip className="absolute left-0.5 top-1/2 h-9 w-1 -translate-y-1/2 rounded-full bg-hairline transition-colors group-hover:bg-accent/70 group-focus-visible:bg-focus group-active:bg-accent" />
         </div>
-        {/* The phone sheet's grab handle: a visual cue only until UI-60
-            makes the sheet's height draggable. */}
-        <div aria-hidden className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-hairline md:hidden" />
+        {/* The phone sheet's handle: drag it to peek, half or full (pulled
+            well below peek, the sheet closes), tap it for the next height,
+            or use the arrow keys on it. */}
+        <button
+          type="button"
+          data-sheet-handle
+          aria-label={t("panel.sheet.handle", { height: t(SHEET_LABEL[sheet.height]) })}
+          title={t("panel.sheet.handleHint")}
+          {...sheet.handleProps}
+          className="flex h-6 w-full shrink-0 touch-none items-center justify-center rounded-t-2xl focus-visible:outline-2 focus-visible:outline-focus md:hidden"
+        >
+          <span aria-hidden className="h-1 w-10 rounded-full bg-hairline" />
+        </button>
         <div
           {...dragProps}
           className={cn(
@@ -218,7 +235,7 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace, changes, mode
           ) : tab === "library" ? (
             <LibraryTab key={`library:${bot.id}`} bot={bot} />
           ) : tab === "terminal" ? (
-            phone ? <TerminalDesktopOnly /> : <TerminalTab key={`terminal:${bot.threadId}`} bot={bot} />
+            phone ? <PhoneTerminal key={`terminal:${bot.threadId}`} bot={bot} /> : <TerminalTab key={`terminal:${bot.threadId}`} bot={bot} />
           ) : remoteClient ? (
             <RemoteDesktopPanel key={`computer:${bot.id}`} bot={bot} />
           ) : (
@@ -230,17 +247,73 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace, changes, mode
   );
 }
 
-/** The Terminal tab on a phone-sized screen. The tab stays in the strip, so
- * the tab order, Cmd Shift 5 and a ?panel=terminal link mean the same on
- * every screen; it says why there is no shell here instead of vanishing. */
-function TerminalDesktopOnly() {
-  return (
-    <div data-terminal-desktop-only className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-      <SquareTerminal size={22} aria-hidden className="text-ink-tertiary" />
-      <p className="text-[13.5px] font-medium text-ink">{t("terminal.desktopOnly.title")}</p>
-      <p className="max-w-[34ch] text-[12.5px] text-ink-secondary">{t("terminal.desktopOnly.body")}</p>
-    </div>
-  );
+const SHEET_LABEL: Record<SheetHeight, LocaleKey> = {
+  peek: "panel.sheet.peek",
+  half: "panel.sheet.half",
+  full: "panel.sheet.full",
+};
+
+/** The phone sheet's height: read from this device's preference, changed by
+ * the handle, written back when it settles. While a finger drags, the sheet
+ * follows it in px and snaps to the nearest height on release. */
+function useSheetHeight(close: () => void) {
+  const [height, setHeightState] = useState<SheetHeight>(readSheetHeight);
+  const [dragPx, setDragPx] = useState<number | null>(null);
+  const drag = useRef<{ y: number; moved: boolean } | null>(null);
+  // A drag ends in a click on the same button; that click is not a tap.
+  const swallowClick = useRef(false);
+  const setHeight = (next: SheetHeight) => {
+    setHeightState(next);
+    writeSheetHeight(next);
+  };
+  const viewport = () => (typeof window === "undefined" ? 0 : window.innerHeight);
+  const handleProps = {
+    onPointerDown: (event: PointerEvent<HTMLButtonElement>) => {
+      drag.current = { y: event.clientY, moved: false };
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    },
+    onPointerMove: (event: PointerEvent<HTMLButtonElement>) => {
+      const from = drag.current;
+      if (!from) return;
+      const delta = event.clientY - from.y;
+      if (!from.moved && Math.abs(delta) < SHEET_TAP_SLOP_PX) return;
+      from.moved = true;
+      setDragPx(draggedSheetPx(height, delta, viewport()));
+    },
+    onPointerUp: (event: PointerEvent<HTMLButtonElement>) => {
+      const from = drag.current;
+      drag.current = null;
+      setDragPx(null);
+      if (!from?.moved) return;
+      swallowClick.current = true;
+      const settled = settleSheetDrag(height, event.clientY - from.y, viewport());
+      if (settled === "closed") close();
+      else setHeight(settled);
+    },
+    onPointerCancel: () => {
+      drag.current = null;
+      setDragPx(null);
+    },
+    onClick: () => {
+      if (swallowClick.current) {
+        swallowClick.current = false;
+        return;
+      }
+      setHeight(nextSheetHeight(height));
+    },
+    onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
+      const direction = event.key === "ArrowUp" ? 1 : event.key === "ArrowDown" ? -1 : 0;
+      if (!direction) return;
+      event.preventDefault();
+      setHeight(stepSheetHeight(height, direction));
+    },
+  };
+  return {
+    height,
+    dragging: dragPx !== null,
+    cssHeight: dragPx !== null ? `${dragPx}px` : `${Math.round(SHEET_FRACTION[height] * 100)}dvh`,
+    handleProps,
+  };
 }
 
 /** P1: ⌘\ (Ctrl+\) shows or hides the panel beside the open chat. Mounted

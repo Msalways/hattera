@@ -18,9 +18,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const screens = await import("./lazy-screens");
 const { lazyScreen, preloadScreens } = screens;
 /** Every deferred screen's preload, stubbed so no test fetches a real chunk. */
-const stubPreloads = () => Object.values(screens)
-  .filter((value): value is ReturnType<typeof lazyScreen> => typeof value === "function" && "preload" in value)
-  .map((screen) => vi.spyOn(screen, "preload").mockResolvedValue(() => null));
+// Every screen the module exports, with its preload stubbed. The Terminal tab
+// is fetched when it first opens, never at launch, so it is kept apart.
+const stubPreloads = () => {
+  const all = Object.entries(screens)
+    .filter((entry): entry is [string, ReturnType<typeof lazyScreen>] => typeof entry[1] === "function" && "preload" in entry[1])
+    .map(([name, screen]) => [name, vi.spyOn(screen, "preload").mockResolvedValue(() => null)] as const);
+  return {
+    atLaunch: all.filter(([name]) => name !== "TerminalTab").map(([, preload]) => preload),
+    terminal: all.find(([name]) => name === "TerminalTab")![1],
+  };
+};
 
 let root: Root | null = null;
 function render(element: ReturnType<typeof createElement>) {
@@ -170,12 +178,13 @@ describe("preloadScreens", () => {
       return 7;
     });
     vi.stubGlobal("cancelIdleCallback", cancel);
-    const preloads = stubPreloads();
+    const { atLaunch: preloads, terminal } = stubPreloads();
     expect(preloads.length).toBe(13);
     const stop = preloadScreens();
     for (const preload of preloads) expect(preload).not.toHaveBeenCalled();
     idle!();
     for (const preload of preloads) expect(preload).toHaveBeenCalledTimes(1);
+    expect(terminal).not.toHaveBeenCalled();
     stop();
     expect(cancel).toHaveBeenCalledWith(7);
   });
@@ -183,11 +192,12 @@ describe("preloadScreens", () => {
   it("falls back to a timer where requestIdleCallback is missing", () => {
     vi.useFakeTimers();
     vi.stubGlobal("requestIdleCallback", undefined);
-    const preloads = stubPreloads();
+    const { atLaunch: preloads, terminal } = stubPreloads();
     preloadScreens();
     for (const preload of preloads) expect(preload).not.toHaveBeenCalled();
     vi.runAllTimers();
     for (const preload of preloads) expect(preload).toHaveBeenCalledTimes(1);
+    expect(terminal).not.toHaveBeenCalled();
   });
 
   it("a window opened onto Settings fetches Settings at once, not when idle", async () => {

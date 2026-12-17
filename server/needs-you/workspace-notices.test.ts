@@ -63,13 +63,14 @@ describe("workspace notices in Needs you (P2-21)", () => {
     needsYou.dispose();
   });
 
-  it("keeps the owner's read state, and leaves the list after a week", () => {
+  it("leaves the list once seen, and after a week unseen", () => {
     const { outbox, needsYou, notify } = setUp();
+    notify("janitor:2026-12-16", { topic: "janitor", workspaceId: null, message: "3 workspaces can be removed." });
     notify("janitor:2026-12-17", { topic: "janitor", workspaceId: null, message: "2 workspaces can be removed." });
     outbox.deliverAll();
-    const [item] = needsYou.list();
-    needsYou.setRead([item!.id], "seen");
-    expect(needsYou.list()).toMatchObject([{ id: item!.id, read: "seen" }]);
+    const seen = needsYou.list().find((listed) => "workspace" in listed && listed.workspace.message.startsWith("3"));
+    needsYou.setRead([seen!.id], "seen");
+    expect(needsYou.list().map((listed) => ("workspace" in listed ? listed.workspace.message : null))).toEqual(["2 workspaces can be removed."]);
     clock += (WORKSPACE_NOTICE_DAYS + 1) * 24 * 60 * 60 * 1000;
     notify("janitor:2026-12-25", { topic: "janitor", workspaceId: null, message: "1 workspace can be removed." });
     outbox.deliverAll();

@@ -185,10 +185,32 @@ describe("checking the installed command starts", () => {
     const second = activeEngineBinDir(ctx.base, "fakebin");
     expect(second).not.toBe(first);
     // The old slot goes once the new one verifies: no second copy on disk.
-    expect(existsSync(dirname(first!))).toBe(false);
+    // A version's bin directory is the version directory itself on Windows.
+    expect(existsSync(process.platform === "win32" ? first! : dirname(first!))).toBe(false);
     expect(existsSync(second!)).toBe(true);
     expect(findCliCandidates("fakebin")[0]?.toLowerCase()).toBe(join(second!, process.platform === "win32" ? "fakebin.cmd" : "fakebin").toLowerCase());
     expect(calls()).toHaveLength(2);
+  });
+
+  it("keeps the active version at boot when its bin directory is the version directory (the Windows layout)", () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const slot = join(ctx.base, "tools", "engines", "fakebin");
+    const active = "0b5e3c1a-6f1d-4d8e-9a2b-3c4d5e6f7a8b";
+    const stale = "1c6f4d2b-7a2e-4e9f-8b3c-4d5e6f7a8b9c";
+    mkdirSync(join(slot, active), { recursive: true });
+    writeFileSync(join(slot, active, "fakebin.cmd"), "@echo off\r\n");
+    mkdirSync(join(slot, stale), { recursive: true });
+    writeFileSync(join(slot, "active.json"), JSON.stringify({ version: active }));
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    try {
+      expect(activeEngineBinDir(ctx.base, "fakebin")).toBe(join(slot, active));
+      registerEnginesBinDir(ctx.base);
+      expect(existsSync(join(slot, active, "fakebin.cmd"))).toBe(true);
+      expect(activeEngineBinDir(ctx.base, "fakebin")).toBe(join(slot, active));
+      expect(existsSync(join(slot, stale))).toBe(false);
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
   });
 
   it("gives a useful permission error without dumping npm paths into Settings", async () => {

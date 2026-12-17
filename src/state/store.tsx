@@ -49,12 +49,14 @@ import { useChatErrorClear } from "./chat-error";
 import { createAppStore, fixedSource, StateSourceContext, StoreActionsContext, type StoreActions } from "./app-store";
 import { createGapRefetch } from "./gap-refetch";
 import { createServerCache, ServerCacheContext } from "./server-cache";
+import { ROUTING_HEALTH_KEY, RUNS_KEY_PREFIX } from "./routing-reads";
 import { presenceFromList, withPresence, withToolEvent, withTurnChanges, type PanelFileFocus, type TurnChangesFrame } from "./live-v2";
 import { api, ApiError, ContractError, request } from "@/lib/api";
 import { botRoutes, type MessagePage } from "../../shared/api/bots";
 import { configRoutes } from "../../shared/api/config";
 import { instanceRoutes } from "../../shared/api/instances";
 import { roomRoutes } from "../../shared/api/rooms";
+import { approvalRoutes } from "../../shared/api/approvals";
 import { routineRoutes } from "../../shared/api/routines";
 import { presenceRoutes, type Presence } from "../../shared/api/presence";
 import type { NeedsYouItem } from "../../shared/api/needs-you";
@@ -710,6 +712,9 @@ export type Action =
       /** Local UI recovery hook for voice flows. Never sent to the server. */
       onError?: (message: string) => void;
     }
+  /** "Apply all in this turn" or "Skip all" (SV-06): exactly the open
+   * edit cards of one turn the person saw when they clicked. */
+  | { type: "answerTurn"; threadId: string; turnId: string; behavior: "allow" | "deny"; requestIds: string[] }
   | { type: "newTask"; botId: string; projectId?: string; cwd?: string; onCreated?: () => void; onError?: (message: string) => void }
   /** `whole`: the whole thread, not its newest page (a search hit can be older). */
   | { type: "switchTask"; botId: string; threadId: string; whole?: true }
@@ -1335,6 +1340,7 @@ export function reducer(state: AppState, action: Action): AppState {
       if (action.groupId) return patchGroupCard(state, action.groupId, action.messageId, { dismissed: true });
       return patchCard(state, action.botId, action.messageId, { dismissed: true });
     case "decideRequest":
+    case "answerTurn":
       return state; // the server's request.resolved patch settles the card
     case "botAdded":
       return withMascotMotion({
@@ -3064,6 +3070,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             });
           break;
         }
+        case "answerTurn": {
+          void waitForExecutionSettings(executionBotsBeforeAction, action.threadId)
+            .then(() => request(approvalRoutes.answerTurn, {
+              params: { threadId: action.threadId },
+              body: { turnId: action.turnId, behavior: action.behavior, requestIds: action.requestIds },
+            }))
+            .then((answer) => {
+              // A card the person may not answer says why; a card that was
+              // settled meanwhile needs no word.
+              const refused = answer.skipped.find((skip) => skip.reason === "refused");
+              if (refused?.message) showError(new Error(refused.message));
+            })
+            .catch(showError);
+          break;
+        }
         case "answerCard": {
           const { host, card, inRoom } = cardTarget(action);
           void waitForExecutionSettings(executionBotsBeforeAction, action.threadId)
@@ -3679,12 +3700,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "turn.changes":
           rawDispatch({ type: "turnChanges", frame });
           break;
-        // No view reads these yet: each lands with the resource it names
-        // (runs after P2-07 and P2-11).
         case "run.changed":
+          // The runs list asks again; a burst of frames costs one request.
+          serverCache.invalidate((key) => key.startsWith(`${RUNS_KEY_PREFIX}:`));
+          break;
+        case "health.changed":
+          // The spine's health notice in Settings asks again (owner-only frame).
+          serverCache.invalidate((key) => key === ROUTING_HEALTH_KEY);
+          break;
+        // No view reads these yet: each lands with the resource it names.
         case "thread.changed":
         case "card.changed":
-        case "health.changed":
           break;
         case "sections":
           rawDispatch({ type: "sections", sections: frame.sections });

@@ -10,6 +10,7 @@ import {
   ENFORCEMENT_RESULTS,
   ROOM_THREAD_KINDS,
   RUN_STATUSES,
+  RUN_WAIT_KINDS,
   WRITER_CLASSES,
   OUTPUT_SCHEMAS,
   POOL_RULE_AUTH,
@@ -56,6 +57,7 @@ import {
   type RoutingReportResponse,
   type RunsResponse,
   type RunStatusView,
+  type RunWaitKindView,
   type RunView,
   type ShareFigures,
   type SpineHealthResponse,
@@ -235,7 +237,9 @@ const runView: z.ZodType<RunView> = z.object({
   chosenBy: z.enum(["router-top", "lead-override"]).nullable(),
   routeReason: nullable(z.string()),
   status: runStatus,
+  waitKind: z.enum(RUN_WAIT_KINDS as [RunWaitKindView, ...RunWaitKindView[]]).nullable(),
   failureClass: nullable(z.string()),
+  resultReady: z.boolean(),
   tokens: z.object({ input: z.number(), output: z.number() }).nullable(),
   createdAt: z.number(),
   updatedAt: z.number(),
@@ -247,7 +251,8 @@ const SPINE_OPERATIONS = [
   "session-started", "usage-fields", "owns-thread", "selects-turn", "delegated-run", "run-starting",
   "run-tokens", "run-settle", "handoff-ended", "turn-error", "room-plan", "room-run-start",
   "room-run-end", "running-sessions", "room-run-selection", "room-usage-selection", "lead-turn",
-  "session-model", "session-models-read", "session-model-set", "model-change", "run-tool-call", "process-register", "process-facts", "process-exit", "reconcile-queued",
+  "session-model", "session-models-read", "session-model-set", "session-model-release", "model-change",
+  "run-tool-call", "process-register", "process-facts", "process-exit", "reconcile-queued",
 ] as const satisfies readonly SpineOperation[];
 const spineOperation: z.ZodType<SpineOperation> = z.enum(SPINE_OPERATIONS);
 const spineStart: z.ZodType<SpineStart> = z.discriminatedUnion("state", [

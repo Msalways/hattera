@@ -643,6 +643,18 @@ const useCloudComputer = () => {
     is_error: Boolean(reply.error || reply.result?.isError), content: reply.result?.content ?? reply.error?.message ?? "" }] } });
 };
 
+/** Bytes this process's session has read and said, for the context size it
+ * reports; the system prompt counts from launch, as the real CLI's does. */
+let sessionContextBytes = 0;
+let systemPromptBytes: number | null = null;
+const sessionContextTokens = (): number => {
+  if (systemPromptBytes === null) {
+    const path = argAfter("--append-system-prompt-file");
+    try { systemPromptBytes = path ? statSync(path).size : 0; } catch { systemPromptBytes = 0; }
+  }
+  return Math.ceil((systemPromptBytes + sessionContextBytes) / 4);
+};
+
 const playTurn = (prompt: JsonValue, late = false) => {
   turnRunning = true;
   lateContinuation = late;
@@ -979,7 +991,13 @@ const playTurn = (prompt: JsonValue, late = false) => {
     const context = runHooks("SessionStart", { source: "compact" });
     if (context.trim()) replyParts = [`${context.trim()}\n\n${replyParts[0] ?? ""}`, ...replyParts.slice(1)];
   }
-  const usage = { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 };
+  // What this session's prompt holds, as a real CLI reports it: everything
+  // read and said so far, at about four bytes a token, written to the cache
+  // on this call. It grows turn by turn, so the context meter rises the way
+  // it does on a real engine; the token totals (input and cache reads) stay
+  // the fixed figures other fixtures count on.
+  sessionContextBytes += Buffer.byteLength(promptText(prompt)) + replyParts.reduce((sum, part) => sum + Buffer.byteLength(part), 0);
+  const usage = { input_tokens: 10, cache_read_input_tokens: 2, cache_creation_input_tokens: sessionContextTokens(), output_tokens: 5 };
   // Everything after the scripted calls have settled. A {waitMs} entry pauses
   // the script, so this runs from a timer as well as inline.
   const afterCalls = () => {

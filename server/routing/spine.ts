@@ -214,7 +214,7 @@ export function startRoutingSpine(options: {
     // transaction (P2-18). `leases` is set just below; the boot pass that
     // runs before it is covered by the lease reconcile after it.
     let leases: RunLeases | null = null;
-    const runs = createRunStore(hdb, undefined, { written: noteRoutingFactsChanged, ended: (run) => leases?.runEnded(run) });
+    const runs = createRunStore(hdb, undefined, { written: noteRoutingFactsChanged, changed: noteRunChanged, ended: (run) => leases?.runEnded(run) });
     const processes = createProcessStore(hdb, options.now);
     const timers = createTimerService(hdb, { ...(options.now ? { now: options.now } : {}), ...(options.timerAlarm ? { alarm: options.timerAlarm } : {}) });
     const outbox = createOutbox(hdb, timers, options.now ? { now: options.now } : {});
@@ -646,6 +646,28 @@ export function noteRoutingFactsChanged(): void {
   }
 }
 
+const runListeners = new Set<(run: Run) => void>();
+
+/** Each run write, once it committed and in order (UI-06's run frames): a
+ * run was created, changed status, recorded its result or its actual model.
+ * The run is as that write left it. Writes the boot pass makes before a
+ * listener is added are not replayed; a client reads runs whole when it
+ * connects. */
+export function onRunChanged(listener: (run: Run) => void): () => void {
+  runListeners.add(listener);
+  return () => runListeners.delete(listener);
+}
+
+function noteRunChanged(run: Run): void {
+  for (const listener of runListeners) {
+    try {
+      listener(run);
+    } catch (error) {
+      console.error(`[routing-spine] a run listener failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
+
 let handoffRunEnded: ((run: Run, sourceStopped: boolean) => void) | null = null;
 
 /** 1b-07: the runtime is told of each run a handoff ended without its turn
@@ -751,6 +773,14 @@ export function sessionModelsOf(botId: string, chiefBotIds: readonly string[]): 
  * screen. */
 export function setSessionModel(threadId: string, botId: string, selection: LeadSelection, actor: string): ThreadSelection | null {
   return guarded("must", "session-model-set", `could not save the model of thread ${threadId}`, null, (spine) => spine.sessionModels.setByPerson(threadId, botId, selection, actor));
+}
+
+/** UI-17: "Let routing choose" for one thread: the owner's pin is dropped
+ * and the router picks again at the next turn. False when the thread had no
+ * pin; null while the spine is off. Must: like a switch, a release that
+ * cannot be recorded is refused. */
+export function releaseSessionModel(threadId: string, botId: string, actor: string): boolean | null {
+  return guarded("must", "session-model-release", `could not let routing choose the model of thread ${threadId}`, null, (spine) => spine.sessionModels.releaseToRouter(threadId, botId, actor));
 }
 
 /** The room turn is dispatched: its run, frozen on the plan's selection,

@@ -1,5 +1,5 @@
 // The Changes tab (SV-04): per turn, the files a turn changed in the
-// thread's project folder, each file's diff, and Undo. Read from the
+// thread's project folder, each file's diff, Undo and Redo. Read from the
 // folder's shadow snapshot repo (server/checkpoints.ts), so a change a shell
 // command made is listed when the snapshot saw it; ignored files
 // (dependencies, build output, secrets, media) never are.
@@ -19,6 +19,9 @@ export interface ChangesTurn {
   /** Epoch ms the turn settled. */
   at: number;
   files: TurnFileChange[];
+  /** Files an Undo put back that no Redo has restored since. When it holds
+   * every file, no change of this turn is kept ("Redo all"). */
+  undone: string[];
 }
 
 export interface ChangesResponse {
@@ -51,7 +54,8 @@ export interface ChangesStatResponse {
 }
 
 export interface UndoRequest {
-  /** One file; leave out to undo the whole turn. */
+  /** One file; leave out for the whole turn: Undo takes every file still
+   * kept, Redo every file undone. */
   path?: string;
 }
 
@@ -59,7 +63,11 @@ export interface UndoResponse {
   restored: string[];
 }
 
-const turn: z.ZodType<ChangesTurn> = z.object({ turnId: z.string(), at: z.number(), files: z.array(turnFileChangeSchema) });
+/** Redo puts back what the turn left, file by file, under the same rules. */
+export type RedoRequest = UndoRequest;
+export type RedoResponse = UndoResponse;
+
+const turn: z.ZodType<ChangesTurn> = z.object({ turnId: z.string(), at: z.number(), files: z.array(turnFileChangeSchema), undone: z.array(z.string()) });
 
 export const changesRoutes = {
   list: route()("GET", "/api/threads/:threadId/changes", z.object({
@@ -80,4 +88,5 @@ export const changesRoutes = {
     path: z.string(), diff: z.string(), truncated: z.boolean(), binary: z.boolean(),
   })),
   undo: route<UndoRequest>()("POST", "/api/threads/:threadId/changes/:turnId/undo", z.object({ restored: z.array(z.string()) })),
+  redo: route<RedoRequest>()("POST", "/api/threads/:threadId/changes/:turnId/redo", z.object({ restored: z.array(z.string()) })),
 } as const;

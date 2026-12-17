@@ -533,6 +533,9 @@ export interface RolesPatch {
 export type RunKindView = "delegation" | "room_turn" | "lead_turn" | "migration" | "onboard" | "knowledge" | "integration";
 export type RunStatusView = "queued" | "running" | "waiting" | "suspended" | "paused_by_human" | "succeeded" | "completed_with_held" | "failed" | "cancelled" | "interrupted";
 export const RUN_STATUSES: readonly RunStatusView[] = ["queued", "running", "waiting", "suspended", "paused_by_human", "succeeded", "completed_with_held", "failed", "cancelled", "interrupted"];
+/** What a waiting run waits on (server/routing/runs.ts WaitKind). */
+export type RunWaitKindView = "decision" | "quota" | "budget" | "schedule" | "lease" | "child" | "storage";
+export const RUN_WAIT_KINDS: readonly RunWaitKindView[] = ["decision", "quota", "budget", "schedule", "lease", "child", "storage"];
 export type RunSelectionSource = "lead" | "router_top" | "owner_override" | "bot_default" | "recovery";
 /** Where the actual model came from; `unknown` when the engine did not say,
  * never a copy of the requested one. */
@@ -559,7 +562,11 @@ export interface RunView {
   /** The reason given for the pick, or for the run; null when none was. */
   routeReason: string | null;
   status: RunStatusView;
+  /** Only on a waiting run. */
+  waitKind: RunWaitKindView | null;
   failureClass: string | null;
+  /** The run's worker submitted its result (P2-11), kept on the run. */
+  resultReady: boolean;
   /** Summed from the usage rows booked to the run; null when none were. */
   tokens: { input: number; output: number } | null;
   createdAt: number;
@@ -578,8 +585,8 @@ export type SpineOperation =
   | "session-started" | "usage-fields" | "owns-thread" | "selects-turn" | "delegated-run" | "run-starting"
   | "run-tokens" | "run-settle" | "handoff-ended" | "turn-error" | "room-plan" | "room-run-start"
   | "room-run-end" | "running-sessions" | "room-run-selection" | "room-usage-selection" | "lead-turn"
-  | "session-model" | "session-models-read" | "session-model-set" | "model-change" | "run-tool-call" | "process-register" | "process-facts" | "process-exit"
-  | "reconcile-queued" | "cancel-run" | "cancel-request" | "after-wake";
+  | "session-model" | "session-models-read" | "session-model-set" | "session-model-release" | "model-change"
+  | "run-tool-call" | "process-register" | "process-facts" | "process-exit" | "reconcile-queued" | "cancel-run" | "cancel-request" | "after-wake";
 
 /** Why hattera.db could not be opened (server/hdb/migrate.ts HdbOpenError),
  * or null for any other start failure (an unwritable data folder, say). */
