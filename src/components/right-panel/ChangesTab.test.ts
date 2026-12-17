@@ -57,7 +57,7 @@ describe("Changes tab", () => {
     expect(host.querySelector('[data-changes-file="logo.png"]')!.textContent).toContain("binary");
     await act(() => (row.querySelector("button") as HTMLButtonElement).click());
     await vi.waitFor(async () => { await settle(); expect(host.querySelector("[data-changes-diff]")).not.toBeNull(); });
-    expect(String(network.mock.calls[0]![0])).toBe("/api/threads/t1/changes/turn-2/diff?path=src%2Ftotal.ts");
+    expect(network.mock.calls.map(([url]) => String(url))).toContain("/api/threads/t1/changes/turn-2/diff?path=src%2Ftotal.ts");
     const lines = [...host.querySelectorAll("[data-changes-diff] span")].map((line) => [line.textContent, line.className.includes("bg-success/10") ? "+" : line.className.includes("bg-danger/10") ? "-" : " "]);
     expect(lines).toEqual([["@@ -1 +1 @@", " "], ["-a", "-"], ["+b", "+"]]);
   });

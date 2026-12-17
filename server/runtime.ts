@@ -761,6 +761,7 @@ import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { createProjectRoutes } from "./routes/projects.ts";
 import { createWorkspaceRoutes } from "./routes/workspaces.ts";
 import { createChatWorktreeRoutes } from "./routes/workspaces-chat.ts";
+import { createWorkspaceChangesRoutes } from "./routes/workspace-changes.ts";
 import { ensureChatWorktree } from "./workspaces/chat-worktree.ts";
 import { deliveredNotices } from "./workspaces/notices.ts";
 import { createWorktreeTurns, type WorktreeTurns } from "./workspaces/turn-checkpoints.ts";
@@ -19834,6 +19835,13 @@ ROUTES.push(createChatWorktreeRoutes({
   spine: () => currentRoutingSpine(),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createWorkspaceRoutes({
+  spine: () => currentRoutingSpine(),
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+// UI-40: the Changes tab's branch view of a chat that works in a workspace.
+ROUTES.push(createWorkspaceChangesRoutes({
+  folder: (threadId) => { const project = threadProjectFolder(threadId); return project && typeof project === "object" ? project.folder : null; },
+  workspaceAt: (folder) => workspaceAtFolder(folder),
+  chatOwn: (threadId, workspaceId) => { const bot = store.botByThread(threadId); return Boolean(bot && store.taskByThread(bot.id, threadId)?.workspaceId === workspaceId); },
   spine: () => currentRoutingSpine(),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 /** H-1: what an import's one confirmation reads and changes. */

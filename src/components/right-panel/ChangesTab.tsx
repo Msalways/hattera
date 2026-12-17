@@ -15,9 +15,11 @@ import { useAppSelector } from "@/state/app-store";
 import { changedFileFor, restoreTurn, type ChangesState, type RestoreDirection } from "@/state/changes";
 import { request } from "@/lib/api";
 import { cn } from "@/lib/cn";
+import { initialPageEnd, nextPageEnd } from "@/lib/diff-paging";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { BranchView, useBranchView } from "../changes/BranchView";
 
 const REASONS: Record<NonNullable<ChangesResponse["reason"]>, LocaleKey> = {
   no_project_folder: "changes.reason.noProjectFolder",
@@ -59,9 +61,21 @@ export function lineCommentText(path: string, line: DiffLine, comment: string): 
 
 /** Calm diff lines: a tinted band for added and removed lines, ink text.
  * With `onComment`, each line takes a comment (K5): the plus beside it opens
- * a note, and Add puts the line and the note in the message box. */
+ * a note, and Add puts the line and the note in the message box. A long
+ * diff is drawn a page at a time (S-UI-4, src/lib/diff-paging.ts), with
+ * "Show more" for the rest. */
 export function DiffLines({ diff, onComment }: { diff: string; onComment?: (line: DiffLine, comment: string) => void }) {
-  const lines = numberDiffLines(diff.replace(/\n$/, "").split("\n").filter((line) => !/^(diff --git|index |--- |\+\+\+ |new file mode|deleted file mode)/.test(line)));
+  const lines = useMemo(
+    () => numberDiffLines(diff.replace(/\n$/, "").split("\n").filter((line) => !/^(diff --git|index |--- |\+\+\+ |new file mode|deleted file mode)/.test(line))),
+    [diff],
+  );
+  const [shown, setShown] = useState(() => initialPageEnd(lines));
+  // Another diff in the same place starts at its first page again.
+  const [drawnFor, setDrawnFor] = useState(lines);
+  if (drawnFor !== lines) {
+    setDrawnFor(lines);
+    setShown(initialPageEnd(lines));
+  }
   const [commenting, setCommenting] = useState<number | null>(null);
   const [note, setNote] = useState("");
   const add = (line: DiffLine) => {
@@ -70,9 +84,11 @@ export function DiffLines({ diff, onComment }: { diff: string; onComment?: (line
     setNote("");
     setCommenting(null);
   };
+  const left = lines.length - shown;
   return (
+    <>
     <pre dir="ltr" tabIndex={0} aria-label={t("changes.diffAria")} className="max-h-[50vh] overflow-auto rounded-lg bg-inset py-2 font-mono text-[11.5px] leading-[1.55] text-ink" data-changes-diff>
-      {lines.map((line, index) => (
+      {lines.slice(0, shown).map((line, index) => (
         <Fragment key={index}>
           <span
             className={cn(
@@ -126,6 +142,12 @@ export function DiffLines({ diff, onComment }: { diff: string; onComment?: (line
         </Fragment>
       ))}
     </pre>
+    {left > 0 && (
+      <button type="button" onClick={() => setShown(nextPageEnd(lines, shown))} className={cn(ACTION, "mt-1")} data-diff-more>
+        {t("changes.diffMore", { count: Math.min(left, nextPageEnd(lines, shown) - shown), left })}
+      </button>
+    )}
+    </>
   );
 }
 
@@ -161,6 +183,8 @@ export function ChangesTab({ bot, state, reload }: { bot: Bot; state: ChangesSta
   const [notice, setNotice] = useState<{ tone: "ok" | "problem"; text: string } | null>(null);
   const rows = useRef(new Map<string, HTMLLIElement>());
   const changes = state.status === "ready" ? state.changes : null;
+  // UI-40: the branch view, read again with every reload of the turns.
+  const branch = useBranchView(bot.threadId, changes?.tracked ? changes : null);
 
   // An edit line's View: open that file in the newest turn that changed it.
   const focusAt = focus?.threadId === bot.threadId ? focus.at : null;
@@ -210,7 +234,8 @@ export function ChangesTab({ bot, state, reload }: { bot: Bot; state: ChangesSta
   }
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 pt-3 pb-5" data-changes-tab="tracked">
-      <p className="mb-3 text-[12px] leading-5 text-ink-secondary">{t("changes.about")}</p>
+      <BranchView botId={bot.id} threadId={bot.threadId} state={branch} />
+      <p className="mb-3 text-[12px] leading-5 text-ink-secondary">{t(branch.status === "ready" ? "changes.aboutWorkspace" : "changes.about")}</p>
       {notice && (
         <div role={notice.tone === "ok" ? "status" : "alert"} className={cn("mb-3 rounded-lg px-3 py-2 text-[12px]", notice.tone === "ok" ? "bg-success/10 text-ink" : "bg-warning/10 text-ink")}>
           {notice.text}
