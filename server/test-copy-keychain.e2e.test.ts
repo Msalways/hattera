@@ -32,7 +32,9 @@ describe("a test copy and the macOS keychain", () => {
       expect(usage.body.refreshing).toBe(false);
       return usage.body.providers.find((row: { id: string }) => row.id === "gated");
     }, { timeout: 15_000, interval: 100 });
-    expect(claude).toMatchObject({ driver: "claudeAgent", ok: false, reporting: { status: "sign-in-required" } });
+    // Rows carry the allowance capability id ("claude"), not the driver
+    // kind (planAccountsFromInstances; plan-usage.test.ts maps them the same).
+    expect(claude).toMatchObject({ driver: "claude", ok: false, reporting: { status: "sign-in-required" } });
 
     const awareness = await h.api("GET", "/api/awareness?refresh=1");
     expect(awareness.status).toBe(200);
