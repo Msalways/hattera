@@ -2,6 +2,7 @@
 // PATCH /api/groups/:groupId and POST /api/threads/:threadId/respond.
 import { z } from "zod";
 import { APPROVAL_MODES, type ApprovalMode } from "../approval-mode.ts";
+import type { ShowsIn } from "../shows-in.ts";
 import type { GroupDefaultResponder, RoomMemberApproval, WireGroup } from "../wire.ts";
 import { recordWith, route } from "./contract.ts";
 
@@ -20,6 +21,8 @@ export interface GroupPatchRequest {
   cwd?: string;
   pinnedMessageId?: string | null;
   section?: string | null;
+  /** SV-10, admin only: personal, code, or both (null is both too). */
+  showsIn?: ShowsIn | null;
   resetAudience?: true;
 }
 

@@ -21,9 +21,11 @@ import { RecentConversations } from "./RecentConversations";
 import { draftPreview, useHasDraft } from "@/lib/drafts";
 import { type BotRowProps, useVisibleMessages } from "./botRow";
 import { lastTurnFailure, openBotContextMenu, preview } from "./shared";
+import { nowDoing, presenceRing } from "@/lib/presence-line";
+import { SIDEBAR_INLINE, useMediaQuery } from "@/lib/use-media-query";
 
 export const BotListItem = memo(function BotListItem(props: BotRowProps) {
-  const { bot, selected, deleting, mascotMotion, reveal, pendingQueued, instances, liveCall, density, quiet, query, dispatch, onMenu } = props;
+  const { bot, selected, deleting, mascotMotion, reveal, pendingQueued, instances, liveCall, density, quiet, query, dispatch, onMenu, presence } = props;
   const showThreads = useShowThreads();
   const draftId = `bot:${bot.id}:${bot.threadId}`;
   const draft = useHasDraft(draftId);
@@ -41,6 +43,9 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
   // there is a list (a second thread or a folder) to open
   const hasThreadList = (bot.tasks?.filter((task) => !task.routineRunId).length ?? 1) > 1 || (bot.projects?.length ?? 0) > 0 || Boolean(query);
   const iconOnly = density === "icons";
+  // In the phone drawer a row keeps one button, its menu, which also holds
+  // New thread and New folder: three icons on every row were clutter (G8).
+  const rowShortcuts = useMediaQuery(SIDEBAR_INLINE, true);
   const expanded = showThreads && !iconOnly && threadsOpen && hasThreadList;
   useEffect(() => {
     if (iconOnly) setRenaming(false);
@@ -61,8 +66,8 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
     iconOnly
       ? "justify-center px-1 py-1.5"
       : density === "compact"
-        ? cn(showThreads ? "gap-1.5 py-1" : "gap-2.5 py-1.5", showThreads ? "pl-6 pr-9 group-hover:pr-[5.75rem] group-focus-within:pr-[5.75rem] max-md:pr-[5.75rem] touch:pr-[5.75rem]" : "pl-2 pr-9")
-        : cn(showThreads ? "gap-2 py-2" : "gap-3 py-2", showThreads ? "pl-6 pr-9 group-hover:pr-[5.75rem] group-focus-within:pr-[5.75rem] max-md:pr-[5.75rem] touch:pr-[5.75rem]" : "pl-2.5 pr-9"),
+        ? cn(showThreads ? "gap-1.5 py-1" : "gap-2.5 py-1.5", showThreads && rowShortcuts ? "pl-6 pr-9 group-hover:pr-[5.75rem] group-focus-within:pr-[5.75rem] touch:pr-[5.75rem]" : showThreads ? "pl-6 pr-9" : "pl-2 pr-9")
+        : cn(showThreads ? "gap-2 py-2" : "gap-3 py-2", showThreads && rowShortcuts ? "pl-6 pr-9 group-hover:pr-[5.75rem] group-focus-within:pr-[5.75rem] touch:pr-[5.75rem]" : showThreads ? "pl-6 pr-9" : "pl-2.5 pr-9"),
     // Chief of Staff is called out by the crown on its avatar, not by tinting
     // the whole row — an accent border + fill read as "selected" even when
     // another bot was active. The selected row is one soft raised surface.
@@ -83,6 +88,9 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
   const statusLine = deleting || working || waiting || teammateWait || queued;
   // the last turn failed: a small warning dot, never the error as the preview
   const failure = working || waiting || teammateWait || queued ? null : lastTurnFailure(bot, visible, instances);
+  const ring = presenceRing({ working, waiting, failed: Boolean(failure) });
+  // what the bot is doing right now, from its live presence (SV-03)
+  const now = nowDoing(ring, presence);
   const body = (
     <>
       {/* flex, not inline: an inline wrapper adds a baseline gap under the
@@ -100,24 +108,26 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
           // decorative; working/unread/motion are the real signals).
           animated={working || unread || (mascotMotion?.kind ?? "none") !== "none"}
         />
-        {working && (
-          // presence dot: green while the bot is working, ringed in the row's
-          // ground so it reads on both a photo and the mascot. Also the only
-          // activity signal in icons-only density, where the text is hidden.
+        {ring && (
+          // UI-20 presence ring: green working, amber needs you, red failed,
+          // none idle. The same ring the room header and team map show. It
+          // sits just outside the portrait, so it reads on a photo and on a
+          // mascot alike, and it is the activity signal in icons-only
+          // density, where the line is hidden. No motion: the line moves.
           <span
-            data-testid="working-dot"
+            data-testid="presence-ring"
+            data-ring={ring}
+            {...(ring === "working" ? { "aria-hidden": true } : ring === "needs_you"
+              ? { role: "status", "aria-label": t("sidebar.preview.waiting"), title: t("sidebar.preview.waiting") }
+              : { role: "img", "aria-label": failure ?? undefined, title: failure ?? undefined })}
             className={cn(
-              "absolute -right-0.5 -bottom-0.5 rounded-full border-2 border-panel bg-success",
-              iconOnly ? "size-3" : "size-2.5",
+              "pointer-events-none absolute -inset-[3px] rounded-full border-2",
+              ring === "working" ? "border-success" : ring === "needs_you" ? "border-warning" : "border-danger",
             )}
           />
         )}
-        {waiting && <span data-testid="waiting-dot" role="status" aria-label={t("sidebar.preview.waiting")} title={t("sidebar.preview.waiting")}
-          className={cn("absolute -right-0.5 -bottom-0.5 rounded-full border-2 border-panel bg-warning", iconOnly ? "size-3" : "size-2.5")} />}
         {teammateWait && <span data-testid="teammate-wait-dot" role="status" aria-label={t("sidebar.preview.waitingOnTeammate")} title={t("sidebar.preview.waitingOnTeammate")}
           className={cn("absolute -right-0.5 -bottom-0.5 rounded-full border-2 border-panel bg-accent", iconOnly ? "size-3" : "size-2.5")} />}
-        {failure && <span data-testid="failed-dot" role="img" aria-label={failure} title={failure}
-          className={cn("absolute -right-0.5 -bottom-0.5 rounded-full border-2 border-panel bg-danger", iconOnly ? "size-3" : "size-2.5")} />}
         {!teammateWait && !waiting && !working && queued && <span data-testid="queued-dot" role="status" aria-label={t("task.queued")} title={t("task.queued")}
           className={cn("absolute -right-0.5 -bottom-0.5 rounded-full border-2 border-panel bg-ink-secondary", iconOnly ? "size-3" : "size-2.5")} />}
         {bot.chiefOfStaff && iconOnly && (
@@ -189,7 +199,9 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
             </span>
           ) : (
             <span className="flex min-w-0 items-center gap-1.5 truncate text-[13px] leading-[18px] text-ink-secondary">
-              {working ? (
+              {now ? (
+                <span dir="auto" data-testid="now-doing" role="status" className="truncate">{now}</span>
+              ) : working ? (
                 // the same typing dots as the chat header; sized to the text's
                 // line box so the row does not jump when work starts or ends
                 <span className="flex h-[1.5em] items-center" role="status">
@@ -270,10 +282,10 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
         <span className="pointer-events-none absolute bottom-1.5 right-1.5 size-2 rounded-full border border-panel bg-accent" />
       )}
       {!renaming && !deleting && !iconOnly && <>
-        {showThreads && <button type="button" aria-label={t("task.newShort")} title={t("task.newShort")} onClick={() => { setThreadsOpen(true); dispatch({ type: "newTask", botId: bot.id }); }}
-          className="pointer-events-none absolute right-[3.75rem] top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded text-ink-secondary opacity-0 hover:bg-raised hover:text-ink group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 max-md:pointer-events-auto max-md:opacity-70 touch:pointer-events-auto touch:opacity-70"><Plus size={14} /></button>}
-        {showThreads && <button type="button" aria-label={t("folder.newNamed", { name: bot.name })} title={t("folder.new")} onClick={() => { setThreadsOpen(true); setCreatingProject(true); }}
-          className="pointer-events-none absolute right-8 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded text-ink-secondary opacity-0 hover:bg-raised hover:text-ink group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 max-md:pointer-events-auto max-md:opacity-70 touch:pointer-events-auto touch:opacity-70"><FolderPlus size={14} /></button>}
+        {showThreads && rowShortcuts && <button type="button" aria-label={t("task.newShort")} title={t("task.newShort")} onClick={() => { setThreadsOpen(true); dispatch({ type: "newTask", botId: bot.id }); }}
+          className="pointer-events-none absolute right-[3.75rem] top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded text-ink-secondary opacity-0 hover:bg-raised hover:text-ink group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 touch:pointer-events-auto touch:opacity-70"><Plus size={14} /></button>}
+        {showThreads && rowShortcuts && <button type="button" aria-label={t("folder.newNamed", { name: bot.name })} title={t("folder.new")} onClick={() => { setThreadsOpen(true); setCreatingProject(true); }}
+          className="pointer-events-none absolute right-8 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded text-ink-secondary opacity-0 hover:bg-raised hover:text-ink group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 touch:pointer-events-auto touch:opacity-70"><FolderPlus size={14} /></button>}
         <button type="button" aria-label={t("sidebar.bot.actions", { name: bot.name })} title={t("sidebar.bot.actions", { name: bot.name })} aria-haspopup="menu" onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); onMenu({ botId: bot.id, x: rect.left, y: rect.bottom }); }}
           className="pointer-events-none absolute right-1 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded text-ink-secondary opacity-0 hover:bg-raised hover:text-ink group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 max-md:pointer-events-auto max-md:opacity-70 touch:pointer-events-auto touch:opacity-70"><MoreHorizontal size={15} /></button>
       </>}

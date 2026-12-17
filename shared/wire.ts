@@ -16,6 +16,7 @@ import type { CommandAllowlistCandidate } from "./command-allowlist.ts";
 import type { TurnDigest } from "./digest.ts";
 import type { BotAvatarCrop } from "./bot-avatar.ts";
 import type { MascotBodyId } from "./mascot-bodies.ts";
+import type { WorkMode } from "./shows-in.ts";
 import type { CredentialTargetId } from "./credential-request.ts";
 import type { TeamSetupRequest } from "./team-setup.ts";
 import type { RoutineRequestCardData } from "./routine-request.ts";
@@ -364,6 +365,9 @@ export interface WireBot {
   hidden?: boolean;
   /** Optional labeled divider used to organize this bot in the sidebar. */
   section?: string;
+  /** SV-10: the one side of the Personal / Code switch this bot shows on.
+   * Absent means both (shared/shows-in.ts). */
+  showsIn?: WorkMode;
   /** the one message pinned to the top of this bot's active thread */
   pinnedMessageId?: string;
   /** The coordinator for this bot's sidebar section. */
@@ -818,6 +822,9 @@ export interface WireGroup {
   pinnedMessageId?: string;
   /** sidebar section heading this room is filed under. */
   section?: string;
+  /** SV-10: the one side of the Personal / Code switch this room shows on.
+   * Absent means both (shared/shows-in.ts). */
+  showsIn?: WorkMode;
   /** New user-created rooms start with setup pending. */
   setupCompletedAt?: number | null;
   setupSkippedAt?: number | null;

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAdvancedMode } from "@/lib/interface-mode";
+import { isWorkModeShortcut, toggleWorkMode, useWorkMode } from "@/lib/work-mode";
+import { isLiveCallRunning, liveMedia } from "@/lib/live-call-media";
 import { Loader2, Menu } from "lucide-react";
 import { CLOUD_LINK_SETTINGS, openBot, StoreProvider, useStore } from "@/state/store";
 import { useShowThreads } from "@/lib/thread-preferences";
@@ -37,7 +39,7 @@ import { CloudSetup } from "@/components/CloudSetup";
 import { engineReady } from "@/components/EngineLibrary";
 import { CommandPalette } from "@/components/CommandPalette";
 import { setLocale } from "@/lib/i18n";
-import { shouldOpenKeyboardShortcuts } from "@/lib/keyboard-shortcuts";
+import { isMacPlatform, shouldOpenKeyboardShortcuts } from "@/lib/keyboard-shortcuts";
 import { effectiveLanguage, useLanguageChoice } from "@/lib/language-preference";
 import { botShowsUnread } from "@/lib/bot-unread";
 import { phonePairingSettingsAction, takePhonePairingRequest } from "@/lib/phone-pairing";
@@ -129,6 +131,7 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   const besideBot = Boolean(bot) && !group && state.activeView === "chat";
   const threadChanges = useThreadChanges(besideBot && bot ? bot.threadId : null);
   const panelMode = threadPanelMode(threadChanges.state.status === "ready" ? threadChanges.state.changes : null);
+  const workMode = useWorkMode();
   // A side panel beside the full sidebar leaves the default 1100px window a
   // ~330px chat. Fold the sidebar to its avatar rail for as long as a panel
   // is open and the window is not wide enough for all three.
@@ -178,16 +181,23 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
 
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
+      // UI-21: Cmd Shift M switches Personal / Code, except while a Live
+      // call runs, where the same chord mutes (LiveCallHost).
+      if (isWorkModeShortcut(e, isMacPlatform()) && !isLiveCallRunning(liveMedia().phase)) {
+        e.preventDefault();
+        toggleWorkMode();
+        return;
+      }
       if (isTerminalToggleShortcut(e)) {
         // Ctrl+` (K4): the Terminal tab, in a Code mode chat only.
-        const toggle = terminalToggle(state.computerOpen, state.panelTab, besideBot, panelMode);
+        const toggle = terminalToggle(state.computerOpen, state.panelTab, besideBot, panelMode, workMode);
         if (!toggle) return;
         e.preventDefault();
         dispatch({ type: "togglePanel", ...toggle });
         return;
       }
       const bots = state.bots.filter((b) => !b.hidden);
-      const panelTab = panelTabForShortcut(e, besideBot, panelMode);
+      const panelTab = panelTabForShortcut(e, besideBot, panelMode, workMode);
       if (panelTab) {
         e.preventDefault();
         dispatch({ type: "togglePanel", open: true, tab: panelTab });
@@ -216,7 +226,7 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [state.bots, state.selectedId, state.shortcutsOpen, state.activeView, state.computerOpen, state.panelTab, besideBot, panelMode, bot, group, showThreads, dispatch]);
+  }, [state.bots, state.selectedId, state.shortcutsOpen, state.activeView, state.computerOpen, state.panelTab, besideBot, panelMode, workMode, bot, group, showThreads, dispatch]);
 
   useEffect(() => {
     window.ogb?.setUnreadCount?.(unreadCount);

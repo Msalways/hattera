@@ -143,7 +143,7 @@ describe("bot-first sidebar", () => {
     expect(markup).not.toContain("New thread");
     expect(markup).not.toContain("New folder");
     expect(markup).not.toContain("Expand Atlas threads");
-    expect(markup).toContain('data-testid="waiting-dot"');
+    expect(markup).toContain('data-ring="needs_you"');
     for (const id of ["approval", "working", "queued", "unread"]) expect(markup).toContain(`data-sidebar-activity-row="${id}"`);
     expect(markup).toContain('aria-label="Atlas: Review permission · Waiting for you…"');
     expect(markup).toContain('aria-label="Atlas: Next job · Queued"');

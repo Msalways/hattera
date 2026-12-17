@@ -3,6 +3,7 @@
 // computer control and provisioning.
 import { z } from "zod";
 import type { NewBotDefaults } from "../new-bot-defaults.ts";
+import type { ShowsIn } from "../shows-in.ts";
 import type { ToolScope } from "../tool-scope.ts";
 import type { BotQueuedMessages, ModelSelection, Surface, WireBot, WireGroup, WireMessage, WireTask } from "../wire.ts";
 import { recordWith, route } from "./contract.ts";
@@ -52,6 +53,8 @@ export type BotPatchRequest = Partial<Pick<WireBot,
   /** null clears the explicit list: every enabled MCP server again. */
   mcpServers?: string[] | null;
   section?: string | null;
+  /** SV-10: personal, code, or both (null is both too). */
+  showsIn?: ShowsIn | null;
   pinnedMessageId?: string | null;
   toolScope?: ToolScope | null;
   /** Refuse a model the engine does not list right now. */

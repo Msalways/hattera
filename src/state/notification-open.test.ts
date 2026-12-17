@@ -143,6 +143,8 @@ const unread = (threadId: string) => scoutNow().tasks!.find((task) => task.threa
 
 /** Scout's side job finished; the person clicks the notification. */
 async function followNotification() {
+  // a finished side job is news: a banner only with news on (UI-22)
+  (await import("@/lib/notify-news-preference")).setNotifyNews(true);
   const frame: ServerFrame = { kind: "notify", notification: { kind: "done", botId: "scout", botName: "Scout", threadId: "finished", title: "Scout finished", body: "Side job done." } };
   stream().send(frame, "run:1");
   await settle();

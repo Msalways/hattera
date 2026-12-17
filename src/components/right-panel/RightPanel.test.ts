@@ -2,7 +2,7 @@
 // frame (column, icon strip, drawer, bottom sheet) is CSS by breakpoint.
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BotEditorStore, initialState, type AppState, type Bot, type useStore } from "@/state/store";
 import { isTerminalToggleShortcut, panelTabForShortcut, terminalToggle, threadPanelMode } from "@/lib/right-panel";
 
@@ -24,6 +24,10 @@ vi.mock("@/components/lazy-screens", () => ({
 }));
 
 const { RightPanel } = await import("./RightPanel");
+const { setWorkMode } = await import("@/lib/work-mode");
+
+// These cases are the Code side of the switch (UI-21); Personal has its own below.
+beforeEach(() => setWorkMode("code"));
 
 const bot = { id: "pepper", threadId: "t1", name: "Pepper", messages: [], modelSelection: { instanceId: "x", model: "m" } } as unknown as Bot;
 
@@ -44,6 +48,19 @@ describe("right panel", () => {
     expect(html).toContain('role="tablist"');
     expect(html).toMatch(/aria-selected="true"[^>]*data-panel-tab="details"/);
     expect(html).toContain("details body");
+  });
+
+  it("hides Changes and Terminal in Personal mode, even in a project folder chat, and a URL naming one opens Details (UI-21)", () => {
+    setWorkMode("personal");
+    for (const mode of ["personal", "code"] as const) {
+      const { html } = render({ panelTab: "changes" }, false, mode, true);
+      expect(tabsIn(html)).toEqual(["details", "library", "computer"]);
+      expect(html).toContain("details body");
+    }
+    expect(panelTabForShortcut({ key: "$", code: "Digit4", metaKey: true, ctrlKey: false, altKey: false, shiftKey: true }, true, "code", "personal")).toBeNull();
+    expect(terminalToggle(false, "details", true, "code", "personal")).toBeNull();
+    setWorkMode("code");
+    expect(tabsIn(render({ panelTab: "details" }, false, "code", true).html)).toEqual(["details", "library", "computer", "changes", "terminal"]);
   });
 
   it("shows the tab the store names", () => {

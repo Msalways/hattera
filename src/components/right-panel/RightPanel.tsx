@@ -21,6 +21,7 @@ import { ComputerPanel, RemoteDesktopPanel, TerminalTab } from "@/components/laz
 import { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from "@/components/computer-panel/panel-types";
 import { usePanelResize } from "@/components/computer-panel/usePanelResize";
 import { closesOverlayPanel, isPanelToggleShortcut, panelTabsFor, type PanelTab } from "@/lib/right-panel";
+import { useWorkMode } from "@/lib/work-mode";
 import { PHONE_SCREEN, RIGHT_PANEL_INLINE, useMediaQuery } from "@/lib/use-media-query";
 import { useReturnFocusToMessageBox } from "@/lib/message-box-focus";
 import type { ChangesState } from "@/state/changes";
@@ -56,7 +57,9 @@ export function RightPanel({ bot, remoteClient, onOpenVmWorkspace, changes, mode
 }) {
   const { dispatch } = useStoreActions();
   const storedTab = useAppSelector((state) => state.panelTab);
-  const tabs = panelTabsFor(mode);
+  // UI-21: Personal hides Changes and Terminal; a URL naming one opens Details.
+  const workMode = useWorkMode();
+  const tabs = panelTabsFor(mode, workMode);
   const tab = tabs.includes(storedTab) ? storedTab : tabs[0]!;
   // The terminal is desktop-only: on a phone the tab says so instead of
   // opening a shell (no typing into a computer's shell from a phone).

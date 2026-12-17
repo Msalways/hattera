@@ -69,6 +69,8 @@ class FakeSocket {
 }
 
 const { TerminalTab } = await import("./TerminalTab");
+// The terminal is a Code mode tab (UI-21).
+const { setWorkMode } = await import("@/lib/work-mode");
 
 let root: Root;
 let host: HTMLDivElement;
@@ -77,6 +79,7 @@ const bot = { id: "pepper", threadId: "t1", name: "Pepper", messages: [], modelS
 const settle = async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); }); };
 
 beforeEach(() => {
+  setWorkMode("code");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", network);
   vi.stubGlobal("WebSocket", FakeSocket);

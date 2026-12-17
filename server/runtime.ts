@@ -37,6 +37,7 @@ import { queuedBehindPersonText, settledWaitingChip, UnansweredApprovals } from 
 import { assertRequestTarget, guardedRequestPath, requestConflict, requestNeedsInput, requestSourceForCard } from "./guarded-requests.ts";
 import { botAvatarUrlFromStoredPath } from "../shared/bot-avatar.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
+import { parseShowsInPatch } from "../shared/shows-in.ts";
 import { CLOUD_COMPUTER_BUSY_ERROR } from "../shared/computer-contention.ts";
 import { failedTurnCause, failedTurnTool } from "../shared/failed-turn.ts";
 import { routedModelNoticeName } from "../shared/routed-model-notice.ts";
@@ -5731,6 +5732,12 @@ function updateChannel(groupId: string, value: unknown): GroupRecord {
       else if (trimmed.length > 60) throw Object.assign(new Error("section must be at most 60 characters"), { status: 400 });
       else patch.section = trimmed;
     }
+  }
+  if (body.showsIn !== undefined) {
+    if (existing.dm) throw Object.assign(new Error("direct-message channels follow their bots, not a mode of their own"), { status: 400 });
+    const showsIn = parseShowsInPatch(body.showsIn);
+    if (!showsIn.ok) throw Object.assign(new Error(showsIn.error), { status: 400 });
+    patch.showsIn = showsIn.stored;
   }
   // An admin's explicit "show this room to everyone its current bots allow":
   // the only way a room's floor widens (settleRoomFloor). Admin-only: a
@@ -25172,6 +25179,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       for (const key of ["unread", "cloudBackend", "color", "mascotExpression", "mascotBody", "pinned", "hidden"] as const) {
         if (body[key] !== undefined) patch[key] = body[key];
+      }
+      if (body.showsIn !== undefined) {
+        const showsIn = parseShowsInPatch(body.showsIn);
+        if (!showsIn.ok) return json(res, 400, { error: showsIn.error });
+        patch.showsIn = showsIn.stored;
       }
       const computerSpecified = Object.prototype.hasOwnProperty.call(body, "computer");
       let requestedComputer = existingBot?.computer;

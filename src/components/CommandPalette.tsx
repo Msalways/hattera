@@ -2,7 +2,7 @@
 // /api/search. Self-contained — owns its open state and its global chord,
 // so App.tsx only mounts it.
 import { useEffect, useRef, useState } from "react";
-import { Bot as BotIcon, CalendarDays, Inbox, Keyboard, MessageSquarePlus, MessageSquare, Network, Search, Settings, Users, Zap } from "lucide-react";
+import { ArrowLeftRight, Bot as BotIcon, CalendarDays, Inbox, Keyboard, MessageSquarePlus, MessageSquare, Network, Search, Settings, Users, Zap } from "lucide-react";
 import { openBot, useStore, type Bot, type Group } from "@/state/store";
 import { request } from "@/lib/api";
 import { searchRoutes } from "../../shared/api/search";
@@ -15,12 +15,14 @@ import { useReturnFocusToMessageBox } from "@/lib/message-box-focus";
 import { SearchHitName, SearchHitSnippet } from "./SearchHitParts";
 import { t } from "@/lib/i18n";
 import { paletteActions, type PaletteAction } from "@/lib/palette-actions";
+import { toggleWorkMode, useWorkMode } from "@/lib/work-mode";
 import { openNeedsYouTray } from "./needs-you/NeedsYouTray";
 import { ShortcutHint } from "./ShortcutHint";
 
 const ACTION_ICON: Record<PaletteAction["id"], React.ReactNode> = {
   "new-conversation": <MessageSquarePlus size={16} className="shrink-0 text-ink-secondary" />,
   "new-bot": <BotIcon size={16} className="shrink-0 text-ink-secondary" />,
+  "switch-mode": <ArrowLeftRight size={16} className="shrink-0 text-ink-secondary" />,
   "needs-you": <Inbox size={16} className="shrink-0 text-ink-secondary" />,
   routines: <CalendarDays size={16} className="shrink-0 text-ink-secondary" />,
   "team-map": <Network size={16} className="shrink-0 text-ink-secondary" />,
@@ -45,6 +47,7 @@ export function openCommandPalette() {
 export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean) => void }) {
   const { state, dispatch } = useStore();
   const showThreads = useShowThreads();
+  const workMode = useWorkMode();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [messageHits, setMessageHits] = useState<SearchHit[]>([]);
@@ -118,7 +121,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
   if (!open) return null;
 
   const openBotId = state.activeView === "chat" && state.bots.some((b) => b.id === state.selectedId) ? state.selectedId : null;
-  const actions = paletteActions(q, { botOpen: Boolean(openBotId) });
+  const actions = paletteActions(q, { botOpen: Boolean(openBotId), workMode });
   const bots = rankByName(state.bots.filter((b) => !b.hidden), q);
   const rooms = rankByName(state.groups, q);
   const entries: PaletteEntry[] = [
@@ -145,6 +148,7 @@ export function CommandPalette({ onOpenChange }: { onOpenChange?: (open: boolean
           if (openBotId) dispatch({ type: "newTask", botId: openBotId });
           break;
         case "new-bot": dispatch({ type: "toggleNewBot", open: true }); break;
+        case "switch-mode": toggleWorkMode(); break;
         case "needs-you": openNeedsYouTray(); break;
         case "routines": dispatch({ type: "showRoutines" }); break;
         case "team-map": dispatch({ type: "showTeamMap" }); break;
