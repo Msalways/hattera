@@ -11,8 +11,14 @@
 // in a temporary folder with an empty environment. On macOS it also checks
 // that the spawn-helper is executable and that both Mach-O files carry a
 // valid signature. It starts a real process, so it is for CI runners only.
-import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+//
+// The copy is loaded in a child process (same runtime: process.execPath, with
+// ELECTRON_RUN_AS_NODE inherited) and removed by this one once the child has
+// exited: Windows keeps a loaded native module's files locked until its
+// process ends, so the process that loaded pty.node cannot delete the copy
+// (EPERM on every Windows run).
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
@@ -25,10 +31,25 @@ const target = `${process.platform}-${arch}`;
 const staged = join(root, "dist-native", "pty", target);
 const runtime = process.versions.electron ? `Electron ${process.versions.electron}` : `Node ${process.versions.node}`;
 
-const copy = realpathSync(mkdtempSync(join(tmpdir(), "omb-pty-smoke-")));
-const work = realpathSync(mkdtempSync(join(tmpdir(), "omb-pty-work-")));
-try {
-  cpSync(staged, copy, { recursive: true });
+const [childCopy, childWork] = process.argv.slice(2);
+if (childCopy && childWork) {
+  await smoke(childCopy, childWork);
+} else {
+  const copy = realpathSync(mkdtempSync(join(tmpdir(), "omb-pty-smoke-")));
+  const work = realpathSync(mkdtempSync(join(tmpdir(), "omb-pty-work-")));
+  try {
+    cpSync(staged, copy, { recursive: true });
+    const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), copy, work], { stdio: "inherit", env: process.env });
+    if (child.error) throw child.error;
+    if (child.status !== 0) throw new Error(`the pty smoke exited with ${child.status ?? child.signal}`);
+  } finally {
+    rmSync(copy, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+  for (const folder of [copy, work]) if (existsSync(folder)) throw new Error(`${folder} was not removed`);
+}
+
+async function smoke(copy, work) {
   const require = createRequire(join(copy, "node_modules", "hattera-pty-anchor.js"));
   const resolved = realpathSync(require.resolve("node-pty"));
   if (!resolved.startsWith(copy + sep)) throw new Error(`node-pty resolved outside the staged copy: ${resolved}`);
@@ -64,7 +85,4 @@ try {
   const same = process.platform === "win32" ? cwd.toLowerCase() === work.toLowerCase() : cwd === work;
   if (!same) throw new Error(`the command ran in ${cwd}, not ${work}`);
   console.log(`pty smoke: ${runtime} loaded the staged node-pty (${target}) and ran a command in its folder`);
-} finally {
-  rmSync(copy, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-  rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
