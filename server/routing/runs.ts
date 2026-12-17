@@ -72,6 +72,9 @@ export interface NewRun {
   /** Who asked for the run: the bot and the thread it asked from (P2-10),
    * so the run can report back after a restart. */
   requester?: Requester;
+  /** What the run does when its parent, or its requester's request, is
+   * cancelled (P2-13); `cancel` when not given. */
+  onParentCancel?: OnParentCancel;
 }
 
 /** The bot that asked for a run and the thread it asked from. */
@@ -184,6 +187,19 @@ export interface RunStore {
    * that freed a slot and the thread its turn runs in. The bot may already
    * be set (a run that waited on a named bot), never changed. */
   assign(id: string, place: { botId: string; threadId: string; sessionKey: string }): Run;
+  /** Someone asked to cancel the run (P2-13): when and who, written once. */
+  markCancel(id: string, by: string): Run;
+  /** The run and every run under it by parent: a detached run's tree
+   * becomes its own for reporting (P2-13). */
+  reroot(id: string): void;
+  /** The runs whose parent is `id`, in any status, oldest first. */
+  children(id: string): Run[];
+  /** Unfinished runs `requester` asked for from that thread that have no
+   * parent, oldest first: what stopping that conversation's request reaches
+   * first (P2-13); the runs under them are reached through them. */
+  liveAskedFrom(requester: { botId?: string; threadId: string }): Run[];
+  /** Whether a run has ended (no move leaves its status). */
+  ended(run: Pick<Run, "status">): boolean;
   /** A live run's worker submitted its result (P2-11): kept on the run
    * before the worker is told, so a restart does not lose it. */
   recordResult(id: string, result: unknown): Run;
@@ -382,12 +398,12 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       db.prepare(`INSERT INTO runs (
         id, parent_run_id, root_run_id, previous_run_id, kind, bot_id, role_id, thread_id, session_key,
         principal_id, place_id, requested_json, route_decision_id, selection_source, actual_source,
-        status, boot_id, created_at, updated_at, requester_bot_id, requester_thread_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?, ?, ?)`).run(
+        status, boot_id, created_at, updated_at, requester_bot_id, requester_thread_id, on_parent_cancel
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?, ?, ?, ?)`).run(
         id, parent?.id ?? null, rootRunId, previousRunId, input.kind, input.botId ?? null, input.roleId ?? null,
         input.threadId ?? null, sessionKey, OWNER_PRINCIPAL, HOST_PLACE, JSON.stringify(requested),
         input.routeDecisionId ?? null, input.selectionSource, bootId, at, at,
-        input.requester?.botId ?? null, input.requester ? input.requester.threadId : null,
+        input.requester?.botId ?? null, input.requester ? input.requester.threadId : null, input.onParentCancel ?? "cancel",
       );
       writeTransition(id, null, "queued", input.reason ?? null, at);
       if (audience) {
@@ -521,6 +537,29 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     },
     audience: audienceOf,
     atomic: (work) => inTransaction(db, work),
+    markCancel(id, by) {
+      return inTransaction(db, () => {
+        mustGet(id);
+        db.prepare("UPDATE runs SET cancel_requested_at = ?, cancel_requested_by = ? WHERE id = ? AND cancel_requested_at IS NULL").run(now(), by, id);
+        return mustGet(id);
+      });
+    },
+    reroot(id) {
+      inTransaction(db, () => {
+        db.prepare(`WITH RECURSIVE tree(id) AS (SELECT ? UNION ALL SELECT r.id FROM runs r JOIN tree ON r.parent_run_id = tree.id)
+          UPDATE runs SET root_run_id = ? WHERE id IN (SELECT id FROM tree)`).run(id, id);
+      });
+    },
+    children(id) {
+      return (db.prepare("SELECT * FROM runs WHERE parent_run_id = ? ORDER BY created_at, id").all(id) as unknown as RunRow[]).map(toRun);
+    },
+    liveAskedFrom({ botId, threadId }) {
+      // A run with a parent is reached through it, by its own rule.
+      const rows = db.prepare(`SELECT * FROM runs WHERE requester_thread_id = ? AND (? IS NULL OR requester_bot_id = ?) AND parent_run_id IS NULL AND status IN (${UNFINISHED_SQL}) ORDER BY created_at, id`)
+        .all(threadId, botId ?? null, botId ?? null) as unknown as RunRow[];
+      return rows.map(toRun);
+    },
+    ended: (run) => !UNFINISHED.includes(run.status),
     assign(id, { botId, threadId, sessionKey }) {
       return inTransaction(db, () => {
         const run = mustGet(id);

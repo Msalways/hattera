@@ -468,6 +468,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         reason: { type: "string", description: "One line on why, when you pick other than the top candidate or above the role's default tier; stored with the route." },
         related_run: { type: "string", description: "The run id of another role's run on the same slice (for a verifier, the builder's run), so the role's diversity rule applies." },
         previous_run: { type: "string", description: "The run id of a failed run this one redoes, after you re-split or sharpened its brief. When the worker reported failed, the redo runs one tier above the failed run's, with that failure as its reason. Otherwise a tier above the role's default on its first failure needs a reason saying why a better brief is not enough." },
+        on_parent_cancel: { type: "string", enum: ["cancel", "detach"], description: "What happens to the run when your request is stopped: cancel (the default) stops it too; detach keeps it running on its own. Use detach only for work that must finish either way." },
       },
       required: ["title", "brief"],
     },

@@ -630,4 +630,28 @@ posixOnly("delegate to a role (P1-15)", () => {
     release(freeHolders[1]!);
     release(filling[1]!.threadId);
   }, 120_000);
+
+  it("the owner's Stop on the lead's conversation cancels the runs it delegated, except one delegated with detach (P2-13)", async () => {
+    const gatedDefault = (await pool()).entries.find((entry) => entry.instanceId === "gated")!.model;
+    const held = { selection: { instance_id: "gated", model: gatedDefault }, reason: "the fixture engine that holds a run open" };
+    const lead = await createBot("Lead stop", "gated", gatedDefault);
+    const worker = await createBot("Worker stop", "gated", gatedDefault);
+    await holdLead(lead, "Two slices, one must finish either way.");
+    const stopped = idsIn((await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title: "Stops", brief: brief("Build it."), ...held })).text);
+    const kept = idsIn((await proxyCall(lead.threadId, "delegate", { bot_id: worker.id, title: "Keeps", brief: brief("Build it anyway."), on_parent_cancel: "detach", ...held })).text);
+    release(lead.threadId);
+    await expect.poll(async () => Promise.all([stopped.threadId, kept.threadId].map(async (threadId) => (await taskOf(worker.id, threadId))?.busy)), { timeout: 20_000 }).toEqual([true, true]);
+
+    // The owner stops the lead's conversation.
+    await expect.poll(async () => Boolean((await botState(lead.id))?.busy), { timeout: 15_000 }).toBe(false);
+    expect((await api("POST", `/api/bots/${lead.id}/interrupt`, { threadId: lead.threadId })).status).toBe(200);
+    await expect.poll(() => runById(stopped.runId).status, { timeout: 20_000 }).toBe("cancelled");
+    await expect.poll(async () => (await taskOf(worker.id, stopped.threadId))?.busy, { timeout: 20_000 }).toBe(false);
+    expect(runById(kept.runId).status).toBe("running");
+    // The lead's conversation says once what was stopped.
+    await expect.poll(async () => (await messages(lead.threadId)).filter((message) => String(message.tool?.name ?? "").includes(`Stopped run ${stopped.runId}`)).length, { timeout: 20_000 }).toBe(1);
+    release(kept.threadId);
+    await expect.poll(() => runById(kept.runId).status, { timeout: 20_000 }).not.toBe("running");
+    expect(runById(kept.runId).status).not.toBe("cancelled");
+  }, 120_000);
 });

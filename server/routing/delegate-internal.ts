@@ -264,6 +264,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const runFields = {
       requested: selection, selectionSource: routed.value.source, audience, ...(roleId ? { roleId } : {}), ...(request.reason ? { reason: request.reason } : {}),
       request, ...(redo?.value ? { previousRunId: redo.value.run.id } : {}), requester: { botId: from.id, threadId: fromThreadId },
+      ...(request.onParentCancel ? { onParentCancel: request.onParentCancel } : {}),
     };
     if (waitOn) {
       const queueTarget = waitOn;

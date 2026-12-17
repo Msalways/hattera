@@ -46,6 +46,8 @@ const CLASSIFIED: Record<string, "must" | "may"> = {
   "process-facts": "may",
   "process-exit": "may",
   "reconcile-queued": "may",
+  "cancel-run": "must",
+  "cancel-request": "may",
 };
 
 afterEach(() => {

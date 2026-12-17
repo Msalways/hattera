@@ -16,6 +16,7 @@ import { createOutbox, type Outbox } from "./outbox.ts";
 import { createRunQueue, type RunQueue } from "./queue.ts";
 import { BACKUP_KINDS, BACKUP_PERIOD_MS, nextBackupDue, pruneBackups, takeScheduledBackup, type BackupKind } from "../hdb/backup.ts";
 import { endOrphanQueued, reconcile, wakeKey, type ReconcileReport } from "./reconcile.ts";
+import { cancelRequestedFrom, cancelRun, type CancelReport } from "./cancel.ts";
 import { createEnforcementStore, type EnforcementStore } from "./enforcement.ts";
 import { createAuthCheckStore, type AuthCheckStore } from "./auth-check-store.ts";
 import { createModelChangeLedger, type ModelChangeLedger, type V1ModelState } from "./model-changes.ts";
@@ -311,6 +312,28 @@ export async function startSpineTimers(): Promise<void> {
 export function endQueuedWithoutHandoff(hasHandoff: (run: Run) => boolean): Run[] {
   return guarded("may", "reconcile-queued", "could not end the queued runs a restart left without a handoff", [],
     (spine) => endOrphanQueued({ db: spine.hdb.db, runs: spine.runs, outbox: spine.outbox }, spine.boot.reconciled.kept, hasHandoff));
+}
+
+/** The cancel cascade's stores, and the runtime's stop of a cancelled run's
+ * live session and unstarted handoff (P2-13). */
+function cancelDeps(spine: RoutingSpine, stopLive: (run: Run) => void) {
+  return { runs: spine.runs, outbox: spine.outbox, timers: spine.timers, processes: spine.processes, stopLive };
+}
+
+/** The owner cancels a run (the run cancel route): it and the runs under it
+ * stop (P2-13). Must: the owner asked for exactly this, so a cancel that
+ * cannot be written fails, and says so. Null while the spine is off. */
+export function cancelSpineRun(runId: string, by: string, reason: string, stopLive: (run: Run) => void): CancelReport | null {
+  return guarded("must", "cancel-run", `could not cancel run ${runId}`, null, (spine) => cancelRun(cancelDeps(spine, stopLive), runId, by, reason));
+}
+
+/** The owner stopped a conversation (thread or room thread stop): the runs
+ * its lead asked for from there stop by their own rule (P2-13). May: the
+ * conversation's own stop has happened and must not be undone by a store
+ * error; delegated work left running is recorded in the spine's health. */
+export function cancelSpineRequest(requester: { botId?: string; threadId: string }, by: string, reason: string, stopLive: (run: Run) => void): CancelReport | null {
+  return guarded("may", "cancel-request", `could not stop the runs asked for from thread ${requester.threadId}`, null,
+    (spine) => cancelRequestedFrom(cancelDeps(spine, stopLive), requester, by, reason));
 }
 
 /** spawnCli's recorder while the spine runs. May: a child that could not be

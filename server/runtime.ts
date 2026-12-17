@@ -320,7 +320,7 @@ import { promptWithReply, transcriptText } from "./replies.ts";
 import { parseDataContext, type DataContext } from "./data-context.ts";
 import { promptWithDataContext } from "../shared/data-context.ts";
 import { admit, DRAIN_COALESCE_MAX_ITEMS } from "./admission.ts";
-import { _loadPending, buildDelegationFailurePrompt, buildDelegationRevivalPrompt, DELEGATION_TTL_MS, DelegationWakeBudget, discardDelegations, drainDelegations, expireStaleDelegations, findDelegationReceipt, pendingDelegationInfo, pendingDelegationSnapshot, pendingThreads, queueDelegation, recordDelegationReceipt, releaseDelegationsWaitingOn, summarizeDelegatedActivity, type DelegationReceipt, type DelegationRunner, type QueueResult } from "./delegations.ts";
+import { _loadPending, buildDelegationFailurePrompt, cancelQueuedHandoffsInto, buildDelegationRevivalPrompt, DELEGATION_TTL_MS, DelegationWakeBudget, discardDelegations, drainDelegations, expireStaleDelegations, findDelegationReceipt, pendingDelegationInfo, pendingDelegationSnapshot, pendingThreads, queueDelegation, recordDelegationReceipt, releaseDelegationsWaitingOn, summarizeDelegatedActivity, type DelegationReceipt, type DelegationRunner, type QueueResult } from "./delegations.ts";
 import {
   cancelSteeredMessage,
   drainSteeredMessages,
@@ -575,7 +575,7 @@ import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
   currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
-  spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, type RoutingSpine,
+  spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, type RoutingSpine,
   endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText,
   chooseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute,
 } from "./routing/spine.ts";
@@ -11053,6 +11053,7 @@ const requesterWakeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("ended"), runId: z.string(), threadId: z.string(), watch: delegationWatchSchema, ok: z.boolean(), reply: z.string(), failure: z.string() }),
   z.object({ kind: z.literal("interrupted"), runId: z.string(), threadId: z.string().nullable(), reason: z.enum(["crash", "upgrade", "restored", "computer_lost", "place_changed", "workspace_missing"]) }),
   z.object({ kind: z.literal("not_started"), runId: z.string(), why: z.string() }),
+  z.object({ kind: z.literal("cancelled"), runId: z.string().nullable(), threadId: z.string().nullable(), stopped: z.array(z.string()), by: z.string(), reason: z.string(), wake: z.boolean() }),
 ]);
 
 /** The watch a run's own record gives: its worker, and the lead and thread
@@ -11077,6 +11078,10 @@ function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
   }
   if (wake.kind === "not_started") {
     reportUnstartedRun(spine, wake.runId, wake.why);
+    return;
+  }
+  if (wake.kind === "cancelled") {
+    reportCancelledRuns(row.target, wake);
     return;
   }
   const run = spine.runs.get(wake.runId);
@@ -11641,6 +11646,59 @@ function reportUnstartedRun(spine: RoutingSpine, runId: string, why: string): vo
   store.appendMessage(leadThreadId, { role: "bot", kind: "activity", tool: failedTurnTool(text) });
   markTaskContextExternallyUpdated(lead, leadThreadId);
   wakeDelegationSource(lead, leadThreadId, name, text);
+}
+
+// ── The cancel cascade (P2-13, routing/cancel.ts) ───────────────────────
+
+/** What is live of a cancelled run outside hattera.db stops: its result is
+ * no longer awaited (no announcement, no wake: the requester is told once
+ * by the cancel), a handoff into its thread that has not started never
+ * starts, and its engine turn is interrupted. */
+function stopCancelledRun(run: Run): void {
+  if (!run.threadId || !run.botId) return;
+  const threadId = run.threadId;
+  const watched = delegationWatch.get(threadId);
+  if (watched) {
+    delegationWatch.delete(threadId);
+    if (watched.taskId && watched.sourceThreadId) {
+      recordDelegationReceipt({ id: watched.taskId, sourceThreadId: watched.sourceThreadId, toBotId: watched.toBotId, toBotName: watched.toBotName ?? watched.toBotId,
+        status: "cancelled", result: `Run ${run.id} was cancelled.` }, true);
+    }
+  }
+  cancelQueuedHandoffsInto(commsBus, threadId, `run ${run.id} was cancelled`);
+  if (!store.taskByThread(run.botId, threadId)) return;
+  void interruptDirectThread(run.botId, threadId, { reason: `Run ${run.id} was cancelled with the request it belongs to.` })
+    .catch((error) => console.error(`[routing-spine] could not stop the turn of cancelled run ${run.id}: ${error instanceof Error ? error.message : String(error)}`));
+}
+
+/** The owner stopped a conversation: the delegated runs its lead asked for
+ * from there stop too, unless they were delegated with detach (P2-13).
+ * v1 delegation tools keep today's rule. */
+function cancelRunsRequestedFrom(threadId: string, botId?: string): void {
+  const report = cancelSpineRequest({ ...(botId ? { botId } : {}), threadId }, "owner", "the owner stopped the conversation that asked for it", stopCancelledRun);
+  if (report?.noticeId) currentRoutingSpine()?.outbox.deliver(report.noticeId);
+}
+
+/** The cancel's one notice to the requester (P2-13): what was stopped, in
+ * the conversation that asked for it; the requester is woken only when a
+ * run was cancelled on its own, not when its own conversation was stopped. */
+function reportCancelledRuns(leadId: string, wake: { runId: string | null; threadId: string | null; stopped: string[]; reason: string; wake: boolean }): void {
+  const lead = store.bot(leadId);
+  const threadId = wake.threadId;
+  if (!lead || !threadId) return;
+  const runs = wake.stopped.length === 1 ? `run ${wake.stopped[0]}` : `${wake.stopped.length} runs (${wake.stopped.join(", ")})`;
+  const text = wake.runId ? `Cancelled run ${wake.runId}${wake.stopped.length > 1 ? `, and with it ${wake.stopped.length - 1} more` : ""}: ${wake.reason}` : `Stopped ${runs} delegated from here: ${wake.reason}`;
+  const room = store.groupByThread(threadId);
+  if (room) {
+    store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: text, ok: false } });
+    store.patchGroup(room.id, { unread: true });
+    if (wake.wake) wakeRoomThreadLead(room, threadId, lead.name, text);
+    return;
+  }
+  if (!store.taskByThread(lead.id, threadId)) return;
+  store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: text, ok: false } });
+  markTaskContextExternallyUpdated(lead, threadId);
+  if (wake.wake) wakeDelegationSource(lead, threadId, "a cancelled run", text);
 }
 
 bus.subscribe((event: RuntimeEvent) => {
@@ -19191,7 +19249,10 @@ INTERNAL_ROUTES.push(createKnowledgeToolsRoutes({ tools: () => (knowledgeTools &
 INTERNAL_ROUTES.push(createChiefThreadControlRoutes({
   store, roomHandoffs, threadBusy,
   interruptDirectThread: (botId, threadId, options) => interruptDirectThread(botId, threadId, options),
-  stoppedByPerson: (threadId) => handoffs.stoppedByPerson(threadId),
+  stoppedByPerson: (threadId) => {
+    handoffs.stoppedByPerson(threadId);
+    cancelRunsRequestedFrom(threadId);
+  },
 }));
 // The usage ledger (JSON and CSV). Admin scope stays in server/request-auth.ts.
 const accountUsage = new AccountUsageCollector({ instance: (id) => registry.get(id),
@@ -19656,7 +19717,12 @@ const delegateInternal = createDelegateInternal({
   queueChanged: () => scheduleRunQueueDrain(),
 });
 ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range),
-  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
+  cancel: (runId) => {
+    const report = cancelSpineRun(runId, "owner", "the owner cancelled it", stopCancelledRun);
+    if (report?.noticeId) currentRoutingSpine()?.outbox.deliver(report.noticeId);
+    return report;
+  } }));
 ROUTES.push(createRoutingHealthRoutes({ health: spineHealthIfOn,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 // Knowledge (features.knowledge, K-01/K-02): the v1 memory import reads
@@ -24839,6 +24905,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // otherwise one queued task could begin while Stop awaits interruption
       // of the task ahead of it.
       for (const { threadId } of interruptTargets) cancelGroupTurnOperations(group.id, threadId);
+      // The runs the room's lead delegated from a stopped thread stop too
+      // (P2-13; a room-level Stop reaches every thread of the room).
+      for (const threadId of body.threadId !== undefined ? [body.threadId] : roomThreadIds(group)) cancelRunsRequestedFrom(threadId);
       // Stop drops a lead wake held for the thread (all of the room's
       // threads for a room-level Stop).
       for (const threadId of body.threadId !== undefined ? [body.threadId] : roomThreadIds(group)) dropRoomLeadWakes(threadId);
@@ -26371,6 +26440,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // this body cannot bind to a later setup claim with a null provider id.
       owner.stopped = true;
       handoffs.stoppedByPerson(threadId);
+      cancelRunsRequestedFrom(threadId, m[1]);
       await interruptDirectThread(m[1], threadId);
       return json(res, 200, { ok: true, outcome: "stopped" });
     }
@@ -26917,6 +26987,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         if (routine?.threadId === expectedThreadId) await routines!.cancelRun(routine.id);
         else {
           handoffs.stoppedByPerson(expectedThreadId);
+          cancelRunsRequestedFrom(expectedThreadId, bot.id);
           await interruptDirectThread(bot.id, expectedThreadId);
         }
         return json(res, 200, { ok: true });
@@ -26966,6 +27037,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return json(res, 409, { error: "the bot switched tasks before it could be interrupted" });
       }
       handoffs.stoppedByPerson(expectedThreadId ?? bot.threadId);
+      cancelRunsRequestedFrom(expectedThreadId ?? bot.threadId, bot.id);
       await interruptDirectThread(bot.id, expectedThreadId ?? bot.threadId);
       return json(res, 200, { ok: true });
     }

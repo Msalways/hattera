@@ -72,6 +72,11 @@ export interface ProcessStore {
   get(id: string): ProcessRow | null;
   /** Live rows of a run (P2-13 stops a run's processes). */
   liveForRun(runId: string): ProcessRow[];
+  /** Stops a cancelled run's processes (P2-13): each live process this boot
+   * spawned for the run gets SIGTERM (its group; Windows ends its tree),
+   * then SIGKILL after the grace if it has not exited. Returns the rows
+   * signalled. */
+  stopRun(runId: string, options?: { graceMs?: number }): { stopped: ProcessRow[]; done: Promise<void> };
   /** The boot pass: stop earlier boots' orphans. */
   sweep(options?: { graceMs?: number }): SweepReport;
 }
@@ -146,6 +151,23 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
     get,
     liveForRun(runId) {
       return (db.prepare("SELECT * FROM run_processes WHERE run_id = ? AND state = 'live' ORDER BY started_at, id").all(runId) as unknown as Row[]).map(toProcess);
+    },
+    stopRun(runId, { graceMs = ORPHAN_GRACE_MS } = {}) {
+      // Only this boot's children: an earlier boot's are the sweep's, which
+      // checks start time and executable before it signals.
+      const rows = (db.prepare("SELECT * FROM run_processes WHERE run_id = ? AND state = 'live' AND boot_id = ? ORDER BY started_at, id").all(runId, bootId) as unknown as Row[])
+        .map(toProcess).filter(signalable);
+      for (const row of rows) control.signal(row, "SIGTERM");
+      const done = !rows.length ? Promise.resolve() : new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          // A process that exited in the grace period has its row ended; its
+          // pid may already belong to another process.
+          for (const row of rows) if (get(row.id)?.state === "live") control.signal(row, "SIGKILL");
+          resolve();
+        }, graceMs);
+        timer.unref?.();
+      });
+      return { stopped: rows, done };
     },
     sweep({ graceMs = ORPHAN_GRACE_MS } = {}) {
       const rows = (db.prepare("SELECT * FROM run_processes WHERE state = 'live' AND boot_id != ? ORDER BY started_at, id").all(bootId) as unknown as Row[]).map(toProcess);
