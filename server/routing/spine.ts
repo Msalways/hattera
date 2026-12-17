@@ -10,8 +10,8 @@ import type { PlanUsageReport } from "../plan-usage.ts";
 import { actualModelOf, type ActualModel, type SessionStartedModel } from "./actual-model.ts";
 import { createDelegations, type Delegations, type EngineSignedOut, type Settled, type WorkerOutcome } from "./delegate.ts";
 import { createRoomDiscussions, type RoomDiscussions } from "./discussions.ts";
-import { createRunWaiter, type RunWaiter } from "./failures.ts";
-import { createLeadTurns, type LeadTurn, type LeadTurns } from "./lead.ts";
+import { createLeadTurns, LEAD_TURN_SCOPE_ID, type LeadTurn, type LeadTurns } from "./lead.ts";
+import { createTimerService, type Alarm, type TimerService } from "./timers.ts";
 import { createEnforcementStore, type EnforcementStore } from "./enforcement.ts";
 import { createAuthCheckStore, type AuthCheckStore } from "./auth-check-store.ts";
 import { createModelChangeLedger, type ModelChangeLedger, type V1ModelState } from "./model-changes.ts";
@@ -45,11 +45,15 @@ export interface UsageRunFields extends ActualModel {
 /** What the boot pass did, in the order it did it. */
 export interface BootReport {
   /** The steps in order: the sweep comes before anything that resumes
-   * work (P2-09); the reconciler (P2-11) and timers (P2-10) go after it. */
-  order: readonly ("orphan-sweep" | "cut-turns" | "interrupt-stale")[];
+   * work (P2-09); the reconciler (P2-11) goes after it, and timers fire
+   * only once the sweep is done (startSpineTimers, P2-10). */
+  order: readonly ("orphan-sweep" | "cut-turns" | "waiting-runs" | "interrupt-stale")[];
   sweep: SweepReport;
   /** Turns an earlier boot left running. */
   cutTurns: Segment[];
+  /** Waiting runs whose resume timer fired before the restart without
+   * resuming them: their timer is set again, due now (P2-10). */
+  resumesRearmed: Run[];
   interrupted: Run[];
 }
 
@@ -68,8 +72,11 @@ export interface RoutingSpine {
    * read from `roles` at each call. */
   readonly headroom: QuotaHeadroom;
   readonly modelChanges: ModelChangeLedger;
-  /** Delegated runs parked on quota, resumed at their reset (P1-16). */
-  readonly waiter: RunWaiter;
+  /** Durable timers (P2-10): delegated runs parked on quota resume at their
+   * reset through `run_resume` timers (P1-16), and the lead moves back to
+   * its own model through `lead_switch_back`. The runtime registers the
+   * handlers; startSpineTimers fires them, after the boot sweep. */
+  readonly timers: TimerService;
   /** The lead's turns on its constant selection or its backups (P1-17). */
   readonly leadTurns: LeadTurns;
   /** Group turns on a per-run selection, and the owner's per-thread
@@ -135,6 +142,8 @@ export function startRoutingSpine(options: {
   now?: () => number;
   /** SIGTERM to SIGKILL grace for an orphan the boot pass stops. */
   orphanGraceMs?: number;
+  /** The timers' alarm; tests pass a test clock. */
+  timerAlarm?: Alarm;
 }): RoutingSpine {
   if (current) throw new Error("The routing spine is already started.");
   // A start that throws is recorded for the owner (A3): the health route
@@ -150,7 +159,8 @@ export function startRoutingSpine(options: {
   try {
     const runs = createRunStore(hdb, undefined, { written: noteRoutingFactsChanged });
     const processes = createProcessStore(hdb, options.now);
-    const boot = bootPass(runs, processes, options.orphanGraceMs);
+    const timers = createTimerService(hdb, { ...(options.now ? { now: options.now } : {}), ...(options.timerAlarm ? { alarm: options.timerAlarm } : {}) });
+    const boot = bootPass(runs, processes, timers, options.orphanGraceMs, options.now ?? Date.now);
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now);
@@ -163,12 +173,13 @@ export function startRoutingSpine(options: {
       decisions: routeDecisions,
       modelChanges,
       markUnavailable: (key, reason) => pool.markUnavailableForAccount(key, reason),
+      resumeAt: (runId, until) => void timers.schedule("run_resume", runId, until),
     });
     const roomAsks = createRoomAsks(hdb.db, routeDecisions, options.now);
     const roomTurns = createRoomTurns({ db: hdb.db, runs, ledger: modelChanges, ...(options.now ? { now: options.now } : {}),
       askStarted: (askNodeId, runId) => roomAsks.noteStarted(askNodeId, runId) });
     const sessionModels = createSessionModels({ db: hdb.db, decisions: routeDecisions, ledger: modelChanges, ...(options.now ? { now: options.now } : {}) });
-    current = createSpine(hdb, runs, processes, boot, pool, roles, routeDecisions, delegations, quota, modelChanges, createRunWaiter(options.now), roomTurns, createRoomThreads(hdb.db, options.now), roomAsks,
+    current = createSpine(hdb, runs, processes, boot, pool, roles, routeDecisions, delegations, quota, modelChanges, timers, roomTurns, createRoomThreads(hdb.db, options.now), roomAsks,
       createRoomDiscussions(hdb.db, roomAsks, options.now), sessionModels,
       options.knowledge ? createKnowledgeStore(hdb.db, options.now ? { now: options.now } : {}) : null);
     if (options.v1Models) {
@@ -205,19 +216,50 @@ export function currentRoutingSpine(): RoutingSpine | null {
 }
 
 /** The boot pass, before anything resumes: stop the engine children an
- * earlier boot left running (P2-09), see which turns it cut (P2-08), then
- * mark its unfinished runs interrupted (P2-11 replaces that last step with
- * the reconciler, after the sweep). */
-function bootPass(runs: RunStore, processes: ProcessStore, graceMs: number | undefined): BootReport {
+ * earlier boot left running (P2-09), see which turns it cut (P2-08), keep
+ * waiting runs a timer resumes (P2-10), then mark its other unfinished runs
+ * interrupted (P2-11 replaces that last step with the reconciler, after the
+ * sweep). Timers fire later, in startSpineTimers. */
+function bootPass(runs: RunStore, processes: ProcessStore, timers: TimerService, graceMs: number | undefined, now: () => number): BootReport {
   const sweep = processes.sweep(graceMs === undefined ? {} : { graceMs });
   if (sweep.reaped.length || sweep.gone.length) {
     console.log(`[routing-spine] ${sweep.reaped.length} engine process(es) left running by an earlier boot stopped; ${sweep.gone.length} already gone`);
   }
   const cutTurns = runs.segments.cut();
   if (cutTurns.length) console.log(`[routing-spine] ${cutTurns.length} engine turn(s) left running by an earlier boot (${cutTurns.filter((segment) => segment.toolCalls === 0).length} without a tool call)`);
+  const resumesRearmed = rearmWaitingRuns(runs, timers, now);
+  if (resumesRearmed.length) console.log(`[routing-spine] ${resumesRearmed.length} waiting run(s) whose resume did not finish before the restart will resume now`);
   const interrupted = runs.interruptStale();
   if (interrupted.length) console.log(`[routing-spine] ${interrupted.length} run(s) left unfinished by an earlier boot marked interrupted`);
-  return { order: ["orphan-sweep", "cut-turns", "interrupt-stale"], sweep, cutTurns, interrupted };
+  return { order: ["orphan-sweep", "cut-turns", "waiting-runs", "interrupt-stale"], sweep, cutTurns, resumesRearmed, interrupted };
+}
+
+/** A waiting run of an earlier boot whose resume timer fired, but which is
+ * still waiting, was cut between the timer and its resume: it gets its
+ * timer again, due now, so it resumes instead of being interrupted. The
+ * handler checks it is still waiting and not already handed back. */
+function rearmWaitingRuns(runs: RunStore, timers: TimerService, now: () => number): Run[] {
+  const rearmed: Run[] = [];
+  for (const run of runs.list({ status: "waiting" })) {
+    if (run.waitKind !== "quota" || timers.pending({ kind: "run_resume", ref: run.id }).length) continue;
+    const last = timers.history("run_resume", run.id).at(-1);
+    if (last?.state !== "fired") continue;
+    timers.schedule("run_resume", run.id, now(), last.payload ?? undefined);
+    rearmed.push(run);
+  }
+  return rearmed;
+}
+
+/** Fires the spine's due timers and keeps them firing (P2-10), once the
+ * boot pass's orphan sweep is done: nothing a timer resumes may meet an
+ * orphan of the earlier boot. The runtime calls it after registering the
+ * handlers. */
+export async function startSpineTimers(): Promise<void> {
+  const spine = current;
+  if (!spine) return;
+  await spine.boot.sweep.done;
+  if (current !== spine) return;
+  await spine.timers.start();
 }
 
 /** spawnCli's recorder while the spine runs. May: a child that could not be
@@ -557,11 +599,11 @@ export function stopRoutingSpine(): void {
   recordSpineStopped();
   allowanceReader?.stop();
   allowanceReader = null;
-  spine?.waiter.stop();
+  spine?.timers.stop();
   spine?.hdb.close();
 }
 
-function createSpine(hdb: Hdb, runs: RunStore, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, waiter: RunWaiter, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null): RoutingSpine {
+function createSpine(hdb: Hdb, runs: RunStore, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, timers: TimerService, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.
@@ -580,8 +622,11 @@ function createSpine(hdb: Hdb, runs: RunStore, processes: ProcessStore, boot: Bo
     quota,
     headroom: routerHeadroom(quota, () => roles.leadAccounts()),
     modelChanges,
-    waiter,
-    leadTurns: createLeadTurns({ roles, quota, modelChanges }),
+    timers,
+    leadTurns: createLeadTurns({ roles, quota, modelChanges, switchBack: {
+      at: (until) => void timers.schedule("lead_switch_back", LEAD_TURN_SCOPE_ID, until),
+      cancel: () => void timers.cancel("lead_switch_back", LEAD_TURN_SCOPE_ID),
+    } }),
     roomTurns,
     roomThreads,
     roomThreadRuns,

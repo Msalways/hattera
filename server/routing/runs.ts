@@ -8,7 +8,9 @@
 // turn, P2-08: `initial` from queued, `resume` from waiting) and moving out
 // of running ends it, in that same transaction, so a segment is on disk
 // before its turn is dispatched. A boot pass marks runs an earlier boot left unfinished as
-// interrupted (reason restart).
+// interrupted (reason restart), except a waiting run whose resume timer is
+// still pending (P2-10); a run that stops waiting cancels that timer in the
+// same transaction.
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
@@ -67,6 +69,15 @@ export interface NewRun {
    * audience.ts), frozen with the run in run_audience. Without one, the run
    * inherits its parent's, else the run it redoes. */
   audience?: readonly string[];
+  /** Who asked for the run: the bot and the thread it asked from (P2-10),
+   * so the run can report back after a restart. */
+  requester?: Requester;
+}
+
+/** The bot that asked for a run and the thread it asked from. */
+export interface Requester {
+  botId: string;
+  threadId: string | null;
 }
 
 /** What a run on another selection may set beyond its selection: a fresh
@@ -111,6 +122,8 @@ export interface Run {
   /** No foreign key until workspaces exist (P2-18). */
   workspaceId: string | null;
   roleVersion: number | null;
+  /** Who asked for the run (P2-10), when it was recorded. */
+  requester: Requester | null;
 }
 
 export interface RunTransition {
@@ -165,8 +178,13 @@ export interface RunStore {
   recordActual(id: string, actual: ActualModel): Run;
   /** A new run on another selection, after `previousId` ended. */
   retryWith(previousId: string, next: NextSelection): Run;
-  /** Boot pass: unfinished runs from an earlier boot become interrupted. */
+  /** Boot pass: unfinished runs from an earlier boot become interrupted,
+   * except a waiting run a pending `run_resume` timer will resume (P2-10). */
   interruptStale(): Run[];
+  /** Runs `work` in one write transaction with the run writes it makes, or
+   * inside the caller's: a status change and the timer or record that goes
+   * with it land together. */
+  atomic<T>(work: () => T): T;
   /** The run's audience, sorted, or null when it was created without one. */
   audience(id: string): string[] | null;
 }
@@ -230,6 +248,8 @@ export interface RunRow {
   cancel_requested_by: string | null;
   workspace_id: string | null;
   role_version: number | null;
+  requester_bot_id: string | null;
+  requester_thread_id: string | null;
 }
 
 interface TransitionRow {
@@ -273,6 +293,7 @@ export function toRun(row: RunRow): Run {
     cancelRequestedBy: row.cancel_requested_by,
     workspaceId: row.workspace_id,
     roleVersion: row.role_version === null ? null : Number(row.role_version),
+    requester: row.requester_bot_id ? { botId: row.requester_bot_id, threadId: row.requester_thread_id ?? null } : null,
   };
 }
 
@@ -349,11 +370,12 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       db.prepare(`INSERT INTO runs (
         id, parent_run_id, root_run_id, previous_run_id, kind, bot_id, role_id, thread_id, session_key,
         principal_id, place_id, requested_json, route_decision_id, selection_source, actual_source,
-        status, boot_id, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?)`).run(
+        status, boot_id, created_at, updated_at, requester_bot_id, requester_thread_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?, ?, ?)`).run(
         id, parent?.id ?? null, rootRunId, previousRunId, input.kind, input.botId ?? null, input.roleId ?? null,
         input.threadId ?? null, sessionKey, OWNER_PRINCIPAL, HOST_PLACE, JSON.stringify(requested),
         input.routeDecisionId ?? null, input.selectionSource, bootId, at, at,
+        input.requester?.botId ?? null, input.requester ? input.requester.threadId : null,
       );
       writeTransition(id, null, "queued", input.reason ?? null, at);
       if (audience) {
@@ -383,6 +405,8 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         details.result === undefined ? null : JSON.stringify(details.result), bootId, at, id,
       );
       writeTransition(id, run.status, to, details.reason ?? null, at);
+      // A run that stops waiting, however it does, needs no resume (P2-10).
+      if (run.status === "waiting") db.prepare("UPDATE timers SET state = 'cancelled' WHERE kind = 'run_resume' AND ref = ? AND state = 'pending'").run(id);
       if (run.status === "running") segments.end(id, to === "interrupted" ? "interrupted" : "ended", to);
       if (to === "running") segments.begin(run, run.status === "waiting" ? "resume" : "initial");
       return mustGet(id);
@@ -474,15 +498,21 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
           ...(ownSession ? { ownSession: true } : {}),
           ...(next.routeDecisionId ? { routeDecisionId: next.routeDecisionId } : {}),
           ...(next.reason ? { reason: next.reason } : {}),
+          // The new run answers the same requester.
+          ...(previous.requester ? { requester: previous.requester } : {}),
         }, previous.id, previous.rootRunId);
       });
     },
     audience: audienceOf,
+    atomic: (work) => inTransaction(db, work),
     interruptStale() {
       return inTransaction(db, () => {
         const marks = CUT_BY_RESTART.map(() => "?").join(", ");
-        const stale = db.prepare(`SELECT id FROM runs WHERE status IN (${marks}) AND boot_id != ? ORDER BY created_at, id`)
-          .all(...CUT_BY_RESTART, bootId) as { id: string }[];
+        // A waiting run with a pending resume timer outlasts the restart:
+        // the timer resumes it (P2-10).
+        const stale = db.prepare(`SELECT id FROM runs WHERE status IN (${marks}) AND boot_id != ?
+          AND NOT (status = 'waiting' AND EXISTS (SELECT 1 FROM timers WHERE kind = 'run_resume' AND ref = runs.id AND state = 'pending'))
+          ORDER BY created_at, id`).all(...CUT_BY_RESTART, bootId) as { id: string }[];
         return stale.map((row) => transition(row.id, "interrupted", { reason: "restart" }));
       });
     },

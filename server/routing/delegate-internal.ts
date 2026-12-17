@@ -192,7 +192,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         runRole = roleId;
         runId = spine.delegations.open({ botId: target.id, threadId: task.threadId, requested: selection, selectionSource: routed.value.source, audience,
           ...(decision ? { routeDecisionId: decision.id } : {}), ...(roleId ? { roleId } : {}), ...(request.reason ? { reason: request.reason } : {}),
-          request, ...(redo?.value ? { previousRunId: redo.value.run.id } : {}) }).id;
+          request, ...(redo?.value ? { previousRunId: redo.value.run.id } : {}), requester: { botId: from.id, threadId: fromThreadId } }).id;
         if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);
       },
       message: () => briefText(request, runId, canSubmit,

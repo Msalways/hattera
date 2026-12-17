@@ -30,7 +30,7 @@ import type { ModelChangeLedger } from "./model-changes.ts";
 import type { Headroom } from "./quota.ts";
 import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
 import { decide, isComplexity, type Complexity, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
-import type { RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
+import type { Requester, RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
 
 /** The harness enforces this; the model is told, not trusted. */
 export const RESULT_SUMMARY_LIMIT = 1_500;
@@ -468,6 +468,9 @@ export interface RecoveryDeps {
   decisions: Pick<RouteDecisionStore, "get" | "record">;
   modelChanges: Pick<ModelChangeLedger, "append">;
   markUnavailable(key: PoolKey, reason: string): void;
+  /** A durable timer resumes the waiting run at `until` (P2-10); called in
+   * the transaction that parks it. */
+  resumeAt(runId: string, until: number): void;
 }
 
 export interface Delegations {
@@ -475,7 +478,9 @@ export interface Delegations {
    * so a recovery can brief the next run the same way. */
   /** `audience` is the delegating turn's (knowledge K-09): the child run
    * sees only what all of them may see. */
-  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[] }): Run;
+  /** `requester` is the lead bot and the thread it delegated from, kept on
+   * the run so a resume after a restart reports back there (P2-10). */
+  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester?: Requester }): Run;
   /** The handoff that will start the run, so a handoff that never starts
    * ends its run. */
   bindHandoff(runId: string, handoffId: string): void;
@@ -528,8 +533,9 @@ interface PendingFailure {
 }
 
 export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedOut, now: () => number = Date.now, recovery?: RecoveryDeps): Delegations {
-  // In process only: a restart marks every unfinished run interrupted (the
-  // runs boot pass), so nothing here has to outlive the process.
+  // In process only. A restart marks unfinished runs interrupted (the runs
+  // boot pass), except a waiting run, which its durable timer resumes; that
+  // needs nothing from here but the run itself (P2-10).
   const submitted = new Map<string, DelegatedResult>();
   const tokens = new Map<string, { input: number; output: number }>();
   const handoffs = new Map<string, string>();
@@ -569,7 +575,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
   }
 
   return {
-    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience }) {
+    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester }) {
       const run = runs.create({
         kind: "delegation",
         requested,
@@ -583,6 +589,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(roleId ? { roleId } : {}),
         ...(reason ? { reason } : {}),
         ...(previousRunId ? { previousRunId } : {}),
+        ...(requester ? { requester } : {}),
         audience,
       });
       if (request) requests.set(run.id, request);
@@ -651,7 +658,12 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
           const progress = Boolean(partial) || (tokens.get(run.id)?.output ?? 0) > 0;
           pending.set(run.id, { failureClass, failure, progress, lastText: partial?.summary ?? (outcome.lastText?.trim() || null) });
           if (action.kind === "wait") {
-            runs.transition(run.id, "waiting", { waitKind: "quota", reason: `quota: resumes at ${new Date(action.until).toISOString()}` });
+            // Parked and its resume written together, so a restart finds
+            // a waiting run with its timer, never one without.
+            runs.atomic(() => {
+              runs.transition(run.id, "waiting", { waitKind: "quota", reason: `quota: resumes at ${new Date(action.until).toISOString()}` });
+              recovery!.resumeAt(run.id, action.until);
+            });
             return { ok: false, reply: "", failure, recovery: { kind: "wait", runId: run.id, until: action.until } };
           }
           if (failureClass === "unknown_model") recovery?.markUnavailable(keyOf(run), `the engine did not know ${run.requested.model} (run ${run.id})`);

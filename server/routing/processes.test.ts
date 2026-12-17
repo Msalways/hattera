@@ -192,7 +192,7 @@ describe("process table and orphan sweep (P2-09)", () => {
 
   it("sweeps before it looks at cut turns and before unfinished runs are marked, so nothing resumes beside an orphan", () => {
     const spine = startRoutingSpine({ dataDir: tempDir(), appVersion: "9.9.9" });
-    expect(spine.boot.order).toEqual(["orphan-sweep", "cut-turns", "interrupt-stale"]);
+    expect(spine.boot.order).toEqual(["orphan-sweep", "cut-turns", "waiting-runs", "interrupt-stale"]);
   });
 
   it("reads this process's own start time and executable, the same way twice", () => {
