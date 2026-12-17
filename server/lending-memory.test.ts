@@ -5,12 +5,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 // How many times the fingerprint touches the disk, for the cost test: the
 // count is what the design promises, whatever the machine's speed.
-const fsCalls = vi.hoisted(() => ({ lstat: 0, opendir: 0, read: 0, failOpening: "" }));
+const fsCalls = vi.hoisted(() => ({ lstat: 0, opendir: 0, read: 0, failOpening: "", coarseClock: 0n }));
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
   return {
     ...fs,
-    lstatSync: ((...args: Parameters<typeof fs.lstatSync>) => { fsCalls.lstat++; return fs.lstatSync(...args); }) as typeof fs.lstatSync,
+    lstatSync: ((...args: Parameters<typeof fs.lstatSync>) => {
+      fsCalls.lstat++;
+      const stat = fs.lstatSync(...args);
+      // A file system whose clock has not ticked: every time reads the same
+      // (Windows stamps times with a ~16 ms clock).
+      if (!fsCalls.coarseClock || !stat || !("mtimeNs" in stat)) return stat;
+      return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { mtimeNs: fsCalls.coarseClock, ctimeNs: fsCalls.coarseClock });
+    }) as typeof fs.lstatSync,
     opendirSync: ((...args: Parameters<typeof fs.opendirSync>) => {
       fsCalls.opendir++;
       if (fsCalls.failOpening && String(args[0]) === fsCalls.failOpening) throw Object.assign(new Error("EMFILE: too many open files"), { code: "EMFILE" });
@@ -105,6 +112,22 @@ describe("a bot's memory and a lent Mac (server/lending-memory.ts)", () => {
     const settled = memoryFingerprint(ws, [project]);
     writeFileSync(join(project, "index.html"), "<p>work</p>");
     expect(memoryFingerprint(ws, [project])).toBe(settled);
+  });
+  it("sees a file added or rewritten within one tick of the file system's clock", () => {
+    const ws = workspace();
+    const project = join(dir, "projects", "site");
+    mkdirSync(project, { recursive: true });
+    fsCalls.coarseClock = BigInt(Date.now()) * 1_000_000n;
+    try {
+      const before = memoryFingerprint(ws, [project]);
+      writeFileSync(join(project, "CLAUDE.md"), "first\n");
+      const added = memoryFingerprint(ws, [project]);
+      expect(added).not.toBe(before);
+      writeFileSync(join(project, "CLAUDE.md"), "again\n");
+      expect(memoryFingerprint(ws, [project])).not.toBe(added);
+    } finally {
+      fsCalls.coarseClock = 0n;
+    }
   });
   it("covers a bot's workspace and the folder each conversation works in; a deleted bot has nothing, and nothing is created", () => {
     const ws = workspace();
@@ -351,8 +374,14 @@ describe("a bot's memory and a lent Mac (server/lending-memory.ts)", () => {
     // Warm, each conversation's folder costs one look (its entries are not
     // listed again, nothing unchanged is read), a conversation that never ran
     // costs nothing, and the rest is a handful of fixed look-ups.
+    // Once the folders have settled (a listing taken moments after a change
+    // is not trusted: see `settled`), the warm look is cheap.
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 5_000);
+    snapshot();
     Object.assign(fsCalls, { lstat: 0, opendir: 0, read: 0 });
     snapshot();
+    vi.mocked(Date.now).mockRestore();
     expect(fsCalls.opendir).toBe(0);
     expect(fsCalls.read).toBe(0);
     expect(fsCalls.lstat).toBeGreaterThanOrEqual(3_000);
