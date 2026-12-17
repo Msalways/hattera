@@ -474,6 +474,13 @@ it("consults multiple existing members and returns once, with no discussion prer
   const requests = source.filter((m: any) => m.roomRequest?.phase === "request");
   expect(requests).toHaveLength(1);
   expect(requests[0].text).toBe("@Engineer @Reviewer Give one risk from your role");
+  // UI-32: the request names the bots it asked and each result names the
+  // request it answers and how it ended, so the room draws helper rows.
+  expect(requests[0].roomRequest.botIds).toEqual([f.target.id, reviewer.id]);
+  const results = source.filter((m: any) => m.roomRequest?.phase === "result");
+  expect(results.map((m: any) => [m.from.botId, m.roomRequest.requestId, m.roomRequest.status])).toEqual([
+    [f.target.id, requests[0].roomRequest.id, "completed"], [reviewer.id, requests[0].roomRequest.id, "completed"],
+  ]);
   for (const id of [f.target.id, reviewer.id]) {
     expect(JSON.stringify(f.provider().find((turn: any) => turn.botId === id).prompt).match(/Give one risk from your role/g)).toHaveLength(1);
   }

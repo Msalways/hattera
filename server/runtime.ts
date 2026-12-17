@@ -5976,7 +5976,10 @@ const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
     const problem = roomHandoffProblem(child, parent);
     store.appendMessage(parent.threadId, {
       role: "bot", kind: "activity",
-      roomRequest: { id: child.id, phase: "result" },
+      // The request line it answers and how it ended, so the room draws the
+      // lead's handoff as one helper row per bot (UI-32).
+      roomRequest: { id: child.id, phase: "result", requestId: roomHandoffs.sharedRequest(child).id,
+        status: problem ? "failed" : child.status === "completed" ? "completed" : child.status === "cancelled" ? "cancelled" : "failed" },
       from: bot ? { botId: bot.id, name: bot.name, color: bot.color } : undefined,
       tool: {
         name: problem ? `Result withheld: ${problem}`
@@ -6024,7 +6027,7 @@ const roomHandoffs = new RoomHandoffs(join(DATA_DIR, "room-handoffs.json"), {
     const request = roomHandoffs.sharedRequest(node);
     if (!resumed && !store.messagesFor(node.threadId).some(m => m.roomRequest?.id === request.id && m.roomRequest.phase === "request")) {
       store.appendMessage(node.threadId, { role: "bot", kind: "text",
-        roomRequest: { id: request.id, phase: "request" },
+        roomRequest: { id: request.id, phase: "request", botIds: request.botIds },
         from: sender ? { botId: sender.id, name: sender.name, color: sender.color } : undefined,
         text: `${request.botIds.map(id => `@${store.bot(id)?.name ?? "Teammate"}`).join(" ")} ${node.text}`,
       });

@@ -456,7 +456,11 @@ export type CardAnswerer = (
 export interface WireMessage {
   /** Verified group replication; conveys no execution or person authority. */
   shared?: { groupId: string; eventId: string; origin: string; messageId: string; remote: boolean; author: string };
-  roomRequest?: { id: string; phase: "request" | "result" };
+  /** A room handoff (coordinate_bots). On the request line: `botIds`, the
+   * bots it asked. On a result line: `requestId`, the request line it
+   * answers, and `status`, how that bot's part ended. Lines from before
+   * these fields carry only id and phase. */
+  roomRequest?: { id: string; phase: "request" | "result"; botIds?: string[]; requestId?: string; status?: "completed" | "failed" | "cancelled" };
   id: string;
   role: "bot" | "user";
   kind: "text" | "options" | "activity" | "screen" | "connector" | "secret" | "routine.run" | "goal.run" | "digest" | "compaction";
