@@ -46,3 +46,28 @@ export const janitorRoutes = {
   apply: route<{ stale?: string[] }>()("POST", "/api/workspaces/janitor/apply", applied),
   adopt: route<{ path: string }>()("POST", "/api/workspaces/janitor/adopt", adopted),
 } as const;
+
+/** A 1:1 code chat's own worktree (ui-plan 8.2 Q2): the per-chat switch
+ * "Work in its own worktree", on by default for new chats whose bot works in
+ * a registered project. Fixed once the chat has run. */
+export interface ChatWorktreeWire {
+  /** The bot's folder is a registered project's component. */
+  available: boolean;
+  on: boolean;
+  /** The chat has run: its folder is pinned and the switch is fixed. */
+  started: boolean;
+  workspace: { id: string; branch: string | null; state: string } | null;
+}
+
+const chatWorktree: z.ZodType<ChatWorktreeWire> = z.object({
+  available: z.boolean(),
+  on: z.boolean(),
+  started: z.boolean(),
+  workspace: z.object({ id: z.string(), branch: z.string().nullable(), state: z.string() }).nullable(),
+});
+
+export const chatWorktreeRoutes = {
+  get: route()("GET", "/api/threads/:threadId/worktree", chatWorktree),
+  /** Before the chat's first turn only (409 after). */
+  set: route<{ on: boolean }>()("PUT", "/api/threads/:threadId/worktree", chatWorktree),
+} as const;

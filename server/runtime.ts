@@ -755,6 +755,8 @@ import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { createProjectRoutes } from "./routes/projects.ts";
 import { createWorkspaceRoutes } from "./routes/workspaces.ts";
+import { createChatWorktreeRoutes } from "./routes/workspaces-chat.ts";
+import { ensureChatWorktree } from "./workspaces/chat-worktree.ts";
 import { deliveredNotices } from "./workspaces/notices.ts";
 import { createWorktreeTurns, type WorktreeTurns } from "./workspaces/turn-checkpoints.ts";
 import { createImportSetupRoutes } from "./routes/import-setup.ts";
@@ -13097,6 +13099,10 @@ async function startTurn(
       // conversations share (what it leaves there reaches none of them). One
       // that ran before keeps its pin, unless the session that opened it was
       // revoked: then it was unpinned at boot (server/cloud-owner.ts).
+      // ui-plan 8.2 Q2: a new chat whose bot works in a registered project
+      // gets its own worktree at its first turn, unless the owner switched
+      // that off; a failure says so here and the chat works in the folder.
+      if (privateWorkspace && !cloudGuestOpened(threadId)) await pinChatWorktree(bot, threadId);
       const pinnedCwd =
         privateWorkspace
           ? store.pinTaskCwd(bot.id, threadId, privateWorkspace, { privateOnly: cloudGuestOpened(threadId) })
@@ -19702,6 +19708,33 @@ ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
   chiefBotIds: () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createProjectRoutes({ hdb: () => currentRoutingSpine()?.hdb ?? null,
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+/** A chat's own worktree, made at its first turn (ui-plan 8.2 Q2). */
+async function pinChatWorktree(bot: BotRecord, threadId: string): Promise<void> {
+  const spine = currentRoutingSpine();
+  const task = store.taskByThread(bot.id, threadId);
+  if (!spine || !task || task.cwd !== undefined) return;
+  // The owner's own chats only: a delegated run works where its lead said
+  // (P2-20, "not isolated" without a workspace), a routine where it always has.
+  if (task.routineRunId || delegatedRunFor(threadId, bot.id)) return;
+  try {
+    const made = await ensureChatWorktree(spine, bot.cwd, threadId, task);
+    if (!made) return;
+    store.setChatWorktree(bot.id, threadId, { workspaceId: made.workspace.id });
+    store.pinTaskCwdTo(bot.id, threadId, made.path);
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    console.error(`[workspaces] chat ${threadId} works in its project folder: its own worktree could not be made: ${why}`);
+    store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `Working in the project folder: this chat's own worktree could not be made (${why.slice(0, 160)})`, ok: false } });
+  }
+}
+ROUTES.push(createChatWorktreeRoutes({
+  chat: (threadId) => {
+    const bot = store.botByThread(threadId);
+    const task = bot ? store.taskByThread(bot.id, threadId) : undefined;
+    return bot && task ? { botFolder: bot.cwd, task, setOn: (on) => { store.setChatWorktree(bot.id, threadId, { ownWorktree: on }); } } : null;
+  },
+  spine: () => currentRoutingSpine(),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
 ROUTES.push(createWorkspaceRoutes({
   spine: () => currentRoutingSpine(),

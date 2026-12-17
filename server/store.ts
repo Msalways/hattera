@@ -112,12 +112,19 @@ export interface TaskRecord extends Omit<WireTask, TaskWireDerivedKeys> {
    * one is the bot's main thread (server/main-thread.ts), which clients get
    * worked out (WireBot.mainThreadId). Absent until someone writes. */
   askedAt?: number;
+  /** ui-plan 8.2 Q2: the owner's per-chat switch "Work in its own
+   * worktree"; undefined is the default (on, for a chat whose bot works in a
+   * registered project). */
+  ownWorktree?: boolean;
+  /** The chat's own worktree, once made at its first turn. */
+  workspaceId?: string;
 }
 
 /** TaskRecord fields no client may see. Everything else must be on WireTask:
  * the exactness assertion below fails to compile when either side drifts,
  * so a new server field forces a decision — wire-visible or private here. */
-export type TaskWirePrivateKeys = "resumeCursors" | "lastInstanceId" | "handedMessages" | "appliedCompactionId" | "contextFloor" | "lastContextModel" | "surfaceSource" | "askedAt";
+export type TaskWirePrivateKeys = "resumeCursors" | "lastInstanceId" | "handedMessages" | "appliedCompactionId" | "contextFloor" | "lastContextModel" | "surfaceSource" | "askedAt"
+  | "ownWorktree" | "workspaceId";
 /** WireTask fields computed by toWireTask and never stored on a TaskRecord. */
 export type TaskWireDerivedKeys = "surfaceAuto" | "followsBotModel" | "modelRouting";
 export type TaskWireProjection = Pick<TaskRecord, Exclude<keyof TaskRecord, TaskWirePrivateKeys>> & Pick<WireTask, TaskWireDerivedKeys>;
@@ -135,7 +142,7 @@ export const taskWireProjectionIsExact: TaskWireProjectionIsExact = true;
 export function toWireTask(task: TaskRecord, botModel: ModelSelection): WireTask {
   const { resumeCursors: _resumeCursors, lastInstanceId: _lastInstanceId, handedMessages: _handedMessages,
     appliedCompactionId: _appliedCompactionId, contextFloor: _contextFloor, lastContextModel: _lastContextModel,
-    surfaceSource, askedAt: _askedAt, ...stored } = task;
+    surfaceSource, askedAt: _askedAt, ownWorktree: _ownWorktree, workspaceId: _workspaceId, ...stored } = task;
   const wire: WireTask = { ...stored, modelSelection: structuredClone(task.modelSelection ?? botModel), followsBotModel: task.modelSelection === undefined };
   // Who pinned stays private. A client learns only whether the pin is the
   // machine's own record, so it never presents one as the person's choice.
@@ -2602,6 +2609,17 @@ export class Store {
     delete task.cwd;
     this.saveBots();
     this.emit({ type: "bot", botId: bot.id });
+    return true;
+  }
+
+  /** A chat's own-worktree switch and worktree (ui-plan 8.2 Q2). */
+  setChatWorktree(botId: string, threadId: string, patch: { ownWorktree?: boolean; workspaceId?: string }): boolean {
+    const task = this.bot(botId) ? this.taskByThread(botId, threadId) : undefined;
+    if (!task) return false;
+    if (patch.ownWorktree !== undefined) task.ownWorktree = patch.ownWorktree;
+    if (patch.workspaceId !== undefined) task.workspaceId = patch.workspaceId;
+    this.saveBots();
+    this.emit({ type: "bot", botId });
     return true;
   }
 
