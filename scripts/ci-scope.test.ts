@@ -11,8 +11,8 @@ import { selectCiScope, selectPushScope, selectVitestScope, serverClosure, versi
 const script = fileURLToPath(new URL("./ci-scope.mjs", import.meta.url));
 const ALL_OS = JSON.stringify(["macos-latest", "ubuntu-latest", "windows-latest"]);
 const PR_OS = JSON.stringify(["ubuntu-latest", "windows-latest"]);
-const outputs = (runtime: boolean, os: string, scope = "full", related: string[] = []) =>
-  `runtime=${runtime}\nvitest_os=${os}\nvitest_scope=${scope}\nvitest_related=${JSON.stringify(related)}\n`;
+const outputs = (runtime: boolean, os: string, scope = "full", related: string[] = [], macos = true) =>
+  `runtime=${runtime}\nvitest_os=${os}\nvitest_scope=${scope}\nvitest_related=${JSON.stringify(related)}\nmacos=${macos}\n`;
 const temporaryDirectories: string[] = [];
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
@@ -248,7 +248,7 @@ describe("CI scope CLI on a stacked pull request", () => {
     writeFileSync(join(directory, "src/page.ts"), "export const page = 2;\n");
     git("commit", "--quiet", "-am", "page");
     const { output, stderr } = run(directory, "pull_request", payload(base, git("rev-parse", "HEAD"), "v2/feature"));
-    expect(output).toBe(outputs(true, PR_OS, "changed", ["src/page.ts"]));
+    expect(output).toBe(outputs(true, PR_OS, "changed", ["src/page.ts"], false));
     expect(stderr).toBe("");
   });
 
@@ -257,7 +257,7 @@ describe("CI scope CLI on a stacked pull request", () => {
     writeFileSync(join(directory, "server/routes.ts"), "export const routes = 2;\n");
     git("commit", "--quiet", "-am", "routes");
     const { output } = run(directory, "pull_request", payload(base, git("rev-parse", "HEAD"), "v2/feature"));
-    expect(output).toBe(outputs(true, PR_OS, "changed", ["server/room.e2e.test.ts", "server/routes.ts"]));
+    expect(output).toBe(outputs(true, PR_OS, "changed", ["server/room.e2e.test.ts", "server/routes.ts"], false));
   });
 
   it("runs the full suite for the same change on a PR into main", () => {
@@ -267,6 +267,18 @@ describe("CI scope CLI on a stacked pull request", () => {
     expect(run(directory, "pull_request", payload(base, git("rev-parse", "HEAD"), "main")).output).toBe(outputs(true, PR_OS));
   });
 
+  it("leaves the scarce macOS runners to the PR into main", () => {
+    const { directory, git, base } = stackedFixture();
+    writeFileSync(join(directory, "src/page.ts"), "export const page = 2;\n");
+    git("commit", "--quiet", "-am", "page");
+    const head = git("rev-parse", "HEAD");
+    const stacked = run(directory, "pull_request", payload(base, head, "v2/feature"));
+    expect(stacked.output).toContain("\nmacos=false\n");
+    expect(stacked.stdout).toContain("no macOS jobs on a stacked pull request");
+    expect(run(directory, "pull_request", payload(base, head, "main")).output).toContain("\nmacos=true\n");
+    for (const event of ["push", "merge_group", "workflow_dispatch"]) expect(run(directory, event, {}).output, event).toContain("\nmacos=true\n");
+  });
+
   it("runs the full suite when a stacked PR changes the lockfile", () => {
     const { directory, git, base } = stackedFixture();
     writeFileSync(join(directory, "src/page.ts"), "export const page = 2;\n");
@@ -274,7 +286,7 @@ describe("CI scope CLI on a stacked pull request", () => {
     git("add", "--all");
     git("commit", "--quiet", "-m", "lock");
     const { output, stdout } = run(directory, "pull_request", payload(base, git("rev-parse", "HEAD"), "v2/feature"));
-    expect(output).toBe(outputs(true, PR_OS));
+    expect(output).toBe(outputs(true, PR_OS, "full", [], false));
     expect(stdout).toContain("pnpm-lock.yaml changes how every test runs");
   });
 });

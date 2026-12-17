@@ -20,10 +20,12 @@ function runGate(needs: Record<string, unknown>, event = "pull_request") {
   return check;
 }
 
-function gateNeeds(runtime: string, vitestScope = "full") {
+function gateNeeds(runtime: string, vitestScope = "full", macos = "true") {
   return {
-    static: { result: "success", outputs: { runtime, vitest_scope: vitestScope } },
-    ...Object.fromEntries(requiredRuntimeJobs.map((job) => [job, { result: runtime === "true" ? "success" : "skipped" }])),
+    static: { result: "success", outputs: { runtime, vitest_scope: vitestScope, macos } },
+    ...Object.fromEntries(requiredRuntimeJobs.map((job) => [job, {
+      result: runtime === "true" && !(job === "electron-smokes" && macos === "false") ? "success" : "skipped",
+    }])),
   };
 }
 
@@ -81,6 +83,24 @@ describe("CI concurrency", () => {
     expect(macosJobs.sort()).toEqual(["electron-smokes"]);
     const smokes = workflow.jobs["electron-smokes"].steps.map((step: { run?: string }) => step.run);
     expect(smokes).toContain("pnpm test:packaged-server");
+  });
+
+  it("runs no macOS job on a stacked PR and every macOS job everywhere else", () => {
+    // The account runs five macOS jobs at a time; seventy-odd stacked PRs each
+    // asking for two left jobs queued for hours until GitHub dropped them.
+    expect(workflow.jobs.static.outputs.macos).toBe("${{ steps.scope.outputs.macos }}");
+    expect(workflow.jobs["electron-smokes"].if).toBe("needs.static.outputs.runtime == 'true' && needs.static.outputs.macos == 'true'");
+    expect(runGate(gateNeeds("true", "changed", "false")).status).toBe(0);
+    expect(runGate(gateNeeds("true", "full", "false")).status).toBe(0);
+    // A stacked PR must not run it, and nothing else may leave it out.
+    expect(runGate({ ...gateNeeds("true", "full", "false"), "electron-smokes": { result: "success" } }).status).toBe(1);
+    expect(runGate({ ...gateNeeds("true"), "electron-smokes": { result: "skipped" } }).status).toBe(1);
+    for (const event of ["push", "merge_group", "workflow_dispatch"]) expect(runGate(gateNeeds("true", "full", "false"), event).status, event).toBe(1);
+    for (const macos of ["", "yes", "TRUE"]) expect(runGate(gateNeeds("true", "full", macos)).status, macos).toBe(1);
+    const e2e = parse(readFileSync(new URL("../.github/workflows/private-network.yml", import.meta.url), "utf8"));
+    expect(e2e.jobs["native-component"].strategy.matrix.os).toBe(
+      "${{ fromJSON(github.event_name == 'pull_request' && github.base_ref != github.event.repository.default_branch && '[\"ubuntu-latest\",\"windows-latest\"]' || '[\"ubuntu-latest\",\"windows-latest\",\"macos-latest\"]') }}",
+    );
   });
 
   it("makes a release wait for its commit's CI gate before any draft", () => {
@@ -150,7 +170,7 @@ describe("CI concurrency", () => {
 
   it("rejects failed preflight and missing or malformed selection", () => {
     for (const result of ["failure", "cancelled", "skipped"]) {
-      expect(runGate({ ...gateNeeds("false"), static: { result, outputs: { runtime: "false" } } }).status).toBe(1);
+      expect(runGate({ ...gateNeeds("false"), static: { result, outputs: { runtime: "false", macos: "true" } } }).status).toBe(1);
     }
     for (const runtime of ["", "yes", "TRUE"]) expect(runGate(gateNeeds(runtime)).status).toBe(1);
     expect(runGate({ ...gateNeeds("false"), static: { result: "success", outputs: {} } }).status).toBe(1);
@@ -166,6 +186,7 @@ describe("CI concurrency", () => {
       vitest_os: "${{ steps.scope.outputs.vitest_os }}",
       vitest_scope: "${{ steps.scope.outputs.vitest_scope }}",
       vitest_related: "${{ steps.scope.outputs.vitest_related }}",
+      macos: "${{ steps.scope.outputs.macos }}",
     });
     expect(workflow.jobs.static.steps.some((step: { run?: string }) =>
       step.run === "pnpm exec vitest run scripts/ci-scope.test.ts scripts/ci-workflow.test.ts scripts/release-workflows.test.ts scripts/testing/verification-docs.test.ts scripts/testing/vitest-related.test.ts",
@@ -188,7 +209,10 @@ describe("CI concurrency", () => {
         continue;
       }
       expect(job.needs).toBe("static");
-      expect(job.if).toBe("needs.static.outputs.runtime == 'true'");
+      // electron-smokes also waits on the macOS selection (its own test below).
+      expect(job.if).toBe(name === "electron-smokes"
+        ? "needs.static.outputs.runtime == 'true' && needs.static.outputs.macos == 'true'"
+        : "needs.static.outputs.runtime == 'true'");
     }
   });
 
@@ -224,7 +248,7 @@ describe("CI concurrency", () => {
       expect(runGate({ ...gateNeeds("true", "changed"), [job]: { result: "failure" } }).status, job).toBe(1);
     }
     for (const scope of ["", "all", "CHANGED"]) expect(runGate(gateNeeds("true", scope)).status, scope).toBe(1);
-    expect(runGate({ ...gateNeeds("true"), static: { result: "success", outputs: { runtime: "true" } } }).status).toBe(1);
+    expect(runGate({ ...gateNeeds("true"), static: { result: "success", outputs: { runtime: "true", macos: "true" } } }).status).toBe(1);
   });
 
   it("starts the full suite on a stacked PR retargeted to main", () => {

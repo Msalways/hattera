@@ -142,8 +142,14 @@ export function selectVitestScope(files, { stacked, exists, serverFiles, spawner
 
 // macOS runners are the scarce ones (five at a time for the whole account),
 // and only a couple of test blocks are macOS-only, so a PR runs the suite on
-// Linux and Windows. Main pushes, merge groups and manual runs add macOS, and
-// every PR still runs the macOS smokes.
+// Linux and Windows. Main pushes, merge groups and manual runs add macOS.
+// The macOS jobs (CI's macOS smokes, the end-to-end workflow's macOS leg) run
+// on every PR into main but not on a stacked PR: with seventy-odd stacked PRs
+// open, each asking for two macOS jobs, the queue ran four hours deep and
+// GitHub gave up on queued jobs ("not acquired by Runner ... after multiple
+// attempts"), so every PR's CI ended red with no macOS log at all. A stacked
+// change still meets macOS on its way to main: on the PR into main (a
+// retargeted PR gets a full run, ci-retarget.yml), the merge queue and main.
 const ALL_OS = ["macos-latest", "ubuntu-latest", "windows-latest"];
 const PR_OS = ["ubuntu-latest", "windows-latest"];
 const SHA = /^[a-f\d]{40}(?:[a-f\d]{24})?$/i;
@@ -204,6 +210,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   let scope = { runtime: true };
   let vitestOs = ALL_OS;
   let vitest = { scope: "full", related: [], reason: `a ${process.env.GITHUB_EVENT_NAME || "local"} run` };
+  let macos = true;
   if (process.env.GITHUB_EVENT_NAME === "pull_request") {
     try {
       const payload = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
@@ -221,6 +228,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       const baseRef = pr.base.ref;
       const mainBranch = payload.repository?.default_branch || "main";
       const stacked = typeof baseRef === "string" && baseRef !== "main" && baseRef !== mainBranch;
+      macos = !stacked;
       try {
         vitest = selectVitestScope(files, { stacked, ...repoReaders() });
       } catch (error) {
@@ -249,6 +257,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       console.warn(`CI scope: using all checks because the push diff is unavailable: ${error.message}`);
     }
   }
+  if (!macos) console.log("CI scope: no macOS jobs on a stacked pull request; the PR into main, the merge queue and main run them");
   if (vitest.scope === "changed") {
     console.log(`CI scope: vitest runs only the tests related to ${vitest.related.length} path(s), for ${vitest.reason}:`);
     for (const file of vitest.related) console.log(`  ${file}`);
@@ -258,6 +267,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   appendFileSync(
     process.env.GITHUB_OUTPUT,
     `runtime=${scope.runtime}\nvitest_os=${JSON.stringify(vitestOs)}\n`
-    + `vitest_scope=${vitest.scope}\nvitest_related=${JSON.stringify(vitest.related)}\n`,
+    + `vitest_scope=${vitest.scope}\nvitest_related=${JSON.stringify(vitest.related)}\nmacos=${macos}\n`,
   );
 }

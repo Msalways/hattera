@@ -34,7 +34,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # A stacked PR (its base is another PR's branch) leaves the scarce
+        # macOS runners to the PR into main, the way CI does
+        # (scripts/ci-scope.mjs); main, a PR into main and manual runs keep it.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && github.base_ref != github.event.repository.default_branch && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
