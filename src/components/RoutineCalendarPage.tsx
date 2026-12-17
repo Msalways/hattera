@@ -62,6 +62,11 @@ export function RoutinesPage({ onBack, onOpenRoom }: { onBack: () => void; onOpe
     setBotFilter(focus?.botId ?? "all");
     setRoutineFilter(focus?.routineId);
     setStatusFilter(focus?.runStatus ?? "all");
+    // A routine named outside the logs (the palette, UI-54) opens its details.
+    const named = focus?.routineId && focus.section !== "logs" ? state.routines.find((routine) => routine.id === focus.routineId) : undefined;
+    if (named) openRoutine(named);
+    // Only a new focus opens it, not a routine list that changed meanwhile.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.routinesFocus]);
 
   const loadCalls = useCallback(async () => {
