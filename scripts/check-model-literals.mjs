@@ -61,6 +61,8 @@ export const GUARDS = [
   { name: "general role and thread selections", paths: ["server/hdb/migrations/0013_thread_selections.ts"] },
   // P2-23: each role's writer class, seeded by role id.
   { name: "role writer class seed", paths: ["server/hdb/migrations/0029_role_writer_class.ts"] },
+  // P2-16: the versioned role definitions, carried over by role id.
+  { name: "role definitions seed", paths: ["server/hdb/migrations/0066_role_definitions.ts"] },
   // K-04: the knowledge role's seed, and the knowledge modules that route
   // their model calls through the router.
   { name: "knowledge role and knowledge modules", paths: ["server/hdb/migrations/0050_knowledge_role.ts", "server/knowledge/"] },

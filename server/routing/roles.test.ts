@@ -107,7 +107,7 @@ describe("role tiers, bot roles and the lead's selection (P1-11)", () => {
     });
     expect(role(response, "builder")).toMatchObject({ allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [] });
     for (const seeded of response.roles) expect(Object.keys(seeded).sort()).toEqual(
-      ["allowedTiers", "bots", "botsSource", "defaultTier", "diversity", "highRiskTiers", "required", "roleId", "source", "updatedAt", "writerClass"],
+      ["allowedTiers", "bots", "botsSource", "defaultTier", "diversity", "highRiskTiers", "mayDelegate", "outputSchema", "required", "roleId", "source", "updatedAt", "version", "writerClass"],
     );
   });
 
@@ -124,6 +124,19 @@ describe("role tiers, bot roles and the lead's selection (P1-11)", () => {
     expect((await patch(base, { roles: [{ roleId: "auditor", bots: ["ada"] }] })).status).toBe(200);
     expect(role(await get(base), "auditor")?.writerClass).toBe("reader");
     expect((await patch(base, { roles: [{ roleId: "builder", writerClass: "sometimes" }] })).status).toBe(400);
+  });
+
+  it("lists a role's definition versions through the route; a definition edit through PATCH writes the next one (P2-16)", async () => {
+    const { base } = await serve();
+    expect((await patch(base, { roles: [{ roleId: "verifier", mayDelegate: true }] })).status).toBe(200);
+    const response = await fetch(`${base}/api/routing/roles/verifier/versions`);
+    expect(response.status).toBe(200);
+    const body = await response.json() as { roleId: string; versions: { version: number; mayDelegate: boolean; createdBy: string }[] };
+    expect(body.roleId).toBe("verifier");
+    expect(body.versions.map((version) => [version.version, version.mayDelegate, version.createdBy])).toEqual([[1, false, "seed"], [2, true, "owner"]]);
+    expect(role(await get(base), "verifier")).toMatchObject({ version: 2, mayDelegate: true });
+    expect((await fetch(`${base}/api/routing/roles/nobody/versions`)).status).toBe(404);
+    expect((await patch(base, { roles: [{ roleId: "verifier", outputSchema: "free_text" }] })).status).toBe(400);
   });
 
   it("binds the lead role to the Chief of Staff until the owner binds it", async () => {

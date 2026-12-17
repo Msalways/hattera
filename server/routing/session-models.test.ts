@@ -46,7 +46,7 @@ function world(entries: PoolEntry[], prices: Record<string, ModelPrice> = {}): R
   };
 }
 const role = (roleId: string, defaultTier: string, bots: string[] = []): RolePolicy => ({
-  roleId, defaultTier, writerClass: "none", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots, botsSource: bots.length ? "owner" : "none",
+  roleId, defaultTier, writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots, botsSource: bots.length ? "owner" : "none",
   source: "seed", updatedAt: 1,
 });
 

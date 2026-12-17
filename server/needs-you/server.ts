@@ -1,7 +1,8 @@
 // Needs you as the server runs it (UI-07): the sources over the store, the
 // routine scheduler, the room discussions, the approvals a lead was unsure
 // about (server/lead-review/needs-you.ts), the owner's setup (engines and
-// models, ./setup-notices.ts) and memory to review (./memory-notice.ts), the owner's read state in the data folder,
+// models, ./setup-notices.ts), memory to review (./memory-notice.ts) and
+// workspace notices (./workspace-notices.ts), the owner's read state in the data folder,
 // and the changes marking which source to read again.
 // server/runtime.ts builds it once and tells it when a routine run changes.
 import type { RoutineRun } from "../../shared/routines.ts";
@@ -14,6 +15,8 @@ import { createLeadReviewSource } from "../lead-review/needs-you.ts";
 import { createSetupSource, SETUP_SOURCE, type SetupFacts } from "./setup-notices.ts";
 import { createMemorySource, MEMORY_SOURCE } from "./memory-notice.ts";
 import { showsInOf, type ShowsIn } from "../../shared/shows-in.ts";
+import { createWorkspaceNoticeSource, WORKSPACES_SOURCE } from "./workspace-notices.ts";
+import type { DeliveredNotice } from "../workspaces/notices.ts";
 
 export { createNeedsYouRoutes } from "../routes/needs-you.ts";
 
@@ -39,8 +42,13 @@ export interface ServerNeedsYouDeps {
   /** Knowledge items waiting for the owner's review, or null while
    * knowledge is off (memory-notice.ts). */
   memoryReviewCount?(): number | null;
+  /** Workspace notices the outbox delivered since `since`, or null while the
+   * routing spine is off (workspace-notices.ts). */
+  workspaceNotices?(since: number): readonly DeliveredNotice[] | null;
   broadcast(frame: V2Frame): void;
   intervalMs?: number;
+  /** The clock of the dated sources; tests pass a test clock. */
+  now?: () => number;
 }
 
 export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
@@ -59,6 +67,7 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
       createDiscussionSource({ places, waitingOwner: deps.waitingOwner }),
       createSetupSource({ facts: deps.setupFacts }),
       createMemorySource({ count: deps.memoryReviewCount ?? (() => null) }),
+      createWorkspaceNoticeSource({ delivered: deps.workspaceNotices ?? (() => null), ...(deps.now ? { now: deps.now } : {}) }),
     ],
     readState: createNeedsYouReadState(deps.file),
     emit: deps.broadcast,
@@ -102,6 +111,8 @@ export function createServerNeedsYou(deps: ServerNeedsYouDeps) {
     routineRunChanged: () => needsYou.changed("routine"),
     /** What waits for memory review may have changed, or the day has. */
     memoryChanged: () => needsYou.changed(MEMORY_SOURCE),
+    /** The outbox delivered a workspace notice. */
+    workspaceNoticesChanged: () => needsYou.changed(WORKSPACES_SOURCE),
   };
 }
 

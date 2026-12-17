@@ -334,7 +334,9 @@ function RoutineWakeBar() {
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [bridge]);
   if (!bridge || !state) return null;
-  const status = !state.keepAwake
+  const status = state.hold && state.reason === "runs"
+    ? t("routines.wakeRuns")
+    : !state.keepAwake
     ? "Off — this computer may sleep through a scheduled routine."
     : state.onBattery
       ? "On battery, so not holding; plug in to keep it awake."

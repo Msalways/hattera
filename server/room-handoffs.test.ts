@@ -69,6 +69,31 @@ describe("addressed room request tree", () => {
     expect(plain.status).toBe("queued");
     expect(hooks.run).not.toHaveBeenCalledWith(expect.objectContaining({ id: asked.id }), expect.anything(), expect.anything());
   }));
+  it("a lead's ask waiting in the capacity queue outlasts the 30-minute wait and the queue window, then runs when its bot frees (P2-12)", async () => {
+    let at = 1_000_000;
+    await fixture(async (engine, hooks) => {
+      const asked = engine.enqueue(addr("A"), "turn", undefined, { ...addr("A"), botId: "peer" }, "ask", "Build it", false, false, "", "batch", undefined, { ask: true }).node;
+      const plain = engine.enqueue({ botId: "chief", threadId: "chief" }, "turn-2", undefined, { botId: "x", threadId: "x" }, "work", "Do it").node;
+      engine.sourceSettled("turn", true);
+      engine.sourceSettled("turn-2", true);
+      let busy = true;
+      hooks.busy = () => busy;
+      hooks.waitsForCapacity = node => node.id === asked.id;
+      for (const minutes of [31, 61, 90]) {
+        at = 1_000_000 + minutes * 60_000;
+        engine.tick(); await flush();
+      }
+      // The plain node waited out its queue window; the ask still waits.
+      expect(plain.status).toBe("failed");
+      expect(plain.result).toContain("queue budget exhausted");
+      expect(asked.status).toBe("queued");
+      expect(hooks.run).not.toHaveBeenCalled();
+      busy = false;
+      engine.tick(); await flush();
+      expect(asked.status).toBe("completed");
+      expect(hooks.run).toHaveBeenCalledWith(expect.objectContaining({ id: asked.id }), false, expect.anything());
+    }, () => at);
+  });
   it.each([false, true])("keeps accepted nested work when its lead fails (throws: %s)", throws => fixture(async (engine, hooks) => {
     const chief = { botId: "chief", threadId: "chief" };
     const lead = { botId: "lead", threadId: "lead" };

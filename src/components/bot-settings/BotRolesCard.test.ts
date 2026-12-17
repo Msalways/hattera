@@ -5,7 +5,7 @@ import type { RolePolicy } from "../../../shared/routing";
 import { BotRolesList, rolePatchFor } from "./BotRolesCard";
 
 const role = (roleId: string, bots: string[], botsSource: RolePolicy["botsSource"] = "owner"): RolePolicy => ({
-  roleId, defaultTier: "standard", writerClass: "reader", allowedTiers: ["standard"], highRiskTiers: [], diversity: [],
+  roleId, defaultTier: "standard", version: 1, writerClass: "reader", mayDelegate: false, outputSchema: "submit_result", allowedTiers: ["standard"], highRiskTiers: [], diversity: [],
   required: {}, bots, botsSource, source: "seed", updatedAt: 1,
 });
 

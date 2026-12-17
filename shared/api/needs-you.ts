@@ -59,7 +59,14 @@ export type NeedsYouSetupKind = (typeof NEEDS_YOU_SETUP_KINDS)[number];
 export const NEEDS_YOU_MEMORY_KINDS = ["memory_review"] as const;
 export type NeedsYouMemoryKind = (typeof NEEDS_YOU_MEMORY_KINDS)[number];
 
-export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS, ...NEEDS_YOU_MEMORY_KINDS] as const;
+/** Workspace kinds (P2-21), about the owner's code workspaces, not a bot:
+ * - `workspace_notice`: an owner notice the outbox delivered (a workspace
+ *   missing on disk at boot, the janitor's daily count of workspaces that
+ *   can go). It informs; seen, it leaves the list. */
+export const NEEDS_YOU_WORKSPACE_KINDS = ["workspace_notice"] as const;
+export type NeedsYouWorkspaceKind = (typeof NEEDS_YOU_WORKSPACE_KINDS)[number];
+
+export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS, ...NEEDS_YOU_MEMORY_KINDS, ...NEEDS_YOU_WORKSPACE_KINDS] as const;
 export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number];
 
 export const isNeedsYouSetupKind = (kind: NeedsYouKind): kind is NeedsYouSetupKind =>
@@ -68,8 +75,11 @@ export const isNeedsYouSetupKind = (kind: NeedsYouKind): kind is NeedsYouSetupKi
 export const isNeedsYouMemoryKind = (kind: NeedsYouKind): kind is NeedsYouMemoryKind =>
   (NEEDS_YOU_MEMORY_KINDS as readonly string[]).includes(kind);
 
+export const isNeedsYouWorkspaceKind = (kind: NeedsYouKind): kind is NeedsYouWorkspaceKind =>
+  (NEEDS_YOU_WORKSPACE_KINDS as readonly string[]).includes(kind);
+
 /** Kinds that name no bot: the owner's own, never shown to a teammate. */
-export const isNeedsYouOwnerKind = (kind: NeedsYouKind): boolean => isNeedsYouSetupKind(kind) || isNeedsYouMemoryKind(kind);
+export const isNeedsYouOwnerKind = (kind: NeedsYouKind): boolean => isNeedsYouSetupKind(kind) || isNeedsYouMemoryKind(kind) || isNeedsYouWorkspaceKind(kind);
 
 /** Kinds whose sources wait for phase 2, each added to NEEDS_YOU_KINDS when
  * its source lands in server/needs-you: results ready (P2-11), failed runs
@@ -170,7 +180,26 @@ export interface NeedsYouMemoryItem extends NeedsYouItemBase {
   routine?: undefined;
 }
 
-export type NeedsYouItem = NeedsYouBotItem | NeedsYouSetupItem | NeedsYouMemoryItem;
+/** Owner-only, whole: about the owner's workspaces, never a bot. */
+export interface NeedsYouWorkspaceItem extends NeedsYouItemBase {
+  kind: NeedsYouWorkspaceKind;
+  botId?: undefined;
+  where: null;
+  subject?: undefined;
+  workspace: {
+    /** `missing`: a workspace's folder was gone at boot; `janitor`: the
+     * daily count of workspaces that can be removed. */
+    topic: "missing" | "janitor";
+    /** The workspace it is about; null for a count. */
+    workspaceId: string | null;
+    /** The line for the owner, written by the server. */
+    message: string;
+  };
+  requestId?: undefined;
+  routine?: undefined;
+}
+
+export type NeedsYouItem = NeedsYouBotItem | NeedsYouSetupItem | NeedsYouMemoryItem | NeedsYouWorkspaceItem;
 
 /** What a teammate may see of a bot item. */
 export function needsYouForPeer(item: NeedsYouBotItem): NeedsYouBotItem {
@@ -218,6 +247,12 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     kind: z.enum(NEEDS_YOU_MEMORY_KINDS),
     where: z.null(),
     memory: z.object({ count: z.number() }),
+  }),
+  z.object({
+    ...itemBase,
+    kind: z.enum(NEEDS_YOU_WORKSPACE_KINDS),
+    where: z.null(),
+    workspace: z.object({ topic: z.enum(["missing", "janitor"]), workspaceId: z.string().nullable(), message: z.string() }),
   }),
 ]);
 

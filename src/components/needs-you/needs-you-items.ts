@@ -14,10 +14,14 @@
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import type { WorkMode } from "../../../shared/shows-in";
-import { isNeedsYouMemoryKind, isNeedsYouSetupKind, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouSetupItem } from "../../../shared/api/needs-you";
+import {
+  isNeedsYouMemoryKind, isNeedsYouSetupKind, isNeedsYouWorkspaceKind, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouSetupItem,
+  type NeedsYouWorkspaceItem,
+} from "../../../shared/api/needs-you";
 
 export const isSetupItem = (item: NeedsYouItem): item is NeedsYouSetupItem => isNeedsYouSetupKind(item.kind);
 export const isMemoryItem = (item: NeedsYouItem): item is NeedsYouMemoryItem => isNeedsYouMemoryKind(item.kind);
+export const isWorkspaceItem = (item: NeedsYouItem): item is NeedsYouWorkspaceItem => isNeedsYouWorkspaceKind(item.kind);
 
 export interface TrayGroups {
   /** This mode's items and those in both, newest first as the server sends them. */
@@ -61,6 +65,7 @@ const CHIP: Record<NeedsYouKind, LocaleKey> = {
   sign_in_blocked: "needsYou.kind.setup",
   model_change: "needsYou.kind.setup",
   memory_review: "needsYou.kind.memory",
+  workspace_notice: "needsYou.kind.workspace",
 };
 
 export const kindChip = (item: NeedsYouItem): string => t(CHIP[item.kind]);
@@ -99,6 +104,8 @@ export function setupNoticeText(item: NeedsYouSetupItem): string {
 export function itemLine(item: NeedsYouItem, botName: string): string {
   if (isSetupItem(item)) return setupNoticeText(item);
   if (isMemoryItem(item)) return t("needsYou.memory.review", { count: item.memory.count });
+  // Written by the server in English, like a setup item's engine names.
+  if (isWorkspaceItem(item)) return item.workspace.message;
   const bot = botName || t("needsYou.unknownBot");
   switch (item.kind) {
     case "approval": return t("needsYou.line.approval", { bot });
@@ -124,7 +131,7 @@ export type MainAction =
   | { kind: "open" };
 
 export function mainAction(item: NeedsYouItem): MainAction {
-  if (isSetupItem(item) || isMemoryItem(item)) return { kind: "settings" };
+  if (isSetupItem(item) || isMemoryItem(item) || isWorkspaceItem(item)) return { kind: "settings" };
   if ((item.kind === "approval" || item.kind === "lead_review") && item.requestId && item.where) {
     return { kind: "decide", threadId: item.where.threadId, requestId: item.requestId };
   }

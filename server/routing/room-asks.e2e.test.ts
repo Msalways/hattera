@@ -267,7 +267,7 @@ posixOnly("the lead's ask in a task thread (1b-04)", () => {
   }, 120_000);
 });
 
-posixOnly("an asked bot that stays busy (1b-04)", () => {
+posixOnly("an asked bot that stays busy (1b-04, P2-12)", () => {
   let h: SpineHarness;
   const kit = roomKit(() => h);
 
@@ -288,7 +288,7 @@ posixOnly("an asked bot that stays busy (1b-04)", () => {
     await h?.stop();
   });
 
-  it("goes back to the lead as capacity_wait_expired after the room's wait, and never runs", async () => {
+  it("waits in the capacity queue past the room's old wait, then runs when the bot frees its slot (P2-12)", async () => {
     const room = await kit.setup("cap");
     const { groupId, task, lead, builder } = room;
     // The Builder's one slot is taken by its own chat, held open.
@@ -297,12 +297,27 @@ posixOnly("an asked bot that stays busy (1b-04)", () => {
     await kit.launched(key(builder.threadId, builder.id));
 
     await kit.leadTurn(room);
+    kit.fresh(key(task, builder.id));
     expect((await h.proxyCall(key(task, lead.id), "coordinate_bots", { bot_ids: [builder.id], message: "Build it when free." })).isError).toBe(false);
     h.release(key(task, lead.id));
-    await expect.poll(async () => (await kit.toolLines(task)).some((line) => line.includes("capacity_wait_expired") && line.includes(builder.name)), { timeout: 20_000 }).toBe(true);
-    await kit.quiet(groupId);
+    // The ask waits in the capacity queue for the Builder.
+    await expect.poll(() => h.query("SELECT entry_kind, target_kind, target_id FROM run_queue"), { timeout: 20_000 })
+      .toEqual([{ entry_kind: "room_ask", target_kind: "bot", target_id: builder.id }]);
+    // Twice the room's old wait (shrunk to 1.5 s here, 30 minutes by
+    // default) passes: the ask is still waiting, not given up.
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    expect((await kit.toolLines(task)).some((line) => line.includes("capacity_wait_expired"))).toBe(false);
     expect(kit.runsOf(task, builder.id)).toEqual([]);
-    expect(h.query("SELECT * FROM room_ask_runs")).toEqual([]);
+    expect(h.query("SELECT entry_kind FROM run_queue")).toEqual([{ entry_kind: "room_ask" }]);
+
+    // The Builder's own chat ends: its freed slot goes to the ask, which runs.
     h.release(key(builder.threadId, builder.id));
+    await kit.launched(key(task, builder.id));
+    h.release(key(task, builder.id));
+    await kit.quiet(groupId);
+    expect(kit.runsOf(task, builder.id)).toHaveLength(1);
+    expect(h.query("SELECT * FROM room_ask_runs")).toHaveLength(1);
+    expect(h.query("SELECT * FROM run_queue")).toEqual([]);
+    expect((await kit.toolLines(task)).some((line) => line.includes("capacity_wait_expired"))).toBe(false);
   }, 120_000);
 });
