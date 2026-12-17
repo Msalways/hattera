@@ -63,7 +63,7 @@ export const wakeKey = (runId: string) => `wake:${runId}`;
 
 /** Interrupts a run and, when someone asked for it, writes its wake in the
  * same transaction. */
-export function interruptRun(deps: Pick<ReconcileDeps, "runs" | "outbox">, run: Run, reason: InterruptReason, why: string): Run {
+export function interruptRun(deps: { runs: Pick<RunStore, "atomic" | "transition">; outbox: Pick<Outbox, "enqueue"> }, run: Run, reason: InterruptReason, why: string): Run {
   return deps.runs.atomic(() => {
     const interrupted = deps.runs.transition(run.id, "interrupted", { reason: why, interruptReason: reason });
     if (run.requester) {

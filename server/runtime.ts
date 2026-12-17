@@ -752,6 +752,7 @@ import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { createProjectRoutes } from "./routes/projects.ts";
 import { createWorkspaceRoutes } from "./routes/workspaces.ts";
+import { deliveredNotices } from "./workspaces/notices.ts";
 import { createImportSetupRoutes } from "./routes/import-setup.ts";
 import { planImportSetup, type ImportSetupDeps } from "./import-setup.ts";
 import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-overrides.ts";
@@ -9302,7 +9303,8 @@ ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibl
 const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.json"), openCardsAtStart: openRequestCardMessages, broadcast, routineRuns: () => routines?.listRuns() ?? null,
   routineReportsTo: (run) => routineSourceOwner(run)?.threadId, waitingOwner: () => discussionHost.discussions()?.waitingOwner() ?? null,
   setupFacts, onSetupFactsChanged: onRoutingFactsChanged,
-  memoryReviewCount: () => (knowledgeSpine?.knowledge ? reviewCount(knowledgeSpine.hdb.db) : null) });
+  memoryReviewCount: () => (knowledgeSpine?.knowledge ? reviewCount(knowledgeSpine.hdb.db) : null),
+  workspaceNotices: (since) => { const spine = currentRoutingSpine(); return spine ? deliveredNotices(spine.hdb.db, since) : null; } });
 // The memory notice is a daily one: read again every few minutes, so a new
 // day or a finished extraction job reaches the list without a hook of its own.
 const MEMORY_NOTICE_REFRESH_MS = 5 * 60_000;
@@ -29645,6 +29647,9 @@ function startSpineTimerHandlers(): void {
   spine.timers.handle("run_resume", (timer) => resumeParkedRun(spine, timer));
   spine.timers.handle("lead_switch_back", () => void spine.leadTurns.switchBack(syncedSpinePool(spine)));
   spine.outbox.handle("wake_requester", (row) => deliverRequesterWake(spine, row));
+  // Owner notices (P2-21 workspaces): delivered to Needs you, which reads
+  // them back from the outbox.
+  spine.outbox.handle("notify_owner", () => needsYou.workspaceNoticesChanged());
   // The boot drain above settled the handoff queue: a delegation an earlier
   // boot left queued without a handoff there cannot start (P2-11).
   const ended = endQueuedWithoutHandoff((run) => pendingDelegationSnapshot().some((item) => item.targetThreadId === run.threadId));

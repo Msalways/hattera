@@ -14,15 +14,18 @@
 //   turns, else after its current turn (`afterTurn`, which the turn loop
 //   calls when a turn ends). The owner releasing it hands it back to the
 //   paused run first.
-// - Expiry: `expireDue` releases run leases past their expiry. DURABLE
-//   EXPIRY TIMER SEAM (P2-10, lane R, in progress): nothing arms a timer for
-//   it yet. When P2-10's timer service lands, register a `lease_expiry`
-//   timer kind that fires at `nextExpiry()` and calls `expireDue`, then
-//   re-arms. Until then an expired lease is still reclaimed when its run
-//   ends, at boot (`reconcile`), and whenever anyone asks for the lease.
+// - Expiry: `expireDue` releases run leases past their expiry. One durable
+//   `lease_expiry` timer (P2-10) is kept at `nextExpiry()`: every change
+//   here moves it, in the same transaction, and its handler (`expire`)
+//   releases what is due and sets it again. A run still running is never
+//   expired (its lease is renewed): expiry is for holders that stopped
+//   without ending (waiting, paused, lost). An expired lease is also
+//   reclaimed when its run ends, at boot (`reconcile`), and whenever anyone
+//   asks for the lease.
 import type { DatabaseSync } from "node:sqlite";
 
 import type { Run, RunStore } from "../routing/runs.ts";
+import type { TimerService } from "../routing/timers.ts";
 import { inTransaction } from "../routing/transaction.ts";
 import { WorkspaceError, type LeaseHolder, type LeaseOutcome, type WorkspaceStore } from "./workspaces.ts";
 
@@ -38,7 +41,13 @@ export interface RunLeasesDeps {
   /** Told after commit when a run starts or stops holding a workspace's
    * lease (the git kind writes the run's start and end refs, P2-19). */
   observer?: LeaseObserver;
+  /** The durable timer service (P2-10): the `lease_expiry` timer is kept at
+   * the next expiry. Without it nothing expires a lease on time. */
+  timers?: Pick<TimerService, "schedule" | "cancel">;
 }
+
+/** The ref of the one `lease_expiry` timer. */
+export const LEASE_EXPIRY_REF = "workspace-leases";
 
 export interface LeaseObserver {
   taken(workspaceId: string, runId: string): void;
@@ -68,8 +77,13 @@ export interface RunLeases {
   /** The owner hands the lease back: to the run they paused, else the
    * oldest waiter. */
   ownerRelease(workspaceId: string, reason?: string): { handedTo: string | null };
-  /** Releases run leases past their expiry (the P2-10 timer seam above). */
+  /** Releases run leases past their expiry; the `lease_expiry` timer's
+   * handler, which then sets the timer at the next expiry. */
   expireDue(): { workspaceId: string; expiredRunId: string; handedTo: string | null }[];
+  /** Sets the `lease_expiry` timer at the next expiry, or cancels it when no
+   * run lease can expire. Every change here calls it; the spine calls it
+   * once at start. */
+  armExpiry(): void;
   /** When the next run lease runs out, or null. */
   nextExpiry(): number | null;
 }
@@ -89,6 +103,22 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
       if (workspaces.lease(workspaceId)?.holder === `run:${runId}`) deps.granted(runId);
     });
     return runId;
+  }
+
+  function armExpiry(): void {
+    if (!deps.timers) return;
+    const next = workspaces.nextExpiry();
+    if (next === null) deps.timers.cancel("lease_expiry", LEASE_EXPIRY_REF);
+    else deps.timers.schedule("lease_expiry", LEASE_EXPIRY_REF, next);
+  }
+
+  /** `work` in one transaction with the expiry timer set after it. */
+  function armed<T>(work: () => T): T {
+    return inTransaction(db, () => {
+      const result = work();
+      armExpiry();
+      return result;
+    });
   }
 
   const holderRun = (workspaceId: string): string | null => {
@@ -139,7 +169,7 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
 
   return {
     begin(runId) {
-      return inTransaction(db, (): BeginResult => {
+      return armed((): BeginResult => {
         const run = mustRun(runId);
         if (run.workspaceId === null) throw new WorkspaceError(400, `run ${runId} names no workspace`);
         if (run.status !== "queued") throw new WorkspaceError(409, `run ${runId} is ${run.status}; a run takes its lease before its engine starts`);
@@ -153,10 +183,10 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
     runEnded(run) {
       if (run.workspaceId === null) return;
       const workspaceId = run.workspaceId;
-      watched(workspaceId, () => handOn(workspaceId, workspaces.release(workspaceId, run.id, `its run ended (${run.status})`)));
+      armed(() => watched(workspaceId, () => handOn(workspaceId, workspaces.release(workspaceId, run.id, `its run ended (${run.status})`))));
     },
     afterTurn(runId) {
-      return inTransaction(db, (): AfterTurn => {
+      return armed((): AfterTurn => {
         const run = mustRun(runId);
         if (run.workspaceId === null || run.status !== "running") return "go_on";
         const lease = workspaces.lease(run.workspaceId);
@@ -174,7 +204,7 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
       });
     },
     ownerTake(workspaceId, reason) {
-      return inTransaction(db, () => {
+      return armed(() => {
         const outcome = watched(workspaceId, () => workspaces.ownerTake(workspaceId, reason));
         if (outcome.pause === null) return { paused: null, afterTurn: false };
         const run = mustRun(outcome.pause);
@@ -182,7 +212,7 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
       });
     },
     ownerRelease(workspaceId, reason) {
-      return inTransaction(db, () => {
+      return armed(() => {
         const outcome = watched(workspaceId, () => workspaces.ownerRelease(workspaceId, reason));
         if (outcome.start === null) return { handedTo: null };
         // A run whose turn has not ended yet was never paused: it just goes
@@ -192,7 +222,14 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
       });
     },
     expireDue() {
-      return inTransaction(db, () => workspaces.expireDue().map(({ workspaceId, expiredRunId, outcome }) => {
+      return armed(() => {
+        // A run whose turn is still going is not lost: its lease is renewed,
+        // never handed to a waiter under a writing engine. Expiry frees the
+        // leases of runs that stopped without ending.
+        for (const due of workspaces.dueLeases()) {
+          if (runs.get(due.runId)?.status === "running") workspaces.renew(due.workspaceId, due.runId);
+        }
+        return workspaces.expireDue().map(({ workspaceId, expiredRunId, outcome }) => {
         // The expiry already happened inside the store: the observer hears
         // it as a release by this run, then of whoever holds the lease now.
         if (deps.observer) {
@@ -203,16 +240,17 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
             if (now !== null) observer.taken(workspaceId, now);
           });
         }
-        // A run that is between turns asks again and waits in line; a run
-        // mid-turn finds out in afterTurn.
+        // A run that is between turns asks again and waits in line.
         const expired = runs.get(expiredRunId);
         if (expired?.status === "queued") {
           const taken = workspaces.takeForRun(workspaceId, expiredRunId);
           if (!taken.granted) runs.transition(expiredRunId, "waiting", { waitKind: "lease", reason: `its lease expired; workspace ${workspaceId} is held by ${taken.heldBy}` });
         }
         return { workspaceId, expiredRunId, handedTo: handOn(workspaceId, outcome) };
-      }));
+      });
+      });
     },
     nextExpiry: () => workspaces.nextExpiry(),
+    armExpiry: () => inTransaction(db, armExpiry),
   };
 }

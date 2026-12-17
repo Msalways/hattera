@@ -141,6 +141,8 @@ export interface WorkspaceStore {
   /** The owner hands the lease back: to the run they paused, else to the
    * oldest waiter. */
   ownerRelease(workspaceId: string, reason?: string): LeaseOutcome;
+  /** Run leases past their expiry, oldest expiry first, not released yet. */
+  dueLeases(): { workspaceId: string; runId: string }[];
   /** Releases every run lease past its expiry. The caller stops each
    * expired run's writes and starts each `outcome.start`. */
   expireDue(): { workspaceId: string; expiredRunId: string; outcome: LeaseOutcome }[];
@@ -414,6 +416,10 @@ export function createWorkspaceStore(hdb: { db: DatabaseSync }, runEnded: RunEnd
         }
         return handOn(workspaceId, at);
       });
+    },
+    dueLeases() {
+      return (db.prepare("SELECT workspace_id, run_id FROM workspace_lease_holders WHERE holder_kind = 'run' AND expires_at <= ? ORDER BY expires_at").all(now()) as
+        { workspace_id: string; run_id: string }[]).map((found) => ({ workspaceId: found.workspace_id, runId: found.run_id }));
     },
     expireDue() {
       return inTransaction(db, () => {

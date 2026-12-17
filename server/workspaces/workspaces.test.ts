@@ -191,7 +191,8 @@ describe("workspace lease routes (P2-18)", () => {
     const leases = createRunLeases({ db: hdb.db, runs, workspaces, granted: () => {} });
     const root = mkdtempSync(join(tmpdir(), "omb-workspaces-root-"));
     const projects = createProjectStore(hdb);
-    const janitor = createJanitor({ projects, workspaces, gitKind: createGitKind({ projects, workspaces, root }), runs, root, notify: () => {} });
+    const timers = createTimerService(hdb, { now });
+    const janitor = createJanitor({ projects, workspaces, gitKind: createGitKind({ projects, workspaces, root }), runs, root, outbox: createOutbox(hdb, timers, { now }) });
     const routes = [createWorkspaceRoutes({ spine: () => ({ workspaces, leases, janitor }), fromBot: (req: IncomingMessage) => Boolean(req.headers.authorization) })];
     const server = createServer(async (req, res) => {
       const url = new URL(req.url ?? "/", "http://localhost");

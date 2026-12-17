@@ -2291,6 +2291,7 @@
   "needsYou.kind.closed": "Closed",
   "needsYou.kind.setup": "Setup",
   "needsYou.kind.memory": "Memory",
+  "needsYou.kind.workspace": "Workspace",
   "needsYou.memory.review": "{count} memory items to review",
   "needsYou.mode.personal": "Personal",
   "needsYou.mode.code": "Code",

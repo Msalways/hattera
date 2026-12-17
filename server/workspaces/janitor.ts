@@ -20,20 +20,21 @@
 //
 // Boot (`reconcileMissing`, sync, after the run and lease reconcile): a
 // store workspace whose folder is gone becomes `failed` with "workspace
-// missing", the run holding its lease is interrupted (`workspace_missing`),
-// and the owner gets one notice. The DAILY TIMER (P2-10, lane R, in
-// progress) is a seam: when the timer service lands, register a daily
-// `workspace_janitor` kind that calls `report` and tells the owner when
-// anything is in the remove or stale class. OWNER NOTICES go through
-// `notify`; the outbox (P2-11) replaces the spine's log line when it lands.
+// missing", the run holding its lease is interrupted (`workspace_missing`,
+// its requester woken through the outbox as the boot reconciler does), and
+// the owner gets one notice through the outbox (notices.ts), all in one
+// transaction per workspace.
 import { existsSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
+import type { Outbox } from "../routing/outbox.ts";
+import { interruptRun } from "../routing/reconcile.ts";
 import type { RunStore } from "../routing/runs.ts";
 import type { ProjectComponentView } from "../../shared/projects.ts";
 import type { JanitorClassWire, JanitorEntryWire, JanitorReportWire } from "../../shared/api/workspaces.ts";
 import { GitError, runGit } from "./git.ts";
 import { GIT_WORKTREE_KIND, INCLUDE_FILE, worktreeAdminDir, type GitKind } from "./git-kind.ts";
+import { outboxNotices } from "./notices.ts";
 import type { ProjectStore } from "./projects.ts";
 import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
 
@@ -62,10 +63,10 @@ export interface JanitorDeps {
   projects: Pick<ProjectStore, "list" | "get" | "resolve">;
   workspaces: WorkspaceStore;
   gitKind: Pick<GitKind, "remove">;
-  runs: Pick<RunStore, "get" | "transition">;
+  runs: Pick<RunStore, "get" | "transition" | "atomic">;
   root: string;
-  /** One line to the owner (the outbox once P2-11 lands). */
-  notify(message: string): void;
+  /** Owner notices and requester wakes are written here (P2-11). */
+  outbox: Pick<Outbox, "enqueue">;
   now?: () => number;
   staleDays?: number;
 }
@@ -127,6 +128,7 @@ export function createJanitor(deps: JanitorDeps): Janitor {
   const staleDays = deps.staleDays ?? DEFAULT_STALE_DAYS;
   const rootPath = () => canonical(root);
   const pathOf = (workspace: Workspace) => join(root, workspace.pathRel);
+  const notify = outboxNotices(deps.outbox);
 
   function components(): { projectId: string; component: ProjectComponentView; repoRoot: string; gitDir: string }[] {
     return projects.list().flatMap((project) => project.components
@@ -271,17 +273,22 @@ export function createJanitor(deps: JanitorDeps): Janitor {
       const missing: MissingWorkspace[] = [];
       for (const workspace of workspaces.list()) {
         if (workspace.kind !== GIT_WORKTREE_KIND || !LIVE_STATES.has(workspace.state) || existsSync(pathOf(workspace))) continue;
-        workspaces.setState(workspace.id, "failed", "workspace missing");
-        const holder = workspaces.lease(workspace.id)?.holder;
-        const runId = holder?.startsWith("run:") ? holder.slice("run:".length) : null;
-        let interrupted: string | null = null;
-        const run = runId ? runs.get(runId) : null;
-        if (run && ["queued", "running", "waiting", "suspended", "paused_by_human"].includes(run.status)) {
-          runs.transition(run.id, "interrupted", { reason: `workspace ${workspace.id} is missing on disk`, interruptReason: "workspace_missing" });
-          interrupted = run.id;
-        }
-        deps.notify(`Workspace ${workspace.branch ?? workspace.id} (${workspace.projectId}/${workspace.componentId}) is missing on disk; it is marked failed${interrupted ? ` and run ${interrupted} was stopped` : ""}.`);
-        missing.push({ workspaceId: workspace.id, interruptedRunId: interrupted });
+        missing.push(runs.atomic(() => {
+          workspaces.setState(workspace.id, "failed", "workspace missing");
+          const holder = workspaces.lease(workspace.id)?.holder;
+          const runId = holder?.startsWith("run:") ? holder.slice("run:".length) : null;
+          let interrupted: string | null = null;
+          const run = runId ? runs.get(runId) : null;
+          if (run && ["queued", "running", "waiting", "suspended", "paused_by_human"].includes(run.status)) {
+            interruptRun({ runs, outbox: deps.outbox }, run, "workspace_missing", `workspace ${workspace.id} is missing on disk`);
+            interrupted = run.id;
+          }
+          notify(`missing:${workspace.id}`, {
+            topic: "missing", workspaceId: workspace.id,
+            message: `Workspace ${workspace.branch ?? workspace.id} (${workspace.projectId}/${workspace.componentId}) is missing on disk; it is marked failed${interrupted ? ` and run ${interrupted} was stopped` : ""}.`,
+          });
+          return { workspaceId: workspace.id, interruptedRunId: interrupted };
+        }));
       }
       return missing;
     },

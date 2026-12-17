@@ -12,8 +12,8 @@ import { createOutbox } from "../routing/outbox.ts";
 import { reconcile } from "../routing/reconcile.ts";
 import { createTimerService } from "../routing/timers.ts";
 import { createRunStore, runHasEnded, type RunStore } from "../routing/runs.ts";
-import { createRunLeases, type RunLeases } from "./run-leases.ts";
-import { createWorkspaceStore, type WorkspaceStore } from "./workspaces.ts";
+import { createRunLeases, LEASE_EXPIRY_REF, type RunLeases } from "./run-leases.ts";
+import { createWorkspaceStore, DEFAULT_LEASE_TTL_MS, type WorkspaceStore } from "./workspaces.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
@@ -40,11 +40,15 @@ function open(dataDir = mkdtempSync(join(tmpdir(), "omb-run-leases-"))) {
   const runs: RunStore = createRunStore(hdb, now, { ended: (run) => leases?.runEnded(run) });
   const workspaces: WorkspaceStore = createWorkspaceStore(hdb, runHasEnded(runs), now);
   const granted: string[] = [];
-  leases = createRunLeases({ db: hdb.db, runs, workspaces, granted: (runId) => {
+  // A test alarm: timers fire only when a test calls fireDue.
+  const timers = createTimerService(hdb, { now, alarm: { set: () => null, clear: () => {} } });
+  leases = createRunLeases({ db: hdb.db, runs, workspaces, timers, granted: (runId) => {
     granted.push(runId);
     runs.transition(runId, "running");
   } });
-  return { hdb, runs, workspaces, leases, granted, dataDir };
+  const ownLeases = leases;
+  timers.handle("lease_expiry", () => void ownLeases.expireDue());
+  return { hdb, runs, workspaces, leases, granted, dataDir, timers };
 }
 
 function workspaceIn(hdb: Hdb, workspaces: WorkspaceStore): string {
@@ -149,7 +153,7 @@ describe("runs and the workspace lease (P2-18)", () => {
     expect(workspaces.lease(workspaceId)).toBeNull();
   });
 
-  it("a lease that expires mid-turn: the run asks again after its turn and waits behind the next holder", async () => {
+  it("a lease that comes due mid-turn is renewed, never handed on under a writing engine", async () => {
     const { hdb, runs, workspaces, leases, granted } = open();
     const workspaceId = workspaceIn(hdb, workspaces);
     const [holder, waiter] = [run(runs, workspaceId), run(runs, workspaceId)];
@@ -158,11 +162,53 @@ describe("runs and the workspace lease (P2-18)", () => {
     leases.begin(waiter.id);
     expect(leases.nextExpiry()).toBe(workspaces.lease(workspaceId)!.expiresAt);
     clock = leases.nextExpiry()!;
+    expect(leases.expireDue()).toEqual([]);
+    await settled();
+    expect(granted).toEqual([]);
+    expect(workspaces.lease(workspaceId)).toMatchObject({ holder: `run:${holder.id}`, expiresAt: clock + DEFAULT_LEASE_TTL_MS });
+    expect(leases.afterTurn(holder.id)).toBe("go_on");
+  });
+
+  it("a holder that stopped without ending loses its lease at expiry, and asks again when it goes on", async () => {
+    const { hdb, runs, workspaces, leases, granted } = open();
+    const workspaceId = workspaceIn(hdb, workspaces);
+    const [holder, waiter] = [run(runs, workspaceId), run(runs, workspaceId)];
+    leases.begin(holder.id);
+    runs.transition(holder.id, "running");
+    leases.begin(waiter.id);
+    // Parked on quota, still holding the lease.
+    runs.transition(holder.id, "waiting", { waitKind: "quota", reason: "quota" });
+    clock = leases.nextExpiry()!;
     expect(leases.expireDue()).toEqual([{ workspaceId, expiredRunId: holder.id, handedTo: waiter.id }]);
     await settled();
     expect(granted).toEqual([waiter.id]);
+    // Its account reset: it runs again, and finds the lease gone after the turn.
+    runs.transition(holder.id, "running");
     expect(leases.afterTurn(holder.id)).toBe("waiting");
     expect(runs.get(holder.id)).toMatchObject({ status: "waiting", waitKind: "lease" });
+  });
+
+  it("the durable lease_expiry timer follows the next expiry and fires expireDue", async () => {
+    const { hdb, runs, workspaces, leases, granted, timers } = open();
+    const workspaceId = workspaceIn(hdb, workspaces);
+    const [holder, waiter] = [run(runs, workspaceId), run(runs, workspaceId)];
+    expect(timers.pending({ kind: "lease_expiry" })).toEqual([]);
+    leases.begin(holder.id);
+    const due = workspaces.lease(workspaceId)!.expiresAt!;
+    expect(timers.pending({ kind: "lease_expiry" })).toMatchObject([{ ref: LEASE_EXPIRY_REF, dueAt: due }]);
+    runs.transition(holder.id, "running");
+    leases.begin(waiter.id);
+    runs.transition(holder.id, "waiting", { waitKind: "quota", reason: "quota" });
+    clock = due;
+    await timers.fireDue();
+    await settled();
+    expect(granted).toEqual([waiter.id]);
+    // The waiter now holds it: the timer is set at its expiry.
+    expect(timers.pending({ kind: "lease_expiry" })).toMatchObject([{ dueAt: workspaces.lease(workspaceId)!.expiresAt }]);
+    runs.transition(waiter.id, "succeeded");
+    runs.transition(holder.id, "cancelled", { reason: "test" });
+    expect(workspaces.lease(workspaceId)).toBeNull();
+    expect(timers.pending({ kind: "lease_expiry" })).toEqual([]);
   });
 
   it("refuses a lease to a reader-class run and to a run with no workspace", () => {

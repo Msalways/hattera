@@ -13,7 +13,10 @@ import type { RequestAuth } from "../request-auth.ts";
 import { dispatchRoutes } from "../routes/table.ts";
 import { createWorkspaceRoutes } from "../routes/workspaces.ts";
 import { mainGit, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { createOutbox } from "../routing/outbox.ts";
+import { createTimerService } from "../routing/timers.ts";
 import { createJanitor, parseWorktreeList } from "./janitor.ts";
+import { deliveredNotices, type WorkspaceNotice } from "./notices.ts";
 
 const opened: Hdb[] = [];
 const servers: Server[] = [];
@@ -26,11 +29,16 @@ const DAY = 24 * 60 * 60 * 1000;
 
 async function setUp(options: { now?: () => number } = {}) {
   const fixture = await workspaceFixture(opened, { setup: null, origin: true });
-  const notices: string[] = [];
+  const timers = createTimerService(fixture.hdb, { alarm: { set: () => null, clear: () => {} } });
+  const outbox = createOutbox(fixture.hdb, timers);
+  outbox.handle("notify_owner", () => {});
   const janitor = createJanitor({ projects: fixture.projects, workspaces: fixture.workspaces, gitKind: fixture.gitKind, runs: fixture.runs, root: fixture.root,
-    notify: (message) => notices.push(message), ...(options.now ? { now: options.now } : {}) });
+    outbox, ...(options.now ? { now: options.now } : {}) });
   const slice = (branch: string) => fixture.gitKind.create({ projectId: fixture.projectId, componentId: "app", purpose: "slice", branch });
-  return { ...fixture, janitor, notices, slice };
+  /** Owner notices in the outbox, delivered or not. */
+  const notices = () => (fixture.hdb.db.prepare("SELECT key, payload_json FROM outbox WHERE kind = 'notify_owner' ORDER BY created_at").all() as { key: string; payload_json: string }[])
+    .map((row) => ({ key: row.key, ...JSON.parse(row.payload_json) as WorkspaceNotice }));
+  return { ...fixture, janitor, notices, slice, outbox, timers };
 }
 
 const classes = (report: { entries: { workspaceId: string | null; class: string; reasons: string[] }[] }) =>
@@ -107,10 +115,11 @@ describe("workspace janitor (P2-21)", () => {
     expect(workspaces.get(local.id)?.state).toBe("ready");
   });
 
-  it("boot: a worktree folder deleted by hand fails its workspace, interrupts its run with workspace_missing, and tells the owner once", async () => {
-    const { janitor, slice, gitKind, runs, leases, workspaces, notices } = await setUp();
+  it("boot: a worktree folder deleted by hand fails its workspace, interrupts its run with workspace_missing, and tells the owner once through the outbox", async () => {
+    const { hdb, janitor, slice, gitKind, runs, leases, workspaces, notices, outbox } = await setUp();
     const workspace = await slice("v2/p2-99-gone");
-    const run = runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" }, selectionSource: "lead", roleId: "builder", workspaceId: workspace.id });
+    const run = runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" }, selectionSource: "lead", roleId: "builder", workspaceId: workspace.id,
+      requester: { botId: "lead-bot", threadId: "lead-thread" } });
     leases.begin(run.id);
     runs.transition(run.id, "running");
     rmSync(gitKind.pathOf(workspace.id), { recursive: true, force: true });
@@ -119,10 +128,28 @@ describe("workspace janitor (P2-21)", () => {
     expect(workspaces.get(workspace.id)).toMatchObject({ state: "failed", stateReason: "workspace missing" });
     expect(runs.get(run.id)).toMatchObject({ status: "interrupted", interruptReason: "workspace_missing" });
     expect(workspaces.lease(workspace.id)).toBeNull();
-    expect(notices).toEqual([expect.stringMatching(/v2\/p2-99-gone .* is missing on disk; it is marked failed and run .* was stopped/)]);
+    expect(notices()).toEqual([{ key: `workspaces:missing:${workspace.id}`, source: "workspaces", topic: "missing", workspaceId: workspace.id,
+      message: expect.stringMatching(/v2\/p2-99-gone .* is missing on disk; it is marked failed and run .* was stopped/) }]);
+    // The lead that asked for the run is woken, as after a restart.
+    expect(outbox.byKey(`wake:${run.id}`)).toMatchObject({ kind: "wake_requester", target: "lead-bot", payload: { kind: "interrupted", reason: "workspace_missing" } });
+    // Nothing reaches the owner before delivery; then the notice is listed.
+    expect(deliveredNotices(hdb.db, 0)).toEqual([]);
+    expect(outbox.deliverAll()).toBe(1);
+    expect(deliveredNotices(hdb.db, 0).map((delivered) => delivered.notice.topic)).toEqual(["missing"]);
     // A second boot tells nobody again.
     expect(janitor.reconcileMissing()).toEqual([]);
-    expect(notices).toHaveLength(1);
+    expect(notices()).toHaveLength(1);
+  });
+
+  it("a notice and its change are one transaction: a change that rolls back leaves no notice", async () => {
+    const { hdb, janitor, slice, gitKind, workspaces, notices } = await setUp();
+    const workspace = await slice("v2/p2-99-rolled");
+    rmSync(gitKind.pathOf(workspace.id), { recursive: true, force: true });
+    hdb.db.exec("BEGIN IMMEDIATE");
+    janitor.reconcileMissing();
+    hdb.db.exec("ROLLBACK");
+    expect(notices()).toEqual([]);
+    expect(workspaces.get(workspace.id)?.state).not.toBe("failed");
   });
 
   it("reports a worktree made by hand under the root as adoptable and adopts it on the owner's word; one elsewhere is foreign", async () => {

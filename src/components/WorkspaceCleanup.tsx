@@ -6,6 +6,7 @@
 import { useState } from "react";
 import { request } from "@/lib/api";
 import { t } from "@/lib/i18n";
+import { settingsSpot } from "../../shared/app-paths";
 import { janitorRoutes, type JanitorEntryWire, type JanitorReportWire } from "../../shared/api/workspaces";
 import { useServerResource } from "@/state/server-cache";
 import { errorText } from "./ModelPoolSettings";
@@ -69,6 +70,8 @@ export function WorkspaceCleanup() {
     setPicked(next);
   };
   return (
+    // The spot Needs you's workspace notices link to.
+    <div id={settingsSpot.workspaces}>
     <Card title={t("settings.workspaces.title")} subtitle={t("settings.workspaces.subtitle", { days: read.data?.staleDays ?? 7 })}>
       {read.status === "error" && <p role="alert" className="text-[12px] text-danger">{errorText(read.error)}</p>}
       {error && <p role="alert" className="mb-2 text-[12px] text-danger">{error}</p>}
@@ -91,5 +94,6 @@ export function WorkspaceCleanup() {
         {t("settings.workspaces.apply", { count: removable })}
       </button>
     </Card>
+    </div>
   );
 }

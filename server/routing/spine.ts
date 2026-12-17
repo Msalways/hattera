@@ -208,14 +208,20 @@ export function startRoutingSpine(options: {
     const root = workspaceRoot(options.dataDir, options.workspaceRoot);
     const projects = createProjectStore(hdb, options.now);
     const gitKind = createGitKind({ projects, workspaces, root });
-    leases = createRunLeases({ db: hdb.db, runs, workspaces, granted: (runId) => startOnGrant?.(runId), observer: gitRunRefs(workspaces, gitKind) });
+    leases = createRunLeases({ db: hdb.db, runs, workspaces, timers, granted: (runId) => startOnGrant?.(runId), observer: gitRunRefs(workspaces, gitKind) });
+    // P2-18 with P2-10: the one lease_expiry timer releases run leases past
+    // their expiry and sets itself at the next one; armed once here for
+    // leases an earlier boot left.
+    const runLeases = leases;
+    timers.handle("lease_expiry", () => void runLeases.expireDue());
+    runLeases.armExpiry();
     // P2-21: store workspaces whose folder is gone fail, and their runs stop
-    // (after the lease reconcile, so the released leases hand on). The
-    // owner notice is a log line until the outbox (P2-11) lands.
-    const janitor = createJanitor({ projects, workspaces, gitKind, runs, root, ...(options.now ? { now: options.now } : {}),
-      notify: (message) => console.log(`[workspaces] ${message}`) });
+    // (after the lease reconcile, so the released leases hand on). Each
+    // one's owner notice and requester wake go through the outbox, which
+    // delivers them once the runtime's handlers are registered.
+    const janitor = createJanitor({ projects, workspaces, gitKind, runs, root, outbox, ...(options.now ? { now: options.now } : {}) });
     const missing = janitor.reconcileMissing();
-    if (missing.length) console.log(`[routing-spine] ${missing.length} workspace(s) missing on disk marked failed`);
+    if (missing.length) console.log(`[routing-spine] ${missing.length} workspace(s) missing on disk marked failed; the owner is told`);
     const workspaceLeases = { workspaces, leases, gitKind, janitor, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
