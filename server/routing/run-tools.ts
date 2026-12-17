@@ -1,0 +1,102 @@
+// The lead reads its runs from records (P2-11): `list_runs` and `get_run`.
+//
+// Tool contract (plan section 5, tools): concise by default, detailed on
+// request; paginated; every answer capped. A lead sees the runs it asked
+// for, and every run in the trees of those runs (reruns and recoveries keep
+// the requester; a worker's own delegations are in its root's tree).
+import { RESULT_SUMMARY_LIMIT, type DelegatedResult } from "./delegate.ts";
+import type { Run, RunStatus } from "./runs.ts";
+import type { Segment } from "./segments.ts";
+
+const STATUSES: readonly RunStatus[] = ["queued", "running", "waiting", "suspended", "paused_by_human", "succeeded", "completed_with_held", "failed", "cancelled", "interrupted"];
+export const CONCISE_PAGE = 20;
+export const DETAILED_PAGE = 5;
+/** No answer is longer than this. */
+export const RUN_TOOL_CAP = 6_000;
+
+export interface ListRunsQuery {
+  root?: string;
+  status?: RunStatus;
+  /** Created at or after, ms since the epoch. */
+  since?: number;
+  page: number;
+  detailed: boolean;
+}
+
+type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
+
+const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+
+export function parseListRuns(body: unknown): Parsed<ListRunsQuery> {
+  const raw = (body && typeof body === "object" && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
+  const status = text(raw.status);
+  if (status && !STATUSES.includes(status as RunStatus)) return { ok: false, error: `status is one of ${STATUSES.join(", ")}` };
+  let since: number | undefined;
+  if (raw.since !== undefined) {
+    since = typeof raw.since === "number" ? raw.since : Date.parse(text(raw.since));
+    if (!Number.isFinite(since)) return { ok: false, error: "since is a date and time, such as 2026-12-17T09:00:00Z" };
+  }
+  const page = raw.page === undefined ? 1 : Number(raw.page);
+  if (!Number.isInteger(page) || page < 1) return { ok: false, error: "page is 1 or more" };
+  const format = text(raw.responseFormat) || "concise";
+  if (format !== "concise" && format !== "detailed") return { ok: false, error: "response_format is concise or detailed" };
+  const root = text(raw.root);
+  return { ok: true, value: { ...(root ? { root } : {}), ...(status ? { status: status as RunStatus } : {}), ...(since !== undefined ? { since } : {}), page, detailed: format === "detailed" } };
+}
+
+/** Whether `botId` may read this run: it asked for it, or for its root. */
+export function readableBy(run: Run, botId: string, rootOf: (id: string) => Run | null): boolean {
+  if (run.requester?.botId === botId) return true;
+  return run.rootRunId !== run.id && rootOf(run.rootRunId)?.requester?.botId === botId;
+}
+
+const cap = (value: string) => (value.length > RUN_TOOL_CAP ? `${value.slice(0, RUN_TOOL_CAP - 20)}\n[cut at ${RUN_TOOL_CAP} characters]` : value);
+const oneLine = (value: string, max: number) => {
+  const flat = value.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+};
+
+/** What a status line adds after the status: the wait, the reason it was
+ * interrupted, or the failure class. */
+function statusDetail(run: Run): string {
+  const detail = run.waitKind ?? run.interruptReason ?? run.failureClass;
+  return detail ? `${run.status} (${detail})` : run.status;
+}
+
+const who = (run: Run) => run.roleId ?? (run.botId ? `bot ${run.botId}` : run.kind);
+const resultOf = (run: Run) => (run.result ?? null) as DelegatedResult | null;
+
+function conciseLine(run: Run): string {
+  return `- ${run.id} · ${statusDetail(run)} · ${who(run)}`;
+}
+
+function detailedBlock(run: Run, segments: readonly Segment[] | null): string {
+  const result = resultOf(run);
+  const lines = [
+    `run ${run.id} · ${statusDetail(run)} · ${who(run)}${run.botId && run.roleId ? ` on bot ${run.botId}` : ""}`,
+    `requested: ${run.requested.instanceId} · ${run.requested.model}${run.requested.variant ? ` (${run.requested.variant})` : ""} · actual: ${run.actualModel ?? "unknown"}`,
+    `thread: ${run.threadId ?? "none"} · created ${new Date(run.createdAt).toISOString()} · updated ${new Date(run.updatedAt).toISOString()}`,
+    ...(run.previousRunId ? [`replaces run ${run.previousRunId}`] : []),
+    ...(run.rootRunId !== run.id ? [`root run ${run.rootRunId}`] : []),
+    ...(result ? [`result: ${result.status} · ${oneLine(result.summary, segments ? RESULT_SUMMARY_LIMIT : 300)}`] : []),
+    ...(segments ? [`turns: ${segments.length}${segments.length ? ` (${segments.map((segment) => `${segment.seq} ${segment.reason}, ${segment.status}${segment.toolCalls ? `, ${segment.toolCalls} tool call(s)` : ""}`).join("; ")})` : ""}`] : []),
+  ];
+  return lines.join("\n");
+}
+
+/** One page of runs, newest first. */
+export function listRunsText(runs: readonly Run[], query: ListRunsQuery): string {
+  if (!runs.length) return "No runs match.";
+  const size = query.detailed ? DETAILED_PAGE : CONCISE_PAGE;
+  const pages = Math.ceil(runs.length / size);
+  if (query.page > pages) return `There are ${runs.length} matching runs on ${pages} page(s); page ${query.page} is past the end.`;
+  const newestFirst = [...runs].sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : -1));
+  const shown = newestFirst.slice((query.page - 1) * size, query.page * size);
+  const body = query.detailed ? shown.map((run) => detailedBlock(run, null)).join("\n\n") : shown.map(conciseLine).join("\n");
+  const more = query.page < pages ? `\nPage ${query.page} of ${pages}; page ${query.page + 1} has the next ${Math.min(size, runs.length - query.page * size)}.` : "";
+  return cap(`${runs.length} run(s), newest first:\n${body}${more}`);
+}
+
+export function getRunText(run: Run, segments: readonly Segment[]): string {
+  return cap(detailedBlock(run, segments));
+}

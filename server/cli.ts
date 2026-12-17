@@ -75,7 +75,7 @@ import {
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 export interface CliOptions {
-  command: "setup" | "start" | "serve" | "web" | "stop" | "pair" | "open" | "sessions" | "status" | "login" | "logout" | "access" | "service" | "browser" | "fleet" | "help";
+  command: "setup" | "start" | "serve" | "web" | "stop" | "pair" | "open" | "sessions" | "status" | "login" | "logout" | "access" | "service" | "browser" | "fleet" | "db" | "help";
   port: number;
   dataDir: string;
   label?: string;
@@ -113,6 +113,9 @@ export interface CliOptions {
   keepData?: boolean;
   fleetUserAction?: "add" | "remove";
   withDeps?: boolean;
+  /** `db restore FILE`: restore hattera.db from a backup (P2-15). */
+  dbAction?: "restore";
+  backupFile?: string;
   json: boolean;
   /** Explicitly ignore saved remote access for this launch. */
   local?: boolean;
@@ -123,7 +126,7 @@ export interface CliOptions {
   phone?: "ios" | "android";
 }
 
-const COMMANDS = ["setup", "start", "serve", "web", "stop", "pair", "open", "sessions", "status", "login", "logout", "access", "service", "browser", "fleet", "help", "--help", "-h"];
+const COMMANDS = ["setup", "start", "serve", "web", "stop", "pair", "open", "sessions", "status", "login", "logout", "access", "service", "browser", "fleet", "db", "help", "--help", "-h"];
 
 export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): CliOptions | { error: string } {
   env = productCompatibility.withLegacyEnvironment(env);
@@ -187,6 +190,8 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
       else if (options.command === "service" && !options.serviceAction && (arg === "install" || arg === "uninstall")) options.serviceAction = arg;
       else if (options.command === "browser" && (arg === "install" || arg === "status")) options.browserAction = arg;
       else if (options.command === "browser" && arg === "--with-deps") options.withDeps = true;
+      else if (options.command === "db" && !options.dbAction && arg === "restore") options.dbAction = "restore";
+      else if (options.command === "db" && options.dbAction === "restore" && !options.backupFile && arg && !arg.startsWith("--")) options.backupFile = resolve(arg);
       else if (options.command === "fleet" && !options.fleetAction && ["init", "create", "list", "users", "suspend", "resume", "delete", "upgrade", "agent"].includes(arg)) options.fleetAction = arg as FleetInput["action"] | "agent";
       else if (options.command === "fleet" && options.fleetAction && !["init", "list", "upgrade", "agent"].includes(options.fleetAction) && !options.slug && !arg.startsWith("--")) options.slug = arg;
       else if (options.command === "fleet" && arg === "--operator") options.operator = value();
@@ -218,6 +223,7 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
   if (options.domain && (options.tailscale || options.tunnel || options.publicUrl)) return { error: "--domain already gives the server its address; drop --tailscale, --tunnel and --public-url" };
   if (options.local && (options.tailscale || options.tunnel || options.publicUrl)) return { error: "--local cannot be combined with a remote-access option" };
   if (options.command === "browser" && !options.browserAction) return { error: "browser needs an action: install or status" };
+  if (options.command === "db" && (options.dbAction !== "restore" || !options.backupFile)) return { error: "db needs: restore FILE (a backup from the backups folder; Hattera must be stopped)" };
   if (options.command === "fleet") {
     if (!options.fleetAction) return { error: "fleet needs one of: init --domain HOST [--operator USER], create NAME --admin EMAIL, list, users NAME add|remove EMAIL, suspend NAME, resume NAME, delete NAME --yes, upgrade, agent" };
     if (["create", "users", "suspend", "resume", "delete"].includes(options.fleetAction) && !options.slug) return { error: `fleet ${options.fleetAction} needs a workspace name` };
@@ -246,6 +252,7 @@ export const USAGE = `hattera — your team of AI bots, ready in a few steps
   hattera access list | add EMAIL [--chat-only] | remove EMAIL
   hattera service install [--domain HOST | --tunnel | --tailscale] [--port N] [--data-dir DIR] | uninstall
   hattera browser install [--with-deps] | status
+  hattera db restore FILE [--data-dir DIR]
   hattera fleet init --domain HOST [--operator USER] | create NAME --admin EMAIL [--member EMAIL] [--brand FILE]
                     [--anthropic-key-file FILE] [--cap USD] [--license-key KEY] [--memory 1G]
                   | list | users NAME add|remove EMAIL [--chat-only] | suspend NAME | resume NAME
@@ -283,6 +290,11 @@ browser install: the bots' browser engine (agent-browser, pinned) into the
         the Linux libraries Chrome needs (run as root once). Then run
         browser install as the user running serve, from that user's home.
         status: what the current user and data directory have.
+db      restore FILE: puts hattera.db back to a backup from the backups
+        folder while Hattera is stopped. Ledgers (model changes, run
+        history, route decisions and the others) keep every row written
+        since; runs that were live in the backup end interrupted. The
+        database it replaces is kept in the backups folder.
 fleet   many client workspaces on one Linux server, each its own account,
         service, data folder, brand, sign-in list and keys at NAME.HOST
         behind the system Caddy. Plans are printed unless run as root;
@@ -1336,6 +1348,36 @@ export async function runOnboardingCommand(
   }
 }
 
+/** `hattera db restore FILE` (P2-15): offline only. */
+async function runDbRestore(options: CliOptions): Promise<number> {
+  // Loaded here: only this command opens hattera.db (node:sqlite).
+  const { restoreHdb, RestoreRefused } = await import("./hdb/restore.ts");
+  try {
+    const report = await restoreHdb({
+      dataDir: options.dataDir,
+      backupFile: options.backupFile!,
+      appVersion: serverVersion(),
+      serverRunning: async () => (await findLocalRuntime(options.dataDir)) !== null,
+    });
+    if (options.json) {
+      console.log(JSON.stringify(report));
+      return 0;
+    }
+    const carried = Object.entries(report.carried).map(([table, rows]) => `${table} ${rows}`).join(", ") || "none";
+    console.log([
+      `Restored hattera.db from ${report.backupFile} (schema ${report.backupSchema}).`,
+      `Ledger rows carried forward: ${carried}.`,
+      ...(report.dangling.length ? [`History that refers to rows the backup does not have: ${report.dangling.map((entry) => `${entry.rows} in ${entry.table} (to ${entry.parent})`).join(", ")}.`] : []),
+      `Runs that were live in the backup are now interrupted: ${report.interruptedRuns.length}.`,
+      `The database it replaced is kept at ${report.preRestoreFile}.`,
+    ].join("\n"));
+    return 0;
+  } catch (error) {
+    console.error(error instanceof RestoreRefused ? `Not restored: ${error.message}` : `Not restored: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
+}
+
 export async function main(argv = process.argv.slice(2)): Promise<number> {
   const options = parseArgs(argv);
   if ("error" in options) {
@@ -1436,6 +1478,8 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
         node: process.execPath,
         script: process.argv[1] ?? "",
       }, { log: (line) => console.log(line), error: (line) => console.error(line) });
+    case "db":
+      return runDbRestore(options);
     case "logout":
       return runLogout(options);
     case "browser":

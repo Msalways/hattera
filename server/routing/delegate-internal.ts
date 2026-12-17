@@ -2,6 +2,8 @@
 //   POST /api/internal/route-preview              route_preview  (P1-14) the ranked candidates for a slice
 //   POST /api/internal/delegate                   delegate       (P1-08) a handoff into a fresh thread on a teammate
 //   POST /api/internal/delegated-run/result       submit_result  a delegated run's worker reports its result
+//   POST /api/internal/runs/list                  list_runs      (P2-11) the runs the lead asked for, from records
+//   POST /api/internal/runs/get                   get_run        (P2-11) one of them, in detail
 //
 // delegate: a handoff into a fresh thread on a teammate, frozen on a model
 // the lead chose from the pool, recorded as a run. The checks are routing's
@@ -19,6 +21,7 @@ import type { BotRecord, TaskRecord } from "../store.ts";
 import { briefText, checkRedo, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type DelegateRequest, type EngineFacts } from "./delegate.ts";
 import { parsePreviewAsk, previewRoute, relatedRunOf } from "./lead-routing.ts";
 import { pickRoleBot, runsTodayOf } from "./role-target.ts";
+import { getRunText, listRunsText, parseListRuns, readableBy } from "./run-tools.ts";
 import { checkDelegateSource, startLine } from "./room-thread-runs.ts";
 import type { RoomThreadHost } from "./room-threads.ts";
 import type { RouterWorld } from "./router.ts";
@@ -192,7 +195,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         runRole = roleId;
         runId = spine.delegations.open({ botId: target.id, threadId: task.threadId, requested: selection, selectionSource: routed.value.source, audience,
           ...(decision ? { routeDecisionId: decision.id } : {}), ...(roleId ? { roleId } : {}), ...(request.reason ? { reason: request.reason } : {}),
-          request, ...(redo?.value ? { previousRunId: redo.value.run.id } : {}) }).id;
+          request, ...(redo?.value ? { previousRunId: redo.value.run.id } : {}), requester: { botId: from.id, threadId: fromThreadId } }).id;
         if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);
       },
       message: () => briefText(request, runId, canSubmit,
@@ -217,11 +220,35 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     return reply(200, { runId: accepted.value.id, status: parsed.value.status, ...(parsed.value.truncated ? { truncated: true } : {}) });
   }
 
+  async function listRuns(readBody: () => Promise<unknown>, from: BotRecord): Promise<DelegateInternalReply> {
+    const spine = deps.spine();
+    if (!spine) return reply(409, { error: "the routing spine is off" });
+    const parsed = parseListRuns(await readBody());
+    if (!parsed.ok) return reply(400, { error: parsed.error });
+    const { root, status, since } = parsed.value;
+    const runs = spine.runs.askedBy(from.id, { ...(root ? { rootRunId: root } : {}), ...(status ? { status } : {}), ...(since !== undefined ? { since } : {}) });
+    return reply(200, { text: listRunsText(runs, parsed.value) });
+  }
+
+  async function getRun(readBody: () => Promise<unknown>, from: BotRecord): Promise<DelegateInternalReply> {
+    const spine = deps.spine();
+    if (!spine) return reply(409, { error: "the routing spine is off" });
+    const body = await readBody();
+    const runId = body && typeof body === "object" && typeof (body as { runId?: unknown }).runId === "string" ? (body as { runId: string }).runId.trim() : "";
+    if (!runId) return reply(400, { error: "run_id is required" });
+    const run = spine.runs.get(runId);
+    // A run the lead did not ask for reads as missing, not as forbidden.
+    if (!run || !readableBy(run, from.id, (id) => spine.runs.get(id))) return reply(404, { error: `there is no run ${runId} among the runs you asked for` });
+    return reply(200, { text: getRunText(run, spine.runs.segments.list(run.id)) });
+  }
+
   return async function handle(method: string, path: string, readBody: () => Promise<unknown>, caller: C, sender: BotRecord): Promise<DelegateInternalReply | null> {
     if (method !== "POST") return null;
     if (path === "/api/internal/route-preview") return routePreview(readBody, caller, sender);
     if (path === "/api/internal/delegate") return delegate(readBody, caller, sender);
     if (path === DELEGATED_RESULT_PATH) return submitResult(readBody, caller, sender);
+    if (path === "/api/internal/runs/list") return listRuns(readBody, sender);
+    if (path === "/api/internal/runs/get") return getRun(readBody, sender);
     return null;
   };
 }

@@ -66,6 +66,9 @@ export interface UsageRow {
   /** Routing spine rows only (P1-06); absent on rows written before it or
    * with it off. `model` stays the requested selection. */
   runId?: string;
+  /** The run's engine turn the row belongs to (P2-08), when the run had one
+   * open. */
+  segmentId?: string;
   /** What the engine said it ran; null when it did not say. */
   actualModel?: string | null;
   actualSource?: ActualSource;

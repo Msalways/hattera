@@ -59,10 +59,29 @@ export function assertSafeCliArgv(
 const cliGroups = new WeakSet<ChildProcess>();
 const stopping = new WeakMap<ChildProcess, Promise<boolean>>();
 
+/** Who a CLI child works for: the thread a driver spawned it for. */
+export interface CliProcessOwner {
+  threadId?: string;
+}
+
+/** Told of every child spawnCli starts, before spawnCli returns, so a crash
+ * cannot leave one unrecorded (P2-09: the routing spine's process table and
+ * its orphan sweep at the next boot). Installed while the spine runs. */
+export interface CliProcessRecorder {
+  spawned(child: ChildProcess, spawn: { pid: number; pgid: number | null; owner: CliProcessOwner }): void;
+}
+
+let recorder: CliProcessRecorder | null = null;
+
+export function setCliProcessRecorder(next: CliProcessRecorder | null): void {
+  recorder = next;
+}
+
 export function spawnCli(
   cli: string,
   args: string[],
   opts: SpawnOptions,
+  owner: CliProcessOwner = {},
 ): ChildProcessByStdio<Writable, Readable, Readable> {
   const resolved = resolveCli(cli, args, opts.env);
   assertSafeCliArgv(resolved);
@@ -73,6 +92,8 @@ export function spawnCli(
     ...(process.platform === "win32" ? { windowsHide: true } : { detached: true }),
   }) as ChildProcessByStdio<Writable, Readable, Readable>; // callers always pipe all three
   if (process.platform !== "win32") cliGroups.add(child);
+  // POSIX: the child leads its own group (detached), so its group id is its pid.
+  if (child.pid) recorder?.spawned(child, { pid: child.pid, pgid: process.platform === "win32" ? null : child.pid, owner });
 
   // A write to a dying child's stdin fails differently per platform, and one
   // of the ways is fatal. On POSIX the kill is synchronous, the stream is

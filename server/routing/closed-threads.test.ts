@@ -60,6 +60,8 @@ const INTERNAL_ROUTES: Record<string, { guarded: true } | { guarded: false; why:
   "/api/internal/room-targets": { guarded: false, why: "lists targets; writes nothing" },
   "/api/internal/rooms": { guarded: false, why: "lists rooms; writes nothing" },
   "/api/internal/route-preview": { guarded: false, why: "reads the router; writes nothing" },
+  "/api/internal/runs/list": { guarded: false, why: "reads run records; writes nothing" },
+  "/api/internal/runs/get": { guarded: false, why: "reads run records; writes nothing" },
   "/api/internal/create-room": { guarded: false, why: "a new room, whose first thread is open" },
   "/api/internal/manage-room": { guarded: false, why: "room settings and members, no thread message or turn" },
   "/api/internal/retry-thread": { guarded: false, why: "refuses every room thread" },
