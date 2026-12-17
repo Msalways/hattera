@@ -6,10 +6,16 @@
 // label resolved here at module scope would freeze the language the app booted
 // in. The English keywords stay untranslated: they are a search index, and a
 // pack that omits them still matches what people type.
+//
+// No engine or vendor is named here (UI-09, invariant 16). A row finds them
+// through data: the provider key rows read their names from the credential
+// registry that draws them (ApiKeys), and the engines a server runs come from
+// its instances, which the modal passes in as SettingsSearchData.
 import { Archive, Blocks, Building2, CircleUser, Coins, FlaskConical, KeyRound, Monitor, Palette, Route, ScrollText, ShieldCheck, SlidersHorizontal, Sparkles, TabletSmartphone, Terminal, User, Users, Zap, BookOpen } from "lucide-react";
 import type { LocaleKey } from "@/locales";
 import type { AppSettingsSection } from "@/state/store";
 import { t } from "@/lib/i18n";
+import { providerKeyLabels } from "./ApiKeys";
 
 export type SettingsGroup = "you" | "bots" | "safety" | "connect" | "appearance" | "advanced";
 
@@ -42,8 +48,8 @@ export const SECTIONS: SettingsSectionEntry[] = [
   { id: "people", group: "you", labelKey: "settings.section.people", icon: Users, keywords: ["people", "users", "invite", "sign in", "members", "admins", "access"] },
   { id: "workspaces", group: "you", labelKey: "settings.section.workspaces", icon: Building2, keywords: ["clients", "tenants", "fleet", "workspaces", "installation", "installations"] },
   // Bots and models
-  { id: "engines", group: "bots", labelKey: "settings.section.engines", icon: Terminal, keywords: ["models", "model providers", "engines", "claude", "codex", "grok", "providers", "cli", "sign in", "subscription", "add provider", "custom provider", "own provider", "openai-compatible", "anthropic-compatible", "gateway", "base url", "acp", "own agent", "local model"] },
-  { id: "connections", group: "bots", labelKey: "settings.section.connections", icon: KeyRound, keywords: ["keys", "api", "api key", "api keys", "xai", "mistral", "minimax", "cerebras", "vps", "router", "openrouter", "base url", "openai", "anthropic", "groq", "opencode", "provider"] },
+  { id: "engines", group: "bots", labelKey: "settings.section.engines", icon: Terminal, keywords: ["models", "model providers", "engines", "providers", "cli", "sign in", "subscription", "add provider", "custom provider", "own provider", "openai-compatible", "anthropic-compatible", "gateway", "base url", "acp", "own agent", "local model"] },
+  { id: "connections", group: "bots", labelKey: "settings.section.connections", icon: KeyRound, keywords: ["keys", "api", "api key", "api keys", "vps", "router", "base url", "provider"] },
   { id: "newBots", group: "bots", labelKey: "settings.section.newBots", icon: Sparkles, keywords: ["new bots", "defaults", "new bot"] },
   { id: "routing", group: "bots", labelKey: "settings.section.routing", icon: Route, keywords: ["routing", "model pool", "pool", "tiers", "roles", "lead", "backups", "runs", "delegate", "routing report"] },
   { id: "skills", group: "bots", labelKey: "settings.section.skills", icon: BookOpen, keywords: ["skills", "library", "assign", "agent skills", "skill md"] },
@@ -79,7 +85,14 @@ export type SettingRowEntry = {
   section: AppSettingsSection;
   labelKey: LocaleKey;
   keywords: string[];
+  /** Names read from the registry that draws the row, at search time so they
+   * follow the active language. */
+  words?: () => readonly string[];
 };
+
+/** Words from live data, per row: what the server reports, such as the
+ * display name of each engine it runs. */
+export type SettingsSearchData = Partial<Record<SettingRowId, readonly string[]>>;
 
 /** Every row, in the order its page draws it. */
 export const SETTING_ROWS: SettingRowEntry[] = [
@@ -99,7 +112,7 @@ export const SETTING_ROWS: SettingRowEntry[] = [
   { id: "workspaces", section: "workspaces", labelKey: "settings.section.workspaces", keywords: [] },
 
   { id: "engines", section: "engines", labelKey: "settings.section.engines", keywords: [] },
-  { id: "providerKeys", section: "connections", labelKey: "keys.providers.title", keywords: ["provider keys", "add a provider"] },
+  { id: "providerKeys", section: "connections", labelKey: "keys.providers.title", keywords: ["provider keys", "add a provider"], words: providerKeyLabels },
   { id: "newBotDefaults", section: "newBots", labelKey: "newBot.defaults", keywords: ["preset", "new bot defaults", "share preset"] },
   { id: "newBotEffort", section: "newBots", labelKey: "settings.newBotEffort.title", keywords: ["effort", "reasoning", "new bots"] },
   { id: "backupModel", section: "newBots", labelKey: "settings.recovery.title", keywords: ["automatic recovery", "backup model", "fallback", "recovery"] },
@@ -146,24 +159,24 @@ export const SETTING_ROWS: SettingRowEntry[] = [
 export const rowsOf = (section: AppSettingsSection): SettingRowEntry[] =>
   SETTING_ROWS.filter((row) => row.section === section);
 
-const hits = (labelKey: LocaleKey, keywords: readonly string[], query: string) =>
-  [t(labelKey), ...keywords].some((part) => part.toLowerCase().includes(query));
+const hits = (labelKey: LocaleKey, words: readonly string[], query: string) =>
+  [t(labelKey), ...words].some((part) => part.toLowerCase().includes(query));
 
-export function rowMatches(row: SettingRowEntry, query: string): boolean {
-  return !query || hits(row.labelKey, row.keywords, query);
+export function rowMatches(row: SettingRowEntry, query: string, data: SettingsSearchData = {}): boolean {
+  return !query || hits(row.labelKey, [...row.keywords, ...(row.words?.() ?? []), ...(data[row.id] ?? [])], query);
 }
 
 /** A page matches by its own name and words, or by any row on it. */
-export function sectionMatches(section: SettingsSectionEntry, query: string): boolean {
+export function sectionMatches(section: SettingsSectionEntry, query: string, data: SettingsSearchData = {}): boolean {
   if (!query) return true;
   const group = SETTINGS_GROUPS.find((entry) => entry.id === section.group);
   return hits(section.labelKey, section.keywords, query)
-    || rowsOf(section.id).some((row) => rowMatches(row, query))
+    || rowsOf(section.id).some((row) => rowMatches(row, query, data))
     || (group ? t(group.labelKey).toLowerCase().includes(query) : false);
 }
 
 /** The pages a query finds, in rail order. */
-export function searchSettings(query: string): AppSettingsSection[] {
+export function searchSettings(query: string, data: SettingsSearchData = {}): AppSettingsSection[] {
   const q = query.trim().toLowerCase();
-  return SECTIONS.filter((entry) => sectionMatches(entry, q)).map((entry) => entry.id);
+  return SECTIONS.filter((entry) => sectionMatches(entry, q, data)).map((entry) => entry.id);
 }
