@@ -24,7 +24,10 @@ import { parsePreviewAsk, previewRoute, relatedRunOf } from "./lead-routing.ts";
 import { pickRoleBot, runsTodayOf } from "./role-target.ts";
 import { getRunText, listRunsText, parseListRuns, readableBy } from "./run-tools.ts";
 import { checksText, doneRefusal, parseRunChecks, passed } from "../workspaces/checks.ts";
-import { WorkspaceError } from "../workspaces/workspaces.ts";
+import { WorkspaceError, type Workspace } from "../workspaces/workspaces.ts";
+import { resolveWorkspace, type WorkspaceStamp } from "../workspaces/delegated.ts";
+import type { DelegatedResult } from "./delegate.ts";
+import type { Run } from "./runs.ts";
 import { checkDelegateSource, startLine } from "./room-thread-runs.ts";
 import type { RoomThreadHost } from "./room-threads.ts";
 import type { RouterWorld } from "./router.ts";
@@ -105,6 +108,8 @@ export interface DelegateInternalDeps<C extends DelegateCaller, O extends Delega
   /** The engine instance's driver mounts the agents MCP (submit_result). */
   canSubmit(instanceId: string): boolean;
   openHandoff(caller: C, from: BotRecord, fromThreadId: string, owner: O, target: BotRecord, opts: DelegateHandoffOptions): DelegateInternalReply;
+  /** The worker's thread works in this folder (P2-20: its workspace). */
+  pinWorkingFolder?(botId: string, threadId: string, folder: string): void;
   /** The run's knowledge section (knowledge K-12), built once for its first
    * message under the run's own audience and role; "" for none. */
   knowledgeEnvelope?(input: KnowledgeEnvelopeInput): string;
@@ -156,6 +161,8 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     if (!source.ok) return reply(409, { error: source.error });
     const roomThreadId = source.roomThreadId;
     if (caller.depth >= deps.maxDepth) return reply(403, { error: "a delegated run cannot delegate further" });
+    const right = delegationRight(spine, deps.roles(spine), caller, from);
+    if (right) return reply(403, { error: right });
     if (caller.openedThreads >= deps.maxThreadsOpened) {
       return reply(429, { error: `You have already opened ${deps.maxThreadsOpened} threads this turn, which is the limit. Do not retry: finish your turn and delegate the rest next time.` });
     }
@@ -185,6 +192,20 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       deps.runApprovalMode(from, fromThreadId, target));
     if (!routed.ok) return reply(409, { error: routed.error });
     const selection = routed.value.selection;
+    // P2-20: the workspace the run works in, found or made before anything
+    // else is written (making a worktree can take a while).
+    let workspace: Workspace | null = null;
+    if (request.workspace) {
+      const roleId = routed.value.roleId ?? request.role;
+      const writerClass = (roleId ? deps.roles(spine).find((role) => role.roleId === roleId)?.writerClass : undefined) ?? "writer";
+      const relatedHeadSha = related?.value ? stampOf(spine.runs.get(request.relatedRun!))?.headSha ?? null : null;
+      try {
+        workspace = await resolveWorkspace({ projects: spine.projects, workspaces: spine.workspaces, gitKind: spine.gitKind }, request.workspace, { writerClass, relatedHeadSha });
+      } catch (error) {
+        if (error instanceof WorkspaceError) return reply(error.status, { error: error.message });
+        throw error;
+      }
+    }
     // Discovery can yield: the turn must still be live before anything is written.
     if (!deps.live(caller)) return reply(401, { error: "the internal turn capability has expired" });
     const canSubmit = deps.canSubmit(selection.instanceId);
@@ -203,7 +224,10 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         runRole = roleId;
         runId = spine.delegations.open({ botId: target.id, threadId: task.threadId, requested: selection, selectionSource: routed.value.source, audience,
           ...(decision ? { routeDecisionId: decision.id } : {}), ...(roleId ? { roleId } : {}), ...(request.reason ? { reason: request.reason } : {}),
-          request, ...(redo?.value ? { previousRunId: redo.value.run.id } : {}), requester: { botId: from.id, threadId: fromThreadId } }).id;
+          request, ...(redo?.value ? { previousRunId: redo.value.run.id } : {}), requester: { botId: from.id, threadId: fromThreadId },
+          ...(workspace ? { workspaceId: workspace.id } : {}) }).id;
+        // The worker's engine starts in the workspace, never its bot's folder.
+        if (workspace) deps.pinWorkingFolder?.(target.id, task.threadId, spine.gitKind.pathOf(workspace.id));
         if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);
       },
       message: () => briefText(request, runId, canSubmit,
@@ -212,7 +236,8 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
     });
     if (opened.status === 201 && typeof opened.body.delegationId === "string") spine.delegations.bindHandoff(runId, opened.body.delegationId);
-    return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, ...(roomThreadId ? { resultCard: true } : {}) } : opened.body);
+    return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, ...(roomThreadId ? { resultCard: true } : {}),
+      ...(workspace ? { workspace: { id: workspace.id, purpose: workspace.purpose, branch: workspace.branch, path: spine.gitKind.pathOf(workspace.id) } } : {}) } : opened.body);
   }
 
   async function submitResult(readBody: () => Promise<unknown>, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
@@ -227,7 +252,9 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     // Q53: a run in a workspace says "done" only when the project's tests
     // pass there; Hattera runs them itself and stamps what it found.
     const run = spine.runs.get(caller.delegatedRunId);
-    if (result.status === "done" && run?.workspaceId && spine.checks.commandsFor(run.workspaceId, ["test"]).length > 0) {
+    // A review checkout is read-only and its run writes nothing: not there.
+    const writes = run?.workspaceId ? spine.workspaces.get(run.workspaceId)?.purpose !== "review" : false;
+    if (result.status === "done" && run?.workspaceId && writes && spine.checks.commandsFor(run.workspaceId, ["test"]).length > 0) {
       let checked;
       try {
         checked = await spine.checks.run({ workspaceId: run.workspaceId, runId: run.id, kinds: ["test"] });
@@ -237,6 +264,14 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       const refused = doneRefusal(checked);
       if (refused) return reply(409, { error: refused });
       result = { ...result, checks: checked.map((found) => ({ kind: found.kind, passed: passed(found), evidenceId: found.evidenceId, sha: found.sha })) };
+    }
+    if (run?.workspaceId) {
+      // Stamped by the harness from git, whatever the model said (P2-20).
+      try {
+        result = { ...result, workspace: await workspaceStamp(spine, run.workspaceId) };
+      } catch (error) {
+        return reply(error instanceof WorkspaceError ? error.status : 500, { error: `the workspace could not be read, so the result is not taken yet: ${error instanceof Error ? error.message : String(error)}` });
+      }
     }
     const accepted = spine.delegations.submit(caller.threadId, from.id, result);
     if (!accepted.ok) return reply(409, { error: accepted.error });
@@ -304,4 +339,37 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     if (path === RUN_CHECKS_PATH) return runChecks(readBody, caller, sender);
     return null;
   };
+}
+
+/** The workspace stamp on a run's result, if it has one. */
+function stampOf(run: Run | null): WorkspaceStamp | null {
+  return (run?.result as DelegatedResult | null | undefined)?.workspace ?? null;
+}
+
+/** Where a workspace run's work stands: its head and its change. */
+async function workspaceStamp(spine: RoutingSpine, workspaceId: string): Promise<WorkspaceStamp> {
+  const workspace = spine.workspaces.get(workspaceId);
+  if (!workspace) throw new WorkspaceError(404, `there is no workspace ${workspaceId}`);
+  const headSha = await spine.gitKind.head(workspaceId);
+  const diff = await spine.gitKind.diff(workspaceId);
+  spine.workspaces.setHead(workspaceId, headSha);
+  return { workspaceId, purpose: workspace.purpose, branch: workspace.branch, headSha, diff: diff.totals };
+}
+
+/** Whether `from` may delegate (P2-16's may_delegate): the role of the run
+ * the delegating turn belongs to decides, at the version that run started
+ * with; with no such run, the roles the bot serves (any one that may). A
+ * bot that serves no role keeps today's rule. Null when it may. */
+export function delegationRight(spine: Pick<RoutingSpine, "runs" | "roles">, roles: readonly RolePolicy[], caller: DelegateCaller, from: { id: string }): string | null {
+  const own = caller.delegatedRunId ? spine.runs.get(caller.delegatedRunId) : spine.runs.liveRunFor(caller.threadId, from.id);
+  if (own?.roleId && own.roleVersion !== null) {
+    const definition = spine.roles.versions(own.roleId).find((version) => version.version === own.roleVersion);
+    if (definition && !definition.mayDelegate) return `role ${own.roleId} (version ${own.roleVersion}) may not delegate; its run does the work itself`;
+    if (definition) return null;
+  }
+  const served = roles.filter((role) => role.bots.includes(from.id));
+  if (served.length > 0 && !served.some((role) => role.mayDelegate)) {
+    return `this bot serves ${served.map((role) => role.roleId).join(", ")}, and no role it serves may delegate; the owner changes that under Model routing, Roles`;
+  }
+  return null;
 }

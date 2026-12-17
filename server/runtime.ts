@@ -574,7 +574,7 @@ import {
 import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
-  currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
+  currentRoutingSpine, delegatedRunFor, delegatedRunLeaseGate, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, type RoutingSpine,
   endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText,
   chooseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute,
@@ -11236,7 +11236,33 @@ bus.subscribe((event: RuntimeEvent) => {
 /** How a drained delegation becomes a real turn on the target. Shared by
  * the settle-time drain and the boot-time drain of what a previous process
  * left queued. */
-const runDelegatedTurn: DelegationRunner = (toBotId, rawText, commsDepth, sourceThreadId, channel, taskId, sourceBotId, openedThreadId, oneWay, completionOwner, origin) => {
+/** Delegated turns kept back while their run waits for its workspace's
+ * lease (P2-20), by run id: each starts when the lease is its run's. In
+ * process only: a restart interrupts a run still waiting for a lease, and
+ * its lead is told (P2-11). */
+const leaseHeldTurns = new Map<string, () => void>();
+const runDelegatedTurn: DelegationRunner = (...args) => {
+  const [toBotId, , , , , , , openedThreadId] = args;
+  const threadId = openedThreadId ?? store.bot(toBotId)?.threadId;
+  if (threadId) {
+    let gate: ReturnType<typeof delegatedRunLeaseGate>;
+    try {
+      gate = delegatedRunLeaseGate(threadId);
+    } catch (error) {
+      // Never a turn without the lease (a second writer). The run stays
+      // queued; the spine health shows the failure, and the next boot ends
+      // the run and tells its lead (P2-11).
+      console.error(`[workspaces] the delegated turn of thread ${threadId} was not started: ${error instanceof Error ? error.message : String(error)}`);
+      return Promise.resolve();
+    }
+    if (gate.held) {
+      leaseHeldTurns.set(gate.runId, () => void runDelegatedTurnNow(...args));
+      return Promise.resolve();
+    }
+  }
+  return runDelegatedTurnNow(...args);
+};
+const runDelegatedTurnNow: DelegationRunner = (toBotId, rawText, commsDepth, sourceThreadId, channel, taskId, sourceBotId, openedThreadId, oneWay, completionOwner, origin) => {
     // startTurn REJECTS on an ordinary condition — busy target, deleted bot,
     // unavailable provider. Unhandled, that rejection is fatal to the
     // harness (Node's default), which in the packaged app kills the server
@@ -19476,6 +19502,7 @@ const delegateInternal = createDelegateInternal({
   live: (capability: InternalCapability) => internalCapabilityIsActive(capability),
   canSubmit: (instanceId) => registry.get(instanceId)?.adapter.capabilities.agentsMcp === true,
   openHandoff: (capability, from, fromThreadId, owner, target, opts) => openPeerHandoffThread(capability, from, fromThreadId, owner, target, opts),
+  pinWorkingFolder: (botId, threadId, folder) => { store.pinTaskCwdTo(botId, threadId, folder); },
 });
 ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage: (range) => readUsage(DATA_DIR, range),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
@@ -29650,6 +29677,20 @@ function startSpineTimerHandlers(): void {
   // Owner notices (P2-21 workspaces): delivered to Needs you, which reads
   // them back from the outbox.
   spine.outbox.handle("notify_owner", () => needsYou.workspaceNoticesChanged());
+  // P2-20: a run that now holds its workspace's lease goes on: a turn kept
+  // back while it waited starts; a run the owner paused resumes.
+  spine.onLeaseGranted((runId) => {
+    const held = leaseHeldTurns.get(runId);
+    if (held) {
+      leaseHeldTurns.delete(runId);
+      held();
+      return;
+    }
+    const run = spine.runs.get(runId);
+    if (!run?.threadId || (run.status !== "paused_by_human" && run.status !== "waiting")) return;
+    continueDelegatedRun(run.threadId, watchOfRun(run, {}), { kind: "wait", runId: run.id, until: Date.now() },
+      `[Run ${run.id} goes on: its workspace is yours again. Carry on with the brief above.]`);
+  });
   // The boot drain above settled the handoff queue: a delegation an earlier
   // boot left queued without a handoff there cannot start (P2-11).
   const ended = endQueuedWithoutHandoff((run) => pendingDelegationSnapshot().some((item) => item.targetThreadId === run.threadId));

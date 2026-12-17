@@ -2605,6 +2605,19 @@ export class Store {
     return true;
   }
 
+  /** A new thread's folder, set before it first runs (P2-20: a delegated
+   * run's workspace). A thread that already has a folder keeps it. */
+  pinTaskCwdTo(botId: string, threadId: string, cwd: string): string | null {
+    const task = this.bot(botId) ? this.taskByThread(botId, threadId) : undefined;
+    if (!task) return null;
+    if (task.cwd === undefined) {
+      task.cwd = cwd;
+      this.saveBots();
+      this.emit({ type: "bot", botId });
+    }
+    return task.cwd;
+  }
+
   pinTaskCwd(botId: string, threadId: string, fallbackCwd?: string, opts: { none?: boolean; privateOnly?: boolean } = {}): string | null {
     const bot = this.bot(botId);
     const task = bot ? this.taskByThread(botId, threadId) : undefined;

@@ -77,12 +77,33 @@ export function setCliProcessRecorder(next: CliProcessRecorder | null): void {
   recorder = next;
 }
 
+/** The environment of a CLI started in `cwd`, from the one it was given
+ * (P2-20): a process in a workspace gets the component's commit identity
+ * (rnd/spikes/SP-6-workspaces.md). Installed while the spine runs; returns
+ * `env` unchanged outside workspaces. */
+export type CliWorkspaceEnv = (cwd: string, env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv;
+
+let workspaceEnv: CliWorkspaceEnv | null = null;
+
+export function setCliWorkspaceEnv(next: CliWorkspaceEnv | null): void {
+  workspaceEnv = next;
+}
+
+/** The spawn options with the workspace environment applied. */
+function inWorkspace(opts: SpawnOptions): SpawnOptions {
+  const cwd = typeof opts.cwd === "string" ? opts.cwd : opts.cwd?.toString();
+  if (!workspaceEnv || !cwd) return opts;
+  const env = workspaceEnv(cwd, opts.env ?? process.env);
+  return env === (opts.env ?? process.env) ? opts : { ...opts, env };
+}
+
 export function spawnCli(
   cli: string,
   args: string[],
   opts: SpawnOptions,
   owner: CliProcessOwner = {},
 ): ChildProcessByStdio<Writable, Readable, Readable> {
+  opts = inWorkspace(opts);
   const resolved = resolveCli(cli, args, opts.env);
   assertSafeCliArgv(resolved);
   const child = spawn(resolved.command, resolved.args, {

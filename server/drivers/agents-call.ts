@@ -790,15 +790,22 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     for (const key of ["role", "tier", "complexity", "effort", "reason", "project"] as const) if (typeof args[key] === "string") body[key] = args[key];
     if (typeof args.previous_run === "string") body.previousRun = args.previous_run;
     if (typeof args.related_run === "string") body.relatedRun = args.related_run;
+    if (args.workspace && typeof args.workspace === "object" && !Array.isArray(args.workspace)) {
+      const workspace = args.workspace as Record<string, Json>;
+      body.workspace = { workspaceId: workspace.workspace_id, project: workspace.project, component: workspace.component, purpose: workspace.purpose,
+        sliceKey: workspace.slice_key, branch: workspace.branch, sha: workspace.sha };
+    }
     const { ok, body: r } = await apiResponse("/api/internal/delegate", { method: "POST", body: JSON.stringify(body) });
     if (!ok || r.error) return { text: `Couldn't delegate that: ${String(r.error ?? "unknown reason")}`, isError: true };
     const requested = (r.requested ?? {}) as Record<string, Json>;
     const approval = r.approvalRequired === true ? " The person must approve this handoff first; their card appears after your turn ends." : "";
+    const space = (r.workspace && typeof r.workspace === "object" ? r.workspace : null) as Record<string, Json> | null;
+    const where = space ? ` It works in workspace ${String(space.id)} (${String(space.purpose)}${space.branch ? `, branch ${String(space.branch)}` : ""}).` : "";
     const timing = r.state === "queued"
       ? ` @${String(r.botName ?? "that bot")} can run ${Number(r.limit) || 0} threads at once and they are all spoken for, so it waits ${ordinal(Number(r.position) || 1)} in line after this turn ends.`
       : " It starts when this turn ends.";
     return {
-      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${timing}${approval}${r.resultCard === true
+      text: `Delegated #${String(r.title)} to @${String(r.botName ?? "that bot")} on ${String(requested.instanceId)} · ${String(requested.model)} [run id: ${String(r.runId)}] [thread id: ${String(r.threadId)}].${where}${timing}${approval}${r.resultCard === true
         ? " When it ends, its result card is posted in this thread, and you read it in your next turn here."
         : " Its short result is delivered here automatically."} Acknowledge it and finish your turn; do not check or wait for it in this turn.`,
     };

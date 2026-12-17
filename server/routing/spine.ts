@@ -32,8 +32,8 @@ import type { QuotaHeadroom, RouterWorld } from "./router.ts";
 import { createRunStore, runHasEnded, type Run, type RunStore } from "./runs.ts";
 import { createWorkspaceStore, type WorkspaceStore } from "../workspaces/workspaces.ts";
 import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
-import { createGitKind, gitRunRefs, type GitKind } from "../workspaces/git-kind.ts";
-import { createProjectStore } from "../workspaces/projects.ts";
+import { createGitKind, gitRunRefs, workspaceProcessEnv, type GitKind } from "../workspaces/git-kind.ts";
+import { createProjectStore, type ProjectStore } from "../workspaces/projects.ts";
 import { workspaceRoot } from "../workspaces/root.ts";
 import { createJanitor, type Janitor } from "../workspaces/janitor.ts";
 import { createBlobStore, type BlobStore } from "../workspaces/blobs.ts";
@@ -42,7 +42,7 @@ import { scheduleWorkspaceUpkeep } from "../workspaces/upkeep.ts";
 import { terminalShell } from "../terminal/env.ts";
 import { writtenFilesOf, type Segment } from "./segments.ts";
 import { createProcessStore, readProcessFacts, type ProcessStore, type SweepReport } from "./processes.ts";
-import { setCliProcessRecorder, type CliProcessRecorder } from "../procs.ts";
+import { setCliProcessRecorder, setCliWorkspaceEnv, type CliProcessRecorder } from "../procs.ts";
 import { createSessionModels, routeSession, type SessionModels, type ThreadSelection } from "./session-models.ts";
 import { inTransaction } from "./transaction.ts";
 import type { LeadSelection, PoolResponse, RolePolicy } from "../../shared/routing.ts";
@@ -125,6 +125,8 @@ export interface RoutingSpine {
   readonly knowledge: KnowledgeStore | null;
   /** Workspace records and their writer lease (P2-18). */
   readonly workspaces: WorkspaceStore;
+  /** Projects and this machine's path registry (P2-17). */
+  readonly projects: ProjectStore;
   /** The lease's run side: waiting(lease), pausing for the owner, release
    * at a run's end. */
   readonly leases: RunLeases;
@@ -240,7 +242,11 @@ export function startRoutingSpine(options: {
       env: (id) => gitKind.processEnv(id, terminalShell(process.env, process.platform).env), ...(options.now ? { now: options.now } : {}) });
     const ended = runHasEnded(runs);
     scheduleWorkspaceUpkeep({ timers, janitor, blobs, outbox, liveRun: (runId) => !ended(runId), now: options.now ?? Date.now });
-    const workspaceLeases = { workspaces, leases, gitKind, janitor, blobs, checks, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
+    // P2-20 (SP-6): every engine process Hattera starts in a workspace
+    // carries the component's commit identity, never the machine's global
+    // one; also its children (a shell, git), which inherit the variables.
+    setCliWorkspaceEnv((cwd, env) => workspaceProcessEnv(workspaces, gitKind, root, cwd, env));
+    const workspaceLeases = { workspaces, projects, leases, gitKind, janitor, blobs, checks, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now);
@@ -510,6 +516,21 @@ export function noteDelegatedRunStarting(threadId: string): void {
   guarded("must", "run-starting", `could not start the run of thread ${threadId}`, null, (spine) => spine.delegations.starting(threadId));
 }
 
+/** P2-20: before a delegated run's first turn, a writer run in a workspace
+ * takes its workspace's lease. When another writer holds it, the run waits
+ * as waiting(lease) (no capacity slot) and `held` is true: the caller keeps
+ * the turn back and starts it when onLeaseGranted names the run. Must: a
+ * turn started without the lease would be a second writer. */
+export function delegatedRunLeaseGate(threadId: string): { held: false } | { held: true; runId: string } {
+  return guarded("must", "run-starting", `could not take the workspace lease for thread ${threadId}`, { held: false } as const, (spine) => {
+    const run = spine.delegations.owning(threadId);
+    if (!run || run.workspaceId === null || run.status !== "queued") return { held: false } as const;
+    if (spine.workspaces.get(run.workspaceId)?.purpose === "review") return { held: false } as const;
+    const begun = spine.leases.begin(run.id);
+    return begun.granted ? { held: false } as const : { held: true, runId: run.id };
+  });
+}
+
 /** The tokens a turn used, for its delegated run's result. May: a count on
  * the run; the usage ledger books the same tokens on its own. */
 export function noteRunTokens(threadId: string, botId: string, input: number, output: number): void {
@@ -721,6 +742,7 @@ export function stopRoutingSpine(): void {
   const spine = current;
   current = null;
   setCliProcessRecorder(null);
+  setCliWorkspaceEnv(null);
   if (spine) noteRoutingFactsChanged();
   recordSpineStopped();
   allowanceReader?.stop();
@@ -730,7 +752,7 @@ export function stopRoutingSpine(): void {
 }
 
 function createSpine(hdb: Hdb, runs: RunStore, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, timers: TimerService, outbox: Outbox, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null,
-  workspaceLeases: Pick<RoutingSpine, "workspaces" | "leases" | "gitKind" | "janitor" | "blobs" | "checks" | "onLeaseGranted">): RoutingSpine {
+  workspaceLeases: Pick<RoutingSpine, "workspaces" | "projects" | "leases" | "gitKind" | "janitor" | "blobs" | "checks" | "onLeaseGranted">): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.

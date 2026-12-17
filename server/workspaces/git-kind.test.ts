@@ -165,7 +165,7 @@ describe("git workspace kind (P2-19)", () => {
     const { repo, projectId, gitKind } = await setUp();
     mainGit(repo, "branch", "v2/taken");
     await expect(gitKind.create({ projectId, componentId: "app", purpose: "slice", branch: "v2/taken" })).rejects.toThrow(/already exists/);
-    await expect(gitKind.create({ projectId, componentId: "app", purpose: "review" as "slice", branch: "v2/review" })).rejects.toThrow(/P2-20/);
+    await expect(gitKind.create({ projectId, componentId: "app", purpose: "review" as "slice", branch: "v2/review" })).rejects.toThrow(/made with createReview or integration/);
   });
 
   it("identityEnv drops git variables Hattera started with and outranks every config file", () => {

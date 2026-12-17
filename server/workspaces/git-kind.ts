@@ -19,13 +19,17 @@
 // - Diffs come from git against the merge base, through a temporary index,
 //   so untracked and binary files are listed and the worktree's own index
 //   is never touched.
+// - Review checkouts (P2-20) are detached at an exact commit, with every
+//   file and folder made read-only, and take no lease. The integration
+//   workspace is one per component, on its integration branch; its lease is
+//   the merge lock.
 // - Remove only a clean workspace with nothing unmerged, after writing
 //   `refs/hattera/archive/<workspaceId>`, with `worktree remove` (no
 //   force) and `branch -d` (never -D). Anything else is kept, with the reason.
 import { execFile } from "node:child_process";
-import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { ulid } from "../hdb/ulid.ts";
 import type { ProjectComponentView } from "../../shared/projects.ts";
@@ -47,7 +51,7 @@ export interface NewGitWorkspace {
   projectId: string;
   componentId: string;
   /** Slices and scratch work get a new branch here; review checkouts and
-   * the integration workspace come with P2-20. */
+   * the integration workspace have their own calls (P2-20). */
   purpose: "slice" | "scratch";
   branch: string;
   /** Where the branch starts; the component's default branch when left out. */
@@ -73,6 +77,14 @@ export interface WorkspaceDiff {
   hunks?: { text: string; truncated: boolean };
 }
 
+export interface NewReviewCheckout {
+  projectId: string;
+  componentId: string;
+  /** The exact commit to review. */
+  sha: string;
+  sliceKey?: string;
+}
+
 export interface GitKindDeps {
   projects: Pick<ProjectStore, "get" | "resolve">;
   workspaces: WorkspaceStore;
@@ -95,6 +107,13 @@ export interface GitKind {
    * dispatcher awaits this before an engine starts). */
   settled(workspaceId: string): Promise<void>;
   diff(workspaceId: string, options?: { hunks?: boolean; maxHunkBytes?: number }): Promise<WorkspaceDiff>;
+  /** A read-only review checkout, detached at `sha` (P2-20). No lease. */
+  createReview(input: NewReviewCheckout): Promise<Workspace>;
+  /** The component's integration workspace on its integration branch: the
+   * live one, or a new one (P2-20). Its lease is the merge lock. */
+  integration(projectId: string, componentId: string): Promise<Workspace>;
+  /** The worktree's HEAD commit now. */
+  head(workspaceId: string): Promise<string>;
   /** Removes a clean, merged workspace; otherwise marks it kept with the
    * reason. Never forces. With `keepBranch` (the owner's OK for a stale,
    * unmerged workspace, P2-21) only the worktree goes: the branch and an
@@ -140,6 +159,33 @@ export function setupCommand(text: string, platform: NodeJS.Platform): string[] 
 
 function lines(output: string): string[] {
   return output.split("\0").filter(Boolean);
+}
+
+/** States in which a workspace has a worktree to use. */
+const USABLE_STATES = new Set(["ready", "active", "idle", "queued-for-merge", "merging", "merged"]);
+
+/** Makes every file and folder under `path` read-only (`writable` false),
+ * or gives the owner write access back. The worktree's `.git` pointer is
+ * left as it is. Links are not followed. */
+export function setTreeWritable(path: string, writable: boolean): void {
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      if (dir === path && entry === ".git") continue;
+      const stat = lstatSync(full);
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isDirectory()) {
+        if (writable) chmodSync(full, stat.mode | 0o200);
+        walk(full);
+        if (!writable) chmodSync(full, stat.mode & ~0o222);
+      } else {
+        chmodSync(full, writable ? stat.mode | 0o200 : stat.mode & ~0o222);
+      }
+    }
+  };
+  if (writable) chmodSync(path, lstatSync(path).mode | 0o200);
+  walk(path);
+  if (!writable) chmodSync(path, lstatSync(path).mode & ~0o222);
 }
 
 export function createGitKind(deps: GitKindDeps): GitKind {
@@ -226,7 +272,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
   return {
     async create(input) {
       if (input.purpose !== "slice" && input.purpose !== "scratch") {
-        throw new WorkspaceError(400, `a ${String(input.purpose)} workspace is not made here yet; review checkouts and the integration workspace come with P2-20`);
+        throw new WorkspaceError(400, `a ${String(input.purpose)} workspace is made with createReview or integration, not create`);
       }
       const where = componentAt(input.projectId, input.componentId);
       const identity = identityOf(where.component, "A writer workspace");
@@ -328,10 +374,66 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         return result;
       });
     },
+    async createReview(input) {
+      const where = componentAt(input.projectId, input.componentId);
+      let sha: string;
+      try {
+        sha = (await runGit(where.gitDir, ["rev-parse", "--verify", "--quiet", `${input.sha}^{commit}`])).trim();
+      } catch (error) {
+        if (error instanceof GitError) throw new WorkspaceError(400, `${input.sha} is not a commit in ${input.projectId}/${input.componentId}`);
+        throw error;
+      }
+      const workspace = workspaces.create({
+        projectId: input.projectId, componentId: input.componentId, kind: GIT_WORKTREE_KIND, purpose: "review",
+        pathRel: (id) => `${input.projectId}/${id}`, baseSha: sha, ...(input.sliceKey ? { sliceKey: input.sliceKey } : {}),
+      });
+      const path = join(root, workspace.pathRel);
+      try {
+        mkdirSync(dirname(path), { recursive: true });
+        await runGit(where.gitDir, ["worktree", "add", "--detach", path, sha], quiet());
+        setTreeWritable(path, false);
+      } catch (error) {
+        workspaces.setState(workspace.id, "failed", error instanceof Error ? error.message : String(error));
+        throw error;
+      }
+      workspaces.setHead(workspace.id, sha);
+      return workspaces.setState(workspace.id, "ready", "read-only review checkout");
+    },
+    async integration(projectId, componentId) {
+      const where = componentAt(projectId, componentId);
+      const branch = where.component.integrationBranch;
+      if (!branch) throw new WorkspaceError(409, `${projectId}/${componentId} has no integration branch; the owner sets one in Settings, Projects`);
+      const live = workspaces.list({ projectId, componentId }).find((found) => found.purpose === "integration" && found.kind === GIT_WORKTREE_KIND && USABLE_STATES.has(found.state));
+      if (live) return live;
+      identityOf(where.component, "The integration workspace");
+      if (!(await hasBranch(where.gitDir, branch))) throw new WorkspaceError(409, `integration branch ${branch} does not exist in ${projectId}/${componentId}`);
+      const baseSha = (await runGit(where.gitDir, ["rev-parse", `refs/heads/${branch}`])).trim();
+      const workspace = workspaces.create({
+        projectId, componentId, kind: GIT_WORKTREE_KIND, purpose: "integration", pathRel: (id) => `${projectId}/${id}`, branch, baseRef: branch, baseSha,
+      });
+      const path = join(root, workspace.pathRel);
+      try {
+        mkdirSync(dirname(path), { recursive: true });
+        // The branch exists: checked out here, no new branch.
+        await runGit(where.gitDir, ["worktree", "add", path, branch], quiet());
+      } catch (error) {
+        workspaces.setState(workspace.id, "failed", error instanceof Error ? error.message : String(error));
+        throw error instanceof GitError ? new WorkspaceError(409, `the integration workspace could not be made: ${error.message}`) : error;
+      }
+      workspaces.setHead(workspace.id, baseSha);
+      return workspaces.setState(workspace.id, "ready");
+    },
+    async head(workspaceId) {
+      const located = locate(workspaceId);
+      return (await runGit(worktreeAdminDir(located.path), ["rev-parse", "HEAD"], { cwd: located.path, workTree: located.path })).trim();
+    },
     async remove(workspaceId, options = {}) {
       const located = locate(workspaceId);
       const { workspace, component, gitDir, path } = located;
       if (workspace.state === "removed" || workspace.state === "archived") return workspace;
+      // A review checkout is read-only: its owner gets write access back so
+      // git can take the files away (it is clean and on no branch).
+      if (workspace.purpose === "review" && existsSync(path)) setTreeWritable(path, true);
       if (workspaces.lease(workspaceId)) throw new WorkspaceError(409, `workspace ${workspaceId} has a writer; remove it after the lease is released`);
       const keep = (reason: string) => workspaces.setState(workspaceId, "kept", reason);
       if (!existsSync(path)) return keep("workspace folder is missing");
@@ -380,4 +482,18 @@ export function gitRunRefs(workspaces: Pick<WorkspaceStore, "get">, gitKind: Pic
     });
   };
   return { taken: (workspaceId, runId) => mark(workspaceId, runId, "start"), released: (workspaceId, runId) => mark(workspaceId, runId, "end") };
+}
+
+/** The environment of a process started in `cwd` (procs.ts spawnCli): in a
+ * git workspace under `root`, `env` plus the component's commit identity;
+ * anywhere else, `env` itself. A workspace whose component has no identity
+ * is refused (a missing identity is a setup error, never the global one). */
+export function workspaceProcessEnv(workspaces: Pick<WorkspaceStore, "list">, gitKind: Pick<GitKind, "processEnv">, root: string, cwd: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const inside = relative(resolve(root), resolve(cwd));
+  if (!inside || inside.startsWith("..") || isAbsolute(inside)) return env;
+  const parts = inside.split(/[\\/]/);
+  if (parts.length < 2) return env;
+  const pathRel = `${parts[0]}/${parts[1]}`;
+  const workspace = workspaces.list({ projectId: parts[0] }).find((found) => found.pathRel === pathRel && found.kind === GIT_WORKTREE_KIND);
+  return workspace ? gitKind.processEnv(workspace.id, env) : env;
 }
