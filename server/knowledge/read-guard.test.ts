@@ -31,6 +31,7 @@ const ALLOWED: Record<string, string> = {
   "server/knowledge/review.ts": "the owner's review list and actions (K-14), refused to any audience but the owner",
   "server/knowledge/conflicts.ts": "the extraction conflict check (K-06): reads a job's new facts and their active rivals for the one conflict call",
   "server/knowledge/eval/run.ts": "the offline eval (K-08), on its own throwaway hattera.db: removes enrichment terms for the statement-only arm",
+  "server/knowledge/vector-index.ts": "the vector index (K-16): writes fact_embedding and the vec0 mirror; every KNN runs under the visibility fragment retrieve() passes",
   "server/hdb/migrations/": "the schema: tables, indexes and the FTS triggers",
 };
 
