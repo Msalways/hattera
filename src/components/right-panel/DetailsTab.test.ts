@@ -181,3 +181,59 @@ describe("Details tab", () => {
     expect(dispatch).toHaveBeenCalledWith({ type: "updateBot", botId: "pepper", patch: { notifications: false } });
   });
 });
+
+// UI-60: on a phone-sized screen (390x844) the sections are rows, each a
+// page of its own; a tablet (834x1194) keeps the one column.
+describe("Details on a phone", () => {
+  const viewport = (width: number) => vi.stubGlobal("matchMedia", (query: string) => {
+    const min = /min-width:\s*([\d.]+)px/.exec(query)?.[1];
+    const max = /max-width:\s*([\d.]+)px/.exec(query)?.[1];
+    return { matches: (min === undefined || width >= Number(min)) && (max === undefined || width <= Number(max)), addEventListener: () => {}, removeEventListener: () => {} };
+  });
+  afterEach(() => vi.unstubAllGlobals());
+  const rows = (node: HTMLElement) => [...node.querySelectorAll("[data-details-row]")].map((row) => row.getAttribute("data-details-row"));
+
+  it("lists every section as a row with a short summary, and no section body", async () => {
+    viewport(390);
+    const node = await render();
+    expect(rows(node)).toEqual(["model", "mode", "allowed", "context", "usage", "lineage", "routines", "notifications", "folder"]);
+    expect(headings(node)).toEqual([]);
+    expect(node.querySelector("[data-test-model]")).toBeNull();
+    const summary = (id: string) => node.querySelector(`[data-details-row="${id}"]`)!.textContent;
+    expect(summary("allowed")).toBe("Always allowed here1 allowed");
+    expect(summary("notifications")).toBe("NotificationsOn");
+    expect(summary("usage")).toContain(formatUsd(0.38));
+  });
+
+  it("opens a row as its own page, and Back returns to the row", async () => {
+    viewport(390);
+    const node = await render();
+    await click('[data-details-row="context"]');
+    expect(node.querySelector("[data-details-tab]")!.getAttribute("data-details-page")).toBe("context");
+    expect(headings(node)).toEqual(["Context"]);
+    expect(node.querySelector("[data-details-compact]")).not.toBeNull();
+    expect(node.querySelector("[data-details-index]")).toBeNull();
+    expect(document.activeElement).toBe(node.querySelector("[data-details-back]"));
+    // A control on the page works as it does in the column.
+    await click("[data-details-compact]");
+    expect(fixture.request).toHaveBeenCalledWith(botRoutes.compact, { params: { botId: "pepper" }, body: { threadId: "t1" } });
+
+    await click("[data-details-back]");
+    expect(node.querySelector("[data-details-index]")).not.toBeNull();
+    expect(document.activeElement).toBe(node.querySelector('[data-details-row="context"]'));
+  });
+
+  it("adds Advanced as a row in Advanced mode", async () => {
+    viewport(390);
+    fixture.advanced = true;
+    const node = await render();
+    expect(rows(node).at(-1)).toBe("advanced");
+  });
+
+  it("keeps the one column on a tablet", async () => {
+    viewport(834);
+    const node = await render();
+    expect(node.querySelector("[data-details-index]")).toBeNull();
+    expect(headings(node)).toEqual(["Model", "Permission mode", "Always allowed here", "Context", "Usage", "Who works here", "Routines", "Notifications", "Folder"]);
+  });
+});
