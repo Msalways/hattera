@@ -566,7 +566,7 @@ export function noteDelegatedRunStarting(threadId: string): void {
  * the turn back and starts it when onLeaseGranted names the run. Must: a
  * turn started without the lease would be a second writer. */
 export function delegatedRunLeaseGate(threadId: string): { held: false } | { held: true; runId: string } {
-  return guarded("must", "run-starting", `could not take the workspace lease for thread ${threadId}`, { held: false } as const, (spine) => {
+  return guarded("must", "run-lease", `could not take the workspace lease for thread ${threadId}`, { held: false } as const, (spine) => {
     const run = spine.delegations.owning(threadId);
     if (!run || run.workspaceId === null || run.status !== "queued") return { held: false } as const;
     if (spine.workspaces.get(run.workspaceId)?.purpose === "review") return { held: false } as const;
@@ -579,7 +579,7 @@ export function delegatedRunLeaseGate(threadId: string): { held: false } | { hel
  * May: a folder that is not known as a workspace is handled as a plain
  * project folder. */
 export function workspaceAtFolder(folder: string): string | null {
-  return guarded("may", "owns-thread", `could not look up the workspace of ${folder}`, null, (spine) => {
+  return guarded("may", "folder-workspace", `could not look up the workspace of ${folder}`, null, (spine) => {
     const target = resolve(folder);
     for (const workspace of spine.workspaces.list()) {
       if (workspace.kind !== GIT_WORKTREE_KIND || workspace.state === "removed" || workspace.state === "archived") continue;

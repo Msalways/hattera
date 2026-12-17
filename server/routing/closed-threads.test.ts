@@ -104,6 +104,7 @@ const INTERNAL_ROUTES: Record<string, { guarded: true } | { guarded: false; why:
   "/api/internal/bot-deletion-requests": { guarded: false, why: "a request card in the calling turn's own conversation" },
   "/api/internal/create-bot": { guarded: false, why: "a new bot" },
   "/api/internal/mcp-servers": { guarded: false, why: "the bot's servers" },
+  "/api/internal/run-checks": { guarded: false, why: "runs the project's own commands in the caller's run's workspace and keeps their evidence; no thread message or turn" },
 };
 
 describe("a closed room thread is read-only for bots (plan open point 8)", () => {

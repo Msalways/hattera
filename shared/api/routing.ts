@@ -268,8 +268,13 @@ const SPINE_OPERATIONS = [
   "run-tokens", "run-settle", "handoff-ended", "turn-error", "room-plan", "room-run-start",
   "room-run-end", "running-sessions", "room-run-selection", "room-usage-selection", "lead-turn",
   "session-model", "session-models-read", "session-model-set", "session-model-release", "model-change",
-  "run-tool-call", "process-register", "process-facts", "process-exit", "reconcile-queued",
+  "run-tool-call", "process-register", "process-facts", "process-exit", "reconcile-queued", "cancel-run",
+  "cancel-request", "after-wake", "run-lease", "folder-workspace",
 ] as const satisfies readonly SpineOperation[];
+// Every operation the server can report, or a health answer naming a
+// missing one fails to parse in the app.
+const everyOperation: [Exclude<SpineOperation, (typeof SPINE_OPERATIONS)[number]>] extends [never] ? true : false = true;
+void everyOperation;
 const spineOperation: z.ZodType<SpineOperation> = z.enum(SPINE_OPERATIONS);
 const spineStart: z.ZodType<SpineStart> = z.discriminatedUnion("state", [
   z.object({ state: z.literal("off") }),

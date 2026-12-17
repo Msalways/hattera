@@ -50,6 +50,8 @@ const CLASSIFIED: Record<string, "must" | "may"> = {
   "cancel-run": "must",
   "cancel-request": "may",
   "after-wake": "may",
+  "run-lease": "must",
+  "folder-workspace": "may",
 };
 
 afterEach(() => {
