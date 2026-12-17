@@ -143,8 +143,8 @@ try {
   await evaluate('Array.from(document.querySelectorAll("[data-sidebar] button[aria-haspopup=menu]")).at(-1).click()');
   await until(() => evaluate('!!document.querySelector("[data-menu-key=settings]")'), 10_000, 'Settings menu');
   await evaluate('document.querySelector("[data-menu-key=settings]").click()');
-  await until(() => evaluate('!!document.querySelector("[role=dialog] [data-settings-page=ai]")'), 10_000, 'Settings pages');
-  await evaluate('document.querySelector("[data-settings-page=ai]").click()');
+  await until(() => evaluate('!!document.querySelector("[role=dialog] [data-settings-page=bots]")'), 10_000, 'Settings pages');
+  await evaluate('document.querySelector("[data-settings-page=bots]").click()');
   await until(() => evaluate('!!document.querySelector("[data-engine-card=opencodeGo]")'), 15_000, 'OpenCode provider card');
   const openCodeCard = await evaluate('document.querySelector("[data-engine-card=opencodeGo]").innerText');
   if (!openCodeCard.includes('OpenCode (test provider)') || openCodeCard.includes('Needs setup')) {
@@ -202,7 +202,7 @@ try {
   const codexCodeScreenshot = join(screenshotRoot, 'hattera-codex-auth-code.png');
   const codexCodeShot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   await writeFile(codexCodeScreenshot, Buffer.from(codexCodeShot.data, 'base64'));
-  await evaluate('document.querySelector("[data-settings-page=account]").click()');
+  await evaluate('document.querySelector("[data-settings-page=you]").click()');
   await until(() => evaluate('!!document.querySelector("[data-account-usage=opencodeGo]") && !!document.querySelector("[data-account-usage=codex]")'), 25_000, 'all configured accounts in usage');
   const report = await (await fetch(new URL('/api/plan-usage', base))).json();
   const visibleAccountIds = await evaluate('Array.from(document.querySelectorAll("[data-account-usage]")).map(row => row.dataset.accountUsage)');
@@ -220,7 +220,7 @@ try {
   const mobileAccountScreenshot = join(screenshotRoot, 'hattera-account-usage-mobile.png');
   await writeFile(mobileAccountScreenshot, Buffer.from((await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })).data, 'base64'));
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
-  await evaluate('document.querySelector("[data-settings-page=computers]").click()');
+  await evaluate('document.querySelector("[data-settings-page=connect]").click()');
   await until(() => evaluate('Array.from(document.querySelectorAll("button")).some(button => button.textContent.trim() === "Connect Tailscale" && !button.disabled)'), 15_000, 'packaged private network control');
   const disconnected = await (await fetch(new URL('/api/private-network', base))).json();
   if (!disconnected.available || disconnected.enabled) throw new Error('Private network was missing or unexpectedly enabled');
@@ -234,7 +234,7 @@ try {
   await writeFile(mobileNetworkScreenshot, Buffer.from((await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })).data, 'base64'));
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   await evaluate(`document.querySelector(${JSON.stringify('button[aria-label="Close settings"]')}).click()`);
-  await until(() => evaluate('!document.querySelector("[role=dialog] [data-settings-page=ai]")'), 10_000, 'Settings closure');
+  await until(() => evaluate('!document.querySelector("[role=dialog] [data-settings-page=bots]")'), 10_000, 'Settings closure');
   // The header button opens the right panel on the tab it last showed
   // (Details, Library, Computer; UI-11). The browser is the Computer tab's
   // Browser view.
@@ -445,8 +445,8 @@ try {
   await evaluate('Array.from(document.querySelectorAll("[data-sidebar] button[aria-haspopup=menu]")).at(-1).click()');
   await until(() => evaluate('!!document.querySelector("[data-menu-key=settings]")'), 10_000, 'paired Settings menu');
   await evaluate('document.querySelector("[data-menu-key=settings]").click()');
-  await until(() => evaluate('!!document.querySelector("[role=dialog] [data-settings-page=ai]")'), 10_000, 'paired Settings pages');
-  await evaluate('document.querySelector("[data-settings-page=ai]").click()');
+  await until(() => evaluate('!!document.querySelector("[role=dialog] [data-settings-page=bots]")'), 10_000, 'paired Settings pages');
+  await evaluate('document.querySelector("[data-settings-page=bots]").click()');
   const clineCard = '[data-engine-card=cline]';
   await until(() => evaluate(`!!document.querySelector(${JSON.stringify(clineCard)})`), 10_000, 'Cline provider card');
   await evaluate(`document.querySelector(${JSON.stringify(`${clineCard} summary`)}).click()`);
@@ -510,8 +510,8 @@ try {
   if (!(await evaluate('new URLSearchParams(location.search).has("settings")'))) throw new Error('Open Settings is missing from the address bar');
   await send('Page.reload');
   await until(() => evaluate('!!document.querySelector("[data-sidebar] button[aria-haspopup=menu]")'), 15_000, 'chat after reload');
-  await until(() => evaluate('!!document.querySelector("[role=dialog] [data-settings-page=ai]")'), 10_000, 'Settings after reload');
-  await evaluate('document.querySelector("[data-settings-page=ai]").click()');
+  await until(() => evaluate('!!document.querySelector("[role=dialog] [data-settings-page=bots]")'), 10_000, 'Settings after reload');
+  await evaluate('document.querySelector("[data-settings-page=bots]").click()');
   await until(() => evaluate('!!document.querySelector("[data-engine-card=cline]")'), 15_000, 'provider card after reload');
   if (!await evaluate('document.querySelector("[data-engine-card=cline]").innerText.includes("Removed")')) throw new Error('Removed state was lost on reload');
   await evaluate('document.querySelector("[data-engine-card=cline] summary").click()');
@@ -545,7 +545,7 @@ try {
   await until(async () => !(await (await fetch(new URL('/api/instances', base))).json()).instances.some(instance => instance.instanceId === profileId), 20_000, 'removed account');
   if (!(await runtimeStatus()).installed || !(await runtimeStatus()).accountKept) throw new Error('Removing an account changed the shared engine or its original login');
   await evaluate('document.querySelector(\'button[aria-label="Close settings"]\').click()');
-  await until(() => evaluate('!document.querySelector("[role=dialog] [data-settings-page=ai]")'), 10_000, 'Settings closure for group sharing');
+  await until(() => evaluate('!document.querySelector("[role=dialog] [data-settings-page=bots]")'), 10_000, 'Settings closure for group sharing');
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   const sharingResponse = await fetch(new URL('/api/groups', base), { method: 'POST', headers: { 'content-type': 'application/json', origin: base.origin }, body: JSON.stringify({ name: 'Sharing fixture group', memberIds: [createdBot.id], setup: { bulletin: '', defaultResponder: { kind: 'mentions' } } }) });
   if (sharingResponse.status !== 201) throw new Error(`Could not prepare sharing fixture: ${sharingResponse.status}`);
