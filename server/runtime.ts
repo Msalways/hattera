@@ -9140,12 +9140,13 @@ ROUTES.push(createTurnChangesRoutes({
   },
   turns: turnChanges,
   diff: (turn, path) => checkpoints.turnFileDiff(turn.botId, turn.cwd, turn, path),
-  check: (turn, paths) => checkpoints.checkTurnFiles(turn.botId, turn.cwd, turn, paths),
-  restore: (turn, path) => checkpoints.restoreTurnFile(turn.botId, turn.cwd, turn, path),
-  logUndo: (threadId, turn, paths) => {
+  check: (turn, paths, direction) => checkpoints.checkTurnFiles(turn.botId, turn.cwd, turn, paths, direction),
+  restore: (turn, path, direction) => checkpoints.restoreTurnFile(turn.botId, turn.cwd, turn, path, direction),
+  logUndo: (threadId, turn, paths, direction) => {
     const bot = store.bot(turn.botId);
     const what = paths.length === 1 ? paths[0]! : `${paths.length} files`;
-    store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `Undid the changes to ${what} from an earlier turn`, ok: true },
+    const name = direction === "undo" ? `Undid the changes to ${what} from an earlier turn` : `Redid the changes to ${what} from an earlier turn`;
+    store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name, ok: true },
       ...(bot ? { from: { botId: bot.id, name: bot.name, color: bot.color } } : {}) });
   },
 }));

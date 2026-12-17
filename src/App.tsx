@@ -23,7 +23,7 @@ import {
 } from "@/components/lazy-screens";
 import { RightPanel } from "@/components/right-panel/RightPanel";
 import { isTerminalToggleShortcut, panelTabForShortcut, terminalToggle, threadPanelMode } from "@/lib/right-panel";
-import { useThreadChanges } from "@/state/changes";
+import { ThreadChangesContext, useThreadChanges } from "@/state/changes";
 import { WorkspaceBackupRecovery } from "@/components/WorkspaceBackupSettings";
 import { UpdateBanner } from "@/components/UpdateBanner";
 import { AppNotices } from "@/components/AppNotices";
@@ -400,7 +400,9 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
       ) : group ? (
         <GroupView key={group.id} group={group} />
       ) : bot ? (
-        <ChatView bot={bot} />
+        <ThreadChangesContext.Provider value={threadChanges}>
+          <ChatView bot={bot} />
+        </ThreadChangesContext.Provider>
       ) : (
         <main className="relative flex h-full min-w-0 flex-1 flex-col items-center justify-center gap-3 bg-app text-ink-secondary">
           <WindowDragStrip />

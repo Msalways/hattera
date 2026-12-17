@@ -60,6 +60,7 @@ export const MessagesList = memo(function MessagesList({
   onSubmitEdit,
   onRegenerate,
   onReply,
+  turnSummaries,
 }: {
   messages: Message[];
   /** Active-branch messages, including ones outside the mounted window. */
@@ -87,6 +88,9 @@ export const MessagesList = memo(function MessagesList({
   onSubmitEdit: (id: string, text: string) => void;
   onRegenerate: () => void;
   onReply: (message: Message) => void;
+  /** Changes in this turn (UI-15): the summary row drawn after the item
+   * holding each message id, the last of its turn on screen. */
+  turnSummaries?: ReadonlyMap<string, ReactNode>;
 }) {
   const { botId, threadId, botName, focus, showToolCalls, locale, busy } = useChatRows();
   // Finished tool chips become compact runs; settled assistant narration
@@ -164,9 +168,19 @@ export const MessagesList = memo(function MessagesList({
       </Fragment>
     );
   };
+  // The summary is a sibling with its own key, so the item's row keeps its
+  // identity (and its open state) when a settled turn's summary appears.
+  const withTurnSummary = (item: (typeof items)[number], node: ReactNode): ReactNode[] => {
+    if (!turnSummaries?.size) return [node];
+    const ids = item.kind === "message" ? [item.message.id] : item.messages.map((message) => message.id);
+    return [node, ...ids.flatMap((id) => {
+      const summary = turnSummaries.get(id);
+      return summary ? [<Fragment key={`turn-changes:${id}`}>{summary}</Fragment>] : [];
+    })];
+  };
   return (
     <>
-      {items.map((item, i) => thoughtsAfter(item, ((item: (typeof items)[number], i: number) => {
+      {items.flatMap((item, i) => withTurnSummary(item, thoughtsAfter(item, ((item: (typeof items)[number], i: number) => {
         const previous = items[i - 1];
         const prev = previous && (previous.kind === "message" ? previous.message : previous.messages.at(-1));
         const first = item.kind === "message" ? item.message : item.messages[0];
@@ -358,7 +372,7 @@ export const MessagesList = memo(function MessagesList({
             {row}
           </div>
         );
-      })(item, i), items[i + 1]))}
+      })(item, i), items[i + 1])))}
     </>
   );
 });

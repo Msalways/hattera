@@ -142,3 +142,24 @@ describe("the engine's task list (K1)", () => {
     expect(summary()?.textContent).toBe("1 step");
   });
 });
+
+describe("Changes in this turn (UI-15)", () => {
+  it("draws the turn's summary once, after its last row, folded or open", async () => {
+    const { ThreadChangesContext } = await import("@/state/changes");
+    const changes = {
+      reload: () => {},
+      state: { status: "ready" as const, changes: { tracked: true, folder: "/p", turns: [{ turnId: "t1", at: 3, undone: [], files: [{ path: "src/parser.ts", status: "changed" as const, added: 4, removed: 2, binary: false, undoable: true }] }] } },
+    };
+    const draw = () => flushSync(() => root.render(createElement(ThreadChangesContext.Provider, { value: changes }, createElement(ChatView, { bot: { ...bot, messages } }))));
+    draw();
+    const rows = () => [...host.querySelectorAll("[data-mid], [data-turn-changes]")].map((node) => node.getAttribute("data-mid") ?? `changes:${node.getAttribute("data-turn-changes")}`);
+    expect(rows().filter((row) => row.startsWith("changes:"))).toEqual(["changes:t1"]);
+    expect(rows().at(-1)).toBe("changes:t1");
+    expect(rows().indexOf("answer")).toBeLessThan(rows().indexOf("changes:t1"));
+    expect(host.querySelector("[data-turn-changes]")!.textContent).toContain("+4 -2");
+    flushSync(() => summary()!.click());
+    draw();
+    expect(rows().filter((row) => row.startsWith("changes:"))).toEqual(["changes:t1"]);
+    expect(rows().at(-1)).toBe("changes:t1");
+  });
+});

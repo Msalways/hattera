@@ -1,4 +1,4 @@
-import { Fragment, useCallback } from "react";
+import { Fragment, useCallback, useMemo, type ReactNode } from "react";
 import { WorkingDots } from "@/components/WorkingIndicator";
 import { TurnPresence } from "../TurnPresence";
 import { LiveTurn } from "../LiveTurn";
@@ -10,6 +10,10 @@ import { EmptyChat } from "./TranscriptRows";
 import { ChatRowsContext } from "./rows";
 import { OpenChangedFileProvider, OpenSavedFileProvider, ToolEventsProvider } from "../ToolEvents";
 import { useThreadToolEvents } from "@/state/resources";
+import { useOpenThreadChanges } from "@/state/changes";
+import { useWorkMode } from "@/lib/work-mode";
+import { turnSummaryAnchors } from "@/lib/turn-summary";
+import { TurnChanges } from "../changes/TurnChanges";
 import type { ChatViewController } from "./useChatViewController";
 
 export function renderChatViewTranscript(s: ChatViewController) {
@@ -27,6 +31,20 @@ export function renderChatViewTranscript(s: ChatViewController) {
   const threadId = bot.threadId;
   const openSavedFile = useCallback((path: string) => dispatch({ type: "focusPanelFile", tab: "library", threadId, path }), [dispatch, threadId]);
   const openChangedFile = useCallback((path: string) => dispatch({ type: "focusPanelFile", tab: "changes", threadId, path }), [dispatch, threadId]);
+  // Changes in this turn (UI-15): a summary row after the last message on
+  // screen of each kept turn of this thread.
+  const changes = useOpenThreadChanges();
+  const workMode = useWorkMode();
+  const kept = changes?.state.status === "ready" && changes.state.changes.tracked ? changes.state.changes.turns : null;
+  const reloadChanges = changes?.reload;
+  const turnSummaries = useMemo(() => {
+    const out = new Map<string, ReactNode>();
+    if (!kept || !reloadChanges) return out;
+    for (const [messageId, turn] of turnSummaryAnchors(windowedMessages, kept)) {
+      out.set(messageId, <TurnChanges key={turn.turnId} turn={turn} botId={bot.id} threadId={threadId} mode={workMode} reload={reloadChanges} />);
+    }
+    return out;
+  }, [kept, reloadChanges, windowedMessages, bot.id, threadId, workMode]);
   return (
     <div
       ref={scrollRef}
@@ -83,6 +101,7 @@ export function renderChatViewTranscript(s: ChatViewController) {
             onSubmitEdit={submitEdit}
             onRegenerate={regenerate}
             onReply={selectReply}
+            turnSummaries={turnSummaries}
           />
           </OpenChangedFileProvider>
           </OpenSavedFileProvider>

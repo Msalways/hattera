@@ -2,17 +2,18 @@
 // thread's project folder, newest turn first, each file with +n -m, its diff
 // a click away, and Undo for a file or a whole turn. Undo restores the file
 // from the folder's pre-turn snapshot only while it is still what the turn
-// left; otherwise the server refuses and nothing is touched. An edit line's
+// left; otherwise the server refuses and nothing is touched. An undone file
+// is marked and offers Redo (UI-15), under the same check. An edit line's
 // View opens this tab on its file.
-import { FileMinus, FilePen, FilePlus, LoaderCircle, Plus, RotateCcw } from "lucide-react";
+import { FileMinus, FilePen, FilePlus, LoaderCircle, Plus, RotateCcw, RotateCw } from "lucide-react";
 import { appendComposerDraft } from "@/lib/drafts";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { changesRoutes, type ChangesResponse, type ChangesTurn, type FileDiffResponse } from "../../../shared/api/changes";
 import type { TurnFileChange } from "../../../shared/wire";
 import type { Bot } from "@/state/store";
 import { useAppSelector } from "@/state/app-store";
-import { changedFileFor, type ChangesState } from "@/state/changes";
-import { ApiError, request } from "@/lib/api";
+import { changedFileFor, restoreTurn, type ChangesState, type RestoreDirection } from "@/state/changes";
+import { request } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
@@ -23,6 +24,8 @@ const REASONS: Record<NonNullable<ChangesResponse["reason"]>, LocaleKey> = {
   protected_folder: "changes.reason.protectedFolder",
   room: "changes.reason.room",
 };
+
+const ACTION = "flex items-center gap-1 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-raised hover:text-ink disabled:opacity-50";
 
 const STATUS_ICON = { added: FilePlus, changed: FilePen, deleted: FileMinus } as const;
 const STATUS_WORD: Record<TurnFileChange["status"], LocaleKey> = { added: "changes.status.added", changed: "changes.status.changed", deleted: "changes.status.deleted" };
@@ -126,7 +129,7 @@ export function DiffLines({ diff, onComment }: { diff: string; onComment?: (line
   );
 }
 
-function FileDiff({ botId, threadId, turnId, file }: { botId: string; threadId: string; turnId: string; file: TurnFileChange }) {
+export function FileDiff({ botId, threadId, turnId, file }: { botId: string; threadId: string; turnId: string; file: TurnFileChange }) {
   const [state, setState] = useState<{ status: "loading" } | { status: "ready"; diff: FileDiffResponse } | { status: "failed" }>({ status: "loading" });
   useEffect(() => {
     const controller = new AbortController();
@@ -148,12 +151,6 @@ function FileDiff({ botId, threadId, turnId, file }: { botId: string; threadId: 
 }
 
 type UndoAsk = { turn: ChangesTurn; path?: string };
-
-function undoProblem(error: unknown): LocaleKey {
-  if (error instanceof ApiError && error.body?.code === "changed_since") return "changes.undo.changedSince";
-  if (error instanceof ApiError && error.body?.code === "turn_gone") return "changes.undo.turnGone";
-  return "changes.undo.failed";
-}
 
 export function ChangesTab({ bot, state, reload }: { bot: Bot; state: ChangesState; reload: () => void }) {
   const focus = useAppSelector((app) => app.changesFocus);
@@ -182,19 +179,13 @@ export function ChangesTab({ bot, state, reload }: { bot: Bot; state: ChangesSta
     return () => clearTimeout(timer);
   }, [focusAt, targetKey]);
 
-  const undo = async () => {
-    if (!ask) return;
+  // Undo asks first; Redo puts back what the turn left, so it does not.
+  const restore = async (turn: ChangesTurn, direction: RestoreDirection, path?: string) => {
     setPending(true);
-    try {
-      const answer = await request(changesRoutes.undo, { params: { threadId: bot.threadId, turnId: ask.turn.turnId }, body: ask.path ? { path: ask.path } : {} });
-      setNotice({ tone: "ok", text: answer.restored.length === 1 ? t("changes.undo.doneOne", { path: answer.restored[0]! }) : t("changes.undo.doneMany", { count: String(answer.restored.length) }) });
-    } catch (error) {
-      setNotice({ tone: "problem", text: t(undoProblem(error)) });
-    } finally {
-      setPending(false);
-      setAsk(null);
-      reload();
-    }
+    setNotice(await restoreTurn(bot.threadId, turn.turnId, direction, path));
+    setPending(false);
+    setAsk(null);
+    reload();
   };
 
   if (state.status === "loading") return <div role="status" className="p-6 text-[12.5px] text-ink-secondary">{t("changes.loading")}</div>;
@@ -229,14 +220,24 @@ export function ChangesTab({ bot, state, reload }: { bot: Bot; state: ChangesSta
         <div className="rounded-xl bg-card p-4 text-[12px] leading-5 text-ink-secondary">{t("changes.empty", { name: bot.name })}</div>
       ) : (
         <ol className="flex flex-col gap-3">
-          {data.turns.map((turn) => (
+          {data.turns.map((turn) => {
+            const undone = new Set(turn.undone);
+            const allUndone = turn.files.every((file) => undone.has(file.path));
+            return (
             <li key={turn.turnId} className="rounded-xl bg-card p-3" data-changes-turn={turn.turnId}>
               <div className="flex items-center gap-2 px-1">
                 <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-ink">{t("changes.turnAt", { time: new Date(turn.at).toLocaleString() })}</span>
-                <button type="button" onClick={() => setAsk({ turn })} className="flex items-center gap-1 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-raised hover:text-ink">
-                  <RotateCcw size={12} aria-hidden="true" />
-                  {t("changes.undoTurn")}
-                </button>
+                {allUndone ? (
+                  <button type="button" disabled={pending} onClick={() => void restore(turn, "redo")} className={ACTION}>
+                    <RotateCw size={12} aria-hidden="true" />
+                    {t("changes.redoTurn")}
+                  </button>
+                ) : (
+                  <button type="button" onClick={() => setAsk({ turn })} className={ACTION}>
+                    <RotateCcw size={12} aria-hidden="true" />
+                    {t("changes.undoTurn")}
+                  </button>
+                )}
               </div>
               <ul className="mt-1 flex flex-col">
                 {turn.files.map((file) => {
@@ -259,6 +260,7 @@ export function ChangesTab({ bot, state, reload }: { bot: Bot; state: ChangesSta
                       >
                         <Icon size={14} aria-label={t(STATUS_WORD[file.status])} className="shrink-0 text-ink-secondary" />
                         <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink" title={file.path}>{file.path}</span>
+                        {undone.has(file.path) && <span className="shrink-0 text-[11px] text-ink-tertiary" data-changes-undone>{t("changes.undoneMark")}</span>}
                         {file.binary ? (
                           <span className="shrink-0 text-[11px] text-ink-tertiary">{t("changes.binaryShort")}</span>
                         ) : (
@@ -272,10 +274,17 @@ export function ChangesTab({ bot, state, reload }: { bot: Bot; state: ChangesSta
                           <FileDiff botId={bot.id} threadId={bot.threadId} turnId={turn.turnId} file={file} />
                           {file.undoable && (
                             <div className="mt-2 flex justify-end">
-                              <button type="button" onClick={() => setAsk({ turn, path: file.path })} className="flex items-center gap-1 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-raised hover:text-ink">
-                                <RotateCcw size={12} aria-hidden="true" />
-                                {t("changes.undoFile")}
-                              </button>
+                              {undone.has(file.path) ? (
+                                <button type="button" disabled={pending} onClick={() => void restore(turn, "redo", file.path)} className={ACTION}>
+                                  <RotateCw size={12} aria-hidden="true" />
+                                  {t("changes.redoFile")}
+                                </button>
+                              ) : (
+                                <button type="button" onClick={() => setAsk({ turn, path: file.path })} className={ACTION}>
+                                  <RotateCcw size={12} aria-hidden="true" />
+                                  {t("changes.undoFile")}
+                                </button>
+                              )}
                             </div>
                           )}
                         </div>
@@ -285,18 +294,19 @@ export function ChangesTab({ bot, state, reload }: { bot: Bot; state: ChangesSta
                 })}
               </ul>
             </li>
-          ))}
+            );
+          })}
         </ol>
       )}
       <ConfirmDialog
         open={ask !== null}
-        title={ask?.path ? t("changes.confirm.fileTitle", { path: ask.path }) : t("changes.confirm.turnTitle", { count: String(ask?.turn.files.length ?? 0) })}
+        title={ask?.path ? t("changes.confirm.fileTitle", { path: ask.path }) : t("changes.confirm.turnTitle", { count: String(ask ? ask.turn.files.length - ask.turn.undone.length : 0) })}
         body={t("changes.confirm.body")}
         confirmLabel={t("changes.confirm.action")}
         tone="neutral"
         pending={pending}
         onCancel={() => setAsk(null)}
-        onConfirm={() => void undo()}
+        onConfirm={() => { if (ask) void restore(ask.turn, "undo", ask.path); }}
       />
     </div>
   );

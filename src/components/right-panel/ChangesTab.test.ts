@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // SV-04: the Changes tab. Turns newest first with +n -m per file, a file's
 // diff on click, Undo with a confirmation that restores or says it changed
-// since, and an edit line's View landing on its file. Only fetch is substituted.
+// since, Redo for undone files (UI-15), and an edit line's View landing on its file. Only fetch is substituted.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,8 +19,8 @@ const file = (path: string, added = 1, removed = 1) => ({ path, status: "changed
 const tracked: ChangesResponse = {
   tracked: true, folder: "/Users/me/shop",
   turns: [
-    { turnId: "turn-2", at: 2_000, files: [file("src/total.ts", 1, 1), { ...file("logo.png", 0, 0), status: "added", binary: true }] },
-    { turnId: "turn-1", at: 1_000, files: [file("README.md", 3, 0)] },
+    { turnId: "turn-2", at: 2_000, files: [file("src/total.ts", 1, 1), { ...file("logo.png", 0, 0), status: "added", binary: true }], undone: [] },
+    { turnId: "turn-1", at: 1_000, files: [file("README.md", 3, 0)], undone: [] },
   ],
 };
 const settle = async () => { await act(async () => { await new Promise((r) => setTimeout(r, 20)); }); };
@@ -111,6 +111,30 @@ describe("Changes tab", () => {
     await act(() => ([...host.querySelectorAll("button")].find((button) => button.textContent === "Undo turn") as HTMLButtonElement).click());
     await act(() => ([...document.querySelectorAll("button")].find((button) => button.textContent === "Undo") as HTMLButtonElement).click());
     await vi.waitFor(async () => { await settle(); expect(host.querySelector('[role="alert"]')?.textContent).toContain("Changed since that turn, so nothing was undone."); });
+  });
+
+  it("UI-15: marks undone files and redoes them without asking, the whole turn too", async () => {
+    network.mockImplementation(async (url, init) => {
+      if (String(url).includes("/diff")) return new Response(JSON.stringify({ path: "src/total.ts", diff: "@@ -1 +1 @@\n-a\n+b\n", truncated: false, binary: false }));
+      const body = JSON.parse(String(init?.body)) as { path?: string };
+      return new Response(JSON.stringify({ restored: body.path ? [body.path] : ["src/total.ts", "logo.png"] }));
+    });
+    const undone: ChangesResponse = { ...tracked, turns: [{ ...tracked.turns[0]!, undone: ["src/total.ts", "logo.png"] }, tracked.turns[1]!] };
+    await mount({ status: "ready", changes: undone });
+    const turn = host.querySelector('[data-changes-turn="turn-2"]')!;
+    expect(turn.querySelector('[data-changes-file="src/total.ts"] [data-changes-undone]')?.textContent).toBe("undone");
+    expect([...turn.querySelectorAll("button")].some((button) => button.textContent === "Undo turn")).toBe(false);
+    await act(() => (turn.querySelector('[data-changes-file="src/total.ts"] button') as HTMLButtonElement).click());
+    await vi.waitFor(async () => { await settle(); expect(host.querySelector("[data-changes-diff]")).not.toBeNull(); });
+    await act(() => ([...host.querySelectorAll("button")].find((button) => button.textContent === "Redo this file") as HTMLButtonElement).click());
+    await vi.waitFor(async () => { await settle(); expect(host.querySelector('[role="status"]')?.textContent).toBe("Redid the changes to src/total.ts."); });
+    expect(document.body.textContent).not.toContain("Undo the changes to");
+    await act(() => ([...turn.querySelectorAll("button")].find((button) => button.textContent === "Redo turn") as HTMLButtonElement).click());
+    await vi.waitFor(async () => { await settle(); expect(host.querySelector('[role="status"]')?.textContent).toBe("Redid the changes to 2 files."); });
+    const posts = network.mock.calls.filter(([, init]) => init?.method === "POST").map(([url, init]) => [String(url), String(init?.body)]);
+    expect(posts).toEqual([["/api/threads/t1/changes/turn-2/redo", '{"path":"src/total.ts"}'], ["/api/threads/t1/changes/turn-2/redo", "{}"]]);
+    // The other turn keeps its files: Undo turn, no undone mark.
+    expect(host.querySelector('[data-changes-turn="turn-1"] [data-changes-undone]')).toBeNull();
   });
 
   it("opens the file an edit line's View names, newest turn first", async () => {
