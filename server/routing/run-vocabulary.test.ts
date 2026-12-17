@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
+import type { HdbMigration } from "../hdb/migrate.ts";
 import { HDB_MIGRATIONS } from "../hdb/migrations/index.ts";
 import { fillManyRuns, fillRuns, migrationsUpTo, PHASE_1_STATUSES, schemaObjectsOn, snapshotRunsFamily } from "../testing/runs-fixture.ts";
 import { createRunStore, type RunStatus } from "./runs.ts";
@@ -129,6 +130,30 @@ describe("run vocabulary (P2-07, migration 0058)", () => {
     const hdb = open(dataDir);
     expect(snapshotRunsFamily(hdb.db)).toEqual(before);
     expect(hdb.db.prepare("SELECT id, run_id FROM run_segments").all()).toEqual([{ id: "seg-1", run_id: running }]);
+    expect(hdb.db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  });
+
+  it("keeps role_version when lane W's 0066 added it before this rebuild ran", () => {
+    // 0066 adds runs.role_version only when runs lacks it; a database that
+    // ran it first reaches 0058 with the column already filled in.
+    const like0066: HdbMigration = {
+      number: 66,
+      name: "0066_role_definitions",
+      sql: "ALTER TABLE runs ADD COLUMN role_version INTEGER CHECK (role_version IS NULL OR (role_version >= 1 AND role_id IS NOT NULL));",
+    };
+    const dataDir = tempDir();
+    const first = openHdb({ dataDir, appVersion: "9.9.9", migrations: [...migrationsUpTo(57), like0066] });
+    const ids = fillRuns(first, 7);
+    first.db.prepare("UPDATE runs SET role_id = 'builder', role_version = 3 WHERE id = ?").run(ids[2]);
+    const before = snapshotRunsFamily(first.db);
+    first.close();
+
+    const hdb = openHdb({ dataDir, appVersion: "9.9.9", migrations: [...migrationsUpTo(60), like0066] });
+    opened.push(hdb);
+    expect(snapshotRunsFamily(hdb.db)).toEqual(before);
+    expect(hdb.db.prepare("SELECT id, role_version FROM runs WHERE role_version IS NOT NULL").all()).toEqual([{ id: ids[2], role_version: 3 }]);
+    // The CHECK 0066 gave the column survives the rebuild.
+    expect(() => hdb.db.prepare("UPDATE runs SET role_version = 0 WHERE id = ?").run(ids[2])).toThrow(/CHECK constraint failed/);
     expect(hdb.db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   });
 
