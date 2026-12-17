@@ -58,6 +58,23 @@ it.each(["cursor", "hermes"] as const)("runs the official %s installer in the se
   if (vendor === "hermes") expect(managedHermesHome(base)).not.toBeNull();
 });
 
+it.skipIf(process.platform === "win32")("says how the installed command failed its --version check and what it printed", async () => {
+  const base = mkdtempSync(join(tmpdir(), "hattera-official-broken-"));
+  scratch.push(base);
+  const script = [
+    'home="$HERMES_HOME"; dir=""',
+    'while [ $# -gt 0 ]; do case "$1" in --hermes-home) home="$2"; shift 2 ;; --dir) dir="$2"; shift 2 ;; *) shift ;; esac; done',
+    'bin="${dir:-$home/hermes-agent}/.hermes/bin"',
+    'mkdir -p "$bin"; printf "#!/bin/sh\\necho no module named hermes >&2\\nexit 3\\n" > "$bin/hermes"; chmod +x "$bin/hermes"',
+  ].join("\n");
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    const response = new Response(script, { status: 200 });
+    Object.defineProperty(response, "url", { value: url });
+    return response;
+  }));
+  await expect(installOfficialEngine("hermes", base)).rejects.toThrow("hermes installed, but `hermes --version` exited with code 3. It printed: no module named hermes");
+});
+
 it("rejects an installer redirected away from the provider before executing it", async () => {
   const base = mkdtempSync(join(tmpdir(), "hattera-official-redirect-"));
   scratch.push(base);

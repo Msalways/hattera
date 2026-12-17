@@ -109,7 +109,7 @@ jobs:
           set -euo pipefail
           # A separate container gets a disposable /data volume. Build-time
           # ENGINES is empty here, so baked-in CLIs cannot make this pass.
-          trap 'docker rm -fv omb-install >/dev/null 2>&1 || true' EXIT
+          trap 'docker logs omb-install 2>&1 | tail -200; docker rm -fv omb-install >/dev/null 2>&1 || true' EXIT
           for group in npm vendor; do
             # The verifier drives Settings' admin routes over the container's
             # loopback. A self-hosted server gives a session-less local request
