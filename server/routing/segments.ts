@@ -32,6 +32,9 @@ export interface Segment {
   modelActual: string | null;
   actualSource: ActualModel["actualSource"];
   toolCalls: number;
+  /** A tool call's count could not be written (P2-11): `toolCalls` may be
+   * low, so the turn is never taken for one without calls. */
+  toolCallsUnsure: boolean;
   filesTouched: number;
   status: SegmentStatus;
   stopReason: string | null;
@@ -67,6 +70,8 @@ export interface SegmentStore {
    * segment. Best effort: the files seen are kept in process, so a restart
    * counts a file again in a segment it already counted. */
   noteToolCall(runId: string, writtenFiles?: readonly string[]): void;
+  /** A tool call of the open segment could not be counted. */
+  markToolCallsUnsure(runId: string): void;
   /** Segments an earlier boot left running: turns a crash cut (P2-11). */
   cut(): Segment[];
 }
@@ -82,6 +87,7 @@ interface SegmentRow {
   model_actual: string | null;
   actual_source: ActualModel["actualSource"];
   tool_calls: number;
+  tool_calls_unsure: number;
   files_touched: number;
   status: SegmentStatus;
   stop_reason: string | null;
@@ -91,7 +97,7 @@ interface SegmentRow {
 }
 
 /** Every column but engine_ref, which only drivers read. */
-const COLUMNS = "id, run_id, seq, reason, instance_id, account_ref, model_requested, model_actual, actual_source, tool_calls, files_touched, status, stop_reason, started_at, ended_at, boot_id";
+const COLUMNS = "id, run_id, seq, reason, instance_id, account_ref, model_requested, model_actual, actual_source, tool_calls, tool_calls_unsure, files_touched, status, stop_reason, started_at, ended_at, boot_id";
 
 function toSegment(row: SegmentRow): Segment {
   return {
@@ -105,6 +111,7 @@ function toSegment(row: SegmentRow): Segment {
     modelActual: row.model_actual,
     actualSource: row.actual_source,
     toolCalls: Number(row.tool_calls),
+    toolCallsUnsure: Number(row.tool_calls_unsure) === 1,
     filesTouched: Number(row.files_touched),
     status: row.status,
     stopReason: row.stop_reason,
@@ -179,6 +186,9 @@ export function createSegmentStore(hdb: { db: DatabaseSync; bootId: string }, no
         added += 1;
       }
       db.prepare("UPDATE run_segments SET tool_calls = tool_calls + 1, files_touched = files_touched + ? WHERE id = ?").run(added, running.id);
+    },
+    markToolCallsUnsure(runId) {
+      db.prepare("UPDATE run_segments SET tool_calls_unsure = 1 WHERE run_id = ? AND status = 'running'").run(runId);
     },
     cut() {
       return (db.prepare(`SELECT ${COLUMNS} FROM run_segments WHERE status = 'running' AND boot_id != ? ORDER BY started_at, id`).all(bootId) as unknown as SegmentRow[]).map(toSegment);

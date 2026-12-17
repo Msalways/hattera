@@ -15,6 +15,9 @@ import { openHdb, type Hdb } from "../hdb/open.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { dispatchRoutes } from "../routes/table.ts";
 import { createWorkspaceRoutes } from "../routes/workspaces.ts";
+import { createOutbox } from "../routing/outbox.ts";
+import { reconcile } from "../routing/reconcile.ts";
+import { createTimerService } from "../routing/timers.ts";
 import { createRunStore, runHasEnded, type RunStore } from "../routing/runs.ts";
 import { createGitKind } from "./git-kind.ts";
 import { createJanitor } from "./janitor.ts";
@@ -31,6 +34,13 @@ afterEach(async () => {
 
 let clock = 1_000_000;
 const now = () => clock;
+
+/** The boot reconciler (P2-11) over a reopened store: it ends the runs an
+ * earlier boot left unfinished. */
+function bootReconcile({ hdb, runs }: { hdb: Hdb; runs: RunStore }) {
+  const timers = createTimerService(hdb, { now });
+  return reconcile({ db: hdb.db, runs, timers, outbox: createOutbox(hdb, timers, { now }), now }).interrupted;
+}
 
 function open(dataDir = mkdtempSync(join(tmpdir(), "omb-workspaces-"))) {
   const hdb = openHdb({ dataDir, appVersion: "9.9.9" });
@@ -94,7 +104,7 @@ describe("workspace record and writer lease (P2-18)", () => {
     first.hdb.close();
     // Restart: the run store's boot pass marks the holder interrupted.
     const after = open(first.dataDir);
-    expect(after.runs.interruptStale().map((run) => run.id)).toEqual([holder.id]);
+    expect(bootReconcile(after).map((run) => run.id)).toEqual([holder.id]);
     const waiter = writerRun(after.runs);
     after.hdb.db.prepare("INSERT INTO workspace_lease_waiters (workspace_id, run_id, since, seq) VALUES (?, ?, ?, 1)").run(workspace.id, waiter.id, clock);
     expect(after.workspaces.reconcile()).toEqual([{ workspaceId: workspace.id, endedRunId: holder.id, outcome: { start: waiter.id, pause: null } }]);

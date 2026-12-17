@@ -25,9 +25,8 @@
 // with one `recovery` ModelChange of scope `run`. It never moves above the
 // failed run's tier, and so never to a tier the role does not allow.
 //
-// Pure functions, plus the in-process waiter for `waiting(quota)` runs. A
-// restart turns a waiting run `interrupted` (the runs boot pass); durable
-// timers are build step 3.
+// Pure functions. A `waiting(quota)` run resumes through a durable
+// `run_resume` timer (P2-10, timers.ts), so it outlasts a restart.
 import type { PoolKey, RolePolicy } from "../../shared/routing.ts";
 import type { Headroom } from "./quota.ts";
 import { AUTH_FAILURE_CLASS, type ModelRef } from "./model-auth.ts";
@@ -182,54 +181,4 @@ export function continuationNote(previous: Pick<Run, "id" | "threadId">, failure
 /** The first line a resumed run's worker reads. */
 export function resumeNote(run: Pick<Run, "id">): string {
   return `[Run ${run.id} resumes: the account's usage window has reset. Carry on with the brief above from where you stopped.]`;
-}
-
-// ── waiting(quota) ──────────────────────────────────────────────────────
-
-export interface Timers {
-  set(callback: () => void, ms: number): unknown;
-  clear(handle: unknown): void;
-}
-
-const REAL_TIMERS: Timers = {
-  set(callback, ms) {
-    const handle = setTimeout(callback, Math.max(0, ms));
-    handle.unref?.();
-    return handle;
-  },
-  clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-};
-
-/** Resumes waiting runs at their reset, in process only. */
-export interface RunWaiter {
-  /** Calls `resume` once at `until` (or at once when it has passed). */
-  schedule(runId: string, until: number, resume: () => void): void;
-  /** Runs waiting now. */
-  waiting(): string[];
-  cancel(runId: string): void;
-  stop(): void;
-}
-
-export function createRunWaiter(now: () => number = Date.now, timers: Timers = REAL_TIMERS): RunWaiter {
-  const pending = new Map<string, unknown>();
-  return {
-    schedule(runId, until, resume) {
-      const earlier = pending.get(runId);
-      if (earlier !== undefined) timers.clear(earlier);
-      pending.set(runId, timers.set(() => {
-        pending.delete(runId);
-        resume();
-      }, until - now()));
-    },
-    waiting: () => [...pending.keys()],
-    cancel(runId) {
-      const handle = pending.get(runId);
-      if (handle !== undefined) timers.clear(handle);
-      pending.delete(runId);
-    },
-    stop() {
-      for (const handle of pending.values()) timers.clear(handle);
-      pending.clear();
-    },
-  };
 }

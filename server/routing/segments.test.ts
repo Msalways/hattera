@@ -12,6 +12,9 @@ import { openHdb, type Hdb } from "../hdb/open.ts";
 import { appendUsage, flushUsageLedger, readUsage } from "../usage-ledger.ts";
 import { createRunStore } from "./runs.ts";
 import { writtenFilesOf } from "./segments.ts";
+import { createOutbox } from "./outbox.ts";
+import { reconcile } from "./reconcile.ts";
+import { createTimerService } from "./timers.ts";
 import {
   noteDelegatedRunStarting, noteRunToolCall, noteSessionStarted, settleDelegatedRun, spineUsageFields, startRoutingSpine, stopRoutingSpine,
 } from "./spine.ts";
@@ -99,13 +102,16 @@ describe("run segments (P2-08)", () => {
     const dataDir = tempDir("omb-segments-crash-");
     const runId = await crashChild(dataDir);
 
-    const { runs } = store(dataDir);
+    const { hdb, runs } = store(dataDir);
     const cut = runs.segments.cut();
     expect(cut.map((segment) => [segment.runId, segment.seq, segment.status, segment.toolCalls])).toEqual([[runId, 1, "running", 0]]);
     expect(runs.get(runId)?.status).toBe("running");
 
-    // The boot pass ends the cut turn with its run.
-    runs.interruptStale();
+    // The boot reconciler ends the cut turn with its run (no requester to
+    // hand a rerun back to).
+    const timers = createTimerService(hdb);
+    reconcile({ db: hdb.db, runs, timers, outbox: createOutbox(hdb, timers), now: Date.now });
+    expect(runs.get(runId)).toMatchObject({ status: "interrupted", interruptReason: "crash" });
     expect(runs.segments.list(runId).map((segment) => [segment.status, segment.stopReason])).toEqual([["interrupted", "interrupted"]]);
     expect(runs.segments.cut()).toEqual([]);
   }, 30_000);

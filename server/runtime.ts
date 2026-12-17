@@ -379,7 +379,7 @@ import { threadModelFallback, type ThreadEngine } from "./thread-model.ts";
 import { computerEngineMoveText, removedComputerInstanceIds, writeComputerEngineMoveLines } from "./computer-engine-removal.ts";
 import { cancelPeerApprovalsFor, cancelPeerApprovalsForThread, dismissStalePeerCards, peerApprovalFailure, requestPeerApproval, resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
 import { peerDeliveryReceipt, type PeerDeliveryReceipt } from "./peer-delivery.ts";
-import { CONSENT_RULE, escapeNotes, OUTSIDE, peerLineText, peerProvenanceNote, quoteInNote, reportNote, requestWorkOrigin, withPeerProvenance, type WorkOrigin } from "./peer-provenance.ts";
+import { CONSENT_RULE, escapeNotes, OUTSIDE, peerLineText, peerProvenanceNote, quoteInNote, reportNote, requestWorkOrigin, withPeerProvenance, workOriginSchema, type WorkOrigin } from "./peer-provenance.ts";
 import { decideRoomPost, emptyRoomPostBudget, type RoomPostAttempt, type RoomPostBudget } from "./room-post-budget.ts";
 import {
   isProjectEmoji,
@@ -575,16 +575,19 @@ import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
   currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
-  spineOwnsThread, spineUsageFields, startRoutingSpine, stopRoutingSpine, type RoutingSpine,
+  spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, type RoutingSpine,
   endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText,
   chooseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute,
 } from "./routing/spine.ts";
+import type { Timer } from "./routing/timers.ts";
+import type { OutboxRow } from "./routing/outbox.ts";
+import { isRerun } from "./routing/reconcile.ts";
 import { checkOverride, endWhenStopped, RoomOverrideError, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurnPlan } from "./routing/room-turns.ts";
 import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
-import { resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
+import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
 import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
-import type { EngineFacts, Recovery } from "./routing/delegate.ts";
+import { interruptedReport, rerunNote, type EngineFacts, type Recovery } from "./routing/delegate.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
 import { createEnforcementChecks, type EnforcementChecks } from "./routing/enforcement-checks.ts";
@@ -10722,18 +10725,16 @@ function postEndedHandoffRunCard(run: Run, sourceStopped: boolean): void {
  * succeeded. */
 function wakeRoomThreadLead(room: GroupRecord, roomThreadId: string, workerName: string, failure: string | null): void {
   if (!taskThreadsEnabled(cfg)) return;
-  const say = (name: string) => sayRoomLeadNotResumed(room.id, roomThreadId, name);
-  let lead: BotRecord | undefined;
-  try {
-    // A closed thread takes no more turns; the card is its last word.
-    if (roomThreadHost.records()?.get(roomThreadId)?.status !== "open") return;
-    const leads = roomLeadBots();
-    lead = room.memberIds.map((id) => store.bot(id)).find((bot): bot is BotRecord => Boolean(bot && !bot.hidden && leads.includes(bot.id)));
-  } catch (error) {
-    return say(`The lead was not resumed with the result: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  if (!lead) return say("The lead was not resumed with the result: no active member of this room is bound to the lead role");
-  if (!delegationWakeBudget.tryAcquire(roomThreadId)) return say("The lead was not resumed with the result: the delegation follow-up limit was reached; review the runs before delegating again");
+  // A closed thread takes no more turns; the card is its last word.
+  const plan = planRoomLeadWake({
+    threadOpen: () => roomThreadHost.records()?.get(roomThreadId)?.status === "open",
+    leadIds: () => roomLeadBots(),
+    members: room.memberIds.map((id) => store.bot(id)),
+    budget: () => delegationWakeBudget.tryAcquire(roomThreadId),
+  });
+  if (plan.kind === "none") return;
+  if (plan.kind === "not_resumed") return sayRoomLeadNotResumed(room.id, roomThreadId, plan.line);
+  const lead = store.bot(plan.leadId)!;
   // One entry per settled run: two results that land while the lead is busy
   // are two wakes, sent one after the other.
   const held = pendingRoomLeadWakes.get(roomThreadId) ?? [];
@@ -10783,7 +10784,7 @@ function drainRoomLeadWakes(): void {
     const lead = store.bot(wake.leadId);
     if (!lead || lead.hidden || !room.memberIds.includes(wake.leadId)) {
       pendingRoomLeadWakes.delete(roomThreadId);
-      sayRoomLeadNotResumed(room.id, roomThreadId, "The lead was not resumed with the result: it left the room");
+      sayRoomLeadNotResumed(room.id, roomThreadId, leadNotResumedLine("it left the room"));
       continue;
     }
     if (groupSpeakers.has(roomThreadId) || groupThreadIsWorking(room.id, roomThreadId)) continue;
@@ -10839,7 +10840,7 @@ function dispatchRoomLeadWake(room: GroupRecord, roomThreadId: string, wake: Roo
     // the next settle. A turn that started may have run, so it is not sent
     // again.
     if (!started) return holdAgain();
-    sayRoomLeadNotResumed(room.id, roomThreadId, `The lead was not resumed with the result: ${message}`);
+    sayRoomLeadNotResumed(room.id, roomThreadId, leadNotResumedLine(message));
   }).finally(() => {
     finishGroupTurnOperation(room.id, operation);
     roomLeadWakesInFlight.delete(roomThreadId);
@@ -10864,12 +10865,26 @@ function finalizeDelegationWatch(
   // A delegated run (P1-08) reports its short structured result instead,
   // or the failure table keeps it going (P1-16) and the lead hears later.
   const lastText = ok ? undefined : store.activePath(threadId).findLast((m) => m.role === "bot" && m.kind === "text" && !m.from)?.text;
-  const settled = settleDelegatedRun(threadId, { ok, reply, failure: failureName, ...(lastText ? { lastText } : {}) });
+  // The run's end and the wake of its requester are written together; the
+  // wake is then delivered from the outbox, once (P2-11), so a restart in
+  // between still delivers it. Without a spine run it is announced directly.
+  const settled = settleDelegatedRun(threadId, { ok, reply, failure: failureName, ...(lastText ? { lastText } : {}) }, { payload: { watch: watched } });
   if (settled?.recovery) {
     recoverDelegatedRun(threadId, watched, settled.recovery);
     return true;
   }
+  if (settled?.wakeId) {
+    currentRoutingSpine()?.outbox.deliver(settled.wakeId);
+    return true;
+  }
   if (settled) ({ ok, reply, failure: failureName } = settled);
+  return announceDelegatedTurn(threadId, watched, ok, reply, failureName);
+}
+
+/** A delegated turn's end, told to whoever waits on it: the receipt, the
+ * requester's conversation and its wake, the A-to-B channel. Reached from
+ * finalizeDelegationWatch, or from the outbox for a spine run (P2-11). */
+function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok: boolean, reply: string, failureName: string): boolean {
   const target = store.bot(watched.toBotId);
   const targetName = target?.name ?? watched.toBotName ?? watched.toBotId;
   const source = watched.sourceBotId
@@ -11013,12 +11028,114 @@ function finalizeDelegationWatch(
   return true;
 }
 
+type DelegationWatched = NonNullable<ReturnType<typeof delegationWatch.get>>;
+
+/** What a parked run's `run_resume` timer keeps beyond the run itself
+ * (P2-10): the parts of the lead's watch a resume after a restart needs. */
+const parkedContextSchema = z.object({
+  channelId: z.string().optional(),
+  taskId: z.string().optional(),
+  origin: workOriginSchema.optional(),
+});
+
+/** The lead's watch as an outbox row keeps it (P2-11). */
+const delegationWatchSchema = z.object({
+  channelId: z.string().optional(),
+  toBotId: z.string(),
+  toBotName: z.string().optional(),
+  taskId: z.string().optional(),
+  sourceThreadId: z.string().optional(),
+  sourceBotId: z.string().optional(),
+  routineRunId: z.string().optional(),
+  startedAtMs: z.number().optional(),
+  oneWay: z.boolean().optional(),
+  completionOwner: z.literal("external").optional(),
+  origin: workOriginSchema.optional(),
+});
+
+/** A `wake_requester` row: a delegated run ended (its settle wrote what the
+ * lead reads), or a restart interrupted it (the reconciler wrote why). */
+const requesterWakeSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("ended"), runId: z.string(), threadId: z.string(), watch: delegationWatchSchema, ok: z.boolean(), reply: z.string(), failure: z.string() }),
+  z.object({ kind: z.literal("interrupted"), runId: z.string(), threadId: z.string().nullable(), reason: z.enum(["crash", "upgrade", "restored", "computer_lost", "place_changed", "workspace_missing"]) }),
+]);
+
+/** The watch a run's own record gives: its worker, and the lead and thread
+ * that asked for it. What a timer or outbox row kept is added on top. */
+function watchOfRun(run: Run, extra: Partial<DelegationWatched> = {}): DelegationWatched {
+  const worker = run.botId ? store.bot(run.botId) : undefined;
+  return {
+    toBotId: run.botId ?? "",
+    ...(worker ? { toBotName: worker.name } : {}),
+    ...(run.requester ? { sourceBotId: run.requester.botId, ...(run.requester.threadId ? { sourceThreadId: run.requester.threadId } : {}) } : {}),
+    ...extra,
+  };
+}
+
+/** The outbox's `wake_requester` delivery (P2-11): the lead hears a run's
+ * end once, through the same path a live turn end takes. */
+function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
+  const wake = requesterWakeSchema.parse(row.payload);
+  if (wake.kind === "ended") {
+    announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure);
+    return;
+  }
+  const run = spine.runs.get(wake.runId);
+  if (!run?.threadId) return;
+  const last = store.activePath(run.threadId).findLast((m) => m.role === "bot" && m.kind === "text" && !m.from)?.text ?? null;
+  const report = interruptedReport(run, wake.reason, last);
+  // A result the worker submitted before the cut is its result.
+  announceDelegatedTurn(run.threadId, watchOfRun(run), run.result !== null, run.result !== null ? report : "", run.result !== null ? "" : report);
+}
+
 /** P1-16: a delegated run the failure table keeps going, parked until its
  * account resets or moved to the router's next candidate in a fresh thread
  * on the same teammate. The handoff goes through the same queue as the
  * lead's own delegate call. When the recovery cannot go on, the run fails
- * and the lead reads why through this thread's watch, as for any failure. */
-function recoverDelegatedRun(threadId: string, watched: NonNullable<ReturnType<typeof delegationWatch.get>>, recovery: Recovery): void {
+ * and the lead reads why through this thread's watch, as for any failure.
+ * A parked run resumes from its durable timer (P2-10, resumeParkedRun). */
+function recoverDelegatedRun(threadId: string, watched: DelegationWatched, recovery: Recovery): void {
+  const spine = currentRoutingSpine();
+  if (spine && recovery.kind === "wait") {
+    // The old handoff is over; check_delegation on it says where the work went.
+    if (watched.taskId && watched.sourceThreadId) {
+      recordDelegationReceipt({ id: watched.taskId, sourceThreadId: watched.sourceThreadId, toBotId: watched.toBotId, toBotName: watched.toBotName ?? watched.toBotId,
+        status: "failed", result: `Run ${recovery.runId} waits for its account's quota reset and resumes in the same thread.` });
+    }
+    // settle wrote the timer with the parked run; it keeps the watch's
+    // context too, so a resume after a restart reads as one without.
+    const context = parkedContextSchema.parse({ ...(watched.channelId ? { channelId: watched.channelId } : {}), ...(watched.taskId ? { taskId: watched.taskId } : {}),
+      ...(watched.origin ? { origin: watched.origin } : {}) });
+    try {
+      spine.timers.schedule("run_resume", recovery.runId, recovery.until, context);
+    } catch (error) {
+      console.error(`[routing-spine] could not keep the context of waiting run ${recovery.runId}; it resumes without it: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return;
+  }
+  continueDelegatedRun(threadId, watched, recovery);
+}
+
+/** A parked run's `run_resume` timer fired (P2-10): its worker's turn is
+ * handed back through the lead's conversation, as a resume. The lead and
+ * its thread come from the run's record, so this works after a restart. A
+ * run that is no longer waiting, or whose resume is already queued (the
+ * timer fired just before a restart), is left alone. */
+function resumeParkedRun(spine: RoutingSpine, timer: Timer): void {
+  const run = spine.runs.get(timer.ref);
+  if (!run?.threadId) return;
+  // A rerun (P2-11): the reconciler ended the cut turn, the run still runs.
+  const rerun = isRerun(timer.payload);
+  if (rerun ? run.status !== "running" || spine.runs.segments.open(run.id) !== null : run.status !== "waiting") return;
+  if (pendingDelegationSnapshot().some((item) => item.targetThreadId === run.threadId)) return;
+  const context = parkedContextSchema.safeParse(rerun ? {} : timer.payload ?? {});
+  continueDelegatedRun(run.threadId, watchOfRun(run, context.success ? context.data : {}), { kind: "wait", runId: run.id, until: timer.dueAt },
+    rerun ? rerunNote(run) : undefined);
+}
+
+/** P1-16's handoff of a recovering run: a parked run resumes in its own
+ * thread, a rerouted one starts in a fresh thread. */
+function continueDelegatedRun(threadId: string, watched: DelegationWatched, recovery: Recovery, resumeMessage?: string): void {
   const spine = currentRoutingSpine();
   const report = (text: string | null) => {
     delegationWatch.set(threadId, watched);
@@ -11035,9 +11152,9 @@ function recoverDelegatedRun(threadId: string, watched: NonNullable<ReturnType<t
   const failedRun = spine.runs.get(recovery.runId);
   const fromRoomThread = failedRun !== null && spine.roomThreadRuns.threadOf(failedRun) === leadThreadId;
   // The old handoff is over; check_delegation on it says where the work went.
-  if (watched.taskId) {
+  if (watched.taskId && recovery.kind === "reroute") {
     recordDelegationReceipt({ id: watched.taskId, sourceThreadId: leadThreadId, toBotId: watched.toBotId, toBotName: watched.toBotName ?? watched.toBotId,
-      status: "failed", result: recovery.kind === "wait" ? `Run ${recovery.runId} waits for its account's quota reset and resumes in the same thread.` : `Run ${recovery.runId} failed and continues as a new run; its result comes back when that run ends.` });
+      status: "failed", result: `Run ${recovery.runId} failed and continues as a new run; its result comes back when that run ends.` });
   }
   /** Queue the worker's turn in `targetThreadId` as a handoff from the lead's
    * conversation, and start it now unless the lead is mid-turn. */
@@ -11053,12 +11170,10 @@ function recoverDelegatedRun(threadId: string, watched: NonNullable<ReturnType<t
     return queued.id;
   };
   if (recovery.kind === "wait") {
-    spine.waiter.schedule(recovery.runId, recovery.until, () => {
-      const worker = store.bot(watched.toBotId);
-      const handoff = worker && store.taskByThread(worker.id, threadId) ? handOff(worker, threadId, spine.delegations.resumeText(recovery.runId), recovery.runId) : null;
-      if (handoff) spine.delegations.bindHandoff(recovery.runId, handoff);
-      else report(spine.delegations.failRecovery(recovery.runId, "the run could not resume after its quota reset"));
-    });
+    const worker = store.bot(watched.toBotId);
+    const handoff = worker && store.taskByThread(worker.id, threadId) ? handOff(worker, threadId, resumeMessage ?? spine.delegations.resumeText(recovery.runId), recovery.runId) : null;
+    if (handoff) spine.delegations.bindHandoff(recovery.runId, handoff);
+    else report(spine.delegations.failRecovery(recovery.runId, "the run could not resume after its quota reset"));
     return;
   }
   void (async () => {
@@ -29516,7 +29631,26 @@ server.listen(PORT, "127.0.0.1", async () => {
   // leftovers, and a sweep ahead of it would wake delegators of stopped
   // routine runs whose handoffs the loop above discards instead.
   setInterval(expireDelegationsNow, DELEGATION_SWEEP_MS).unref();
+  // Durable timers (P2-10) fire last: a parked run's resume goes through
+  // the same queue the drain above just settled, and only after the boot
+  // sweep has stopped the earlier boot's engine processes.
+  startSpineTimerHandlers();
 });
+
+/** The runtime's handlers for the spine's durable timers (P2-10), then the
+ * timers start: overdue ones fire now, in due order. */
+function startSpineTimerHandlers(): void {
+  const spine = currentRoutingSpine();
+  if (!spine) return;
+  spine.timers.handle("run_resume", (timer) => resumeParkedRun(spine, timer));
+  spine.timers.handle("lead_switch_back", () => void spine.leadTurns.switchBack(syncedSpinePool(spine)));
+  spine.outbox.handle("wake_requester", (row) => deliverRequesterWake(spine, row));
+  // The boot drain above settled the handoff queue: a delegation an earlier
+  // boot left queued without a handoff there cannot start (P2-11).
+  const ended = endQueuedWithoutHandoff((run) => pendingDelegationSnapshot().some((item) => item.targetThreadId === run.threadId));
+  if (ended.length) console.log(`[routing-spine] ${ended.length} queued delegated run(s) lost their handoff in the restart; their leads are told`);
+  startSpineTimers().catch((error) => console.error(`[routing-spine] timers did not start: ${error instanceof Error ? error.message : String(error)}`));
+}
 
 // A second listener for `hattera serve --tunnel` (server/tunnel.ts): the
 // connector gateway on this machine forwards public traffic to this IPC path.

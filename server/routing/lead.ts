@@ -12,6 +12,11 @@
 // - with no backup that can run, no turn starts: the owner gets one notice
 //   with the reset time, once per wait.
 //
+// The switch back does not wait for the lead's next turn: while the lead runs
+// on a backup, a durable timer (P2-10) is set to the constant's reset, so the
+// move back is recorded at the reset, after a restart too. Its notice is
+// posted with the lead's next turn.
+//
 // The backup list is the owner's: nothing here edits it. The bot's own
 // fallback chain and automatic recovery are never consulted for the lead
 // (the runtime skips them for a turn the spine selects). The selection
@@ -90,15 +95,35 @@ export interface LeadTurns {
   /** The selection for this bot's next turn, or null when the bot is not
    * the lead or the owner set no lead selection. Records a switch. */
   forTurn(botId: string, pool: PoolResponse, context: RoleReadContext): LeadTurn | null;
+  /** The switch-back timer fired: when the lead runs on a backup and its
+   * own model can run now, it moves back (one ModelChange row). Returns
+   * whether it moved. */
+  switchBack(pool: PoolResponse): boolean;
+}
+
+/** The durable timer for the lead's switch back (P2-10). */
+export interface SwitchBackTimer {
+  at(until: number): void;
+  cancel(): void;
 }
 
 export function createLeadTurns(deps: {
   roles: Pick<RoleStore, "get" | "lead">;
   quota: Pick<QuotaLedger, "headroom">;
   modelChanges: Pick<ModelChangeLedger, "append" | "list">;
+  switchBack?: SwitchBackTimer;
 }): LeadTurns {
   // The wait the owner was last told about, so a wait says so once.
   let noticedWait: string | null = null;
+  // A move back the timer recorded, said with the lead's next turn.
+  let backNotice: string | null = null;
+
+  const lastInUse = () => deps.modelChanges.list({ scope: "lead", scopeId: LEAD_TURN_SCOPE_ID }).at(-1)?.to ?? null;
+  const backText = (constant: LeadSelection) => `The lead's model (${named(constant)}) can run again; the lead is back on it.`;
+  const strip = (lead: ReturnType<RoleStore["lead"]>) => {
+    const { poolStatus: _status, available: _available, ...constant } = lead.selection!;
+    return { constant, backups: lead.backups.map(({ poolStatus: _s, available: _a, ...backup }) => backup) };
+  };
 
   const constantOf = (pool: PoolResponse) => deps.roles.lead(pool);
   const isLead = (botId: string, context: RoleReadContext) => deps.roles.get(LEAD_ROLE, context)?.bots.includes(botId) === true;
@@ -122,9 +147,8 @@ export function createLeadTurns(deps: {
       if (!isLead(botId, context)) return null;
       const lead = constantOf(pool);
       if (!lead.selection) return null;
-      const { poolStatus: _status, available: _available, ...constant } = lead.selection;
-      const backups = lead.backups.map(({ poolStatus: _s, available: _a, ...backup }) => backup);
-      const last = deps.modelChanges.list({ scope: "lead", scopeId: LEAD_TURN_SCOPE_ID }).at(-1)?.to ?? null;
+      const { constant, backups } = strip(lead);
+      const last = lastInUse();
       const plan = planLeadTurn({ constant, backups, inUse: last, blocked: blockedIn(pool) });
       if (plan.kind === "wait") {
         const key = `${plan.until}`;
@@ -134,7 +158,11 @@ export function createLeadTurns(deps: {
         return { kind: "wait", until: plan.until, notice, error: `The lead waits until ${at(plan.until)}: its model and every backup are out of quota or not ready.` };
       }
       noticedWait = null;
-      let notice: string | null = null;
+      // On a backup until the constant's reset: the timer moves it back then.
+      if (plan.backup !== null && plan.constantBlocked?.until != null) deps.switchBack?.at(plan.constantBlocked.until);
+      if (plan.backup === null) deps.switchBack?.cancel();
+      let notice: string | null = backNotice;
+      backNotice = null;
       if (plan.switched) {
         const from = last ?? recorded(constant);
         const reason = plan.backup === null
@@ -142,10 +170,27 @@ export function createLeadTurns(deps: {
           : `the lead's model cannot run: ${plan.constantBlocked!.why}`;
         deps.modelChanges.append([{ scope: "lead", scopeId: LEAD_TURN_SCOPE_ID, from, to: recorded(plan.selection), source: "recovery", actor: ACTOR, reason, runId: null }]);
         notice = plan.backup === null
-          ? `The lead's model (${named(constant)}) can run again; the lead is back on it.`
+          ? backText(constant)
           : `The lead's model (${named(constant)}) cannot run: ${plan.constantBlocked!.why}. The lead runs on backup ${plan.backup + 1} (${named(plan.selection)}) until it can.`;
       }
       return { kind: "run", selection: turnSelection(plan.selection), notice };
+    },
+    switchBack(pool) {
+      const lead = constantOf(pool);
+      if (!lead.selection) return false;
+      const { constant } = strip(lead);
+      const last = lastInUse();
+      if (last === null || same(last, constant)) return false;
+      const blocked = blockedIn(pool)(constant);
+      if (blocked) {
+        // Still blocked at the reset (a later one, or no longer known): wait
+        // for the new reset, or for the lead's next turn to see it.
+        if (blocked.until !== null) deps.switchBack?.at(blocked.until);
+        return false;
+      }
+      deps.modelChanges.append([{ scope: "lead", scopeId: LEAD_TURN_SCOPE_ID, from: last, to: recorded(constant), source: "recovery", actor: ACTOR, reason: "the lead's model can run again", runId: null }]);
+      backNotice = backText(constant);
+      return true;
     },
   };
 }

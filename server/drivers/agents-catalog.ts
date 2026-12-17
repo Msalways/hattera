@@ -473,6 +473,32 @@ const toolDefinitions = (externalRuntime: boolean) => [
     },
   },
   {
+    name: "list_runs",
+    description:
+      "The delegated runs you asked for, read from Hattera's records (they outlast restarts): newest first, one line each with run id, status (with the wait, interrupt reason or failure) and role. Filter by root run, status or since. Concise lists 20 per page; detailed lists 5 per page with models, thread and result. Use it after a restart, or to see what is still open; call get_run for one run's turns and full result. Results of finished runs still arrive on their own.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        root: { type: "string", description: "Only the runs in this root run's tree." },
+        status: { type: "string", enum: ["queued", "running", "waiting", "suspended", "paused_by_human", "succeeded", "completed_with_held", "failed", "cancelled", "interrupted"], description: "Only runs in this status." },
+        since: { type: "string", description: "Only runs created at or after this time (ISO 8601)." },
+        page: { type: "integer", minimum: 1, description: "The page to read; 1 when left out." },
+        response_format: { type: "string", enum: ["concise", "detailed"], description: "concise (default) or detailed." },
+      },
+    },
+  },
+  {
+    name: "get_run",
+    description: "One of your delegated runs in detail, from Hattera's records: status and why, the model requested and the model that ran, its thread, its turns (each with its reason and tool calls) and its result.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: { run_id: { type: "string", description: "The run id from delegate, a result or list_runs." } },
+      required: ["run_id"],
+    },
+  },
+  {
     name: "submit_result",
     description:
       "Finish this delegated run: report its outcome to the teammate who delegated it. Call it once, at the end. status: done (finished and checked), partial (part of it), blocked (cannot continue without an answer), too_big (should be split; propose the split), failed (could not do it). The summary is cut to 1,500 characters; your full transcript stays in this thread.",
@@ -1136,10 +1162,10 @@ export function availableTools(profile: CatalogProfile) {
     : tools;
 }
 
-// The routing spine's tools (P1-08, P1-14): `delegate` and `route_preview` only while the spine is on,
+// The routing spine's tools (P1-08, P1-14, P2-11): `delegate`, `route_preview`, `list_runs` and `get_run` only while the spine is on,
 // and `submit_result` only to a delegated run's worker, which gets nothing else.
-const DELEGATE_TOOL = "delegate";
-const ROUTE_PREVIEW_TOOL = "route_preview";
+/** Tools that read or start spine runs: only while the spine is on. */
+const SPINE_TOOLS: ReadonlySet<string> = new Set(["delegate", "route_preview", "list_runs", "get_run"]);
 const SUBMIT_RESULT_TOOL = "submit_result";
 
 // 1b-04: the lead's ask in a task thread routes each asked bot. Only a bot
@@ -1168,7 +1194,7 @@ function catalogTools(profile: CatalogProfile) {
     : v1;
   const ALL_TOOLS = [...(profile.taskThreads ? definitions.map(withLeadAsk) : definitions), ...roomThreadTools(profile)];
   if (profile.delegatedRun && !profile.externalRuntime) return ALL_TOOLS.filter((tool) => tool.name === SUBMIT_RESULT_TOOL);
-  const TOOLS = ALL_TOOLS.filter((tool) => tool.name !== SUBMIT_RESULT_TOOL && ((tool.name !== DELEGATE_TOOL && tool.name !== ROUTE_PREVIEW_TOOL) || profile.routingSpine === true));
+  const TOOLS = ALL_TOOLS.filter((tool) => tool.name !== SUBMIT_RESULT_TOOL && (!SPINE_TOOLS.has(tool.name) || profile.routingSpine === true));
   const BOT_SCOPED_TOOLS = TOOLS.filter((tool) =>
     (profile.botId === WATCHER_OPTIONS_CARD_BOT_ID || !WATCHER_TOOL_NAMES.has(tool.name)) &&
     (profile.memoryEnabled !== false || (tool.name !== "memory_update" && tool.name !== "memory_log")));

@@ -128,3 +128,32 @@ export function runCardOf(run: Run, report: string, endReason: string | null): R
     report,
   };
 }
+
+/** The line a room task thread gets when its lead is not woken with a run's
+ * result (1b-07): why, in the owner's words. */
+export const leadNotResumedLine = (why: string) => `The lead was not resumed with the result: ${why}`;
+
+/** What a settled run's result card does to the room's lead: nothing (the
+ * thread is closed, so the card is its last word), a line saying why the
+ * lead is not woken, or a wake of that lead. `budget` is asked last, and
+ * only when a lead is found, so a refused wake spends none. */
+export type RoomLeadWakePlan = { kind: "none" } | { kind: "not_resumed"; line: string } | { kind: "wake"; leadId: string };
+
+export function planRoomLeadWake(input: {
+  threadOpen: () => boolean;
+  leadIds: () => readonly string[];
+  members: readonly ({ id: string; hidden?: boolean } | null | undefined)[];
+  budget: () => boolean;
+}): RoomLeadWakePlan {
+  let leadId: string | undefined;
+  try {
+    if (!input.threadOpen()) return { kind: "none" };
+    const leads = input.leadIds();
+    leadId = input.members.find((bot) => bot && !bot.hidden && leads.includes(bot.id))?.id;
+  } catch (error) {
+    return { kind: "not_resumed", line: leadNotResumedLine(error instanceof Error ? error.message : String(error)) };
+  }
+  if (!leadId) return { kind: "not_resumed", line: leadNotResumedLine("no active member of this room is bound to the lead role") };
+  if (!input.budget()) return { kind: "not_resumed", line: leadNotResumedLine("the delegation follow-up limit was reached; review the runs before delegating again") };
+  return { kind: "wake", leadId };
+}

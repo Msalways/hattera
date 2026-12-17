@@ -7,6 +7,9 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { createRunStore, type NewRun, type RunStore } from "./runs.ts";
+import { createOutbox } from "./outbox.ts";
+import { reconcile } from "./reconcile.ts";
+import { createTimerService } from "./timers.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
@@ -114,7 +117,7 @@ describe("runs (P1-04)", () => {
     expect(() => runs.transition("missing", "running")).toThrow(/no run missing/);
   });
 
-  it("boot pass: a run left running by an older boot becomes interrupted with one transition row", () => {
+  it("boot pass: a run left running by an older boot, with no one to hand a rerun to, becomes interrupted with one transition row", () => {
     const first = openStore();
     const left = first.runs.create(delegation());
     first.runs.transition(left.id, "running");
@@ -122,15 +125,18 @@ describe("runs (P1-04)", () => {
     const second = openStore(first.dataDir);
     const fresh = second.runs.create(delegation({ threadId: "thread-2", sessionKey: "bot-1:thread-2" }));
     second.runs.transition(fresh.id, "running");
-    const interrupted = second.runs.interruptStale();
+    const timers = createTimerService(second.hdb);
+    const reconcileOnce = () => reconcile({ db: second.hdb.db, runs: second.runs, timers, outbox: createOutbox(second.hdb, timers), now: Date.now });
+    const { interrupted } = reconcileOnce();
     expect(interrupted.map((run) => run.id)).toEqual([left.id]);
-    expect(second.runs.get(left.id)).toMatchObject({ status: "interrupted", bootId: second.hdb.bootId });
+    // The earlier boot closed cleanly: an upgrade, not a crash.
+    expect(second.runs.get(left.id)).toMatchObject({ status: "interrupted", interruptReason: "upgrade", bootId: second.hdb.bootId });
     expect(second.runs.get(fresh.id)?.status).toBe("running");
     const steps = second.runs.transitions(left.id);
     expect(steps).toHaveLength(3);
     expect(steps[2]).toMatchObject({ fromStatus: "running", toStatus: "interrupted", reason: "restart", bootId: second.hdb.bootId });
     // A second pass in the same boot finds nothing more.
-    expect(second.runs.interruptStale()).toEqual([]);
+    expect(reconcileOnce().interrupted).toEqual([]);
   });
 
   it("queries runs by root, parent, bot, role and status", () => {

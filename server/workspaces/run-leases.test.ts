@@ -8,6 +8,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
+import { createOutbox } from "../routing/outbox.ts";
+import { reconcile } from "../routing/reconcile.ts";
+import { createTimerService } from "../routing/timers.ts";
 import { createRunStore, runHasEnded, type RunStore } from "../routing/runs.ts";
 import { createRunLeases, type RunLeases } from "./run-leases.ts";
 import { createWorkspaceStore, type WorkspaceStore } from "./workspaces.ts";
@@ -23,6 +26,13 @@ const settled = () => new Promise<void>((done) => setTimeout(done, 0));
 
 /** The stores wired as the spine wires them, with a dispatcher that starts
  * each run handed the lease. */
+/** The boot reconciler (P2-11) over a reopened store: it ends the runs an
+ * earlier boot left unfinished. */
+function bootReconcile({ hdb, runs }: { hdb: Hdb; runs: RunStore }) {
+  const timers = createTimerService(hdb, { now });
+  return reconcile({ db: hdb.db, runs, timers, outbox: createOutbox(hdb, timers, { now }), now }).interrupted;
+}
+
 function open(dataDir = mkdtempSync(join(tmpdir(), "omb-run-leases-"))) {
   const hdb = openHdb({ dataDir, appVersion: "9.9.9" });
   opened.push(hdb);
@@ -99,7 +109,7 @@ describe("runs and the workspace lease (P2-18)", () => {
     first.hdb.close();
 
     const after = open(first.dataDir);
-    expect(after.runs.interruptStale().map((interrupted) => interrupted.id)).toEqual([holder.id]);
+    expect(bootReconcile(after).map((interrupted) => interrupted.id)).toEqual([holder.id]);
     expect(after.workspaces.lease(workspaceId)).toBeNull();
     expect(after.workspaces.history(workspaceId).map((entry) => entry.event)).toEqual(["granted", "released"]);
     const next = run(after.runs, workspaceId);
