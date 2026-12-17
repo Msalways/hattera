@@ -759,6 +759,8 @@ import { createRoutingEngineRoutes } from "./routes/routing-engines.ts";
 import { createRoutingPoolRoutes } from "./routes/routing-pool.ts";
 import { createRoutingRolesRoutes } from "./routes/routing-roles.ts";
 import { createProjectRoutes } from "./routes/projects.ts";
+import { createCommandAllowlistRoutes } from "./routes/command-allowlist.ts";
+import { narrowAlwaysAllow } from "./always-allow.ts";
 import { createWorkspaceRoutes } from "./routes/workspaces.ts";
 import { createChatWorktreeRoutes } from "./routes/workspaces-chat.ts";
 import { ensureChatWorktree } from "./workspaces/chat-worktree.ts";
@@ -19809,6 +19811,7 @@ ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
   facts: (instanceId, model) => engineFactsOf(instanceId, model), botExists: (botId) => Boolean(store.bot(botId)),
   chiefBotIds: () => store.bots.filter((bot) => bot.chiefOfStaff).map((bot) => bot.id),
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+ROUTES.push(createCommandAllowlistRoutes({ all: () => commandAllowlist.all(), readable: () => commandAllowlist.readable(), canManage: canManageCommandAllowlist }));
 ROUTES.push(createProjectRoutes({ hdb: () => currentRoutingSpine()?.hdb ?? null,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
   workspaceRoot: () => currentRoutingSpine()?.workspaceRoot ?? null }));
@@ -27486,7 +27489,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (!body || typeof body !== "object" || Array.isArray(body)) return json(res, 400, { error: "body must be a JSON object" });
       const current = projectThread(m[1], m[2]);
       if (!current) return json(res, 404, { error: "no such task" });
-      const allowed = new Set(["title", "projectId", "modelSelection", "updateBotDefault", "resetApprovalToAsk", "approvalMode", "autoApprove", "requireAvailableModel", "pinnedMessageId", "acknowledgeLocalAuto", "archivedAt", "pinned", "snoozedUntil", "surface", "refreshPermissions"]);
+      const allowed = new Set(["title", "projectId", "modelSelection", "updateBotDefault", "resetApprovalToAsk", "approvalMode", "autoApprove", "requireAvailableModel", "pinnedMessageId", "acknowledgeLocalAuto", "archivedAt", "pinned", "snoozedUntil", "surface", "refreshPermissions", "alwaysAllow"]);
       if (Object.keys(body).some((key) => !allowed.has(key))) return json(res, 400, { error: "unsupported thread setting" });
       const notYours = cloudThreadRefusal(auth, m[2]);
       if (notYours) return json(res, 403, { error: notYours });
@@ -27494,7 +27497,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // asking them, even in a conversation someone else started, and what
       // the bot itself defaults to.
       if (CLOUD_HOME && !cloudOwnerSession(auth) &&
-        (body.approvalMode !== undefined || body.autoApprove !== undefined || body.acknowledgeLocalAuto !== undefined || body.updateBotDefault === true || body.refreshPermissions === true)) {
+        (body.approvalMode !== undefined || body.autoApprove !== undefined || body.acknowledgeLocalAuto !== undefined || body.updateBotDefault === true || body.refreshPermissions === true || body.alwaysAllow !== undefined)) {
         return json(res, 403, { error: "On this Cloud only its owner can change how a bot asks for approval, or its default model." });
       }
       for (const key of ["requireAvailableModel", "acknowledgeLocalAuto", "updateBotDefault", "resetApprovalToAsk"] as const) {
@@ -27589,6 +27592,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           patch.surfaceSource = "user";
         } else return json(res, 400, { error: "surface must be cloud, vm, local, browser, or null to follow the bot" });
       }
+      // Settings, Permissions and safety removes a conversation's always
+      // allowed tools; this route never adds one (always-allow.ts).
+      if (body.alwaysAllow !== undefined) {
+        const narrowed = narrowAlwaysAllow(current.alwaysAllow, body.alwaysAllow);
+        if (!narrowed.ok) return json(res, narrowed.status, { error: narrowed.error });
+        patch.alwaysAllow = narrowed.list;
+      }
       if (body.pinnedMessageId !== undefined) {
         if (body.pinnedMessageId === null || body.pinnedMessageId === "") patch.pinnedMessageId = undefined;
         else if (typeof body.pinnedMessageId === "string" && store.messagesFor(current.threadId).some((message) => message.id === body.pinnedMessageId)) patch.pinnedMessageId = body.pinnedMessageId;
@@ -27650,6 +27660,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         ? modelChanges.switchThreadModel({ source: "person", actor: "person" }, m[1], m[2], patch.modelSelection, body.updateBotDefault === true, body.resetApprovalToAsk === true,
           { ...patch, ...hostedModels?.resetTask(current.modelSelection, patch.modelSelection) })!
         : store.patchTask(m[1], m[2], patch)!;
+      // A running turn stops honouring a removed entry at once.
+      const liveTurn = patch.alwaysAllow ? directTurnBots.get(current.threadId) : undefined;
+      if (liveTurn) liveTurn.alwaysAllow = [...patch.alwaysAllow!];
       // A level changed under a running turn is handed to the engine at once
       // when it can take it, and waiting cards are re-read against it. The
       // answer says which happened so the client never implies a step was

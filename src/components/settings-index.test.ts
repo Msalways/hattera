@@ -80,6 +80,8 @@ const OLD_SETTINGS: Array<{ was: AppSettingsSection; name: string; row: SettingR
  * its page and must be found by its name. */
 const NEW_SETTINGS: Array<{ name: string; row: SettingRowId; home: AppSettingsSection }> = [
   { name: "Keep awake while runs are active", row: "keepAwake", home: "advanced" },
+  { name: "Always allowed", row: "alwaysAllowed", home: "permissions" },
+  { name: "allowed commands", row: "alwaysAllowed", home: "permissions" },
 ];
 
 describe("settings in six groups (UI-50)", () => {
@@ -122,7 +124,7 @@ describe("settings in six groups (UI-50)", () => {
     const home = (id: SettingRowId) => SECTIONS.find((entry) => entry.id === SETTING_ROWS.find((row) => row.id === id)?.section)?.group;
     expect(["profile", "language", "sendKey", "usage", "workspaceBackup"].map((id) => home(id as SettingRowId))).toEqual(["you", "you", "you", "you", "you"]);
     expect(["engines", "providerKeys", "routing", "backupModel", "newBotDefaults"].map((id) => home(id as SettingRowId))).toEqual(["bots", "bots", "bots", "bots", "bots"]);
-    expect(["approveForMe", "activity"].map((id) => home(id as SettingRowId))).toEqual(["safety", "safety"]);
+    expect(["approveForMe", "alwaysAllowed", "activity"].map((id) => home(id as SettingRowId))).toEqual(["safety", "safety", "safety"]);
     expect(["phone", "serverPairing", "desktopWorkspaces", "builtInBrowser", "apps"].map((id) => home(id as SettingRowId))).toEqual(["connect", "connect", "connect", "connect", "connect"]);
     expect(["skin", "font", "sidebarDensity", "notificationSounds"].map((id) => home(id as SettingRowId))).toEqual(["appearance", "appearance", "appearance", "appearance"]);
     expect(["diagnostics", "threadConcurrency", "mcpCalls", "threadCleanup", "decisionModel", "experimental", "replayTour"].map((id) => home(id as SettingRowId)))

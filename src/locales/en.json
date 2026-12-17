@@ -5533,5 +5533,15 @@
   "settings.keepAwake.subtitle": "While any run is running or waiting its turn, this computer does not go to sleep on its own. It may still sleep when you close the lid or choose Sleep.",
   "settings.keepAwake.aria": "Keep this computer awake while runs are active",
   "settings.keepAwake.unavailable": "Not available here",
-  "settings.keepAwake.error": "Couldn't change keep awake."
+  "settings.keepAwake.error": "Couldn't change keep awake.",
+  "settings.alwaysAllowed.title": "Always allowed",
+  "settings.alwaysAllowed.subtitle": "What each bot does without asking: its default tools, tools one conversation allows beyond them (Always allow on a card), and exact commands saved for one engine and folder. Remove anything you no longer want; nothing can be added here.",
+  "settings.alwaysAllowed.none": "Nothing is always allowed. Every bot asks as its permission mode says.",
+  "settings.alwaysAllowed.unreadable": "Saved commands could not be read, so none of them is allowed now. Repair the rule store to see and change them.",
+  "settings.alwaysAllowed.commandIn": "in {cwd}",
+  "settings.alwaysAllowed.remove": "Remove",
+  "settings.alwaysAllowed.removeTool": "Remove {key} from what {name} may always do",
+  "settings.alwaysAllowed.removeCommand": "Remove the saved command {command} from {name}",
+  "settings.alwaysAllowed.inThread": "only in {title}",
+  "settings.alwaysAllowed.removeThreadTool": "Remove {key} from what the conversation {title} may always do"
 }

@@ -1,0 +1,54 @@
+// Settings, Permissions and safety: every bot's always allowed tools and
+// saved commands in one list (ui-plan 3.9), with Remove only.
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeEach, describe, expect, it } from "vitest";
+import { setLocale } from "@/lib/i18n";
+import { allowedByBot, AlwaysAllowedList } from "./AlwaysAllowedSettings";
+
+beforeEach(() => setLocale("en"));
+
+const rule = (id: string, botId: string, command: string) => ({ id, botId, command, cwd: "/work/app", providerInstanceId: "engine-a" });
+const bots = [
+  { id: "pepper", name: "Pepper", alwaysAllow: ["Read", "Grep"], tasks: [
+    { threadId: "t1", title: "Cart fix", alwaysAllow: ["Read", "Bash(pnpm test)"] },
+    { threadId: "t2", title: "Inherits", alwaysAllow: undefined },
+    { threadId: "t3", title: "Narrower", alwaysAllow: ["Read"] },
+  ] },
+  { id: "scout", name: "Scout", alwaysAllow: [] },
+  { id: "quiet", name: "Quiet" },
+];
+const noop = { onRemoveTool: () => undefined, onRemoveThreadTool: () => undefined, onRemoveCommand: () => undefined };
+
+describe("always allowed, for every bot", () => {
+  it("groups tools and commands per bot, skips bots with none and rules of deleted bots", () => {
+    const rules = [rule("r1", "scout", "pnpm test"), rule("r2", "gone", "rm -rf build"), rule("r3", "pepper", "git status")];
+    expect(allowedByBot(bots, rules)).toEqual([
+      { id: "pepper", name: "Pepper", tools: ["Read", "Grep"], commands: [rules[2]],
+        threads: [{ threadId: "t1", title: "Cart fix", list: ["Read", "Bash(pnpm test)"], extra: ["Bash(pnpm test)"] }] },
+      { id: "scout", name: "Scout", tools: [], threads: [], commands: [rules[0]] },
+    ]);
+    expect(allowedByBot(bots.slice(1), [])).toEqual([]);
+  });
+
+  it("lists each entry with its own Remove, and offers nothing that adds", () => {
+    const html = renderToStaticMarkup(createElement(AlwaysAllowedList, {
+      entries: allowedByBot(bots, [rule("r1", "scout", "pnpm test")]), readable: true, busy: false, ...noop,
+    }));
+    expect(html.match(/data-always-allowed-tool/g)).toHaveLength(2);
+    expect(html.match(/data-always-allowed-command/g)).toHaveLength(1);
+    expect(html).toContain("in /work/app");
+    expect(html.match(/data-always-allowed-thread="t1"/g)).toHaveLength(1);
+    expect(html).toContain("only in Cart fix");
+    expect(html).toContain('aria-label="Remove Bash(pnpm test) from what the conversation Cart fix may always do"');
+    expect(html).toContain('aria-label="Remove Read from what Pepper may always do"');
+    expect(html).toContain('aria-label="Remove the saved command pnpm test from Scout"');
+    expect(html).not.toMatch(/<input|Add/);
+  });
+
+  it("says when nothing is always allowed, and when saved commands could not be read", () => {
+    const empty = renderToStaticMarkup(createElement(AlwaysAllowedList, { entries: [], readable: false, busy: false, ...noop }));
+    expect(empty).toContain("Nothing is always allowed.");
+    expect(empty).toContain('role="alert"');
+  });
+});

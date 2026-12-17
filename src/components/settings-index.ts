@@ -73,7 +73,7 @@ export type SettingRowId =
   | "advancedMode" | "pro" | "profile" | "language" | "sendKey" | "updates" | "analytics"
   | "usage" | "workspaceBackup" | "companyBackup" | "cloudAccount" | "organization" | "people" | "workspaces"
   | "engines" | "providerKeys" | "newBotDefaults" | "newBotEffort" | "backupModel" | "routing" | "skills"
-  | "approveForMe" | "activity"
+  | "approveForMe" | "alwaysAllowed" | "activity"
   | "remoteClient" | "privateNetwork" | "customDomain" | "serverPairing" | "phone" | "desktopWorkspaces"
   | "builtInBrowser" | "browserProfiles" | "localComputer" | "apps"
   | "skin" | "font" | "sidebarDensity" | "showThreads" | "pinnedCircles" | "universalPins" | "notificationSounds" | "notifyNews" | "toolCalls" | "runCard"
@@ -120,6 +120,7 @@ export const SETTING_ROWS: SettingRowEntry[] = [
   { id: "skills", section: "skills", labelKey: "settings.section.skills", keywords: [] },
 
   { id: "approveForMe", section: "permissions", labelKey: "settings.approveForMe.title", keywords: ["approve for me", "auto approve", "everywhere"] },
+  { id: "alwaysAllowed", section: "permissions", labelKey: "settings.alwaysAllowed.title", keywords: ["always allowed", "always allow", "allowed commands", "saved commands", "allowlist", "grants"] },
   { id: "activity", section: "activity", labelKey: "settings.section.activity", keywords: [] },
 
   { id: "remoteClient", section: "companion", labelKey: "settings.row.remoteClient", keywords: ["client", "another computer", "remote"] },
