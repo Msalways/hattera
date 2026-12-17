@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { roomActivityVisible } from "./room-activity";
+import { rightNowLine, roomActivityVisible, roomTaskStatus, taskDoneMet } from "./room-activity";
+import type { Presence } from "../../shared/api/presence";
 import type { Message } from "@/state/store";
 
 const chip = (partial: Partial<Message>): Message => ({
@@ -51,5 +52,37 @@ describe("roomActivityVisible", () => {
 
   it("is not for text or cards", () => {
     expect(roomActivityVisible(chip({ kind: "text", text: "hi", tool: undefined }), true)).toBe(false);
+  });
+});
+
+describe("room task status, done check and Right now (UI-31)", () => {
+  const card = (runStatus: "succeeded" | "failed", outcome: "done" | "partial" | null): Message => chip({
+    runCard: { runId: "r", runStatus, outcome, failureClass: null, summary: "", truncated: false, requested: { instanceId: "i", model: "m" }, actualModel: null, blockers: [], report: "" },
+  });
+
+  it("gives a tab needs you, working, done or nothing", () => {
+    expect(roomTaskStatus({ closed: true, busy: true })).toBe("done");
+    expect(roomTaskStatus({ activity: "waiting-on-you", busy: true })).toBe("needs_you");
+    expect(roomTaskStatus({ busy: true })).toBe("working");
+    expect(roomTaskStatus({})).toBeNull();
+  });
+
+  it("meets the done check only when the newest run that reported finished the work", () => {
+    expect(taskDoneMet([])).toBe(false);
+    expect(taskDoneMet([chip({}), card("succeeded", "done"), chip({ kind: "text" })])).toBe(true);
+    expect(taskDoneMet([card("succeeded", "done"), card("succeeded", "partial")])).toBe(false);
+    expect(taskDoneMet([card("succeeded", "done"), card("failed", null)])).toBe(false);
+    expect(taskDoneMet([card("failed", null), card("succeeded", "done")])).toBe(true);
+  });
+
+  it("words one member's line from its ring and presence", () => {
+    const presence = (extra: Partial<Presence>): Presence => ({ botId: "b", state: "working", since: 1, where: null, last: null, ...extra });
+    expect(rightNowLine({ name: "Scout", ring: "working", presence: presence({ line: { kind: "tool", tool: "read", subject: "a.ts, b.ts" } }), failure: null, place: null })).toBe("Scout: Reading a.ts, b.ts");
+    expect(rightNowLine({ name: "Quill", ring: "needs_you", presence: presence({ state: "needs_you", line: { kind: "ask", text: "Pick a headline?" } }), failure: null, place: null })).toBe("Quill: Asks you: Pick a headline?");
+    expect(rightNowLine({ name: "Quill", ring: "needs_you", presence: null, failure: null, place: null })).toBe("Quill waiting for you");
+    expect(rightNowLine({ name: "Builder", ring: "working", presence: presence({}), failure: null, place: "Fix failing test" })).toBe("Builder in Fix failing test");
+    expect(rightNowLine({ name: "Builder", ring: "working", presence: undefined, failure: null, place: null })).toBe("Builder working");
+    expect(rightNowLine({ name: "Hazel", ring: "failed", presence: null, failure: "Last turn failed: rate limited", place: null })).toBe("Hazel: Last turn failed: rate limited");
+    expect(rightNowLine({ name: "Pepper", ring: null, presence: presence({}), failure: null, place: "x" })).toBeNull();
   });
 });

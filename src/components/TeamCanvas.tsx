@@ -1,14 +1,15 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ArrowRight, BookOpen, Brain, Crown, Minus, Monitor, MoreHorizontal, Pencil, Plus, Settings, Trash2, Users } from "lucide-react";
-import { api, openBot, openBotThread, type Bot } from "@/state/store";
+import { api, type Bot } from "@/state/store";
 import { useAppSelector, useStoreDispatch } from "@/state/app-store";
-import { useShowThreads } from "@/lib/thread-preferences";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
-import { teamMapLiveThread, teamMapStatus, type TeamMapSection } from "@/lib/team-map";
-import { COMPUTER_DRAG_TYPE, fitTeams, layoutTeams, orderBots, parseBotOrders, parsePositions, reorderBot, zoomAt, type Point, type View } from "@/lib/team-canvas";
+import type { TeamMapSection } from "@/lib/team-map";
+import { CARD_HEIGHT, COMPUTER_DRAG_TYPE, fitTeams, layoutTeams, orderBots, parseBotOrders, parsePositions, reorderBot, zoomAt, type Point, type View } from "@/lib/team-canvas";
 import { BotAvatar } from "./Avatar";
-import { InstanceProviderMark, ProviderMark } from "./ProviderIcons";
+import { PresenceRingMark } from "./sidebar/PresenceRingMark";
+import { LiveLines, StatusWord, useTeamMapLive } from "./team-map/live";
+import { ChiefPicker } from "./team-map/ChiefPicker";
 
 type Gesture = {
   id: number;
@@ -21,10 +22,11 @@ type Gesture = {
 const iconButton = "flex size-9 shrink-0 items-center justify-center rounded-lg text-ink-secondary hover:bg-control hover:text-ink focus-visible:outline-2 focus-visible:outline-accent";
 const menuButton = "flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-[12px] text-ink-secondary hover:bg-control hover:text-ink";
 
-/** One bot on the map. The card opens the bot's live work (the thread
- * waiting on the person, else the one working, else the bot as its row
- * opens it); the gear opens its settings. Memoized: a frame for another bot
- * leaves this card as it is (UI-05). */
+/** One bot on the map, live (UI-33): the ring the sidebar row wears, name,
+ * role and status, what it does now, where and on which model, its last
+ * result. The card opens the bot's live work; the one button says what that
+ * is ("Answer Pepper", "Watch Scout"); the gear opens its settings.
+ * Memoized: a frame for another bot leaves this card as it is (UI-05). */
 export const BotCard = memo(function BotCard({ bot, selected, moving, connected, onComputer, onArrange }: {
   bot: Bot;
   selected: boolean;
@@ -34,47 +36,42 @@ export const BotCard = memo(function BotCard({ bot, selected, moving, connected,
   onArrange?: (bot: Bot, delta: number) => void;
 }) {
   const dispatch = useStoreDispatch();
-  const showThreads = useShowThreads();
-  const status = teamMapStatus(bot);
-  const instance = useAppSelector((state) => state.instances.find((item) => item.instanceId === bot.modelSelection.instanceId));
-  const model = instance?.models.options.find((item) => item.id === bot.modelSelection.model)?.label ?? bot.modelSelection.model;
-  return <article className={cn("relative h-[126px] w-[236px] shrink-0 rounded-xl border bg-card shadow-sm transition-colors",
-    selected ? "border-accent/60 ring-1 ring-accent/15" : connected ? "border-accent/40" : "border-hairline/50 hover:border-ink-secondary/40", moving && "opacity-35")}>
+  const live = useTeamMapLive(bot);
+  return <article data-map-card={bot.id} className={cn("relative w-[236px] shrink-0 rounded-xl border bg-card shadow-sm transition-colors",
+    selected ? "border-accent/60 ring-1 ring-accent/15" : connected ? "border-accent/40" : "border-hairline/50 hover:border-ink-secondary/40", moving && "opacity-35")}
+    style={{ height: CARD_HEIGHT }}>
     <button data-bot-id={bot.id} aria-label={t("canvas.openBotWork", { name: bot.name })}
-      onClick={() => {
-        const live = teamMapLiveThread(bot);
-        if (live) openBotThread(dispatch, bot, live, showThreads);
-        else openBot(dispatch, bot, showThreads);
-      }}
+      onClick={live.open}
       title={onArrange ? t("canvas.reorderHint") : undefined}
       onKeyDown={(event) => {
         if (!onArrange || !event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
         event.preventDefault(); event.stopPropagation();
         onArrange(bot, event.key === "ArrowUp" ? -1 : 1);
       }}
-      className="flex h-[82px] w-full cursor-grab items-center gap-3 rounded-t-xl px-4 text-left active:cursor-grabbing focus-visible:outline-2 focus-visible:outline-accent">
-      <BotAvatar bot={bot} size={38} motion="none" motionKey={0} animated={false} />
-      <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-1.5"><span className="truncate text-[14px] font-semibold">{bot.name}</span>
-          {bot.chiefOfStaff && <Crown size={12} className="shrink-0 text-warning" aria-label={t("chat.chiefOfStaff")} />}</span>
-        <span className="mt-1 block truncate text-[11px] text-ink-secondary">{bot.title || (bot.chiefOfStaff ? t("chat.chiefOfStaff") : t("canvas.bot"))}</span>
+      className="flex h-[128px] w-full cursor-grab flex-col gap-2 rounded-t-xl px-4 pt-3 text-left active:cursor-grabbing focus-visible:outline-2 focus-visible:outline-accent">
+      <span className="flex w-full min-w-0 items-center gap-3">
+        <span className="relative flex shrink-0">
+          <BotAvatar bot={bot} size={34} motion="none" motionKey={0} animated={false} />
+          <PresenceRingMark ring={live.ring} failure={live.failure} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-1.5"><span className="truncate text-[14px] font-semibold">{bot.name}</span>
+            {bot.chiefOfStaff && <Crown size={12} className="shrink-0 text-warning" aria-label={t("chat.chiefOfStaff")} />}</span>
+          <span className="mt-0.5 flex min-w-0 items-center gap-2">
+            <span className="min-w-0 truncate text-[11px] text-ink-secondary">{bot.title || (bot.chiefOfStaff ? t("chat.chiefOfStaff") : t("canvas.bot"))}</span>
+            <StatusWord live={live} />
+          </span>
+        </span>
       </span>
+      <LiveLines live={live} className="w-full" />
     </button>
     <div className="flex h-[43px] items-center gap-1 border-t border-hairline/30 px-2">
-      {status.tone !== "idle" && <span className="flex items-center gap-1.5 text-[10px] text-ink-secondary" title={status.label}>
-        <span className={cn("size-1.5 rounded-full", status.tone === "success" ? "bg-success" : status.tone === "warning" ? "bg-warning" : status.tone === "danger" ? "bg-danger" : "bg-ink-secondary/35")} />
-        {status.label}
-      </span>}
+      <button data-map-action="" onClick={live.open}
+        className="flex h-8 min-w-0 flex-1 items-center rounded-md px-2 text-left text-[11.5px] font-medium text-ink hover:bg-control focus-visible:outline-2 focus-visible:outline-accent">
+        <span className="truncate">{live.action}</span>
+      </button>
       {selected && onComputer && <button className={cn(iconButton, "size-8")} aria-label={t("canvas.botComputer", { name: bot.name })} title={t("computer.tab.computer")}
         onClick={() => onComputer(bot)}><Monitor size={13} /></button>}
-      <button aria-label={t("canvas.changeModel", { name: bot.name })} title={`${t("canvas.defaultModel")}: ${model}`}
-        onClick={() => dispatch({ type: "toggleSettings", botId: bot.id, section: "model", open: true })}
-        className="ml-auto flex h-8 min-w-0 max-w-[130px] items-center gap-1.5 rounded-md px-2 text-[10px] text-ink-secondary hover:bg-control hover:text-ink focus-visible:outline-2 focus-visible:outline-accent">
-        <span className="flex size-3.5 shrink-0 items-center justify-center">{instance
-          ? <InstanceProviderMark instance={instance} size={13} />
-          : <ProviderMark driverKind="" size={13} />}</span>
-        <span className="truncate">{model || t("canvas.defaultModel")}</span>
-      </button>
       <button className={cn(iconButton, "size-8")} aria-label={t("canvas.editBot", { name: bot.name })} title={t("canvas.botSettings")}
         onClick={() => dispatch({ type: "toggleSettings", botId: bot.id, section: "identity", open: true })}><Settings size={13} /></button>
     </div>
@@ -400,6 +397,7 @@ export function TeamCanvas({ sections, canManage, onMove, onInstructions, onMemo
               className="flex min-w-0 max-w-[120px] shrink items-center gap-1.5 rounded-md px-1.5 py-2 text-[10px] text-ink-secondary hover:bg-control hover:text-ink focus-visible:outline-2 focus-visible:outline-accent disabled:pointer-events-none">
               <Monitor size={12} className="shrink-0" /><span className="truncate">{computer.name}</span>
             </button>}
+            <ChiefPicker section={section} disabled={!canManage} className="max-w-[110px]" />
             <span className="text-[11px] tabular-nums text-ink-secondary">{section.chiefs.length + section.members.length}</span>
             {canManage && <details className="relative" onToggle={(event) => {
               if (event.currentTarget.open) {
@@ -427,7 +425,7 @@ export function TeamCanvas({ sections, canManage, onMove, onInstructions, onMemo
             {section.chiefs.length > 0 && <div className="flex flex-col gap-4">{orderBots(section.chiefs, personalOrder(section.key)).map(renderBot)}</div>}
             {hierarchy && <div className="flex w-10 shrink-0 justify-center text-ink-secondary/35" aria-hidden="true"><ArrowRight size={22} strokeWidth={1} /></div>}
             {section.members.length > 0 && <div className="flex flex-col gap-4">{orderBots(section.members, personalOrder(section.key)).map(renderBot)}</div>}
-            {section.chiefs.length + section.members.length === 0 && <p className="flex h-[126px] w-[236px] items-center justify-center rounded-xl border border-dashed border-hairline/70 px-6 text-center text-[12px] leading-relaxed text-ink-secondary">{t("canvas.dropHere")}</p>}
+            {section.chiefs.length + section.members.length === 0 && <p style={{ height: CARD_HEIGHT }} className="flex w-[236px] items-center justify-center rounded-xl border border-dashed border-hairline/70 px-6 text-center text-[12px] leading-relaxed text-ink-secondary">{t("canvas.dropHere")}</p>}
           </div>
         </section>;
       })}

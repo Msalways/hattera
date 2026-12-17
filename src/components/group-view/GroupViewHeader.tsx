@@ -11,6 +11,8 @@ import { roomThreadFields, TaskCardPanel } from "../TaskCardPanel";
 import { cn } from "@/lib/cn";
 import { citationPreviewText } from "@/lib/citations";
 import { RoomSetupSheet } from "./RoomSetup";
+import { RightNowStrip } from "./RightNowStrip";
+import { taskDoneMet } from "@/lib/room-activity";
 import type { GroupViewController } from "./useGroupViewController";
 
 const CHIP = "flex h-8 shrink-0 items-center gap-1 rounded-full border border-hairline/40 bg-raised/60 px-2.5 text-[12.5px] font-medium text-ink hover:bg-raised";
@@ -237,11 +239,14 @@ export function renderGroupViewBanners(s: GroupViewController) {
         )}
       </div>}
 
+      {/* UI-31: one line per member at work, from their live presence. */}
+      {!setupPending && !group.dm && <RightNowStrip members={members} />}
+
       {/* 1b-01: the shown thread's kind and card, while task threads are on. */}
       {!remoteClient && !setupPending && !group.dm && (() => {
         const fields = roomThreadFields(group.tasks?.find((task) => task.threadId === group.threadId));
         if (!fields || (fields.kind === "overview" && fields.status === "open")) return null;
-        return <TaskCardPanel key={group.threadId} groupId={group.id} threadId={group.threadId} fields={fields} />;
+        return <TaskCardPanel key={group.threadId} groupId={group.id} threadId={group.threadId} fields={fields} doneMet={taskDoneMet(group.messages)} />;
       })()}
 
       {/* Pinned message banner — resolves against the room's full transcript */}
