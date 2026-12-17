@@ -31,6 +31,14 @@ related to its own change. Everything else runs the full suite: a PR into
 main, the merge queue, pushes to main and manual runs. Typecheck, lint, the
 guard scripts and every other job always run in full.
 
+A stacked PR also runs no macOS job: CI's `macOS smokes` job is skipped (the
+`CI` gate expects it skipped) and the end-to-end workflow's `native-component`
+matrix drops `macos-latest`. The account runs five macOS jobs at a time; with
+seventy-odd stacked PRs each asking for two, macOS jobs queued for hours until
+GitHub dropped them ("The job was not acquired by Runner of type hosted even
+after multiple attempts"), and every gate ended red with no macOS log. The PR
+into main, the merge queue, main and manual runs keep every macOS job.
+
 `scripts/ci-scope.mjs` takes the PR's merge-base diff and picks the full suite
 anyway when any changed path:
 

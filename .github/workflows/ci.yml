@@ -56,6 +56,7 @@ jobs:
       vitest_os: ${{ steps.scope.outputs.vitest_os }}
       vitest_scope: ${{ steps.scope.outputs.vitest_scope }}
       vitest_related: ${{ steps.scope.outputs.vitest_related }}
+      macos: ${{ steps.scope.outputs.macos }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -265,7 +266,8 @@ jobs:
 
   electron-smokes:
     needs: static
-    if: needs.static.outputs.runtime == 'true'
+    # A stacked PR leaves macOS to the PR into main (scripts/ci-scope.mjs).
+    if: needs.static.outputs.runtime == 'true' && needs.static.outputs.macos == 'true'
     # Real Electron utility processes against disposable homes and fake CLIs.
     # Never the live app. Each script prints its own evidence lines. Every
     # PR's macOS checks live in this one job: macOS runners are the scarce
@@ -320,11 +322,16 @@ jobs:
             if (runtime === "true" && scope !== "full" && scope !== "changed") throw new Error("Missing vitest selection");
             // Only a pull request may run a subset; main, the merge queue and manual runs never do.
             if (runtime === "true" && scope === "changed" && process.env.EVENT_NAME !== "pull_request") throw new Error("A changed-only vitest run outside a pull request");
+            const macos = needs.static.outputs.macos;
+            if (macos !== "true" && macos !== "false") throw new Error("Missing macOS selection");
+            // Only a stacked pull request may leave macOS out.
+            if (macos === "false" && process.env.EVENT_NAME !== "pull_request") throw new Error("macOS left out outside a pull request");
+            if (runtime === "true" && macos === "false") console.log("\nNo macOS jobs on this stacked PR; the PR into main, the merge queue and main run them.");
             if (runtime === "true") console.log(scope === "changed"
               ? "\nvitest ran only the tests related to this stacked PR; the full suite runs on the PR into main, the merge queue and main."
               : "\nvitest ran the full suite.");
             const bad = Object.entries(needs).filter(([job, { result }]) => {
-              const expected = job === "static" || runtime === "true" ? "success" : "skipped";
+              const expected = job === "static" || (runtime === "true" && !(job === "electron-smokes" && macos === "false")) ? "success" : "skipped";
               return result !== expected;
             });
             if (bad.length) { console.error(`\n${bad.length} required job(s) did not pass: ${bad.map(([job]) => job).join(", ")}`); process.exit(1); }
