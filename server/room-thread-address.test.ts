@@ -104,7 +104,7 @@ const SHOWN_THREAD_READERS: Record<string, Record<string, string>> = {
     shownThreadForLegacyClient: "the owner's HTTP ingress for a client that names no thread",
   },
   "server/runtime.ts": {
-    finalizeDelegationWatch: "a bot-to-bot channel's one thread",
+    announceDelegatedTurn: "a bot-to-bot channel's one thread",
   },
   "server/store.ts": {
     "Store.constructor": "loading: migrates and repairs the stored shown pointer",

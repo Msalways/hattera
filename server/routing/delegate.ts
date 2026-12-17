@@ -30,7 +30,9 @@ import type { ModelChangeLedger } from "./model-changes.ts";
 import type { Headroom } from "./quota.ts";
 import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
 import { decide, isComplexity, type Complexity, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
-import type { RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
+import { PARENT_CANCELLED } from "./cancel.ts";
+import type { InterruptReason, OnParentCancel, Requester, RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
+import { parseWorkspaceAsk, stampLine, type WorkspaceAsk, type WorkspaceStamp } from "../workspaces/delegated.ts";
 
 /** The harness enforces this; the model is told, not trusted. */
 export const RESULT_SUMMARY_LIMIT = 1_500;
@@ -77,6 +79,13 @@ export interface DelegateRequest {
   previousRun?: string;
   /** Another role's run on the same slice, for the role's diversity rules. */
   relatedRun?: string;
+  /** Where the run works (P2-20): a slice, review or integration workspace,
+   * or an existing one. Without it the run works where its bot does, and
+   * its result says "not isolated". */
+  workspace?: WorkspaceAsk;
+  /** What the run does when the lead's request is stopped (P2-13): it is
+   * cancelled (the default), or `detach` keeps it running. */
+  onParentCancel?: "cancel" | "detach";
 }
 
 export interface DelegatedResult {
@@ -88,6 +97,12 @@ export interface DelegatedResult {
   artifacts: string[];
   openQuestions: string[];
   proposedSplit: { title: string; goal: string }[];
+  /** Stamped by the harness, never the model (P2-22): the project's tests
+   * Hattera ran in the run's workspace before it took "done". */
+  checks?: { kind: string; passed: boolean; evidenceId: string; sha: string | null }[];
+  /** Stamped by the harness, never the model (P2-20): the workspace, the
+   * commit the run left and its change against the merge base. */
+  workspace?: WorkspaceStamp;
 }
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -135,7 +150,12 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
     selection = id ? { id } : { instanceId, model, ...(variant ? { variant } : {}) };
   }
   if (raw.highRisk !== undefined && typeof raw.highRisk !== "boolean") return { ok: false, error: "high_risk is true or false" };
+  const workspace = parseWorkspaceAsk(raw.workspace);
+  if (!workspace.ok) return workspace;
   if (raw.complexity !== undefined && !isComplexity(raw.complexity)) return { ok: false, error: "complexity is low, medium or high" };
+  if (raw.onParentCancel !== undefined && raw.onParentCancel !== "cancel" && raw.onParentCancel !== "detach") {
+    return { ok: false, error: "on_parent_cancel is cancel (the default: the run stops when your request is stopped) or detach (it keeps running)" };
+  }
   const optional = (key: string) => (text(raw[key]) ? { [key]: text(raw[key]) } : {});
   return {
     ok: true,
@@ -154,6 +174,8 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
       ...optional("reason"),
       ...optional("previousRun"),
       ...optional("relatedRun"),
+      ...(workspace.value ? { workspace: workspace.value } : {}),
+      ...(raw.onParentCancel === "detach" ? { onParentCancel: "detach" as const } : {}),
     },
   };
 }
@@ -424,12 +446,38 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
     if (result.artifacts.length) lines.push(`artifacts: ${result.artifacts.join(", ")}`);
     if (result.openQuestions.length) lines.push(`open questions: ${result.openQuestions.join(" | ")}`);
     if (result.proposedSplit.length) lines.push(`proposed split: ${result.proposedSplit.map((slice, index) => `${index + 1}. ${slice.title}: ${slice.goal}`).join(" ")}`);
+    lines.push(stampLine(result.workspace, run.workspaceId));
+    if (result.checks?.length) lines.push(`checks run by Hattera: ${result.checks.map((check) => `${check.kind} ${check.passed ? "passed" : "failed"} (evidence ${check.evidenceId}${check.sha ? `, at ${check.sha.slice(0, 12)}` : ""})`).join("; ")}`);
   } else {
     lines.push(`failure: ${outcome.failure.slice(0, RESULT_SUMMARY_LIMIT)}`);
   }
   if (hint) lines.push(hint);
   lines.push("The full transcript stays in the run's thread.");
   return lines.join("\n");
+}
+
+/** What the lead reads when a restart interrupted its run (P2-11): why,
+ * and the result the worker submitted, else its last message. */
+export function interruptedReport(run: Run, reason: InterruptReason, lastText: string | null): string {
+  const why = reason === "upgrade" ? "Hattera restarted" : reason === "crash" ? "Hattera stopped unexpectedly" : reason.replace(/_/g, " ");
+  const lines = [`Delegated run interrupted (${why}) [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`, `requested: ${selectionText(run)} · actual: ${actualText(run)}`];
+  const result = run.result as DelegatedResult | null;
+  if (result) {
+    lines.push(`status: ${result.status} (submitted before the interruption)`, `summary: ${result.summary}${result.truncated ? " [cut]" : ""}`);
+    if (result.artifacts.length) lines.push(`artifacts: ${result.artifacts.join(", ")}`);
+    if (result.openQuestions.length) lines.push(`open questions: ${result.openQuestions.join(" | ")}`);
+  } else {
+    lines.push(lastText ? `last message: ${lastText.trim().slice(0, RESULT_SUMMARY_LIMIT)}` : "last message: none");
+    lines.push(`hint: the run did not finish. Check its thread for what is done, then delegate again with previous_run ${run.id} if the work is still needed.`);
+  }
+  lines.push("The full transcript stays in the run's thread.");
+  return lines.join("\n");
+}
+
+/** The first line a worker reads when the reconciler hands its cut turn
+ * back after a restart (P2-11). */
+export function rerunNote(run: Pick<Run, "id">): string {
+  return `[Run ${run.id} runs again: Hattera restarted during your last turn, before you made any tool call. Carry on with the brief above.]`;
 }
 
 /** How a worker's turn ended, as the runtime saw it. */
@@ -468,6 +516,9 @@ export interface RecoveryDeps {
   decisions: Pick<RouteDecisionStore, "get" | "record">;
   modelChanges: Pick<ModelChangeLedger, "append">;
   markUnavailable(key: PoolKey, reason: string): void;
+  /** A durable timer resumes the waiting run at `until` (P2-10); called in
+   * the transaction that parks it. */
+  resumeAt(runId: string, until: number): void;
 }
 
 export interface Delegations {
@@ -475,7 +526,15 @@ export interface Delegations {
    * so a recovery can brief the next run the same way. */
   /** `audience` is the delegating turn's (knowledge K-09): the child run
    * sees only what all of them may see. */
-  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[] }): Run;
+  /** `requester` is the lead bot and the thread it delegated from, kept on
+   * the run so a resume after a restart reports back there (P2-10). */
+  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester?: Requester; onParentCancel?: OnParentCancel; workspaceId?: string }): Run;
+  /** A queued run that waits in the capacity queue (P2-12) on its role, or
+   * on a named bot, with no thread until a slot frees. */
+  openWaiting(input: { botId?: string; roleId?: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester: Requester; onParentCancel?: OnParentCancel; workspaceId?: string }): Run;
+  /** A waiting run's slot freed: it gets the bot and the thread its turn
+   * runs in (a fresh thread is a fresh session). */
+  assign(runId: string, botId: string, threadId: string, request?: DelegateRequest): Run;
   /** The handoff that will start the run, so a handoff that never starts
    * ends its run. */
   bindHandoff(runId: string, handoffId: string): void;
@@ -483,8 +542,9 @@ export interface Delegations {
   abandon(runId: string, why: string): void;
   /** The delegation run that owns this thread, in any status. */
   owning(threadId: string): Run | null;
-  /** The worker's turn is about to start (a queued run, or a waiting one
-   * resuming). */
+  /** The worker's turn is about to start: a queued run starts, a waiting
+   * one resumes (returned), and a running one opens a continuation segment
+   * (null: its status does not change). */
   starting(threadId: string): Run | null;
   /** The live run of this worker in this thread, if any. */
   live(threadId: string, botId: string): Run | null;
@@ -527,18 +587,19 @@ interface PendingFailure {
 }
 
 export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedOut, now: () => number = Date.now, recovery?: RecoveryDeps): Delegations {
-  // In process only: a restart marks every unfinished run interrupted (the
-  // runs boot pass), so nothing here has to outlive the process.
-  const submitted = new Map<string, DelegatedResult>();
+  // In process only: figures and recovery details of the turn in flight. The
+  // worker's result is on the run (P2-11), and a restart hands a cut run to
+  // the reconciler, which needs nothing from here.
   const tokens = new Map<string, { input: number; output: number }>();
   const handoffs = new Map<string, string>();
   const requests = new Map<string, DelegateRequest>();
   const errors = new Map<string, { message: string; setup: boolean }>();
   const pending = new Map<string, PendingFailure>();
 
+  /** The worker's submit_result, kept on its run (P2-11). */
+  const submittedOf = (run: Run): DelegatedResult | undefined => (run.result ?? undefined) as DelegatedResult | undefined;
   const owning = (threadId: string): Run | null => runs.list({ threadId, kind: "delegation" }).at(-1) ?? null;
   const forget = (runId: string) => {
-    submitted.delete(runId);
     tokens.delete(runId);
     requests.delete(runId);
     errors.delete(runId);
@@ -568,7 +629,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
   }
 
   return {
-    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience }) {
+    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId }) {
       const run = runs.create({
         kind: "delegation",
         requested,
@@ -582,8 +643,34 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(roleId ? { roleId } : {}),
         ...(reason ? { reason } : {}),
         ...(previousRunId ? { previousRunId } : {}),
+        ...(requester ? { requester } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(onParentCancel ? { onParentCancel } : {}),
         audience,
       });
+      if (request) requests.set(run.id, request);
+      return run;
+    },
+    openWaiting({ botId, roleId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId }) {
+      const run = runs.create({
+        kind: "delegation",
+        requested,
+        selectionSource: selectionSource ?? "lead",
+        ...(routeDecisionId ? { routeDecisionId } : {}),
+        ...(botId ? { botId } : {}),
+        ...(roleId ? { roleId } : {}),
+        ...(reason ? { reason } : {}),
+        ...(previousRunId ? { previousRunId } : {}),
+        requester,
+        ...(onParentCancel ? { onParentCancel } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
+        audience,
+      });
+      if (request) requests.set(run.id, request);
+      return run;
+    },
+    assign(runId, botId, threadId, request) {
+      const run = runs.assign(runId, { botId, threadId, sessionKey: threadId });
       if (request) requests.set(run.id, request);
       return run;
     },
@@ -599,7 +686,18 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
     starting(threadId) {
       const run = owning(threadId);
       if (run?.status === "queued") return runs.transition(run.id, "running", { reason: "dispatched" });
-      if (run?.status === "waiting") return runs.transition(run.id, "running", { reason: "resumed after the quota reset" });
+      // A run that waited for its workspace's lease, or that the owner
+      // paused and handed back, has the lease now (P2-18, P2-20).
+      if (run?.status === "waiting") return runs.transition(run.id, "running", { reason: run.waitKind === "lease" ? "took its workspace's lease" : "resumed after the quota reset" });
+      if (run?.status === "paused_by_human") return runs.transition(run.id, "running", { reason: "the owner handed the workspace back" });
+      // Another turn of a run that is still running: its own segment, written
+      // before the turn is dispatched (P2-08). A running run with no open
+      // turn is one the boot reconciler hands back after a restart cut its
+      // turn (P2-11): this is that rerun.
+      if (run?.status === "running") {
+        if (runs.segments.open(run.id)) runs.segments.next(run, "continuation");
+        else runs.segments.begin(run, "rerun_after_restart");
+      }
       return null;
     },
     live(threadId, botId) {
@@ -609,9 +707,10 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
     submit(threadId, botId, result) {
       const run = runs.liveRunFor(threadId, botId);
       if (!run || run.kind !== "delegation") return { ok: false, error: "this thread has no live delegated run" };
-      if (submitted.has(run.id)) return { ok: false, error: "this run already submitted its result" };
-      submitted.set(run.id, result);
-      return { ok: true, value: run };
+      if (run.result !== null) return { ok: false, error: "this run already submitted its result" };
+      // On the run before the worker hears it was taken (P2-11): a restart
+      // from here on still hands the lead this result.
+      return { ok: true, value: runs.recordResult(run.id, result) };
     },
     noteTokens(threadId, botId, input, output) {
       const run = runs.liveRunFor(threadId, botId);
@@ -635,7 +734,13 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
           const said = failureClassOf(noted?.message ?? outcome.failure, engineSignedOut(run.requested.instanceId));
           const failureClass = noted?.setup && (said === "unknown" || said === "terminal_exit") ? ENGINE_STARTUP_CLASS : said;
           const failure = noted?.message ? `${outcome.failure}\n${noted.message}` : outcome.failure;
-          const partial = submitted.get(run.id);
+          const partial = submittedOf(run);
+          // A run asked to finish its turn and stop (P2-13) is not kept
+          // going by the failure table: it ends here.
+          if (run.cancelRequestedAt !== null) {
+            runs.transition(run.id, "cancelled", { reason: PARENT_CANCELLED });
+            return { ok: false, reply: "", failure: `${failure}\nThe run was cancelled with its parent's request; it is not retried.` };
+          }
           const action = actionFor(run, failureClass);
           if (action.kind === "report") return { ok: false, reply: "", failure: failWith(run, failureClass, failure, action.reason, partial) };
           keep = true;
@@ -647,13 +752,18 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
           const progress = Boolean(partial) || (tokens.get(run.id)?.output ?? 0) > 0;
           pending.set(run.id, { failureClass, failure, progress, lastText: partial?.summary ?? (outcome.lastText?.trim() || null) });
           if (action.kind === "wait") {
-            runs.transition(run.id, "waiting", { waitKind: "quota", reason: `quota: resumes at ${new Date(action.until).toISOString()}` });
+            // Parked and its resume written together, so a restart finds
+            // a waiting run with its timer, never one without.
+            runs.atomic(() => {
+              runs.transition(run.id, "waiting", { waitKind: "quota", reason: `quota: resumes at ${new Date(action.until).toISOString()}` });
+              recovery!.resumeAt(run.id, action.until);
+            });
             return { ok: false, reply: "", failure, recovery: { kind: "wait", runId: run.id, until: action.until } };
           }
           if (failureClass === "unknown_model") recovery?.markUnavailable(keyOf(run), `the engine did not know ${run.requested.model} (run ${run.id})`);
           return { ok: false, reply: "", failure, recovery: { kind: "reroute", runId: run.id } };
         }
-        const result = submitted.get(run.id) ?? unstructuredResult(outcome.reply);
+        const result = submittedOf(run) ?? unstructuredResult(outcome.reply);
         const workerClass = result.status === "failed" || result.status === "too_big" || result.status === "blocked" ? WORKER_FAILURE_CLASSES[result.status] : null;
         if (workerClass) {
           const failed = runs.transition(run.id, "failed", { failureClass: workerClass, reason: `the worker reported ${result.status}`, result });
@@ -669,8 +779,10 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       const runId = handoffs.get(handoffId);
       if (!runId) return null;
       const run = runs.get(runId);
-      // A handoff that resumes a waiting run ends that run too.
-      if (run?.status !== "queued" && run?.status !== "waiting") {
+      // A handoff that resumes a waiting run ends that run too, and so does
+      // one that reruns a turn a restart cut (running, with no open turn).
+      const pendingRerun = run?.status === "running" && runs.segments.open(run.id) === null;
+      if (run?.status !== "queued" && run?.status !== "waiting" && !pendingRerun) {
         handoffs.delete(handoffId);
         return null;
       }
@@ -688,7 +800,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       const decision: RouteDecision | null = run.routeDecisionId ? recovery?.decisions.get(run.routeDecisionId) ?? null : null;
       const role = roles.find((candidate) => candidate.roleId === run.roleId);
       if (!decision || !role) {
-        const report = failWith(run, failed.failureClass, failed.failure, "no-role", submitted.get(runId));
+        const report = failWith(run, failed.failureClass, failed.failure, "no-role", submittedOf(run));
         forget(runId);
         return { ok: false, report };
       }
@@ -700,7 +812,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(decision.constraints.approvalMode ? { approvalMode: decision.constraints.approvalMode } : {}),
       }, avoid });
       if (!rerouted.ok) {
-        const report = failWith(run, NO_CANDIDATE_CLASS, `${failed.failure}\n${failed.failureClass}, then ${rerouted.text}`, null, submitted.get(runId));
+        const report = failWith(run, NO_CANDIDATE_CLASS, `${failed.failure}\n${failed.failureClass}, then ${rerouted.text}`, null, submittedOf(run));
         forget(runId);
         return { ok: false, report };
       }
@@ -721,7 +833,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       const failed = pending.get(plan.runId);
       if (!run || !failed) throw new Error(`Run ${plan.runId} has no recovery in progress.`);
       const request = requests.get(run.id);
-      runs.transition(run.id, "failed", { failureClass: failed.failureClass, reason: failed.failure.slice(0, 500), ...(submitted.has(run.id) ? { result: submitted.get(run.id) } : {}) });
+      runs.transition(run.id, "failed", { failureClass: failed.failureClass, reason: failed.failure.slice(0, 500), ...(submittedOf(run) ? { result: submittedOf(run) } : {}) });
       const recorded = recovery?.decisions.record(plan.decision) ?? null;
       const reason = `recovery: run ${run.id} failed (${failed.failureClass})`;
       const next = runs.retryWith(run.id, {
@@ -749,7 +861,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       if (!run || (run.status !== "running" && run.status !== "queued" && run.status !== "waiting")) return null;
       const failed = pending.get(runId);
       const failureClass = failed?.failureClass ?? (run.status === "waiting" ? "quota" : "unknown");
-      const report = failWith(run, failureClass, `${failed?.failure ?? ""}\n${why}`.trim(), null, submitted.get(runId));
+      const report = failWith(run, failureClass, `${failed?.failure ?? ""}\n${why}`.trim(), null, submittedOf(run));
       forget(runId);
       return report;
     },

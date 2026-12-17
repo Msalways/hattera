@@ -15,7 +15,7 @@
 // the one last announced. One frame goes out per item that opened, changed
 // or closed, however many changes led there; an item that opened and closed
 // inside the window sends nothing.
-import { isNeedsYouMemoryKind, isNeedsYouSetupKind, NEEDS_YOU_KINDS, type NeedsYouItem, type NeedsYouRead } from "../../shared/api/needs-you.ts";
+import { isNeedsYouMemoryKind, isNeedsYouSetupKind, isNeedsYouWorkspaceKind, NEEDS_YOU_KINDS, type NeedsYouItem, type NeedsYouRead } from "../../shared/api/needs-you.ts";
 import type { V2Frame } from "../../shared/wire.ts";
 import type { NeedsYouReadState } from "./read-state.ts";
 
@@ -91,7 +91,9 @@ export function createNeedsYou(deps: NeedsYouDeps) {
         // owner's alone.
         const setup = isNeedsYouSetupKind(item.kind);
         const memory = isNeedsYouMemoryKind(item.kind);
-        if ((setup || memory) !== (item.botId === undefined) || setup !== (item.subject !== undefined) || memory !== ("memory" in item && item.memory !== undefined)) {
+        const workspace = isNeedsYouWorkspaceKind(item.kind);
+        if ((setup || memory || workspace) !== (item.botId === undefined) || setup !== (item.subject !== undefined) || memory !== ("memory" in item && item.memory !== undefined)
+          || workspace !== ("workspace" in item && item.workspace !== undefined)) {
           throw new Error(`needs-you source ${source.name} made ${item.kind} item ${item.id} with the wrong shape for its kind`);
         }
       }

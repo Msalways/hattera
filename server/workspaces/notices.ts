@@ -1,0 +1,65 @@
+// Owner notices about workspaces (P2-21, P2-11). A notice is an outbox row
+// of kind `notify_owner`, written in the same transaction as the change it
+// tells about (a workspace found missing at boot, the janitor's daily
+// count), so the notice exists exactly when the change does and a restart
+// neither loses nor repeats it: the row's key is unique.
+//
+// Delivery is the owner's Needs you list: the runtime's `notify_owner`
+// handler marks the workspaces source changed, and that source
+// (server/needs-you/workspace-notices.ts) lists the delivered rows read back
+// here. Nothing else reads them.
+import type { DatabaseSync } from "node:sqlite";
+
+import type { Outbox } from "../routing/outbox.ts";
+
+/** The `source` every workspace notice carries in its payload. */
+export const WORKSPACE_NOTICE_SOURCE = "workspaces";
+/** The outbox target of an owner notice: the owner, not a bot. */
+export const OWNER_TARGET = "owner";
+
+export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor"] as const;
+export type WorkspaceNoticeTopic = (typeof WORKSPACE_NOTICE_TOPICS)[number];
+
+export interface WorkspaceNotice {
+  source: typeof WORKSPACE_NOTICE_SOURCE;
+  topic: WorkspaceNoticeTopic;
+  /** One line for the owner. */
+  message: string;
+  /** The workspace it is about; null for a notice about several. */
+  workspaceId: string | null;
+}
+
+/** Writes one notice. Call it inside the transaction of the change it tells
+ * about; the same key twice is one notice. */
+export type NoticeOwner = (key: string, notice: Omit<WorkspaceNotice, "source">) => void;
+
+export function outboxNotices(outbox: Pick<Outbox, "enqueue">): NoticeOwner {
+  return (key, notice) => {
+    const payload: WorkspaceNotice = { source: WORKSPACE_NOTICE_SOURCE, ...notice };
+    outbox.enqueue({ key: `workspaces:${key}`, kind: "notify_owner", target: OWNER_TARGET, payload });
+  };
+}
+
+export interface DeliveredNotice {
+  /** The outbox row's id: stable, so the owner's read state sticks. */
+  id: string;
+  createdAt: number;
+  notice: WorkspaceNotice;
+}
+
+const isNotice = (value: unknown): value is WorkspaceNotice => {
+  const notice = value as Partial<WorkspaceNotice> | null;
+  return typeof notice === "object" && notice !== null && notice.source === WORKSPACE_NOTICE_SOURCE &&
+    (WORKSPACE_NOTICE_TOPICS as readonly string[]).includes(notice.topic as string) && typeof notice.message === "string";
+};
+
+/** Workspace notices delivered since `since`, newest first. */
+export function deliveredNotices(db: DatabaseSync, since: number): DeliveredNotice[] {
+  const rows = db.prepare(`SELECT id, created_at, payload_json FROM outbox WHERE kind = 'notify_owner' AND target = ? AND delivered_at IS NOT NULL
+    AND created_at >= ? AND json_extract(payload_json, '$.source') = ? ORDER BY created_at DESC, id DESC`).all(OWNER_TARGET, since, WORKSPACE_NOTICE_SOURCE) as
+    { id: string; created_at: number; payload_json: string }[];
+  return rows.flatMap((row) => {
+    const payload: unknown = JSON.parse(row.payload_json);
+    return isNotice(payload) ? [{ id: row.id, createdAt: Number(row.created_at), notice: payload }] : [];
+  });
+}

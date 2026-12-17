@@ -384,6 +384,11 @@ const featureConfigSchema = z.object({
    * (a room turn holds the bot, a busy bot waits in rooms) and room turns in
    * the thread's session. Off by default; see legacyBotLockEnabled. */
   legacyBotLock: z.boolean().optional(),
+  /** P2-14 (Q4): keep this machine from idle sleep while any run is running
+   * or queued, through the desktop app when it runs Hattera, else a
+   * built-in helper (server/keep-awake.ts). Off by default; effective only
+   * while routingSpine is on. See keepAwakeWhileRunningEnabled. */
+  keepAwakeWhileRunning: z.boolean().optional(),
 });
 /** First-run progress. Kept in the workspace config rather than a browser so
  * it survives cleared site data and is shared by every paired client. Hint
@@ -715,7 +720,7 @@ export interface AppConfig {
    * seats shared by all conversations, with per-thread affinity (#1654). */
   localVm?: { mode?: "shared" | "per-bot" | "pool"; maxInstances?: number; idleTimeoutMinutes?: number };
   /** Opt-in product experiments. Every flag defaults to disabled. */
-  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; taskThreads?: boolean; knowledge?: boolean; knowledgeMemory?: boolean; enforcementAutoCheck?: boolean; authAutoCheck?: boolean; modelCatalogRefresh?: boolean; legacyBotLock?: boolean };
+  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; taskThreads?: boolean; knowledge?: boolean; knowledgeMemory?: boolean; enforcementAutoCheck?: boolean; authAutoCheck?: boolean; modelCatalogRefresh?: boolean; legacyBotLock?: boolean; keepAwakeWhileRunning?: boolean };
   /** First-run progress; see onboardingConfigSchema. */
   onboarding?: { completedAt?: string; version?: number; outcome?: "finished" | "skipped"; reelSeen?: boolean; hintsSeen?: string[]; firstTurnAt?: string };
   /** Named browser sessions any bot can be pointed at. */
@@ -1007,6 +1012,13 @@ export function skillsLibraryEnabled(cfg: AppConfig): boolean {
  * off, nothing opens or creates hattera.db and every turn routes as before. */
 export function routingSpineEnabled(cfg: AppConfig): boolean {
   return cfg.features?.routingSpine === true;
+}
+
+/** Whether Hattera keeps the machine awake while runs are active (P2-14):
+ * the owner turned it on, and the routing spine (which knows the runs) is
+ * on. */
+export function keepAwakeWhileRunningEnabled(cfg: AppConfig): boolean {
+  return cfg.features?.keepAwakeWhileRunning === true && routingSpineEnabled(cfg);
 }
 
 /** Whether the routing spine checks engines' per-call enforcement on its

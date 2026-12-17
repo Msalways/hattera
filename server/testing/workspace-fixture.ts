@@ -1,0 +1,81 @@
+// Fixture repositories and wired workspace stores for the workspace tests
+// (P2-19, P2-21). Tests only; everything lives in temporary folders. Each
+// repository keeps git in `.pgit` the way the owner's clones do
+// (rnd/spikes/SP-6-workspaces.md). Fixture commits carry a fixture identity
+// with `-c`; nothing commits with the machine's global identity. The only
+// "remote" is a local bare repository in a temporary folder.
+import { execFileSync } from "node:child_process";
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { openHdb, type Hdb } from "../hdb/open.ts";
+import { createRunStore, runHasEnded, type RunStore } from "../routing/runs.ts";
+import type { CommitIdentity } from "../../shared/projects.ts";
+import { gitEnv } from "../workspaces/git.ts";
+import { createGitKind, gitRunRefs, type GitKind } from "../workspaces/git-kind.ts";
+import { createProjectStore, type ProjectStore } from "../workspaces/projects.ts";
+import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
+import { createWorkspaceStore, type WorkspaceStore } from "../workspaces/workspaces.ts";
+
+export const temp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+export const OWNER: CommitIdentity = { name: "Owner Fixture", email: "owner@example.invalid" };
+const FIXTURE = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"];
+
+/** Plain git in the main checkout of a `.pgit` fixture. */
+export const mainGit = (root: string, ...args: string[]) =>
+  execFileSync("git", [...FIXTURE, `--git-dir=${join(root, ".pgit")}`, `--work-tree=${root}`, ...args], { cwd: root, env: gitEnv(), encoding: "utf8" });
+
+/** Plain git inside a worktree, with the fixture identity. */
+export const worktreeGit = (path: string, ...args: string[]) =>
+  execFileSync("git", [...FIXTURE, ...args], { cwd: path, env: gitEnv(), encoding: "utf8" });
+
+export const DEFAULT_SETUP = [process.execPath, "-e", "require('fs').writeFileSync('setup-ran', 'ok')"];
+
+/** A repository on `main` with git in `.pgit`, a .gitignore, a
+ * .worktreeinclude naming `.env`, and (unless null) a setup file. With
+ * `origin`, a local bare repository holds `main` as origin/main. */
+export function fixtureRepo(options: { setup?: string[] | null; origin?: boolean } = {}): string {
+  const setup = options.setup === undefined ? DEFAULT_SETUP : options.setup;
+  const root = temp("omb-workspace-repo-");
+  const git = (...args: string[]) => execFileSync("git", [...FIXTURE, ...args], { cwd: root, env: gitEnv(), stdio: "pipe" });
+  git("init", "-q", "-b", "main");
+  writeFileSync(join(root, "README.md"), "fixture\n");
+  writeFileSync(join(root, ".gitignore"), ".env\n.cache/\nsetup-ran\n");
+  writeFileSync(join(root, ".worktreeinclude"), ".env\n");
+  if (setup) writeFileSync(join(root, "hattera.workspace.json"), JSON.stringify({ setup: { default: setup } }));
+  git("add", "-A");
+  git("commit", "-q", "-m", "base");
+  renameSync(join(root, ".git"), join(root, ".pgit"));
+  appendFileSync(join(root, ".pgit", "info", "exclude"), ".pgit\n");
+  // Ignored files in the main checkout: one listed in .worktreeinclude, one not.
+  writeFileSync(join(root, ".env"), "TOKEN=fixture\n");
+  mkdirSync(join(root, ".cache"));
+  writeFileSync(join(root, ".cache", "big"), "not copied\n");
+  if (options.origin) {
+    const bare = temp("omb-workspace-origin-");
+    execFileSync("git", ["init", "-q", "--bare", bare], { env: gitEnv() });
+    mainGit(root, "remote", "add", "origin", bare);
+    mainGit(root, "push", "-q", "origin", "main");
+  }
+  return root;
+}
+
+/** A hattera.db with the fixture registered as a project, and the run,
+ * workspace, lease and git kind stores wired as the spine wires them. */
+export async function workspaceFixture(opened: Hdb[], options: { identity?: CommitIdentity | null; setup?: string[] | null; origin?: boolean } = {}) {
+  const hdb = openHdb({ dataDir: temp("omb-workspace-db-"), appVersion: "9.9.9" });
+  opened.push(hdb);
+  const repo = fixtureRepo({ ...(options.setup !== undefined ? { setup: options.setup } : {}), ...(options.origin ? { origin: true } : {}) });
+  const projects: ProjectStore = createProjectStore(hdb);
+  const identity = options.identity === undefined ? OWNER : options.identity;
+  const project = await projects.register({ name: "fixture", components: [{ componentId: "app", path: repo, gitDirName: ".pgit", defaultBranch: "main", commitIdentity: identity }] });
+  let leases: RunLeases | null = null;
+  const runs: RunStore = createRunStore(hdb, Date.now, { ended: (run) => leases?.runEnded(run) });
+  const workspaces: WorkspaceStore = createWorkspaceStore(hdb, runHasEnded(runs));
+  const root = temp("omb-workspace-root-");
+  const gitKind: GitKind = createGitKind({ projects, workspaces, root });
+  const refFailures: string[] = [];
+  leases = createRunLeases({ db: hdb.db, runs, workspaces, granted: () => {}, observer: gitRunRefs(workspaces, gitKind, (message) => refFailures.push(message)) });
+  return { hdb, repo, projectId: project.id, projects, runs, workspaces, gitKind, leases, root, refFailures };
+}

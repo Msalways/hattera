@@ -210,7 +210,7 @@ export function buildReportFixture(dataDir: string): ReportFixture {
           requestedBy: { kind: "lead", botId: LEAD_BOT },
           profile: {},
           constraints: {},
-          policy: { roleId: spec.role, defaultTier: "mid", writerClass: "none", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, source: "seed", updatedAt: 1 },
+          policy: { roleId: spec.role, defaultTier: "mid", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, source: "seed", updatedAt: 1 },
           poolVersion: 1,
           quotaSnapshotAt: null,
           candidates: spec.decision.override ? [candidate(spec.decision.top, 1), candidate(spec.key, 2)] : [candidate(spec.key, 1)],

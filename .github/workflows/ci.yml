@@ -318,6 +318,12 @@ jobs:
           pnpm build:pty
           node scripts/smoke-pty.mjs
           ELECTRON_RUN_AS_NODE=1 pnpm exec electron scripts/smoke-pty.mjs
+      - name: hattera.db table rebuild under Node and Electron (SP-5)
+        # The copy, drop, recreate, reinsert rebuild that migration 0058
+        # uses, on a throwaway in-memory schema, under both runtimes.
+        run: |
+          node scripts/smoke-runs-rebuild.mjs
+          ELECTRON_RUN_AS_NODE=1 pnpm exec electron scripts/smoke-runs-rebuild.mjs
       - name: Terminal tab real shell (macOS)
         # PR vitest shards run Linux and Windows only; this is the macOS run
         # of the login-shell, environment and process-group checks.

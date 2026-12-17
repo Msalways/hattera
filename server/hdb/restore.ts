@@ -1,0 +1,213 @@
+// Restoring hattera.db from a backup, with the ledgers carried forward
+// (P2-15, invariant 5): a restore rewinds the mutable tables to the backup
+// and never rewinds a ledger.
+//
+// Offline only: refused while a Hattera server holds the data folder. Steps:
+// 1. Check the backup (integrity) and its schema: a backup newer than this
+//    code is refused; an older one is migrated forward on a working copy.
+//    The current database must be at this code's schema (start Hattera once
+//    first), so both have the same tables.
+// 2. Keep the current database as a backup itself (`VACUUM INTO`, checked).
+// 3. Carry forward every ledger table's rows the backup lacks, matched on the
+//    table's primary key. Ledger tables are found from the schema, never a
+//    hand list: a table is a ledger when it has appendOnlySql's two
+//    triggers. Foreign keys are off for this step (SP-5: a carried row may
+//    point at a row the backup never had, which a commit-time check would
+//    refuse), and `foreign_key_check` then reports those references instead
+//    of failing: history may refer to the future.
+// 4. Runs that were live in the backup become `interrupted` with reason
+//    `restored` (one transition row each); their open turns end and their
+//    resume timers are cancelled, and they leave the capacity queue (P2-12).
+//    An announcement the current database had already delivered stays
+//    delivered.
+// 5. One `restores` row; the working copy is checked, made a single file,
+//    and moved into place.
+import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { basename, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+import { vacuumInto, backupsDir } from "./backup.ts";
+import { checkMigrationList, schemaVersion, type HdbMigration } from "./migrate.ts";
+import { HDB_MIGRATIONS } from "./migrations/index.ts";
+import { HDB_FILE_NAME, openHdb } from "./open.ts";
+import { ulid } from "./ulid.ts";
+
+export class RestoreRefused extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RestoreRefused";
+  }
+}
+
+export interface DanglingReference {
+  table: string;
+  parent: string;
+  rows: number;
+}
+
+export interface RestoreReport {
+  id: string;
+  backupFile: string;
+  backupSchema: number;
+  preRestoreFile: string;
+  /** Rows carried forward, per ledger table (tables with none are left out). */
+  carried: Record<string, number>;
+  dangling: DanglingReference[];
+  interruptedRuns: string[];
+}
+
+export interface RestoreOptions {
+  dataDir: string;
+  backupFile: string;
+  appVersion: string;
+  /** Whether a Hattera server holds this data folder now. */
+  serverRunning: () => boolean | Promise<boolean>;
+  migrations?: readonly HdbMigration[];
+  now?: () => number;
+}
+
+const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
+
+function versionOf(file: string): number {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const integrity = (db.prepare("PRAGMA integrity_check").get() as { integrity_check: string }).integrity_check;
+    if (integrity !== "ok") throw new RestoreRefused(`${file} is not a sound database (integrity check: ${integrity})`);
+    return schemaVersion(db);
+  } finally {
+    db.close();
+  }
+}
+
+/** Tables made append-only by appendOnlySql: both of its triggers, with its
+ * message. The registry restore reads (P2-15). */
+export function ledgerTables(db: DatabaseSync, schema = "main"): string[] {
+  const rows = db.prepare(`SELECT tbl_name AS name, sql FROM ${quote(schema)}.sqlite_schema WHERE type = 'trigger'
+    AND (name = tbl_name || '_no_update' OR name = tbl_name || '_no_delete') ORDER BY tbl_name, name`).all() as { name: string; sql: string }[];
+  const found = new Map<string, number>();
+  for (const row of rows) {
+    if (row.sql.includes(`'${row.name} is append-only'`)) found.set(row.name, (found.get(row.name) ?? 0) + 1);
+  }
+  return [...found].filter(([, triggers]) => triggers === 2).map(([name]) => name).sort();
+}
+
+/** Copies the rows of `cur.<table>` that `main.<table>` lacks, by primary
+ * key. Returns how many. */
+function carryTable(db: DatabaseSync, table: string): number {
+  const columns = (db.prepare(`SELECT name, pk FROM main.pragma_table_info(?) ORDER BY cid`).all(table) as { name: string; pk: number }[]);
+  const keys = columns.filter((column) => column.pk > 0).map((column) => column.name);
+  if (!keys.length) throw new RestoreRefused(`ledger table ${table} has no primary key, so its new rows cannot be told apart`);
+  const list = columns.map((column) => quote(column.name)).join(", ");
+  const match = keys.map((key) => `m.${quote(key)} = c.${quote(key)}`).join(" AND ");
+  const result = db.prepare(`INSERT INTO main.${quote(table)} (${list}) SELECT ${columns.map((column) => `c.${quote(column.name)}`).join(", ")}
+    FROM cur.${quote(table)} c WHERE NOT EXISTS (SELECT 1 FROM main.${quote(table)} m WHERE ${match}) ORDER BY ${keys.map((key) => `c.${quote(key)}`).join(", ")}`).run();
+  return Number(result.changes);
+}
+
+/** Removes a closed database's WAL and journal companions. */
+function removeCompanions(file: string): void {
+  for (const suffix of ["-wal", "-shm", "-journal"]) rmSync(`${file}${suffix}`, { force: true });
+}
+
+export async function restoreHdb(options: RestoreOptions): Promise<RestoreReport> {
+  const migrations = options.migrations ?? HDB_MIGRATIONS;
+  const latest = checkMigrationList(migrations);
+  const now = options.now ?? Date.now;
+  if (await options.serverRunning()) throw new RestoreRefused("Hattera is running on this data folder. Stop it (hattera stop), then restore.");
+  if (!existsSync(options.backupFile)) throw new RestoreRefused(`there is no backup at ${options.backupFile}`);
+  const currentFile = join(options.dataDir, HDB_FILE_NAME);
+  if (!existsSync(currentFile)) throw new RestoreRefused(`there is no hattera.db in ${options.dataDir} to restore into`);
+
+  const backupSchema = versionOf(options.backupFile);
+  if (backupSchema > latest) throw new RestoreRefused(`the backup has schema version ${backupSchema}, newer than this version of Hattera knows (${latest}); restore it with the version that made it`);
+  const currentSchema = versionOf(currentFile);
+  if (currentSchema !== latest) throw new RestoreRefused(`hattera.db has schema version ${currentSchema}, not this version's ${latest}; start Hattera once so it migrates, stop it, then restore`);
+
+  const at = now();
+  const stamp = new Date(at).toISOString().replace(/[:.]/g, "-");
+  // A working copy beside the database, migrated forward by the ordinary
+  // open (which also writes a boots row for the restore).
+  const workDir = join(options.dataDir, `restore-${stamp}`);
+  mkdirSync(workDir, { recursive: true, mode: 0o700 });
+  const workFile = join(workDir, HDB_FILE_NAME);
+  try {
+    copyFileSync(options.backupFile, workFile);
+    const migrated = openHdb({ dataDir: workDir, appVersion: options.appVersion, migrations });
+    const restoreBoot = migrated.bootId;
+    migrated.close();
+
+    // The database being replaced is kept as a backup itself.
+    mkdirSync(backupsDir(options.dataDir), { recursive: true, mode: 0o700 });
+    const preRestoreFile = join(backupsDir(options.dataDir), `hattera-pre-restore-${stamp}.db`);
+    const current = new DatabaseSync(currentFile);
+    try {
+      vacuumInto(current, preRestoreFile);
+      current.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } finally {
+      current.close();
+    }
+
+    const db = new DatabaseSync(workFile, { enableForeignKeyConstraints: false });
+    let report: RestoreReport;
+    try {
+      db.exec(`ATTACH DATABASE '${currentFile.replaceAll("'", "''")}' AS cur`);
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const carried: Record<string, number> = {};
+        const ledgers = ledgerTables(db);
+        const currentLedgers = ledgerTables(db, "cur");
+        if (ledgers.join() !== currentLedgers.join()) throw new RestoreRefused(`the backup's ledgers (${ledgers.join(", ")}) differ from hattera.db's (${currentLedgers.join(", ")})`);
+        for (const table of ledgers) {
+          const count = carryTable(db, table);
+          if (count) carried[table] = count;
+        }
+        // An announcement already delivered stays delivered (at most once).
+        db.exec(`UPDATE main.outbox SET delivered_at = (SELECT c.delivered_at FROM cur.outbox c WHERE c.key = outbox.key), attempts = (SELECT c.attempts FROM cur.outbox c WHERE c.key = outbox.key)
+          WHERE delivered_at IS NULL AND EXISTS (SELECT 1 FROM cur.outbox c WHERE c.key = outbox.key AND c.delivered_at IS NOT NULL)`);
+
+        // Runs live in the backup cannot be: interrupted, reason restored.
+        const live = db.prepare("SELECT id, status FROM main.runs WHERE status IN ('queued', 'running', 'waiting') ORDER BY created_at, id").all() as { id: string; status: string }[];
+        for (const run of live) {
+          db.prepare("UPDATE main.runs SET status = 'interrupted', wait_kind = NULL, interrupt_reason = 'restored', boot_id = ?, updated_at = ? WHERE id = ?").run(restoreBoot, at, run.id);
+          db.prepare("INSERT INTO main.run_transitions (run_id, from_status, to_status, reason, at, boot_id) VALUES (?, ?, 'interrupted', 'restored from a backup', ?, ?)").run(run.id, run.status, at, restoreBoot);
+          db.prepare("UPDATE main.run_segments SET status = 'interrupted', stop_reason = 'restored', ended_at = ? WHERE run_id = ? AND status = 'running'").run(at, run.id);
+          db.prepare("UPDATE main.timers SET state = 'cancelled' WHERE kind = 'run_resume' AND ref = ? AND state = 'pending'").run(run.id);
+          db.prepare("DELETE FROM main.run_queue WHERE entry_kind = 'run' AND ref = ?").run(run.id);
+        }
+
+        const dangling = new Map<string, DanglingReference>();
+        for (const row of db.prepare("PRAGMA main.foreign_key_check").all() as { table: string; parent: string }[]) {
+          const key = `${row.table}\u0000${row.parent}`;
+          const entry = dangling.get(key) ?? { table: row.table, parent: row.parent, rows: 0 };
+          entry.rows += 1;
+          dangling.set(key, entry);
+        }
+        const id = ulid(at);
+        report = { id, backupFile: options.backupFile, backupSchema, preRestoreFile, carried, dangling: [...dangling.values()], interruptedRuns: live.map((run) => run.id) };
+        db.prepare(`INSERT INTO main.restores (id, restored_at, backup_file, backup_schema, pre_restore_file, carried_json, dangling_json, interrupted_runs)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, at, basename(options.backupFile), backupSchema, basename(preRestoreFile), JSON.stringify(carried), JSON.stringify(report.dangling), live.length);
+        db.exec("COMMIT");
+      } catch (error) {
+        if (db.isTransaction) db.exec("ROLLBACK");
+        throw error;
+      }
+      db.exec("DETACH DATABASE cur");
+      const integrity = (db.prepare("PRAGMA integrity_check").get() as { integrity_check: string }).integrity_check;
+      if (integrity !== "ok") throw new Error(`the restored database failed its integrity check (${integrity}); hattera.db was not replaced`);
+      // One file, so nothing of it is left in a WAL beside the move.
+      db.exec("PRAGMA journal_mode = DELETE");
+    } finally {
+      db.close();
+    }
+
+    // The swap. The old database was checkpointed and closed, so its WAL
+    // companions hold nothing; they go first, so none is ever read against
+    // the restored file. The rename then replaces hattera.db in one step:
+    // a kill at any point leaves either database whole.
+    removeCompanions(currentFile);
+    renameSync(workFile, currentFile);
+    return report;
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}

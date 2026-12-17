@@ -49,6 +49,9 @@ let desktopManaged: boolean;
 let folders: Record<string, { botId: string; folder: string } | "no_folder">;
 let ptyOk: boolean;
 let routes: ReturnType<typeof createTerminalRoutes<string>>;
+/** The fake workspace's lease holder (SV-05). */
+let holder: "free" | "owner" | "run";
+let spawnedEnv: Record<string, string>[];
 let sessions: ReturnType<typeof createTerminalSessions<string>>;
 
 const shell: TerminalShell = { file: "/bin/zsh", args: ["-l"], env: { HOME: "/Users/owner" } };
@@ -59,9 +62,11 @@ beforeEach(async () => {
   enabled = true;
   desktopManaged = true;
   ptyOk = true;
-  folders = { t1: { botId: "pepper", folder: "/work/app" }, personal: "no_folder", home: { botId: "pepper", folder: "/home-itself" } };
+  folders = { t1: { botId: "pepper", folder: "/work/app" }, personal: "no_folder", home: { botId: "pepper", folder: "/home-itself" }, ws: { botId: "pepper", folder: "/work/ws" } };
+  holder = "free";
+  spawnedEnv = [];
   sessions = createTerminalSessions<string>({
-    spawn: (_shell, cwd, cols, rows) => { const pty = new FakePty(cwd, cols, rows); ptys.push(pty); return pty as unknown as Pty; },
+    spawn: (spawnShell, cwd, cols, rows) => { spawnedEnv.push(spawnShell.env); const pty = new FakePty(cwd, cols, rows); ptys.push(pty); return pty as unknown as Pty; },
     audit: (event) => audits.push(event),
     killGroup: () => {},
   });
@@ -72,6 +77,13 @@ beforeEach(async () => {
     checkFolder: (folder) => folder === "/home-itself" ? { ok: false, reason: "the terminal does not open in the home folder itself" } : { ok: true, folder },
     pty: () => ptyOk ? { ok: true, pty: { spawn: () => { throw new Error("unused"); } } as never } : { ok: false, reason: "not built" },
     shell: () => shell,
+    shellFor: (folder) => folder === "/work/ws" ? { ...shell, env: { ...shell.env, GIT_CONFIG_COUNT: "2" } } : shell,
+    workspace: (folder) => {
+      if (folder !== "/work/ws") return null;
+      const view = () => ({ workspaceId: "ws-1", holder, ...(holder === "run" ? { runId: "run-1" } : {}), writable: holder !== "run" });
+      return { workspaceId: "ws-1", lease: view, takeOver: () => { holder = "owner"; return view(); }, handBack: () => { holder = "free"; return view(); } };
+    },
+    history: (folder) => folder === "/work/ws" ? [{ by: { kind: "bot", botId: "builder", threadId: "t9" }, command: "pnpm test", exitCode: 1, tail: "1 failed", at: 5 }] : [],
     sessions,
     actor: (auth) => auth.kind === "session" ? auth.session.id : "desktop",
   });
@@ -264,5 +276,45 @@ describe("the socket", () => {
 
   it("refuses a socket path no route claims", async () => {
     expect(await connect("x", {}, "/api/elsewhere").opened).toBe(404);
+  });
+});
+
+describe("the terminal in a workspace (SV-05)", () => {
+  it("starts with the workspace's identity, and is read-only while a run holds the lease until the owner takes over", async () => {
+    holder = "run";
+    const ticket = await ticketFor("ws");
+    const { socket, frames, opened } = connect(String(ticket.body.ticket));
+    expect(await opened).toBe(101);
+    await until(() => frames.some((frame) => (frame as { type: string }).type === "lease"));
+    expect(spawnedEnv.at(-1)).toMatchObject({ GIT_CONFIG_COUNT: "2" });
+    expect(frames).toContainEqual({ type: "lease", workspaceId: "ws-1", holder: "run", runId: "run-1", writable: false });
+    socket.send(JSON.stringify({ type: "input", data: "rm -rf build\r" }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(ptys.at(-1)!.written).toEqual([]);
+    // Take over: the owner holds the lease, the socket is told, typing goes through.
+    expect(await post("/api/threads/ws/terminal/take-over", {})).toMatchObject({ status: 200, body: { holder: "owner", writable: true } });
+    await until(() => frames.some((frame) => (frame as { holder?: string }).holder === "owner"));
+    socket.send(JSON.stringify({ type: "input", data: "ls\r" }));
+    await until(() => ptys.at(-1)!.written.length === 1);
+    expect(await post("/api/threads/ws/terminal/hand-back", {})).toMatchObject({ status: 200, body: { holder: "free" } });
+    socket.close();
+  });
+
+  it("lists agents' commands with the lease, for the owner only; a plain folder has no lease", async () => {
+    const get = (path: string, headers: Record<string, string> = {}) => new Promise<{ status: number; body: Record<string, unknown> }>((resolve, reject) => {
+      const req = httpRequest({ host: "127.0.0.1", port, path, method: "GET", headers }, (res) => {
+        let text = "";
+        res.on("data", (chunk) => { text += chunk; });
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body: JSON.parse(text || "{}") }));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    expect(await get("/api/threads/ws/terminal/history")).toMatchObject({ status: 200, body: { workspaceId: "ws-1", lease: { holder: "free" },
+      entries: [{ command: "pnpm test", exitCode: 1, by: { kind: "bot", botId: "builder" } }] } });
+    expect(await get("/api/threads/t1/terminal/history")).toMatchObject({ status: 200, body: { workspaceId: null, entries: [], lease: null } });
+    expect(await get("/api/threads/ws/terminal/history", { "x-test-auth": "phone" })).toMatchObject({ status: 403 });
+    expect(await post("/api/threads/t1/terminal/take-over", {})).toMatchObject({ status: 409 });
+    expect(await post("/api/threads/ws/terminal/take-over", {}, { "x-test-auth": "phone" })).toMatchObject({ status: 403 });
   });
 });

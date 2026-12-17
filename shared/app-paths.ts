@@ -32,4 +32,6 @@ export const settingsSpot = {
   poolModel: (instanceId: string, model: string) => `routing-pool-${instanceId}/${model}`,
   /** Memory to review, under About me in Settings, General (knowledge K-14). */
   knowledgeReview: "knowledge-review",
+  /** Workspace cleanup, under Model routing (P2-21). */
+  workspaces: "routing-workspaces",
 } as const;

@@ -21,6 +21,9 @@ export const READ_ONLY_AGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
   // they record only which facts the session was served.
   "knowledge_search",
   "knowledge_get",
+  // P2-11: a lead's runs, read from hattera.db's records.
+  "list_runs",
+  "get_run",
 ]);
 
 const READ_ONLY_ANNOTATIONS = Object.freeze({
