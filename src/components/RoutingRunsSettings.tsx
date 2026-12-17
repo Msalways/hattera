@@ -1,13 +1,14 @@
 // P1-20: the runs list. Each run shows what it asked for and what the engine
 // reported it ran; an engine that did not say shows "unknown", never the
-// requested model. Read from GET /api/routing/runs. Below the list, the
+// requested model. Read from GET /api/routing/runs and kept live by
+// `run.changed` frames (UI-06), so it needs no Refresh. Below the list, the
 // routing report over a window (P1-25, RoutingReportSettings).
-import { useCallback, useEffect, useState } from "react";
-import { request } from "@/lib/api";
-import { routingRoutes } from "../../shared/api/routing";
+import { useState } from "react";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
-import { RUN_STATUSES, type RunActualSource, type RunSelectionSource, type RunStatusView, type RunView } from "../../shared/routing";
+import { RUN_STATUSES, type RunActualSource, type RunSelectionSource, type RunStatusView, type RunView, type RunWaitKindView } from "../../shared/routing";
+import { useRoutingRuns } from "@/state/routing-reads";
+import { settingsSpot } from "../../shared/app-paths";
 import { errorText, useSelectionLabel } from "./ModelPoolSettings";
 import { RoutingReportSettings } from "./RoutingReportSettings";
 import { Card } from "./SettingsPrimitives";
@@ -17,10 +18,22 @@ const STATUS_KEYS: Record<RunStatusView, LocaleKey> = {
   queued: "settings.routing.runs.status.queued",
   running: "settings.routing.runs.status.running",
   waiting: "settings.routing.runs.status.waiting",
+  suspended: "settings.routing.runs.status.suspended",
+  paused_by_human: "settings.routing.runs.status.paused_by_human",
   succeeded: "settings.routing.runs.status.succeeded",
+  completed_with_held: "settings.routing.runs.status.completed_with_held",
   failed: "settings.routing.runs.status.failed",
   cancelled: "settings.routing.runs.status.cancelled",
   interrupted: "settings.routing.runs.status.interrupted",
+};
+const WAIT_KEYS: Record<RunWaitKindView, LocaleKey> = {
+  decision: "settings.routing.runs.wait.decision",
+  quota: "settings.routing.runs.wait.quota",
+  budget: "settings.routing.runs.wait.budget",
+  schedule: "settings.routing.runs.wait.schedule",
+  lease: "settings.routing.runs.wait.lease",
+  child: "settings.routing.runs.wait.child",
+  storage: "settings.routing.runs.wait.storage",
 };
 const SOURCE_KEYS: Record<RunSelectionSource, LocaleKey> = {
   lead: "settings.routing.runs.source.lead",
@@ -48,9 +61,13 @@ function RunRow({ run }: { run: RunView }) {
   const label = useSelectionLabel();
   const bot = run.botId ? state.bots.find((candidate) => candidate.id === run.botId)?.name ?? run.botId : null;
   return (
-    <li data-run={run.id} className="rounded-lg bg-inset px-3 py-2 text-[12px]">
+    <li id={settingsSpot.run(run.id)} data-run={run.id} className="rounded-lg bg-inset px-3 py-2 text-[12px]">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="font-medium text-ink">{t(STATUS_KEYS[run.status])}{run.failureClass ? ` (${run.failureClass})` : ""}</span>
+        <span className="font-medium text-ink">
+          {t(STATUS_KEYS[run.status])}{run.failureClass ? ` (${run.failureClass})` : ""}
+          {run.waitKind && <span data-run-wait="" className="font-normal text-ink-secondary"> {t(WAIT_KEYS[run.waitKind])}</span>}
+          {run.resultReady && <span data-run-result="" className="font-normal text-ink-secondary"> {t("settings.routing.runs.resultReady")}</span>}
+        </span>
         <time className="text-ink-secondary" dateTime={new Date(run.createdAt).toISOString()}>{new Date(run.createdAt).toLocaleString()}</time>
       </div>
       <div className="mt-1 grid grid-cols-1 gap-x-4 gap-y-0.5 sm:grid-cols-2">
@@ -74,19 +91,9 @@ function RunRow({ run }: { run: RunView }) {
 
 export function RoutingRunsSettings() {
   const [status, setStatus] = useState<RunStatusView | "">("");
-  const [runs, setRuns] = useState<RunView[] | null>(null);
-  const [error, setError] = useState("");
-  const load = useCallback(async (filter: RunStatusView | "") => {
-    setError("");
-    try {
-      setRuns((await request(routingRoutes.runs, { query: { status: filter || undefined } })).runs);
-    } catch (cause) {
-      setError(errorText(cause));
-    }
-  }, []);
-  useEffect(() => {
-    void load(status);
-  }, [load, status]);
+  const read = useRoutingRuns(status);
+  const runs = read.data?.runs ?? null;
+  const error = read.status === "error" ? errorText(read.error) : "";
   return (
     <>
       <Card title={t("settings.routing.runs.title")} subtitle={t("settings.routing.runs.subtitle")}>
@@ -97,7 +104,6 @@ export function RoutingRunsSettings() {
             <option value="">{t("settings.routing.runs.allStatuses")}</option>
             {RUN_STATUSES.map((value) => <option key={value} value={value}>{t(STATUS_KEYS[value])}</option>)}
           </select>
-          <button type="button" className="ui-button ui-button-sm rounded-lg" onClick={() => void load(status)}>{t("settings.routing.runs.refresh")}</button>
         </div>
         {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
         {runs === null

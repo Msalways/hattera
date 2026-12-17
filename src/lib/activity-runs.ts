@@ -11,6 +11,7 @@ import { t } from "@/lib/i18n";
 import { failedTurnCause } from "../../shared/failed-turn";
 import { isStoppedTurnName } from "../../shared/client-cancel";
 import { localDay } from "@/lib/transcript-derivations";
+import { planItems } from "@/lib/todo-plan";
 
 export type ActivityTranscriptItem =
   | { kind: "message"; message: Message }
@@ -49,6 +50,8 @@ function foldable(message: Message): boolean {
   const tool = message.tool;
   if (message.kind !== "activity" || !tool) return false;
   if (message.comm || message.threadRef || message.dataResult || isStatusActivity(message)) return false;
+  // the engine's task list stays a checklist of its own (K1)
+  if (planItems(message)) return false;
   if (tool.ok !== true) return false;
   return failedTurnCause(tool.name) === null;
 }

@@ -14,7 +14,7 @@ const TIERS = ["economy", "standard", "premium"];
 function entry(instanceId: string, model: string, vendor: string | null, tier: string, overrides: Partial<PoolEntry> = {}): PoolEntry {
   return {
     instanceId, model, variant: "", vendor, vendorSource: "engine", tier, tierSource: "owner", tierBasis: "owner", check: false, status: "in_pool", place: "host",
-    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, ...overrides,
+    addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
   };
 }
 
@@ -22,13 +22,13 @@ function capability(instanceId: string, overrides: Partial<EngineCapability> = {
   return {
     instanceId, driverKind: `${instanceId}-driver`, vendors: null, needsLogin: "account", state: "ready", reason: null, sessionModelSwitch: null,
     effortLevels: null, variants: null, toolScopeSupport: "native-and-mcp", approvalModes: ["ask", "auto", "full"], perCallEnforcement: true, images: true,
-    contextWindow: null, agentsMcp: true, place: "host", provenance: {}, ...overrides,
+    contextWindow: null, agentsMcp: true, oneShot: null, place: "host", provenance: {}, ...overrides,
   };
 }
 
 function role(roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy {
   return {
-    roleId, defaultTier: "standard", writerClass: "none", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none",
+    roleId, defaultTier: "standard", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none",
     source: "seed", updatedAt: 1, ...overrides,
   };
 }
@@ -48,7 +48,7 @@ function world(entries: PoolEntry[], options: WorldOptions = {}): RouterWorld {
   return {
     pool: { version: 3, tiers: TIERS, entries, ...(options.cap ? { leadListCap: options.cap } : {}) },
     engines: options.engines ?? [...new Set(entries.map((candidate) => candidate.instanceId))].map((instanceId) => capability(instanceId)),
-    models: (key) => ({ price: options.prices?.[keyText(key)] ?? { basis: "subscription" }, contextWindow: options.context?.[keyText(key)] ?? null, verified: false, ...options.facts?.[keyText(key)] }),
+    models: (key) => ({ price: options.prices?.[keyText(key)] ?? { basis: "subscription", source: "provider-listed" }, contextWindow: options.context?.[keyText(key)] ?? null, verified: false, ...options.facts?.[keyText(key)] }),
     outcomes: (key, roleId) => options.outcomes?.[`${roleId}:${keyText(key)}`] ?? null,
     quota: UNKNOWN_HEADROOM,
     now: 1_800_000_000_000,
@@ -64,7 +64,7 @@ const fixture = () => world([
   entry("work-account", "house-top", "vendor-a", "premium"),
   entry("signed-out", "gone-mid", "vendor-d", "standard", { available: false, unavailableReason: "sign in again" }),
 ], {
-  prices: { "no-login/free-small": { basis: "free" }, "no-login/free-large": { basis: "free" }, "api-key/metered-mid": { basis: "metered", usdPerMTok: { input: 3, output: 15 } } },
+  prices: { "no-login/free-small": { basis: "free", source: "provider-listed" }, "no-login/free-large": { basis: "free", source: "provider-listed" }, "api-key/metered-mid": { basis: "metered", usdPerMTok: { input: 3, output: 15 }, source: "provider-listed" } },
   context: { "work-account/house-mid": 200_000, "no-login/free-small": 128_000 },
   engines: [capability("work-account"), capability("api-key", { images: false }), capability("no-login", { images: null }), capability("signed-out", { state: "signed-out", reason: "sign in again" })],
 });
@@ -163,7 +163,7 @@ describe("route_preview text (P1-14)", () => {
 
   it("shows each model's own facts without its name: tools, reasoning, its images, free, verified, and this role's past outcomes", () => {
     const view = world([entry("acct", "known", "vendor-a", "standard"), entry("acct", "plain", "vendor-a", "standard")], {
-      prices: { "acct/known": { basis: "free" } },
+      prices: { "acct/known": { basis: "free", source: "provider-listed" } },
       context: { "acct/known": 1_000_000 },
       facts: { "acct/known": { tools: true, reasoning: true, images: false, verified: true }, "acct/plain": { tools: null, reasoning: false, images: true } },
       outcomes: { "builder:acct/known": { pass: 3, fail: 1 }, "verifier:acct/plain": { pass: 9, fail: 0 } },
@@ -210,7 +210,7 @@ describe("routed decisions for the lead (P1-14)", () => {
     const own = view.pool.entries.find((candidate) => candidate.model === "house-mid")!;
     // The lead (vendor-a) picks its own entry below a cheaper one of vendor-c.
     const economy = world([entry("no-login", "free-small", "vendor-c", "standard"), entry("work-account", "house-mid", "vendor-a", "standard")], {
-      prices: { "no-login/free-small": { basis: "free" } },
+      prices: { "no-login/free-small": { basis: "free", source: "provider-listed" } },
     });
     const refused = decide(economy, { role: role("builder"), requestedBy: { kind: "lead", botId: "lead" }, requesterVendor: "vendor-a", pick: own, brandFree: leadLabel });
     if (refused.ok) throw new Error("expected a refusal");

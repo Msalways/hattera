@@ -17,10 +17,12 @@ first-run onboarding through the fixture-only `?onboarding=1` entry. It uses
 the real renderer and fake-engine server. No provider login, real phone
 pairing, native permissions or user workspace is involved.
 
-Assertions cover profile-save failure and retry, reduced-motion reel playback,
-engine refresh failure without losing inventory, phone skip, welcome completion,
-automatic starter-model selection and a successful first composer message without
-opening the model picker,
+Assertions cover (UI-53: three welcome screens, three coach marks) the name
+field with no email ask, its save failure and retry, the providers screen
+listing only ready providers, welcome completion with the tour asked for ("Show
+me around first"; the tour no longer starts by itself), automatic starter-model
+selection, a "Try this" first task that fills the message box without sending,
+and a successful first composer message without opening the model picker,
 every guided tour step, persistence after reload, Settings replay, skipping
 while Next is saving, closing welcome while its save is pending, and replay on
 legacy installs with a failed-save retry. Screenshots
@@ -56,8 +58,8 @@ What each first-run surface depends on, and how it was checked:
 |---|---|---|
 | Desktop app, own server (full bridge, `remoteClient` present) | The same flow as before, decided without a new request | `src/components/onboarding/WelcomeGate.test.ts`; `HelloBeat`/`EnginesBeat` HTML compared byte for byte with main (no bridge) |
 | Hosted workspace opened inside the desktop app (reduced bridge, no `remoteClient`) | Treated like a browser: the server is asked | `src/components/onboarding/WelcomeGate.test.ts` |
-| Packaged desktop with the organization bridge | An optional "Using Hattera at work?" row on the engines beat; a signed-in Company engine counts as ready | `src/components/onboarding/beats/OrganisationRow.test.ts`, `src/components/onboarding/beats/EnginesBeat.test.ts` (fake bridge) |
-| Browser, admin of a hosted workspace | Greeting (no inputs) and the bot beat only | `src/components/onboarding/WelcomeGate.test.ts`, `src/components/onboarding/beats/HelloBeat.test.ts`, `src/lib/onboarding.test.ts` |
+| Packaged desktop with the organization bridge | An optional "Using Hattera at work?" row behind "See all providers" when nothing is ready (UI-53); a signed-in Company engine is listed as ready | `src/components/onboarding/beats/OrganisationRow.test.ts`, `src/components/onboarding/beats/ProvidersBeat.mounted.test.ts` |
+| Browser, admin of a hosted workspace | Greeting (no inputs) and the bot beat only | `src/components/onboarding/WelcomeGate.test.ts`, `src/components/onboarding/beats/HelloBeat.mounted.test.ts`, `src/lib/onboarding.test.ts` |
 | Browser, hosted member (no admin scope) | No welcome flow; one dismissible note kept in browser storage; no first-conversation spotlights | `src/components/onboarding/WelcomeGate.test.ts`, `src/components/onboarding/FirstConversationTour.test.ts` |
 | Browser, client-scope session on a server that is not hosted | Nothing new: the flow does not open itself (it could not be saved); Settings replay and spotlights as before | `src/components/onboarding/WelcomeGate.test.ts`, `src/lib/onboarding.test.ts` |
 

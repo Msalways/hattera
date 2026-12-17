@@ -26,7 +26,8 @@ export interface NeedsYouRouteDeps {
 export function needsYouFor(auth: RequestAuth, items: readonly NeedsYouItem[], visible: VisibleSet): NeedsYouItem[] {
   if (auth.scopes.includes("admin")) return [...items];
   return items.flatMap((item) => {
-    if (!visible.bot(item.botId)) return [];
+    // A setup item (an engine or a model) is the owner's own setup.
+    if (item.botId === undefined || !visible.bot(item.botId)) return [];
     const where = item.where;
     if (where && (!visible.thread(where.threadId) || (where.roomId !== undefined && !visible.group(where.roomId)))) return [];
     return [needsYouForPeer(item)];

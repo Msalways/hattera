@@ -1,10 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb } from "../scripts/control-hattera.ts";
 import { waitForExit } from "./testing/cleanup.ts";
+import { sealedNodePath } from "./testing/sealed-path.ts";
 
 it("retains empty teams, moves existing bots, and keeps legacy imports additive through restart", async () => {
   const fixture = await launchVerificationServer();
@@ -89,7 +90,7 @@ it("retains empty teams, moves existing bots, and keeps legacy imports additive 
       TEMP: join(dataDir, "tmp"), TMP: join(dataDir, "tmp"), TMPDIR: join(dataDir, "tmp"),
       OMB_LOOPBACK_TRUST: "owner", // test harness opt-in: loopback requests act as the owner
       OMB_PORT: new URL(url).port, OMB_WEBHOOK_PORT: String(Number(new URL(url).port) + 1),
-      PATH: dirname(process.execPath), FAKE_CLAUDE_MODE: "happy",
+      PATH: sealedNodePath(), FAKE_CLAUDE_MODE: "happy",
     });
     const restartFixture = async () => {
       const log = openSync(logPath, "a", 0o600);

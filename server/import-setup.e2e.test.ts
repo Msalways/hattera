@@ -26,7 +26,7 @@ const factory = (agents: unknown[]) => ({
 });
 
 it("a package's roles, skills and folders apply only after one admin confirmation; an old package imports as before", async () => {
-  const fixture = await launchVerificationServer(process.env, undefined, undefined, undefined, undefined, undefined, [], undefined, { routingSpine: true });
+  const fixture = await launchVerificationServer(process.env, undefined, undefined, undefined, undefined, undefined, [], undefined, { routingSpine: true, enforcementAutoCheck: false });
   const base = mkdtempSync(join(tmpdir(), "omb-import-setup-e2e-"));
   const call = async (method: string, path: string, body?: unknown) => {
     const response = await fetch(`${fixture.info.url}${path}`, { method, headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });

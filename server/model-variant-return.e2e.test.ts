@@ -1,10 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { launchVerificationServer } from "../scripts/control-hattera.ts";
 import { waitForExit } from "./testing/cleanup.ts";
+import { sealedNodePath } from "./testing/sealed-path.ts";
 
 it("blocks direct and group turns when an offline engine returns without support for its saved variant", async () => {
   const fixture = await launchVerificationServer();
@@ -50,7 +51,7 @@ it("blocks direct and group turns when an offline engine returns without support
       TEMP: join(dataDir, "tmp"), TMP: join(dataDir, "tmp"), TMPDIR: join(dataDir, "tmp"),
       OMB_LOOPBACK_TRUST: "owner", // test harness opt-in: loopback requests act as the owner
       OMB_PORT: new URL(url).port, OMB_WEBHOOK_PORT: String(Number(new URL(url).port) + 1),
-      PATH: dirname(process.execPath), FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_DUMP: fixture.fixtureDumpPath,
+      PATH: sealedNodePath(), FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_DUMP: fixture.fixtureDumpPath,
     };
     for (const key of ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LANG", "LC_ALL", "TZ"]) {
       if (process.env[key]) env[key] = process.env[key];

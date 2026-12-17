@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ensureDirs } from "../../config.ts";
 import type { ProviderDriver, ProviderInstance } from "../../contracts.ts";
 import { removeTempDir } from "../../testing/cleanup.ts";
+import { useTempDir } from "../../testing/temp-env.ts";
 import type { spawnCli } from "../../procs.ts";
 import { REVIEW_FOLDER_PREFIX, reviewModel } from "../review-call.ts";
 import { runAcpOneShot } from "./background-text.ts";
@@ -30,7 +31,7 @@ describe("ACP permission review (reviewPermission)", () => {
   let instance: ProviderInstance | undefined;
   let scratch: string;
   let temp: string;
-  const savedTmp = process.env.TMPDIR;
+  let restoreTemp: () => void;
 
   const create = async (driver: ProviderDriver<AcpConfig>) => {
     instance = await driver.create({ instanceId: "acp-review-test", displayName: "ACP review", environment: {}, enabled: true, config: { cli: FAKE_CLI, fullAuto: true } });
@@ -44,13 +45,12 @@ describe("ACP permission review (reviewPermission)", () => {
     scratch = mkdtempSync(join(tmpdir(), "omb-acp-review-test-"));
     temp = join(scratch, "tmp");
     mkdirSync(temp);
-    process.env.TMPDIR = temp;
+    restoreTemp = useTempDir(temp);
   });
 
   afterEach(async () => {
     for (const key of ENV_KEYS) delete process.env[key];
-    if (savedTmp === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = savedTmp;
+    restoreTemp();
     await instance?.dispose();
     instance = undefined;
     await removeTempDir(scratch);

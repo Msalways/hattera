@@ -40,6 +40,13 @@ export const SKINS: readonly Skin[] = [
 
 export const DEFAULT_SKIN: SkinId = "hattera";
 
+/** "Match system" (F9): a light skin while the computer is in light mode and
+ * a dark one while it is in dark mode. Hattera's own light workspace by day,
+ * Midnight, the original dark skin, by night. */
+export const SYSTEM_SKINS = { light: "hattera", dark: "midnight" } as const satisfies Record<"light" | "dark", SkinId>;
+/** What the person picked: one skin, or to follow the system's light or dark. */
+export type SkinChoice = SkinId | "system";
+
 const KEY = "omb-skin";
 
 // The input is whatever localStorage handed back — a string this app wrote
@@ -63,14 +70,55 @@ function getStore(): Storage | undefined {
   }
 }
 
+/** The skin in effect now: the one picked, or the system's pick. */
 export function readSkin(): SkinId {
+  return resolveSkin(readSkinChoice());
+}
+
+/** What the person picked, as stored. */
+export function readSkinChoice(): SkinChoice {
   const fallback = typeof window !== "undefined" && window.ogb?.platform ? "midnight" : DEFAULT_SKIN;
   try {
     const stored = getStore()?.getItem(KEY);
-    return isSkinId(stored) ? stored : fallback;
+    return stored === "system" || isSkinId(stored) ? stored : fallback;
   } catch {
     return fallback;
   }
+}
+
+/** Whether the system asks for dark right now (false when it cannot say). */
+function systemPrefersDark(): boolean {
+  try {
+    return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveSkin(choice: SkinChoice, prefersDark: boolean = systemPrefersDark()): SkinId {
+  return choice === "system" ? SYSTEM_SKINS[prefersDark ? "dark" : "light"] : choice;
+}
+
+/** Apply a choice and remember it: a skin, or following the system. */
+export function applySkinChoice(choice: SkinChoice): void {
+  if (choice !== "system") {
+    applySkin(choice);
+    return;
+  }
+  stamp(resolveSkin("system"));
+  remember("system");
+}
+
+/** While the choice is "system", follow the system's light and dark as it
+ * changes (a scheduled dark mode at sunset, say). Returns the unsubscribe. */
+export function followSystemScheme(): () => void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
+  const query = window.matchMedia("(prefers-color-scheme: dark)");
+  const update = () => {
+    if (readSkinChoice() === "system") stamp(resolveSkin("system", query.matches));
+  };
+  query.addEventListener?.("change", update);
+  return () => query.removeEventListener?.("change", update);
 }
 
 /**
@@ -79,12 +127,21 @@ export function readSkin(): SkinId {
  * attribute rather than a class so it can never collide with Tailwind.
  */
 export function applySkin(id: SkinId): void {
-  document.documentElement.dataset.skin = id;
+  stamp(id);
+  remember(id);
+}
+
+function remember(choice: SkinChoice): void {
   try {
-    getStore()?.setItem(KEY, id);
+    getStore()?.setItem(KEY, choice);
   } catch {
     /* quota / private mode — the skin still applies for this session */
   }
+}
+
+/** Put a skin on the document (and the native caption overlay). */
+function stamp(id: SkinId): void {
+  document.documentElement.dataset.skin = id;
   // The one surface CSS cannot reach: on Windows the caption buttons sit in a
   // native overlay the main process paints. Left at the default it stays
   // Midnight-black on a light skin — the "black block in the top-right

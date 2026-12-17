@@ -1,9 +1,14 @@
 import { offersSkillCommand } from "../../shared/skill-command";
 
 export type ComposerSlashCommandId = "goal" | "learn" | "setup";
+/** Commands that act at once instead of starting a message (C13): each runs
+ * an action the app already has elsewhere (New chat, Compact now, the Stop
+ * button, the model picker in Details). */
+export type ComposerSlashActionId = "new" | "compact" | "model" | "stop";
 
 export type ComposerSlashCommand =
   | { kind: "command"; id: ComposerSlashCommandId; label: `/${ComposerSlashCommandId}`; description: string }
+  | { kind: "action"; id: ComposerSlashActionId; label: `/${ComposerSlashActionId}`; description: string; aliases?: readonly string[] }
   /** One of the bot's enabled skills, run for one turn by sending `/name`
    * (shared/skill-command.ts). */
   | { kind: "skill"; id: string; label: `/${string}`; description: string };
@@ -25,7 +30,8 @@ export function skillSlashCommands(skills: readonly SlashSkill[]): ComposerSlash
 /** Whether a row matches what was typed after the slash. */
 export function slashCommandMatches(command: ComposerSlashCommand, query: string): boolean {
   const needle = query.toLowerCase();
-  return !needle || command.id.startsWith(needle) || command.description.toLowerCase().includes(needle);
+  return !needle || command.id.startsWith(needle) || command.description.toLowerCase().includes(needle)
+    || (command.kind === "action" && (command.aliases ?? []).some((alias) => alias.startsWith(needle)));
 }
 
 export interface ComposerSlashTrigger {

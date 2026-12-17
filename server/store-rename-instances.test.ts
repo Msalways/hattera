@@ -10,8 +10,8 @@ const legacy = "company.aaaaaaaaaaaaaaaaaaaaaaaa.anthropic", stable = "company.b
 
 it("moves model choices, native resume cursors and handed-message records to the stable id", () => {
   const store = new Store(() => ({ instanceId: "personal", model: "claude-sonnet-5" }));
-  const bot = store.createBot({ modelSelection: { instanceId: legacy, model: "claude-company" } }, { seedMessages: false });
-  const other = store.createBot({}, { seedMessages: false });
+  const bot = store.createBot({ modelSelection: { instanceId: legacy, model: "claude-company" } });
+  const other = store.createBot({});
   const second = store.createTask(bot.id, "Second")!;
   store.patchTask(bot.id, second.threadId, { modelSelection: { instanceId: legacy, model: "claude-company" } });
   store.setResumeCursor(bot.id, legacy, "native-session-1", bot.threadId);
@@ -32,7 +32,7 @@ it("moves model choices, native resume cursors and handed-message records to the
 
 it("keeps an entry that already exists under the stable id", () => {
   const store = new Store(() => ({ instanceId: "personal", model: "claude-sonnet-5" }));
-  const bot = store.createBot({}, { seedMessages: false });
+  const bot = store.createBot({});
   store.setResumeCursor(bot.id, stable, "newer", bot.threadId);
   store.setResumeCursor(bot.id, legacy, "older", bot.threadId);
   store.renameInstances(new Map([[legacy, stable]]));

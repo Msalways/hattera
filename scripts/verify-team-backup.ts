@@ -43,8 +43,13 @@ export async function verifyTeamBackup(report: (event: unknown) => void = () => 
     assert.deepEqual(await command("messages", "--bot", bot.id, "--limit", "10"), transcript);
     const old = before.bots.find((candidate: { id: string }) => candidate.id === bot.id);
     assert.ok(old.messages.some((message: { role: string; kind: string; text?: string }) => message.role === "bot" && message.kind === "text" && message.text?.includes("hello from fake claude")));
+    // The seeded greeting follows the bot's current name (1729d82a), so the
+    // copy named "Backup probe 2" greets as itself; every other line is
+    // copied word for word.
+    const greeting = (name: string) => `Hi, I'm ${name}. What would you like me to do?`;
     for (const message of old.messages.filter((message: { kind: string }) => message.kind === "text")) {
-      assert.ok(added.messages.some((copy: { text: string; id: string }) => copy.text === message.text && copy.id !== message.id));
+      const text = message.text === greeting(old.name) ? greeting(added.name) : message.text;
+      assert.ok(added.messages.some((copy: { text: string; id: string }) => copy.text === text && copy.id !== message.id));
     }
     await command("messages", "--bot", added.id, "--limit", "10");
     await assert.rejects(post("/api/teams/import?mode=replace", backup), /Replacing your team/);

@@ -4,9 +4,12 @@ import type { SteerQueueReason } from "../../shared/wire";
 import { t } from "@/lib/i18n";
 import { replySnippet } from "@/lib/replies";
 import { splitTranscriptCitations } from "@/lib/citations";
+import { answerWithoutPreamble } from "../../shared/ask-question";
 
+/** A question answered after its run ended waits here as the model's text;
+ * the person reads only what they answered (M13). */
 function queuedMessageLabel(text: string): string {
-  return splitTranscriptCitations(text).citations.length ? replySnippet(text, 500) : text;
+  return splitTranscriptCitations(text).citations.length ? replySnippet(text, 500) : answerWithoutPreamble(text);
 }
 
 export function composerCanSteerQueuedMessages(

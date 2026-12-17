@@ -1,5 +1,5 @@
 // The v2 live frames the server emits today (UI-06): structured tool events
-// (SV-02) and presence (SV-03). Built once by server/runtime.ts, which hands
+// (SV-02), presence (SV-03), turn changes (SV-04) and runs. Built once by server/runtime.ts, which hands
 // it every runtime event its fold accepts, after the `runtime` frame went
 // out; it follows the store's bot and room changes on its own.
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
@@ -7,8 +7,10 @@ import type { Presence } from "../../shared/api/presence.ts";
 import type { RuntimeEvent } from "../../shared/runtime-events.ts";
 import type { ToolEvent } from "../../shared/tool-events.ts";
 import type { V2Frame } from "../../shared/wire.ts";
+import type { Run } from "../routing/runs.ts";
 import type { StoreChange } from "../store.ts";
 import { createPresence, type PresenceBot } from "./presence.ts";
+import { runFrame } from "./runs.ts";
 import { createToolEvents } from "./tool-events.ts";
 
 // What server/runtime.ts uses from server/live, in one place.
@@ -64,6 +66,10 @@ export function createLiveFrames(deps: LiveFrameDeps) {
       toolEvents.handle(event);
       const botId = deps.botFor(event.threadId);
       if (botId) presence.runtimeEvent(botId, event);
+    },
+    /** A run write committed (routing/spine.ts onRunChanged). */
+    runChanged(run: Run): void {
+      deps.broadcast(runFrame(run));
     },
     /** A turn's file changes settled (SV-04). */
     turnChanges(frame: Extract<V2Frame, { kind: "turn.changes" }>): void {

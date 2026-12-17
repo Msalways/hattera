@@ -36,6 +36,7 @@ import { PROVIDER_CREDENTIAL_ENV, stripControlPlaneEnv, WORKSPACE_CREDENTIAL_ENV
 import { openStartupModelCatalog, writeStartupModelCache } from "../../startup-model-catalog.ts";
 import { decodeInjectId } from "../local-inject.ts";
 import { DeviceAuthController, type DeviceSignIn } from "../device-auth.ts";
+import { binaryIdentity } from "../../env-path.ts";
 import { deletePromptSplitReceipt, promptHalves, readPromptSplitReceipt, splitSessionPrompt, writePromptSplitReceipt } from "../prompt-split.ts";
 import type { PromptSplitReceipt } from "../prompt-split.ts";
 import { describeSpawnFailure, execCli, killCliTree, spawnCli } from "../../procs.ts";
@@ -231,6 +232,9 @@ interface AcpSession {
   cwd: string;
   /** the spawn contract — a different one means a fresh process */
   contractKey: string;
+  /** the engine changed while this process ran a turn: it closes when
+   * that turn ends instead of staying pooled (retireSessions) */
+  retireAfterTurn?: boolean;
   /** the establishment inputs (mcpServers) the live native session was built
    *  with. They ride session/new and session/load, not the process argv, and
    *  the harness rotates integration bearer tokens every turn — so a change
@@ -282,6 +286,9 @@ export interface AcpSupport {
   modelVariants?: boolean;
   /** Default CLI binary name if the instance config doesn't override it. */
   defaultCli: string;
+  /** The live catalog reads Hattera's models.dev catalog (ProviderDriver
+   * metadata.readsModelCatalog). */
+  readsModelCatalog?: boolean;
   /** A slow CLI may need longer than the default 8 seconds to report its version. */
   versionProbeTimeoutMs?: number;
   /** Optional live model catalog. A failed lookup keeps the last usable catalog.
@@ -325,8 +332,11 @@ export interface AcpSupport {
    * one this live session does not offer (a retired id saved on an old bot).
    * Receives the session's config snapshot and the instance catalog default;
    * returns an offered model, or null to keep today's strict behaviour. A
-   * replaced, non-empty request is reported to the person as a notice. */
-  fallbackModel?(sessionConfig: unknown, catalogDefault: string): string | null;
+   * replaced, non-empty request is reported to the person as a notice.
+   * `environment` is the one the session's process runs with, so a support
+   * can read what the runtime itself reads (OpenCode's models catalog), and
+   * `cwd` the folder its session works in (for project config). */
+  fallbackModel?(sessionConfig: unknown, catalogDefault: string, environment: Record<string, string | undefined>, cwd: string): string | null;
   /** The environment variable this runtime reads its new-session default
    * model from. Set at spawn to the turn's model so session/new already runs
    * it and the separate model switch is skipped. It is not part of the spawn
@@ -366,6 +376,9 @@ export interface AcpSupport {
     config: AcpConfig,
     instanceId: string,
   ): Promise<{ command: string; args?: string[]; env?: Record<string, string | undefined> }>;
+  /** A folder every turn runs in, over the conversation's own (an owner's
+   * own agent set to one folder). Undefined: the conversation's folder. */
+  fixedCwd?(config: AcpConfig): string | undefined;
   /** Snapshot override for agents whose binary has no conventional --version. */
   snapshot?(
     env: Record<string, string | undefined>,
@@ -608,6 +621,29 @@ function sanitizeAcpToolMessage(message: any): unknown {
   return sanitizeToolLogValue(message, { nodes: 512, text: TOOL_LOG_TEXT_LIMIT });
 }
 
+/** The environment an ACP agent process starts with: this server's, the
+ * instance's own, and the augmented PATH, without any credential the driver
+ * does not name. */
+export function acpChildEnv(environment: Record<string, string>, credentialEnv: readonly string[] = []): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    ...environment,
+    PATH: augmentedPath(),
+  };
+  const allowedCredentials = new Set(credentialEnv);
+  // two lists, one rule: foreign PROVIDER keys must not flip a CLI's
+  // billing off its own login, and WORKSPACE credentials (boat token,
+  // voice key, …) are the harness's secrets: riding along in
+  // `...process.env` is not a grant. A driver keeps only what its
+  // credentialEnv allowlist names.
+  for (const key of [...PROVIDER_CREDENTIAL_ENV, ...WORKSPACE_CREDENTIAL_ENV]) {
+    if (!allowedCredentials.has(key)) delete env[key];
+  }
+  // The operator's own secrets are outside any driver's allowlist.
+  stripControlPlaneEnv(env);
+  return env;
+}
+
 function decodeAcpConfig(defaultCli: string) {
   return (raw: unknown): AcpConfig => {
     const o = (raw ?? {}) as Record<string, unknown>;
@@ -700,6 +736,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       displayName: support.displayName,
       supportsMultipleInstances: true,
       access: support.access ?? "subscription",
+      ...(support.readsModelCatalog ? { readsModelCatalog: true } : {}),
     },
     install: support.install,
     models: support.models,
@@ -709,22 +746,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
     async create(input: DriverCreateInput<AcpConfig>): Promise<ProviderInstance> {
       const { instanceId, config } = input;
       const childEnv = (activeConfig = config) => {
-        const env: Record<string, string | undefined> = {
-          ...process.env,
-          ...input.environment,
-          PATH: augmentedPath(),
-        };
-        const allowedCredentials = new Set(support.credentialEnv ?? []);
-        // two lists, one rule: foreign PROVIDER keys must not flip a CLI's
-        // billing off its own login, and WORKSPACE credentials (boat token,
-        // voice key, …) are the harness's secrets — riding along in
-        // `...process.env` is not a grant. A driver keeps only what its
-        // credentialEnv allowlist names.
-        for (const key of [...PROVIDER_CREDENTIAL_ENV, ...WORKSPACE_CREDENTIAL_ENV]) {
-          if (!allowedCredentials.has(key)) delete env[key];
-        }
-        // The operator's own secrets are outside any driver's allowlist.
-        stripControlPlaneEnv(env);
+        const env = acpChildEnv(input.environment, support.credentialEnv);
         support.transformEnv?.(env, activeConfig, instanceId, input.environment);
         return env;
       };
@@ -1084,7 +1106,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           });
         }
         emit({ ...base(threadId, current.turnId), type: "turn.completed", ok: finalOk, stopReason: finalStopReason, cost: null });
-        if (session.child.exitCode === null && !session.closing && !session.dead) {
+        if (session.retireAfterTurn && !session.closing && sessions.get(session.poolKey) === session) {
+          closeSession(session.poolKey, "engine changed");
+        } else if (session.child.exitCode === null && !session.closing && !session.dead) {
           armIdle(session.poolKey);
         } else if (session.dead && sessions.get(session.poolKey) === session) {
           // a dead session is never pooled; the next turn respawns
@@ -1662,7 +1686,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           throw new Error("local computer control requires interactive provider approvals");
         }
         const turnId = newId();
-        const cwd = turn.cwd ?? turnConfig.workspace ?? homedir();
+        const cwd = support.fixedCwd?.(turnConfig) ?? turn.cwd ?? turnConfig.workspace ?? homedir();
         const env = childEnv(turnConfig);
         if (
           support.requireAuthenticationBeforeSpawn
@@ -1729,7 +1753,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         // turn gets the same process whatever the mode: an approval change
         // is one RPC, not a cold start.
         const contractKey = JSON.stringify([
-          launch.command, launch.args ?? [], spawnArgs, cwd,
+          // the binary's identity too: an update that replaces it at the same
+          // path must not leave a pooled process running the old one
+          launch.command, binaryIdentity(launch.command), launch.args ?? [], spawnArgs, cwd,
           support.sessionScopedApproval ? null : turnConfig.fullAuto === true, envFingerprint,
           support.spawnFingerprint?.(spawnEnv, turnConfig) ?? null,
           turn.toolScope ?? null,
@@ -2086,7 +2112,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 // process started earlier may not list it yet: never replace it.
                 if (support.fallbackModel && offered.length && !skipSubscriptionAuthForLocalInject(turn.model)
                     && !staleProcess && (!wanted || !offered.includes(wanted))) {
-                  const fallback = support.fallbackModel(session.sessionConfigResult, models.default);
+                  const fallback = support.fallbackModel(session.sessionConfigResult, models.default, spawnEnv, cwd);
                   if (fallback && fallback !== wanted && offered.includes(fallback)) {
                     const notice = wanted ? `${wanted}\n${fallback}` : null;
                     if (notice && session.fallbackNotice !== notice) {
@@ -2438,7 +2464,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           throw new Error(support.loginNote);
         }
         const run = async (cwd: string): Promise<string> => {
-          const model = review ? reviewModel(models) : "";
+          // A memory one-shot runs the model the caller names (K-04), set on
+          // the session as a turn's is; none named, the engine's own default.
+          const model = review ? reviewModel(models) : options.model ?? "";
           const turn = { threadId: `${review ? "review" : "memory-text"}-${newId()}`, text: prompt, approvalMode: "ask", cwd, ...(model ? { model } : {}) } as SendTurnInput;
           support.applyTurnEnv?.(env, { fullAuto: false, cwd, sessionKey: turn.threadId, mcpServers: [] });
           const launch = support.resolveCommand ? await support.resolveCommand(env, turnConfig, instanceId) : { command: turnConfig.cli };
@@ -2452,7 +2480,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             env: spawnEnv,
             cwd,
             prompt,
-            defaultModel: models.default,
+            defaultModel: model || models.default,
             pickAuthMethod: (methods) => support.pickAuthMethod(methods, spawnEnv),
             authRequired: support.authFailure === "fail-request" ? "if-requested" : support.authFailure === "fail",
             loginNote: support.loginNote,
@@ -2514,6 +2542,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           capabilities: {
             sessionModelSwitch: "unsupported",
             ...(support.login ? { login: support.login } : {}),
+            // An ACP agent runs its own file and shell tools.
+            builtInTools: true,
             agentsMcp: true,
         customMcp: true,
             computerMcp: true,
@@ -2528,6 +2558,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             // turn, which safely overrides a legacy instance fullAuto value.
             // Direct adapter calls that omit it still fail closed in sendTurn.
             localComputerMcp: true,
+            // generateMemoryText runs the model the caller names (K-04).
+            ...(support.backgroundText === false ? {} : { oneShot: "any-model" as const }),
           },
           sendTurn,
           interruptTurn: async (key) => active.get(key)?.interrupt(),
@@ -2556,6 +2588,13 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             listeners.add(listener);
             return () => listeners.delete(listener);
           },
+        },
+        retireSessions: () => {
+          for (const [key, session] of sessions) {
+            if (session.closing || session.dead) continue;
+            if (session.current) session.retireAfterTurn = true;
+            else closeSession(key, "engine changed");
+          }
         },
         dispose: async () => {
           await deviceSignIn?.dispose();

@@ -15,6 +15,7 @@ import { DATA_DIR } from "../server/config.ts";
 import { appendMessage, closeMessageDb } from "../server/message-db.ts";
 import type { Message } from "../server/store.ts";
 import { appendUsage, flushUsageLedger, type UsageRow } from "../server/usage-ledger.ts";
+import { buildDurabilityFixture, DURABILITY_WINDOW, EXPECTED_DURABILITY } from "../server/testing/durability-report-fixture.ts";
 import { buildReportFixture, EXPECTED_ROOM_TURNS, expectedReport, LEAD_BOT, ROOM_WINDOW, WINDOW, type ReportFixture } from "../server/testing/routing-report-fixture.ts";
 import { failedTurnTool } from "../shared/failed-turn.ts";
 import { MeasureRoutingError, measureRouting, renderMarkdown, runCli } from "./measure-routing.ts";
@@ -353,5 +354,46 @@ describe("measure-routing on a data folder with a hattera.db", () => {
   it("refuses a window bound it cannot read, and a window that ends before it starts", () => {
     expect(runCli([folder, "--since", "last week"])).toMatchObject({ code: 2, stderr: expect.stringContaining("--since takes a date") });
     expect(runCli([folder, "--since", "2026-11-10", "--until", "2026-11-01"])).toMatchObject({ code: 2, stderr: expect.stringContaining("--since is after --until") });
+  });
+});
+
+// P2-25: restarts and workspaces, from a data folder whose hattera.db has
+// rows in every phase 2 table the report reads.
+describe("measure-routing on a hattera.db with phase 2 records", () => {
+  let folder: string;
+
+  beforeAll(() => {
+    folder = mkdtempSync(join(tmpdir(), "measure-routing-p2-"));
+    buildDurabilityFixture(folder);
+    writeFileSync(join(folder, "bots.json"), JSON.stringify([{ id: "lead-bot", name: "Lead", chiefOfStaff: true }]));
+  });
+
+  it("reports the durability figures over the window given", () => {
+    expect(measureRouting({ dataDir: folder, since: DURABILITY_WINDOW.since, until: DURABILITY_WINDOW.until }).routing?.durability).toEqual(EXPECTED_DURABILITY);
+  });
+
+  it("prints them from the command line, with what they cannot see, and writes no em dash", () => {
+    const before = snapshot(folder);
+    const cli = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", SCRIPT, folder, "--since", "2026-12-01", "--until", String(DURABILITY_WINDOW.until)], { encoding: "utf8" });
+    expect(cli.status, cli.stderr).toBe(0);
+    const section = cli.stdout.slice(cli.stdout.indexOf("## R9. Restarts and workspaces (phase 2)"));
+    for (const line of [
+      "- Runs interrupted: 3 (crash 1, upgrade 1, workspace_missing 1); cut runs handed back once: 1; the lead told of 2, 1 delivered",
+      "- Orphan engine processes found at boot: 2 reaped, 1 already gone",
+      "- Timers fired: 6; late (more than 1 min after due): 3; how late: median 30 min, p90 120 min, longest 120 min",
+      "- Outbox rows: 6; delivered 4 (3 on the first try); retried 2 (4 failed tries); not delivered yet 2",
+      "- Lease waits: 4; granted 2, left the line 1, still waiting 1; waited: median 30 min, p90 40 min, longest 40 min",
+      "- Workspaces made: 10; now merged 2, kept dirty 1, kept for another reason 1, removed 2, failed 2, open 2",
+      "- Cascade stops: 2, naming 4 runs stopped; runs cancelled through their parent: 3",
+      "- run_checks commands: 7; passed 4 (57.1%)",
+      "| run_resume | 2 | 1 | 30 min |",
+      "| lease_expiry | 1 | 0 |  |",
+      "| builder | 3 | 2 | 66.7% |",
+      "| (no role) | 2 | 1 | 50.0% |",
+      "- A chat's own worktree has no run and takes no lease: its writes never show as lease waits.",
+    ]) expect(section).toContain(line);
+    expect(section).not.toContain("written before these tables existed");
+    expect(cli.stdout).not.toContain("\u2014");
+    expect(snapshot(folder)).toEqual(before);
   });
 });

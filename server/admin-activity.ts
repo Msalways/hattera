@@ -1,6 +1,8 @@
 // The admin activity log: who changed what on this server — settings,
 // people, sessions, webhooks, MCP servers, engines, bots, budgets and bot
 // visibility — written beside the decision log and kept as long.
+// Terminal tab sessions are listed too: when one opened and closed, where,
+// and byte counts, never what it printed or what was typed.
 //
 // One file per UTC month under <data>/admin-activity/YYYY-MM.ndjson, 0600,
 // pruned by the decision log's retention window (decision-log.ts
@@ -24,7 +26,7 @@ import { actorLabel, boundRetentionDays, pruneMonthFiles, type DecisionActor, ty
 import { redactSecrets } from "./redact.ts";
 import { csvCell, monthKey } from "./usage-ledger.ts";
 
-export const ADMIN_ACTIVITY_CATEGORIES = ["config", "people", "session", "webhook", "mcp", "engine", "bot", "budget", "visibility"] as const;
+export const ADMIN_ACTIVITY_CATEGORIES = ["config", "people", "session", "webhook", "mcp", "engine", "bot", "budget", "visibility", "terminal"] as const;
 export type AdminActivityCategory = typeof ADMIN_ACTIVITY_CATEGORIES[number];
 
 /** Who acted: as on a decision row, plus the command line. */

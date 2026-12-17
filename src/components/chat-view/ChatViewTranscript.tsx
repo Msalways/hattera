@@ -1,4 +1,4 @@
-import { Fragment, useCallback } from "react";
+import { Fragment, useCallback, useMemo, type ReactNode } from "react";
 import { WorkingDots } from "@/components/WorkingIndicator";
 import { TurnPresence } from "../TurnPresence";
 import { LiveTurn } from "../LiveTurn";
@@ -7,9 +7,15 @@ import { ThoughtSlot } from "../ThoughtBlock";
 import { localDay } from "@/lib/transcript-derivations";
 import { MessagesList } from "./MessagesList";
 import { EmptyChat } from "./TranscriptRows";
+import { useFirstTasksDone } from "./FirstTasks";
 import { ChatRowsContext } from "./rows";
 import { OpenChangedFileProvider, OpenSavedFileProvider, ToolEventsProvider } from "../ToolEvents";
 import { useThreadToolEvents } from "@/state/resources";
+import { useOpenThreadChanges } from "@/state/changes";
+import { useWorkMode } from "@/lib/work-mode";
+import { turnSummaryAnchors } from "@/lib/turn-summary";
+import { TurnChanges } from "../changes/TurnChanges";
+import { CodeRefContext, resolveCodeRef, type CodeRefTarget } from "@/lib/code-refs";
 import type { ChatViewController } from "./useChatViewController";
 
 export function renderChatViewTranscript(s: ChatViewController) {
@@ -22,11 +28,34 @@ export function renderChatViewTranscript(s: ChatViewController) {
   } = s;
   // Typed tool events (SV-02) turn this thread's tool rows into event lines (UI-13).
   const toolEvents = useThreadToolEvents(bot.threadId);
+  // the first message ends the first tasks (UI-53)
+  useFirstTasksDone(bot, messages.length > 0);
   // A saved file's card opens the right panel's Library tab on that file
   // (UI-18); an edit line's View opens the Changes tab on it (SV-04).
   const threadId = bot.threadId;
   const openSavedFile = useCallback((path: string) => dispatch({ type: "focusPanelFile", tab: "library", threadId, path }), [dispatch, threadId]);
   const openChangedFile = useCallback((path: string) => dispatch({ type: "focusPanelFile", tab: "changes", threadId, path }), [dispatch, threadId]);
+  // Changes in this turn (UI-15): a summary row after the last message on
+  // screen of each kept turn of this thread.
+  const changes = useOpenThreadChanges();
+  const workMode = useWorkMode();
+  const kept = changes?.state.status === "ready" && changes.state.changes.tracked ? changes.state.changes.turns : null;
+  const reloadChanges = changes?.reload;
+  const turnSummaries = useMemo(() => {
+    const out = new Map<string, ReactNode>();
+    if (!kept || !reloadChanges) return out;
+    for (const [messageId, turn] of turnSummaryAnchors(windowedMessages, kept)) {
+      out.set(messageId, <TurnChanges key={turn.turnId} turn={turn} botId={bot.id} threadId={threadId} mode={workMode} reload={reloadChanges} />);
+    }
+    return out;
+  }, [kept, reloadChanges, windowedMessages, bot.id, threadId, workMode]);
+  // UI-42: a reply's "total.ts line 14" opens Changes at that line, for a
+  // file this chat changed, in Code mode where the Changes tab is.
+  const changedPaths = useMemo(() => (kept ? [...new Set(kept.flatMap((turn) => turn.files.map((file) => file.path)))] : []), [kept]);
+  const codeRefs = useMemo<CodeRefTarget | null>(() => (workMode === "code" && changedPaths.length > 0 ? {
+    resolve: (path) => resolveCodeRef(path, changedPaths),
+    open: (path, line) => dispatch({ type: "focusPanelFile", tab: "changes", threadId, path, ...(line !== undefined ? { line } : {}) }),
+  } : null), [workMode, changedPaths, dispatch, threadId]);
   return (
     <div
       ref={scrollRef}
@@ -40,7 +69,7 @@ export function renderChatViewTranscript(s: ChatViewController) {
         ref={transcriptRef}
         onFocusCapture={focusAcrossRegroup.onFocusCapture}
         onBlurCapture={focusAcrossRegroup.onBlurCapture}
-        className="glass-scroller-content flex w-full flex-col gap-3"
+        className="glass-scroller-content mx-auto flex w-full max-w-chat flex-col gap-3"
         style={{ paddingBottom: composerDock.pad }}
         role="log"
         // off: a polite log re-reads every tick and chip while the bot
@@ -62,6 +91,7 @@ export function renderChatViewTranscript(s: ChatViewController) {
           <ToolEventsProvider events={toolEvents}>
           <OpenSavedFileProvider value={openSavedFile}>
           <OpenChangedFileProvider value={openChangedFile}>
+          <CodeRefContext.Provider value={codeRefs}>
           <MessagesList
             messages={windowedMessages}
             transcript={messages}
@@ -83,7 +113,9 @@ export function renderChatViewTranscript(s: ChatViewController) {
             onSubmitEdit={submitEdit}
             onRegenerate={regenerate}
             onReply={selectReply}
+            turnSummaries={turnSummaries}
           />
+          </CodeRefContext.Provider>
           </OpenChangedFileProvider>
           </OpenSavedFileProvider>
           </ToolEventsProvider>

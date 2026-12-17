@@ -129,12 +129,12 @@ describe("SidebarNewChatPanel", () => {
     expect(props.onNewGroup).toHaveBeenCalledOnce();
   });
 
-  it("opens the bot's one conversation, its main thread, in simple mode", () => {
+  it("starts a new conversation with the bot in simple mode too (SB1), never reopening an old one", () => {
     fixture.showThreads = false;
     const { input } = open();
-    expect(container!.querySelector("[aria-label$='. Open']")).not.toBeNull();
+    expect(container!.querySelector("[aria-label$='. New chat']")).not.toBeNull();
     key(input, "Enter");
-    expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "switchTask", botId: "scout", threadId: "latest" });
+    expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "newTask", botId: "scout" });
   });
 
   it("has a close button for when it covers the whole window", () => {

@@ -51,6 +51,12 @@ COPY cloudflare/control-plane/package.json ./cloudflare/control-plane/package.js
 # it, and .dockerignore keeps .git out — so copy it in before install or the
 # whole build dies on MODULE_NOT_FOUND.
 COPY scripts/install-git-hooks.mjs ./scripts/install-git-hooks.mjs
+# node-pty (the desktop Terminal tab) has no Linux prebuild, so install
+# compiles it with node-gyp. The image never opens a terminal (it is off on a
+# hosted workspace) and never stages pty, so the tools stay in this stage.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends python3 make g++ \
+  && rm -rf /var/lib/apt/lists/*
 RUN pnpm install --frozen-lockfile
 COPY . .
 # The Cloud home runs these as root, so nobody else may write them.

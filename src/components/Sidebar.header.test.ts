@@ -66,11 +66,11 @@ describe("sidebar header", () => {
     },
   );
 
-  it.each(["comfortable", "compact"] as const)("keeps only add in Simple mode at %s density", (density) => {
+  it.each(["comfortable", "compact"] as const)("keeps add and the fold toggle (SB6) in Simple mode at %s density", (density) => {
     fixture.advanced = false;
     fixture.density = density;
     const html = render();
-    expect(html).not.toContain('aria-label="Collapse sidebar to avatars"');
+    expect(html).toContain('aria-label="Collapse sidebar to avatars"');
     expect(html).not.toContain('aria-label="Active Threads"');
     expect(html).toContain('aria-label="New or share"');
   });
@@ -128,7 +128,7 @@ describe("sidebar top row", () => {
     expect(switcher).toBeGreaterThan(spacer);
     expect(buttons).toBeGreaterThan(switcher);
     // Simple keeps only "+", so the switcher sits right beside it.
-    expect(row.slice(buttons).match(/<button/g)).toHaveLength(advanced ? 3 : 1);
+    expect(row.slice(buttons).match(/<button/g)).toHaveLength(advanced ? 3 : 2);
     // 16px in on the left like the lights; 8px on the right, so the last
     // button sits near the sidebar's edge. `relative` anchors the switcher's
     // error note to the row; without it the note drops to the sidebar's foot.
@@ -158,14 +158,11 @@ describe("sidebar top row", () => {
     expect(row).toContain('<span class="min-w-0 truncate @max-[96px]/sidebar-top:hidden">Servers</span>');
     expect(row).toContain("focus-visible:outline-2");
     expect(html).toContain('title="New or share"');
-    if (advanced) {
-      expect(row).toContain('title="Collapse to avatars"');
-      expect(row).toContain('aria-label="Collapse sidebar to avatars"');
-      expect(row).toContain('title="Active Threads"');
-    } else {
-      expect(html).not.toContain('title="Collapse to avatars"');
-      expect(html).not.toContain('title="Active Threads"');
-    }
+    // The fold toggle shows in both modes (SB6); Active Threads is Advanced.
+    expect(row).toContain('title="Collapse to avatars"');
+    expect(row).toContain('aria-label="Collapse sidebar to avatars"');
+    if (advanced) expect(row).toContain('title="Active Threads"');
+    else expect(html).not.toContain('title="Active Threads"');
     // No second, full-width switcher row beneath the header.
     expect(html.match(/Switch server:/g)).toHaveLength(1);
   });

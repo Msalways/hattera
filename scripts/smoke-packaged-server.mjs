@@ -91,6 +91,8 @@ const fixtureEnv = {
   // This disposable loopback fixture exercises packaged workers as an owner.
   // Self-hosted authentication is checked separately by rebrand-container.mjs.
   OMB_LOOPBACK_TRUST: "owner",
+  // The smoke never reaches models.dev: the bundled catalog is enough.
+  OMB_DISABLE_MODEL_CATALOG_FETCH: "1",
   // Not a genuine key: enough to make the server look for its enterprise
   // layer and say whether it found one (checked below), never enough to
   // unlock anything.

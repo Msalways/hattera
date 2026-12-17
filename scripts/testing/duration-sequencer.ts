@@ -8,7 +8,7 @@ import { BaseSequencer, type TestSpecification } from "vitest/node";
 // landed in one slice with the fourth slowest, and that slice ran about eight
 // minutes longer than any other. This balances the slices by recorded seconds
 // instead: slowest file first, each to the shard with the least time so far.
-// Every file still runs exactly once, and `--shard=n/4` run locally picks the
+// Every file still runs exactly once, and `--shard=n/8` run locally picks the
 // same files as CI shard n.
 // scripts/testing/update-shard-weights.mjs refreshes the seconds from CI.
 export const SHARD_WEIGHTS_FILE = "scripts/testing/vitest-shard-weights.json";
@@ -64,7 +64,7 @@ export function planShards(keys: readonly string[], weights: ShardWeights, count
 
 export class DurationSequencer extends BaseSequencer {
   override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
-    const { root, shard } = this.ctx.config;
+    const { root, shard, related } = this.ctx.config;
     if (!shard) return files;
     const weights = loadShardWeights(root);
     const keys = files.map((spec) => weightKey(root, spec.moduleId) ?? spec.moduleId);
@@ -75,11 +75,16 @@ export class DurationSequencer extends BaseSequencer {
     // shards fall back toward equal file counts: annotate, but run the tests.
     const listed = Object.keys(weights).length;
     const found = keys.filter((key) => Object.hasOwn(weights, key)).length;
+    // A stacked PR's `vitest related` run (scripts/testing/vitest-related.mjs)
+    // hands over only the files related to its change, so most weighted
+    // files are rightly absent and the path-key check below cannot apply.
+    const subset = related !== undefined && related !== null;
     this.ctx.logger.log(
-      `duration-sequencer: shard ${shard.index}/${shard.count} runs ${mine.length} of ${files.length} files, ` +
+      `duration-sequencer: shard ${shard.index}/${shard.count} runs ${mine.length} of ${files.length} ` +
+      `${subset ? "files related to this change" : "files"}, ` +
       `~${Math.round(loads[shard.index - 1])}s recorded; ${found} of ${listed} weighted files found`,
     );
-    if (process.env.GITHUB_ACTIONS === "true" && found < listed * 0.9) {
+    if (process.env.GITHUB_ACTIONS === "true" && !subset && found < listed * 0.9) {
       this.ctx.logger.log(
         `::warning title=duration-sequencer::Only ${found} of ${listed} weighted test files were found, so shards fall ` +
         `back to about equal file counts. Check ${SHARD_WEIGHTS_FILE} against the test file paths.`,

@@ -4,15 +4,17 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
+import { isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
 
 import { ATTACHMENTS_DIR } from "../../attachments.ts";
 import { cloudHomeConfigured } from "../../cloud-home.ts";
 import { DATA_DIR, OPENCODE_PROVIDER_ENV } from "../../config.ts";
 import { hostedWorkspaceConfigured } from "../../enterprise.ts";
 import { decodeInjectId, hostApiKey, localHost, mergeLocalInject } from "../local-inject.ts";
-import { ModelCatalogStore } from "../../model-catalog/catalog.ts";
 import { createAcpDriver, offeredModels, type AccountErrorCode, type AcpSupport } from "./core.ts";
+import { opencodeConfigDir, openCodeConfigs, parseJsonc, readText } from "./opencode-config.ts";
+import { hatteraModelsDevCatalog, openCodeListedPrices, openCodeOwnerPrices, resetOpenCodeListedPrices, type OpenCodeListedPrice } from "./opencode-listed-prices.ts";
+import { modelPriceOf, type ModelPrice } from "../../../shared/routing.ts";
 import type { ModelCatalog, ProviderErrorCode } from "../../contracts.ts";
 import { titleCaseModelId } from "../../contracts.ts";
 import { execCli, killCliTree, spawnCli } from "../../procs.ts";
@@ -21,12 +23,37 @@ import { execCli, killCliTree, spawnCli } from "../../procs.ts";
  * exactly what broke bots when Zen retired `x-preview-f-free`. */
 const NO_MODELS: ModelCatalog = { default: "", options: [] };
 
-/** Zen prices from `models --verbose` (V1): cost 0 means free. V2 prints no
- * metadata, so an id ending in `-free` is the fallback signal. */
-const freeModels = new Set<string>();
-const paidModels = new Set<string>();
-/** Zen's per-million-token prices for paid models, when V1 printed them. */
-const paidPrices = new Map<string, { input: number; output: number }>();
+/** Prices from `models --verbose` (V1), per model: input and output in US
+ * dollars per million tokens (both 0 is free), and `asOf`, when Hattera
+ * read them. OpenCode prints no date, so the read time dates them: a free
+ * price expires FREE_PRICE_MAX_AGE_MS after the last read, like any other
+ * dated price, unless a later refresh reads it again. V2 prints no metadata:
+ * its models' prices come from OpenCode's own catalog file
+ * (opencode-listed-prices.ts), and are unknown when that file does not list
+ * them. Nothing is read from ids. */
+const verbosePrices = new Map<string, { input: number; output: number; asOf: number }>();
+
+/** A model's price as `models --verbose` last printed it. */
+function verbosePrice(id: string): ModelPrice | undefined {
+  const cost = verbosePrices.get(id);
+  if (!cost) return undefined;
+  const { input, output, asOf } = cost;
+  return input === 0 && output === 0
+    ? { basis: "free", source: "provider-listed", asOf }
+    : { basis: "metered", usdPerMTok: { input, output }, source: "provider-listed", asOf };
+}
+
+/** OpenCode's own listing of a model's price: the fresher of its V1
+ * `models --verbose` record and its catalog data (`listed`), the verbose
+ * record on a tie. Undefined when neither lists it. */
+function openCodePrice(id: string, listed: OpenCodeListedPrice): ModelPrice | undefined {
+  const verbose = verbosePrice(id);
+  const catalog = listed(id);
+  if (!verbose || !catalog) return verbose ?? catalog;
+  return datedAt(catalog) > datedAt(verbose) ? catalog : verbose;
+}
+
+const datedAt = (price: ModelPrice) => (price.basis !== "unknown" && price.asOf !== undefined ? price.asOf : -Infinity);
 
 // OpenCode's first ACP session can take over a minute on a 0.1 CPU host.
 const DISCOVERY_TIMEOUT_MS = 180_000;
@@ -66,28 +93,51 @@ function localModelRecord(record: Record<string, unknown>): boolean {
   }
 }
 
-/** Whether a model costs nothing to run: Zen's own price when `models
- * --verbose` reported one, else the `-free` suffix Zen gives free models. */
+/** Whether OpenCode itself listed the model as costing nothing: Zen's own
+ * zero price in `models --verbose`, read within FREE_PRICE_MAX_AGE_MS. A
+ * model it listed as neither free nor paid is not free here: its price is
+ * unknown, whatever its id says. */
 export function isFreeOpenCodeModel(id: string): boolean {
-  if (freeModels.has(id)) return true;
-  if (paidModels.has(id)) return false;
-  return /(?:^|[-_/])free$/iu.test(id);
+  return modelPriceOf(verbosePrice(id)).basis === "free";
+}
+
+/** Whether a model is free: the owner's own price in their OpenCode config
+ * (`owner`) when they set one, else as OpenCode lists it, from either
+ * listing: its V1 `models --verbose` record, or its catalog file (`listed`),
+ * whose free price expires with the file's age (modelPriceOf). */
+function freeCheck(listed: OpenCodeListedPrice, owner: OpenCodeListedPrice = () => undefined): (id: string) => boolean {
+  return (id) => {
+    const own = owner(id);
+    if (own) return own.basis === "free";
+    return modelPriceOf(openCodePrice(id, listed)).basis === "free";
+  };
+}
+
+/** A model OpenCode listed free among `offered`, OpenCode's own pick
+ * (`current`) first; undefined when none is known free. */
+function freeOpenCodeModel(offered: readonly string[], current: string | null | undefined, isFree: (id: string) => boolean): string | undefined {
+  // OpenCode 2 still advertises exo-free, but its prompt endpoint rejects it
+  // as deprecated. Prefer the free model verified through the current ACP route.
+  if (current && current !== "opencode/exo-free" && offered.includes(current) && isFree(current)) return current;
+  const free = offered.filter((id) => id !== "opencode/exo-free" && isFree(id));
+  return free.find((id) => id === "opencode/space-bunny-free")
+    ?? free.find((id) => id.startsWith("opencode/"))
+    ?? free[0];
 }
 
 /** The model OpenMaus runs when nobody chose one, or when the chosen one is
  * gone. OpenCode's own pick (`current`) wins when it is free. Otherwise a
  * free model does: OpenCode 2 with a key picks a paid model on its own, and
- * a silent switch to per-token billing is not ours to make. Only an
- * all-paid catalog (the person's own providers) falls back to OpenCode's
- * pick. */
-export function preferredOpenCodeModel(offered: readonly string[], current?: string | null): string {
-  // OpenCode 2 still advertises exo-free, but its prompt endpoint rejects it
-  // as deprecated. Prefer the free model verified through the current ACP route.
-  if (current && current !== "opencode/exo-free" && offered.includes(current) && isFreeOpenCodeModel(current)) return current;
-  const free = offered.filter((id) => id !== "opencode/exo-free" && isFreeOpenCodeModel(id));
-  return free.find((id) => id === "opencode/space-bunny-free")
-    ?? free.find((id) => id.startsWith("opencode/"))
-    ?? free[0]
+ * a silent switch to per-token billing is not ours to make. Free means
+ * OpenCode listed it free (`isFree`: its V1 listing by default; discovery
+ * and turns add its catalog file). A catalog with no model known free (all
+ * paid, or no price listed at all) falls back to OpenCode's pick. */
+export function preferredOpenCodeModel(
+  offered: readonly string[],
+  current?: string | null,
+  isFree: (id: string) => boolean = isFreeOpenCodeModel,
+): string {
+  return freeOpenCodeModel(offered, current, isFree)
     ?? (current && offered.includes(current) ? current : offered[0] ?? "");
 }
 
@@ -183,41 +233,46 @@ function parseOpenCodeModels(stdout: string): ParsedModels {
   return { options, free, paid, prices };
 }
 
-function rememberPrices(parsed: Pick<ParsedModels, "free" | "paid" | "prices">) {
-  for (const id of parsed.free) {
-    freeModels.add(id);
-    paidModels.delete(id);
-    paidPrices.delete(id);
-  }
+/** Keep what `models --verbose` printed, dated `asOf` (when it was read). */
+function rememberPrices(parsed: Pick<ParsedModels, "free" | "paid" | "prices">, asOf: number) {
+  for (const id of parsed.free) verbosePrices.set(id, { input: 0, output: 0, asOf });
   for (const id of parsed.paid) {
-    paidModels.add(id);
-    freeModels.delete(id);
     const price = parsed.prices.get(id);
-    if (price) paidPrices.set(id, price);
-    else paidPrices.delete(id);
+    if (price) verbosePrices.set(id, { ...price, asOf });
   }
 }
 
-/** What each model costs, as far as OpenCode said (isFreeOpenCodeModel): free,
- * or metered with Zen's price when V1 printed one. A model it said nothing
- * about carries no price. */
-function withPrices(options: ModelCatalog["options"]): ModelCatalog["options"] {
+/** What each model costs: the owner's own price in their OpenCode config
+ * (`owner`, source `owner`) when they set one; else as OpenCode listed it
+ * (provider-listed): its V1 `models --verbose` record (free, or metered with
+ * Zen's price when it printed one), else its catalog data (`listed`, dated;
+ * a free price already too old to count is left off). A model nothing says
+ * anything about carries no price, so its price is unknown. */
+function withPrices(
+  options: ModelCatalog["options"],
+  listed: OpenCodeListedPrice = () => undefined,
+  owner: OpenCodeListedPrice = () => undefined,
+): ModelCatalog["options"] {
   return options.map((option) => {
-    if (isFreeOpenCodeModel(option.id)) return { ...option, price: { basis: "free" as const } };
-    if (!paidModels.has(option.id)) return option;
-    const usdPerMTok = paidPrices.get(option.id);
-    return { ...option, price: { basis: "metered" as const, ...(usdPerMTok ? { usdPerMTok } : {}) } };
+    const own = owner(option.id);
+    if (own) return { ...option, price: own };
+    const price = openCodePrice(option.id, listed);
+    return price && modelPriceOf(price).basis !== "unknown" ? { ...option, price } : option;
   });
 }
 
 /** The `models --verbose` inventory as a catalog (V1). Discovery prefers the
  * ACP session's own list and uses this only for metadata; it remains the
  * catalog when the ACP probe cannot answer. */
-export function parseOpenCodeModelsOutput(stdout: string): ModelCatalog | null {
+export function parseOpenCodeModelsOutput(stdout: string, owner: OpenCodeListedPrice = () => undefined): ModelCatalog | null {
   const parsed = parseOpenCodeModels(stdout);
   if (!parsed.options.length) return null;
-  rememberPrices(parsed);
-  return { default: preferredOpenCodeModel(parsed.options.map((option) => option.id)), options: withPrices(parsed.options) };
+  // Read now: the time dates these prices, as OpenCode prints none.
+  rememberPrices(parsed, Date.now());
+  return {
+    default: preferredOpenCodeModel(parsed.options.map((option) => option.id), null, freeCheck(() => undefined, owner)),
+    options: withPrices(parsed.options, () => undefined, owner),
+  };
 }
 
 /** The catalog OpenCode itself offers a session, from the `model` select in
@@ -423,17 +478,23 @@ export async function discoverOpenCodeModels(
 ): Promise<ModelCatalog> {
   let live: ReturnType<typeof catalogFromOpenCodeSession> = null;
   let timedOut = false;
+  const folder = await discoveryDirectory();
   try {
-    live = catalogFromOpenCodeSession(await probeOpenCodeSession(cli, environment));
+    live = catalogFromOpenCodeSession(await probeOpenCodeSession(cli, environment, folder));
   } catch (error) {
     timedOut = (error as { timedOut?: boolean } | null)?.timedOut === true;
   }
+  // The owner's own prices, from the configs OpenCode read for this session.
+  const owner = openCodeOwnerPrices(environment, folder, environment.OPENCODE_DISABLE_PROJECT_CONFIG !== "1");
+  // The ACP list has no prices: OpenCode's catalog file and Hattera's
+  // models.dev catalog, read again on every refresh, say them.
+  const listed = live ? openCodeListedPrices(environment) : () => undefined;
   let catalog: ModelCatalog | null = live && {
-    default: preferredOpenCodeModel(live.options.map((option) => option.id), live.current),
-    options: withPrices(live.options),
+    default: preferredOpenCodeModel(live.options.map((option) => option.id), live.current, freeCheck(listed, owner)),
+    options: withPrices(live.options, listed, owner),
   };
   if (!catalog && !timedOut) {
-    try { catalog = parseOpenCodeModelsOutput(await runOpenCodeModelsVerbose(cli, environment)); } catch { /* reported below */ }
+    try { catalog = parseOpenCodeModelsOutput(await runOpenCodeModelsVerbose(cli, environment), owner); } catch { /* reported below */ }
   }
   // No answer is a failed probe, said as such (P1-19): the driver keeps the
   // instance's last usable list and shows why it could not refresh it. The
@@ -448,9 +509,8 @@ export async function discoverOpenCodeModels(
 
 export function resetOpenCodeModelCache() {
   discoveryFolder = null;
-  freeModels.clear();
-  paidModels.clear();
-  paidPrices.clear();
+  resetOpenCodeListedPrices();
+  verbosePrices.clear();
 }
 
 /** Compatibility export for older tests/imports while the product migrates
@@ -498,11 +558,6 @@ function withholdProviderKeysWhenManaged(
   for (const key of OPENCODE_PROVIDER_ENV) {
     if (!Object.hasOwn(instanceEnvironment, key)) delete env[key];
   }
-}
-
-function opencodeConfigDir(env: Record<string, string | undefined>): string {
-  const home = env.HOME || env.USERPROFILE || homedir();
-  return join(env.XDG_CONFIG_HOME || join(home, ".config"), "opencode");
 }
 
 /** Upsert an openai-compatible provider so OpenCode can select host/model. */
@@ -589,10 +644,8 @@ function storedAuthPaths(env: Record<string, string | undefined>): string[] {
 
 /** The key variables OpenCode reads for a provider (models.dev's `env`),
  * from the catalog Hattera ships or has cached. Never fetched here. */
-let modelsDev: ModelCatalogStore | null = null;
 function providerKeyEnv(provider: string): readonly string[] {
-  modelsDev ??= new ModelCatalogStore({ dataDir: DATA_DIR, fetchDisabled: true });
-  return modelsDev.get().providers[provider]?.env ?? [];
+  return hatteraModelsDevCatalog().providers[provider]?.env ?? [];
 }
 
 /** A config `apiKey` OpenCode can use: a literal, or `{env:NAME}` with NAME set. */
@@ -634,10 +687,13 @@ export function openCodeCredentials(
   return (provider) => found.has(provider) || keyEnv(provider).some((name) => Boolean(env[name]?.trim()));
 }
 
-/** Each model's sign-in need (ModelAuth): a free model, or one on this
- * machine, needs none; any other needs its provider's credential, which the
- * environment has (`present`) or not (`missing`). The provider is the part of
- * OpenCode's `providerID/modelID` before the first slash. */
+/** Each model's sign-in fact (ModelAuth), from evidence only: Hattera's own
+ * check finds a credential for the model's provider where OpenCode looks
+ * (`present`, probed). OpenCode's catalog does not say which models need
+ * one, and its price says nothing about sign-in, so every other model is
+ * `unknown` until a run shows otherwise (server/routing/model-auth.ts). The
+ * provider is the part of OpenCode's `providerID/modelID` before the first
+ * slash. */
 export function openCodeModelAuth(
   options: ModelCatalog["options"],
   env: Record<string, string | undefined>,
@@ -645,9 +701,10 @@ export function openCodeModelAuth(
 ): ModelCatalog["options"] {
   const has = openCodeCredentials(env, keyEnv);
   return options.map((option) => {
-    if (option.price?.basis === "free" || option.custom || decodeInjectId(option.id)) return { ...option, auth: "none" as const };
     const separator = option.id.indexOf("/");
-    return { ...option, auth: separator > 0 && has(option.id.slice(0, separator)) ? "present" as const : "missing" as const };
+    return { ...option, auth: separator > 0 && has(option.id.slice(0, separator))
+      ? { value: "present" as const, source: "probed" as const }
+      : { value: "unknown" as const, source: "unknown" as const } };
   });
 }
 
@@ -689,43 +746,6 @@ export function openCodeOwnedDirectories(botId?: string, cwd?: string): string[]
   return cwd ? directories.filter((directory) => !withinFolder(cwd, directory)) : directories;
 }
 
-/** JSON with comments and trailing commas, as OpenCode reads its config. */
-function parseJsonc(text: string): unknown {
-  let plain = "";
-  let inString = false;
-  for (let index = 0; index < text.length; index += 1) {
-    const character = text[index]!;
-    if (inString) {
-      plain += character;
-      if (character === "\\") plain += text[++index] ?? "";
-      else if (character === '"') inString = false;
-    } else if (character === '"') {
-      inString = true;
-      plain += character;
-    } else if (character === "/" && text[index + 1] === "/") {
-      while (index < text.length && text[index] !== "\n") index += 1;
-      plain += "\n";
-    } else if (character === "/" && text[index + 1] === "*") {
-      index += 2;
-      while (index < text.length && !(text[index] === "*" && text[index + 1] === "/")) index += 1;
-      index += 1;
-    } else plain += character;
-  }
-  try {
-    return JSON.parse(plain.replace(/,(\s*[}\]])/gu, "$1"));
-  } catch {
-    return undefined;
-  }
-}
-
-function readText(path: string): string | undefined {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return undefined;
-  }
-}
-
 /** The folder rule the person's own OpenCode config ends with, when it is a
  * single action ("deny", "ask" or "allow") rather than a folder map.
  * OPENCODE_PERMISSION is merged over the config and an object replaces a
@@ -740,41 +760,15 @@ export function configuredOpenCodeFolderAction(
   projectConfig: boolean,
 ): string | undefined {
   let rule: unknown;
-  const apply = (raw: string | undefined) => {
-    if (!raw) return;
-    const config = parseJsonc(raw) as { permission?: unknown } | undefined;
-    const permission = config && typeof config === "object" ? config.permission : undefined;
-    if (!permission || typeof permission !== "object" || Array.isArray(permission)) return;
+  for (const config of openCodeConfigs(env, cwd, projectConfig)) {
+    const permission = config && typeof config === "object" ? (config as { permission?: unknown }).permission : undefined;
+    if (!permission || typeof permission !== "object" || Array.isArray(permission)) continue;
     const value = (permission as Record<string, unknown>).external_directory;
     if (typeof value === "string") rule = value;
     else if (value && typeof value === "object" && !Array.isArray(value)) {
       rule = rule && typeof rule === "object" ? { ...rule as object, ...value } : value;
     }
-  };
-  const global = opencodeConfigDir(env);
-  for (const name of ["config.json", "opencode.json", "opencode.jsonc"]) apply(readText(join(global, name)));
-  if (env.OPENCODE_CONFIG) apply(readText(env.OPENCODE_CONFIG));
-  const projectFolders: string[] = [];
-  if (projectConfig) {
-    // Up to the git root, or the top of the disk outside git.
-    for (let folder = resolvePath(cwd); ; folder = dirname(folder)) {
-      projectFolders.push(folder);
-      if (existsSync(join(folder, ".git")) || dirname(folder) === folder) break;
-    }
-    for (const folder of [...projectFolders].reverse()) {
-      for (const name of ["opencode.json", "opencode.jsonc"]) apply(readText(join(folder, name)));
-    }
   }
-  const home = env.HOME || env.USERPROFILE || homedir();
-  const configFolders = [
-    ...projectFolders.map((folder) => join(folder, ".opencode")),
-    join(home, ".opencode"),
-    ...(env.OPENCODE_CONFIG_DIR ? [env.OPENCODE_CONFIG_DIR] : []),
-  ];
-  for (const folder of configFolders) {
-    for (const name of ["opencode.json", "opencode.jsonc"]) apply(readText(join(folder, name)));
-  }
-  apply(env.OPENCODE_CONFIG_CONTENT);
   return typeof rule === "string" ? rule : undefined;
 }
 
@@ -874,6 +868,8 @@ const support = (loadCatalog: OpenCodeCatalogLoader): AcpSupport => ({
   displayName: "OpenCode",
   models: NO_MODELS,
   defaultCli: "opencode",
+  // Its prices come from the fresher of OpenCode's file and Hattera's copy.
+  readsModelCatalog: true,
   versionProbeTimeoutMs: 30_000,
   nativeSource: "opencode.acp",
   loginNote: "OpenCode returned no models. Refresh its model list in Settings.",
@@ -890,12 +886,19 @@ const support = (loadCatalog: OpenCodeCatalogLoader): AcpSupport => ({
   spawnArgs: () => ["acp"],
   credentialEnv: ["OPENCODE_API_KEY", ...OPENCODE_PROVIDER_ENV],
   selectModel: { configId: "model" },
-  // A retired id (x-preview-f-free, the Ox Alpha preview) or none at all:
-  // the catalog default when this session offers it, else the session's own.
-  fallbackModel: (sessionConfig, catalogDefault) => {
+  // A retired id (x-preview-f-free, the Ox Alpha preview) or none at all: a
+  // model free now (the owner's own price in the OpenCode config this
+  // session reads, else as OpenCode lists it in its catalog file as this
+  // process reads it), else the catalog default when this session offers it, else the
+  // session's own. The catalog default may be older than the prices.
+  fallbackModel: (sessionConfig, catalogDefault, environment, cwd) => {
     const offered = offeredModels(sessionConfig, "model");
+    const current = catalogFromOpenCodeSession(sessionConfig)?.current;
+    const owner = openCodeOwnerPrices(environment, cwd, environment.OPENCODE_DISABLE_PROJECT_CONFIG !== "1");
+    const free = freeOpenCodeModel(offered, current, freeCheck(openCodeListedPrices(environment), owner));
+    if (free) return free;
     if (catalogDefault && offered.includes(catalogDefault)) return catalogDefault;
-    return preferredOpenCodeModel(offered, catalogFromOpenCodeSession(sessionConfig)?.current) || null;
+    return preferredOpenCodeModel(offered, current) || null;
   },
   modelVariants: true,
   resolveTurnModel: (model, env) => model ? ensureOpenCodeInjectModel(model, env) : model,
@@ -929,8 +932,8 @@ const support = (loadCatalog: OpenCodeCatalogLoader): AcpSupport => ({
   login: "none",
   classifyError: classifyOpenCodeError,
   describeAccountError: describeOpenCodeAccountError,
-  // Each model says whether it needs a key this environment lacks: the
-  // engine is ready for its free models even when its paid ones are not.
+  // Each model carries its own sign-in fact: the engine stays ready, and a
+  // run that fails on sign-in blocks only its own model.
   resolveModels: async (environment, config) => {
     const catalog = await mergeLocalInject(await loadCatalog(environment, config.cli), environment);
     return { ...catalog, options: openCodeModelAuth(catalog.options, environment) };

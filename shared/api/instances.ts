@@ -3,6 +3,7 @@
 // client's own type in src/state/store.tsx; it lives here with its route now.
 import { z } from "zod";
 import type { ProviderAccountForm } from "../provider-account-setup.ts";
+import type { CustomProviderInput, CustomProviderSettings, CustomProviderTestResult } from "../custom-provider.ts";
 import type { ProviderIcon } from "../provider-icon.ts";
 import type { CatalogState, DetectionReport } from "../routing.ts";
 import type { ModelVariantOption } from "../runtime-events.ts";
@@ -31,6 +32,9 @@ export interface InstanceInfo {
   /** Public setup defaults only; credentials are write-only. */
   accountSetup?: { region?: string; model?: string; url?: string; form?: ProviderAccountForm };
   accountProfile?: { canAdd: boolean; isolated: boolean; removable: boolean };
+  /** A provider the owner added (Add provider): its settings for editing,
+   * every secret shown only as stored or not. */
+  customProvider?: CustomProviderSettings;
   instanceId: string;
   driverKind: string;
   displayName: string;
@@ -78,6 +82,8 @@ export interface InstanceInfo {
     images?: boolean;
     effortLevels?: readonly EffortLevel[];
     modelVariants?: boolean;
+    /** a saved model the engine no longer lists still runs as saved */
+    runsUnlistedModels?: boolean;
     /** the engine keeps a live session and takes a message mid-turn */
     queueing?: boolean;
     localComputerMcp?: boolean;
@@ -122,6 +128,24 @@ const instanceInfo: z.ZodType<InstanceInfo> = z.object({
   models: z.object({ default: z.string(), options: z.array(modelOption) }),
 });
 
+const savedProvider = z.object({ instanceId: z.string(), instances: z.array(instanceInfo) });
+const testResult: z.ZodType<CustomProviderTestResult> = z.union([
+  z.object({ ok: z.literal(true), kind: z.enum(["chat-completions", "messages"]), models: z.array(z.string()), insecure: z.boolean() }),
+  z.object({ ok: z.literal(true), kind: z.literal("acp"), agent: z.object({ name: z.string().nullable(), version: z.string().nullable() }),
+    protocolVersion: z.number().nullable(), authMethods: z.array(z.string()) }),
+  z.object({ ok: z.literal(false), error: z.string(), status: z.number().optional() }),
+]);
+
 export const instanceRoutes = {
   list: route()("GET", "/api/instances", z.object({ instances: z.array(instanceInfo) })),
+  /** Run Hattera's own copy of this engine's CLI ("app") or the owner's ("own"). */
+  chooseCopy: route<{ copy: "app" | "own" }>()("POST", "/api/instances/:instanceId/engine-copy", z.object({ instances: z.array(instanceInfo) })),
+  /** Settings, Engines, Add provider: the owner's own provider. */
+  createCustomProvider: route<CustomProviderInput>()("POST", "/api/custom-providers", savedProvider),
+  updateCustomProvider: route<CustomProviderInput>()("PATCH", "/api/custom-providers/:instanceId", savedProvider),
+  removeCustomProvider: route()("DELETE", "/api/custom-providers/:instanceId", z.object({ instances: z.array(instanceInfo) })),
+  /** An instance's own icon: a preset, an uploaded image, or none. */
+  setIcon: route<{ icon: ProviderIcon | null }>()("PATCH", "/api/instances/:instanceId/icon", z.object({ instances: z.array(instanceInfo) })),
+  /** Test connection (API kinds) or Test launch (own CLI agent); saves nothing. */
+  testCustomProvider: route<{ provider: CustomProviderInput; instanceId?: string }>()("POST", "/api/custom-providers/test", z.object({ result: testResult })),
 } as const;

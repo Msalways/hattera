@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createElement, type ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -157,12 +158,40 @@ describe("header name", () => {
     fixture.advanced = true;
   });
 
-  it("centres the bot in the header's middle column, with the controls in the last", () => {
+  // F10: the header's layout is the component's, not a skin's. Midnight used
+  // to centre the bot as a framed pill in a three-column grid while Hattera
+  // overrode it to a left-aligned row; now every skin gets the one row.
+  it("puts the bot on the left and the controls on the right, in every skin", () => {
     const markup = renderToStaticMarkup(createElement(ChatView, { bot }));
-    const row = markup.match(/data-chathead-row="true" class="([^"]*)"/)?.[1] ?? "";
-    expect(row).toContain("@min-[30rem]/chathead:grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(max-content,1fr)]");
-    expect(markup).toMatch(/data-chathead-identity="true" class="[^"]*@min-\[30rem\]\/chathead:col-start-2[^"]*justify-self-center/);
-    expect(markup).toMatch(/data-chathead-controls="true" class="[^"]*@min-\[30rem\]\/chathead:col-start-3/);
+    const row = (markup.match(/data-chathead-row="true" class="([^"]*)"/)?.[1] ?? "").split(" ");
+    expect(row).toEqual(expect.arrayContaining(["flex", "items-center"]));
+    expect(row.some((name) => /grid|col-start|justify-self/.test(name))).toBe(false);
+    const identity = (markup.match(/data-chathead-identity="true" class="([^"]*)"/)?.[1] ?? "").split(" ");
+    expect(identity).toEqual(expect.arrayContaining(["min-w-0", "flex-1"]));
+    expect(identity.some((name) => /justify-self|col-start/.test(name))).toBe(false);
+    const pill = markup.match(/data-chathead-pill="true" class="([^"]*)"/)?.[1] ?? "";
+    expect(pill).not.toMatch(/\bborder\b|\bbg-control/);
+  });
+});
+
+describe("reading column (M15)", () => {
+  // On a wide window the bubbles ran to the window's right edge while the
+  // message box stopped short of it. Both now share one centred column.
+  it("centres the transcript and the message box in the same column", () => {
+    const markup = renderToStaticMarkup(createElement(ChatView, { bot: { ...bot, busy: false } }));
+    const log = markup.match(/<div class="([^"]*)"[^>]*role="log"/)?.[1].split(" ") ?? [];
+    expect(log).toEqual(expect.arrayContaining(["mx-auto", "w-full", "max-w-chat"]));
+    const dock = markup.slice(markup.indexOf('role="log"'));
+    // the dock's column adds back the 1.25rem gutters its rows pad themselves with
+    // (a flex column too, so the run card can give way to a long draft)
+    expect(dock).toMatch(/class="mx-auto [^"]*\bw-full max-w-\[calc\(var\(--container-chat\)\+2\.5rem\)\][^"]*"[^>]*>[\s\S]*data-composer-row/);
+  });
+
+  it("declares the column once, as a theme size every skin shares", () => {
+    const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+    const theme = css.slice(css.indexOf("@theme {"), css.indexOf("}", css.indexOf("--container-chat")));
+    expect(theme).toMatch(/--container-chat: 50rem;/);
+    expect(css).not.toMatch(/\[data-tour="composer"\][^{]*\{[^}]*max-width/);
   });
 });
 
@@ -448,20 +477,20 @@ describe("thread control placement", () => {
     expect(markup).not.toMatch(/class="[^"]*chat-text[^"\n]*bg-bubble-user/);
   });
 
-  it("wraps the header into a name line and a chip line when the column is narrow", () => {
-    // On a phone, or with a panel beside the chat, the header's chip group
-    // cannot shrink: the name truncated to nothing and the rename pencil
-    // landed under the export button. Below 30rem the header wraps instead.
-    // The query lives on the container's child row: a container query never
-    // matches the container element itself. (Approach from #1289.)
+  it("keeps the header one row at every width: the name truncates, the controls never wrap", () => {
+    // F11: below 30rem (a tablet with the sidebar open, or a panel beside
+    // the chat) the header used to wrap the panel button and More onto a
+    // second line under the name. The header holds only the bot and two
+    // buttons (UI-12), so the name takes what is left and truncates.
     const markup = renderToStaticMarkup(createElement(ChatView, { bot: { ...bot, busy: false } }));
     expect(markup).toContain("@container/chathead");
-    const row = /data-chathead-row="[^"]*" class="([^"]*)"/.exec(markup)!;
-    expect(row[1].split(" ")).toContain("@max-[30rem]/chathead:flex-wrap");
+    const header = markup.slice(markup.indexOf("data-hattera-chat-header"), markup.indexOf('role="log"'));
+    expect(header).not.toMatch(/flex-wrap|basis-full/);
     const identity = /data-chathead-identity="[^"]*" class="([^"]*)"/.exec(markup)!;
-    expect(identity[1].split(" ")).toEqual(expect.arrayContaining(["min-w-0", "@max-[30rem]/chathead:basis-full"]));
+    expect(identity[1].split(" ")).toEqual(expect.arrayContaining(["min-w-0", "flex-1"]));
     const controls = /data-chathead-controls="[^"]*" class="([^"]*)"/.exec(markup)!;
-    expect(controls[1].split(" ")).toEqual(expect.arrayContaining(["shrink-0", "@max-[30rem]/chathead:ml-auto", "@max-[30rem]/chathead:flex-wrap"]));
+    expect(controls[1].split(" ")).toContain("shrink-0");
+    expect(header).toMatch(/class="[^"]*\btruncate\b[^"]*"[^>]*>Pepper</);
   });
 
   // UI-12: the header holds the bot's face, name and badge, the panel

@@ -63,7 +63,9 @@ describe("readServerFrame", () => {
       { kind: "tool.event", botId: "bot", threadId: "thread", event: { id: "tu-2", status: "failed", startedAt: 1, type: "command", command: "pnpm test", exitCode: 1, tail: "1 failed", failureLines: ["FAIL cart"] } },
       { kind: "turn.changes", threadId: "thread", turnId: "turn", files: [{ path: "a.ts", status: "changed", added: 1, removed: 0, binary: false, undoable: true }] },
       { kind: "needs_you.changed", itemId: "i", botId: "bot", open: true },
-      { kind: "run.changed", runId: "r", status: "running" },
+      // A setup notice names an engine or model, not a bot.
+      { kind: "needs_you.changed", itemId: "setup", open: false },
+      { kind: "run.changed", runId: "r", threadId: "t", botId: "b", status: "waiting", waitKind: "quota", resultReady: false },
       { kind: "thread.changed", threadId: "thread" },
       { kind: "card.changed", threadId: "thread", messageId: "m", open: false },
       { kind: "health.changed", component: "spine", status: "degraded" },
@@ -77,7 +79,8 @@ describe("readServerFrame", () => {
       { kind: "presence.changed", presence: { ...presence, state: "busy" } },
       { kind: "tool.event", botId: "bot", threadId: "thread", event: { ...edit, added: "1" } },
       { kind: "tool.event", botId: "bot", threadId: "thread", event: { ...edit, type: "patch" } },
-      { kind: "run.changed", runId: "r", status: "maybe" },
+      { kind: "run.changed", runId: "r", status: "maybe", resultReady: false },
+      { kind: "run.changed", runId: "r", status: "waiting", waitKind: "forever", resultReady: false },
     ])("drops a $kind frame that breaks its shape", (frame) => {
       const report = vi.fn();
       expect(readServerFrame(frame, report)).toBeNull();

@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 
@@ -16,6 +16,7 @@ import { waitForExit } from "./testing/cleanup.ts";
 import { hostTimeout } from "./testing/host-timeout.ts";
 import { openSse } from "./testing/sse.ts";
 import { withoutTurnClock } from "./testing/turn-clock-text.ts";
+import { sealedNodePath } from "./testing/sealed-path.ts";
 
 const count = (text: string, needle: string) => text.split(needle).length - 1;
 const jsonl = (path: string) => existsSync(path)
@@ -1356,7 +1357,7 @@ it.skipIf(process.platform === "win32")("gives a delegated return today's fresh 
   await f.api(`/api/bots/${f.chief.id}`, { cwd: project }, "PATCH");
   const hold = join(f.dataDir, "git.hold");
   const held = join(f.dataDir, "git.held");
-  await f.restart(() => {}, "SIGTERM", { PATH: [holdingGit(f.dataDir, hold, held), dirname(process.execPath)].join(delimiter) });
+  await f.restart(() => {}, "SIGTERM", { PATH: [holdingGit(f.dataDir, hold, held), sealedNodePath()].join(delimiter) });
   await warmUp(f);
   f.plan[f.lead.id] = { reply: "SETUP_SOUL_RESULT", gateFile: f.gate("lead") };
   f.plan[f.chief.id] = { turns: [{}, f.delegate("build", [f.lead], "Build the export"), { reply: "Reviewed" }] };

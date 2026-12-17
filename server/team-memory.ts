@@ -120,6 +120,11 @@ export class TeamMemory {
     return (this.data.sections[key] ??= []);
   }
 
+  /** The sections that hold entries, as stored. Reads only. */
+  sections(): string[] {
+    return Object.keys(this.data.sections).filter((key) => this.data.sections[key].length > 0);
+  }
+
   /** Every entry in the section, proposals included, oldest first. */
   list(section: string | null | undefined): TeamMemoryEntry[] {
     return this.entries(section).map((entry) => ({ ...entry, aliases: [...entry.aliases], source: { ...entry.source } }));

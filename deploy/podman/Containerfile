@@ -37,5 +37,6 @@ ENV HOME=/data \
     OMB_WEBHOOK_PORT=8800 \
     NODE_ENV=production
 USER maus
-# Self-hosted serve keeps sign-in and prints the initial pairing code.
-CMD ["node", "dist-server/hattera.js", "serve", "--no-open"]
+# Self-hosted serve keeps sign-in. While no owner device is paired, the server
+# writes a one-time setup code to its log; serve prints no code of its own.
+CMD ["node", "dist-server/hattera.js", "serve", "--no-open", "--no-pair"]

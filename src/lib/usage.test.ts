@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { botUsage, cachedInput, cachedUsageNote, headlineTokens, tokensColumnLabel, contextChip, contextDetail, contextShare, costCaption, formatTaskTokens, formatTokens, formatUsageTokens, formatUsd, uncachedInput, lastTurnDetail, sumUsage, usageChip, usageDetail } from "./usage";
+import { windowPercentText, botUsage, cachedInput, cachedUsageNote, headlineTokens, tokensColumnLabel, contextChip, contextDetail, contextShare, costCaption, formatTaskTokens, formatTokens, formatUsageTokens, formatUsd, uncachedInput, lastTurnDetail, sumUsage, usageChip, usageDetail } from "./usage";
 
 describe("usage formatting", () => {
   it("does not treat a cached subtotal as a complete cache split", () => {
@@ -183,6 +183,15 @@ describe("usage formatting", () => {
     expect(contextShare({ ...base, context: { tokens: 40_000, window: 200_000 } })).toMatchObject({ percent: 20, tone: "quiet" });
     expect(contextChip({ ...base, context: { tokens: 142_000, window: 272_000 } })).toBe("ctx 52%");
     expect(contextChip({ ...base, context: { tokens: 142_000 } })).toBe("ctx 142k");
+    // SV-07: the audit's meter read "0%" after two turns on the fake engine,
+    // whose 12-token reading rounds to nothing in a 200k window. Something
+    // in the context never reads as nothing.
+    expect(contextShare({ ...base, context: { tokens: 12, window: 200_000 } })).toMatchObject({ percent: 0, percentText: "<1" });
+    expect(contextChip({ ...base, context: { tokens: 12, window: 200_000 } })).toBe("ctx <1%");
+    expect(contextDetail({ ...base, context: { tokens: 12, window: 200_000 } })).toBe("Context 12 (<1% of 200k)");
+    expect(windowPercentText(124_000, 200_000)).toBe("62");
+    expect(windowPercentText(500, 200_000)).toBe("<1");
+    expect(windowPercentText(0, 200_000)).toBe("0");
     expect(contextDetail({ ...base, context: { tokens: 142_000, window: 272_000 } })).toBe("Context 142k (52% of 272k)");
     expect(contextDetail({ ...base, context: { tokens: 142_000 } })).toBe("Context 142k");
   });

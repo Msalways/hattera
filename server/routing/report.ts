@@ -1,6 +1,8 @@
 // The routing report (P1-25): what the routing spine did over a window, from
 // hattera.db's runs, route decisions, quota observations and room thread
-// kinds plus the usage ledger; room turn prompt size is milestone M1b-C. One computation for both readers: GET /api/routing/report reads
+// kinds plus the usage ledger; room turn prompt size is milestone M1b-C, and
+// phase 2's durability and workspace figures are durability-report.ts
+// (P2-25). One computation for both readers: GET /api/routing/report reads
 // the live database, and scripts/measure-routing.ts reads a copy of a data
 // folder. The baseline's shared maths (turn and token shares, the lead's
 // stable prompt bytes, weeks) live here too, so the before and after
@@ -19,6 +21,7 @@ import {
   type ReportBytes, type ReportOutcome, type ReportOverride, type ReportPremiumRun, type ReportPrefixReuse, type ReportRoleTier, type ReportRoomTurns,
   type ReportSelection, type ReportSuccess, type ReportWindow, type RoomThreadKind, type RoutingReportResponse, type ShareFigures,
 } from "../../shared/routing.ts";
+import { computeDurability, readDurabilityRecords, type DurabilityRecords } from "./durability-report.ts";
 import { LEAD_ROLE, createRoleStore } from "./roles.ts";
 import { toDecision, type DecisionRow, type RouteDecision } from "./route-decisions.ts";
 import { toRun, type Run, type RunRow } from "./runs.ts";
@@ -129,6 +132,8 @@ export interface HdbRecords {
   /** Each room thread's kind as room_threads records it. A thread with no
    * row is an overview (migration 0009). */
   threadKinds: Map<string, RoomThreadKind>;
+  /** Phase 2's durability and workspace records (P2-25). */
+  durability: DurabilityRecords;
 }
 
 /** Reads only: nothing here writes, and the role store's writer is refused. */
@@ -167,6 +172,7 @@ export function readHdbRecords(db: DatabaseSync, context: { chiefBotIds: readonl
     botRoles,
     leadBots: roles.get(LEAD_ROLE, context)?.bots ?? [],
     threadKinds,
+    durability: readDurabilityRecords(db),
   };
 }
 
@@ -420,5 +426,6 @@ export function computeRoutingReport(records: HdbRecords, usage: readonly UsageR
       byRole: [...firstTriesByRole].sort(([a], [b]) => byRoleName(a, b)).map(([roleId, roleRuns]) => ({ roleId, ...success(roleRuns) })),
     },
     roomTurns: roomTurnPromptSize(rows, runsById, records.threadKinds),
+    durability: computeDurability(records.durability, records.runs, window),
   };
 }

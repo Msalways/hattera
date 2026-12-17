@@ -6,11 +6,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { selectCiScope, selectPushScope, versionOnlyPackageJson } from "./ci-scope.mjs";
+import { selectCiScope, selectPushScope, selectVitestScope, serverClosure, versionOnlyPackageJson } from "./ci-scope.mjs";
 
 const script = fileURLToPath(new URL("./ci-scope.mjs", import.meta.url));
 const ALL_OS = JSON.stringify(["macos-latest", "ubuntu-latest", "windows-latest"]);
 const PR_OS = JSON.stringify(["ubuntu-latest", "windows-latest"]);
+const outputs = (runtime: boolean, os: string, scope = "full", related: string[] = [], macos = true) =>
+  `runtime=${runtime}\nvitest_os=${os}\nvitest_scope=${scope}\nvitest_related=${JSON.stringify(related)}\nmacos=${macos}\n`;
 const temporaryDirectories: string[] = [];
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
@@ -44,7 +46,7 @@ function run(directory: string, event: string, payload: unknown) {
   });
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr).toBe(0);
-  return { output: readFileSync(outputPath, "utf8"), stderr: result.stderr };
+  return { output: readFileSync(outputPath, "utf8"), stderr: result.stderr, stdout: result.stdout };
 }
 
 describe("CI path scope", () => {
@@ -86,7 +88,7 @@ describe("CI scope CLI", () => {
     const { output, stderr } = run(directory, "pull_request", {
       pull_request: { base: { sha: base }, head: { sha: git("rev-parse", "HEAD") } },
     });
-    expect(output).toBe(`runtime=false\nvitest_os=${PR_OS}\n`);
+    expect(output).toBe(outputs(false, PR_OS));
     expect(stderr).toBe("");
   });
 
@@ -102,7 +104,7 @@ describe("CI scope CLI", () => {
     const { output, stderr } = run(directory, "pull_request", {
       pull_request: { base: { sha: base }, head: { sha: git("rev-parse", "HEAD") } },
     });
-    expect(output).toBe(`runtime=false\nvitest_os=${PR_OS}\n`);
+    expect(output).toBe(outputs(false, PR_OS));
     expect(stderr).toBe("");
   });
 
@@ -115,7 +117,7 @@ describe("CI scope CLI", () => {
     const { output, stderr } = run(directory, "pull_request", {
       pull_request: { base: { sha: base }, head: { sha: git("rev-parse", "HEAD") } },
     });
-    expect(output).toBe(`runtime=true\nvitest_os=${PR_OS}\n`);
+    expect(output).toBe(outputs(true, PR_OS));
     expect(stderr).toBe("");
   });
 
@@ -127,7 +129,7 @@ describe("CI scope CLI", () => {
     const { output } = run(directory, "pull_request", {
       pull_request: { base: { sha: base }, head: { sha: git("rev-parse", "HEAD") } },
     });
-    expect(output).toBe(`runtime=true\nvitest_os=${PR_OS}\n`);
+    expect(output).toBe(outputs(true, PR_OS));
   });
 
   it.each(["missing", "invalid", "unavailable", "empty"])("falls back loudly for a %s diff", (kind) => {
@@ -136,13 +138,156 @@ describe("CI scope CLI", () => {
       pull_request: { base: { sha: base }, head: { sha: kind === "invalid" ? "--help" : kind === "unavailable" ? "f".repeat(40) : base } },
     };
     const { output, stderr } = run(directory, "pull_request", payload);
-    expect(output).toBe(`runtime=true\nvitest_os=${ALL_OS}\n`);
+    expect(output).toBe(outputs(true, ALL_OS));
     expect(stderr).toContain("using all checks");
   });
 
   it.each(["merge_group", "workflow_dispatch"])("runs everything for %s", (event) => {
     const { directory } = fixture();
-    expect(run(directory, event, {}).output).toBe(`runtime=true\nvitest_os=${ALL_OS}\n`);
+    expect(run(directory, event, {}).output).toBe(outputs(true, ALL_OS));
+  });
+});
+
+describe("stacked PR vitest selection", () => {
+  const SPAWNERS = ["server/room.e2e.test.ts", "server/testing/harness.ts"];
+  const options = (overrides: Partial<Parameters<typeof selectVitestScope>[1]> = {}) => ({
+    stacked: true,
+    exists: () => true,
+    serverFiles: () => new Set(["server/index.ts", "server/routes.ts", "src/lib/citations.ts"]),
+    spawners: () => [...SPAWNERS, "server/index.ts"],
+    ...overrides,
+  });
+
+  it("runs the full suite for a pull request into main", () => {
+    expect(selectVitestScope(["src/App.tsx"], options({ stacked: false }))).toMatchObject({ scope: "full", related: [] });
+  });
+
+  it("runs only the related tests for a stacked renderer change, docs aside", () => {
+    expect(selectVitestScope(["src/App.tsx", "src/locales/en.json", "docs/guide.md", "README.md"], options()))
+      .toEqual({ scope: "changed", related: ["src/App.tsx", "src/locales/en.json"], reason: "a stacked pull request" });
+  });
+
+  it.each([
+    "package.json", "companion/package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".nvmrc",
+    "vite.config.ts", "evals/vitest.config.ts", "tsconfig.json", "tsconfig.server.build.json",
+    "server/testing/setup.ts", "server/testing/fake-claude-cli.ts", "scripts/testing/duration-sequencer.ts",
+    "scripts/testing/vitest-shard-weights.json", ".github/workflows/ci.yml", ".github/workflows/docker.yml", "scripts/ci-scope.mjs",
+  ])("runs the full suite when %s changes", (file) => {
+    expect(selectVitestScope(["src/App.tsx", file], options())).toMatchObject({ scope: "full", reason: expect.stringContaining(file) });
+  });
+
+  it.each(["public/icon.svg", "server/prompts/system.md", "network/peer.go", "shared/package-fixtures/a.json", "src/index.css", "Dockerfile"])(
+    "runs the full suite for %s, which the import graph cannot follow",
+    (file) => {
+      expect(selectVitestScope(["src/App.tsx", file], options())).toMatchObject({ scope: "full", reason: expect.stringContaining("import graph") });
+    },
+  );
+
+  it("runs the full suite when a module was deleted or renamed away", () => {
+    const scope = selectVitestScope(["src/App.tsx", "src/old.ts"], options({ exists: (file) => file !== "src/old.ts" }));
+    expect(scope).toMatchObject({ scope: "full", reason: expect.stringContaining("src/old.ts") });
+  });
+
+  it("adds the tests that spawn the harness server when the change reaches it", () => {
+    for (const file of ["server/routes.ts", "shared/types.ts", "enterprise/server/license.ts", "src/lib/citations.ts"]) {
+      expect(selectVitestScope([file], options()).related, file).toEqual([file, ...SPAWNERS].sort());
+    }
+  });
+
+  it("leaves the spawning tests out for a renderer or test-only change", () => {
+    expect(selectVitestScope(["src/App.tsx"], options()).related).toEqual(["src/App.tsx"]);
+    expect(selectVitestScope(["server/routes.test.ts"], options()).related).toEqual(["server/routes.test.ts"]);
+  });
+
+  it("runs the full suite rather than pass vitest an oversized list", () => {
+    const files = Array.from({ length: 600 }, (_, i) => `src/components/generated/component-number-${i}.tsx`);
+    expect(selectVitestScope(files, options())).toMatchObject({ scope: "full", reason: expect.stringContaining("too many") });
+  });
+
+  it.each([[[]], [["-src/flag.ts"]], [["src/../server/a.ts"]], [["src/a\nb.ts"]], [[""]]])("runs the full suite for %j", (files) => {
+    expect(selectVitestScope(files, options())).toMatchObject({ scope: "full" });
+  });
+
+  it("follows the server's relative imports, from either entry point", () => {
+    const tree: Record<string, string> = {
+      "server/index.ts": 'import { a } from "./a.ts";\nimport "../shared/b.ts";\nconst c = await import("./c.ts");',
+      "server/a.ts": 'export { x } from "../src/lib/x.ts";\nimport z from "zod";',
+      "shared/b.ts": 'const m = require("./m.cjs");',
+      "server/c.ts": "",
+      "src/lib/x.ts": "",
+      "shared/m.cjs": "",
+      "enterprise/server/index.ts": 'import "./license.ts";',
+      "enterprise/server/license.ts": "",
+      "server/unreached.ts": "",
+    };
+    expect([...serverClosure((file: string) => tree[file])].sort()).toEqual(
+      Object.keys(tree).filter((file) => file !== "server/unreached.ts").sort(),
+    );
+  });
+});
+
+describe("CI scope CLI on a stacked pull request", () => {
+  function stackedFixture() {
+    const { directory, git } = fixture("server/index.ts");
+    mkdirSync(join(directory, "src"), { recursive: true });
+    writeFileSync(join(directory, "src/page.ts"), "export const page = 1;\n");
+    writeFileSync(join(directory, "server/room.e2e.test.ts"), 'spawn(process.execPath, [join(SERVER_DIR, "index.ts")]);\n');
+    writeFileSync(join(directory, "server/routes.ts"), "export const routes = 1;\n");
+    writeFileSync(join(directory, "server/index.ts"), 'import "./routes.ts";\n');
+    git("add", "--all");
+    git("commit", "--quiet", "-m", "tree");
+    return { directory, git, base: git("rev-parse", "HEAD") };
+  }
+  const payload = (base: string, head: string, ref: string) => ({
+    pull_request: { base: { sha: base, ref }, head: { sha: head } },
+    repository: { default_branch: "main" },
+  });
+
+  it("selects the changed module of a PR stacked on another branch", () => {
+    const { directory, git, base } = stackedFixture();
+    writeFileSync(join(directory, "src/page.ts"), "export const page = 2;\n");
+    git("commit", "--quiet", "-am", "page");
+    const { output, stderr } = run(directory, "pull_request", payload(base, git("rev-parse", "HEAD"), "v2/feature"));
+    expect(output).toBe(outputs(true, PR_OS, "changed", ["src/page.ts"], false));
+    expect(stderr).toBe("");
+  });
+
+  it("adds the server-spawning tests for a stacked server change", () => {
+    const { directory, git, base } = stackedFixture();
+    writeFileSync(join(directory, "server/routes.ts"), "export const routes = 2;\n");
+    git("commit", "--quiet", "-am", "routes");
+    const { output } = run(directory, "pull_request", payload(base, git("rev-parse", "HEAD"), "v2/feature"));
+    expect(output).toBe(outputs(true, PR_OS, "changed", ["server/room.e2e.test.ts", "server/routes.ts"], false));
+  });
+
+  it("runs the full suite for the same change on a PR into main", () => {
+    const { directory, git, base } = stackedFixture();
+    writeFileSync(join(directory, "src/page.ts"), "export const page = 2;\n");
+    git("commit", "--quiet", "-am", "page");
+    expect(run(directory, "pull_request", payload(base, git("rev-parse", "HEAD"), "main")).output).toBe(outputs(true, PR_OS));
+  });
+
+  it("leaves the scarce macOS runners to the PR into main", () => {
+    const { directory, git, base } = stackedFixture();
+    writeFileSync(join(directory, "src/page.ts"), "export const page = 2;\n");
+    git("commit", "--quiet", "-am", "page");
+    const head = git("rev-parse", "HEAD");
+    const stacked = run(directory, "pull_request", payload(base, head, "v2/feature"));
+    expect(stacked.output).toContain("\nmacos=false\n");
+    expect(stacked.stdout).toContain("no macOS jobs on a stacked pull request");
+    expect(run(directory, "pull_request", payload(base, head, "main")).output).toContain("\nmacos=true\n");
+    for (const event of ["push", "merge_group", "workflow_dispatch"]) expect(run(directory, event, {}).output, event).toContain("\nmacos=true\n");
+  });
+
+  it("runs the full suite when a stacked PR changes the lockfile", () => {
+    const { directory, git, base } = stackedFixture();
+    writeFileSync(join(directory, "src/page.ts"), "export const page = 2;\n");
+    writeFileSync(join(directory, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    git("add", "--all");
+    git("commit", "--quiet", "-m", "lock");
+    const { output, stdout } = run(directory, "pull_request", payload(base, git("rev-parse", "HEAD"), "v2/feature"));
+    expect(output).toBe(outputs(true, PR_OS, "full", [], false));
+    expect(stdout).toContain("pnpm-lock.yaml changes how every test runs");
   });
 });
 
@@ -230,7 +375,7 @@ describe("CI scope CLI on a push to main", () => {
     const api = await fakeRunsApi({ [before]: [{ event: "pull_request", status: "completed", conclusion: "failure" }, ...green] });
     try {
       const { output, stderr } = await runPush(directory, { before, after }, { GITHUB_API_URL: api.url, GH_TOKEN: "t", GITHUB_REPOSITORY: "o/r" });
-      expect(output).toBe(`runtime=false\nvitest_os=${ALL_OS}\n`);
+      expect(output).toBe(outputs(false, ALL_OS));
       expect(stderr).toBe("");
       expect(api.requests).toEqual([`GET /repos/o/r/actions/workflows/ci.yml/runs?head_sha=${before}&per_page=100 Bearer t`]);
     } finally {
@@ -248,7 +393,7 @@ describe("CI scope CLI on a push to main", () => {
     const api = await fakeRunsApi({ [before]: runs });
     try {
       const { output, stderr } = await runPush(directory, { before, after }, { GITHUB_API_URL: api.url, GH_TOKEN: "t", GITHUB_REPOSITORY: "o/r" });
-      expect(output).toBe(`runtime=true\nvitest_os=${ALL_OS}\n`);
+      expect(output).toBe(outputs(true, ALL_OS));
       expect(stderr).toContain("has no green CI run of its own");
     } finally {
       await api.close();
@@ -258,7 +403,7 @@ describe("CI scope CLI on a push to main", () => {
   it("runs everything when the previous commit's CI cannot be read", async () => {
     const { directory, before, after } = pushFixture(bump);
     const { output, stderr } = await runPush(directory, { before, after }, { GH_TOKEN: undefined, GITHUB_REPOSITORY: undefined });
-    expect(output).toBe(`runtime=true\nvitest_os=${ALL_OS}\n`);
+    expect(output).toBe(outputs(true, ALL_OS));
     expect(stderr).toContain("using all checks");
   });
 
@@ -271,7 +416,7 @@ describe("CI scope CLI on a push to main", () => {
     const api = await fakeRunsApi({ [before]: green });
     try {
       const { output, stderr } = await runPush(directory, { before, after }, { GITHUB_API_URL: api.url, GH_TOKEN: "t", GITHUB_REPOSITORY: "o/r" });
-      expect(output).toBe(`runtime=true\nvitest_os=${ALL_OS}\n`);
+      expect(output).toBe(outputs(true, ALL_OS));
       expect(stderr).toBe("");
       expect(api.requests).toEqual([]);
     } finally {
@@ -286,7 +431,7 @@ describe("CI scope CLI on a push to main", () => {
   ])("falls back loudly for %s", async (_, payload) => {
     const { directory } = fixture();
     const { output, stderr } = await runPush(directory, payload, {});
-    expect(output).toBe(`runtime=true\nvitest_os=${ALL_OS}\n`);
+    expect(output).toBe(outputs(true, ALL_OS));
     expect(stderr).toContain("using all checks");
   });
 });

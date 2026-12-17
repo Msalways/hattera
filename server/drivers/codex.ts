@@ -1253,7 +1253,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           cwd: turn.cwd ?? homedir(),
           env,
           stdio: ["pipe", "pipe", "pipe"],
-        });
+        }, { threadId: turn.threadId });
 
       let abandoned = false;
       let codexThreadId: string | null = null;
@@ -2489,6 +2489,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         login: "account",
         // A guest's turn runs with no environment and the shell off (guestConfined).
         guestTurns: "confined",
+        // Its shell and apply_patch are the CLI's own tools.
+        builtInTools: true,
         queueing: true,
         computerMcp: true,
         localComputerMcp: true,

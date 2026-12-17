@@ -37,6 +37,10 @@ describe("Hattera command line and legacy alias", () => {
     expect(parseArgs(["fleet", "init", "--domain", "AgentAda.cc", "--operator", "maus"], {})).toMatchObject({ fleetAction: "init", domain: "agentada.cc", operator: "maus" });
     expect(parseArgs(["fleet", "agent", "--socket", "/run/x.sock", "--group", "maus"], {})).toMatchObject({ fleetAction: "agent", socket: "/run/x.sock", group: "maus" });
     expect(parseArgs(["fleet"], {})).toMatchObject({ error: expect.stringContaining("fleet needs one of") });
+    // P2-15: an offline restore of hattera.db from a backup.
+    expect(parseArgs(["db", "restore", "/tmp/backups/hattera-scheduled-daily.db", "--data-dir", "/tmp/x"], {})).toMatchObject({ command: "db", dbAction: "restore", backupFile: resolve("/tmp/backups/hattera-scheduled-daily.db"), dataDir: resolve("/tmp/x") });
+    expect(parseArgs(["db"], {})).toMatchObject({ error: expect.stringContaining("db needs: restore FILE") });
+    expect(parseArgs(["db", "restore"], {})).toMatchObject({ error: expect.stringContaining("db needs: restore FILE") });
     expect(parseArgs(["fleet", "create"], {})).toMatchObject({ error: "fleet create needs a workspace name" });
     expect(parseArgs(["fleet", "users", "acme"], {})).toMatchObject({ error: expect.stringContaining("add|remove") });
     expect(parseArgs(["fleet", "create", "acme", "--cap", "-5"], {})).toMatchObject({ error: expect.stringContaining("--cap") });

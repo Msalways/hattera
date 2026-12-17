@@ -6,7 +6,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+// A Windows checkout may hand the stylesheet over with CRLF line endings;
+// the rules below are matched by their LF line structure.
+const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const phone = css.slice(css.indexOf("@media (max-width: 767px) {\n  [data-skin=\"hattera\"] [data-hattera-chat-header]"));
 const block = phone.slice(0, phone.indexOf("\n}\n"));
 
@@ -16,9 +18,11 @@ describe("the Hattera skin's phone header", () => {
     expect(css).not.toContain("hattera-mobile-brand");
   });
 
-  it("keeps the header one row in every skin, the name taking the free width", () => {
-    expect(block).toMatch(/\n  \[data-chathead-row\] \{ flex-wrap: nowrap; \}/);
-    expect(block).toMatch(/\n  \[data-chathead-identity\] \{[^}]*flex: 1 1 auto/);
+  // The one-row layout itself is the component's at every width and in
+  // every skin (F10, F11; ChatView.controls.test.ts). The stylesheet only
+  // colours the header, so no skin can lay it out differently.
+  it("leaves the header's layout to the component", () => {
+    expect(css).not.toMatch(/\[data-chathead-(row|identity|controls)\][^{]*\{[^}]*(display|flex|grid|justify-self|margin-left)/);
   });
 
   it("lightens the menu button only beside the dark chat header", () => {

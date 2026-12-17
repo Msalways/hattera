@@ -11,6 +11,7 @@ import {
   contextDetail,
   contextShare,
   costCaption,
+  formatTokens,
   formatUsageTokens,
   formatUsd,
   hasFiniteCost,
@@ -50,6 +51,13 @@ type ContextShare = ReturnType<typeof contextShare>;
 /** How full the conversation is, in words: Simple mode's reading of the
  * same share Advanced gives as a number. A share without a window has no
  * fullness to name. */
+/** "12k of 200k", or "12k" when the window is not known. */
+function contextSize(share: NonNullable<ContextShare>): string {
+  return share.window
+    ? t("chat.usage.contextSizeOf", { tokens: formatTokens(share.tokens), window: formatTokens(share.window) })
+    : formatTokens(share.tokens);
+}
+
 function contextLevel(share: ContextShare): string {
   if (!share || share.percent === undefined) return t("chat.usage.contextLevel.unknown");
   if (share.tone === "danger") return t("chat.usage.contextLevel.nearlyFull");
@@ -62,7 +70,8 @@ function contextLevel(share: ContextShare): string {
 function ContextRing({ share }: { share: ContextShare }) {
   const radius = 5.5;
   const length = 2 * Math.PI * radius;
-  const filled = share?.percent !== undefined ? Math.min(100, Math.max(0, share.percent)) / 100 : 0;
+  // Something in the context always shows as a sliver, never an empty ring.
+  const filled = share?.percent !== undefined ? Math.max(0.03, Math.min(100, share.percent) / 100) : 0;
   const tone = share?.tone === "danger" ? "text-danger" : share?.tone === "warning" ? "text-warning" : "text-success";
   return (
     <svg data-context-ring width={14} height={14} viewBox="0 0 14 14" aria-hidden className={cn("shrink-0 -rotate-90", tone)}>
@@ -84,9 +93,13 @@ export function ContextOccupancy({ usage, numbers }: { usage: TaskUsage | undefi
   return (
     <div className="flex flex-col gap-2">
       {numbers ? <div className="flex items-baseline justify-between gap-3">
-        <span className={cn("text-[15px] font-semibold tabular-nums", tone)}>{share.percent !== undefined ? `${share.percent}%` : contextChip(usage)}</span>
-        <span className="text-[12px] text-ink-secondary">{share.percent !== undefined ? t("chat.usage.contextUsed", { percent: String(share.percent) }) : contextDetail(usage)}</span>
-      </div> : <span className={cn("text-[14px] font-semibold", tone)}>{contextLevel(share)}</span>}
+        <span className={cn("text-[15px] font-semibold tabular-nums", tone)}>{share.percentText !== undefined ? `${share.percentText}%` : contextChip(usage)}</span>
+        <span className="text-[12px] text-ink-secondary">{share.percentText !== undefined ? t("chat.usage.contextUsed", { percent: share.percentText }) : contextDetail(usage)}</span>
+      </div> : <div className="flex items-baseline justify-between gap-3">
+        <span className={cn("text-[14px] font-semibold", tone)}>{contextLevel(share)}</span>
+        {/* the level alone over a near-empty bar says nothing: the size too */}
+        <span className="text-[12px] tabular-nums text-ink-secondary" data-context-size>{contextSize(share)}</span>
+      </div>}
       {share.window && share.percent !== undefined && (
         <div className="h-1.5 overflow-hidden rounded-full bg-inset" role="meter" aria-label={t("chat.usage.details.contextOccupancy")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.max(0, share.percent))}>
           <div className={cn("h-full rounded-full", share.tone === "danger" ? "bg-danger" : share.tone === "warning" ? "bg-warning" : "bg-success")} style={{ width: `${Math.min(100, Math.max(0, share.percent))}%` }} />
@@ -114,7 +127,15 @@ export function Ledger({ usage, instances, bot }: { usage: TaskUsage | undefined
   );
 }
 
-export function AccountAllowance({ instanceId, instanceName, open }: { instanceId: string | undefined; instanceName: string; open: boolean }) {
+export function AccountAllowance({ instanceId, instanceName, open, engineSignedIn = false }: {
+  instanceId: string | undefined;
+  instanceName: string;
+  open: boolean;
+  /** The engine itself reports a working sign-in (chats run). A sign-in
+   * failure of the allowance check is then about that check alone, not an
+   * action to take (P7). */
+  engineSignedIn?: boolean;
+}) {
   const { report, loading, error, now, load } = usePlanUsageReport({ enabled: open });
   const provider = planProviderForInstance(report, instanceId);
   return (
@@ -131,6 +152,8 @@ export function AccountAllowance({ instanceId, instanceName, open }: { instanceI
       {!loading && report && !provider && <p className="text-[13px] leading-relaxed text-ink-secondary">{t("chat.usage.details.allowanceUnavailable")}</p>}
       {provider?.reporting ? <AccountReportingView reporting={provider.reporting} now={now} /> : provider?.ok ? (
         <LegacyProviderWindows provider={provider} now={now} />
+      ) : provider?.errorKind === "sign-in" && engineSignedIn ? (
+        <p className="text-[13px] leading-relaxed text-ink-secondary" data-allowance-check-refused>{t("chat.usage.details.allowanceCheckRefused", { name: instanceName || provider.name })}</p>
       ) : provider ? (
         <p className="text-[13px] text-danger">{provider.error || t("chat.usage.details.allowanceUnavailable")}</p>
       ) : null}
@@ -149,7 +172,8 @@ export function ChatUsageSections({ bot, instances, open = true }: {
   const advanced = useAdvancedMode();
   const usage = taskUsageForThread(bot);
   const instanceId = bot.modelSelection.instanceId;
-  const instanceName = instances.find((instance) => instance.instanceId === instanceId)?.displayName ?? instanceId;
+  const instance = instances.find((candidate) => candidate.instanceId === instanceId);
+  const instanceName = instance?.displayName ?? instanceId;
   return (
     <div className="flex flex-col gap-5">
       {/* The context meter shows in both modes; its numbers and the token
@@ -161,7 +185,7 @@ export function ChatUsageSections({ bot, instances, open = true }: {
         <Ledger usage={usage} instances={instances} bot={bot} />
       </Section>}
       <Section title={t("chat.usage.details.allowance")}>
-        <AccountAllowance instanceId={instanceId} instanceName={instanceName} open={open} />
+        <AccountAllowance instanceId={instanceId} instanceName={instanceName} open={open} engineSignedIn={instance?.snapshot.authenticated === true} />
       </Section>
     </div>
   );
@@ -224,8 +248,8 @@ export function ChatUsageEntry({ bot, instances, compact: ring = false, onOpenDe
   const usage = taskUsageForThread(bot);
   const share = usage ? contextShare(usage) : null;
   const hasUsage = Boolean(usage && (usage.turns > 0 || usage.input + usage.output > 0));
-  const compact = share?.percent !== undefined
-    ? t("chat.usage.contextShort", { value: `${share.percent}%` })
+  const compact = share?.percentText !== undefined
+    ? t("chat.usage.contextShort", { value: `${share.percentText}%` })
     : share
       ? contextChip(usage!)
       : hasUsage
@@ -236,7 +260,7 @@ export function ChatUsageEntry({ bot, instances, compact: ring = false, onOpenDe
   const level = contextLevel(share);
 
   if (ring) {
-    const figure = advanced && share?.percent !== undefined ? t("chat.usage.contextUsed", { percent: String(share.percent) }) : level;
+    const figure = advanced && share?.percentText !== undefined ? t("chat.usage.contextUsed", { percent: share.percentText }) : level;
     // The ring opens the right panel's Details tab, where the context sits
     // with its actions and the usage (UI-16).
     return (

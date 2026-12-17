@@ -54,6 +54,27 @@ describe("inline tool rows", () => {
     expect(details.querySelectorAll("pre").length).toBe(2); // input + the one diff, not raw output again
   });
 
+  it("reads an edit's before and after text as its diff, with +N -N on the collapsed line", () => {
+    const input = JSON.stringify({ file_path: "src/parser.ts", old_string: "  return s.slice(0, s.length - 1);", new_string: "  return s.slice(0, s.length);\n  // keep last char" }, null, 2);
+    const edit = msg("1", "Edit", { input, output: "The file has been updated." });
+    act(() => root.render(createElement(ToolActivity, { tool: edit.tool!, turnActive: false })));
+    expect(host.querySelector("[data-testid=tool-diff-counts]")!.textContent).toBe("+2 -1");
+    const details = host.querySelector("details") as HTMLDetailsElement;
+    act(() => { details.open = true; details.dispatchEvent(new Event("toggle")); });
+    const diff = host.querySelector("[data-testid=tool-diff]")!;
+    expect([...diff.children].map((line) => line.textContent)).toEqual(["-  return s.slice(0, s.length - 1);", "+  return s.slice(0, s.length);", "+  // keep last char"]);
+    expect(details.textContent).not.toContain("old_string");
+    expect(details.textContent).toContain("The file has been updated.");
+    expect(host.querySelector("[data-testid=tool-diff-unavailable]")).toBeNull();
+  });
+
+  it("an edit whose input was cut short still says the diff is unavailable", () => {
+    const edit = msg("1", "Edit", { input: '{"file_path":"a.ts","old_string":"x","new_str', output: "ok" });
+    act(() => root.render(createElement(ToolActivity, { tool: edit.tool!, turnActive: false })));
+    expect(host.querySelector("[data-testid=tool-diff-counts]")).toBeNull();
+    expect(host.querySelector("[data-testid=tool-diff-unavailable]")).not.toBeNull();
+  });
+
   it("renders failed and cancelled honestly, from the real result and the turn ending", () => {
     act(() => root.render(createElement("div", null,
       createElement(ToolActivity, { tool: { name: "Bash", ok: false }, turnActive: false }),

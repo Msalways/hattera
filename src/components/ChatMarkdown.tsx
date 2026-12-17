@@ -37,6 +37,7 @@ import { githubRefFromProps, remarkGithubRefs } from "@/lib/github-refs";
 import { SPOILER_ATTRIBUTE, remarkSpoilers } from "@/lib/spoilers";
 import { GITHUB_REF_ICONS, LinkHoverCard } from "@/components/LinkHoverCard";
 import { looksLikeThreadRefUrl, parseThreadRefUrl, resolveThreadRefAddress, remarkThreadRefs } from "../lib/thread-refs";
+import { CODE_REF_LINE, CODE_REF_PATH, CodeRefContext, parseCodeRef, remarkCodeRefs } from "../lib/code-refs";
 import { MarkdownImagePreview, MessageFolderFiles, OutsideWorkspaceFile, saveFailureText, useLocalFileSave, type MessageAttachmentContext } from "./AttachmentPreview";
 import { ThreadLink, ThreadRefsContext, threadLinkFromProps, type ThreadRefsValue } from "./ThreadRefs";
 import { MarkdownTable } from "./MarkdownTable";
@@ -1102,21 +1103,37 @@ function MarkdownLink({ href, children, ...rest }: { href?: string; children?: R
 }
 
 const LINK_CLASS = "break-words text-accent underline decoration-accent/40 hover:decoration-accent [unicode-bidi:isolate]";
+
+/** A file the chat changed, named in a reply (UI-42): opens Changes at it. */
+function CodeRefLink({ path, line, children, code }: { path: string; line?: number; children?: ReactNode; code?: boolean }) {
+  const target = useContext(CodeRefContext);
+  const resolved = target?.resolve(path) ?? null;
+  if (!target || !resolved) return code ? <code dir="ltr" className="ui-code-chip break-words [unicode-bidi:isolate]">{children}</code> : <>{children}</>;
+  const label = line !== undefined ? t("changes.ref.openLine", { path: resolved, line }) : t("changes.ref.open", { path: resolved });
+  return (
+    <button type="button" onClick={() => target.open(resolved, line)} title={label} aria-label={label} data-code-ref-link={resolved}
+      className={`inline cursor-pointer text-start ${code ? "ui-code-chip break-words underline decoration-accent/40 hover:decoration-accent [unicode-bidi:isolate]" : LINK_CLASS}`} dir={code ? "ltr" : undefined}>
+      {children}
+    </button>
+  );
+}
+
+function InlineCode({ children }: { children?: ReactNode }) {
+  const ref = typeof children === "string" ? parseCodeRef(children) : null;
+  if (ref) return <CodeRefLink path={ref.path} line={ref.line} code>{children}</CodeRefLink>;
+  // break-words because a path or an identifier can be longer than
+  // the bubble is wide, and an unbreakable token has nowhere to go
+  // but outside it — off the left edge in a right-to-left paragraph,
+  // where the line ends.
+  return <code dir="ltr" className="ui-code-chip break-words [unicode-bidi:isolate]">{children}</code>;
+}
 const GITHUB_REF_CLASS =
   "inline-flex items-baseline gap-1 whitespace-nowrap rounded-full bg-inset px-1.5 align-baseline font-mono text-[0.88em] text-ink underline decoration-ink/30 underline-offset-2 hover:decoration-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus [unicode-bidi:isolate]";
 
 const MARKDOWN_COMPONENTS: Components = {
   pre: MarkdownCode,
   img: MarkdownImage,
-  code({ children }: { children?: ReactNode }) {
-    // break-words because a path or an identifier can be longer than
-    // the bubble is wide, and an unbreakable token has nowhere to go
-    // but outside it — off the left edge in a right-to-left paragraph,
-    // where the line ends.
-    return (
-      <code dir="ltr" className="ui-code-chip break-words [unicode-bidi:isolate]">{children}</code>
-    );
-  },
+  code: InlineCode,
   // markdown never emits a span itself (no raw HTML); the only
   // spans are the ones our remark plugins produced — a thread link,
   // or an @mention highlight that must keep its class and colour
@@ -1125,6 +1142,11 @@ const MARKDOWN_COMPONENTS: Components = {
     const link = threadLinkFromProps(props as Record<string, unknown>);
     if (link) return <ThreadLink target={link.target} ambiguous={link.ambiguous}>{props.children}</ThreadLink>;
     if (SPOILER_ATTRIBUTE in props) return <Spoiler>{props.children}</Spoiler>;
+    const codeRef = (props as Record<string, unknown>)[CODE_REF_PATH];
+    if (typeof codeRef === "string") {
+      const line = (props as Record<string, unknown>)[CODE_REF_LINE];
+      return <CodeRefLink path={codeRef} line={typeof line === "string" ? Number(line) : undefined}>{props.children}</CodeRefLink>;
+    }
     const { node: _node, children, ...rest } = props;
     return <span {...rest}>{children}</span>;
   },
@@ -1246,7 +1268,7 @@ function ChatMarkdownComponent({ text, message, mentionPeers = NO_MENTION_PEERS,
     <MessageScopeContext.Provider value={{ message, imageOffsets, threads, currentBotId, delivered }}>
       <div className="chat-md min-w-0 [&>*+*]:mt-2">
         <Markdown
-          remarkPlugins={[remarkGfm, remarkMath, remarkWindowsPathDestinations, unwrapLinkedImages, remarkGithubRefs, remarkSpoilers, [remarkMentions, { peers: mentionPeers, everyone }], remarkThreadRefs(threads, currentBotId)]}
+          remarkPlugins={[remarkGfm, remarkMath, remarkWindowsPathDestinations, unwrapLinkedImages, remarkGithubRefs, remarkSpoilers, [remarkMentions, { peers: mentionPeers, everyone }], remarkThreadRefs(threads, currentBotId), remarkCodeRefs]}
           rehypePlugins={mathPlugin ? [mathPlugin] : []}
           remarkRehypeOptions={remarkRehypeOptions}
           urlTransform={chatUrlTransform}

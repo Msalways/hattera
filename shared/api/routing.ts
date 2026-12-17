@@ -4,24 +4,56 @@
 import { z } from "zod";
 import { APPROVAL_MODES } from "../approval-mode.ts";
 import {
+  AUTH_CHECK_OUTCOMES,
+  FACT_SOURCES,
+  ONE_SHOT_SUPPORT,
+  ENFORCEMENT_RESULTS,
+  REPORT_DURABILITY_GAPS,
   ROOM_THREAD_KINDS,
   RUN_STATUSES,
+  RUN_WAIT_KINDS,
   WRITER_CLASSES,
+  OUTPUT_SCHEMAS,
+  POOL_RULE_AUTH,
+  POOL_RULE_PRICE_BASES,
+  POOL_RULE_PRICE_SOURCES,
+  PRICE_LIST_REFRESH_OFF,
+  PRICE_LIST_SOURCES,
+  type PriceListStatus,
+  type QuotaPolicyPatch,
+  type QuotaPolicyView,
+  type PoolAdmissionRule,
+  type PoolRuleAuth,
+  type PoolRulePriceBasis,
+  type PoolRulePriceSource,
+  CATALOG_LIST_SOURCES,
   type CatalogState,
   type EngineCapabilitiesResponse,
   type EngineCapability,
+  type EngineEnforcementView,
+  type EnforcementOverrideRequest,
+  type EnforcementResponse,
   type LeadSelection,
   type LeadSelectionView,
+  type AuthCheckRequest,
+  type AuthCheckResponse,
+  type ModelAuth,
+  type ModelAuthCheck,
+  type ModelAuthEvidence,
   type PoolEntry,
   type PoolPatch,
   type PoolResponse,
   type ReportBytes,
+  type ReportChecks,
+  type ReportDurability,
+  type ReportDurations,
   type ReportOutcome,
   type ReportPrefixReuse,
   type ReportSelection,
   type ReportSuccess,
   type RolePolicy,
   type RolesPatch,
+  type RoleVersionsResponse,
   type RolesResponse,
   type RoomDiscussionState,
   type RoomOverridesResponse,
@@ -31,6 +63,7 @@ import {
   type RoutingReportResponse,
   type RunsResponse,
   type RunStatusView,
+  type RunWaitKindView,
   type RunView,
   type ShareFigures,
   type SpineHealthResponse,
@@ -48,6 +81,7 @@ const requestedModel = z.object({ instanceId: z.string(), model: z.string(), var
 
 // ── engines ──
 const catalogState: z.ZodType<CatalogState> = z.object({
+  source: z.enum(CATALOG_LIST_SOURCES).optional(),
   state: z.enum(["ok", "empty", "probe_failed"]),
   reason: nullable(z.string()),
   observedAt: nullable(z.number()),
@@ -69,13 +103,61 @@ const engineCapability: z.ZodType<EngineCapability> = z.object({
   images: nullable(z.boolean()),
   contextWindow: nullable(z.number()),
   agentsMcp: nullable(z.boolean()),
+  oneShot: nullable(z.enum(ONE_SHOT_SUPPORT)),
   place: z.literal("host"),
   provenance: z.record(z.string(), z.object({ source: z.literal("protocol-schema"), liveCheck: z.literal("pending"), ref: z.string() })),
   catalog: catalogState.nullable().optional(),
 });
 const engines: z.ZodType<EngineCapabilitiesResponse> = z.object({ engines: z.array(engineCapability) });
+const engineEnforcement: z.ZodType<EngineEnforcementView> = z.object({
+  instanceId: z.string(),
+  driverKind: z.string(),
+  displayName: z.string(),
+  engineVersion: nullable(z.string()),
+  ready: z.boolean(),
+  checking: z.boolean(),
+  probe: nullable(z.object({ result: z.enum(ENFORCEMENT_RESULTS), detail: z.string(), checkedAt: z.number() })),
+  owner: nullable(z.object({ enforces: z.boolean(), at: z.number() })),
+  perCallEnforcement: nullable(z.boolean()),
+  source: nullable(z.enum(["probed", "owner"])),
+  recheck: nullable(z.object({ version: z.string(), enforces: z.boolean(), at: z.number() })).optional(),
+});
+const enforcement: z.ZodType<EnforcementResponse> = z.object({ automatic: z.boolean(), engines: z.array(engineEnforcement) });
+const oneEnforcement = z.object({ engine: engineEnforcement });
+
+// ── price list ──
+const priceList: z.ZodType<PriceListStatus> = z.object({
+  source: z.enum(PRICE_LIST_SOURCES),
+  updatedAt: nullable(z.number()),
+  off: nullable(z.enum(PRICE_LIST_REFRESH_OFF)),
+  refreshing: z.boolean(),
+  lastSuccessAt: nullable(z.number()),
+  lastFailure: nullable(z.object({ at: z.number(), reason: z.string() })),
+  nextAt: nullable(z.number()),
+});
+
+// ── quota thresholds ──
+const quotaPolicy: z.ZodType<QuotaPolicyView> = z.object({
+  avoidAbovePercent: z.number(),
+  waitWithinMinutes: z.number(),
+  leadReservePercent: z.number(),
+  version: z.number(),
+  updatedAt: nullable(z.number()),
+  updatedBy: nullable(z.string()),
+});
 
 // ── pool ──
+const factSource = z.enum([...FACT_SOURCES, "unknown"]);
+const modelAuth: z.ZodType<ModelAuth> = z.union([
+  z.object({ value: z.enum(["none", "present", "missing"]), source: factSource }),
+  z.object({ value: z.literal("unknown"), source: z.literal("unknown") }),
+]);
+const modelAuthCheck: z.ZodType<ModelAuthCheck> = z.object({
+  outcome: z.enum(AUTH_CHECK_OUTCOMES), detail: z.string(), checkedAt: z.number(), automatic: z.boolean(),
+});
+const modelAuthEvidence: z.ZodType<ModelAuthEvidence> = z.object({
+  refusedAt: nullable(z.number()), lastCheck: nullable(modelAuthCheck), checking: z.boolean(),
+});
 const poolEntry: z.ZodType<PoolEntry> = z.object({
   instanceId: z.string(),
   model: z.string(),
@@ -93,9 +175,23 @@ const poolEntry: z.ZodType<PoolEntry> = z.object({
   updatedAt: z.number(),
   available: z.boolean(),
   unavailableReason: nullable(z.string()),
-  auth: nullable(z.enum(["none", "present", "missing"])),
+  auth: nullable(modelAuth),
+  authEvidence: modelAuthEvidence.optional(),
+  admittedByRule: nullable(z.string()),
+  priceChange: nullable(z.object({ from: z.literal("free"), to: z.enum(["metered", "subscription", "unknown", "gone"]), at: z.number() })),
+  modelChange: nullable(z.object({ from: z.string(), to: z.string(), at: z.number() })),
 });
-const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), tiers: z.array(z.string()), entries: z.array(poolEntry), premiumTargetShare: nullable(z.number()).optional(), leadListCap: z.number().optional() });
+const poolAdmissionRule: z.ZodType<PoolAdmissionRule> = z.object({
+  id: z.string(),
+  instanceId: z.string(),
+  priceBasis: nullable(z.enum(POOL_RULE_PRICE_BASES as [PoolRulePriceBasis, ...PoolRulePriceBasis[]])),
+  priceSource: nullable(z.enum(POOL_RULE_PRICE_SOURCES as [PoolRulePriceSource, ...PoolRulePriceSource[]])),
+  auth: nullable(z.enum(POOL_RULE_AUTH as [PoolRuleAuth, ...PoolRuleAuth[]])),
+  tier: z.string(),
+  createdAt: z.number(),
+});
+const pool: z.ZodType<PoolResponse> = z.object({ version: z.number(), tiers: z.array(z.string()), entries: z.array(poolEntry), premiumTargetShare: nullable(z.number()).optional(), leadListCap: z.number().optional(), rules: z.array(poolAdmissionRule).optional(), authAutoCheck: z.boolean().optional() });
+const authCheck: z.ZodType<AuthCheckResponse> = z.object({ check: modelAuthCheck, pool });
 
 // ── roles and the lead ──
 const leadSelection: z.ZodType<LeadSelection> = z.object({ instanceId: z.string(), model: z.string(), variant: z.string().optional(), effort: z.enum(EFFORT_LEVELS).optional() });
@@ -110,15 +206,30 @@ const leadSelectionView: z.ZodType<LeadSelectionView> = z.object({
 const rolePolicy: z.ZodType<RolePolicy> = z.object({
   roleId: z.string(),
   defaultTier: z.string(),
+  version: z.number(),
   writerClass: z.enum(WRITER_CLASSES),
+  mayDelegate: z.boolean(),
+  outputSchema: z.enum(OUTPUT_SCHEMAS),
   allowedTiers: z.array(z.string()),
   highRiskTiers: z.array(z.string()),
   diversity: z.array(z.object({ differentFrom: z.string(), level: z.enum(["vendor", "account", "model"]), required: z.boolean() })),
-  required: z.object({ images: z.boolean().optional(), minContext: z.number().optional(), toolScope: z.enum(["native-and-mcp", "mcp"]).optional() }),
+  required: z.object({ images: z.boolean().optional(), minContext: z.number().optional(), toolScope: z.enum(["native-and-mcp", "mcp"]).optional(), oneShot: z.boolean().optional() }),
   bots: z.array(z.string()),
   botsSource: z.enum(["owner", "default", "none"]),
   source: z.enum(["seed", "owner"]),
   updatedAt: z.number(),
+});
+const roleVersions: z.ZodType<RoleVersionsResponse> = z.object({
+  roleId: z.string(),
+  versions: z.array(z.object({
+    roleId: z.string(),
+    version: z.number(),
+    writerClass: z.enum(WRITER_CLASSES),
+    mayDelegate: z.boolean(),
+    outputSchema: z.enum(OUTPUT_SCHEMAS),
+    createdAt: z.number(),
+    createdBy: z.enum(["seed", "owner"]),
+  })),
 });
 const roles: z.ZodType<RolesResponse> = z.object({
   tiers: z.array(z.string()),
@@ -132,7 +243,7 @@ const runView: z.ZodType<RunView> = z.object({
   rootRunId: z.string(),
   parentRunId: nullable(z.string()),
   previousRunId: nullable(z.string()),
-  kind: z.enum(["delegation", "room_turn", "lead_turn"]),
+  kind: z.enum(["delegation", "room_turn", "lead_turn", "migration", "onboard", "knowledge", "integration"]),
   botId: nullable(z.string()),
   roleId: nullable(z.string()),
   requested: requestedModel,
@@ -142,7 +253,9 @@ const runView: z.ZodType<RunView> = z.object({
   chosenBy: z.enum(["router-top", "lead-override"]).nullable(),
   routeReason: nullable(z.string()),
   status: runStatus,
+  waitKind: z.enum(RUN_WAIT_KINDS as [RunWaitKindView, ...RunWaitKindView[]]).nullable(),
   failureClass: nullable(z.string()),
+  resultReady: z.boolean(),
   tokens: z.object({ input: z.number(), output: z.number() }).nullable(),
   createdAt: z.number(),
   updatedAt: z.number(),
@@ -154,8 +267,14 @@ const SPINE_OPERATIONS = [
   "session-started", "usage-fields", "owns-thread", "selects-turn", "delegated-run", "run-starting",
   "run-tokens", "run-settle", "handoff-ended", "turn-error", "room-plan", "room-run-start",
   "room-run-end", "running-sessions", "room-run-selection", "room-usage-selection", "lead-turn",
-  "session-model", "session-models-read", "session-model-set", "model-change",
+  "session-model", "session-models-read", "session-model-set", "session-model-release", "model-change",
+  "run-tool-call", "process-register", "process-facts", "process-exit", "reconcile-queued", "cancel-run",
+  "cancel-request", "after-wake", "run-lease", "folder-workspace",
 ] as const satisfies readonly SpineOperation[];
+// Every operation the server can report, or a health answer naming a
+// missing one fails to parse in the app.
+const everyOperation: [Exclude<SpineOperation, (typeof SPINE_OPERATIONS)[number]>] extends [never] ? true : false = true;
+void everyOperation;
 const spineOperation: z.ZodType<SpineOperation> = z.enum(SPINE_OPERATIONS);
 const spineStart: z.ZodType<SpineStart> = z.discriminatedUnion("state", [
   z.object({ state: z.literal("off") }),
@@ -194,6 +313,27 @@ const successFields = { briefs: z.number(), finished: z.number(), firstTryDone: 
 const bytes: z.ZodType<ReportBytes> = z.object({ median: z.number(), p90: z.number() });
 const reuse: z.ZodType<ReportPrefixReuse> = z.object({ pairs: z.number(), sameStable: z.number(), share: nullable(z.number()), notMeasured: z.number() });
 const promptCounts = { turns: z.number(), measured: z.number(), notMeasured: z.number() };
+const durations: z.ZodType<ReportDurations> = z.object({ median: z.number(), p90: z.number(), max: z.number() });
+const checkFields = { runs: z.number(), passed: z.number(), rate: nullable(z.number()) } satisfies Record<keyof ReportChecks, z.ZodType>;
+const durability: z.ZodType<ReportDurability> = z.object({
+  missingTables: z.array(z.string()),
+  interrupted: z.object({
+    runs: z.number(), byReason: z.array(z.object({ reason: z.string(), runs: z.number() })), rerunOnce: z.number(), reportedToLead: z.number(), reportDelivered: z.number(),
+  }),
+  orphanProcesses: z.object({ reaped: z.number(), gone: z.number() }),
+  timers: z.object({
+    lateAfterMs: z.number(), fired: z.number(), late: z.number(), lateBy: durations.nullable(),
+    byKind: z.array(z.object({ kind: z.string(), fired: z.number(), late: z.number(), maxLateMs: nullable(z.number()) })),
+  }),
+  outbox: z.object({ rows: z.number(), delivered: z.number(), firstTry: z.number(), retried: z.number(), failedTries: z.number(), undelivered: z.number() }),
+  leaseWaits: z.object({ waits: z.number(), granted: z.number(), left: z.number(), waiting: z.number(), waited: durations.nullable() }),
+  workspaces: z.object({
+    created: z.number(), merged: z.number(), keptDirty: z.number(), keptOther: z.number(), removed: z.number(), failed: z.number(), open: z.number(),
+  }),
+  checks: z.object({ ...checkFields, byRole: z.array(z.object({ ...checkFields, roleId: nullable(z.string()) })) }),
+  cascades: z.object({ stops: z.number(), runsStopped: z.number(), throughParent: z.number() }),
+  gaps: z.array(z.enum(REPORT_DURABILITY_GAPS)),
+});
 const report: z.ZodType<RoutingReportResponse> = z.object({
   window: z.object({ since: nullable(z.number()), until: z.number(), sinceSource: z.enum(["given", "first_boot", "none"]) }),
   tiers: z.array(z.string()),
@@ -240,6 +380,7 @@ const report: z.ZodType<RoutingReportResponse> = z.object({
     byKind: z.array(z.object({ ...promptCounts, kind: threadKind, totalBytes: bytes.nullable(), turnBytes: bytes.nullable(), reuse })),
     reuse,
   }),
+  durability,
 });
 
 // ── rooms: per-thread model overrides and task threads ──
@@ -285,10 +426,19 @@ export type CreateRoomThreadRequest = { kind: RoomThreadKind; title: string; car
 export const routingRoutes = {
   engines: route()("GET", "/api/routing/engines", engines),
   health: route()("GET", "/api/routing/health", health),
+  enforcement: route()("GET", "/api/routing/enforcement", enforcement),
+  checkEnforcement: route()("POST", "/api/routing/enforcement/:instanceId/check", oneEnforcement),
+  setEnforcementOverride: route<EnforcementOverrideRequest>()("PUT", "/api/routing/enforcement/:instanceId/override", oneEnforcement),
+  priceList: route()("GET", "/api/routing/price-list", priceList),
+  refreshPriceList: route()("POST", "/api/routing/price-list/refresh", priceList),
+  quotaPolicy: route()("GET", "/api/routing/quota-policy", quotaPolicy),
+  patchQuotaPolicy: route<QuotaPolicyPatch>()("PATCH", "/api/routing/quota-policy", quotaPolicy),
   pool: route()("GET", "/api/routing/pool", pool),
   patchPool: route<PoolPatch>()("PATCH", "/api/routing/pool", pool),
+  checkPoolAuth: route<AuthCheckRequest>()("POST", "/api/routing/pool/auth-check", authCheck),
   roles: route()("GET", "/api/routing/roles", roles),
   patchRoles: route<RolesPatch>()("PATCH", "/api/routing/roles", roles),
+  roleVersions: route()("GET", "/api/routing/roles/:roleId/versions", roleVersions),
   runs: route<undefined, RunsQuery>()("GET", "/api/routing/runs", runs),
   report: route<undefined, ReportQuery>()("GET", "/api/routing/report", report),
   roomOverrides: route()("GET", "/api/routing/rooms/:threadId/overrides", overrides),

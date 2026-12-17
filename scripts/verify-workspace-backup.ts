@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { launchVerificationServer, runControlOmb, type VerificationServer } from "./control-hattera.ts";
 import { waitForExit } from "../server/testing/cleanup.ts";
 import { escapeAttribute } from "../src/lib/composer-attachments.ts";
+import { sealedNodePath } from "../server/testing/sealed-path.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PASSWORD = "fixture-backup-password-only";
@@ -38,7 +39,7 @@ async function restartFixture(fixture: VerificationServer): Promise<ChildProcess
     // its bare loopback calls are the owner's (self-hosting defaults to service).
     OMB_LOOPBACK_TRUST: "owner",
     FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_DUMP: fixture.fixtureDumpPath,
-    PATH: dirname(process.execPath),
+    PATH: sealedNodePath(),
   });
   const log = openSync(fixture.info.logPath, "a", 0o600);
   const child = spawn(process.execPath, ["--experimental-strip-types", join(ROOT, "server", "index.ts")], {

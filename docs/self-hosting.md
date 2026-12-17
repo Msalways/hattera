@@ -219,14 +219,16 @@ That uses the image CI publishes on every `main` push
 To build from your checkout instead: `docker compose up -d --build`.
 
 Sign in with the configured GitHub account. If GitHub is not configured, the
-container's self-hosted launcher prints the first five-minute pairing link:
+server writes a one-time setup code to its log while no owner device is
+paired:
 
 ```sh
-docker compose logs omb
+docker compose logs omb | grep "setup code"
 ```
 
-Open the link (`https://<DOMAIN>/pair#code=…`) in a browser and it is
-paired; see "Using it from your computer" for what a session is. Webhook
+Open `https://<DOMAIN>/pair` in a browser and enter the code: that browser
+is paired as the owner; see "Using it from your computer" for what a session
+is and "First-device setup code" for how the code behaves. Webhook
 URLs (`https://<DOMAIN>/hooks/wh_…`) work without a session, and that is the
 base the app prints on new hooks because the stack sets
 `OMB_WEBHOOK_PUBLIC_URL`.
@@ -409,20 +411,48 @@ On a hosted server, the engine CLIs sign in from Settings → Engines:
 Sign in with GitHub, or pair once, then use the server from a browser that can
 reach it. A signed-in administrator can generate another code whenever needed
 in **Settings → Remote access → Create pairing code**. For a self-hosted server
-without GitHub, its startup logs contain the initial pairing link:
+without GitHub, the first device pairs with the one-time setup code in the
+server's log (see "First-device setup code" below):
 
 ```sh
-docker compose logs omb
+docker compose logs omb | grep "setup code"
 ```
 
-The link carries a 12-character code (single use, five minutes) and, when the
-server knows its public address (`OMB_PUBLIC_URL`, set by the Docker stack),
-a link like `https://maus.example.com/pair#code=XXXX-XXXX-XXXX`. Open the
-link, or open `/pair` on the address you use and type the code. The browser
-gets a session cookie (30 days, renewed on use up to 180 days from pairing, revocable) and the app loads. Sessions are
-listed and revoked in Remote access or through `GET`/`DELETE /api/auth/sessions`.
-If the first startup code expires before any browser is connected, restart the
-non-GitHub container to print a fresh one. Existing sessions remain on its volume.
+A pairing code from Remote access is 12 characters (single use, five minutes)
+and, when the server knows its public address (`OMB_PUBLIC_URL`, set by the
+Docker stack), comes with a link like
+`https://maus.example.com/pair#code=XXXX-XXXX-XXXX`. Open the link, or open
+`/pair` on the address you use and type the code. The browser gets a session
+cookie (30 days, renewed on use up to 180 days from pairing, revocable) and the
+app loads. Sessions are listed and revoked in Remote access or through
+`GET`/`DELETE /api/auth/sessions`. Existing sessions remain on the volume.
+
+### First-device setup code
+
+A self-hosted server does not treat requests from its own host as its owner
+(see "Loopback trust" below), so a command run inside the container cannot
+mint the first pairing code. Instead, when a self-hosted server starts with no
+owner device paired and no owner sign-in configured (no GitHub sign-in, no
+admin in the email sign-in list), it writes one setup code to its log, the
+place only someone with access to the host or container can read:
+
+```
+first device: no owner device is paired yet. One-time setup code: XXXX-XXXX-XXXX-XXXX-XXXX-XXXX (works once, until …)
+```
+
+Open `/pair` on the server's address and enter it. The device it pairs is the
+owner (admin scope), exactly as with an owner pairing code. The code:
+
+- is 24 characters (120 bits), works once and for one hour;
+- is kept only as a digest in the server's memory, never on disk, and is
+  never returned by any API or written anywhere but that one log line;
+- counts against the same per-address lockout as any pairing code;
+- stops working as soon as any owner exists, however that owner paired or
+  signed in. While no owner device is paired, each restart writes a new code
+  and the old one is gone; once one is paired, no code is written again.
+
+The desktop app and `hattera web` never write one: their local requests are
+already the owner.
 Pairing a browser is separate from inviting a colleague's Hattera installation:
 shared groups use **People** invitations and explicit provider-access grants.
 
@@ -495,8 +525,8 @@ What this changes about the trust model: the server still binds loopback
 and still trusts loopback as the owner. A **paired session** is the second
 way in: a bearer token or the cookie, same-origin only, with a scope (`admin`
 by default, `--client` for a device that may chat but not change settings or
-pair others). Five bad codes from one address lock that address out for ten
-minutes. Over plain HTTP (a LAN address without TLS) the cookie is not
+pair others). Ten bad codes in a minute from one address lock that address
+out for a minute. Over plain HTTP (a LAN address without TLS) the cookie is not
 marked `Secure` and travels in clear: use the Docker stack, Tailscale, or
 another TLS front for anything beyond a trusted private network.
 
@@ -568,6 +598,9 @@ With `service` on a self-hosted server:
   environment, which every engine inherits), and that secret opens the
   pairing route for that CLI alone. Pass `--no-pair` to skip the code; if
   the server refuses one anyway, `serve` says why and keeps running.
+- While no owner device is paired, the server writes a one-time setup
+  code to its log ("First-device setup code" above); the code, not the
+  address a request comes from, pairs the first device.
 - `hattera pair` and `hattera sessions`, run later from another
   terminal, are refused like any other admin change and say so. Pair from
   Settings → Remote access while signed in as an admin, or let people sign
@@ -815,9 +848,10 @@ than present the old session to it.
 Both native apps pair this way. `hattera pair --phone android` prints the
 app-scheme QR that Android's scanner needs, and the iOS app accepts either
 that QR or the web link. Pass `--phone` whenever nothing is watching the
-terminal, such as `docker compose exec omb node dist-server/hattera.js
-pair --phone android --public-url https://your-domain`, since a scripted run
-never reaches the question the interactive command asks. Nothing extra to install, and the phone becomes a
+terminal, since a scripted run never reaches the question the interactive
+command asks. (Inside a self-hosted container `hattera pair` is not the owner
+and is refused; there, pair the phone from **Settings → Remote access** once
+your first device is paired.) Nothing extra to install, and the phone becomes a
 session like any other.
 
 Older way, still supported, and only useful on a LAN or a tailnet: run the

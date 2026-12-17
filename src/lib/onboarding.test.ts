@@ -2,14 +2,12 @@ import { describe, expect, it } from "vitest";
 import { SPOTLIGHTS } from "./first-conversation";
 import { currentStep, TOUR_STEPS } from "./guided-tour";
 import {
-  beatWidth,
   beatsFor,
   cloudSignInDue,
-  flowDotsShown,
   companyModelCount,
   completionPatch,
+  finishPatch,
   EMPTY_ONBOARDING,
-  engineSummary,
   hintSeen,
   hostedMember,
   spotlightsQuiet,
@@ -22,8 +20,12 @@ import {
   skipPatch,
   toursEnded,
   previousBeat,
+  providerChoices,
+  screensBeforeFirstMessage,
+  setupEffort,
   welcomeDue,
   welcomeViewer,
+  WELCOME_CARD_WIDTH,
   WELCOME_VERSION,
 } from "./onboarding";
 
@@ -139,7 +141,7 @@ describe("first run on an OMB Cloud home", () => {
   });
 });
 
-describe("organisation sign-in in the engines beat", () => {
+describe("organisation sign-in in the providers beat", () => {
   const bridge = { begin: () => {} };
 
   it("is offered only by the packaged local desktop", () => {
@@ -162,34 +164,37 @@ describe("organisation sign-in in the engines beat", () => {
   });
 });
 
-describe("engineSummary", () => {
-  type Row = { id: string; install?: object; managed?: object; ok: boolean };
+describe("providerChoices (UI-53)", () => {
+  type Row = { id: string; ok: boolean; policy?: object; managed?: object; snapshot: { state: "available" | "unavailable"; authenticated?: boolean }; install?: { server?: object; managed?: object; settings?: string } };
   const ok = (row: Row) => row.ok;
-  const personal = (id: string, ready: boolean): Row => ({ id, install: {}, ok: ready });
-  const company = (id: string, ready: boolean): Row => ({ id, managed: { organizationId: "org", organizationName: "Org" }, ok: ready });
+  const row = (id: string, extra: Partial<Row> = {}): Row => ({ id, ok: false, snapshot: { state: "unavailable" }, install: {}, ...extra });
+  const ids = (rows: Row[]) => rows.map((r) => r.id);
 
-  it("counts a signed-in Company engine as ready when nothing personal is", () => {
-    const rows = [personal("claude", false), personal("codex", false), company("company.claude", true)];
-    const summary = engineSummary(rows, ok, { company: true });
-    expect(summary.allReady).toBe(true);
-    expect(summary.company).toBe(1);
-    // personal rows stay listed, below, as before
-    expect(summary.ready.map((row) => row.id)).toEqual([]);
-    expect(summary.setup.map((row) => row.id)).toEqual(["claude", "codex"]);
+  it("lists every ready provider, in the server's order, and none a policy keeps bots off", () => {
+    const rows = [row("a", { ok: true }), row("b"), row("c", { ok: true, managed: {}, install: undefined }), row("d", { ok: true, policy: {} })];
+    expect(ids(providerChoices(rows, ok).ready)).toEqual(["a", "c"]);
   });
 
-  it("does not count a Company engine that cannot run", () => {
-    const summary = engineSummary([personal("claude", false), company("company.claude", false)], ok, { company: true });
-    expect(summary.company).toBe(0);
-    expect(summary.allReady).toBe(false);
+  it("offers the three with the least left to do, by their own setup data", () => {
+    const rows = [
+      row("terminal"),
+      row("key", { install: { settings: "connections" } }),
+      row("app-installs", { install: { server: {} } }),
+      row("sign-in-only", { snapshot: { state: "available", authenticated: false } }),
+      row("terminal-2"),
+      row("company", { managed: {}, install: undefined }),
+    ];
+    const choices = providerChoices(rows, ok);
+    expect(ids(choices.quickest)).toEqual(["sign-in-only", "app-installs", "key"]);
+    // ties keep the server's order; a company instance is not set up here
+    expect(ids(choices.rest)).toEqual(["terminal", "terminal-2"]);
   });
 
-  it("counts exactly as before where organisation sign-in is not offered", () => {
-    const rows = [personal("claude", true), personal("codex", false), company("company.claude", true)];
-    const summary = engineSummary(rows, ok, { company: false });
-    expect(summary).toEqual({ ready: [rows[0]], setup: [rows[1]], company: 0, allReady: false });
-    expect(engineSummary([personal("claude", true)], ok, { company: false }).allReady).toBe(true);
-    expect(engineSummary([], ok, { company: false }).allReady).toBe(false);
+  it("ranks by setup effort only", () => {
+    expect(setupEffort(row("x", { snapshot: { state: "available", authenticated: false } }))).toBe(0);
+    expect(setupEffort(row("x", { install: { managed: {} } }))).toBe(1);
+    expect(setupEffort(row("x", { install: { settings: "connections" } }))).toBe(2);
+    expect(setupEffort(row("x"))).toBe(3);
   });
 });
 
@@ -244,51 +249,56 @@ describe("persistence patches", () => {
   });
 });
 
-describe("beat machine", () => {
-  it("lists beats for the desktop app with the reel off", () => {
-    expect(beatsFor({ dictation: true, reel: false })).toEqual(["hello", "engines", "permissions", "phone", "bot"]);
-  });
-
-  it("drops the permissions beat where there is no microphone to ask for", () => {
-    expect(beatsFor({ dictation: false, reel: false })).toEqual(["hello", "engines", "phone", "bot"]);
-  });
-
-  it("slots the reel after hello when enabled", () => {
-    expect(beatsFor({ dictation: false, reel: true })).toEqual(["hello", "reel", "engines", "phone", "bot"]);
-  });
-
-  it("always ends on the bot beat", () => {
-    for (const dictation of [true, false]) {
-      for (const reel of [true, false]) {
-        expect(beatsFor({ dictation, reel }).at(-1)).toBe("bot");
-        expect(beatsFor({ dictation, reel, hosted: true }).at(-1)).toBe("bot");
-      }
-    }
+describe("beat machine (UI-53)", () => {
+  it("is the welcome, the providers and the first bot; the microphone is asked for on first use", () => {
+    expect(beatsFor()).toEqual(["hello", "providers", "bot"]);
   });
 
   it("gives a hosted workspace a greeting and the bot, nothing about this computer", () => {
-    expect(beatsFor({ dictation: true, reel: true, hosted: true })).toEqual(["hello", "bot"]);
-    expect(beatsFor({ dictation: true, reel: true, hosted: false })).toEqual(["hello", "reel", "engines", "permissions", "phone", "bot"]);
+    expect(beatsFor({ hosted: true })).toEqual(["hello", "bot"]);
   });
 
   it("walks forward and back and stops at the ends", () => {
-    const beats = beatsFor({ dictation: true, reel: false });
-    expect(nextBeat(beats, "hello")).toBe("engines");
+    const beats = beatsFor();
+    expect(nextBeat(beats, "hello")).toBe("providers");
+    expect(nextBeat(beats, "providers")).toBe("bot");
     expect(nextBeat(beats, "bot")).toBeNull();
-    expect(previousBeat(beats, "engines")).toBe("hello");
+    expect(previousBeat(beats, "providers")).toBe("hello");
     expect(previousBeat(beats, "hello")).toBeNull();
-    expect(nextBeat(beats, "reel")).toBeNull();
   });
 
-  it("gives the engines beat the widest card", () => {
-    expect(beatWidth("engines")).toBeGreaterThan(beatWidth("hello"));
-    expect(beatWidth("bot")).toBeGreaterThan(beatWidth("hello"));
+  it("puts at most 6 screens before the first message: 3 without the tour, 6 with it", () => {
+    expect(screensBeforeFirstMessage({ tour: false }, TOUR_STEPS.length)).toBe(3);
+    expect(screensBeforeFirstMessage({ tour: true }, TOUR_STEPS.length)).toBe(6);
+    expect(screensBeforeFirstMessage({ tour: true, hosted: true }, TOUR_STEPS.length)).toBe(5);
   });
 
-  it("shows one row of dots at a time: the reel's own scene dots replace the flow's", () => {
-    expect(flowDotsShown("reel")).toBe(false);
-    for (const beat of beatsFor({ dictation: true, reel: true }).filter((id) => id !== "reel")) {
-      expect(flowDotsShown(beat)).toBe(true);
-    }
+  it("keeps one card width for every beat", () => {
+    expect(WELCOME_CARD_WIDTH).toBe(460);
+  });
+});
+
+describe("finishing the welcome flow (F13)", () => {
+  const at = new Date("2026-09-09T12:34:56.000Z");
+  const record = { ...EMPTY_ONBOARDING, hintsSeen: ["spot.approval", "tour.composer"] };
+  const tourIds = TOUR_STEPS.map((step) => step.id);
+
+  it("offers the tour instead of starting it: Start chatting marks it seen", () => {
+    const patch = finishPatch(record, { replay: false, tour: false }, at);
+    expect(patch.onboarding).toMatchObject({ completedAt: at.toISOString(), version: WELCOME_VERSION, outcome: "finished" });
+    for (const id of [...tourIds, "spot.approval"]) expect(patch.onboarding.hintsSeen).toContain(id);
+    expect(currentStep({ ...record, ...patch.onboarding } as typeof record)).toBeNull();
+  });
+
+  it("starts the tour from its first step when the person asks to be shown around", () => {
+    const patch = finishPatch(record, { replay: false, tour: true }, at);
+    expect(patch.onboarding.hintsSeen).toEqual(["spot.approval"]);
+    expect(currentStep({ ...record, ...patch.onboarding } as typeof record)?.id).toBe("tour.composer");
+  });
+
+  it("leaves a replay's outcome and tour alone unless the tour is asked for", () => {
+    expect(finishPatch(record, { replay: true, tour: false }, at)).toEqual({ onboarding: { completedAt: at.toISOString(), version: WELCOME_VERSION } });
+    const shown = finishPatch({ ...record, outcome: "skipped" }, { replay: true, tour: true }, at);
+    expect(shown.onboarding).toMatchObject({ outcome: "finished", hintsSeen: ["spot.approval"] });
   });
 });

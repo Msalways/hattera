@@ -3,7 +3,6 @@ import { once } from "node:events";
 import { existsSync, openSync, closeSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlOmb, verificationServerEnvironment } from "../scripts/control-hattera.ts";
 
@@ -57,28 +56,24 @@ it("validates, saves, clears and creates owner tool selections through the isola
   });
 }, 60_000);
 
-it.each(["explicit", "inherited"] as const)("persists the %s tool selection before creation can be interrupted", async (source) => {
+// The selection is part of the bot's first durable record, not a later
+// template write a failure could skip. Creation used to be interrupted here
+// at its next write, the seeded greeting; a new bot's chat now opens empty
+// (M12), so the record itself is checked, as written by creation alone.
+it.each(["explicit", "inherited"] as const)("persists the %s tool selection in the bot's first record", async (source) => {
   await withFixture("happy", async ({ api, dataDir }) => {
     const toolScope = { allow: [] };
     if (source === "inherited") {
       expect((await api("PATCH", "/api/config", { newBotDefaults: { profile: { toolScope } } })).status).toBe(200);
     }
-    const database = new DatabaseSync(join(dataDir, "messages.db"));
-    try {
-      // Interrupt the real creation after its first durable record, before
-      // the route can apply any remaining template settings.
-      database.exec("CREATE TRIGGER reject_scope_fixture_greeting BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'fixture greeting failure'); END");
-      const name = `Interrupted ${source} scope fixture`;
-      const result = await api("POST", "/api/bots", { name, ...(source === "explicit" ? { settings: { toolScope } } : {}) });
-      expect(result.status).toBe(500);
-      const saved = JSON.parse(readFileSync(join(dataDir, "bots.json"), "utf8"));
-      expect(saved.find((bot: { name: string }) => bot.name === name)?.toolScope).toEqual(toolScope);
-      const live = await api("GET", "/api/bots?messages=0");
-      expect(live.body.bots.find((bot: { name: string }) => bot.name === name)?.toolScope).toEqual(toolScope);
-    } finally {
-      database.exec("DROP TRIGGER IF EXISTS reject_scope_fixture_greeting");
-      database.close();
-    }
+    const name = `Created ${source} scope fixture`;
+    const result = await api("POST", "/api/bots", { name, ...(source === "explicit" ? { settings: { toolScope } } : {}) });
+    expect(result.status).toBe(201);
+    expect(result.body.bot.messages).toEqual([]);
+    const saved = JSON.parse(readFileSync(join(dataDir, "bots.json"), "utf8"));
+    expect(saved.find((bot: { name: string }) => bot.name === name)?.toolScope).toEqual(toolScope);
+    const live = await api("GET", "/api/bots?messages=0");
+    expect(live.body.bots.find((bot: { name: string }) => bot.name === name)?.toolScope).toEqual(toolScope);
   });
 }, 60_000);
 

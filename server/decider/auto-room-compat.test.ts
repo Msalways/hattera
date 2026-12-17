@@ -107,8 +107,8 @@ describe("team backups", () => {
       createTask: (id, title) => store.createTask(id, title),
       startTurn: async () => { throw new Error("Import must never run a bot"); },
     });
-    const ada = store.createBot({ name: "Ada" }, { seedMessages: false });
-    const bea = store.createBot({ name: "Bea" }, { seedMessages: false });
+    const ada = store.createBot({ name: "Ada" });
+    const bea = store.createBot({ name: "Bea" });
     const group = store.createGroup("Room", [ada.id, bea.id], false, undefined, { bulletin: "", defaultResponder, completed: true });
     return { store, routines, ada, bea, group };
   };

@@ -26,7 +26,7 @@ function message(extra: Partial<NonNullable<Message["card"]>> = {}): Message {
       tool: "Bash", requestId: "request-1", allowSession: true, commandAllowlist, ...extra },
   };
 }
-type Node = ReactElement<{ children?: ReactNode; onClick?: () => void }>;
+type Node = ReactElement<{ children?: ReactNode; onClick?: () => void; "data-always"?: string }>;
 function nodes(value: ReactNode): Node[] {
   if (!isValidElement(value)) return [];
   const node = value as Node;
@@ -35,7 +35,10 @@ function nodes(value: ReactNode): Node[] {
 function view(extra: Partial<NonNullable<Message["card"]>> = {}) {
   const pending = pendingApprovals([message(extra)])[0]!;
   const tree = PendingApprovalActions({ pending, bot, threadId: "thread-1", onCancelTurn: vi.fn() });
-  return { html: renderToStaticMarkup(tree), buttons: nodes(tree).filter((node) => node.type === "button") };
+  const buttons = nodes(tree).filter((node) => node.type === "button");
+  // "Always allow this" is one pill; what it keeps is in its data-always.
+  const always = (kind: string) => buttons.find((button) => button.props["data-always"] === kind);
+  return { html: renderToStaticMarkup(tree), buttons, always };
 }
 
 beforeEach(() => { fixture.admin = true; fixture.dispatch.mockReset(); });
@@ -60,15 +63,15 @@ describe("remembering exact command approvals", () => {
   it("forwards eligibility supplied by the server without deriving a grant from the tool label", () => {
     expect(pendingApprovals([message()])[0]?.commandAllowlist).toEqual(commandAllowlist);
     expect(pendingApprovals([message({ commandAllowlist: undefined })])[0]?.commandAllowlist).toBeUndefined();
-    expect(view({ commandAllowlist: undefined }).html).not.toContain("Always allow this command");
+    expect(view({ commandAllowlist: undefined }).always("command")).toBeUndefined();
   });
 
   it("answers and remembers in one action without a separate preference update", () => {
     const result = view();
-    expect(result.html).toContain("Always allow this command");
+    expect(result.always("command")!.props.children).toBe("Always allow this command");
     expect(result.html).toContain("/work/project");
-    expect(result.html).not.toContain("Always allow this session");
-    result.buttons.find((button) => button.props.children === "Always allow this command")!.props.onClick!();
+    expect(result.always("session")).toBeUndefined();
+    result.always("command")!.props.onClick!();
     expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       type: "decideRequest", threadId: "thread-1", requestId: "request-1", behavior: "allow", rememberCommand: true,
       alwaysAllow: undefined, always: undefined,
@@ -78,7 +81,7 @@ describe("remembering exact command approvals", () => {
   it("keeps Allow once and Deny from saving a grant", () => {
     for (const [label, behavior] of [["Allow once", "allow"], ["Deny", "deny"]]) {
       fixture.dispatch.mockClear();
-      view().buttons.find((button) => button.props.children === label)!.props.onClick!();
+      view().buttons.find((button) => [button.props.children].flat()[0] === label)!.props.onClick!();
       expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
         behavior, rememberCommand: undefined, alwaysAllow: undefined, always: undefined,
       }));
@@ -88,13 +91,13 @@ describe("remembering exact command approvals", () => {
   it.each([false, null])("keeps bot-wide grants unavailable without owner/admin authority (%s)", (admin) => {
     fixture.admin = admin;
     const result = view();
-    expect(result.html).not.toContain("Always allow this command");
-    expect(result.html).toContain("Always allow this session");
+    expect(result.always("command")).toBeUndefined();
+    expect(result.always("session")!.props.children).toBe("Always allow this session");
     expect(result.html).toContain("Allow once");
   });
 
   it("preserves session approval for requests without an exact command", () => {
-    view({ commandAllowlist: undefined }).buttons.find((button) => button.props.children === "Always allow this session")!.props.onClick!();
+    view({ commandAllowlist: undefined }).always("session")!.props.onClick!();
     expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       behavior: "allow", always: true, rememberCommand: undefined,
     }));
@@ -102,8 +105,8 @@ describe("remembering exact command approvals", () => {
 
   it("keeps peer grants separate from provider command rules", () => {
     const result = view({ allowKey: "peer:teammate" });
-    expect(result.html).not.toContain("Always allow this command");
-    result.buttons.find((button) => button.props.children === "Always allow")!.props.onClick!();
+    expect(result.always("command")).toBeUndefined();
+    result.always("grant")!.props.onClick!();
     expect(fixture.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       alwaysAllow: { botId: bot.id, key: "peer:teammate" }, always: undefined, rememberCommand: undefined,
     }));
@@ -114,5 +117,39 @@ describe("remembering exact command approvals", () => {
       operation: { action: "run_now", routineId: "routine-1", expectedUpdatedAt: 1 } } });
     expect(result.html).not.toContain("Always allow");
     expect(result.html).toContain("Confirm");
+  });
+});
+
+describe("one card shape: Allow once, one Always allow, Deny, and what each does (UI-14)", () => {
+  it("says in one line what each answer does, naming the folder a remembered command runs in", () => {
+    const html = view().html;
+    expect(html).toContain("Allow once runs it this time. Always allow this: this exact command runs without asking in /work/project, for this bot and provider. It is listed in Details. Deny tells Scout no.");
+  });
+
+  it("names the provider's session allow, or the grant the bot keeps", () => {
+    expect(view({ commandAllowlist: undefined }).html).toContain("Always allow this: the provider stops asking about it until this session ends.");
+    expect(view({ allowKey: "peer:teammate" }).html).toContain("Always allow this: Scout stops asking about peer:teammate.");
+  });
+
+  it("leaves Always allow out of the line when there is nothing to keep", () => {
+    const html = view({ commandAllowlist: undefined, allowSession: undefined }).html;
+    expect(html).not.toContain("Always allow");
+    expect(html).toContain("Allow once runs it this time. Deny tells Scout no.");
+  });
+});
+
+describe("a command that cannot be undone (F5)", () => {
+  const panel = (command: string) => renderToStaticMarkup(createElement(PendingApprovalPanel, {
+    pending: pendingApprovals([message({ subtitle: command, commandAllowlist: { ...commandAllowlist, command } })])[0]!, count: 1, index: 0 }));
+  it("is tinted and says so", () => {
+    const html = panel("rm -rf build && git push --force");
+    expect(html).toContain('data-destructive="true"');
+    expect(html).toContain("bg-warning/10");
+    expect(html).toContain("may not come back");
+  });
+  it("leaves a harmless command plain", () => {
+    const html = panel("git status --short");
+    expect(html).not.toContain("data-destructive");
+    expect(html).not.toContain("may not come back");
   });
 });

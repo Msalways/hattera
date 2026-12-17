@@ -279,6 +279,12 @@
 
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text",
     "Segoe UI", system-ui, sans-serif;
+
+  /* M15: the conversation's reading column (`max-w-chat`). The transcript
+     and the message box under it share it, centred in the chat, so on a
+     wide window the bubbles and the box line up instead of running to the
+     window's edges. Layout, not colour: no skin changes it. */
+  --container-chat: 50rem;
 }
 
 /* Tokens that no utility generates — declared outside `@theme` so Tailwind
@@ -417,14 +423,10 @@
   background: var(--nav-selected);
 }
 
-[data-skin="hattera"] [data-chathead-row] { display: flex; min-height: 48px; }
-[data-skin="hattera"] [data-chathead-identity] { justify-self: auto; }
-[data-skin="hattera"] [data-chathead-controls] { margin-left: auto; }
-[data-skin="hattera"] [data-chathead-pill] { border-color: transparent; background: transparent; }
 /* Lifted by a lighter surface, a hairline and a soft neutral shadow (light
    skin only): no tinted shadow, no fixed colours. */
 [data-skin="hattera"] [data-chat-bubble].bg-card { border: 1px solid var(--color-composer-ring); background: var(--color-composer); box-shadow: 0 4px 16px color-mix(in srgb, black 4%, transparent); }
-[data-skin="hattera"] [data-tour="composer"] { max-width: 940px; margin-inline: auto; border: 1px solid var(--color-composer-ring); box-shadow: 0 6px 20px color-mix(in srgb, black 6%, transparent); }
+[data-skin="hattera"] [data-tour="composer"] { border: 1px solid var(--color-composer-ring); box-shadow: 0 6px 20px color-mix(in srgb, black 6%, transparent); }
 [data-hattera-settings-open] > [data-chat-main] { display: none; }
 .hattera-settings-back { flex: none; border-bottom: 1px solid var(--color-hairline); padding: 13px 25px; }
 .hattera-settings-back button { display: inline-flex; align-items: center; gap: 5px; color: var(--color-ink-secondary); font-size: 14px; }
@@ -454,17 +456,9 @@
     --color-raised-hover: var(--nav-raised); --color-accent-text: var(--nav-accent-text);
     min-height: 70px; background: var(--nav-panel);
   }
-  [data-skin="hattera"] [data-chathead-row] { flex-wrap: nowrap; gap: 6px; min-height: 42px; }
-  /* One row in every skin: the menu button, the bot's face and name, then
-     the panel button and More (QW-4, UI-12). The chips sit by the message
-     box, so nothing needs the narrow column's second line. */
-  [data-chathead-row] { flex-wrap: nowrap; }
-  [data-chathead-identity] { min-width: 0; flex: 1 1 auto; }
-  [data-skin="hattera"] [data-chathead-controls] { flex-wrap: nowrap; gap: 4px; }
   /* White only over the dark chat header: over the light team map or room
      header it would vanish and leave no way back to the menu. */
   [data-skin="hattera"] [data-mobile-menu]:has(~ * [data-hattera-chat-header]) { color: var(--nav-ink); }
-  [data-skin="hattera"] [data-tour="composer"] { margin-inline: 0; }
 }
 
 [data-skin="midnight"] {
@@ -968,6 +962,17 @@ body,
   height: 100%;
 }
 
+/* C11: the app runs edge to edge on a phone (viewport-fit=cover in
+   index.html), so its shell keeps clear of the notch, the rounded corners
+   and the home bar itself. At the bottom it clears whichever is taller: the
+   home bar, or an on-screen keyboard laid over the page (iOS Safari; see
+   src/lib/keyboard-inset.ts). The message box is docked to this shell's
+   bottom, so it rides above both. Desktop browsers and the desktop app
+   report no insets, and nothing changes there. */
+[data-app-shell] {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) max(env(safe-area-inset-bottom), var(--keyboard-inset, 0px)) env(safe-area-inset-left);
+}
+
 /* ────────────────────────────────────────────────────────────────────────
    FONTS
    An optional interface-font override, independent of the skin (see
@@ -1321,6 +1326,17 @@ body {
   outline-offset: 2px;
 }
 
+/* F7: a button that only wraps the shape it shows (a popover trigger whose
+   rounded row or pill is its child) would get a square ring around a round
+   control. The ring moves to the shape, so it follows its corners. */
+[data-shaped-trigger]:focus-visible {
+  outline: none;
+}
+[data-shaped-trigger]:focus-visible > :first-child {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
 /* Text fields already sit in a bordered card (the composer pill especially).
    Chromium treats a pointer click as :focus-visible on inputs, so the
    global ring above becomes a sharp blue rectangle inside the rounded
@@ -1474,19 +1490,9 @@ body {
 .stagger > * {
   animation-delay: calc(var(--stagger, 40ms) * var(--i, 0));
 }
-/* The welcome tour morphs one card between beats with the View Transitions
-   API: the card, the mascot and the title keep their names, so the browser
-   moves and resizes them instead of cross-fading two cards. Everything
-   else cross-fades under the new beat, which rises in on its own. */
-.welcome-card { view-transition-name: welcome-card; }
-.welcome-maus { view-transition-name: welcome-maus; }
-.welcome-title { view-transition-name: welcome-title; }
-::view-transition-group(welcome-card),
-::view-transition-group(welcome-maus),
-::view-transition-group(welcome-title) {
-  animation-duration: 0.42s;
-  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
-}
+/* View transitions (CloudIntent, CloudSetup) cross-fade the page. The
+   welcome flow does not use them: a beat changes in the click's own event,
+   so no click can land on a card that is about to go (UI-53). */
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation-duration: 0.28s;
@@ -1613,8 +1619,7 @@ html[data-cloud-intent-morph] [data-tour="composer"] { view-transition-name: clo
 :root[data-reduced-motion="true"] .animate-pop-out,
 :root[data-reduced-motion="true"] .step-open,
 :root[data-reduced-motion="true"] .check-in,
-:root[data-reduced-motion="true"] .progress-fill,
-:root[data-reduced-motion="true"] .welcome-card * {
+:root[data-reduced-motion="true"] .progress-fill {
   animation: none !important;
   transition: none !important;
 }

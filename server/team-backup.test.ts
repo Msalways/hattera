@@ -19,11 +19,11 @@ function fixture() {
     createTask: (id, title) => store.createTask(id, title),
     startTurn: async () => { throw new Error("Import must never run a bot"); },
   });
-  const chief = store.createBot({ name: "Mira", section: "Engineering", description: "Full instructions\n".repeat(400) }, { seedMessages: false });
+  const chief = store.createBot({ name: "Mira", section: "Engineering", description: "Full instructions\n".repeat(400) });
   store.setSoul(chief.id, "  Cite sources.\nRespect the user's current request. 🐭\n");
-  const scout = store.createBot({ name: "Scout", section: "Engineering", mascotBody: "circle" }, { seedMessages: false });
-  const otherChief = store.createBot({ name: "Ava", section: "Operations" }, { seedMessages: false });
-  const archived = store.createBot({ name: "Archived" }, { seedMessages: false });
+  const scout = store.createBot({ name: "Scout", section: "Engineering", mascotBody: "circle" });
+  const otherChief = store.createBot({ name: "Ava", section: "Operations" });
+  const archived = store.createBot({ name: "Archived" });
   store.patchBot(archived.id, { hidden: true });
   store.patchBot(chief.id, { chiefOfStaff: true, autoApprove: true, approvalMode: "full", alwaysAllow: ["Bash"], cwd: "/private/old-workspace", composio: true,
     playbooks: [{ key: "research", name: "Research", summary: "Find evidence", triggers: ["research"], instructions: "Cite sources" }] });
@@ -181,6 +181,25 @@ describe("additive portable team backups", () => {
     expect(store.bot(importedChief.id)).toEqual(importedChief);
   });
 
+  it("carries the Personal / Code tag of bots and rooms, and leaves untagged ones on both sides", () => {
+    const { store, routines, chief, scout, group } = fixture();
+    store.patchBot(chief.id, { showsIn: "code" });
+    store.patchGroup(group.id, { showsIn: "personal" });
+    const backup = createTeamBackup(store, routines.listRoutines(), "Tagged");
+    expect(backup.bots.find((bot) => bot.key === chief.id)).toHaveProperty("showsIn", "code");
+    expect(backup.bots.find((bot) => bot.key === scout.id)).not.toHaveProperty("showsIn");
+    expect(backup.groups.find((room) => room.key === group.id)).toHaveProperty("showsIn", "personal");
+    const restored = importTeamBackup(store, routines, JSON.parse(JSON.stringify(backup)), selection());
+    expect(restored.bots.find((bot) => bot.name === "Mira 2")).toHaveProperty("showsIn", "code");
+    expect(restored.bots.find((bot) => bot.name === "Scout 2")?.showsIn).toBeUndefined();
+    expect(restored.groups[0]).toHaveProperty("showsIn", "personal");
+    const reloaded = new Store(selection);
+    expect(reloaded.group(restored.groups[0].id)?.showsIn).toBe("personal");
+    const invalid = structuredClone(backup) as unknown as { bots: Array<{ showsIn: unknown }> };
+    invalid.bots[0].showsIn = "both";
+    expect(() => parseTeamBackup(invalid)).toThrow();
+  });
+
   it("carries connector grants in the private backup but lands imported bots grant-less", () => {
     const { store, routines, chief } = fixture();
     store.patchBot(chief.id, { connectorTools: { gmail: { tools: ["GMAIL_SEND_EMAIL", "GMAIL_SEND_EMAIL"] } } });
@@ -329,7 +348,7 @@ describe("additive portable team backups", () => {
 
   it("keeps case-distinct sections and their Chiefs separate", () => {
     const { store, routines } = fixture();
-    const second = store.createBot({ name: "Another chief", section: "engineering" }, { seedMessages: false });
+    const second = store.createBot({ name: "Another chief", section: "engineering" });
     store.setChiefOfStaff(second.id);
     const imported = importTeamBackup(store, routines, createTeamBackup(store, routines.listRoutines(), "My team"), selection());
     const chief = imported.bots.find((bot) => bot.name === "Mira 2")!;

@@ -59,6 +59,12 @@ export function listLearnedFacts(): LearnedFact[] {
   return [...load().learned].reverse();
 }
 
+/** The identities the person removed: never added again (K-02 imports them
+ * as never_infer rows). Reads only. */
+export function removedLearnedIdentities(): string[] {
+  return [...load().removed];
+}
+
 /** A fact as the line About me gains: dated and attributed, like a memory entry. */
 export function aboutMeLine(fact: { text: string; botName: string }, today: string): string {
   return `- ${today} · learned by ${fact.botName.replace(/·/g, "-").replace(/\s+/g, " ").trim().slice(0, 60)} · ${fact.text}`;

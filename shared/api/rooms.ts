@@ -2,6 +2,7 @@
 // PATCH /api/groups/:groupId and POST /api/threads/:threadId/respond.
 import { z } from "zod";
 import { APPROVAL_MODES, type ApprovalMode } from "../approval-mode.ts";
+import type { ShowsIn } from "../shows-in.ts";
 import type { GroupDefaultResponder, RoomMemberApproval, WireGroup } from "../wire.ts";
 import { recordWith, route } from "./contract.ts";
 
@@ -20,6 +21,8 @@ export interface GroupPatchRequest {
   cwd?: string;
   pinnedMessageId?: string | null;
   section?: string | null;
+  /** SV-10, admin only: personal, code, or both (null is both too). */
+  showsIn?: ShowsIn | null;
   resetAudience?: true;
 }
 
@@ -29,6 +32,9 @@ export interface RespondRequest {
   requestId: string;
   behavior: "allow" | "deny" | "answer";
   message?: string;
+  /** With a denial: the person's own words, sent to the bot as the reason
+   * and kept on the card. */
+  note?: string;
   reviewedSha256?: string;
   /** Each flag counts only when true; false is the same as absent. */
   always?: boolean;

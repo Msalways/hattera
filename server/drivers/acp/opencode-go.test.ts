@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,6 +24,9 @@ import {
   resetOpenCodeModelCache,
   setOpenCodeProviderKeyPolicy,
 } from "./opencode-go.ts";
+import { openCodeListedPrices, openCodeModelsPath, openCodeOwnerPrices, setOpenCodeModelsDevSource } from "./opencode-listed-prices.ts";
+import { trimModelsDevCatalog } from "../../model-catalog/trim.ts";
+import { modelPriceOf } from "../../../shared/routing.ts";
 import { ATTACHMENTS_DIR } from "../../attachments.ts";
 import { cloudHomeConfigured } from "../../cloud-home.ts";
 import { OPENCODE_PROVIDER_ENV } from "../../config.ts";
@@ -32,6 +35,12 @@ import { TASK_WORKSPACES_DIR, workspaceDir } from "../../workspace.ts";
 import type { ModelCatalog, ProviderInstance, SendTurnInput } from "../../contracts.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "testing", "fake-acp-cli.ts");
+
+// Hattera's models.dev catalog is a second price source for OpenCode 2. It
+// is empty here unless a test gives one, so no test reads the bundled
+// snapshot's prices by accident.
+beforeEach(() => setOpenCodeModelsDevSource(() => ({ updatedAt: new Date(0).toISOString(), providers: {} })));
+afterEach(() => setOpenCodeModelsDevSource(null));
 
 const catalog = (...ids: string[]): ModelCatalog => ({
   default: ids[0]!,
@@ -540,28 +549,35 @@ describe("OpenCode sign-in per model (S1 routing)", () => {
     expect(openCodeCredentials({ ...env, PLAIN_KEY: "x" }, keyEnv)("plain")).toBe(true);
   });
 
-  it("marks free and local models as needing nothing, keyed ones present or missing by that credential", () => {
+  it("marks a model present only on a found credential, and unknown otherwise, whatever its price", () => {
     const env = homeWith({ zen: { type: "oauth", access: "a" } }, null);
     const options = [
-      { id: "zen/small-free", label: "a", price: { basis: "free" as const } },
-      { id: "zen/paid", label: "b", price: { basis: "metered" as const } },
+      { id: "zen/small-free", label: "a", price: { basis: "free" as const, source: "provider-listed" as const } },
+      { id: "zen/paid", label: "b", price: { basis: "metered" as const, source: "provider-listed" as const } },
       { id: "router/vendor/paid", label: "c" },
+      { id: "router/vendor/listed-free", label: "e", price: { basis: "free" as const, source: "provider-listed" as const } },
       { id: "local-host/model", label: "d", custom: true },
     ];
+    const present = { value: "present", source: "probed" };
+    const unknown = { value: "unknown", source: "unknown" };
+    // A free price is not a sign-in fact: a free model with no credential
+    // found is unknown, not `none`; a free model of a provider with one is
+    // present. Nothing here reads as `missing`: no run has failed yet.
     expect(openCodeModelAuth(options, env, keyEnv).map((option) => [option.id, option.auth])).toEqual([
-      ["zen/small-free", "none"], ["zen/paid", "present"], ["router/vendor/paid", "missing"], ["local-host/model", "none"],
+      ["zen/small-free", present], ["zen/paid", present], ["router/vendor/paid", unknown], ["router/vendor/listed-free", unknown], ["local-host/model", unknown],
     ]);
   });
 
   it("carries each model's sign-in need on the instance catalog", async () => {
     const env = homeWith(null, null);
     const driver = createOpenCodeDriver(async () => ({ default: "zen/small-free", options: [
-      { id: "zen/small-free", label: "a", price: { basis: "free" } },
+      { id: "zen/small-free", label: "a", price: { basis: "free", source: "provider-listed" } },
       { id: "zen/paid", label: "b" },
     ] }));
     const instance = await driver.create({ instanceId: "opencode-model-auth", displayName: "OpenCode", environment: { ...env, OPENCODE_API_KEY: "" }, enabled: true, config: { cli: FAKE_CLI, fullAuto: false } });
     try {
-      expect(instance.models.options.map((option) => [option.id, option.auth])).toEqual([["zen/small-free", "none"], ["zen/paid", "missing"]]);
+      const unknown = { value: "unknown", source: "unknown" };
+      expect(instance.models.options.map((option) => [option.id, option.auth])).toEqual([["zen/small-free", unknown], ["zen/paid", unknown]]);
       // The engine as a whole stays ready: its free models run anonymously.
       expect((await instance.snapshot()).authenticated).toBe(true);
     } finally {
@@ -628,18 +644,138 @@ describe("OpenCode catalog discovery from the ACP session", () => {
     ]);
   });
 
-  it("prefers OpenCode's own pick when it is free, and a free model when it is not", () => {
+  it("prefers OpenCode's own pick when it is listed free, and a listed-free model when it is not", () => {
+    resetOpenCodeModelCache();
     const offered = ["opencode/claude-sonnet-5-5", "opencode/big-pickle", "opencode/longcat-2.5-preview-free"];
+    // Nothing listed a price yet: a `-free` id is not a price, so OpenCode's
+    // own pick stands.
+    expect(preferredOpenCodeModel(offered, "opencode/claude-sonnet-5-5")).toBe("opencode/claude-sonnet-5-5");
+    expect(preferredOpenCodeModel(offered, null)).toBe("opencode/claude-sonnet-5-5");
+    // Zen's price (models --verbose) is what makes a model free.
+    parseOpenCodeModelsOutput([
+      "opencode/longcat-2.5-preview-free", JSON.stringify({ cost: { input: 0, output: 0 } }),
+      "opencode/claude-sonnet-5-5", JSON.stringify({ cost: { input: 3, output: 15 } }),
+      "opencode/exo-free", JSON.stringify({ cost: { input: 0, output: 0 } }),
+      "opencode/space-bunny-free", JSON.stringify({ cost: { input: 0, output: 0 } }),
+    ].join("\n"));
     expect(preferredOpenCodeModel(offered, "opencode/longcat-2.5-preview-free")).toBe("opencode/longcat-2.5-preview-free");
     expect(preferredOpenCodeModel(offered, "opencode/claude-sonnet-5-5")).toBe("opencode/longcat-2.5-preview-free");
     expect(preferredOpenCodeModel(["opencode/exo-free", "opencode/space-bunny-free"], "opencode/exo-free"))
       .toBe("opencode/space-bunny-free");
-    // Zen's price (models --verbose) outranks the name.
     parseOpenCodeModelsOutput(["opencode/big-pickle", JSON.stringify({ cost: { input: 0, output: 0 } })].join("\n"));
     expect(preferredOpenCodeModel(offered, "opencode/big-pickle")).toBe("opencode/big-pickle");
     // Only the person's own paid providers: their pick stands.
     expect(preferredOpenCodeModel(["anthropic/claude-sonnet-5", "openai/gpt-6"], "openai/gpt-6")).toBe("openai/gpt-6");
     expect(preferredOpenCodeModel([], null)).toBe("");
+    resetOpenCodeModelCache();
+  });
+
+  it("prices only what OpenCode listed, with its source, and leaves a `-free` id it did not list unpriced", () => {
+    resetOpenCodeModelCache();
+    const readAt = Date.parse("2026-12-15T09:00:00.000Z");
+    vi.useFakeTimers({ toFake: ["Date"], now: readAt });
+    try {
+      const catalog = parseOpenCodeModelsOutput([
+        "opencode/listed-free", JSON.stringify({ cost: { input: 0, output: 0 } }),
+        "opencode/listed-paid", JSON.stringify({ cost: { input: 1, output: 2 } }),
+        "opencode/unlisted-free", JSON.stringify({ name: "Unlisted Free" }),
+      ].join("\n"));
+      // OpenCode 1 prints no date, so each price is dated by when Hattera read it.
+      expect(catalog?.options.map((option) => [option.id, option.price])).toEqual([
+        ["opencode/listed-free", { basis: "free", source: "provider-listed", asOf: readAt }],
+        ["opencode/listed-paid", { basis: "metered", usdPerMTok: { input: 1, output: 2 }, source: "provider-listed", asOf: readAt }],
+        ["opencode/unlisted-free", undefined],
+      ]);
+    } finally {
+      vi.useRealTimers();
+      resetOpenCodeModelCache();
+    }
+  });
+
+  it("lets a free price from OpenCode 1's models --verbose expire a day after it was read, unless a refresh reads it again", async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const start = Date.parse("2026-12-15T09:00:00.000Z");
+    const listing = ["opencode/beta-free", JSON.stringify({ cost: { input: 0, output: 0 } }), "opencode/paid", JSON.stringify({ cost: { input: 1, output: 2 } })].join("\n");
+    const offered = ["opencode/paid", "opencode/beta-free"];
+    vi.useFakeTimers({ toFake: ["Date"], now: start });
+    try {
+      resetOpenCodeModelCache();
+      const read = parseOpenCodeModelsOutput(listing);
+      expect(read?.default).toBe("opencode/beta-free");
+      expect(modelPriceOf(read?.options[0]?.price)).toMatchObject({ basis: "free", asOf: start });
+      vi.setSystemTime(start + DAY + 1);
+      // Not read again: the price kept in the catalog and the one kept in
+      // memory have both expired, so the model is no longer preferred as free.
+      expect(modelPriceOf(read?.options[0]?.price)).toEqual({ basis: "unknown", source: "unknown" });
+      expect(preferredOpenCodeModel(offered, "opencode/paid")).toBe("opencode/paid");
+      // A refresh where ACP cannot answer runs models --verbose again
+      // (discoverOpenCodeModels): the new read dates the price anew.
+      const again = parseOpenCodeModelsOutput(listing);
+      expect(again?.options[0]?.price).toEqual({ basis: "free", source: "provider-listed", asOf: start + DAY + 1 });
+      expect(preferredOpenCodeModel(offered, "opencode/paid")).toBe("opencode/beta-free");
+    } finally {
+      vi.useRealTimers();
+      resetOpenCodeModelCache();
+    }
+  });
+
+  it("reads OpenCode 1's models --verbose again on every catalog refresh where ACP lists nothing, dating its prices anew", async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "omb-opencode-v1-refresh-"));
+    const start = Date.parse("2026-12-15T09:00:00.000Z");
+    vi.useFakeTimers({ toFake: ["Date"], now: start });
+    let instance: ProviderInstance | undefined;
+    try {
+      resetOpenCodeModelCache();
+      instance = await createOpenCodeDriver().create({
+        instanceId: "opencode-v1-refresh", displayName: "OpenCode", enabled: true,
+        config: { cli: FAKE_CLI, fullAuto: false, workspace: scratch },
+        environment: {
+          HOME: scratch, XDG_CONFIG_HOME: scratch, XDG_DATA_HOME: scratch, XDG_CACHE_HOME: join(scratch, "cache"),
+          FAKE_ACP_PROBE_LISTS_NOTHING: "1", FAKE_ACP_MODELS: "opencode/beta-free",
+          FAKE_ACP_MODEL_COSTS: JSON.stringify({ "opencode/beta-free": { input: 0, output: 0 } }),
+        },
+      });
+      await instance.startupModelRefresh;
+      expect(instance.models.options[0]?.price).toEqual({ basis: "free", source: "provider-listed", asOf: start });
+      const later = start + 13 * 60 * 60 * 1000;
+      vi.setSystemTime(later);
+      await instance.refreshModels?.();
+      expect(instance.models.options[0]?.price).toEqual({ basis: "free", source: "provider-listed", asOf: later });
+    } finally {
+      vi.useRealTimers();
+      await instance?.dispose();
+      resetOpenCodeModelCache();
+      await removeTempDir(scratch);
+    }
+  });
+
+  it("takes the fresher of OpenCode 1's listing and OpenCode's catalog data", async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const scratch = mkdtempSync(join(tmpdir(), "omb-opencode-v1-fresher-"));
+    try {
+      resetOpenCodeModelCache();
+      // models --verbose read two days ago said free (now expired); the
+      // catalog, an hour old, says metered: metered.
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() - 2 * DAY });
+      parseOpenCodeModelsOutput(["opencode/longcat-2.5-preview-free", JSON.stringify({ cost: { input: 0, output: 0 } })].join("\n"));
+      vi.useRealTimers();
+      setOpenCodeModelsDevSource(() => ({ updatedAt: new Date(Date.now() - DAY / 24).toISOString(), providers: trimModelsDevCatalog({ opencode: { id: "opencode", name: "Zen", env: [], models: {
+        "longcat-2.5-preview-free": { id: "longcat-2.5-preview-free", name: "x", tool_call: true, modalities: { input: ["text"], output: ["text"] }, cost: { input: 0.5, output: 2 } },
+      } } }) }));
+      const found = await discoverOpenCodeModels({
+        ...process.env, HOME: scratch, XDG_CACHE_HOME: join(scratch, "cache"), FAKE_ACP_MODELS_LIST: "v2",
+        FAKE_ACP_MODELS: "opencode/claude-sonnet-5-5,opencode/longcat-2.5-preview-free",
+      }, FAKE_CLI);
+      expect(found.options[1]?.price).toMatchObject({ basis: "metered", usdPerMTok: { input: 0.5, output: 2 }, source: "provider-listed" });
+      // Read again now, models --verbose is the fresher: free.
+      parseOpenCodeModelsOutput(["opencode/longcat-2.5-preview-free", JSON.stringify({ cost: { input: 0, output: 0 } })].join("\n"));
+      expect(preferredOpenCodeModel(["opencode/claude-sonnet-5-5", "opencode/longcat-2.5-preview-free"], "opencode/claude-sonnet-5-5"))
+        .toBe("opencode/longcat-2.5-preview-free");
+    } finally {
+      vi.useRealTimers();
+      resetOpenCodeModelCache();
+      await removeTempDir(scratch);
+    }
   });
 
   it("builds the catalog from ACP without starting a second expensive probe", async () => {
@@ -679,7 +815,10 @@ describe("OpenCode catalog discovery from the ACP session", () => {
         FAKE_ACP_MODELS: "opencode/claude-sonnet-5-5,opencode/longcat-2.5-preview-free",
       }, FAKE_CLI);
       expect(found.options.map((option) => option.id)).toEqual(["opencode/claude-sonnet-5-5", "opencode/longcat-2.5-preview-free"]);
-      expect(found.default).toBe("opencode/longcat-2.5-preview-free");
+      // OpenCode 2's ACP list carries no price, and an id ending in `-free`
+      // is not one: both prices are unknown, so no model is preferred as free.
+      expect(found.options.map((option) => option.price)).toEqual([undefined, undefined]);
+      expect(found.default).toBe(preferredOpenCodeModel(["opencode/claude-sonnet-5-5", "opencode/longcat-2.5-preview-free"], null));
     } finally {
       await removeTempDir(scratch);
     }
@@ -1230,8 +1369,13 @@ describe("OpenCode model choice without a saved model", () => {
   });
 
   // OpenCode 2 with a key starts every session on a paid model (measured:
-  // opencode/claude-sonnet-5-5 on 2.0.20). An empty pick must not bill.
-  it("runs a free model, not OpenCode's own paid default", async () => {
+  // opencode/claude-sonnet-5-5 on 2.0.20). An empty pick must not bill when
+  // OpenCode listed a model free.
+  it("runs a model OpenCode listed free, not OpenCode's own paid default", async () => {
+    parseOpenCodeModelsOutput([
+      "opencode/claude-sonnet-5-5", JSON.stringify({ cost: { input: 3, output: 15 } }),
+      "opencode/longcat-2.5-preview-free", JSON.stringify({ cost: { input: 0, output: 0 } }),
+    ].join("\n"));
     const scratch = mkdtempSync(join(tmpdir(), "omb-opencode-paid-default-"));
     const dump = join(scratch, "rpc");
     const driver = createOpenCodeDriver(async () => ({ default: "", options: [] }));
@@ -1255,5 +1399,313 @@ describe("OpenCode model choice without a saved model", () => {
       method: "session/set_config_option",
       params: { sessionId: "fake-acp-session", configId: "model", value: "opencode/longcat-2.5-preview-free" },
     }]);
+  });
+
+  // OpenCode 2 prints no `models --verbose`: the same guard holds through
+  // OpenCode's own catalog file, the one the process runs with.
+  const firstTurn = async (name: string, catalog: unknown) => {
+    const scratch = mkdtempSync(join(tmpdir(), `omb-opencode-${name}-`));
+    if (catalog !== undefined) writeOpenCodeCatalog(join(scratch, "cache"), catalog);
+    const dump = join(scratch, "rpc");
+    const driver = createOpenCodeDriver(async () => ({ default: "", options: [] }));
+    const instance = await driver.create({
+      instanceId: `opencode-${name}`, displayName: "OpenCode", enabled: true,
+      config: { cli: FAKE_CLI, fullAuto: false, workspace: scratch },
+      environment: {
+        HOME: scratch, XDG_CONFIG_HOME: scratch, XDG_DATA_HOME: scratch, XDG_CACHE_HOME: join(scratch, "cache"), OPENCODE_API_KEY: "fixture-key",
+        FAKE_ACP_MODELS_LIST: "v2", FAKE_ACP_MODELS: "opencode/claude-sonnet-5-5,opencode/longcat-2.5-preview-free", FAKE_ACP_DUMP: dump,
+      },
+    });
+    const recorder = recordEvents(instance.adapter);
+    fixtures.push({ scratch, instance, recorder });
+    await instance.adapter.sendTurn({ threadId: "t-no-model", text: "hello" });
+    expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: true });
+    return (recorder.events.find((event) => event.type === "session.started") as { model?: string } | undefined)?.model;
+  };
+
+  it("runs a model OpenCode 2's catalog file lists free, not OpenCode's own paid default", async () => {
+    expect(await firstTurn("v2-paid-default", ZEN_CATALOG)).toBe("opencode/longcat-2.5-preview-free");
+  });
+
+  it("keeps OpenCode's own pick when its catalog file is missing or lists no model free", async () => {
+    expect(await firstTurn("v2-no-catalog", undefined)).toBe("opencode/claude-sonnet-5-5");
+    expect(await firstTurn("v2-all-paid", { opencode: { id: "opencode", models: {
+      "claude-sonnet-5-5": { cost: { input: 3, output: 15 } }, "longcat-2.5-preview-free": { cost: { input: 1, output: 1 } },
+    } } })).toBe("opencode/claude-sonnet-5-5");
+  });
+});
+
+/** OpenCode's models catalog file (models.dev's api.json shape, as the real
+ * CLI reads it in opencode-variants.e2e.test.ts), written under a temporary
+ * XDG cache folder, optionally dated `ageMs` ago. */
+function writeOpenCodeCatalog(cacheHome: string, catalog: unknown, ageMs = 0): string {
+  const path = join(cacheHome, "opencode", "models.json");
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, typeof catalog === "string" ? catalog : JSON.stringify(catalog));
+  if (ageMs) {
+    const when = (Date.now() - ageMs) / 1000;
+    utimesSync(path, when, when);
+  }
+  return path;
+}
+
+const ZEN_CATALOG = {
+  opencode: {
+    id: "opencode", name: "OpenCode Zen", env: ["OPENCODE_API_KEY"], npm: "@ai-sdk/openai-compatible", api: "https://opencode.ai/zen/v1",
+    models: {
+      "claude-sonnet-5-5": { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", tool_call: true, cost: { input: 3, output: 15, cache_read: 0.3 }, limit: { context: 200_000, output: 64_000 } },
+      "longcat-2.5-preview-free": { id: "longcat-2.5-preview-free", name: "LongCat 2.5 Preview Free", tool_call: true, cost: { input: 0, output: 0 }, limit: { context: 128_000, output: 32_000 } },
+      "big-pickle": { id: "big-pickle", name: "Big Pickle", tool_call: true, cost: { input: 0, output: 0 } },
+      "no-cost": { id: "no-cost", name: "No Cost Field", tool_call: true },
+      "odd-cost": { id: "odd-cost", name: "Odd Cost", tool_call: true, cost: { input: "0", output: 0 } },
+    },
+  },
+  openrouter: {
+    id: "openrouter", name: "OpenRouter", env: ["OPENROUTER_API_KEY"],
+    models: { "vendor-x/model-y": { id: "vendor-x/model-y", name: "Model Y", cost: { input: 1, output: 2 } } },
+  },
+};
+
+describe("OpenCode 2 prices from OpenCode's own catalog file", () => {
+  const scratches: string[] = [];
+  const scratch = () => {
+    const dir = mkdtempSync(join(tmpdir(), "omb-opencode-listed-"));
+    scratches.push(dir);
+    return dir;
+  };
+  afterEach(async () => {
+    resetOpenCodeModelCache();
+    for (const dir of scratches.splice(0)) await removeTempDir(dir);
+  });
+
+  it("reads the file OpenCode reads: OPENCODE_MODELS_PATH, else the XDG cache of the environment it runs with", () => {
+    expect(openCodeModelsPath({ HOME: "/h" })).toBe(join("/h", ".cache", "opencode", "models.json"));
+    expect(openCodeModelsPath({ HOME: "/h", XDG_CACHE_HOME: "/c" })).toBe(join("/c", "opencode", "models.json"));
+    expect(openCodeModelsPath({ HOME: "/h", XDG_CACHE_HOME: "/c", OPENCODE_MODELS_PATH: "/m.json" })).toBe("/m.json");
+  });
+
+  it("maps providerID/modelID exactly, splitting at the first slash, and prices from cost only", () => {
+    const dir = scratch();
+    writeOpenCodeCatalog(join(dir, "cache"), ZEN_CATALOG);
+    const listed = openCodeListedPrices({ HOME: dir, XDG_CACHE_HOME: join(dir, "cache") });
+    expect(listed("opencode/longcat-2.5-preview-free")).toMatchObject({ basis: "free", source: "provider-listed", asOf: expect.any(Number) });
+    expect(listed("opencode/claude-sonnet-5-5")).toMatchObject({ basis: "metered", usdPerMTok: { input: 3, output: 15 }, source: "provider-listed" });
+    expect(listed("openrouter/vendor-x/model-y")).toMatchObject({ basis: "metered", usdPerMTok: { input: 1, output: 2 } });
+    // Not listed, listed without a cost, or with a malformed one: unknown.
+    for (const id of ["opencode/absent-free", "opencode/no-cost", "opencode/odd-cost", "openrouter/vendor-x", "longcat-2.5-preview-free", "zen/longcat-2.5-preview-free"]) {
+      expect(listed(id), id).toBeUndefined();
+    }
+  });
+
+  it("knows nothing when the file is missing, unreadable or not shaped as models.dev's catalog", () => {
+    for (const content of [undefined, "{ not json", "[]", JSON.stringify({ opencode: { models: [] } }), JSON.stringify({ opencode: { id: "opencode" } })]) {
+      const dir = scratch();
+      if (content !== undefined) writeOpenCodeCatalog(join(dir, "cache"), content);
+      const listed = openCodeListedPrices({ HOME: dir, XDG_CACHE_HOME: join(dir, "cache") });
+      expect(listed("opencode/longcat-2.5-preview-free"), String(content)).toBeUndefined();
+    }
+  });
+
+  const discover = (dir: string, extra: Record<string, string> = {}) => discoverOpenCodeModels({
+    ...process.env, HOME: dir, XDG_CACHE_HOME: join(dir, "cache"), FAKE_ACP_MODELS_LIST: "v2",
+    FAKE_ACP_MODELS: "opencode/claude-sonnet-5-5,opencode/longcat-2.5-preview-free,opencode/absent-free", ...extra,
+  }, FAKE_CLI);
+
+  it("dates each price by the file, so a free price on a file over a day old reads unknown and is not preferred", async () => {
+    const dir = scratch();
+    const path = writeOpenCodeCatalog(join(dir, "cache"), ZEN_CATALOG, 2 * 24 * 60 * 60 * 1000);
+    const price = openCodeListedPrices({ HOME: dir, XDG_CACHE_HOME: join(dir, "cache") })("opencode/longcat-2.5-preview-free");
+    expect(price).toMatchObject({ basis: "free", source: "provider-listed" });
+    expect((price as { asOf?: number }).asOf).toBe(Math.floor(statSync(path).mtimeMs));
+    expect(modelPriceOf(price)).toEqual({ basis: "unknown", source: "unknown" });
+    expect((await discover(dir)).default).toBe("opencode/claude-sonnet-5-5");
+  });
+
+  it("prices OpenCode 2's ACP list from the file and prefers the model it lists free over OpenCode's paid pick", async () => {
+    const dir = scratch();
+    writeOpenCodeCatalog(join(dir, "cache"), ZEN_CATALOG);
+    const found = await discover(dir);
+    expect(found.options.map((option) => [option.id, option.price && { basis: option.price.basis, source: option.price.source }])).toEqual([
+      ["opencode/claude-sonnet-5-5", { basis: "metered", source: "provider-listed" }],
+      ["opencode/longcat-2.5-preview-free", { basis: "free", source: "provider-listed" }],
+      // The file does not list it: unknown, whatever its id says.
+      ["opencode/absent-free", undefined],
+    ]);
+    expect(found.default).toBe("opencode/longcat-2.5-preview-free");
+  });
+
+  it("follows OPENCODE_MODELS_PATH when the process has it", async () => {
+    const dir = scratch();
+    const path = writeOpenCodeCatalog(join(dir, "elsewhere"), ZEN_CATALOG);
+    expect((await discover(dir, { OPENCODE_MODELS_PATH: path })).default).toBe("opencode/longcat-2.5-preview-free");
+  });
+
+  it("leaves every price unknown and OpenCode's pick standing without the file", async () => {
+    const found = await discover(scratch());
+    expect(found.options.map((option) => option.price)).toEqual([undefined, undefined, undefined]);
+    expect(found.default).toBe("opencode/claude-sonnet-5-5");
+  });
+
+  // Hattera's own models.dev catalog, as the store gives it: trimmed, so a
+  // model must call tools and take text to be in it.
+  const modelsDev = (updatedAt: number, costs: Record<string, { input: number; output: number } | undefined>, extra: Record<string, unknown> = {}) => {
+    const models = Object.fromEntries(Object.entries(costs).map(([id, cost]) => [id, {
+      id, name: id, tool_call: true, modalities: { input: ["text"], output: ["text"] }, ...(cost ? { cost } : {}), ...(extra[id] as object | undefined),
+    }]));
+    return { updatedAt: new Date(updatedAt).toISOString(), providers: trimModelsDevCatalog({ opencode: { id: "opencode", name: "OpenCode Zen", env: [], models } }) };
+  };
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it("keeps a free model free on a stale OpenCode file when Hattera's models.dev catalog is fresh, dated by the catalog", async () => {
+    const dir = scratch();
+    writeOpenCodeCatalog(join(dir, "cache"), ZEN_CATALOG, 2 * DAY);
+    const fetchedAt = Date.now() - 60_000;
+    setOpenCodeModelsDevSource(() => modelsDev(fetchedAt, { "longcat-2.5-preview-free": { input: 0, output: 0 }, "claude-sonnet-5-5": { input: 3, output: 15 } }));
+    const found = await discover(dir);
+    expect(found.options[1]?.price).toEqual({ basis: "free", source: "provider-listed", asOf: Math.floor(Date.parse(new Date(fetchedAt).toISOString())) });
+    expect(found.default).toBe("opencode/longcat-2.5-preview-free");
+  });
+
+  it("takes the fresher OpenCode file over an older catalog: a beta the file now lists paid is paid", async () => {
+    const dir = scratch();
+    const paid = structuredClone(ZEN_CATALOG);
+    paid.opencode.models["longcat-2.5-preview-free"].cost = { input: 0.5, output: 2 };
+    const path = writeOpenCodeCatalog(join(dir, "cache"), paid);
+    setOpenCodeModelsDevSource(() => modelsDev(Date.now() - DAY / 2, { "longcat-2.5-preview-free": { input: 0, output: 0 } }));
+    const found = await discover(dir);
+    expect(found.options[1]?.price).toEqual({ basis: "metered", usdPerMTok: { input: 0.5, output: 2 }, source: "provider-listed", asOf: Math.floor(statSync(path).mtimeMs) });
+    expect(found.default).toBe("opencode/claude-sonnet-5-5");
+  });
+
+  it("uses the file alone for what the catalog leaves out, and the catalog alone without the file, by exact key", async () => {
+    const fresh = Date.now() - 60_000;
+    // The trimmed catalog drops a deprecated model; the file still lists it.
+    setOpenCodeModelsDevSource(() => modelsDev(fresh, { "longcat-2.5-preview-free": { input: 0, output: 0 } }, { "longcat-2.5-preview-free": { status: "deprecated" } }));
+    const withFile = scratch();
+    writeOpenCodeCatalog(join(withFile, "cache"), ZEN_CATALOG);
+    expect((await discover(withFile)).options[1]?.price).toMatchObject({ basis: "free", source: "provider-listed" });
+    setOpenCodeModelsDevSource(() => modelsDev(fresh, { "longcat-2.5-preview-free": { input: 0, output: 0 } }));
+    const found = await discover(scratch());
+    expect(found.options.map((option) => option.price?.basis)).toEqual([undefined, "free", undefined]);
+  });
+
+  it("ignores Hattera's catalog when the process reads its own OPENCODE_MODELS_PATH", async () => {
+    const dir = scratch();
+    const path = writeOpenCodeCatalog(join(dir, "elsewhere"), { opencode: { id: "opencode", models: { "claude-sonnet-5-5": { cost: { input: 3, output: 15 } } } } });
+    setOpenCodeModelsDevSource(() => modelsDev(Date.now(), { "longcat-2.5-preview-free": { input: 0, output: 0 } }));
+    const found = await discover(dir, { OPENCODE_MODELS_PATH: path });
+    expect(found.options.map((option) => option.price?.basis)).toEqual(["metered", undefined, undefined]);
+  });
+
+  it("reads the file again on every refresh: a free beta that turns paid stops being preferred", async () => {
+    const dir = scratch();
+    const path = writeOpenCodeCatalog(join(dir, "cache"), ZEN_CATALOG);
+    expect((await discover(dir)).default).toBe("opencode/longcat-2.5-preview-free");
+    const paid = structuredClone(ZEN_CATALOG);
+    paid.opencode.models["longcat-2.5-preview-free"].cost = { input: 0.5, output: 2 };
+    writeFileSync(path, JSON.stringify(paid));
+    // A distinct modification time, as a real rewrite has.
+    utimesSync(path, Date.now() / 1000 + 1, Date.now() / 1000 + 1);
+    const again = await discover(dir);
+    expect(again.options[1]?.price).toMatchObject({ basis: "metered", usdPerMTok: { input: 0.5, output: 2 } });
+    expect(again.default).toBe("opencode/claude-sonnet-5-5");
+  });
+});
+
+describe("OpenCode prices the owner set in their OpenCode config", () => {
+  const scratches: string[] = [];
+  const scratch = () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "omb-opencode-owner-")));
+    scratches.push(dir);
+    return dir;
+  };
+  afterEach(async () => {
+    resetOpenCodeModelCache();
+    for (const dir of scratches.splice(0)) await removeTempDir(dir);
+  });
+  const write = (path: string, text: string) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text);
+    return path;
+  };
+  const costs = (entries: Record<string, Record<string, Record<string, unknown>>>) => JSON.stringify({
+    provider: Object.fromEntries(Object.entries(entries).map(([provider, models]) => [provider, {
+      models: Object.fromEntries(Object.entries(models).map(([model, cost]) => [model, { cost }])),
+    }])),
+  });
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it("reads every config OpenCode reads, in its order, later ones overriding field by field; source owner, undated", () => {
+    const home = scratch();
+    const project = join(scratch(), "repo");
+    mkdirSync(join(project, ".git"), { recursive: true });
+    const cwd = join(project, "app");
+    mkdirSync(cwd, { recursive: true });
+    write(join(home, ".config", "opencode", "opencode.jsonc"), `{
+      // global, with comments and a trailing comma
+      "provider": { "lab": { "models": { "a": { "cost": { "input": 1, "output": 2 } }, "b": { "cost": { "input": 0, "output": 0 } }, } } },
+    }`);
+    const custom = write(join(home, "custom.json"), costs({ lab: { c: { input: 5, output: 5 } } }));
+    write(join(project, "opencode.json"), costs({ lab: { a: { output: 0 } } }));
+    write(join(cwd, "opencode.json"), costs({ lab: { a: { input: 0 } } }));
+    write(join(cwd, ".opencode", "opencode.json"), costs({ lab: { d: { input: 0.5, output: 1 } } }));
+    const env = { HOME: home, OPENCODE_CONFIG: custom, OPENCODE_CONFIG_CONTENT: costs({ lab: { c: { output: 0, input: 0 } } }) };
+    const owner = openCodeOwnerPrices(env, cwd, true);
+    // Global 1/2, then the project root's output 0, then the folder's input 0.
+    expect(owner("lab/a")).toEqual({ basis: "free", source: "owner" });
+    expect(owner("lab/b")).toEqual({ basis: "free", source: "owner" });
+    // OPENCODE_CONFIG_CONTENT is read last.
+    expect(owner("lab/c")).toEqual({ basis: "free", source: "owner" });
+    expect(owner("lab/d")).toEqual({ basis: "metered", usdPerMTok: { input: 0.5, output: 1 }, source: "owner" });
+    expect(owner("lab/none")).toBeUndefined();
+    // Project config off: only the global, custom and inline configs (and
+    // the home .opencode folder) count.
+    const global = openCodeOwnerPrices(env, cwd, false);
+    expect(global("lab/a")).toEqual({ basis: "metered", usdPerMTok: { input: 1, output: 2 }, source: "owner" });
+    expect(global("lab/d")).toBeUndefined();
+    // Undated: the owner's free price never expires.
+    expect(modelPriceOf(owner("lab/b"), Date.now() + 365 * DAY)).toEqual({ basis: "free", source: "owner" });
+  });
+
+  it("gives no price for a cost missing a side or with a value that is not a non-negative number", () => {
+    const home = scratch();
+    write(join(home, ".config", "opencode", "opencode.json"), costs({ lab: {
+      half: { input: 0 }, text: { input: "0", output: 0 }, negative: { input: -1, output: 0 },
+    } }));
+    const owner = openCodeOwnerPrices({ HOME: home }, home, false);
+    for (const id of ["lab/half", "lab/text", "lab/negative"]) expect(owner(id), id).toBeUndefined();
+  });
+
+  const discover = (dir: string, extra: Record<string, string> = {}) => discoverOpenCodeModels({
+    ...process.env, HOME: dir, XDG_CACHE_HOME: join(dir, "cache"), FAKE_ACP_MODELS_LIST: "v2",
+    FAKE_ACP_MODELS: "opencode/claude-sonnet-5-5,opencode/longcat-2.5-preview-free,opencode/absent-free", ...extra,
+  }, FAKE_CLI);
+
+  it("wins over the prices OpenCode's catalog file lists, both ways", async () => {
+    const dir = scratch();
+    writeOpenCodeCatalog(join(dir, "cache"), ZEN_CATALOG);
+    write(join(dir, ".config", "opencode", "opencode.json"), costs({ opencode: {
+      "claude-sonnet-5-5": { input: 0, output: 0 },
+      "longcat-2.5-preview-free": { input: 0.25, output: 1 },
+    } }));
+    const found = await discover(dir);
+    expect(found.options.map((option) => [option.id, option.price])).toEqual([
+      ["opencode/claude-sonnet-5-5", { basis: "free", source: "owner" }],
+      ["opencode/longcat-2.5-preview-free", { basis: "metered", usdPerMTok: { input: 0.25, output: 1 }, source: "owner" }],
+      ["opencode/absent-free", undefined],
+    ]);
+    expect(found.default).toBe("opencode/claude-sonnet-5-5");
+  });
+
+  it("wins over Hattera's models.dev catalog and OpenCode 1's models --verbose", async () => {
+    const dir = scratch();
+    setOpenCodeModelsDevSource(() => ({ updatedAt: new Date().toISOString(), providers: trimModelsDevCatalog({ opencode: { id: "opencode", name: "Zen", env: [], models: {
+      "absent-free": { id: "absent-free", name: "x", tool_call: true, modalities: { input: ["text"], output: ["text"] }, cost: { input: 0, output: 0 } },
+    } } }) }));
+    write(join(dir, ".config", "opencode", "opencode.json"), costs({ opencode: { "absent-free": { input: 2, output: 4 } } }));
+    expect((await discover(dir)).options[2]?.price).toEqual({ basis: "metered", usdPerMTok: { input: 2, output: 4 }, source: "owner" });
+    const owner = openCodeOwnerPrices({ HOME: dir }, dir, false);
+    const v1 = parseOpenCodeModelsOutput(["opencode/absent-free", JSON.stringify({ cost: { input: 0, output: 0 } })].join("\n"), owner);
+    expect(v1?.options[0]?.price).toEqual({ basis: "metered", usdPerMTok: { input: 2, output: 4 }, source: "owner" });
   });
 });

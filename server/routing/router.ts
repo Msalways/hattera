@@ -21,6 +21,7 @@
 // the same on headroom.
 import type { SelectableInstance } from "../default-model-selection.ts";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
+import { effectiveModelAuth, type ModelRef, type ObservedAuth } from "./model-auth.ts";
 import { modelAuthOf, modelPriceOf, type EngineCapability, type ModelAuth, type ModelPrice, type PoolEntry, type PoolKey, type PoolResponse, type RolePolicy } from "../../shared/routing.ts";
 
 // ── Inputs ──────────────────────────────────────────────────────────────
@@ -61,13 +62,15 @@ export const UNKNOWN_HEADROOM: QuotaHeadroom = {
 
 /** Per-model catalog facts the pool entry does not carry. */
 export interface ModelFacts {
-  price: ModelPrice | null;
+  /** With its source; UNKNOWN_PRICE when nobody said. */
+  price: ModelPrice;
   contextWindow: number | null;
   /** A run has acknowledged this model (P1-06's engine-reported actual). */
   verified: boolean;
-  /** Whether the model needs a key or sign-in (ModelAuth); null when the
-   * engine's own sign-in covers it. */
-  auth?: ModelAuth | null;
+  /** Whether the model needs a key or sign-in (ModelAuth), with its source:
+   * the catalog's fact unless a run since observed more (model-auth.ts).
+   * Absent or `unknown` when nothing says. */
+  auth?: ModelAuth;
   /** Per-model facts from the shared model catalog (models.dev), null when
    * it does not know the model: it calls tools, it reasons, it reads
    * images. The catalog keeps only tool-calling models, so tools is true
@@ -89,8 +92,10 @@ export interface CatalogModelFacts {
 export type CatalogLookup = (vendor: string, model: string) => CatalogModelFacts | undefined;
 
 /** Model facts read from the engines' catalogs. `verified` says which
- * entries a run has acknowledged; none until a caller knows. */
-export function catalogModelFacts(engines: readonly SelectableInstance[], verified: (key: PoolKey) => boolean = () => false, lookup?: CatalogLookup): (key: PoolKey) => ModelFacts | null {
+ * entries a run has acknowledged; none until a caller knows. `seen` is what
+ * runs showed about each model's sign-in. */
+export function catalogModelFacts(engines: readonly SelectableInstance[], verified: (key: PoolKey) => boolean = () => false, lookup?: CatalogLookup,
+  seen: ObservedAuth = () => null): (key: PoolKey) => ModelFacts | null {
   const byId = new Map(engines.map((engine) => [engine.instanceId, engine]));
   return (key) => {
     const option = byId.get(key.instanceId)?.models.options.find((candidate) => candidate.id === key.model);
@@ -101,8 +106,11 @@ export function catalogModelFacts(engines: readonly SelectableInstance[], verifi
     const vendor = option.vendor?.trim();
     const known = vendor && lookup ? lookup(vendor, option.id.startsWith(`${vendor}/`) ? option.id.slice(vendor.length + 1) : option.id) : undefined;
     return {
-      price: modelPriceOf(option.price), contextWindow: option.contextWindow ?? null, verified: verified(key), auth: modelAuthOf(option.auth),
-      tools: known ? known.tools : null, reasoning: known ? known.reasoning : null, images: known ? known.images : null,
+      price: modelPriceOf(option.price), contextWindow: option.contextWindow ?? null, verified: verified(key), auth: effectiveModelAuth(modelAuthOf(option.auth), seen(key)),
+      // A fact the engine's catalog states (the owner's, for their own
+      // provider) comes before the shared catalog's.
+      tools: option.tools?.value ?? (known ? known.tools : null), reasoning: known ? known.reasoning : null,
+      images: option.images?.value ?? (known ? known.images : null),
     };
   };
 }
@@ -157,15 +165,15 @@ export interface RouteConstraints {
    * vendor neutrality. Null or absent when unknown. */
   requesterVendor?: string | null;
   /** What earlier attempts of the same work failed on (P1-16): accounts
-   * whose engine could not start, accounts that failed on sign-in (only
-   * their models that need a key are ruled out; free ones stay), entries an
-   * account did not know. */
-  avoid?: { accounts?: readonly string[]; keyedAccounts?: readonly string[]; entries?: readonly PoolKey[] };
+   * whose engine could not start, models that failed on sign-in (only that
+   * model, any variant; the rest of its account stays), entries an account
+   * did not know. */
+  avoid?: { accounts?: readonly string[]; signInModels?: readonly ModelRef[]; entries?: readonly PoolKey[] };
 }
 
 // ── Outputs ─────────────────────────────────────────────────────────────
 
-export const EXCLUSION_CODES = ["removed", "not-ready", "no-models", "needs-auth", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before"] as const;
+export const EXCLUSION_CODES = ["removed", "not-ready", "no-models", "needs-auth", "no-one-shot", "capability", "tool-scope", "no-enforcement", "approval-incompatible", "quota-limited", "diversity", "failed-before"] as const;
 export type ExclusionCode = (typeof EXCLUSION_CODES)[number];
 
 export type HeadroomClass = "ample" | "some" | "unknown" | "low";
@@ -316,12 +324,23 @@ function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, fac
   if (!engine || engine.state !== "ready") return { code: "not-ready", detail: entry.unavailableReason ?? engine?.reason ?? `engine ${entry.instanceId} is not ready` };
   if (engine.catalog?.models === 0) return { code: "no-models", detail: noModelsDetail(engine) };
   if (!entry.available) return { code: "no-models", detail: entry.unavailableReason ?? `engine ${entry.instanceId} does not offer ${entry.model}` };
-  // The engine runs its free models, but this one needs a key or sign-in it
-  // does not have. A run the engine acknowledged on it proves otherwise.
-  if (facts?.auth === "missing" && !facts.verified) {
-    return { code: "needs-auth", detail: "the model needs a key or sign-in the engine does not have; a run that succeeds on it clears this" };
+  // Sign-in is per model: this one needs a key or sign-in its engine does
+  // not have, as its catalog said or a run or sign-in check on it showed.
+  // Only a fact says so: an unknown one does not exclude. A later run or
+  // sign-in check on it that gets through clears a refusal (model-auth.ts).
+  if (facts?.auth?.value === "missing") {
+    return { code: "needs-auth", detail: "the model needs a key or sign-in the engine does not have; a run or sign-in check that gets through on it clears this" };
+  }
+  if (constraints.avoid?.signInModels?.some((model) => model.instanceId === entry.instanceId && model.model === entry.model)) {
+    return { code: "needs-auth", detail: "an earlier attempt of this work failed to sign in on this model; the account's other models stay" };
   }
   const { required } = role;
+  // K-04: the role's work is one tool-free call with no session (the
+  // knowledge role). Only the engine's own declaration says it can make
+  // that call on this model; none declared is not yes.
+  if (required.oneShot && engine.oneShot !== "any-model") {
+    return { code: "no-one-shot", detail: "the role's work is one text call with no session; the engine declares no such call" };
+  }
   if (required.images && engine.images !== true) return { code: "capability", detail: engine.images === null ? "image input is not declared" : "no image input" };
   if (required.minContext !== undefined) {
     const window = facts?.contextWindow ?? null;
@@ -339,16 +358,13 @@ function exclusionOf(entry: PoolEntry, engine: EngineCapability | undefined, fac
   // engine that enforces permissions per call. Unknown is not yes.
   if (role.writerClass === "writer" && engine.perCallEnforcement !== true) {
     return { code: "no-enforcement", detail: engine.perCallEnforcement === null
-      ? "the role writes code; whether the engine enforces permissions per call is unknown"
-      : "the role writes code; the engine does not enforce permissions per call" };
+      ? "the role writes code; the engine has not passed Hattera's permission check (Settings, Model routing, Permission checks)"
+      : "the role writes code; the engine did not pass Hattera's permission check, or the owner said it does not enforce permissions per call" };
   }
   if (constraints.approvalMode && !engine.approvalModes?.includes(constraints.approvalMode)) {
     return { code: "approval-incompatible", detail: `the engine has no ${constraints.approvalMode} approval mode` };
   }
   if (constraints.avoid?.accounts?.includes(entry.instanceId)) return { code: "failed-before", detail: "an earlier attempt of this work failed on this account" };
-  if (constraints.avoid?.keyedAccounts?.includes(entry.instanceId) && facts?.auth !== "none") {
-    return { code: "failed-before", detail: "an earlier attempt of this work failed to sign in on this account; only its models that need no key are left" };
-  }
   if (constraints.avoid?.entries?.some((avoided) => sameKey(avoided, entry))) return { code: "failed-before", detail: "an earlier attempt of this work found the account does not know this model" };
   const { refusal } = headroom;
   if (refusal && (refusal.until === null || refusal.until > now)) return { code: "quota-limited", detail: refusalDetail(refusal, headroom.usedPercent) };

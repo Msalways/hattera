@@ -75,6 +75,23 @@ pnpm control:hattera doctor --url http://127.0.0.1:PORT
 Mutating commands refuse silent port discovery. This prevents a verification
 recipe from sending messages to the user's running app by accident.
 
+### Test copies never read the macOS keychain
+
+A temporary HOME does not isolate the macOS login keychain: `security` opens
+the owner's own whatever HOME says. So a server knows it is a test or fixture
+copy by `server/test-copy.ts`: its HOME is not the login account's home folder
+(true of every Vitest test, harness, fixture, verify script and CI smoke), or
+`OMB_TEST_HARNESS=1`. A copy never wires the Claude keychain reader, so plan
+usage treats a Claude account without `.credentials.json` as signed out. The
+owner's real Hattera runs with the account's own HOME and reads the keychain as
+before. Any new keychain read must go through the same `isTestCopy()` check.
+
+As a second guard on macOS, `server/testing/setup.ts` and
+`server/testing/spine-harness.ts` put a fake `security` first on PATH
+(`server/testing/fake-security.ts`). It records any call and exits 1, and the
+test file or harness then fails. The control-hattera fixture's sealed PATH (the
+node folder only) has no `security` at all.
+
 ## Drive
 
 Use only mapped, tested commands:

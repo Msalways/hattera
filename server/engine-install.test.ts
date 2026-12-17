@@ -1,11 +1,13 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { activeEngineBinDir, enginesBinDir, enginesPrefix, installNpmEngine, npmPackageOf, registerEnginesBinDir, serverInstallFor } from "./engine-install.ts";
 import { BUILT_IN_DRIVERS } from "./drivers/builtIn.ts";
+import { appCopyChoice, chooseEngineCopy } from "./engine-copies.ts";
 import { augmentedPath, findCliCandidates, resetPathCacheForTests } from "./env-path.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
+import { nodeOnlyDir } from "./testing/sealed-path.ts";
 import * as procs from "./procs.ts";
 import { officialEngineFor } from "./official-engine-install.ts";
 
@@ -67,7 +69,8 @@ function useFakeNpm() {
     mkdirSync(ctx.binDir);
     writeFakeNpm(ctx.binDir);
     originalPath = process.env.PATH;
-    process.env.PATH = ctx.binDir;
+    // The stand-in npm, and node for its shebang: nothing else.
+    process.env.PATH = [ctx.binDir, nodeOnlyDir()].join(delimiter);
     process.env.FAKE_NPM_LOG = join(ctx.scratch, "calls.jsonl");
     delete process.env.FAKE_NPM_MODE;
     resetPathCacheForTests();
@@ -122,14 +125,23 @@ describe("npm package detection", () => {
   });
 
   it("has a server installer for every built-in CLI provider", () => {
-    const missing = BUILT_IN_DRIVERS.filter((driver) => {
-      const cli = (driver.defaultConfig() as { cli?: unknown }).cli;
-      if (typeof cli !== "string" || !cli) return false;
-      return !driver.install?.managed
-        && !serverInstallFor(driver.install, cli, true)
-        && !officialEngineFor(driver.driverKind);
-    }).map((driver) => driver.driverKind);
-    expect(missing).toEqual([]);
+    // As the product offers them: a sealed test run offers no official
+    // installer (official-engine-install.ts), so the run's seal is lifted
+    // for this pure check.
+    const sealed = process.env.OMB_TEST_SEALED_PATH;
+    delete process.env.OMB_TEST_SEALED_PATH;
+    try {
+      const missing = BUILT_IN_DRIVERS.filter((driver) => {
+        const cli = (driver.defaultConfig() as { cli?: unknown }).cli;
+        if (typeof cli !== "string" || !cli) return false;
+        return !driver.install?.managed
+          && !serverInstallFor(driver.install, cli, true)
+          && !officialEngineFor(driver.driverKind);
+      }).map((driver) => driver.driverKind);
+      expect(missing).toEqual([]);
+    } finally {
+      if (sealed !== undefined) process.env.OMB_TEST_SEALED_PATH = sealed;
+    }
   });
 
   it("lays the prefix out per platform", () => {
@@ -141,11 +153,14 @@ describe("npm package detection", () => {
 describe("checking the installed command starts", () => {
   const { ctx, calls } = useFakeNpm();
 
-  it("prefers the app-owned CLI over an already detected external copy", async () => {
+  it("leaves the owner's copy running when a copy is installed beside it, until the owner chooses Hattera's", async () => {
     const external = join(ctx.binDir, process.platform === "win32" ? "fakebin.cmd" : "fakebin");
     writeFileSync(external, process.platform === "win32" ? "@echo off\r\necho old\r\n" : "#!/bin/sh\necho old\n", { mode: 0o755 });
     expect(findCliCandidates("fakebin")[0]?.toLowerCase()).toBe(external.toLowerCase());
     await installNpmEngine("fake-engine", { baseDir: ctx.base, cli: "fakebin" });
+    expect(findCliCandidates("fakebin")[0]?.toLowerCase()).toBe(external.toLowerCase());
+    expect(appCopyChoice(ctx.base, "fakebin")).toBeNull();
+    chooseEngineCopy(ctx.base, "fakebin", "app");
     expect(findCliCandidates("fakebin")[0]?.toLowerCase()).toBe(join(activeEngineBinDir(ctx.base, "fakebin")!, process.platform === "win32" ? "fakebin.cmd" : "fakebin").toLowerCase());
     expect(calls()).toHaveLength(1);
   });
@@ -169,8 +184,33 @@ describe("checking the installed command starts", () => {
     await installNpmEngine("fake-engine", { baseDir: ctx.base, cli: "fakebin" });
     const second = activeEngineBinDir(ctx.base, "fakebin");
     expect(second).not.toBe(first);
+    // The old slot goes once the new one verifies: no second copy on disk.
+    // A version's bin directory is the version directory itself on Windows.
+    expect(existsSync(process.platform === "win32" ? first! : dirname(first!))).toBe(false);
+    expect(existsSync(second!)).toBe(true);
     expect(findCliCandidates("fakebin")[0]?.toLowerCase()).toBe(join(second!, process.platform === "win32" ? "fakebin.cmd" : "fakebin").toLowerCase());
     expect(calls()).toHaveLength(2);
+  });
+
+  it("keeps the active version at boot when its bin directory is the version directory (the Windows layout)", () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const slot = join(ctx.base, "tools", "engines", "fakebin");
+    const active = "0b5e3c1a-6f1d-4d8e-9a2b-3c4d5e6f7a8b";
+    const stale = "1c6f4d2b-7a2e-4e9f-8b3c-4d5e6f7a8b9c";
+    mkdirSync(join(slot, active), { recursive: true });
+    writeFileSync(join(slot, active, "fakebin.cmd"), "@echo off\r\n");
+    mkdirSync(join(slot, stale), { recursive: true });
+    writeFileSync(join(slot, "active.json"), JSON.stringify({ version: active }));
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    try {
+      expect(activeEngineBinDir(ctx.base, "fakebin")).toBe(join(slot, active));
+      registerEnginesBinDir(ctx.base);
+      expect(existsSync(join(slot, active, "fakebin.cmd"))).toBe(true);
+      expect(activeEngineBinDir(ctx.base, "fakebin")).toBe(join(slot, active));
+      expect(existsSync(join(slot, stale))).toBe(false);
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
   });
 
   it("gives a useful permission error without dumping npm paths into Settings", async () => {

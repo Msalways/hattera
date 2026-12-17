@@ -1,24 +1,31 @@
 // The right panel (UI-11): one panel beside a conversation, with tabs.
 // Details, Library and Computer in both modes. Changes (SV-04) is the fourth
-// in both, shown in the strip only when the thread works in a project folder
-// (panelStripTabs); Cmd 4 opens it either way, and the tab then says why it
-// has nothing. Terminal joins in Code mode (UI-41), so its slot and Cmd 5 are
-// reserved here. The tab is part of the URL (?panel=details); the width is
-// this device's preference.
+// in both, always in the strip (P4): in a thread with no project folder it
+// says why it has nothing and how to get changes there. Terminal (K4, UI-41)
+// is the fifth, in Code mode only: a thread that works in a project folder
+// (threadPanelMode). The tab is part of the URL (?panel=details); the width
+// is this device's preference.
+
+import type { WorkMode } from "../../shared/shows-in";
 
 export const PANEL_TABS = ["details", "library", "computer", "changes", "terminal"] as const;
 export type PanelTab = (typeof PANEL_TABS)[number];
 
-/** The tabs a mode shows, in shortcut order. */
-export function panelTabsFor(mode: "personal" | "code"): readonly PanelTab[] {
+/** The tabs a chat shows, in shortcut order. `mode` is the thread's own
+ * (threadPanelMode); `workMode` is the app's Personal / Code switch (UI-21):
+ * in Personal, Changes and Terminal are hidden whatever the thread is. */
+export function panelTabsFor(mode: "personal" | "code", workMode: WorkMode = "code"): readonly PanelTab[] {
+  if (workMode === "personal") return PANEL_TABS.slice(0, 3);
   return mode === "code" ? PANEL_TABS : PANEL_TABS.slice(0, 4);
 }
 
-/** The tabs the strip shows: Changes only for a thread whose folder is a
- * project folder, or while it is the open tab (Cmd 4, an edit's View), so
- * it can say why it is empty. */
-export function panelStripTabs(mode: "personal" | "code", open: PanelTab, changesTracked: boolean): readonly PanelTab[] {
-  return panelTabsFor(mode).filter((tab) => tab !== "changes" || changesTracked || open === "changes");
+/** A thread is in Code mode when it works in a project folder: Changes
+ * lists it (tracked) or it is a folder snapshots skip (home, Desktop,
+ * Documents, Downloads). A thread working in its own private folder, or a
+ * room, is a Personal one. Until Changes has answered, Personal. */
+export function threadPanelMode(changes: { tracked: boolean; reason?: string } | null): "personal" | "code" {
+  if (!changes) return "personal";
+  return changes.tracked || changes.reason === "protected_folder" ? "code" : "personal";
 }
 
 export function isPanelTab(value: unknown): value is PanelTab {
@@ -28,15 +35,57 @@ export function isPanelTab(value: unknown): value is PanelTab {
 export const PANEL_PARAM = "panel";
 export const DEFAULT_PANEL_TAB: PanelTab = "details";
 
-/** Cmd 1 to 5 (Ctrl on Windows and Linux) pick a tab while the panel is
- * open; with it closed the digits keep jumping to bots. Null when the key
- * is not a panel shortcut, or names a tab this mode does not show. */
+/** Cmd Shift 1 to 5 (Ctrl Shift on Windows and Linux) open the panel on a
+ * tab beside a bot's chat, open or not (P2): a chord of its own, so Cmd 1
+ * to 9 always jump to bots. The digit is read from the key's position
+ * (`code`), since Shift turns it into a symbol. Null when the key is not a
+ * panel shortcut, no bot chat is on screen, or the tab is not in this mode. */
 export function panelTabForShortcut(
-  event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
-  panelOpen: boolean,
+  event: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
+  besideBot: boolean,
   mode: "personal" | "code" = "personal",
+  workMode: WorkMode = "code",
 ): PanelTab | null {
-  if (!panelOpen || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return null;
-  if (!/^[1-5]$/.test(event.key)) return null;
-  return panelTabsFor(mode)[Number(event.key) - 1] ?? null;
+  if (!besideBot || !(event.metaKey || event.ctrlKey) || event.altKey || !event.shiftKey) return null;
+  const digit = /^Digit([1-5])$/.exec(event.code)?.[1];
+  if (!digit) return null;
+  return panelTabsFor(mode, workMode)[Number(digit) - 1] ?? null;
+}
+
+type ShortcutKey = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "defaultPrevented" | "isComposing">;
+
+/** P1: ⌘\ (Ctrl+\ elsewhere) shows or hides the panel, from anywhere in a
+ * chat, the message box included. `code` keeps it on the physical key for
+ * layouts where "\" needs another modifier. */
+export function isPanelToggleShortcut(event: ShortcutKey): boolean {
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return false;
+  if (!(event.metaKey || event.ctrlKey)) return false;
+  return event.key === "\\" || event.code === "Backslash";
+}
+
+/** K4: Ctrl+` (on every system, macOS included, where Cmd+` already cycles
+ * windows) shows or hides the Terminal tab. Read from the key's position
+ * (`code`), so it works on layouts where ` needs another key. */
+export function isTerminalToggleShortcut(event: ShortcutKey): boolean {
+  if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey || event.metaKey) return false;
+  return event.ctrlKey && event.code === "Backquote";
+}
+
+/** What Ctrl+` does: open the panel on Terminal, or close it when Terminal
+ * is what it shows. Null where there is no terminal (not beside a bot's
+ * chat, or a Personal thread). */
+export function terminalToggle(open: boolean, tab: PanelTab, besideBot: boolean, mode: "personal" | "code", workMode: WorkMode = "code"): { open: true; tab: "terminal" } | { open: false } | null {
+  if (!besideBot || mode !== "code" || workMode !== "code") return null;
+  return open && tab === "terminal" ? { open: false } : { open: true, tab: "terminal" };
+}
+
+/** P1: Esc closes the panel where it covers the chat, as it closes any
+ * other drawer. A key something inside already used (a field clearing its
+ * search, a menu closing), or one meant for a dialog on top, is left alone.
+ * Beside the chat (a column) the panel is not in the way, so Esc there keeps
+ * its message box meaning (stop the turn) instead. */
+export function closesOverlayPanel(event: Pick<KeyboardEvent, "key" | "defaultPrevented" | "isComposing">, overlay: boolean, target: EventTarget | null): boolean {
+  if (!overlay || event.key !== "Escape" || event.defaultPrevented || event.isComposing) return false;
+  const element = target as { closest?: (selector: string) => unknown } | null;
+  return !element?.closest?.('[role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]');
 }

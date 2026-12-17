@@ -11,38 +11,37 @@ import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { CHATHEAD_PILL, ChatHeaderMenu, PinnedBanner, chiefOfStaffBadge } from "./ChatHeaderParts";
 import { ChatFullAccessBanner } from "./FullAccessBanner";
+import { archiveOpenConversation, openConversationTitle } from "@/lib/conversations";
 import type { ChatViewController } from "./useChatViewController";
+import { PhoneNeedsYouButton } from "../needs-you/PhoneNeedsYouButton";
+import { PhoneStatus } from "../phone/PhoneStatus";
 
 export function renderChatViewHeader(s: ChatViewController) {
   const {
     bot, state, dispatch, showThreads, remoteClient, headerDragProps, headerNoDragStyle, controlsShiftStyle,
-    advanced, mascotMotion, findOpen, setFindOpen, messages, headerAnimated,
+    advanced, mascotMotion, findOpen, setFindOpen, messages, headerAnimated, titleRename, setTitleRename,
   } = s;
+  const conversationTitle = openConversationTitle(bot);
+  const canEditConversation = conversationTitle !== null && !remoteClient;
   return (
     <div
       {...headerDragProps}
       data-hattera-chat-header
       className={cn(
-        // @container so the chips on the right can fold to icon bubbles
-        // when the column is narrow (side panel open, small window). A
-        // container query never matches the container itself, so the row
-        // that has to wrap is the child below, not this element.
+        // @container so the badges in the row (Chief of Staff) can fold to
+        // icons when the column is narrow (side panel open, small window).
         "@container/chathead px-5 py-3",
         // Room for the drawer button, which overlays this corner below md.
         "pl-11 md:pl-5",
       )}
     >
-      {/* The chip group does not shrink, so in a narrow column (a phone,
-          or a panel beside the chat) the name truncated to nothing and the
-          rename pencil landed under the export button. Below 30rem the
-          header wraps: name line on top, chips underneath on the right.
-          From 30rem the bot sits in the middle of the header: three
-          columns, the left one empty, so the name is centred on the chat
-          itself. The controls' column never goes below their own width;
-          when room is short it takes it from the empty side, which slides
-          the name left rather than under the controls. */}
-      <div data-chathead-row className="flex items-center justify-between @max-[30rem]/chathead:flex-wrap @max-[30rem]/chathead:gap-y-1 @min-[30rem]/chathead:grid @min-[30rem]/chathead:grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(max-content,1fr)]">
-      <div data-chathead-identity className="flex min-w-0 items-center gap-2 @max-[30rem]/chathead:basis-full @min-[30rem]/chathead:col-start-2 @min-[30rem]/chathead:justify-self-center" style={headerNoDragStyle}>
+      {/* One row at every width and in every skin (F10, F11): the bot's
+          face and name on the left, taking the free width and truncating,
+          then the panel button and More, which never wrap or shrink. The
+          header holds nothing else (UI-12), so there is never a second
+          line to wrap onto; a skin changes colours, not this layout. */}
+      <div data-chathead-row className="flex min-h-12 min-w-0 items-center gap-2 max-md:min-h-[42px]">
+      <div data-chathead-identity className="flex min-w-0 flex-1 items-center gap-2" style={headerNoDragStyle}>
         {/* The bot as one pill, the same shape as the model chip across the
             header: avatar and name together, opening the bot's settings.
             Simple mode makes the whole pill that one button; Advanced keeps
@@ -106,17 +105,40 @@ export function renderChatViewHeader(s: ChatViewController) {
             {chiefOfStaffBadge(bot)}
           </button>
         )}
+        {/* The open conversation's title (SB1): which of the bot's threads
+            this is, renamed in place with its pencil or More, Rename (SB5). */}
+        {conversationTitle !== null && (
+          <span data-chathead-conversation className="flex min-w-0 items-center gap-1 text-[13px] text-ink-secondary">
+            <span aria-hidden="true">/</span>
+            {canEditConversation ? (
+              <RenameTitle
+                value={conversationTitle || t("task.newShort")}
+                onCommit={(title) => dispatch({ type: "renameTask", botId: bot.id, threadId: bot.threadId, title })}
+                editRequest={titleRename}
+                ariaLabel={t("task.renameAria")}
+                showEditButton
+                className="truncate text-[13px] text-ink-secondary"
+                editButtonClassName="size-6 rounded-full"
+                inputClassName="max-w-[220px] rounded-full bg-inset px-2 py-0.5 text-[13px]"
+              />
+            ) : (
+              <span className="truncate">{conversationTitle || t("task.newShort")}</span>
+            )}
+          </span>
+        )}
         {/* The pill draws no activity of its own: the sidebar avatar's
             presence dot and the composer (its placeholder and its Stop)
             already say a turn is running, at every width. The
             pill keeps one width either way, and a screen reader still
             hears when the bot starts working. */}
         <span role="status" className="sr-only" data-chathead-status>{bot.busy ? t("sidebar.preview.working") : ""}</span>
+        {/* A phone has no sidebar beside it: the status shows here (UI-61). */}
+        <PhoneStatus botId={bot.id} busy={Boolean(bot.busy)} />
         {!bot.busy && bot.waitingForTeammates && <span className="truncate text-[12px] text-ink-secondary" role="status">Teammates working</span>}
       </div>
       <div
         data-chathead-controls
-        className="flex shrink-0 items-center gap-2 @max-[30rem]/chathead:ml-auto @max-[30rem]/chathead:flex-wrap @max-[30rem]/chathead:justify-end @min-[30rem]/chathead:col-start-3 @min-[30rem]/chathead:justify-self-end"
+        className="flex shrink-0 items-center gap-2 max-md:gap-1"
         // The caption buttons sit over the header's right end; drop this
         // icon row 16px (visual only — the header keeps its height) so the
         // buttons clear the 26px overlay while the rest of the layout stays.
@@ -126,6 +148,8 @@ export function renderChatViewHeader(s: ChatViewController) {
             Model, permission mode and context sit by the message box too
             (UI-12): the header keeps the bot's face, name and badge, the
             panel button and More. A Live call shows here only while one runs. */}
+        {/* A phone's one-row header ends with what waits for the owner (UI-61). */}
+        <PhoneNeedsYouButton />
         <LiveCallChip currentBotId={bot.id} onOpen={(botId, threadId) => openThread(dispatch, { botId, threadId }, state, showThreads)} />
         {/* The right panel: Details, Library, Computer (UI-11), on the tab
             it last showed. */}
@@ -153,6 +177,11 @@ export function renderChatViewHeader(s: ChatViewController) {
           findOpen={findOpen}
           onFind={() => setFindOpen((open) => !open)}
           onRoute={advanced && !remoteClient ? () => dispatch({ type: "togglePanel", open: true, tab: "details" }) : undefined}
+          conversation={canEditConversation ? {
+            onRename: () => setTitleRename((count) => count + 1),
+            onNew: () => dispatch({ type: "newTask", botId: bot.id }),
+            onArchive: () => archiveOpenConversation(dispatch, bot),
+          } : undefined}
         />
       </div>
       </div>

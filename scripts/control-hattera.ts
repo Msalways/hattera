@@ -14,6 +14,7 @@ import { removeTempDir, waitForExit } from "../server/testing/cleanup.ts";
 import { freePortBlock } from "../server/testing/ports.ts";
 import { waitForServerReady } from "../server/testing/server-ready.ts";
 import { STATIC_CLAUDE_MODELS } from "../server/drivers/claude.ts";
+import { sealedNodePath } from "../server/testing/sealed-path.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 /** Deterministic name for the seeded starter bot of a verification fixture,
@@ -394,6 +395,8 @@ export function verificationServerEnvironment(parentEnv: NodeJS.ProcessEnv, data
     // The fixture controller explicitly owns its disposable home. Production
     // self-hosted servers require a session even from their own host.
     OMB_LOOPBACK_TRUST: "owner",
+    // A fixture never reaches models.dev: its catalog is the bundled one.
+    OMB_DISABLE_MODEL_CATALOG_FETCH: "1",
     // The fixture's default CLI behaviour; a caller that sets
     // FAKE_CLAUDE_MODE explicitly overrides it below to drive the CLI's
     // failure paths (exit-early, dead-session, hang...) through the real
@@ -403,7 +406,10 @@ export function verificationServerEnvironment(parentEnv: NodeJS.ProcessEnv, data
     // Keep the environment hermetic while allowing POSIX to resolve the
     // fake CLI's `#!/usr/bin/env node` shebang. Windows resolves that same
     // fixture through spawnCli without a shell.
-    PATH: dirname(process.execPath),
+    // node's folder without any engine CLI installed beside it
+    // (sealed-path.ts), kept in the fixture's own folder: the server can
+    // outlive this launcher.
+    PATH: sealedNodePath(join(dataDir, ".sealed-path")),
     // ...and keep engine discovery to that PATH and this home. Without it the
     // server also scans /opt/homebrew/bin, /usr/local/bin and the login
     // shell's PATH, so a developer's own `codex` (or any engine CLI) becomes
@@ -482,7 +488,9 @@ export async function launchVerificationServer(
   /** Programmatic tests only: an owned loopback Boat provider, never a live account. */
   boatFixtureApi?: string,
   /** Server features the fixture's config.json turns on. */
-  features: { routingSpine?: boolean } = {},
+  /** enforcementAutoCheck false: no permission check turn lands on a fake
+   * engine by itself (tests run the checks they need). */
+  features: { routingSpine?: boolean; enforcementAutoCheck?: boolean } = {},
 ): Promise<VerificationServer> {
   if (boatFixtureApi) {
     if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(boatFixtureApi)) {
@@ -515,7 +523,7 @@ export async function launchVerificationServer(
     // person to choose (P1-10: no engine wins by its name). A fixture with
     // extra engines saves its default the way a person would: the fake Claude.
     ...(extraProviders.length ? { defaultModelSelection: { instanceId: "claude", model: STATIC_CLAUDE_MODELS.default } } : {}),
-    ...(features.routingSpine ? { features: { routingSpine: true } } : {}),
+    ...(features.routingSpine ? { features: { routingSpine: true, ...(features.enforcementAutoCheck === false ? { enforcementAutoCheck: false } : {}) } } : {}),
     instances: {
       ...(extraProviders.includes("codex") ? { codex: {
         driver: "codex", displayName: "Verification Codex", config: { cli: fileURLToPath(new URL("../server/testing/fake-codex-app-server.ts", import.meta.url)) },

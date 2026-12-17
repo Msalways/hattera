@@ -20,7 +20,7 @@ import {
   parseJson,
   planLabel,
   secretString,
-  signInAgain,
+  signInRow,
   sortModelWindows,
   timeMs,
   unexpectedUsage,
@@ -37,6 +37,7 @@ import {
   type PlanExtra,
 } from "../awareness/allowance-kit.ts";
 import { resolveClaudeConfigDir } from "./claude.ts";
+import { isTestCopy } from "../test-copy.ts";
 
 const KEYCHAIN_TIMEOUT_MS = 5_000;
 const KEYCHAIN_MAX_BUFFER = 1_000_000;
@@ -149,8 +150,11 @@ function claudeKeychainServices(account: PlanAccount, env: NodeJS.ProcessEnv, re
   return [`${CLAUDE_KEYCHAIN_SERVICE}-${suffix}`];
 }
 
+/** The owner's Claude sign-in from the macOS login keychain. A test or fixture
+ * copy (server/test-copy.ts) never spawns `security`: the keychain is the
+ * owner's, whatever HOME the copy runs with. */
 export function readDarwinClaudeKeychain(service: string): Promise<string | null> {
-  if (process.platform !== "darwin") return Promise.resolve(null);
+  if (process.platform !== "darwin" || isTestCopy()) return Promise.resolve(null);
   return new Promise((resolve) => {
     try {
       execFile(
@@ -212,17 +216,27 @@ async function fetchClaude(account: PlanAccount, token: string, deps: PlanUsageD
     Accept: "application/json",
     "anthropic-beta": "oauth-2025-04-20",
   }, deps.timeoutMs ?? PROVIDER_TIMEOUT_MS);
-  if (authRejected(result.status)) return errorRow(account, signInAgain("Claude"));
+  if (authRejected(result.status)) return signInRow(account, "Claude");
   if (!result.ok || result.body === null || typeof result.body !== "object") {
     return errorRow(account, result.status === 0 || result.status >= 500 ? couldNotReach("Claude") : unexpectedUsage("Claude"));
   }
   return okRow(account, parseClaudeUsage(result.body));
 }
 
+/** The OS credential store a server reads Claude's sign-in from: the macOS
+ * login keychain on darwin, and nothing in a test or fixture copy, which then
+ * reads only the config dir's .credentials.json (missing credential otherwise). */
+export function claudeDefaultSource(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): Partial<ClaudeCredentialSource> {
+  return platform === "darwin" && !isTestCopy(env) ? { readClaudeKeychain: readDarwinClaudeKeychain } : {};
+}
+
 export const claudeAllowance: AllowanceCapability = {
   id: "claude",
   product: "Claude",
-  defaultSource: () => (process.platform === "darwin" ? { readClaudeKeychain: readDarwinClaudeKeychain } : {}),
+  defaultSource: () => claudeDefaultSource(),
   readCredential: (account, env, source, now) => readClaudeCredential(account, env, source as ClaudeCredentialSource, now),
   fetchUsage: (account, credential, deps) => fetchClaude(account, credential.token ?? "", deps),
 };

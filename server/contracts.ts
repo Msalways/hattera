@@ -7,7 +7,7 @@
 
 import type { AllowanceCapability } from "./awareness/allowance-kit.ts";
 import type { ApprovalMode } from "../shared/approval-mode.ts";
-import type { CapabilityFact, CatalogState, FactProvenance, LoginNeed } from "../shared/routing.ts";
+import type { CapabilityFact, CatalogState, FactProvenance, LoginNeed, OneShotSupport } from "../shared/routing.ts";
 import type { ToolScope } from "../shared/tool-scope.ts";
 import type { EffortLevel } from "../shared/wire.ts";
 import type {
@@ -96,6 +96,10 @@ export interface InstanceConfig {
   /** Picker group for this instance, over its driver's default: an
    * `openai-compat` instance on a provider's own key is "api", not "custom". */
   access?: EngineAccess;
+  /** A provider the owner added (Settings, Engines, Add provider), and its
+   * kind. Such an instance is an engine of its own for the permission check,
+   * and is edited and removed through its own routes. */
+  customProvider?: import("../shared/custom-provider.ts").CustomProviderKind;
   config?: unknown;
 }
 
@@ -332,6 +336,11 @@ export interface ProviderAdapter {
     effortLevels?: readonly EffortLevel[];
     /** The driver validates and applies model-specific variant IDs per session. */
     modelVariants?: boolean;
+    /** True when the driver runs a model id its catalog does not list exactly
+     * as asked (Claude Code takes any --model). A saved choice of a model the
+     * engine no longer lists then keeps running as saved, instead of being
+     * dropped for another one. */
+    runsUnlistedModels?: boolean;
     /** True when the driver keeps a live session across turns and can take
      * a user message MID-TURN (delivered before the model's next call —
      * "steer"). The composer stays open during a turn on such an engine;
@@ -345,6 +354,13 @@ export interface ProviderAdapter {
      * MCP servers from config). Same rule as composioMcp: an entry in the
      * config says the servers exist, not that this engine can reach them. */
     customMcp?: boolean;
+    /** Whether the engine runs file or shell tools of its own (its built-in
+     * write, edit or shell), beside any app-supplied MCP tools. False only
+     * for an engine whose every tool is an app-supplied MCP tool (the
+     * harness runs the tool loop). Absent: not declared, and the permission
+     * check assumes it does, so an app-supplied tool alone never proves the
+     * engine asks before its own tools run. */
+    builtInTools?: boolean;
     /** True when a turn given a resumeCursor runs in that exact native
      * session, or, if the provider refuses the session before accepting the
      * prompt, fails or starts a new session from recoveryText — never a blank
@@ -361,6 +377,12 @@ export interface ProviderAdapter {
      * execution, no reads outside its folder). Absent: such a turn is
      * refused. */
     guestTurns?: "confined";
+    /** What the instance's one-shot text call (generateText, or
+     * generateMemoryText) can do: `any-model` runs the model named in
+     * TextGenerationOptions.model, any of its catalog. Absent: the driver
+     * has no one-shot call, and the router excludes it from a role that
+     * needs one (`no-one-shot`, K-04). */
+    oneShot?: OneShotSupport;
   };
   sendTurn(input: SendTurnInput): Promise<TurnStartResult>;
   /** Stop the turn running in this session (see SendTurnInput.sessionKey;
@@ -514,6 +536,10 @@ export interface ProviderAuthenticationStatus extends Omit<ProviderAuthenticatio
 // a rejection to an unavailable shadow snapshot.
 export interface ModelCatalog {
   default: string;
+  /** Who listed these models: the engine itself (`provider-listed`), or
+   * nobody, so this is the list the driver ships (`fallback`). Absent when
+   * the driver does not say. A fallback is never mixed into a listed one. */
+  source?: import("../shared/routing.ts").CatalogListSource;
   options: Array<{
     id: string;
     label: string;
@@ -539,13 +565,26 @@ export interface ModelCatalog {
     variants?: ModelVariantOption[];
     /** Optional evidence-bearing routing row; absence is never authorization. */
     routing?: import("../shared/provider-policy.ts").RoutingRow;
-    /** What running the model costs, when the engine's catalog says (P1-05
-     * suggests a pool tier from it). Absent when the catalog does not say. */
+    /** What running the model costs, with its source (P1-05 suggests a
+     * pool tier from it). Absent, or `unknown`, when nobody said; never
+     * derived from the model id (server/drivers/catalog-contract.test.ts). */
     price?: import("../shared/routing.ts").ModelPrice;
-    /** Whether this model needs a key or sign-in the engine has (per
-     * model, for engines whose catalog mixes free and keyed models). Absent
-     * when the engine's own sign-in covers every model. */
+    /** Whether this model needs a key or sign-in the engine has, with its
+     * source (per model, for engines whose catalog mixes free and keyed
+     * models). Absent, or `unknown`, when nothing says; the engine's own
+     * sign-in state covers an engine that signs in once for every model. */
     auth?: import("../shared/routing.ts").ModelAuth;
+    /** What the engine says this id runs now, in its own words (its display
+     * name), when it states one. The same id listed with another later means
+     * it now runs another model (an alias the engine moved on an update);
+     * the pool follows that (migration 0041). Absent when the engine says
+     * nothing. */
+    listedAs?: string;
+    /** Whether the model calls tools and reads images, with the source
+     * that said so (today the owner, for a provider they added). Absent
+     * when nobody said. */
+    tools?: import("../shared/routing.ts").ModelCapabilityFact;
+    images?: import("../shared/routing.ts").ModelCapabilityFact;
   }>;
 }
 
@@ -579,12 +618,26 @@ export function qualifiedModelLabel(
   return `${id}${decorate(qualifier)}`;
 }
 
+/** A fact about one model an instance learned from its provider while it
+ * ran (source `observed`): kept with the instance's settings, so it holds
+ * after a restart. */
+export interface ObservedModelFact {
+  /** The most tokens one answer may have, as the provider stated it. */
+  maxOutputTokens: number;
+  /** The base address that stated it: a fact from an address the instance
+   * no longer has is not kept. */
+  address: string;
+}
+
 export interface DriverCreateInput<Config> {
   instanceId: InstanceId;
   displayName: string | undefined;
   environment: Record<string, string>;
   enabled: boolean;
   config: Config;
+  /** Keep a fact the instance learned about one of its models. Absent where
+   * nothing is kept (a temporary instance, a test). */
+  observeModelFact?: (model: string, fact: ObservedModelFact) => void;
 }
 
 export interface TextGenerationUsage {
@@ -597,6 +650,11 @@ export interface TextGenerationUsage {
 
 export interface TextGenerationOptions {
   signal?: AbortSignal;
+  /** The model to run, by its provider id as the catalog lists it (K-04:
+   * the router's pick for knowledge work). Absent: the driver's own choice
+   * for helper calls. Honoured by a driver whose capabilities declare
+   * `oneShot: "any-model"`. */
+  model?: string;
   onUsage?: (usage: TextGenerationUsage) => void;
 }
 
@@ -643,6 +701,10 @@ export interface ProviderInstance {
    * separate from generateText so the UI never infers a security capability
    * from a generic helper that may expose prompts in argv or lack approvals. */
   reviewPermission?(prompt: string, signal?: AbortSignal): Promise<string>;
+  /** The engine's binary changed (an update, another copy chosen): close
+   * every pooled CLI process not running a turn now, and each one running a
+   * turn when that turn ends, so the next turn starts the binary there now. */
+  retireSessions?(): void;
   dispose(): Promise<void>;
 }
 
@@ -658,6 +720,10 @@ export interface ProviderDriver<Config = unknown> {
     displayName: string;
     supportsMultipleInstances?: boolean;
     access?: EngineAccess;
+    /** Its catalog (prices) is read from Hattera's models.dev catalog, so
+     * the server lists its models again after that catalog is refreshed
+     * (server/model-catalog/refresher.ts). */
+    readsModelCatalog?: boolean;
   };
   /** How to get this engine installed. Omit for engines that need no local
    * binary (API-key drivers), which is what makes it optional. */

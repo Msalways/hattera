@@ -2,20 +2,24 @@
 // thread's project folder, newest turn first, each file with +n -m, its diff
 // a click away, and Undo for a file or a whole turn. Undo restores the file
 // from the folder's pre-turn snapshot only while it is still what the turn
-// left; otherwise the server refuses and nothing is touched. An edit line's
+// left; otherwise the server refuses and nothing is touched. An undone file
+// is marked and offers Redo (UI-15), under the same check. An edit line's
 // View opens this tab on its file.
-import { FileMinus, FilePen, FilePlus, LoaderCircle, RotateCcw } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { FileMinus, FilePen, FilePlus, LoaderCircle, Plus, RotateCcw, RotateCw } from "lucide-react";
+import { appendComposerDraft } from "@/lib/drafts";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { changesRoutes, type ChangesResponse, type ChangesTurn, type FileDiffResponse } from "../../../shared/api/changes";
 import type { TurnFileChange } from "../../../shared/wire";
 import type { Bot } from "@/state/store";
-import { useAppSelector } from "@/state/app-store";
-import { changedFileFor, type ChangesState } from "@/state/changes";
-import { ApiError, request } from "@/lib/api";
+import { useAppSelector, useStoreActions } from "@/state/app-store";
+import { changedFileFor, restoreTurn, type ChangesState, type RestoreDirection } from "@/state/changes";
+import { request } from "@/lib/api";
 import { cn } from "@/lib/cn";
+import { initialPageEnd, nextPageEnd } from "@/lib/diff-paging";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { BranchView, useBranchView } from "../changes/BranchView";
 
 const REASONS: Record<NonNullable<ChangesResponse["reason"]>, LocaleKey> = {
   no_project_folder: "changes.reason.noProjectFolder",
@@ -23,32 +27,139 @@ const REASONS: Record<NonNullable<ChangesResponse["reason"]>, LocaleKey> = {
   room: "changes.reason.room",
 };
 
+const ACTION = "flex items-center gap-1 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-raised hover:text-ink disabled:opacity-50";
+
 const STATUS_ICON = { added: FilePlus, changed: FilePen, deleted: FileMinus } as const;
 const STATUS_WORD: Record<TurnFileChange["status"], LocaleKey> = { added: "changes.status.added", changed: "changes.status.changed", deleted: "changes.status.deleted" };
 
-/** Calm diff lines: a tinted band for added and removed lines, ink text. */
-export function DiffLines({ diff }: { diff: string }) {
-  const lines = diff.replace(/\n$/, "").split("\n").filter((line) => !/^(diff --git|index |--- |\+\+\+ |new file mode|deleted file mode)/.test(line));
+/** A diff line with the file line it is at: the new file's for added and
+ * context lines, the old file's for a removed one, from the hunk headers. */
+export interface DiffLine { text: string; line?: number }
+
+export function numberDiffLines(lines: readonly string[]): DiffLine[] {
+  let oldLine = 0;
+  let newLine = 0;
+  return lines.map((text) => {
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text);
+    if (hunk) {
+      oldLine = Number(hunk[1]);
+      newLine = Number(hunk[2]);
+      return { text };
+    }
+    if (text.startsWith("-")) return { text, line: oldLine++ };
+    if (text.startsWith("+")) return { text, line: newLine++ };
+    oldLine++;
+    return { text, line: newLine++ };
+  });
+}
+
+/** What a line comment adds to the message box: where, the line, the words. */
+export function lineCommentText(path: string, line: DiffLine, comment: string): string {
+  const where = line.line === undefined ? path : t("changes.comment.where", { path, line: line.line });
+  return `${where}\n> ${line.text}\n${comment.trim()}`;
+}
+
+/** Calm diff lines: a tinted band for added and removed lines, ink text.
+ * With `onComment`, each line takes a comment (K5): the plus beside it opens
+ * a note, and Add puts the line and the note in the message box. A long
+ * diff is drawn a page at a time (S-UI-4, src/lib/diff-paging.ts), with
+ * "Show more" for the rest. */
+export function DiffLines({ diff, onComment, focusLine }: { diff: string; onComment?: (line: DiffLine, comment: string) => void; focusLine?: number }) {
+  const lines = useMemo(
+    () => numberDiffLines(diff.replace(/\n$/, "").split("\n").filter((line) => !/^(diff --git|index |--- |\+\+\+ |new file mode|deleted file mode)/.test(line))),
+    [diff],
+  );
+  // UI-42: a link to a line opens the diff with that line (the new file's)
+  // drawn, scrolled to and marked.
+  const focusIndex = focusLine === undefined ? -1 : lines.findIndex((line) => line.line === focusLine && !line.text.startsWith("-"));
+  const [shown, setShown] = useState(() => initialPageEnd(lines, focusIndex >= 0 ? focusIndex : null));
+  // Another diff, or another line, starts its page again.
+  const [drawnFor, setDrawnFor] = useState({ lines, focusIndex });
+  if (drawnFor.lines !== lines || drawnFor.focusIndex !== focusIndex) {
+    setDrawnFor({ lines, focusIndex });
+    setShown(initialPageEnd(lines, focusIndex >= 0 ? focusIndex : null));
+  }
+  const focused = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => { focused.current?.scrollIntoView?.({ block: "center" }); }, [focusIndex, lines]);
+  const [commenting, setCommenting] = useState<number | null>(null);
+  const [note, setNote] = useState("");
+  const add = (line: DiffLine) => {
+    if (!note.trim() || !onComment) return;
+    onComment(line, note);
+    setNote("");
+    setCommenting(null);
+  };
+  const left = lines.length - shown;
   return (
+    <>
     <pre dir="ltr" tabIndex={0} aria-label={t("changes.diffAria")} className="max-h-[50vh] overflow-auto rounded-lg bg-inset py-2 font-mono text-[11.5px] leading-[1.55] text-ink" data-changes-diff>
-      {lines.map((line, index) => (
-        <span
-          key={index}
-          className={cn(
-            "block px-2.5 whitespace-pre",
-            line.startsWith("+") && "bg-success/10",
-            line.startsWith("-") && "bg-danger/10",
-            line.startsWith("@@") && "text-ink-secondary",
+      {lines.slice(0, shown).map((line, index) => (
+        <Fragment key={index}>
+          <span
+            ref={index === focusIndex ? focused : undefined}
+            data-diff-focused={index === focusIndex ? "" : undefined}
+            className={cn(
+              "group/line relative block px-2.5 whitespace-pre",
+              onComment && line.line !== undefined && "ps-7",
+              line.text.startsWith("+") && "bg-success/10",
+              line.text.startsWith("-") && "bg-danger/10",
+              line.text.startsWith("@@") && "text-ink-secondary",
+              index === focusIndex && "outline outline-1 -outline-offset-1 outline-accent/60",
+            )}
+          >
+            {onComment && line.line !== undefined && (
+              <button
+                type="button"
+                onClick={() => { setCommenting(commenting === index ? null : index); setNote(""); }}
+                aria-label={t("changes.comment.add", { line: line.line })}
+                title={t("changes.comment.add", { line: line.line })}
+                data-line-comment
+                className="absolute start-1 top-0 flex h-[1.55em] w-5 items-center justify-center rounded text-accent-text opacity-0 hover:bg-raised focus-visible:opacity-100 group-hover/line:opacity-100 touch:opacity-100"
+              >
+                <Plus size={11} aria-hidden="true" />
+              </button>
+            )}
+            {line.text || " "}
+          </span>
+          {commenting === index && (
+            <span className="block whitespace-normal px-2.5 py-1.5 font-sans" data-line-comment-box>
+              <textarea
+                autoFocus
+                value={note}
+                onChange={(event) => setNote(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                    event.preventDefault();
+                    add(line);
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    setCommenting(null);
+                  }
+                }}
+                rows={2}
+                aria-label={t("changes.comment.aria", { line: line.line ?? 0 })}
+                placeholder={t("changes.comment.placeholder")}
+                className="w-full resize-y rounded-md border border-hairline/60 bg-panel px-2 py-1 text-[12.5px] text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              />
+              <span className="mt-1 flex justify-end gap-1.5">
+                <button type="button" onClick={() => setCommenting(null)} className="rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-raised">{t("changes.comment.cancel")}</button>
+                <button type="button" onClick={() => add(line)} disabled={!note.trim()} className="rounded-md bg-accent px-2 py-1 text-[12px] font-medium text-white disabled:opacity-40">{t("changes.comment.toMessage")}</button>
+              </span>
+            </span>
           )}
-        >
-          {line || " "}
-        </span>
+        </Fragment>
       ))}
     </pre>
+    {left > 0 && (
+      <button type="button" onClick={() => setShown(nextPageEnd(lines, shown))} className={cn(ACTION, "mt-1")} data-diff-more>
+        {t("changes.diffMore", { count: Math.min(left, nextPageEnd(lines, shown) - shown), left })}
+      </button>
+    )}
+    </>
   );
 }
 
-function FileDiff({ threadId, turnId, file }: { threadId: string; turnId: string; file: TurnFileChange }) {
+export function FileDiff({ botId, threadId, turnId, file, focusLine }: { botId: string; threadId: string; turnId: string; file: TurnFileChange; focusLine?: number }) {
   const [state, setState] = useState<{ status: "loading" } | { status: "ready"; diff: FileDiffResponse } | { status: "failed" }>({ status: "loading" });
   useEffect(() => {
     const controller = new AbortController();
@@ -63,19 +174,13 @@ function FileDiff({ threadId, turnId, file }: { threadId: string; turnId: string
   if (state.diff.binary) return <p className="text-[12px] text-ink-secondary">{t("changes.binary")}</p>;
   return (
     <>
-      <DiffLines diff={state.diff.diff} />
+      <DiffLines diff={state.diff.diff} focusLine={focusLine} onComment={(line, comment) => appendComposerDraft(`bot:${botId}:${threadId}`, lineCommentText(file.path, line, comment))} />
       {state.diff.truncated && <p className="mt-1 text-[11.5px] text-ink-secondary">{t("changes.diffCut")}</p>}
     </>
   );
 }
 
 type UndoAsk = { turn: ChangesTurn; path?: string };
-
-function undoProblem(error: unknown): LocaleKey {
-  if (error instanceof ApiError && error.body?.code === "changed_since") return "changes.undo.changedSince";
-  if (error instanceof ApiError && error.body?.code === "turn_gone") return "changes.undo.turnGone";
-  return "changes.undo.failed";
-}
 
 export function ChangesTab({ bot, state, reload }: { bot: Bot; state: ChangesState; reload: () => void }) {
   const focus = useAppSelector((app) => app.changesFocus);
@@ -86,6 +191,15 @@ export function ChangesTab({ bot, state, reload }: { bot: Bot; state: ChangesSta
   const [notice, setNotice] = useState<{ tone: "ok" | "problem"; text: string } | null>(null);
   const rows = useRef(new Map<string, HTMLLIElement>());
   const changes = state.status === "ready" ? state.changes : null;
+  const { dispatch } = useStoreActions();
+  // UI-42: the file open here goes with the next message as a reference.
+  const [viewing, setViewing] = useState<{ path: string; line?: number } | null>(null);
+  useEffect(() => {
+    dispatch({ type: "codeView", view: viewing ? { botId: bot.id, threadId: bot.threadId, file: viewing } : null });
+  }, [dispatch, viewing, bot.id, bot.threadId]);
+  useEffect(() => () => dispatch({ type: "codeView", view: null }), [dispatch]);
+  // UI-40: the branch view, read again with every reload of the turns.
+  const branch = useBranchView(bot.threadId, changes?.tracked ? changes : null);
 
   // An edit line's View: open that file in the newest turn that changed it.
   const focusAt = focus?.threadId === bot.threadId ? focus.at : null;
@@ -95,28 +209,24 @@ export function ChangesTab({ bot, state, reload }: { bot: Bot; state: ChangesSta
     const found = changes && focus && focus.threadId === bot.threadId ? changedFileFor(changes, focus.path) : null;
     return found ? `${found.turnId}:${found.path}` : null;
   }, [changes, focus, bot.threadId]);
+  const focusLine = focus?.threadId === bot.threadId ? focus.line : undefined;
   useEffect(() => {
     if (focusAt === null || !targetKey) return;
     setOpen(targetKey);
+    setViewing({ path: targetKey.slice(targetKey.indexOf(":") + 1), ...(focusLine !== undefined ? { line: focusLine } : {}) });
     setFlash(targetKey);
     rows.current.get(targetKey)?.scrollIntoView?.({ block: "nearest" });
     const timer = setTimeout(() => setFlash(null), 2_400);
     return () => clearTimeout(timer);
-  }, [focusAt, targetKey]);
+  }, [focusAt, targetKey, focusLine]);
 
-  const undo = async () => {
-    if (!ask) return;
+  // Undo asks first; Redo puts back what the turn left, so it does not.
+  const restore = async (turn: ChangesTurn, direction: RestoreDirection, path?: string) => {
     setPending(true);
-    try {
-      const answer = await request(changesRoutes.undo, { params: { threadId: bot.threadId, turnId: ask.turn.turnId }, body: ask.path ? { path: ask.path } : {} });
-      setNotice({ tone: "ok", text: answer.restored.length === 1 ? t("changes.undo.doneOne", { path: answer.restored[0]! }) : t("changes.undo.doneMany", { count: String(answer.restored.length) }) });
-    } catch (error) {
-      setNotice({ tone: "problem", text: t(undoProblem(error)) });
-    } finally {
-      setPending(false);
-      setAsk(null);
-      reload();
-    }
+    setNotice(await restoreTurn(bot.threadId, turn.turnId, direction, path));
+    setPending(false);
+    setAsk(null);
+    reload();
   };
 
   if (state.status === "loading") return <div role="status" className="p-6 text-[12.5px] text-ink-secondary">{t("changes.loading")}</div>;
@@ -141,7 +251,8 @@ export function ChangesTab({ bot, state, reload }: { bot: Bot; state: ChangesSta
   }
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 pt-3 pb-5" data-changes-tab="tracked">
-      <p className="mb-3 text-[12px] leading-5 text-ink-secondary">{t("changes.about")}</p>
+      <BranchView botId={bot.id} threadId={bot.threadId} state={branch} onView={(path) => setViewing(path ? { path } : null)} />
+      <p className="mb-3 text-[12px] leading-5 text-ink-secondary">{t(branch.status === "ready" ? "changes.aboutWorkspace" : "changes.about")}</p>
       {notice && (
         <div role={notice.tone === "ok" ? "status" : "alert"} className={cn("mb-3 rounded-lg px-3 py-2 text-[12px]", notice.tone === "ok" ? "bg-success/10 text-ink" : "bg-warning/10 text-ink")}>
           {notice.text}
@@ -151,14 +262,24 @@ export function ChangesTab({ bot, state, reload }: { bot: Bot; state: ChangesSta
         <div className="rounded-xl bg-card p-4 text-[12px] leading-5 text-ink-secondary">{t("changes.empty", { name: bot.name })}</div>
       ) : (
         <ol className="flex flex-col gap-3">
-          {data.turns.map((turn) => (
+          {data.turns.map((turn) => {
+            const undone = new Set(turn.undone);
+            const allUndone = turn.files.every((file) => undone.has(file.path));
+            return (
             <li key={turn.turnId} className="rounded-xl bg-card p-3" data-changes-turn={turn.turnId}>
               <div className="flex items-center gap-2 px-1">
                 <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-ink">{t("changes.turnAt", { time: new Date(turn.at).toLocaleString() })}</span>
-                <button type="button" onClick={() => setAsk({ turn })} className="flex items-center gap-1 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-raised hover:text-ink">
-                  <RotateCcw size={12} aria-hidden="true" />
-                  {t("changes.undoTurn")}
-                </button>
+                {allUndone ? (
+                  <button type="button" disabled={pending} onClick={() => void restore(turn, "redo")} className={ACTION}>
+                    <RotateCw size={12} aria-hidden="true" />
+                    {t("changes.redoTurn")}
+                  </button>
+                ) : (
+                  <button type="button" onClick={() => setAsk({ turn })} className={ACTION}>
+                    <RotateCcw size={12} aria-hidden="true" />
+                    {t("changes.undoTurn")}
+                  </button>
+                )}
               </div>
               <ul className="mt-1 flex flex-col">
                 {turn.files.map((file) => {
@@ -176,11 +297,12 @@ export function ChangesTab({ bot, state, reload }: { bot: Bot; state: ChangesSta
                       <button
                         type="button"
                         aria-expanded={expanded}
-                        onClick={() => setOpen(expanded ? null : key)}
+                        onClick={() => { setOpen(expanded ? null : key); setViewing(expanded ? null : { path: file.path }); }}
                         className="flex w-full min-w-0 items-center gap-2 rounded-lg px-1.5 py-1.5 text-left hover:bg-raised/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
                       >
                         <Icon size={14} aria-label={t(STATUS_WORD[file.status])} className="shrink-0 text-ink-secondary" />
                         <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink" title={file.path}>{file.path}</span>
+                        {undone.has(file.path) && <span className="shrink-0 text-[11px] text-ink-tertiary" data-changes-undone>{t("changes.undoneMark")}</span>}
                         {file.binary ? (
                           <span className="shrink-0 text-[11px] text-ink-tertiary">{t("changes.binaryShort")}</span>
                         ) : (
@@ -191,13 +313,20 @@ export function ChangesTab({ bot, state, reload }: { bot: Bot; state: ChangesSta
                       </button>
                       {expanded && (
                         <div className="px-1.5 pb-2">
-                          <FileDiff threadId={bot.threadId} turnId={turn.turnId} file={file} />
+                          <FileDiff botId={bot.id} threadId={bot.threadId} turnId={turn.turnId} file={file} focusLine={key === targetKey ? focusLine : undefined} />
                           {file.undoable && (
                             <div className="mt-2 flex justify-end">
-                              <button type="button" onClick={() => setAsk({ turn, path: file.path })} className="flex items-center gap-1 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-raised hover:text-ink">
-                                <RotateCcw size={12} aria-hidden="true" />
-                                {t("changes.undoFile")}
-                              </button>
+                              {undone.has(file.path) ? (
+                                <button type="button" disabled={pending} onClick={() => void restore(turn, "redo", file.path)} className={ACTION}>
+                                  <RotateCw size={12} aria-hidden="true" />
+                                  {t("changes.redoFile")}
+                                </button>
+                              ) : (
+                                <button type="button" onClick={() => setAsk({ turn, path: file.path })} className={ACTION}>
+                                  <RotateCcw size={12} aria-hidden="true" />
+                                  {t("changes.undoFile")}
+                                </button>
+                              )}
                             </div>
                           )}
                         </div>
@@ -207,18 +336,19 @@ export function ChangesTab({ bot, state, reload }: { bot: Bot; state: ChangesSta
                 })}
               </ul>
             </li>
-          ))}
+            );
+          })}
         </ol>
       )}
       <ConfirmDialog
         open={ask !== null}
-        title={ask?.path ? t("changes.confirm.fileTitle", { path: ask.path }) : t("changes.confirm.turnTitle", { count: String(ask?.turn.files.length ?? 0) })}
+        title={ask?.path ? t("changes.confirm.fileTitle", { path: ask.path }) : t("changes.confirm.turnTitle", { count: String(ask ? ask.turn.files.length - ask.turn.undone.length : 0) })}
         body={t("changes.confirm.body")}
         confirmLabel={t("changes.confirm.action")}
         tone="neutral"
         pending={pending}
         onCancel={() => setAsk(null)}
-        onConfirm={() => void undo()}
+        onConfirm={() => { if (ask) void restore(ask.turn, "undo", ask.path); }}
       />
     </div>
   );

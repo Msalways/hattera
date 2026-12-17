@@ -23,6 +23,15 @@ export type ManagedDesktopConnection = z.infer<typeof connectionSchema>;
 const identitySchema = z.object({ portalOrigin: z.string().max(2048), organizationId: uuid, email: z.string().email().max(320), deviceId: uuid }).strict();
 const PROVIDER_IDS = ["anthropic", "openai", "openrouter"] as const;
 export interface ManagedDesktopInfo { organizationId: string; organizationName: string }
+/** The desktop app's saved organisation enrollment (electron/main.mjs keeps
+ * it, encrypted, as company-connection.bin in its userData folder, which it
+ * passes this server as OMB_USER_DATA). The server cannot read it and never
+ * tries; that it exists says an organisation manages this desktop before the
+ * app has delivered the connection itself, which it does only after boot. */
+export function savedEnrollmentOnDisk(env: Record<string, string | undefined> = process.env): boolean {
+  const userData = env.OMB_DESKTOP_PARENT === "1" ? env.OMB_USER_DATA : undefined;
+  return Boolean(userData) && existsSync(join(userData!, "company-connection.bin"));
+}
 interface ManagedDesktopOptions {
   registry: ProviderRegistry; dataDirectory: string; now?: () => number;
   beforeReplace?: (ids: string[]) => void | Promise<void>;

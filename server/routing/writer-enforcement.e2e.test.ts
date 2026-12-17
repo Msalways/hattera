@@ -1,12 +1,18 @@
 // P2-23 and the S1 readiness path, end to end on the real harness with the
 // routing spine on and fake engines:
 //
-// - A writer role (builder) is routed only to an engine that enforces
-//   permissions per call: the fake pi (its native tools run unasked) and the
-//   fake OpenCode (unknown) are excluded with `no-enforcement`, in
+// - Whether an engine enforces permissions per call is Hattera's own check
+//   (model facts, rule 5), run here on each fake engine: the fake Claude
+//   holds the write for approval and passes, the fake pi writes it unasked
+//   and fails, and the fake OpenCode attempts nothing, so the check cannot
+//   tell (unknown).
+// - A writer role (builder) is routed only to an engine that passed: the
+//   fake pi and the fake OpenCode are excluded with `no-enforcement`, in
 //   route_preview and in delegate; a reader (verifier) may run on them.
 // - The run's approval mode reaches the router on every delegate path: the
 //   recorded decision carries it, and route_preview applies it.
+// - Needs you names the engines the check keeps out (setup items), and an
+//   engine the owner vouches for leaves it.
 // - A Chief on Approve for me hands that level to its builder's run (on the
 //   fake Claude with native permission modes): reads and edits in the
 //   builder's folder run without a card, and a hard stop (git push) still
@@ -25,6 +31,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "../testing/cleanup.ts";
+import { runEnforcementChecks } from "../testing/enforcement-checks.ts";
 import { admitOfferedModels } from "../testing/pool-admission.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import type { PoolEntry, PoolResponse } from "../../shared/routing.ts";
@@ -194,7 +201,7 @@ beforeAll(async () => {
   ].join("\n"), { mode: 0o700 });
   writeFileSync(join(data, "config.json"), JSON.stringify({
     threads: { maxConcurrentPerBot: 2 },
-    features: { routingSpine: true },
+    features: { routingSpine: true, enforcementAutoCheck: false },
     instances: {
       gated: { driver: "claudeAgent", displayName: "Lead fixture", config: { cli: gated } },
       claude: { driver: "claudeAgent", displayName: "Builder fixture", environment: { FAKE_CLAUDE_NATIVE_PERMISSIONS: "1", FAKE_CLAUDE_ASK_SCRIPT: script }, config: { cli: FAKE_CLAUDE } },
@@ -227,8 +234,14 @@ beforeAll(async () => {
     if (Date.now() > seeded) throw new Error(`the pool never held all four engines: ${JSON.stringify(await pool())}`);
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
-  // The owner admits the engines' models that are not free (S1 admission).
+  // The owner admits the engines' models (model facts: price admits none).
   await admitOfferedModels(base);
+  // Hattera's permission check on each engine (the lead's is another
+  // command, so another engine, checked on its own).
+  expect(await runEnforcementChecks(base, ["gated", "claude", "pi", "opencode"])).toEqual({ gated: "pass", claude: "pass", pi: "fail", opencode: "error" });
+  const facts = (await api("GET", "/api/routing/engines")).body.engines as { instanceId: string; perCallEnforcement: boolean | null }[];
+  expect(Object.fromEntries(facts.map((engine) => [engine.instanceId, engine.perCallEnforcement])))
+    .toMatchObject({ gated: true, claude: true, pi: false, opencode: null });
   // The lead's engine sits on the top tier and the others on the middle one,
   // so the builder's choice is between the builder engine and the two that
   // cannot enforce permissions per call.
@@ -317,5 +330,20 @@ posixOnly("writer code roles only go to engines with per-call enforcement (P2-23
     await expect.poll(async () => (await messages(run.threadId)).filter((m) => m.role === "bot" && m.kind === "text").map((m) => m.text as string).join("\n"), { timeout: 30_000 })
       .toContain("Read ran unasked in auto mode; Edit ran unasked in auto mode; Bash ask denied in auto mode");
   }, 120_000);
+
+  it("Needs you tells the owner which engines a permission check keeps out, and drops one the owner vouches for", async () => {
+    const setup = async () => ((await api("GET", "/api/needs-you")).body.items as any[]).filter((item) => item.kind === "permission_check");
+    const items = await setup();
+    expect(items.map((item) => [item.subject.instanceId, item.subject.check, item.botId, item.where, item.link]).sort()).toEqual([
+      ["opencode", "error", undefined, null, "/?settings=routing#routing-enforcement-opencode"],
+      ["pi", "fail", undefined, null, "/?settings=routing#routing-enforcement-pi"],
+    ]);
+    const pi = items.find((item) => item.subject.instanceId === "pi")!;
+    // The owner vouches for pi: its item leaves; taking that back brings the same one back.
+    expect((await api("PUT", "/api/routing/enforcement/pi/override", { enforces: true })).status).toBe(200);
+    expect((await setup()).map((item) => item.subject.instanceId)).toEqual(["opencode"]);
+    expect((await api("PUT", "/api/routing/enforcement/pi/override", { enforces: null })).status).toBe(200);
+    expect((await setup()).map((item) => item.id)).toContain(pi.id);
+  });
 
 });

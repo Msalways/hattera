@@ -7,6 +7,7 @@ import { useHeldMenuMotion } from "../MenuMotion";
 import { t } from "@/lib/i18n";
 import { copyText } from "@/lib/copy-text";
 import { nextRename } from "@/lib/rename";
+import { ShowsInMenuItems } from "./ShowsInMenu";
 import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 /** Copy for the room delete confirmation. Deleting a room drops its messages
@@ -72,7 +73,8 @@ export function RoomContextMenu({
     if (name) dispatch({ type: "patchGroup", groupId: group.id, patch: { name } });
     onClose();
   };
-  const top = Math.min(shown.y, window.innerHeight - 204);
+  // taller with the Shows in choices: keep the whole menu on screen
+  const top = Math.max(8, Math.min(shown.y, window.innerHeight - (!remoteClient && !isBotChat ? 360 : 204)));
   const left = Math.min(shown.x, window.innerWidth - 240);
   return createPortal(
     <div
@@ -145,6 +147,11 @@ export function RoomContextMenu({
           {t("sidebar.section.moveToContext")}
         </button>
       )}
+      {!remoteClient && !isBotChat && <>
+        <div className="mx-2 my-1 border-t border-hairline/40" />
+        <ShowsInMenuItems target={{ kind: "room", id: group.id }} current={group} dispatch={dispatch} onDone={onClose} />
+        <div className="mx-2 my-1 border-t border-hairline/40" />
+      </>}
       <button
         onClick={() => {
           void copyText(group.threadId);

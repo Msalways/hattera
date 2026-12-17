@@ -37,8 +37,11 @@ jobs:
   # (vite.config.ts, fileParallelism:false) and takes 17–19 minutes on one
   # runner, so slow runners hit the job cap and read as red PRs, and a broken
   # smoke stayed hidden behind any vitest failure for a day. Each piece is now
-  # its own job: platform-independent checks run once, the suite runs in four
-  # shards per platform, and every smoke reports on its own. One final `CI`
+  # its own job: platform-independent checks run once, the suite runs in eight
+  # shards per platform, and every smoke reports on its own. A stacked PR (one
+  # whose base is another PR's branch) runs only the tests related to its own
+  # change; everything else, a PR into main included, runs the full suite
+  # (scripts/ci-scope.mjs, docs/ci.md "Stacked PRs"). One final `CI`
   # check aggregates the required jobs (see docs/ci.md for ruleset migration).
   static:
     name: typecheck + lint
@@ -51,6 +54,9 @@ jobs:
     outputs:
       runtime: ${{ steps.scope.outputs.runtime }}
       vitest_os: ${{ steps.scope.outputs.vitest_os }}
+      vitest_scope: ${{ steps.scope.outputs.vitest_scope }}
+      vitest_related: ${{ steps.scope.outputs.vitest_related }}
+      macos: ${{ steps.scope.outputs.macos }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,7 +76,7 @@ jobs:
         run: node scripts/ci-scope.mjs
       - run: pnpm install --frozen-lockfile
       - name: Verify CI selection and documentation references
-        run: pnpm exec vitest run scripts/ci-scope.test.ts scripts/ci-workflow.test.ts scripts/release-workflows.test.ts scripts/testing/verification-docs.test.ts
+        run: pnpm exec vitest run scripts/ci-scope.test.ts scripts/ci-workflow.test.ts scripts/release-workflows.test.ts scripts/testing/verification-docs.test.ts scripts/testing/vitest-related.test.ts
       - name: Validate locale catalogs
         run: pnpm i18n:check
       - name: Validate Hattera identity and legacy compatibility
@@ -90,8 +96,10 @@ jobs:
     if: needs.static.outputs.runtime == 'true'
     # vitest splits the file list deterministically across shards, so a
     # failure names the same shard on every run and one shard is reproducible
-    # locally with the same --shard flag.
-    name: vitest (${{ matrix.os }}, shard ${{ matrix.shard }}/4)
+    # locally with the same --shard flag. A stacked PR's changed-only run says
+    # so in its name, so neither a reader nor scripts/release-ci.mjs takes it
+    # for the full suite.
+    name: vitest (${{ matrix.os }}, shard ${{ matrix.shard }}/8${{ needs.static.outputs.vitest_scope == 'changed' && ', changed only' || '' }})
     strategy:
       fail-fast: false
       matrix:
@@ -101,12 +109,16 @@ jobs:
         # (the account runs only five macOS jobs at a time, and a PR used to
         # queue seven), main pushes, merge groups and manual runs add macOS.
         os: ${{ fromJSON(needs.static.outputs.vitest_os) }}
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     runs-on: ${{ matrix.os }}
     # scripts/testing/duration-sequencer.ts splits the files by their recorded
     # CI seconds, not by count, so the heavy e2e files no longer share one
-    # shard. The cap catches a hang, not normal suite growth.
-    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 20 || 35 }}
+    # shard. The cap catches a hang, not normal suite growth. By December 2026
+    # a Linux shard's tests took 16 to 17 minutes (Duration 959 to 1001 s)
+    # with four shards, and Windows shards took 22 to 31 minutes with install.
+    # Eight shards halve that: about 8 to 10 minutes on Linux and 12 to 16 on
+    # Windows, so the caps sit near twice the expected time.
+    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 20 || 30 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
@@ -129,6 +141,8 @@ jobs:
         # timeout.
         run: node --input-type=commonjs -e "require('electron')"
       - name: Run tests
+        # Anything but an explicit changed-only selection runs the full suite.
+        if: needs.static.outputs.vitest_scope != 'changed'
         # The github-actions reporter turns each failure into an annotation
         # on the PR, so the failing test and its assertion are readable
         # without opening the job log.
@@ -136,7 +150,19 @@ jobs:
           # scripts/testing/ci-retry-runner.ts records each listed flaky test
           # that needed a retry here (the runner context is step-level only).
           OMB_VITEST_RETRY_LOG: ${{ runner.temp }}/vitest-retries.jsonl
-        run: pnpm exec vitest run --shard=${{ matrix.shard }}/4 --reporter=default --reporter=github-actions
+        run: pnpm exec vitest run --shard=${{ matrix.shard }}/8 --reporter=default --reporter=github-actions
+      - name: Run the tests related to this stacked PR's change
+        if: needs.static.outputs.vitest_scope == 'changed'
+        # `vitest related` runs each test file that is, or imports, a changed
+        # path (plus the tests that spawn the harness server when the change
+        # reaches it), split by the same --shard. The paths travel as JSON in
+        # the environment, never through the shell. An empty selection passes
+        # with a notice; the full suite still runs before main.
+        env:
+          OMB_VITEST_RETRY_LOG: ${{ runner.temp }}/vitest-retries.jsonl
+          OMB_VITEST_RELATED: ${{ needs.static.outputs.vitest_related }}
+          OMB_PR_BASE_REF: ${{ github.base_ref }}
+        run: node scripts/testing/vitest-related.mjs ${{ matrix.shard }}/8
       - name: Report flaky tests that needed a retry
         # Known flakes (scripts/testing/ci-retry-list.json) get two retries in
         # CI. A pass after a retry is still listed in the job summary, so the
@@ -217,8 +243,22 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      # node-pty (the Terminal tab) has no Linux prebuild: install compiles it
+      # with node-gyp. The runner image ships these; named here so the job
+      # says what the build needs and fails here, not mid-install, without them.
+      - name: Install node-pty build tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential python3
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:packaged-server
+      - name: Terminal pty smoke (staged tree, Node and Electron)
+        # Stages node-pty as the desktop app ships it, copies it out of the
+        # repository and runs one command in a pty under both runtimes.
+        shell: bash
+        run: |
+          pnpm build:pty
+          node scripts/smoke-pty.mjs
+          ELECTRON_RUN_AS_NODE=1 pnpm exec electron scripts/smoke-pty.mjs
 
   windows-cua:
     needs: static
@@ -240,7 +280,8 @@ jobs:
 
   electron-smokes:
     needs: static
-    if: needs.static.outputs.runtime == 'true'
+    # A stacked PR leaves macOS to the PR into main (scripts/ci-scope.mjs).
+    if: needs.static.outputs.runtime == 'true' && needs.static.outputs.macos == 'true'
     # Real Electron utility processes against disposable homes and fake CLIs.
     # Never the live app. Each script prints its own evidence lines. Every
     # PR's macOS checks live in this one job: macOS runners are the scarce
@@ -269,6 +310,24 @@ jobs:
       - name: Verify paired phone authorization against packaged harness
         # Forks dist-server/index.js, built by the packaged server step.
         run: pnpm build:companion && pnpm exec electron scripts/smoke-phone-relay-auth.cjs
+      - name: Terminal pty smoke (staged tree, signed helper, Node and Electron)
+        # Stages both Mac arches as the desktop app ships them (spawn-helper
+        # executable, ad-hoc signed), then loads this arch's copy outside the
+        # repository and runs one command in a pty under both runtimes.
+        run: |
+          pnpm build:pty
+          node scripts/smoke-pty.mjs
+          ELECTRON_RUN_AS_NODE=1 pnpm exec electron scripts/smoke-pty.mjs
+      - name: hattera.db table rebuild under Node and Electron (SP-5)
+        # The copy, drop, recreate, reinsert rebuild that migration 0058
+        # uses, on a throwaway in-memory schema, under both runtimes.
+        run: |
+          node scripts/smoke-runs-rebuild.mjs
+          ELECTRON_RUN_AS_NODE=1 pnpm exec electron scripts/smoke-runs-rebuild.mjs
+      - name: Terminal tab real shell (macOS)
+        # PR vitest shards run Linux and Windows only; this is the macOS run
+        # of the login-shell, environment and process-group checks.
+        run: pnpm exec vitest run server/terminal/pty.e2e.test.ts
 
   gate:
     # One aggregation, not three queued runners doing the same check.
@@ -283,6 +342,7 @@ jobs:
       - name: Every required job passed
         env:
           NEEDS: ${{ toJSON(needs) }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           node --input-type=module -e '
             const needs = JSON.parse(process.env.NEEDS);
@@ -290,8 +350,20 @@ jobs:
             console.log(rows.join("\n"));
             const runtime = needs.static.outputs.runtime;
             if (runtime !== "true" && runtime !== "false") throw new Error("Missing CI selection");
+            const scope = needs.static.outputs.vitest_scope;
+            if (runtime === "true" && scope !== "full" && scope !== "changed") throw new Error("Missing vitest selection");
+            // Only a pull request may run a subset; main, the merge queue and manual runs never do.
+            if (runtime === "true" && scope === "changed" && process.env.EVENT_NAME !== "pull_request") throw new Error("A changed-only vitest run outside a pull request");
+            const macos = needs.static.outputs.macos;
+            if (macos !== "true" && macos !== "false") throw new Error("Missing macOS selection");
+            // Only a stacked pull request may leave macOS out.
+            if (macos === "false" && process.env.EVENT_NAME !== "pull_request") throw new Error("macOS left out outside a pull request");
+            if (runtime === "true" && macos === "false") console.log("\nNo macOS jobs on this stacked PR; the PR into main, the merge queue and main run them.");
+            if (runtime === "true") console.log(scope === "changed"
+              ? "\nvitest ran only the tests related to this stacked PR; the full suite runs on the PR into main, the merge queue and main."
+              : "\nvitest ran the full suite.");
             const bad = Object.entries(needs).filter(([job, { result }]) => {
-              const expected = job === "static" || runtime === "true" ? "success" : "skipped";
+              const expected = job === "static" || (runtime === "true" && !(job === "electron-smokes" && macos === "false")) ? "success" : "skipped";
               return result !== expected;
             });
             if (bad.length) { console.error(`\n${bad.length} required job(s) did not pass: ${bad.map(([job]) => job).join(", ")}`); process.exit(1); }

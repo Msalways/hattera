@@ -236,7 +236,7 @@ describe("routine drawer", () => {
   it("keeps Edit and the results thread", () => {
     const { props, tree } = details(routineItem(routine));
     const controls = buttons(tree);
-    expect(controls.has("Open results thread")).toBe(true);
+    expect(controls.has("Open its thread")).toBe(true);
     click(controls.get("Edit"));
     expect(props.onEdit).toHaveBeenCalledOnce();
   });

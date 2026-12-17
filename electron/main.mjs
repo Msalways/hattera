@@ -1430,7 +1430,9 @@ function installDesktopMutationHeader() {
     let ownsTarget = false;
     try {
       const target = new URL(details.url);
-      ownsTarget = serverReady && target.protocol === "http:" &&
+      // ws: too: the Terminal tab's socket needs the owner capability
+      // (server/routes/terminal.ts), and Chromium reports its upgrade here.
+      ownsTarget = serverReady && (target.protocol === "http:" || target.protocol === "ws:") &&
         target.hostname === "127.0.0.1" &&
         Number(target.port || 80) === SERVER_PORT;
     } catch {}
@@ -2584,10 +2586,16 @@ function createWindow({ deferNavigation = false } = {}) {
             };
           })()
         `);
-        const expectedLocation = `http://127.0.0.1:${SERVER_PORT}/`;
-        if (result.location !== expectedLocation) {
+        // The window loads the packaged server's root, and the app router then
+        // writes the route it opened (a bot's chat, /bot/<id>/thread/<id>)
+        // into the address bar. What the smoke proves is the origin: the
+        // renderer runs from this packaged server, not a dev server or file.
+        const expectedOrigin = `http://127.0.0.1:${SERVER_PORT}`;
+        let actualOrigin = null;
+        try { actualOrigin = new URL(result.location).origin; } catch {}
+        if (actualOrigin !== expectedOrigin) {
           throw new Error(
-            `unexpected packaged renderer URL: ${result.location} (expected ${expectedLocation})`,
+            `unexpected packaged renderer URL: ${result.location} (expected a page on ${expectedOrigin})`,
           );
         }
         if (process.env.OMB_SMOKE_BUNDLED_CUA === "1") {

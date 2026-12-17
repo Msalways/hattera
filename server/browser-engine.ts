@@ -18,6 +18,7 @@ import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import { browserBundlePaths } from "./browser-bundle-release.ts";
 import { BROWSER_VIEWPORT_ARGS, browserRuntimeEnv, ownsBrowserViewport } from "./browser-runtime.ts";
+import { isTestCopy } from "./test-copy.ts";
 import { SIGN_IN_PROMPT } from "./system-prompt.ts";
 import {
   agentBrowserReleaseUrl,
@@ -603,6 +604,12 @@ export function agentBrowserIntegration(input: {
     env.AGENT_BROWSER_HEADED = "0";
   }
   if (input.attachCdpUrl) env.AGENT_BROWSER_CDP = input.attachCdpUrl;
+  // A test copy of Hattera (server/test-copy.ts) never touches the owner's
+  // macOS keychain, and Chrome reads it for its cookie encryption key unless
+  // told to use a mock one. The test Chromes in scripts pass the same flag;
+  // this is agent-browser's own launch-arguments setting. The owner's own
+  // Hattera launches Chrome as before.
+  if (isTestCopy(sourceEnv)) env.AGENT_BROWSER_ARGS = "--use-mock-keychain";
   // MCP clients may filter the parent environment. Carry the configured
   // Chrome path explicitly without forwarding unrelated secrets or flags.
   for (const name of ["PATH", "AGENT_BROWSER_EXECUTABLE_PATH"] as const) {

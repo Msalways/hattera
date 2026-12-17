@@ -33,7 +33,7 @@ const asked = { instanceId: "instance-c", model: "model-lead", effort: "high" } 
 
 const entry = (key: { instanceId: string; model: string; variant?: string }, overrides: Partial<PoolEntry> = {}): PoolEntry => ({
   instanceId: key.instanceId, model: key.model, variant: key.variant ?? "", vendor: null, vendorSource: "engine", tier: "mid", tierSource: "owner", tierBasis: "owner",
-  check: false, status: "in_pool", place: "host", addedAt: 0, addedReason: "seed", updatedAt: 0, available: true, unavailableReason: null, auth: null, ...overrides,
+  check: false, status: "in_pool", place: "host", addedAt: 0, addedReason: "seed", updatedAt: 0, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
 });
 const pool = (entries: PoolEntry[]): PoolResponse => ({ version: 1, tiers: ["mid"], entries });
 const facts = () => ({ effortLevels: ["low", "high"], variants: ["fast"] });

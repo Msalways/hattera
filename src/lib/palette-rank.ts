@@ -17,3 +17,22 @@ export function rankByName<T extends { name: string }>(items: readonly T[], quer
   }
   return [...prefix, ...substring];
 }
+
+/** The palette's routines (UI-54), only for a typed query: those whose name
+ * or bot matches, ranked as names are; and every routine when the query is
+ * part of the word for them ("rout", "routine"), so a person who does not
+ * remember a routine's name finds it by what it is. */
+export function rankRoutines<T extends { name: string; botId: string }>(
+  routines: readonly T[],
+  query: string,
+  context: { botName: (botId: string) => string | undefined; word: string },
+): T[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const named = rankByName(routines, q);
+  const byBot = routines.filter((routine) => !named.includes(routine) && (context.botName(routine.botId) ?? "").toLowerCase().includes(q));
+  const all = context.word.toLowerCase().includes(q) || q.includes(context.word.toLowerCase())
+    ? routines.filter((routine) => !named.includes(routine) && !byBot.includes(routine))
+    : [];
+  return [...named, ...byBot, ...all];
+}

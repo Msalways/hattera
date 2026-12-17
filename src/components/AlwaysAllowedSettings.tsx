@@ -1,0 +1,172 @@
+// Settings, Permissions and safety: every bot's always allowed things in one
+// place (ui-plan 3.9, "always allowed commands"), as each bot's Access page
+// and a chat's Details show them: tools the bot no longer asks about by
+// default (`bot.alwaysAllow`), tools one conversation allows beyond that
+// ("Always allow" on a card writes the conversation's own list), and exact
+// commands saved for one engine and folder (the command allowlist). Only
+// removing is offered here; nothing can be widened from this page. Owner or
+// admin only, as the command routes are.
+import { useCallback, useEffect, useState } from "react";
+import { api, useStore } from "@/state/store";
+import { t } from "@/lib/i18n";
+import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
+import type { AllCommandAllowlistResponse, BotCommandAllowlistRule } from "../../shared/command-allowlist";
+import { Card } from "./SettingsPrimitives";
+
+export interface AllowedThread {
+  threadId: string;
+  title: string;
+  /** The conversation's own list, whole: a removal sends it less one key. */
+  list: string[];
+  /** What it allows beyond the bot's default: what this page shows. */
+  extra: string[];
+}
+
+export interface AllowedBot {
+  id: string;
+  name: string;
+  tools: string[];
+  threads: AllowedThread[];
+  commands: BotCommandAllowlistRule[];
+}
+
+interface BotLike {
+  id: string;
+  name: string;
+  alwaysAllow?: string[];
+  tasks?: ReadonlyArray<{ threadId: string; title: string; alwaysAllow?: string[] }>;
+}
+
+/** One entry per bot that has anything always allowed, in the bots' order;
+ * a rule of a bot that no longer exists is left out. A conversation is listed
+ * only for what it allows beyond its bot's default. */
+export function allowedByBot(bots: readonly BotLike[], rules: readonly BotCommandAllowlistRule[]): AllowedBot[] {
+  return bots.flatMap((bot) => {
+    const tools = bot.alwaysAllow ?? [];
+    const threads = (bot.tasks ?? []).flatMap((task) => {
+      if (!task.alwaysAllow) return [];
+      const extra = task.alwaysAllow.filter((key) => !tools.includes(key));
+      return extra.length ? [{ threadId: task.threadId, title: task.title, list: task.alwaysAllow, extra }] : [];
+    });
+    const commands = rules.filter((rule) => rule.botId === bot.id);
+    return tools.length || threads.length || commands.length ? [{ id: bot.id, name: bot.name, tools, threads, commands }] : [];
+  });
+}
+
+const REMOVE = "shrink-0 rounded-md px-2 py-1 text-[12px] text-ink-secondary hover:bg-danger/10 hover:text-danger disabled:opacity-50";
+
+export function AlwaysAllowedList({ entries, readable, busy, onRemoveTool, onRemoveThreadTool, onRemoveCommand }: {
+  entries: AllowedBot[];
+  readable: boolean;
+  busy: boolean;
+  onRemoveTool: (botId: string, key: string) => void;
+  onRemoveThreadTool: (botId: string, thread: AllowedThread, key: string) => void;
+  onRemoveCommand: (botId: string, ruleId: string) => void;
+}) {
+  return (
+    <>
+      {!readable && <p role="alert" className="mb-2 text-[12px] text-danger">{t("settings.alwaysAllowed.unreadable")}</p>}
+      {entries.length === 0
+        ? <p data-always-allowed-empty className="rounded-lg bg-inset px-3 py-2 text-[12px] text-ink-secondary">{t("settings.alwaysAllowed.none")}</p>
+        : (
+          <ul className="space-y-3">
+            {entries.map((entry) => (
+              <li key={entry.id} data-always-allowed-bot={entry.id}>
+                <div className="text-[13px] font-medium text-ink">{entry.name}</div>
+                <ul className="mt-1 divide-y divide-hairline/40 overflow-hidden rounded-lg border border-hairline/40">
+                  {entry.tools.map((key) => (
+                    <li key={`tool:${key}`} data-always-allowed-tool className="flex items-center gap-3 px-3 py-2">
+                      <span className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-ink" title={key}>{key}</span>
+                      <button type="button" className={REMOVE} disabled={busy} aria-label={t("settings.alwaysAllowed.removeTool", { name: entry.name, key })}
+                        onClick={() => onRemoveTool(entry.id, key)}>
+                        {t("settings.alwaysAllowed.remove")}
+                      </button>
+                    </li>
+                  ))}
+                  {entry.threads.flatMap((thread) => thread.extra.map((key) => (
+                    <li key={`thread:${thread.threadId}:${key}`} data-always-allowed-thread={thread.threadId} className="flex items-center gap-3 px-3 py-2">
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-mono text-[12.5px] text-ink" title={key}>{key}</span>
+                        <span className="block truncate text-[11.5px] text-ink-secondary">{t("settings.alwaysAllowed.inThread", { title: thread.title })}</span>
+                      </span>
+                      <button type="button" className={REMOVE} disabled={busy} aria-label={t("settings.alwaysAllowed.removeThreadTool", { key, title: thread.title })}
+                        onClick={() => onRemoveThreadTool(entry.id, thread, key)}>
+                        {t("settings.alwaysAllowed.remove")}
+                      </button>
+                    </li>
+                  )))}
+                  {entry.commands.map((rule) => (
+                    <li key={`command:${rule.id}`} data-always-allowed-command className="flex items-center gap-3 px-3 py-2">
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-mono text-[12.5px] text-ink" title={rule.command}>{rule.command}</span>
+                        <span className="block truncate text-[11.5px] text-ink-secondary" title={rule.cwd}>{t("settings.alwaysAllowed.commandIn", { cwd: rule.cwd })}</span>
+                      </span>
+                      <button type="button" className={REMOVE} disabled={busy} aria-label={t("settings.alwaysAllowed.removeCommand", { name: entry.name, command: rule.command })}
+                        onClick={() => onRemoveCommand(entry.id, rule.id)}>
+                        {t("settings.alwaysAllowed.remove")}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            ))}
+          </ul>
+        )}
+    </>
+  );
+}
+
+export function AlwaysAllowedSettings() {
+  const allowed = useOwnerOrAdmin();
+  const { state } = useStore();
+  const [rules, setRules] = useState<AllCommandAllowlistResponse>({ rules: [], readable: true });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const load = useCallback(async () => {
+    try {
+      setRules(await api<AllCommandAllowlistResponse>("/api/command-allowlist"));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }, []);
+  useEffect(() => {
+    if (allowed) void load();
+  }, [allowed, load]);
+  if (!allowed) return null;
+
+  const run = async (action: () => Promise<unknown>) => {
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+  // The bot PATCH narrows its list; the server's bot frame updates the store.
+  const removeTool = (botId: string, key: string) => {
+    const bot = state.bots.find((entry) => entry.id === botId);
+    if (!bot) return;
+    void run(() => api(`/api/bots/${encodeURIComponent(botId)}`, {
+      method: "PATCH", body: JSON.stringify({ alwaysAllow: (bot.alwaysAllow ?? []).filter((entry) => entry !== key) }),
+    }));
+  };
+  // The thread PATCH only narrows (server/always-allow.ts).
+  const removeThreadTool = (botId: string, thread: AllowedThread, key: string) => void run(() =>
+    api(`/api/bots/${encodeURIComponent(botId)}/tasks/${encodeURIComponent(thread.threadId)}`, {
+      method: "PATCH", body: JSON.stringify({ alwaysAllow: thread.list.filter((entry) => entry !== key) }),
+    }));
+  const removeCommand = (botId: string, ruleId: string) => void run(async () => {
+    await api(`/api/bots/${encodeURIComponent(botId)}/command-allowlist/${encodeURIComponent(ruleId)}`, { method: "DELETE" });
+    await load();
+  });
+  return (
+    <Card title={t("settings.alwaysAllowed.title")} subtitle={t("settings.alwaysAllowed.subtitle")}>
+      {error && <p role="alert" className="mb-2 text-[12px] text-danger">{error}</p>}
+      <AlwaysAllowedList entries={allowedByBot(state.bots, rules.rules)} readable={rules.readable} busy={busy}
+        onRemoveTool={removeTool} onRemoveThreadTool={removeThreadTool} onRemoveCommand={removeCommand} />
+    </Card>
+  );
+}

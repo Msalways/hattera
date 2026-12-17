@@ -101,6 +101,8 @@ app.whenReady().then(async () => {
       // The smoke owns this disposable home and drives it as its owner. A bare
       // self-hosted server answers only service routes without a session.
       OMB_LOOPBACK_TRUST: "owner",
+      // A smoke never reaches models.dev: the bundled catalog is enough.
+      OMB_DISABLE_MODEL_CATALOG_FETCH: "1",
       OMB_TEST_HARNESS: "1", OMB_TEST_INTERNAL_CAPABILITY_KEY: testCapabilityKey,
       FAKE_CLAUDE_MODE: "happy", FAKE_CLAUDE_DUMP: dump,
       FAKE_ACP_MODE: "permission", FAKE_ACP_AUTH_METHOD: "oauth-personal",

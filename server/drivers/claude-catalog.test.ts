@@ -1,15 +1,21 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { DATA_DIR } from "../config.ts";
 import { readStartupModelCache, startupModelCachePath, writeStartupModelCache } from "../startup-model-catalog.ts";
 import { ClaudeDriver, readClaudeModelCatalog, STATIC_CLAUDE_MODELS } from "./claude.ts";
 
+/** Never the CLI installed on this machine: creating an instance asks its CLI
+ * for the models it lists. */
+const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-claude-cli.ts");
+
 const scratchDirs: string[] = [];
-/** The official rows as Claude Code serves them from Anthropic's own API. */
-const OFFICIAL = { default: STATIC_CLAUDE_MODELS.default, options: STATIC_CLAUDE_MODELS.options.map((option) => ({ ...option, vendor: "anthropic" })) };
+/** The shipped rows as Claude Code serves them from Anthropic's own API,
+ * labeled as the fallback they are when nothing listed models. */
+const OFFICIAL = { default: STATIC_CLAUDE_MODELS.default, source: "fallback", options: STATIC_CLAUDE_MODELS.options.map((option) => ({ ...option, vendor: "anthropic" })) };
 
 afterEach(() => {
   for (const dir of scratchDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -63,6 +69,7 @@ describe("readClaudeModelCatalog", () => {
 
     expect(readClaudeModelCatalog({ HOME: home })).toEqual({
       default: "claude-sonnet-5",
+      source: "fallback",
       options: [
         ...OFFICIAL.options,
         { id: "my-local-opus", label: "Local Opus", custom: true },
@@ -178,7 +185,7 @@ describe("ClaudeDriver catalog", () => {
       displayName: "Claude",
       environment: { HOME: home },
       enabled: true,
-      config: ClaudeDriver.defaultConfig(),
+      config: { ...ClaudeDriver.defaultConfig(), cli: FAKE_CLI },
     });
     try {
       await instance.startupModelRefresh;
@@ -187,6 +194,10 @@ describe("ClaudeDriver catalog", () => {
       expect(instance.models.options.some((option) => option.id === "claude-haiku-4-5")).toBe(true);
       expect(instance.models.default).toBe("claude-sonnet-5");
       expect(readStartupModelCache(instanceId)?.options).toContainEqual(haiku[0]);
+      // The fake CLI lists nothing here, so this is the shipped list, and
+      // it says so.
+      expect(instance.models.source).toBe("fallback");
+      expect(readStartupModelCache(instanceId)?.source).toBe("fallback");
     } finally {
       await instance.dispose();
       rmSync(join(DATA_DIR, "bots.json"), { force: true });
@@ -205,7 +216,7 @@ describe("ClaudeDriver catalog", () => {
       displayName: "Claude",
       environment: { HOME: home },
       enabled: true,
-      config: ClaudeDriver.defaultConfig(),
+      config: { ...ClaudeDriver.defaultConfig(), cli: FAKE_CLI },
     });
     try {
       expect(instance.models.options.some((option) => option.id === "local-glm" && option.custom)).toBe(true);

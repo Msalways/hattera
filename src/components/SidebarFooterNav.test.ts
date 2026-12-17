@@ -92,6 +92,24 @@ describe("sidebar footer places", () => {
     expect(html.indexOf('data-testid="routines-attention"')).toBeLessThan(html.indexOf('data-sidebar-nav="triggers"'));
   });
 
+  it("says how many routine runs failed or were missed on the Routines row, until they are seen (UI-20)", () => {
+    fixture.state.routineRuns = [
+      { id: "a", status: "failed", scheduledFor: 1 },
+      { id: "b", status: "failed", scheduledFor: 2 },
+      { id: "c", status: "missed", scheduledFor: 3 },
+      { id: "d", status: "failed", scheduledFor: 4, seenAt: 5 },
+      { id: "e", status: "done", scheduledFor: 6 },
+    ];
+    const { html } = render("comfortable");
+    expect(html).toMatch(/data-sidebar-nav="routines".*data-testid="routines-note"[^>]*>2 failed, 1 missed</);
+    // the rail has no label: the note joins the button's name
+    expect(render("icons").html).toContain('aria-label="Routines, 2 failed, 1 missed"');
+    fixture.state.routineRuns = [{ id: "c", status: "missed", scheduledFor: 3 }];
+    expect(render("comfortable").html).toContain(">1 missed<");
+    fixture.state.routineRuns = [{ id: "d", status: "failed", scheduledFor: 4, seenAt: 5 }];
+    expect(render("comfortable").html).not.toContain("routines-note");
+  });
+
   it("shows Team map as its own row in Advanced mode, with no Tools menu", () => {
     fixture.advanced = true;
     const { nodes: tree, html } = render("comfortable");

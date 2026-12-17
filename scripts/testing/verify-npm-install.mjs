@@ -10,6 +10,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
+import { sealedPath } from "../../server/testing/sealed-path.ts";
 
 const exec = promisify(execFile);
 const tarball = resolve(process.argv[2] ?? "");
@@ -42,9 +43,12 @@ for (const key of ["SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "HTTP_PROXY", "
 }
 // Do not discover the developer's globally installed provider CLIs. Node/npm
 // and OS utilities are enough; engine installs add their own managed bin dirs.
-env.PATH = (process.platform === "win32"
+// Sealed (server/testing/sealed-path.ts): an engine CLI a global install put
+// beside node, or in a system folder, is left out, and the marker keeps the
+// server's discovery off the machine-wide folders and the login shell.
+env.PATH = sealedPath((process.platform === "win32"
   ? [dirname(process.execPath), join(env.SystemRoot, "System32"), env.SystemRoot, join(env.SystemRoot, "System32/WindowsPowerShell/v1.0")]
-  : [dirname(process.execPath), "/usr/bin", "/bin", "/usr/sbin", "/sbin"]).join(process.platform === "win32" ? ";" : ":");
+  : [dirname(process.execPath), "/usr/bin", "/bin", "/usr/sbin", "/sbin"]).join(process.platform === "win32" ? ";" : ":"));
 Object.assign(env, {
   HOME: home, USERPROFILE: home, APPDATA: join(home, "AppData/Roaming"), LOCALAPPDATA: join(home, "AppData/Local"),
   XDG_CONFIG_HOME: join(home, ".config"), XDG_CACHE_HOME: join(home, ".cache"), XDG_DATA_HOME: join(home, ".local/share"),
@@ -53,6 +57,8 @@ Object.assign(env, {
   npm_config_globalconfig: join(home, "global-npmrc"), npm_config_registry: "https://registry.npmjs.org/",
   HATTERA_DATA_DIR: data, HATTERA_ENVIRONMENT_LABEL: "npm-qualification",
   OMB_TEST_HARNESS: "1", OMB_TEST_INTERNAL_CAPABILITY_KEY: randomBytes(24).toString("hex"),
+  // The installed server never reaches models.dev here: the bundled catalog is enough.
+  OMB_DISABLE_MODEL_CATALOG_FETCH: "1",
 });
 const ports = [];
 for (let i = 0; i < 2; i++) {

@@ -6,7 +6,7 @@ export interface SelectableInstance {
   driverKind: string;
   snapshot: ProviderSnapshot;
   models: ModelCatalog;
-  capabilities?: { effortLevels?: readonly EffortLevel[]; modelVariants?: boolean };
+  capabilities?: { effortLevels?: readonly EffortLevel[]; modelVariants?: boolean; runsUnlistedModels?: boolean };
   access?: EngineAccess;
   enabled?: boolean;
   /** What the last catalog probe gave (P1-19); absent where nobody read it. */
@@ -52,7 +52,9 @@ const defaultModel = (instance: SelectableInstance) => instance.models.default.t
  * gets (computer-engine-removal.ts): one picker for both.
  *
  * A saved choice is intentional: an unavailable provider or removed model
- * sends new bots to setup instead of silently changing their provider.
+ * sends new bots to setup instead of silently changing their provider. A
+ * model the engine no longer lists is not removed when the engine runs
+ * unlisted ids as asked (capabilities.runsUnlistedModels).
  * Without one, the engines that can run a turn now are the candidates, else
  * the available ones. On an enrolled desktop a working personal engine still
  * beats a Company one, so billing stays the person's explicit choice.
@@ -82,7 +84,11 @@ export function selectDefaultModelSelection(
       // exactly like an unavailable one: setup, never another provider.
       context.refusal?.(instance) !== undefined ||
       (preferred.variant !== undefined && !instance.capabilities?.modelVariants) ||
-      !(instance.models.default === preferred.model || instance.models.options.some((model) => model.id === preferred.model))
+      // A model the engine no longer lists is gone, unless the engine runs
+      // an unlisted id as asked: then the saved choice stands, and the
+      // picker shows it as saved, not in the current list.
+      !(instance.models.default === preferred.model || instance.models.options.some((model) => model.id === preferred.model)
+        || instance.capabilities?.runsUnlistedModels === true)
     ) {
       return { instanceId: "", model: "" };
     }

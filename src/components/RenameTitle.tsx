@@ -17,6 +17,8 @@ export function RenameTitle({
   className,
   editButtonClassName,
   inputClassName,
+  editRequest = 0,
+  ariaLabel,
 }: {
   value: string;
   onCommit: (next: string) => void;
@@ -29,9 +31,22 @@ export function RenameTitle({
   /** Resizes the pencil where 40px is too big (inside a pill). */
   editButtonClassName?: string;
   inputClassName?: string;
+  /** A rename asked for from elsewhere (a menu's Rename): each new nonzero
+   * value opens the editor. */
+  editRequest?: number;
+  /** The editor's accessible name, when "Rename" alone is too vague. */
+  ariaLabel?: string;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
+
+  useEffect(() => {
+    if (!editRequest) return;
+    setDraft(value);
+    setEditing(true);
+    onEditingChange?.(true);
+    // Only a new request opens it; the value and callback ride along.
+  }, [editRequest]);
 
   useEffect(() => {
     if (!editing) setDraft(value);
@@ -55,7 +70,7 @@ export function RenameTitle({
         autoFocus
         value={draft}
         maxLength={BOT_PROFILE_LIMITS.name}
-        aria-label={t("rename.aria")}
+        aria-label={ariaLabel ?? t("rename.aria")}
         onFocus={(event) => event.currentTarget.select()}
         onChange={(event) => setDraft(event.target.value)}
         onBlur={() => finish(true)}

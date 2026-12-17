@@ -18,8 +18,8 @@ describe("independent bot task state", () => {
 
   it("applies an explicit bot-wide approval mode without changing history or provider choices", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
-    const other = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
+    const other = store.createBot({});
     const first = bot.threadId;
     store.appendMessage(first, { role: "user", kind: "text", text: "Keep this conversation" });
     const archived = store.createTask(bot.id, "Archived")!;
@@ -43,7 +43,7 @@ describe("independent bot task state", () => {
 
   it("refreshes one thread's permissions from the bot default and leaves the rest", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     const first = bot.threadId;
     // The opening thread inherits until it has its own copy. A later thread,
     // and any thread whose level was chosen in the composer, keeps that copy.
@@ -83,7 +83,7 @@ describe("independent bot task state", () => {
 
   it("does not partially elevate any thread when saving the all-threads change fails", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     store.createTask(bot.id, "Second thread");
     const before = JSON.stringify(bot);
     const save = vi.spyOn(store as unknown as { saveBots(): void }, "saveBots").mockImplementation(() => { throw new Error("fixture disk full"); });
@@ -97,7 +97,7 @@ describe("independent bot task state", () => {
 
   it("does not let a hidden routine execution hold the bot unread", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     const visible = bot.threadId;
     const execution = store.createTask(bot.id, "Execution", false)!;
     store.patchTask(bot.id, execution.threadId, { routineRunId: "run-1", unread: true });
@@ -113,7 +113,7 @@ describe("independent bot task state", () => {
 
   it("heals a saved hidden routine execution that was left unread", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     const execution = store.createTask(bot.id, "Execution", false)!;
     store.patchTask(bot.id, execution.threadId, { routineRunId: "run-1" });
     const raw = savedBots();
@@ -132,7 +132,7 @@ describe("independent bot task state", () => {
 
   it("persists routine execution identity without sharing context or approval settings", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     const first = store.createTask(bot.id, "First run", false)!;
     const second = store.createTask(bot.id, "Second run", false)!;
     store.patchTask(bot.id, first.threadId, { routineRunId: "run-1" });
@@ -147,7 +147,7 @@ describe("independent bot task state", () => {
 
   it("never silently switches into an internal run when deleting a visible task", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     const original = bot.threadId;
     const results = store.createTask(bot.id, "Results")!;
     const execution = store.createTask(bot.id, "Execution", false)!;
@@ -162,7 +162,7 @@ describe("independent bot task state", () => {
 
   it("leaves an opened internal run when a different visible task is deleted", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     const original = bot.threadId;
     const results = store.createTask(bot.id, "Results", false)!;
     const execution = store.createTask(bot.id, "Execution", false)!;
@@ -177,7 +177,7 @@ describe("independent bot task state", () => {
 
   it("caps new task titles before persistence and preserves the blank-title fallback", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     const task = store.createTask(bot.id, `  ${"t".repeat(120)}  `)!;
     expect(task.title).toBe("t".repeat(80));
     expect(new Store(selection).taskByThread(bot.id, task.threadId)?.title).toBe(task.title);
@@ -186,7 +186,7 @@ describe("independent bot task state", () => {
 
   it("retains generated and user-selected project files when conversations are deleted", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     const first = ensureTaskWorkspace(bot.id, bot.threadId);
     const secondTask = store.createTask(bot.id)!;
     const second = ensureTaskWorkspace(bot.id, secondTask.threadId);
@@ -202,7 +202,7 @@ describe("independent bot task state", () => {
 
   it("keeps own models, approvals, cursor, rewind and pin snapshots across navigation, deletion and reload; other threads follow the bot's model", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     const first = bot.threadId;
     store.patchTask(bot.id, first, {
       modelSelection: { instanceId: "codex", model: "first", effort: "high" },
@@ -336,8 +336,8 @@ describe("independent bot task state", () => {
 
   it("stamps a group's busy member turn without persisting it", async () => {
     const store = new Store(selection);
-    const lead = store.createBot({}, { seedMessages: false });
-    const other = store.createBot({}, { seedMessages: false });
+    const lead = store.createBot({});
+    const other = store.createBot({});
     const group = store.createGroup("Timer group", [lead.id, other.id], false);
     expect(group.busyBotId).toBeNull();
     expect(group.turnStartedAt).toBeUndefined();
@@ -558,7 +558,7 @@ describe("independent bot task state", () => {
 
   it("pins a thread without storing false, and advances updatedAt from a message without rewriting bots.json", () => {
     const store = new Store(selection);
-    const bot = store.createBot({}, { seedMessages: false });
+    const bot = store.createBot({});
     const task = store.createTask(bot.id, "Pinned later")!;
     const before = readFileSync(join(DATA_DIR, "bots.json"));
     const message = store.appendMessage(task.threadId, { role: "user", kind: "text", text: "still here" });

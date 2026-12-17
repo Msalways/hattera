@@ -207,6 +207,20 @@ const ALLOWED: ReadonlyArray<{ method: string; path: RegExp }> = [
   { method: "PATCH", path: /^\/api\/groups\/[\w-]+\/tasks\/[\w-]+$/ },
   { method: "DELETE", path: /^\/api\/groups\/[\w-]+\/tasks\/[\w-]+$/ },
 
+  // Needs you (UI-08): the list, and marking items seen or for later. An
+  // item is answered on its own card, through the respond routes, so the
+  // phone approves or denies with the same verbs as the transcript. The
+  // harness trims the list per caller and keeps read state for the owner.
+  { method: "GET", path: /^\/api\/needs-you$/ },
+  { method: "PUT", path: /^\/api\/needs-you\/read$/ },
+  // The right panel, read only (UI-08): what each bot is doing now, a
+  // thread's Library, and how much its turns changed. The Changes stat is
+  // totals only, no path and no diff; the list, a diff and Undo stay on the
+  // computer (EXPLAINED below), and so does the terminal.
+  { method: "GET", path: /^\/api\/presence$/ },
+  { method: "GET", path: /^\/api\/threads\/[\w-]+\/library$/ },
+  { method: "GET", path: /^\/api\/threads\/[\w-]+\/changes\/stat$/ },
+
   // a transcript, its images, and answering an approval
   { method: "GET", path: /^\/api\/threads\/[\w-]+\/messages$/ },
   { method: "GET", path: /^\/api\/threads\/[\w-]+\/messages\/[\w-]+\/image$/ },
@@ -316,6 +330,16 @@ const EXPLAINED: ReadonlyArray<{ path: RegExp; error: string }> = [
     error: "this routine operation is only available on your computer",
   },
   { path: /^\/api\/teams(\/|$)/, error: "teams are imported and exported on your computer" },
+  {
+    // No typing into a shell from a pocket (UI-08): the phone sees what bots
+    // ran as entries in the chat, read only, and answers their approvals.
+    path: /^\/api\/(?:terminal(?:\/|$)|threads\/[\w-]+\/terminal(?:\/|$))/,
+    error: "the terminal is used on your computer; the phone shows what bots ran, read only",
+  },
+  {
+    path: /^\/api\/threads\/[\w-]+\/changes(?:\/|$)/,
+    error: "changes are reviewed and undone on your computer; the phone shows how much changed",
+  },
 ];
 
 /** Why this request may not go through, or null when it may.

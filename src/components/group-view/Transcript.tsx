@@ -29,6 +29,10 @@ import { DataResultChip } from "../DataResultChip";
 import { dayLabel, localDay } from "@/lib/transcript-derivations";
 import { RoomTextMessage } from "./RoomTextMessage";
 import { RoomToolChip } from "./RoomToolChip";
+import { HandoffRows } from "./HandoffRows";
+import { TurnEditCard } from "../chat-view/TurnEditCard";
+import { openTurnEdits } from "@/lib/turn-edits";
+import { roomHandoffs } from "@/lib/room-handoffs";
 
 /** 16px profile avatar + name, shown once per sender cluster. */
 function ClusterLabel({ bot, name, color }: { bot?: Bot; name: string; color: string }) {
@@ -79,10 +83,19 @@ export const Transcript = memo(function Transcript({
   const toolEventsByThread = state.toolEvents;
   const toolEvents = useMemo(() => Object.values(toolEventsByThread ?? {}).flat(), [toolEventsByThread]);
   const memberOf = (id?: string) => members.find((b) => b.id === id);
+  // UI-32: the lead's handoffs as helper rows, numbered as rounds inside a
+  // discussion. Read over the whole thread, so a round keeps its number when
+  // earlier rows are scrolled out of the window.
+  const discussion = group.tasks?.find((task) => task.threadId === group.threadId)?.discussion;
+  const handoffs = useMemo(() => roomHandoffs(transcript, (botId) => members.find((member) => member.id === botId)?.name, discussion),
+    [transcript, members, discussion]);
+  // Two or more open edits of one member's turn read as one card (UI-14).
+  const turnEdits = useMemo(() => openTurnEdits(messages), [messages]);
   // Several bots working at once turn a room into a wall of chips; fold the
-  // finished ones the same way a 1:1 chat does.
-  const items = useMemo(() => groupActivityRuns(messages.filter(message =>
-    message.kind !== "activity" || roomActivityVisible(message, showToolCalls))), [messages, showToolCalls]);
+  // finished ones the same way a 1:1 chat does. A result line drawn in its
+  // handoff's helper row is not drawn again.
+  const items = useMemo(() => groupActivityRuns(messages.filter(message => !handoffs.folded.has(message.id) &&
+    (message.kind !== "activity" || roomActivityVisible(message, showToolCalls)))), [messages, showToolCalls, handoffs]);
   const newestMessageId = messages.at(-1)?.id;
   const newestUserMessageId = [...messages].reverse().find((message) => message.role === "user")?.id;
   const roomBusy = Boolean(group.busyBotId || group.working);
@@ -169,7 +182,18 @@ export const Transcript = memo(function Transcript({
           // only accepts an "answer", so routing it to the approval box
           // would offer an Allow the broker rejects. A structured ask is
           // one of those questions, and answers in its own card.
-          m.kind === "secret" && m.secret && m.from?.botId ? (
+          m.kind === "text" && m.roomRequest?.phase === "request" && handoffs.byRequest.has(m.roomRequest.id) ? (
+            <HandoffRows handoff={handoffs.byRequest.get(m.roomRequest.id)!} members={members} />
+          ) : m.kind === "options" && turnEdits.has(m.id) ? (
+            // The card is drawn where the turn's first edit was asked.
+            turnEdits.get(m.id)!.cards[0]!.id === m.id ? (
+              <div className="flex justify-start">
+                <MessageBoundary fallbackText={m.card?.subtitle || m.card?.title || ""}>
+                  <TurnEditCard group={turnEdits.get(m.id)!} threadId={group.threadId} bot={{ name: m.from?.name ?? memberOf(m.from?.botId)?.name ?? "" }} />
+                </MessageBoundary>
+              </div>
+            ) : null
+          ) : m.kind === "secret" && m.secret && m.from?.botId ? (
             <SecretRequestCard botId={m.from.botId} threadId={group.threadId} message={m} />
           ) : m.kind === "connector" && m.connector && m.from?.botId ? (
             <ConnectorCard botId={m.from.botId} threadId={group.threadId} message={m} />

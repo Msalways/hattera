@@ -1,0 +1,38 @@
+name: Full CI for a PR retargeted to main
+
+# A stacked PR (one whose base is another PR's branch) runs only the tests
+# related to its own change (docs/ci.md, "Stacked PRs"). When its base becomes
+# main, usually because the PR below it merged, nothing new is pushed, so its
+# latest CI result is still the changed-only one. This starts ci.yml on the
+# PR's branch as a manual run, which always runs the full suite and reports
+# its `CI` check on the same head commit, before the PR can merge.
+on:
+  pull_request:
+    types: [edited]
+
+permissions: {}
+
+jobs:
+  full-ci:
+    # Only a base change, only onto main, and only for a branch in this
+    # repository: a fork's branch cannot be dispatched here.
+    if: >-
+      github.event.changes.base.ref.from != ''
+      && github.event.pull_request.base.ref == github.event.repository.default_branch
+      && github.event.pull_request.head.repo.full_name == github.repository
+    name: start the full CI suite on the retargeted PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      # workflow_dispatch is the one event the workflow token may start
+      actions: write
+    steps:
+      - name: Dispatch ci.yml on the PR's branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          FROM: ${{ github.event.changes.base.ref.from }}
+        run: |
+          gh workflow run ci.yml --repo "$REPO" --ref "$HEAD_REF"
+          echo "Base changed from $FROM to main: started the full CI suite on $HEAD_REF."

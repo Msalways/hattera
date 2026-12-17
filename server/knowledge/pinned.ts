@@ -1,0 +1,338 @@
+// K-11: the pinned core, frozen per session (rnd/knowledge-and-store.md 3.0,
+// R1, R4, R5, KS8 and 3.5; knowledge-slices K-11).
+//
+// At a session's start the core is built once from the role's pinned scopes
+// (role_knowledge_scopes, K-09) under the session's audience and the role's
+// budget, and stored with the session (migration 0054). Every later turn of
+// that session sends the same bytes, whatever is written meanwhile (K-4):
+// nothing retrieved enters a running session's prefix. A pinned fact that
+// appears or stops being current mid-session reaches the session as one
+// `memory_changed: ...` line in front of the person's next message, and
+// takes full effect at the next session. The change counts as reported only
+// once the turn carrying the line was sent (announce); a turn that failed
+// before that leaves it owed to the next one. A health or safety fact is
+// named in full in that line (KS8), because one line costs less than the
+// risk of the bot not knowing it.
+//
+// Facts are read only through retrieve.ts (pinnedFacts), the one read path,
+// so the audience filter runs inside the query here too (K-2).
+//
+// Before the owner's switch (owner question 2, features.knowledgeMemory)
+// none of this is called and every prompt is v1's; after it the core takes
+// the place of "About the user" and of the bot's MEMORY.md (withPinnedCore).
+import type { DatabaseSync } from "node:sqlite";
+
+import { inTransaction } from "../routing/transaction.ts";
+import { TEAM_MEMORY_PROMPT, type PromptPart } from "../system-prompt.ts";
+import { isOwnerOnly, roleScopes } from "./audience.ts";
+import { estimateTokens, renderFact } from "./pack.ts";
+import { pinnedFacts, type PinnedFact, type RetrievalRun } from "./retrieve.ts";
+
+/** Pinned-core budgets in tokens (3.5), by role and audience kind: `owner`
+ * when the audience is exactly the owner, `peer` otherwise. Roles not listed
+ * (the dev roles) pin nothing. */
+export const PINNED_BUDGETS: Readonly<Record<string, { owner: number; peer: number }>> = {
+  lead: { owner: 1_200, peer: 300 },
+  general: { owner: 1_000, peer: 0 },
+};
+
+export function pinnedBudget(role: string, audience: readonly string[]): number {
+  const budget = PINNED_BUDGETS[role];
+  return budget ? budget[isOwnerOnly(audience) ? "owner" : "peer"] : 0;
+}
+
+/** The role a bot's own conversation runs as: the lead if the owner made it
+ * the lead (bot_roles, 0006), else the general personal role. A delegated
+ * run brings its own role (K-12). */
+export function conversationRole(db: DatabaseSync, botId: string): string {
+  return db.prepare("SELECT 1 FROM bot_roles WHERE bot_id = ? AND role_id = 'lead'").get(botId) ? "lead" : "general";
+}
+
+export interface PinSession {
+  /** The conversation: a bot in a thread on one engine. */
+  key: string;
+  /** The conversation's context was rebuilt (a rewind or a compaction):
+   * a new session starts and gets a new core. */
+  fresh: boolean;
+  role: string;
+  audience: readonly string[];
+  project?: string;
+}
+
+export interface PinnedCore {
+  sessionId: string;
+  /** The prompt section, empty when nothing is pinned. */
+  text: string;
+  /** The fact lines' tokens (the budget's measure). */
+  tokens: number;
+  budget: number;
+  served: number;
+  /** Pinned facts left out for the budget; named by a marked line. */
+  cut: number;
+}
+
+interface SessionRow {
+  id: string; epoch: number; role_id: string; audience_json: string; project: string | null; started_at: number;
+  budget_tokens: number; core_text: string; core_tokens: number; cut_count: number; snapshot_json: string; announced_json: string;
+}
+
+const HEADER = "\n\nPinned memory (frozen for this session; cite a fact by its id, such as [f1]; knowledge_search finds more):\n";
+
+/** Render the core under `budget`: facts in priority order until the next
+ * one would not fit, then one marked line for those left out (K-6). */
+export function renderCore(facts: readonly PinnedFact[], budget: number): { lines: string[]; served: PinnedFact[]; tokens: number; cut: number } {
+  if (budget <= 0 || facts.length === 0) return { lines: [], served: [], tokens: 0, cut: 0 };
+  const lines: string[] = [];
+  const served: PinnedFact[] = [];
+  let tokens = 0;
+  const cutLine = (left: number) => `[more] ${left} more pinned ${left === 1 ? "fact" : "facts"} left out for the ${budget}-token budget: knowledge_search finds them`;
+  for (const [index, entry] of facts.entries()) {
+    const line = renderFact(entry.fact, `f${index + 1}`);
+    const left = facts.length - index - 1;
+    const reserve = left > 0 ? estimateTokens(cutLine(left)) + 1 : 0;
+    const cost = estimateTokens(line) + (lines.length > 0 ? 1 : 0);
+    if (tokens + cost + reserve > budget) break;
+    lines.push(line);
+    served.push(entry);
+    tokens += cost;
+  }
+  const cut = facts.length - served.length;
+  if (cut > 0) {
+    const line = cutLine(cut);
+    if (tokens + estimateTokens(line) + 1 <= budget || served.length === 0) {
+      lines.push(line);
+      tokens = estimateTokens(lines.join("\n"));
+    }
+  }
+  return { lines, served, tokens, cut };
+}
+
+export interface PinnedMemory {
+  /** The session's frozen core: built and stored at the session's first
+   * turn, read back unchanged on every later one. */
+  sessionCore(session: PinSession): PinnedCore;
+  /** What the prompt inspector shows: the conversation's current core, or
+   * the core a session starting now would get (nothing is stored). */
+  peek(session: PinSession): PinnedCore;
+  /** The `memory_changed` line the session is owed: pinned facts that
+   * appeared or stopped being current since it froze its core and that no
+   * line sent so far reported; null when there are none. Reads only, so a
+   * turn that is never sent leaves the change owed. */
+  pendingChange(sessionId: string): PinnedChange | null;
+  /** Record a change as reported, once the turn that carried its line was
+   * sent: its facts are not reported again, and the health facts it named
+   * are served to the session under their short ids. */
+  announce(change: PinnedChange): void;
+  /** The pinned facts as they are now, for `knowledge_get pinned` (K-13):
+   * every current one, which of them are new since the session froze its
+   * core, and the frozen ones that are no longer current. */
+  pinnedNow(sessionId: string): { facts: PinnedFact[]; added: Set<number>; gone: number[] } | null;
+}
+
+export interface PinnedChange {
+  sessionId: string;
+  /** One line, for the front of the person's next message. */
+  line: string;
+  /** Fact ids the line reports. */
+  changed: number[];
+  /** Health facts named in full, with the short ids the line gives them. */
+  named: { factId: number; shortId: number }[];
+}
+
+export function createPinnedMemory(db: DatabaseSync, options: { now?: () => number } = {}): PinnedMemory {
+  const now = options.now ?? Date.now;
+
+  const current = (key: string) => db.prepare("SELECT * FROM knowledge_session WHERE session_key = ? ORDER BY epoch DESC LIMIT 1").get(key) as SessionRow | undefined;
+
+  const runOf = (id: string, role: string, audience: readonly string[], project: string | null, asOf: number): RetrievalRun => ({
+    kind: "session", id, role, audience: [...audience], ...(project ? { project } : {}), asOf,
+  });
+
+  const candidates = (run: RetrievalRun) => {
+    const { pinned } = roleScopes(db, run);
+    return pinned.length > 0 ? pinnedFacts(db, run, pinned) : [];
+  };
+
+  const build = (id: string, session: PinSession, at: number) => {
+    const audience = [...new Set(session.audience)].sort();
+    const budget = pinnedBudget(session.role, audience);
+    const run = runOf(id, session.role, audience, session.project ?? null, at);
+    const facts = budget > 0 ? candidates(run) : [];
+    const core = renderCore(facts, budget);
+    return { audience, budget, facts, core, text: core.lines.length > 0 ? `${HEADER}${core.lines.join("\n")}\n` : "" };
+  };
+
+  const asCore = (row: SessionRow): PinnedCore => ({
+    sessionId: row.id, text: row.core_text, tokens: row.core_tokens, budget: row.budget_tokens,
+    served: (JSON.parse(row.snapshot_json) as number[]).length - row.cut_count, cut: row.cut_count,
+  });
+
+  return {
+    sessionCore(session) {
+      return inTransaction(db, () => {
+        const latest = current(session.key);
+        if (latest && !session.fresh) return asCore(latest);
+        const epoch = (latest?.epoch ?? 0) + 1;
+        const id = `${session.key}#${epoch}`;
+        const at = now();
+        const built = build(id, session, at);
+        db.prepare(`INSERT INTO knowledge_session (id, session_key, epoch, role_id, audience_json, project, started_at, budget_tokens, core_text, core_tokens, cut_count, snapshot_json)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+          id, session.key, epoch, session.role, JSON.stringify(built.audience), session.project ?? null, at, built.budget,
+          built.text, built.core.tokens, built.core.cut, JSON.stringify(built.facts.map((entry) => entry.fact.id)),
+        );
+        const served = db.prepare("INSERT INTO session_served (session_id, fact_id, moment, short_id, served_at) VALUES (?, ?, 'pin', ?, ?)");
+        built.core.served.forEach((entry, index) => served.run(id, entry.fact.id, index + 1, at));
+        return { sessionId: id, text: built.text, tokens: built.core.tokens, budget: built.budget, served: built.core.served.length, cut: built.core.cut };
+      });
+    },
+
+    peek(session) {
+      const latest = current(session.key);
+      if (latest && !session.fresh) return asCore(latest);
+      const built = build(`${session.key}#preview`, session, now());
+      return { sessionId: "", text: built.text, tokens: built.core.tokens, budget: built.budget, served: built.core.served.length, cut: built.core.cut };
+    },
+
+    pinnedNow(sessionId) {
+      const row = db.prepare("SELECT * FROM knowledge_session WHERE id = ?").get(sessionId) as SessionRow | undefined;
+      if (!row) return null;
+      const facts = row.budget_tokens === 0 ? [] : candidates(runOf(row.id, row.role_id, JSON.parse(row.audience_json) as string[], row.project, now()));
+      const visible = new Set(facts.map((entry) => entry.fact.id));
+      const snapshot = new Set(JSON.parse(row.snapshot_json) as number[]);
+      const pinnedServed = (db.prepare("SELECT fact_id FROM session_served WHERE session_id = ? AND moment = 'pin' ORDER BY short_id").all(row.id) as { fact_id: number }[])
+        .map((entry) => entry.fact_id);
+      return { facts, added: new Set(facts.filter((entry) => !snapshot.has(entry.fact.id)).map((entry) => entry.fact.id)), gone: pinnedServed.filter((id) => !visible.has(id)) };
+    },
+
+    pendingChange(sessionId) {
+      const row = db.prepare("SELECT * FROM knowledge_session WHERE id = ?").get(sessionId) as SessionRow | undefined;
+      if (!row || row.budget_tokens === 0) return null;
+      const run = runOf(row.id, row.role_id, JSON.parse(row.audience_json) as string[], row.project, now());
+      const facts = candidates(run);
+      const visible = new Set(facts.map((entry) => entry.fact.id));
+      const snapshot = new Set(JSON.parse(row.snapshot_json) as number[]);
+      const announced = new Set(JSON.parse(row.announced_json) as number[]);
+      const pinnedServed = (db.prepare("SELECT fact_id FROM session_served WHERE session_id = ? AND moment = 'pin' ORDER BY short_id").all(row.id) as { fact_id: number }[])
+        .map((entry) => entry.fact_id);
+      const added = facts.filter((entry) => !snapshot.has(entry.fact.id) && !announced.has(entry.fact.id));
+      const gone = pinnedServed.filter((id) => !visible.has(id) && !announced.has(id));
+      if (added.length === 0 && gone.length === 0) return null;
+
+      // Health facts get the session's next short ids now; announce() serves
+      // them under exactly these ids once the line has been sent.
+      const already = new Set((db.prepare("SELECT fact_id FROM session_served WHERE session_id = ?").all(row.id) as { fact_id: number }[]).map((entry) => entry.fact_id));
+      let next = (db.prepare("SELECT coalesce(max(short_id), 0) AS n FROM session_served WHERE session_id = ?").get(row.id) as { n: number }).n;
+      const named: { factId: number; shortId: number }[] = [];
+      const namedLines: string[] = [];
+      for (const entry of added.filter((candidate) => candidate.sensitivity === "health" && !already.has(candidate.fact.id))) {
+        next += 1;
+        named.push({ factId: entry.fact.id, shortId: next });
+        namedLines.push(renderFact(entry.fact, `f${next}`));
+      }
+      const total = added.length + gone.length;
+      const parts = [added.length ? `${added.length} new` : "", gone.length ? `${gone.length} no longer current` : ""].filter(Boolean).join(", ");
+      const line = `memory_changed: ${total} pinned ${total === 1 ? "fact" : "facts"} (${parts}) since this session started; call knowledge_get pinned to see them.`;
+      return {
+        sessionId: row.id, line: namedLines.length ? `${line} Health and safety, in full: ${namedLines.join(" ")}` : line,
+        changed: [...added.map((entry) => entry.fact.id), ...gone], named,
+      };
+    },
+
+    announce(change) {
+      inTransaction(db, () => {
+        const row = db.prepare("SELECT announced_json FROM knowledge_session WHERE id = ?").get(change.sessionId) as { announced_json: string } | undefined;
+        if (!row) throw new Error(`knowledge session ${change.sessionId} does not exist`);
+        const at = now();
+        const served = db.prepare("SELECT fact_id, short_id FROM session_served WHERE session_id = ?").all(change.sessionId) as { fact_id: number; short_id: number }[];
+        const byFact = new Map(served.map((entry) => [entry.fact_id, entry.short_id]));
+        const insert = db.prepare("INSERT INTO session_served (session_id, fact_id, moment, short_id, served_at) VALUES (?, ?, 'delta', ?, ?)");
+        for (const entry of change.named) {
+          // Two turns of one session carried the same change: served once.
+          if (byFact.has(entry.factId)) continue;
+          insert.run(change.sessionId, entry.factId, entry.shortId, at);
+        }
+        const announced = new Set([...(JSON.parse(row.announced_json) as number[]), ...change.changed]);
+        db.prepare("UPDATE knowledge_session SET announced_json = ? WHERE id = ?").run(JSON.stringify([...announced].sort((a, b) => a - b)), change.sessionId);
+      });
+    },
+  };
+}
+
+/** A conversation's session short ids (`f3`) as fact ids, read from its
+ * latest session's served set; null for an id it never served. A brief may
+ * name facts this way (K-12). */
+export function sessionShortIds(db: DatabaseSync, botId: string, threadId: string): (ref: string) => number | null {
+  const session = latestSession(db, botId, threadId);
+  return (ref) => {
+    const short = /^f([1-9]\d*)$/.exec(ref);
+    if (!session || !short) return null;
+    const row = db.prepare("SELECT fact_id FROM session_served WHERE session_id = ? AND short_id = ?").get(session.id, Number(short[1])) as { fact_id: number } | undefined;
+    return row?.fact_id ?? null;
+  };
+}
+
+/** The prompt parts with the pinned core in place of v1 memory: the core
+ * where "About the user" was, and no MEMORY.md. With no core (before the
+ * owner's switch) the parts are returned as they are, so v1's prompt is
+ * byte for byte what it was. */
+export function withPinnedCore(parts: PromptPart[], core: PinnedCore | null): PromptPart[] {
+  if (!core) return parts;
+  return parts.map((part) => {
+    if (part.id === "user-profile") return { id: "pinned-memory", label: `Pinned memory (${core.tokens} tokens${core.cut ? `, ${core.cut} left out` : ""})`, text: core.text };
+    if (part.id === "memory") return { ...part, text: "" };
+    // K-13: the v1 memory tools are hidden after the switch, so the prompt
+    // stops naming them (session_search, propose_team_memory).
+    if (part.id === "recall") return { ...part, text: "" };
+    if (part.id === "team-memory" && part.text.endsWith(TEAM_MEMORY_PROMPT)) return { ...part, text: part.text.slice(0, -TEAM_MEMORY_PROMPT.length) };
+    return part;
+  });
+}
+
+/** A session of a conversation, as the knowledge tools read it (K-13). */
+export interface SessionContext {
+  id: string;
+  role: string;
+  audience: string[];
+  project: string | null;
+}
+
+/** The latest session of a bot's conversation, or null when it has none
+ * (before the owner's switch, nothing starts one). */
+export function latestSession(db: DatabaseSync, botId: string, threadId: string): SessionContext | null {
+  const prefix = `${botId}/${threadId}/`.replace(/[\\%_]/g, (char) => `\\${char}`);
+  const row = db.prepare("SELECT id, role_id, audience_json, project FROM knowledge_session WHERE session_key LIKE ? ESCAPE '\\' ORDER BY started_at DESC, epoch DESC, id DESC LIMIT 1")
+    .get(`${prefix}%`) as { id: string; role_id: string; audience_json: string; project: string | null } | undefined;
+  return row ? { id: row.id, role: row.role_id, audience: JSON.parse(row.audience_json) as string[], project: row.project } : null;
+}
+
+/** The session's served set (R4): fact id to short id (R5). */
+export function servedShortIds(db: DatabaseSync, sessionId: string): Map<number, number> {
+  const rows = db.prepare("SELECT fact_id, short_id FROM session_served WHERE session_id = ? ORDER BY short_id").all(sessionId) as { fact_id: number; short_id: number }[];
+  return new Map(rows.map((row) => [row.fact_id, row.short_id]));
+}
+
+/** Serve facts to a session: each new one gets the session's next short id,
+ * continuing the numbering the pinned core and earlier results started. */
+export function serveFacts(db: DatabaseSync, sessionId: string, factIds: readonly number[], moment: "tool" | "envelope", at: number): Map<number, number> {
+  return inTransaction(db, () => {
+    const map = servedShortIds(db, sessionId);
+    let next = Math.max(0, ...map.values());
+    const insert = db.prepare("INSERT INTO session_served (session_id, fact_id, moment, short_id, served_at) VALUES (?, ?, ?, ?, ?)");
+    for (const id of factIds) {
+      if (map.has(id)) continue;
+      next += 1;
+      insert.run(sessionId, id, moment, next, at);
+      map.set(id, next);
+    }
+    return map;
+  });
+}
+
+/** Lines with their `[f:<id>]` refs written as the session's short ids. */
+export function withShortIds(lines: readonly string[], shortIds: ReadonlyMap<number, number>): string[] {
+  return lines.map((line) => line.replace(/^\[f:(\d+)\]/, (whole, id: string) => {
+    const short = shortIds.get(Number(id));
+    return short === undefined ? whole : `[f${short}]`;
+  }));
+}

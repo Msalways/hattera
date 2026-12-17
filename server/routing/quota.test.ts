@@ -157,6 +157,39 @@ describe("quota ledger (P1-12)", () => {
     expect(() => ledger.setPolicy({ waitWithinMinutes: -1 })).toThrow(/minutes/);
   });
 
+  it("versions every edit of the thresholds, refuses a stale one, and keeps each version (P2-06)", () => {
+    const { hdb, ledger, clock } = setup();
+    expect(ledger.policyState()).toEqual({ policy: { avoidAbovePercent: 80, waitWithinMinutes: 15, leadReservePercent: 20 }, version: 1, updatedAt: null, updatedBy: null });
+    clock.now += MINUTE;
+    ledger.setPolicy({ avoidAbovePercent: 70, waitWithinMinutes: 30 }, { actor: "person", expectedVersion: 1 });
+    expect(ledger.policyState()).toEqual({ policy: { avoidAbovePercent: 70, waitWithinMinutes: 30, leadReservePercent: 20 }, version: 2, updatedAt: clock.now, updatedBy: "person" });
+    // An edit made against version 1 is refused and changes nothing.
+    expect(() => ledger.setPolicy({ leadReservePercent: 10 }, { expectedVersion: 1 })).toThrow(expect.objectContaining({ name: "QuotaPolicyError", status: 409 }));
+    // A value out of range is refused and changes nothing either.
+    expect(() => ledger.setPolicy({ leadReservePercent: -1 })).toThrow(expect.objectContaining({ status: 400 }));
+    expect(ledger.policyState().version).toBe(2);
+    // A threshold left out keeps its value.
+    expect(ledger.setPolicy({ leadReservePercent: undefined })).toEqual({ avoidAbovePercent: 70, waitWithinMinutes: 30, leadReservePercent: 20 });
+    expect(hdb.db.prepare("SELECT version, avoid_above_percent, wait_within_minutes, set_at, set_by FROM quota_policy_versions ORDER BY version").all()).toEqual([
+      { version: 1, avoid_above_percent: 80, wait_within_minutes: 15, set_at: null, set_by: null },
+      { version: 2, avoid_above_percent: 70, wait_within_minutes: 30, set_at: clock.now, set_by: "person" },
+      { version: 3, avoid_above_percent: 70, wait_within_minutes: 30, set_at: clock.now, set_by: null },
+    ]);
+    expect(() => hdb.db.prepare("UPDATE quota_policy_versions SET set_by = 'x'").run()).toThrow(/append-only/);
+    expect(() => hdb.db.prepare("DELETE FROM quota_policy_versions").run()).toThrow(/append-only/);
+  });
+
+  it("applies new thresholds from the router's next check: 70% avoids a 75% account, 30 minutes waits for a reset in 25", () => {
+    const { hdb, ledger, clock } = setup();
+    ledger.recordVendorRead(report(clock.now, row("account-a", window(75, clock.now + HOUR))));
+    ledger.recordLimitError("account-b", { message: "usage limit reached", resetsAt: clock.now + 25 * MINUTE });
+    expect(headroom(hdb, "account-a", { now: clock.now }).status).toBe("ok");
+    expect(headroom(hdb, "account-b", { now: clock.now })).toMatchObject({ status: "limited", waitAdvised: false });
+    ledger.setPolicy({ avoidAbovePercent: 70, waitWithinMinutes: 30 });
+    expect(headroom(hdb, "account-a", { now: clock.now })).toMatchObject({ status: "low", reason: "avoid_threshold" });
+    expect(headroom(hdb, "account-b", { now: clock.now })).toMatchObject({ status: "limited", waitAdvised: true });
+  });
+
   it("keeps observations append-only", () => {
     const { hdb, ledger, clock } = setup();
     ledger.recordVendorRead(report(clock.now, row("account-a", window(5, null))));

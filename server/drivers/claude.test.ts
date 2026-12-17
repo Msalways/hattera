@@ -3016,6 +3016,87 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(dump.argv).toContain("claude-other");
   });
 
+  it.skipIf(process.platform === "win32")("starts a new process when the binary at the same path changed", async () => {
+    // An update replaces the CLI in place: same path, new file. A warm
+    // process still runs the old one, so the next turn must not reuse it.
+    const wrapper = join(scratch, "claude");
+    writeFileSync(wrapper, `#!/bin/sh\nexec "${FAKE_CLI}" "$@"\n`, { mode: 0o755 });
+    await create(undefined, {}, { cli: wrapper });
+    const dump = join(scratch, "binary-dump.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    const first = await instance.adapter.sendTurn({ threadId: "t-binary", text: "one" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+    const before = dumpedPid(dump);
+    writeFileSync(wrapper, `#!/bin/sh\n# updated build\nexec "${FAKE_CLI}" "$@"\n`, { mode: 0o755 });
+    const second = await instance.adapter.sendTurn({ threadId: "t-binary", text: "two" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId);
+    expect(dumpedPid(dump)).not.toBe(before);
+  });
+
+  it.skipIf(process.platform === "win32")("withholds flags a downgraded CLI does not know, before any snapshot sees the downgrade", async () => {
+    // The binary at the same path is replaced by an older build outside
+    // Hattera: the turn's flags follow the binary it starts, not the version
+    // the last snapshot read.
+    const wrapper = join(scratch, "claude");
+    const install = (version: string) =>
+      writeFileSync(wrapper, `#!/bin/sh\n# build ${version}\nFAKE_CLAUDE_VERSION=${version} exec "${FAKE_CLI}" "$@"\n`, { mode: 0o755 });
+    const dump = join(scratch, "downgrade.json");
+    install("2.1.284");
+    await create(undefined, { FAKE_CLAUDE_DUMP: dump }, { cli: wrapper });
+    await instance.snapshot();
+    const first = await instance.adapter.sendTurn({ threadId: "t-before-downgrade", text: "hi" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+    const before: string[] = JSON.parse(readFileSync(dump, "utf8")).argv;
+    expect(before).toContain("--system-prompt-snapshot");
+    expect(before).toContain("--autocompact");
+
+    install("2.1.100");
+    const second = await instance.adapter.sendTurn({ threadId: "t-after-downgrade", text: "hi" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId);
+    const after: string[] = JSON.parse(readFileSync(dump, "utf8")).argv;
+    expect(after).not.toContain("--system-prompt-snapshot");
+    expect(after).not.toContain("--autocompact");
+    expect(after).toContain("--strict-mcp-config");
+
+    // And back up: the newer build gets its flags again on its first turn.
+    install("2.1.284");
+    const third = await instance.adapter.sendTurn({ threadId: "t-after-upgrade", text: "hi" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === third.turnId);
+    const upgraded: string[] = JSON.parse(readFileSync(dump, "utf8")).argv;
+    expect(upgraded).toContain("--system-prompt-snapshot");
+    expect(upgraded).toContain("--autocompact");
+  });
+
+  it("retires an idle warm process when the engine changed, so the next turn starts fresh", async () => {
+    await create();
+    const dump = join(scratch, "retire-dump.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    const first = await instance.adapter.sendTurn({ threadId: "t-retire", text: "one" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
+    const before = dumpedPid(dump);
+    instance.retireSessions!();
+    expect(readFileSync(join(NATIVE_DIR, "t-retire.ndjson"), "utf8")).toContain('"close":"engine changed"');
+    const second = await instance.adapter.sendTurn({ threadId: "t-retire", text: "two" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId);
+    expect(dumpedPid(dump)).not.toBe(before);
+  });
+
+  it("lets a turn running when the engine changed finish, then retires its process", async () => {
+    const gate = join(scratch, "retire-busy.gate");
+    const dump = join(scratch, "retire-busy-dump.json");
+    await create("slow", { FAKE_CLAUDE_SLOW_FINISH_GATE: gate, FAKE_CLAUDE_DUMP: dump });
+    const running = await instance.adapter.sendTurn({ threadId: "t-retire-busy", text: "go" });
+    await recorder.until((e) => e.type === "item.completed" && e.itemType === "tool" && e.turnId === running.turnId);
+    const busy = dumpedPid(dump);
+    instance.retireSessions!();
+    writeFileSync(gate, "finish");
+    expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === running.turnId)).toMatchObject({ ok: true });
+    expect(readFileSync(join(NATIVE_DIR, "t-retire-busy.ndjson"), "utf8")).toContain('"close":"engine changed"');
+    const next = await instance.adapter.sendTurn({ threadId: "t-retire-busy", text: "again" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === next.turnId);
+    expect(dumpedPid(dump)).not.toBe(busy);
+  });
+
   it("closes an idle session after the configured window", async () => {
     // Ten seconds is the lowest window the floor allows now; poll the native
     // log for the close rather than sleeping a fixed window past it.
@@ -3807,6 +3888,27 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(seen.argv[seen.argv.indexOf("--output-format") + 1]).toBe("json");
     expect(seen.argv[seen.argv.indexOf("--model") + 1]).toBe("claude-haiku-4-5");
     expect(recorder.events).toEqual([]);
+  });
+
+  it("runs the one-shot on the model the caller names, and declares that it can (K-04)", async () => {
+    await create();
+    expect(instance.adapter.capabilities.oneShot).toBe("any-model");
+    const dump = join(scratch, "named-model.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await expect(instance.generateText!("extract facts", { model: "claude-sonnet-4-5" })).resolves.toBe("fake generated text");
+    const seen = JSON.parse(readFileSync(dump, "utf8"));
+    expect(seen.argv[seen.argv.indexOf("--model") + 1]).toBe("claude-sonnet-4-5");
+  });
+
+  it("refuses a named one-shot model a hosted workspace was not assigned, before starting anything (K-04)", async () => {
+    await create(undefined, {}, { managedModels: ["managed-helper"] });
+    const dump = join(scratch, "managed-named.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await expect(instance.generateText!("extract facts", { model: "another-model" })).rejects.toThrow("This model is not assigned to this workspace.");
+    expect(existsSync(dump)).toBe(false);
+    await expect(instance.generateText!("extract facts", { model: "managed-helper" })).resolves.toBe("fake generated text");
+    const seen = JSON.parse(readFileSync(dump, "utf8"));
+    expect(seen.argv[seen.argv.indexOf("--model") + 1]).toBe("managed-helper");
   });
 
   it.each([

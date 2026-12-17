@@ -90,7 +90,7 @@ vi.mock("@/state/store", () => ({ useStore: () => store }));
 // is what this suite checks.
 vi.mock("@/lib/focus-message", () => ({ useFocusMessage: () => {} }));
 
-import { useTranscriptViewport } from "./use-transcript-viewport";
+import { forgetReadingPlaces, useTranscriptViewport } from "./use-transcript-viewport";
 import * as stubbedStore from "@/state/store";
 
 type Row = { id: string; role?: "user" | "bot" };
@@ -99,6 +99,8 @@ const rows = (count: number, from = 0): Row[] => Array.from({ length: count }, (
 const ROW = 50;
 class Scroller {
   rows = 0;
+  /** The mounted rows' ids, top to bottom, each ROW tall. */
+  ids: string[] = [];
   extra = 0;
   scrollTop = 0;
   clientHeight = 400;
@@ -113,6 +115,20 @@ class Scroller {
   scrollTo(options: ScrollToOptions) {
     this.calls.push(options);
     this.scrollTop = Math.max(0, Math.min(options.top ?? this.scrollTop, this.bottom));
+  }
+  // the pane's top edge sits at 0; each row is ROW tall in order
+  getBoundingClientRect() {
+    return { top: 0, bottom: this.clientHeight, width: this.clientWidth, height: this.clientHeight };
+  }
+  querySelectorAll(selector: string) {
+    if (selector !== "[data-mid]") return [];
+    return this.ids.map((id, index) => {
+      const top = index * ROW - this.scrollTop;
+      // as in the app, the row is a `display: contents` wrapper: no box of
+      // its own, its child is what is drawn
+      const drawn = { children: [], getBoundingClientRect: () => ({ top, bottom: top + ROW, width: 400, height: ROW }) };
+      return { dataset: { mid: id }, children: [drawn], getBoundingClientRect: () => ({ top: 0, bottom: 0, width: 0, height: 0 }) };
+    });
   }
 }
 
@@ -135,6 +151,7 @@ function mount(initial: Partial<Props> = {}) {
     result.scrollRef.current = scroller as unknown as HTMLDivElement;
     result.transcriptRef.current = {} as HTMLDivElement;
     scroller.rows = result.windowedMessages.length;
+    scroller.ids = result.windowedMessages.map((message) => message.id);
     scroller.scrollTop = Math.min(scroller.scrollTop, scroller.bottom);
   };
   const flushFrames = () => {
@@ -162,6 +179,7 @@ function mount(initial: Partial<Props> = {}) {
 
 beforeEach(() => {
   react.runtime.slots = [];
+  forgetReadingPlaces();
   scroller = new Scroller();
   frames = [];
   keyListeners = new Set();
@@ -563,5 +581,41 @@ describe("transcript viewport", () => {
     });
 
     expect(dispatched).toEqual([{ type: "loadOlderMessages", threadId: "thread" }]);
+  });
+
+  it("S6: brings a reader back to the row they were reading in a conversation they left", () => {
+    const view = mount({ messages: rows(30) });
+    view.act(() => view.current.scrollHandlers.onWheel({ deltaY: -40 } as never));
+    // reading m12, 20px scrolled past its top
+    scroller.scrollTop = 12 * ROW + 20;
+    view.act(() => view.current.scrollHandlers.onScroll());
+    view.rerender({ threadId: "other", messages: rows(30, 100) });
+    expect(view.current.following).toBe(true);
+    expect(scroller.scrollTop).toBe(scroller.bottom);
+    view.rerender({ threadId: "thread", messages: rows(30) });
+    expect(view.current.following).toBe(false);
+    const top = scroller.querySelectorAll("[data-mid]").find((row) => row.children[0]!.getBoundingClientRect().bottom > 0)!;
+    expect(top.dataset.mid).toBe("m12");
+    expect(top.children[0]!.getBoundingClientRect().top).toBe(-20);
+  });
+
+  it("S6: a reader who left at the end comes back to the end", () => {
+    const view = mount({ messages: rows(30) });
+    view.act(() => view.current.scrollHandlers.onScroll());
+    view.rerender({ threadId: "other", messages: rows(30, 100) });
+    view.rerender({ threadId: "thread", messages: rows(31) });
+    expect(view.current.following).toBe(true);
+    expect(scroller.scrollTop).toBe(scroller.bottom);
+  });
+
+  it("S6: a remembered row that is gone (another branch) lands at the end", () => {
+    const view = mount({ messages: rows(30) });
+    view.act(() => view.current.scrollHandlers.onWheel({ deltaY: -40 } as never));
+    scroller.scrollTop = 5 * ROW;
+    view.act(() => view.current.scrollHandlers.onScroll());
+    view.rerender({ threadId: "other", messages: rows(30, 100) });
+    view.rerender({ threadId: "thread", messages: rows(30, 200) });
+    expect(view.current.following).toBe(true);
+    expect(scroller.scrollTop).toBe(scroller.bottom);
   });
 });

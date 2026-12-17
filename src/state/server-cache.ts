@@ -18,6 +18,9 @@ interface Entry {
   /** Bumped by every set and every new load: an answer from an older one is
    * older news and is dropped. */
   generation: number;
+  /** A frame said the answer in flight is already old: ask once more when
+   * it lands, instead of showing it. */
+  stale: boolean;
   listeners: Set<() => void>;
 }
 
@@ -33,6 +36,10 @@ export interface ServerCache {
   /** After a stream gap: ask again for every key a view still reads, and
    * forget the rest so a later reader starts fresh. */
   refetchAll(): Promise<void>;
+  /** A live frame said what these keys hold changed: ask again for each one
+   * a view reads, forget the rest. A burst of frames costs one request per
+   * key in flight and one after it, never one per frame. */
+  invalidate(matches: (key: string) => boolean): void;
 }
 
 const LOADING: ResourceState<never> = { status: "loading" };
@@ -42,7 +49,7 @@ export function createServerCache(): ServerCache {
   const entry = (key: string): Entry => {
     let found = entries.get(key);
     if (!found) {
-      found = { state: LOADING, load: null, inFlight: null, generation: 0, listeners: new Set() };
+      found = { state: LOADING, load: null, inFlight: null, generation: 0, stale: false, listeners: new Set() };
       entries.set(key, found);
     }
     return found;
@@ -55,18 +62,22 @@ export function createServerCache(): ServerCache {
     const load = target.load;
     if (!load) return Promise.resolve();
     const generation = ++target.generation;
+    target.stale = false;
     let request: Promise<void> | undefined;
     request = (async () => {
       try {
         const data = await load();
-        if (target.generation === generation) publish(target, { status: "ready", data });
+        if (target.generation === generation && !target.stale) publish(target, { status: "ready", data });
       } catch (cause) {
-        if (target.generation !== generation) return;
+        if (target.generation !== generation || target.stale) return;
         const error = cause instanceof Error ? cause : new Error(String(cause));
         // Keep what was shown: a failed refresh is reported beside it.
         publish(target, { status: "error", data: target.state.data, error });
       } finally {
-        if (target.inFlight === request) target.inFlight = null;
+        if (target.inFlight === request) {
+          target.inFlight = null;
+          if (target.stale && target.generation === generation && target.listeners.size > 0) void run(key, target);
+        }
         if (target.listeners.size === 0 && entries.get(key) === target && target.state.status !== "ready") entries.delete(key);
       }
     })();
@@ -90,6 +101,7 @@ export function createServerCache(): ServerCache {
       const target = entry(key);
       target.generation++;
       target.inFlight = null;
+      target.stale = false;
       publish(target, { status: "ready", data });
     },
     refetchAll: async () => {
@@ -99,6 +111,14 @@ export function createServerCache(): ServerCache {
         else reads.push(run(key, target));
       }
       await Promise.all(reads);
+    },
+    invalidate: (matches) => {
+      for (const [key, target] of entries) {
+        if (!matches(key)) continue;
+        if (target.listeners.size === 0) entries.delete(key);
+        else if (target.inFlight) target.stale = true;
+        else void run(key, target);
+      }
     },
   };
 }

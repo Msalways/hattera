@@ -71,6 +71,14 @@ describe("createOpenAIChatRuntime one-shot usage", () => {
     await instance.dispose();
   });
 
+  it("runs the model the caller names over its own helper model, and declares that it can (K-04)", async () => {
+    const instance = await fixture({ choices });
+    expect(instance.adapter.capabilities.oneShot).toBe("any-model");
+    await expect(instance.generateText!("extract", { model: "grok-4.7" })).resolves.toBe("helper result");
+    expect(JSON.parse(vi.mocked(fetch).mock.calls[0]![1]!.body as string).model).toBe("grok-4.7");
+    await instance.dispose();
+  });
+
   it.each([
     [undefined, undefined],
     [{ prompt_tokens: "12", completion_tokens: -1, cost: null }, undefined],

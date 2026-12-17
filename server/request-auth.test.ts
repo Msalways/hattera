@@ -143,6 +143,9 @@ describe("scopes", () => {
     expect(clientGroupPatchViolation({ name: "Ops", unread: false, turnTimeoutMinutes: 30 })).toBeNull();
     expect(clientGroupPatchViolation({ cwd: "/tmp" })).toBe("cwd");
     expect(clientGroupPatchViolation({ memberIds: [] })).toBe("memberIds");
+    // SV-10: which side of the Personal / Code switch is the owner's call.
+    expect(clientBotPatchViolation({ showsIn: "code" })).toBe("showsIn");
+    expect(clientGroupPatchViolation({ showsIn: "personal" })).toBe("showsIn");
   });
 });
 
@@ -311,6 +314,15 @@ describe("resolveRequestAuth", () => {
     // socket; native owners use the direct viewer instead.
     for (const path of ["/api/desktop-viewer/vps/bot-1", "/api/desktop-viewer/local/shared/websockify"]) {
       expect(resolveRequestAuth(request({ host: "127.0.0.1:8799" }, "GET"), options(path)).status).toBe(403);
+    }
+    // The Terminal tab's ticket and its socket start a shell as the owner: a
+    // bot's shell on loopback without the capability gets neither (K4).
+    for (const [method, path] of [["POST", "/api/threads/t1/terminal/ticket"], ["GET", "/api/terminal/socket?ticket=x"]] as const) {
+      expect(resolveRequestAuth(request({ host: "127.0.0.1:8799" }, method), options(path)).status).toBe(403);
+      expect(resolveRequestAuth(
+        request({ host: "127.0.0.1:8799", "x-openmausbot-desktop-owner": "owner-token-123" }, method),
+        options(path),
+      ).auth?.kind).toBe("loopback");
     }
     expect(resolveRequestAuth(
       request({ host: "127.0.0.1:8799" }, "POST"),

@@ -42,51 +42,16 @@ export function hasNativeAutoReview(driverKind: string | undefined): boolean {
   return ["codex", "claudeAgent", "cursorAgent", "grokAgent", "qwenAgent"].includes(driverKind ?? "");
 }
 
-/** Per-call permission enforcement (owner decision Q11, P2-23): below Full
- * access, the engine stops before each action its own boundary does not
- * already contain (a file edit, a command, an outside call) and puts it to a
- * gate: Hattera's card, the lead's review, or the engine's own reviewer.
- * Each entry rests on what the driver's code does; a driver not listed here
- * is unknown (null), which routing never reads as yes. A test in
- * server/drivers keeps every registered driver either listed or named as
- * unknown with its reason. */
-const PER_CALL_ENFORCEMENT: Readonly<Record<string, boolean>> = {
-  // --permission-prompt-tool routes every call the permission mode does not
-  // allow to Hattera, on every mode but bypassPermissions (claude.ts).
-  claudeAgent: true,
-  // approvalPolicy on-request with Hattera as the reviewer of escalations,
-  // inside the workspace-write sandbox, which holds writes to the folder and
-  // has no network unless granted (codex.ts namedApprovalParams).
-  codex: true,
-  // --permission-mode default, acceptEdits or auto; bypass only under Full
-  // (acp/grok.ts).
-  grokAgent: true,
-  // --approval-mode default asks; auto is Qwen's own reviewer (acp/qwen.ts).
-  qwenAgent: true,
-  // Without --yolo or auto_edit, Gemini CLI confirms each edit and command
-  // (acp/gemini.ts geminiApprovalArgs).
-  geminiAgent: true,
-  // --force only under Full; --auto-review is Cursor's own reviewer
-  // (acp/cursor.ts).
-  cursorAgent: true,
-  // Session mode `normal`: reads run, everything else asks (acp/droid.ts).
-  droidAgent: true,
-  // --auto-approve false: the ACP broker answers every request (acp/cline.ts).
-  clineAgent: true,
-  // Session mode `default`, checked as applied on every turn (antigravity.ts).
-  antigravityAgent: true,
-  // The chat-completions family: the harness runs the tools itself and its
-  // gate asks before each one marked to ask (openai-chat.ts).
-  "openai-compat": true, grok: true, minimax: true, mistral: true, cerebras: true, groq: true,
-  // pi's native tools run unasked; Hattera's extension gates only host and
-  // custom MCP tools (pi.ts reviewPermission note, pi-mcp-extension.ts
-  // `gated`).
-  piAgent: false,
-};
+// File edits are what "Auto-accept edits" accepts, and what an Ask-mode
+// edit card gathers. Names are the bare tool names the engines raise:
+// Claude's Edit, Write, MultiEdit and NotebookEdit; Codex and the ACP family
+// raise "edit". One mcp__<server>__ prefix is ignored, case is not.
+const FILE_EDIT_TOOLS = new Set(["edit", "write", "multiedit", "notebookedit"]);
 
-/** Whether an engine enforces permissions per call; null when unknown. */
-export function perCallEnforcement(driverKind: string | undefined): boolean | null {
-  return driverKind !== undefined && Object.hasOwn(PER_CALL_ENFORCEMENT, driverKind) ? PER_CALL_ENFORCEMENT[driverKind]! : null;
+/** A permission request to change a file, as opposed to a command, a send or
+ * anything else a provider asks about. */
+export function isFileEditTool(tool: string | undefined): boolean {
+  return Boolean(tool) && FILE_EDIT_TOOLS.has(tool!.replace(/^mcp__[^_]+__/, "").toLowerCase());
 }
 
 export function isApprovalMode(value: unknown): value is ApprovalMode {

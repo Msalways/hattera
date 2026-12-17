@@ -740,7 +740,7 @@ async function keptFolder(botId: string, cwd: string): Promise<{ worktree: strin
   return { ...folder, env: gitEnv(folder.shadow, folder.worktree) };
 }
 
-function parseTurnFiles(nameStatus: string, numstat: string): TurnFileStat[] {
+export function parseTurnFiles(nameStatus: string, numstat: string): TurnFileStat[] {
   const counts = new Map<string, { added: number; removed: number; binary: boolean }>();
   // -z numstat: "added\tremoved\tpath\0"; binary files count as "-\t-".
   for (const record of numstat.split("\0")) {
@@ -873,9 +873,20 @@ function insideWorktree(worktree: string, path: string): boolean {
   }
 }
 
-/** Is each file still what the turn left? Checked for all before any is
- * restored, so a whole-turn undo never stops half way. */
-export async function checkTurnFiles(botId: string, cwd: string, turn: { before: string; after: string }, paths: readonly string[]): Promise<Map<string, "same" | "changed"> | null> {
+/** Which way a restore goes: undo puts back what was there before the turn
+ * (the file must still be what the turn left); redo puts back what the turn
+ * left (the file must still be what an undo put back). */
+export type RestoreDirection = "undo" | "redo";
+
+/** The commit a file must still match, and the one it is restored from. */
+function sides(turn: { before: string; after: string }, direction: RestoreDirection): { expect: string; restore: string } {
+  return direction === "undo" ? { expect: turn.after, restore: turn.before } : { expect: turn.before, restore: turn.after };
+}
+
+/** Is each file still what the turn left (undo), or what an undo put back
+ * (redo)? Checked for all before any is restored, so a whole-turn undo or
+ * redo never stops half way. */
+export async function checkTurnFiles(botId: string, cwd: string, turn: { before: string; after: string }, paths: readonly string[], direction: RestoreDirection = "undo"): Promise<Map<string, "same" | "changed"> | null> {
   if (!COMMIT_HASH.test(turn.before) || !COMMIT_HASH.test(turn.after)) return null;
   const folder = await keptFolder(botId, cwd);
   if (!folder) return null;
@@ -886,7 +897,7 @@ export async function checkTurnFiles(botId: string, cwd: string, turn: { before:
         out.set(path, "changed");
         continue;
       }
-      const left = await entryAt(folder, turn.after, path);
+      const left = await entryAt(folder, sides(turn, direction).expect, path);
       const now = await currentBlob(folder, path);
       out.set(path, (left === null ? now === null : now === left.oid) ? "same" : "changed");
     }
@@ -894,28 +905,31 @@ export async function checkTurnFiles(botId: string, cwd: string, turn: { before:
   });
 }
 
-/** Put one file back as it was before the turn: its bytes and mode, or no
- * file when the turn added it. Only when the file is still exactly what the
- * turn left; otherwise "changed", and nothing is touched. */
-export async function restoreTurnFile(botId: string, cwd: string, turn: { before: string; after: string }, path: string): Promise<RestoreOutcome> {
+/** Undo: put one file back as it was before the turn, its bytes and mode, or
+ * no file when the turn added it; only while the file is still exactly what
+ * the turn left. Redo: put back what the turn left, only while the file is
+ * still exactly what the undo put back. Otherwise "changed", and nothing is
+ * touched. */
+export async function restoreTurnFile(botId: string, cwd: string, turn: { before: string; after: string }, path: string, direction: RestoreDirection = "undo"): Promise<RestoreOutcome> {
   if (!COMMIT_HASH.test(turn.before) || !COMMIT_HASH.test(turn.after)) return { status: "unavailable", reason: "not a kept turn" };
   const folder = await keptFolder(botId, cwd);
   if (!folder) return { status: "unavailable", reason: "checkpoints are off for this folder" };
   if (!insideWorktree(folder.worktree, path)) return { status: "unavailable", reason: "the path is outside the folder" };
   try {
     return await serialize(folder.shadow, async (): Promise<RestoreOutcome> => {
-      const left = await entryAt(folder, turn.after, path);
+      const { expect, restore } = sides(turn, direction);
+      const left = await entryAt(folder, expect, path);
       const now = await currentBlob(folder, path);
       if (left === null ? now !== null : now !== left.oid) return { status: "changed" };
       const absolute = join(folder.worktree, path);
-      const was = await entryAt(folder, turn.before, path);
+      const was = await entryAt(folder, restore, path);
       if (!was) {
         rmSync(absolute, { force: true });
         return { status: "restored" };
       }
       const bytes = await runGitBytes(["cat-file", "blob", was.oid], folder.worktree, folder.env);
       mkdirSync(dirname(absolute), { recursive: true });
-      const temp = `${absolute}.${process.pid}.undo.tmp`;
+      const temp = `${absolute}.${process.pid}.${direction}.tmp`;
       writeFileSync(temp, bytes, { mode: was.mode === "100755" ? 0o755 : 0o644 });
       renameSync(temp, absolute);
       return { status: "restored" };

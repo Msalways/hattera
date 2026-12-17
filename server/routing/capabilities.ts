@@ -1,11 +1,12 @@
 // Engine capability registry (P1-03). One record per engine instance, read
 // from what its driver declares (adapter capabilities), what its snapshot
-// says, and the shared per-driver tables, so the router can filter by facts
-// instead of names. Pure: no I/O of its own, nothing ranked, and a fact the
+// says, the shared per-driver tables, and the stored per-call enforcement
+// check (model facts, rule 5), so the router can filter by facts instead of
+// names. Pure: no I/O of its own, nothing ranked, and a fact the
 // driver does not declare stays null rather than taking a default.
 import type { ProviderAdapter } from "../contracts.ts";
 import { readyToRun, signedOut, type DefaultSelectionContext, type SelectableInstance } from "../default-model-selection.ts";
-import { APPROVAL_MODES, perCallEnforcement, supportsApprovalMode } from "../../shared/approval-mode.ts";
+import { APPROVAL_MODES, supportsApprovalMode } from "../../shared/approval-mode.ts";
 import type { EngineCapability, EngineState } from "../../shared/routing.ts";
 import { TOOL_SCOPE_SUPPORT } from "../../shared/tool-scope-support.ts";
 
@@ -13,8 +14,12 @@ import { TOOL_SCOPE_SUPPORT } from "../../shared/tool-scope-support.ts";
  * no live driver (an unknown or failed one, kept as a shadow). */
 export type DeclaredCapabilities = ProviderAdapter["capabilities"] | null;
 
-/** The organisation's refusal, as the rest of selection reads it. */
-export type CapabilityContext = Pick<DefaultSelectionContext, "refusal">;
+/** The organisation's refusal, as the rest of selection reads it, and the
+ * engine's stored per-call enforcement fact (enforcement-checks.ts). Without
+ * `enforcement` every engine's fact is unknown: nothing is assumed. */
+export type CapabilityContext = Pick<DefaultSelectionContext, "refusal"> & {
+  enforcement?(engine: SelectableInstance): boolean | null;
+};
 
 const nullable = <T>(value: T | undefined): T | null => value ?? null;
 
@@ -60,10 +65,13 @@ export function engineCapability(engine: SelectableInstance, declared: DeclaredC
     // driver's behaviour, so an instance without one has none of them.
     toolScopeSupport: live ? toolScopeSupportOf(engine.driverKind) : null,
     approvalModes: live ? APPROVAL_MODES.filter((mode) => supportsApprovalMode(engine.driverKind, mode)) : null,
-    perCallEnforcement: live ? perCallEnforcement(engine.driverKind) : null,
+    // Probed or vouched for by the owner, never read from a table: an
+    // engine that has not passed stays unknown (null) or false.
+    perCallEnforcement: live ? context.enforcement?.(engine) ?? null : null,
     images: nullable(declared?.images),
     contextWindow: contextWindowOf(engine),
     agentsMcp: nullable(declared?.agentsMcp),
+    oneShot: nullable(declared?.oneShot),
     place: "host",
     provenance: { ...declared?.provenance },
     catalog: engine.catalog ?? null,

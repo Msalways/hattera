@@ -127,7 +127,9 @@ export function computerPlaceOptions(panel: ComputerPanelBase) {
     "local-unavailable": localDisabledReason ?? t("computer.phase.localUnavailable"),
     "vm-unavailable": t("computer.phase.vmUnavailable"),
     browser: viewOf("browser").line,
-    off: viewOf("off").line,
+    // Auto that found nothing to use here is not the same as Off: say what
+    // Auto is waiting for, beside the Auto card it is selected on (P5).
+    off: livePlace === "auto" ? t("computer.phase.autoNoScreen", { name: bot.name }) : viewOf("off").line,
     error: bot.computer === "cloud" && (cloudRefused || placeBlocked(cloudView)) ? cloudView.line : t("computer.phase.error"),
   } satisfies Record<Exclude<Phase, "ready" | "local" | "vm">, string>;
   return { busyBoat, cloudRefused, cloudView, autoView, placeOptions, worksOnView, placeActionButton, selectPlace, heldPin, emptyState };

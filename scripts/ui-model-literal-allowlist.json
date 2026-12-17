@@ -254,20 +254,17 @@
     {
       "file": "src/components/SettingsModal.tsx",
       "literals": {
-        "codex": 1,
-        "grok": 1,
-        "xai": 3,
-        "mistral": 3,
-        "minimax": 2,
-        "cerebras": 3,
-        "openrouter": 3,
-        "openai": 3,
-        "anthropic": 3,
-        "groq": 3,
-        "opencode": 1,
+        "xai": 2,
+        "mistral": 2,
+        "minimax": 1,
+        "cerebras": 2,
+        "openrouter": 2,
+        "openai": 2,
+        "anthropic": 2,
+        "groq": 2,
         "opencodeGo": 1
       },
-      "why": "Settings search keywords and the Connections key list: words a person types to find a provider's settings, and that provider's own key rows."
+      "why": "The Connections key list: each provider's own key rows, keyed by the config section the server stores it under."
     },
     {
       "file": "src/components/SidebarPopoverMenu.tsx",
@@ -304,13 +301,6 @@
         "above": 1
       },
       "why": "Not a vendor: the catalog lists a provider whose id is also this ordinary word, here used as a placement (above)."
-    },
-    {
-      "file": "src/components/onboarding/reel/scenes/Terminal.tsx",
-      "literals": {
-        "claude-sonnet": 1
-      },
-      "why": "The onboarding reel's scripted terminal: a demo transcript drawn on screen, not a model choice."
     },
     {
       "file": "src/lib/browser-control.ts",

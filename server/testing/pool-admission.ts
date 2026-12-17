@@ -1,8 +1,8 @@
-// The owner's admission step for fixtures (S1 routing): an engine's models
-// that are not free wait as `offered` until the owner admits them, so a
-// fixture that routes to them first does what the owner does in Settings:
-// "Admit all from <engine>", with `tier` for the models whose price is
-// unknown. Free models are in the pool already.
+// The owner's admission step for fixtures (model facts): every model an
+// engine offers, free or not, waits as `offered` until the owner admits it,
+// so a fixture that routes to them first does what the owner does in
+// Settings: "Admit all from <engine>", with `tier` for the models whose
+// price is unknown.
 import type { PoolResponse } from "../../shared/routing.ts";
 
 /** Admits every offered model of every engine through PATCH

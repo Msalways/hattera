@@ -35,7 +35,7 @@ export function renderPanelHeader(panel: ComputerPanelModel) {
             aria-pressed={panelView === "computer"}
             className={tabClass(panelView === "computer")}
           >
-            <Monitor size={13} /> {t("computer.tab.computer")}
+            <Monitor size={13} /> {t("computer.tab.screen")}
             {placeLive && isComputerPlace(livePlace) && <span className="size-1.5 animate-pulse rounded-full bg-success" role="img" aria-label={t("place.live")} data-testid="computer-tab-live" />}
           </button>
           {advanced && (

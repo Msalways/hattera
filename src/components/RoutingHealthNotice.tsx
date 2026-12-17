@@ -10,6 +10,7 @@
 // failed migration, then restart; the rest of Hattera keeps working.
 import { t } from "@/lib/i18n";
 import { useRoutingHealth } from "@/state/routing-reads";
+import { settingsSpot } from "../../shared/app-paths";
 import type { SpineHealthResponse, SpineStart } from "../../shared/routing";
 import { errorText } from "./ModelPoolSettings";
 
@@ -32,7 +33,7 @@ export function RoutingHealthNotice() {
   const last = health.lastMessage ?? "";
   if (health.status === "failing") {
     return (
-      <div role="alert" data-routing-health="failing" className="rounded-xl border border-warning/25 bg-warning/10 p-4 text-[12px] leading-relaxed text-warning">
+      <div id={settingsSpot.routingHealth} role="alert" data-routing-health="failing" className="rounded-xl border border-warning/25 bg-warning/10 p-4 text-[12px] leading-relaxed text-warning">
         <p className="font-medium">{t("settings.routing.health.failingTitle")}</p>
         <p className="mt-1">{t("settings.routing.health.failingBody", { count: health.failures, first: when(health.firstFailureAt!) })}</p>
         <p data-routing-health-last="" className="mt-1">{t("settings.routing.health.last", { time: when(health.lastFailureAt!), message: last })}</p>
@@ -60,7 +61,7 @@ function wayOut(start: Extract<SpineStart, { state: "failed" }>): string {
 
 function StartFailedNotice({ start }: { start: Extract<SpineStart, { state: "failed" }> }) {
   return (
-    <div role="alert" data-routing-health="not_started" className="rounded-xl border border-danger/25 bg-danger/10 p-4 text-[12px] leading-relaxed text-danger">
+    <div id={settingsSpot.routingHealth} role="alert" data-routing-health="not_started" className="rounded-xl border border-danger/25 bg-danger/10 p-4 text-[12px] leading-relaxed text-danger">
       <p className="font-medium">{t("settings.routing.health.startFailed.title", { time: when(start.at) })}</p>
       <p data-routing-health-reason="" className="mt-1 break-words">{start.reason}</p>
       <p data-routing-health-way-out="" className="mt-1 break-words">{wayOut(start)}</p>

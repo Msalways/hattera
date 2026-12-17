@@ -154,7 +154,7 @@ try {
   const base = fixture.info.url;
   const chromeProfile = resolve(fixture.info.dataDir, "browser-cdp");
   await mkdir(chromeProfile, { recursive: true });
-  chrome = spawn(executablePath, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run",
+  chrome = spawn(executablePath, ["--headless=new", "--use-mock-keychain", "--disable-gpu", "--no-sandbox", "--no-first-run",
     "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${chromeProfile}`, "about:blank"],
     { stdio: "ignore", windowsHide: true });
   let cdpPort = 0;

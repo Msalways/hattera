@@ -13,6 +13,7 @@ import { ChatGptPlanAuthController } from "./chatgpt-plan-auth.ts";
 import { CodexDriver, decodeCodexSelection } from "./codex.ts";
 import { REVIEW_FOLDER_PREFIX, reviewModel } from "./review-call.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
+import { useTempDir } from "../testing/temp-env.ts";
 
 vi.mock("./codex-release.ts", async (importOriginal) => ({
   ...await importOriginal<typeof import("./codex-release.ts")>(),
@@ -38,7 +39,7 @@ describe("Codex reviewPermission (fake app-server)", () => {
   let scratch: string;
   let reviewTmp: string;
   let dump: string;
-  let savedTmpdir: string | undefined;
+  let restoreTemp: () => void;
   let instance: ProviderInstance | undefined;
   let counter = 0;
 
@@ -80,14 +81,12 @@ describe("Codex reviewPermission (fake app-server)", () => {
     // The person's own MCP servers: a review must disable every one.
     writeFileSync(join(scratch, ".codex", "config.toml"), '[mcp_servers.notes]\nurl = "https://example.test/notes"\n\n[mcp_servers.files]\ncommand = "npx"\n');
     dump = join(scratch, "dump.json");
-    savedTmpdir = process.env.TMPDIR;
-    process.env.TMPDIR = reviewTmp;
+    restoreTemp = useTempDir(reviewTmp);
   });
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    if (savedTmpdir === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = savedTmpdir;
+    restoreTemp();
     await instance?.dispose();
     instance = undefined;
     removeTempDir(scratch);
@@ -204,8 +203,8 @@ describe("Codex reviewPermission (fake app-server)", () => {
   it("runs a plan review on the plan's cheapest model with its token kept from the shell", async () => {
     vi.spyOn(ChatGptPlanAuthController.prototype, "accessToken").mockResolvedValue("synthetic-plan-token");
     vi.spyOn(ChatGptPlanAuthController.prototype, "models").mockResolvedValue({ default: "plan-review-large", options: [
-      { id: "plan-review-large", label: "Large", price: { basis: "metered", usdPerMTok: { input: 5, output: 20 } } },
-      { id: "plan-review-small", label: "Small", price: { basis: "metered", usdPerMTok: { input: 0.1, output: 0.4 } } },
+      { id: "plan-review-large", label: "Large", price: { basis: "metered", usdPerMTok: { input: 5, output: 20 }, source: "provider-listed" } },
+      { id: "plan-review-small", label: "Small", price: { basis: "metered", usdPerMTok: { input: 0.1, output: 0.4 }, source: "provider-listed" } },
     ] });
     const codex = await create({ mode: "review-answer", plan: true });
     await codex.refreshModels?.();

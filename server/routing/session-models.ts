@@ -91,6 +91,11 @@ export interface SessionModels {
    * one `person` ModelChange when it changed. `selection` is already
    * checked against the pool. */
   setByPerson(threadId: string, botId: string, selection: LeadSelection, actor: string): ThreadSelection;
+  /** "Let routing choose" (UI-17): drop the owner's pin, so the router picks
+   * this thread's model again at its next turn, with one `person`
+   * ModelChange to nothing. Only a pin is dropped: a router pick stays (it
+   * is routing's choice already), and false says nothing changed. */
+  releaseToRouter(threadId: string, botId: string, actor: string): boolean;
 }
 
 interface Row {
@@ -167,6 +172,16 @@ export function createSessionModels(deps: { db: DatabaseSync; decisions: RouteDe
           ledger.append([{ scope: "thread", scopeId: threadScopeId(botId, threadId), from: before?.selection ?? null, to: next, source: "person", actor, reason: null, runId: null }]);
         }
         return thread;
+      });
+    },
+    releaseToRouter(threadId, botId, actor) {
+      return inTransaction(db, () => {
+        const before = get(threadId, botId);
+        if (!before || before.source !== "person") return false;
+        db.prepare("DELETE FROM thread_selections WHERE thread_id = ? AND bot_id = ?").run(threadId, botId);
+        ledger.append([{ scope: "thread", scopeId: threadScopeId(botId, threadId), from: before.selection, to: null, source: "person", actor,
+          reason: "the owner let routing choose this conversation's model again", runId: null }]);
+        return true;
       });
     },
   };

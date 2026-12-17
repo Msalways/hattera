@@ -64,6 +64,8 @@ app.whenReady().then(async () => {
     ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
     OMB_PORT: String(harnessPort), OMB_WEBHOOK_PORT: String(webhookPort),
     OMB_COMPANION_PORT: String(phonePort), OMB_CONTROL_PORT: String(controlPort),
+    // A smoke never reaches models.dev: the bundled catalog is enough.
+    OMB_DISABLE_MODEL_CATALOG_FETCH: "1",
     FAKE_CLAUDE_MODE: "happy",
   };
   const harness = fork("dist-server/index.js", { ...env, OMB_DESKTOP_PARENT: "1" });

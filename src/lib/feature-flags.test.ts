@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { builtInBrowserEnabled, llmThreadTitlesEnabled, routinesInConversationEnabled, sharedComputersEnabled, showToolCallsEnabled, skillAuthoringEnabled } from "./feature-flags";
+import { builtInBrowserEnabled, keepAwakeAvailable, keepAwakeWhileRunningOn, llmThreadTitlesEnabled, routinesInConversationEnabled, sharedComputersEnabled, showToolCallsEnabled, skillAuthoringEnabled } from "./feature-flags";
 
 describe("experimental feature flags", () => {
   it("keeps skill authoring on by default, before and after the config arrives", () => {
@@ -47,5 +47,19 @@ describe("experimental feature flags", () => {
     expect(llmThreadTitlesEnabled({ features: {} })).toBe(false);
     expect(llmThreadTitlesEnabled({ features: { llmThreadTitles: false } })).toBe(false);
     expect(llmThreadTitlesEnabled({ features: { llmThreadTitles: true } })).toBe(true);
+  });
+});
+
+describe("keep awake while runs are active (P2-14)", () => {
+  it("is off unless the server reports it on", () => {
+    expect(keepAwakeWhileRunningOn(undefined)).toBe(false);
+    expect(keepAwakeWhileRunningOn({ features: {} })).toBe(false);
+    expect(keepAwakeWhileRunningOn({ features: { keepAwakeWhileRunning: true } })).toBe(true);
+  });
+
+  it("is available only when the server names what holds the machine awake", () => {
+    expect(keepAwakeAvailable(undefined)).toBe(false);
+    expect(keepAwakeAvailable({ keepAwake: { helper: null } })).toBe(false);
+    expect(keepAwakeAvailable({ keepAwake: { helper: "caffeinate" } })).toBe(true);
   });
 });

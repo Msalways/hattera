@@ -3,7 +3,7 @@
 // with the version check's reason on the binary a turn runs. Every binary is
 // a fake under the test's own HOME, with a bare PATH, so nothing on this
 // machine takes part.
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,12 +17,23 @@ import { ProviderRegistry } from "./registry.ts";
 
 const posix = describe.skipIf(process.platform === "win32");
 
+/** Machine-wide install folders discovery scans once the run's seal is
+ * lifted (env-path.ts knownPlaces). */
+const MACHINE_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"];
+
 posix("registry detection report (P1-18)", () => {
-  const saved = { PATH: process.env.PATH, PNPM_HOME: process.env.PNPM_HOME, FNM_DIR: process.env.FNM_DIR, SHELL: process.env.SHELL };
+  const saved = { PATH: process.env.PATH, PNPM_HOME: process.env.PNPM_HOME, FNM_DIR: process.env.FNM_DIR, SHELL: process.env.SHELL, OMB_TEST_SEALED_PATH: process.env.OMB_TEST_SEALED_PATH };
   let home: string;
   let registry: ProviderRegistry | null = null;
 
   beforeEach(() => {
+    // Discovery as the product runs it ($PNPM_HOME, the login shell), so the
+    // run's seal (testing/setup.ts) is lifted. That brings in this machine's
+    // own install folders: a real `opencode` there would be found and its
+    // version checked, so refuse to run rather than start it.
+    const installed = MACHINE_DIRS.map((dir) => join(dir, "opencode")).filter((path) => existsSync(path));
+    if (installed.length) throw new Error(`this machine has ${installed.join(", ")}: these detection tests would run it, so they do not run here`);
+    delete process.env.OMB_TEST_SEALED_PATH;
     home = mkdtempSync(join(homedir(), "registry-detect-"));
     process.env.PATH = join(home, "bare-path");
     delete process.env.PNPM_HOME;

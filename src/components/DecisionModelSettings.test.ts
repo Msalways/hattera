@@ -81,10 +81,9 @@ describe("DecisionModelSettings", () => {
     expect(view.html).toContain("Save a key below to turn this on.");
   });
 
-  it("lists the coming-soon jobs with no switch", () => {
+  it("lists only jobs it does today: no Coming soon rows (UI-50)", () => {
     const view = render();
-    for (const label of ["Browser clicks", "Tool selection", "Where work runs"]) expect(view.html).toContain(label);
-    expect(view.html.match(/Coming soon/g)).toHaveLength(3);
+    for (const label of ["Browser clicks", "Tool selection", "Where work runs", "Coming soon"]) expect(view.html).not.toContain(label);
     // only the master switch and the room job have switches
     expect(view.switches).toHaveLength(2);
   });

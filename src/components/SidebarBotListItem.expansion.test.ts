@@ -25,6 +25,10 @@ vi.mock("react", async (original) => {
       else actual.useEffect(effect, dependencies);
     },
     useMemo: <T,>(factory: () => T, dependencies: unknown[]) => fixture.capturing ? factory() : actual.useMemo(factory, dependencies),
+    // The row reads its draft mark (C8) from an external store.
+    useCallback: <T,>(callback: T, dependencies: unknown[]) => fixture.capturing ? callback : actual.useCallback(callback as never, dependencies) as T,
+    useSyncExternalStore: <T,>(subscribe: (listener: () => void) => () => void, snapshot: () => T, server?: () => T) =>
+      fixture.capturing ? snapshot() : actual.useSyncExternalStore(subscribe, snapshot, server),
   };
 });
 vi.mock("./DesktopCapabilities", () => ({ useDesktopCapabilities: () => ({}) }));

@@ -52,6 +52,13 @@ files:
 
 asar: true
 
+# Never rebuild native modules from node_modules: the app ships no
+# node_modules. Its native modules travel as staged extraResources trees
+# (prepare-duckdb, prepare-pty), each holding N-API binaries that run on
+# Electron's Node as they are. A rebuild would only compile node-pty from
+# source for nothing, and on Windows it needs a C++ toolchain.
+npmRebuild: false
+
 extraResources:
   # Hattera changes and inherited OpenMausBot code retain separate terms.
   - from: LICENSE
@@ -130,6 +137,10 @@ mac:
     # node_modules entry of any tree it copies (app-builder-lib util/filter).
     - from: dist-native/duckdb/darwin-${arch}/node_modules
       to: duckdb/node_modules
+    # The Terminal tab's pty module (server/terminal/pty.ts); prepare-pty
+    # stages this arch's pty.node and spawn-helper, executable and signed.
+    - from: dist-native/pty/darwin-${arch}/node_modules
+      to: pty/node_modules
   extendInfo:
     NSMicrophoneUsageDescription: Hattera uses the microphone for voice dictation into the composer.
     NSSpeechRecognitionUsageDescription: Hattera transcribes your voice on-device to type messages for you.
@@ -162,6 +173,8 @@ win:
       to: browser-engine
     - from: dist-native/duckdb/win32-x64/node_modules
       to: duckdb/node_modules
+    - from: dist-native/pty/win32-x64/node_modules
+      to: pty/node_modules
     # CUA driver and SDK for Windows — must live outside ASAR for native modules
     - from: dist-native/cua-win32-x64/cua-driver.exe
       to: cua-driver.exe
@@ -217,6 +230,8 @@ linux:
       to: browser-engine
     - from: dist-native/duckdb/linux-x64/node_modules
       to: duckdb/node_modules
+    - from: dist-native/pty/linux-x64/node_modules
+      to: pty/node_modules
     - from: build/linux-hattera-browser.apparmor
       to: hattera-browser.apparmor
   desktop:

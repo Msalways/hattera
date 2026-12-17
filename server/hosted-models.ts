@@ -152,7 +152,7 @@ export function hostedModelPolicy(dataDirectory: string, env: NodeJS.ProcessEnv 
     },
     /** A one-time route migration drops only native continuation handles. The
      * canonical conversations and branches remain, and rewind replays them. */
-    reconcile(store: Store) {
+    reconcile(store: Store, setBotModel: (botId: string, selection: ModelSelection) => void) {
       const marker = join(dataDirectory, "hosted-model-policy.json");
       const identity = JSON.stringify({ version: 1, admin: hosted.admin.origin, workspace: hosted.workspace });
       const changedRoute = !existsSync(marker) || readFileSync(marker, "utf8") !== identity;
@@ -170,7 +170,7 @@ export function hostedModelPolicy(dataDirectory: string, env: NodeJS.ProcessEnv 
             lastContextModel: undefined, appliedCompactionId: undefined,
           });
         }
-        if (JSON.stringify(previousDefault) !== JSON.stringify(nextDefault)) store.patchBot(bot.id, { modelSelection: nextDefault });
+        if (JSON.stringify(previousDefault) !== JSON.stringify(nextDefault)) setBotModel(bot.id, nextDefault);
       }
       writeFileAtomic(marker, identity, { mode: 0o600 });
     },

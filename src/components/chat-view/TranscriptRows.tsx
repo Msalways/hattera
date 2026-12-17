@@ -14,7 +14,10 @@ import { toolPlace, type EffectivePlace } from "@/lib/place";
 import { t } from "@/lib/i18n";
 import { type ToolTurnState } from "@/lib/tool-rows";
 import { useChatRows } from "./rows";
-import { useStoreActions } from "@/state/app-store";
+import { useAppSelector, useStoreActions } from "@/state/app-store";
+import { ChatWorktreeSwitch } from "./ChatWorktreeSwitch";
+import { emptyChatSuggestions, takeSuggestion } from "@/lib/empty-chat";
+import { FirstTasks, useFirstTasksDue } from "./FirstTasks";
 
 /** Who wrote a relayed line and how it arrived, above the bubble — the
  * same shape as a room's cluster label. Looked up by id, then by name for
@@ -94,10 +97,17 @@ export function RoutineRunRow({ message, botId }: { message: Message; botId: str
   );
 }
 
-/** A conversation with nothing in it yet: who it is with, and a prompt. */
+/** A conversation with nothing in it yet: who it is with, and a few things
+ * to ask (M12). A new bot's chat opens here, not on a greeting it never
+ * said. A suggestion goes into the message box to edit or send. The first
+ * bot's chat after onboarding shows the first tasks instead (UI-53). */
 export function EmptyChat({ bot }: { bot: Bot }) {
   const { dispatch } = useStoreActions();
   const advanced = useAdvancedMode();
+  const setup = useAppSelector((state) => Boolean(state.instances.find((instance) => instance.instanceId === bot.modelSelection.instanceId)?.capabilities?.agentsMcp));
+  const firstTasks = useFirstTasksDue(bot);
+  if (firstTasks) return <FirstTasks bot={bot} />;
+  const suggestions = emptyChatSuggestions(bot, { setup });
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-center">
       <BotAvatar bot={bot} state="idle" size={64} motion="none" motionKey={0} />
@@ -119,6 +129,20 @@ export function EmptyChat({ bot }: { bot: Bot }) {
       <div className="max-w-[360px] text-[14px] text-ink-secondary">
         {bot.description || t("chat.emptyPrompt")}
       </div>
+      <div role="group" aria-label={t("chat.empty.suggestions")} data-empty-suggestions className="mt-2 flex max-w-[520px] flex-wrap justify-center gap-2">
+        {suggestions.map((suggestion) => (
+          <button
+            key={suggestion.label}
+            type="button"
+            className="ui-pill"
+            onClick={() => takeSuggestion(`bot:${bot.id}:${bot.threadId}`, suggestion)}
+          >
+            {suggestion.label}
+          </button>
+        ))}
+      </div>
+      {/* Only a bot with a folder can work in a registered project's worktree. */}
+      {bot.cwd && <ChatWorktreeSwitch threadId={bot.threadId} />}
     </div>
   );
 }

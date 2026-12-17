@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAdvancedMode } from "@/lib/interface-mode";
+import { isWorkModeShortcut, toggleWorkMode, useWorkMode } from "@/lib/work-mode";
+import { isLiveCallRunning, liveMedia } from "@/lib/live-call-media";
 import { Loader2, Menu } from "lucide-react";
 import { CLOUD_LINK_SETTINGS, openBot, StoreProvider, useStore } from "@/state/store";
 import { useShowThreads } from "@/lib/thread-preferences";
@@ -20,7 +22,9 @@ import {
   preloadScreens, RemoteAgentSettingsPanel, RoutinesPage, SettingsModal, TeamMapPage, TriggersPanel,
 } from "@/components/lazy-screens";
 import { RightPanel } from "@/components/right-panel/RightPanel";
-import { panelTabForShortcut } from "@/lib/right-panel";
+import { isTerminalToggleShortcut, panelTabForShortcut, terminalToggle, threadPanelMode } from "@/lib/right-panel";
+import { ThreadChangesContext, useThreadChanges } from "@/state/changes";
+import { useChatShells } from "@/lib/terminal-shells";
 import { WorkspaceBackupRecovery } from "@/components/WorkspaceBackupSettings";
 import { UpdateBanner } from "@/components/UpdateBanner";
 import { AppNotices } from "@/components/AppNotices";
@@ -36,7 +40,7 @@ import { CloudSetup } from "@/components/CloudSetup";
 import { engineReady } from "@/components/EngineLibrary";
 import { CommandPalette } from "@/components/CommandPalette";
 import { setLocale } from "@/lib/i18n";
-import { shouldOpenKeyboardShortcuts } from "@/lib/keyboard-shortcuts";
+import { isMacPlatform, shouldOpenKeyboardShortcuts } from "@/lib/keyboard-shortcuts";
 import { effectiveLanguage, useLanguageChoice } from "@/lib/language-preference";
 import { botShowsUnread } from "@/lib/bot-unread";
 import { phonePairingSettingsAction, takePhonePairingRequest } from "@/lib/phone-pairing";
@@ -122,6 +126,16 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   const calendarOriginRef = useRef<"chat" | "team-map">("chat");
   const group = state.groups.find((g) => g.id === state.selectedId);
   const bot = group ? undefined : (state.bots.find((b) => b.id === state.selectedId) ?? state.bots[0]);
+  // The open bot chat's Changes: the panel's Changes tab lists them, and
+  // whether the chat works in a project folder decides its mode (Terminal
+  // and Cmd Shift 5 are Code mode's).
+  const besideBot = Boolean(bot) && !group && state.activeView === "chat";
+  const threadChanges = useThreadChanges(besideBot && bot ? bot.threadId : null);
+  // A chat's Terminal shell lives while the chat stays open here; opening
+  // another chat or a room ends it (src/lib/terminal-shells.ts).
+  useChatShells(bot?.threadId ?? null);
+  const panelMode = threadPanelMode(threadChanges.state.status === "ready" ? threadChanges.state.changes : null);
+  const workMode = useWorkMode();
   // A side panel beside the full sidebar leaves the default 1100px window a
   // ~330px chat. Fold the sidebar to its avatar rail for as long as a panel
   // is open and the window is not wide enough for all three.
@@ -129,8 +143,6 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   // or a sheet over the chat and leaves the sidebar alone.
   const sidePanelOpen = Boolean(bot) && (state.settingsOpen || (state.computerOpen && rightPanelInline) || state.inspectorOpen || state.activityOpen);
   const collapseSidebar = sidePanelOpen && !sidebarAndPanelFit;
-  const panelShown = Boolean(bot) && !group && state.activeView === "chat" && state.computerOpen;
-  const calendarFocus = state.activeView === "routines";
   // Turning Advanced mode off closes the inspector it no longer offers.
   const advanced = useAdvancedMode();
   useEffect(() => {
@@ -157,8 +169,9 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   }), cloudIntent);
   const cloudJobWaiting = Boolean(viewer?.cloudHome && viewer.canSave && cloudIntent.pending);
 
-  // App-wide shortcuts: ⌘N new bot · ⌘1–9 jump to bot · ⌘⇧[ / ⌘⇧] prev/next · ⌘/ or ? shortcuts cheat sheet.
-  // While the right panel is open beside a bot, ⌘1–5 pick its tab instead.
+  // App-wide shortcuts: ⌘N new thread with the open bot · ⌘⇧N new bot · ⌘1–9 jump to bot · ⌘⇧[ / ⌘⇧] prev/next · ⌘/ or ? shortcuts cheat sheet.
+  // ⌘⇧1–5 open the right panel on a tab beside a bot (P2); 5 is Terminal, in Code mode.
+  // Ctrl+` shows or hides the Terminal tab (K4).
   // Kept deliberately small; every panel already closes on Esc.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -171,14 +184,34 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
 
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
+      // UI-21: Cmd Shift M switches Personal / Code, except while a Live
+      // call runs, where the same chord mutes (LiveCallHost).
+      if (isWorkModeShortcut(e, isMacPlatform()) && !isLiveCallRunning(liveMedia().phase)) {
+        e.preventDefault();
+        toggleWorkMode();
+        return;
+      }
+      if (isTerminalToggleShortcut(e)) {
+        // Ctrl+` (K4): the Terminal tab, in a Code mode chat only.
+        const toggle = terminalToggle(state.computerOpen, state.panelTab, besideBot, panelMode, workMode);
+        if (!toggle) return;
+        e.preventDefault();
+        dispatch({ type: "togglePanel", ...toggle });
+        return;
+      }
       const bots = state.bots.filter((b) => !b.hidden);
-      const panelTab = panelTabForShortcut(e, panelShown);
+      const panelTab = panelTabForShortcut(e, besideBot, panelMode, workMode);
       if (panelTab) {
         e.preventDefault();
         dispatch({ type: "togglePanel", open: true, tab: panelTab });
-      } else if (e.key === "n" && !e.shiftKey) {
+      } else if (e.key.toLowerCase() === "n" && e.shiftKey) {
         e.preventDefault();
         dispatch({ type: "toggleNewBot", open: true });
+      } else if (e.key === "n") {
+        // A new thread with the bot on screen (SB2); a room keeps ⌘N free.
+        if (!bot || group || state.activeView !== "chat") return;
+        e.preventDefault();
+        dispatch({ type: "newTask", botId: bot.id });
       } else if (/^[1-9]$/.test(e.key)) {
         const target = bots[Number(e.key) - 1];
         if (target) {
@@ -196,7 +229,7 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [state.bots, state.selectedId, state.shortcutsOpen, showThreads, dispatch, panelShown]);
+  }, [state.bots, state.selectedId, state.shortcutsOpen, state.activeView, state.computerOpen, state.panelTab, besideBot, panelMode, workMode, bot, group, showThreads, dispatch]);
 
   useEffect(() => {
     window.ogb?.setUnreadCount?.(unreadCount);
@@ -317,14 +350,14 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   }, [dispatch]);
 
   return (
-    <div className="flex h-full flex-col">
+    <div data-app-shell className="flex h-full flex-col">
       {/* fixed-position popup, bottom-left — outside the layout flow */}
-      <UpdateBanner sidebarIndicator={!calendarFocus && (sidebarInline || drawerOpen)} />
+      <UpdateBanner sidebarIndicator={sidebarInline || drawerOpen} />
       {/* The one bottom-left card at a time: the card after the update, the
           free trial's notice (here and on My Cloud), the My Cloud card, the star. */}
       <AppNotices quiet={paletteOpen || drawerOpen || Boolean(localVmWorkspaceBotId)} viewer={viewer} />
       <div className="relative flex min-h-0 flex-1" data-hattera-settings-open={state.settingsOpen && Boolean(bot) && !remoteClient && document.documentElement.dataset.browserBrand === "hattera" ? "" : undefined}>
-      {!calendarFocus && <button
+      <button
         type="button"
         ref={menuButtonRef}
         aria-label="Open bot list"
@@ -334,22 +367,22 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
         className="absolute left-3 top-3 z-30 rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink md:hidden"
       >
         <Menu size={18} />
-      </button>}
-      {drawerOpen && !calendarFocus && (
+      </button>
+      {drawerOpen && (
         <div
           aria-hidden
           onMouseDown={(e) => e.target === e.currentTarget && setDrawerOpen(false)}
           className="absolute inset-0 z-30 bg-black/50 md:hidden"
         />
       )}
-      {!calendarFocus && <Sidebar
+      <Sidebar
         collapseToIcons={collapseSidebar}
         open={drawerOpen}
         onClose={() => {
           setDrawerOpen(false);
           menuButtonRef.current?.focus();
         }}
-      />}
+      />
       {state.activeView === "team-map" ? (
         <TeamMapPage />
       ) : state.activeView === "routines" ? (
@@ -370,7 +403,9 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
       ) : group ? (
         <GroupView key={group.id} group={group} />
       ) : bot ? (
-        <ChatView bot={bot} />
+        <ThreadChangesContext.Provider value={threadChanges}>
+          <ChatView bot={bot} />
+        </ThreadChangesContext.Provider>
       ) : (
         <main className="relative flex h-full min-w-0 flex-1 flex-col items-center justify-center gap-3 bg-app text-ink-secondary">
           <WindowDragStrip />
@@ -404,7 +439,7 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
           : <BotSettingsDialog key={`settings:${bot.id}`} bot={bot} overlay={(state.inspectorOpen || state.computerOpen) && !twoSidePanelsFit} />
       )}
       {state.computerOpen && bot && (
-        <RightPanel bot={bot} remoteClient={remoteClient} onOpenVmWorkspace={openLocalVmWorkspace} />
+        <RightPanel bot={bot} remoteClient={remoteClient} onOpenVmWorkspace={openLocalVmWorkspace} changes={threadChanges} mode={panelMode} />
       )}
       {!remoteClient && state.inspectorOpen && bot && <InspectorPanel key={bot.threadId} bot={bot} />}
       {!remoteClient && state.activityOpen && bot && <ActivityPanel key={`activity:${bot.id}`} bot={bot} />}
@@ -431,12 +466,12 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
           drag region wins, so on a narrow window the header's drag region
           swallowed it. This no-drag twin, after the headers, cuts the
           button's corner back out. It paints nothing and takes no clicks. */}
-      {!calendarFocus && <span
+      <span
         aria-hidden
         data-drawer-button-no-drag
         style={captionChrome.noDragStyle}
         className="pointer-events-none absolute left-3 top-3 size-[30px] md:hidden"
-      />}
+      />
       </div>
       {/* Renderer-drawn caption buttons for the overlay-less frameless
           Windows window. Deliberately the LAST child of the shell: Blink

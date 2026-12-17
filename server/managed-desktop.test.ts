@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileS
 import { join } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
-import { companyInstanceConfigs, companyInstanceId, legacyCompanyInstanceId, LICENSE_EXPIRED_MESSAGE, ManagedDesktopProviders, parseManagedDesktopConnection, type ManagedDesktopConnection } from "./managed-desktop.ts";
+import { companyInstanceConfigs, companyInstanceId, legacyCompanyInstanceId, LICENSE_EXPIRED_MESSAGE, ManagedDesktopProviders, parseManagedDesktopConnection, savedEnrollmentOnDisk, type ManagedDesktopConnection } from "./managed-desktop.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
 import { makeFakeDriver } from "./testing/fake-driver.ts";
 import { DATA_DIR, instanceConfigs, loadConfig, persistableInstanceConfigs, saveConfig } from "./config.ts";
@@ -339,8 +339,8 @@ it("sends new bots to a Company model that can run while enrolled, and disconnec
     ({ tier: instanceId === companyClaude ? "cheap" : "strong", status: "in_pool" as const }) };
   expect(selectDefaultModelSelection(await described(), undefined, { company, pool })).toEqual({ instanceId: companyClaude, model: "claude-fixture" });
   expect(selectDefaultModelSelection(await described(true), undefined, { company }).instanceId).toBe("personal");
-  const personalBot = store.createBot({ modelSelection: { instanceId: "personal", model: "fake-default" } }, { seedMessages: false });
-  const companyBot = store.createBot({ modelSelection: { instanceId: companyClaude, model: "claude-fixture" } }, { seedMessages: false });
+  const personalBot = store.createBot({ modelSelection: { instanceId: "personal", model: "fake-default" } });
+  const companyBot = store.createBot({ modelSelection: { instanceId: companyClaude, model: "claude-fixture" } });
   await manager.migrateIdentity({ portalOrigin: value.portalOrigin, organizationId: value.organizationId, email: value.email, deviceId: value.deviceId });
   await manager.apply(null);
   expect(registry.get(companyClaude)).toBeNull();
@@ -348,4 +348,15 @@ it("sends new bots to a Company model that can run while enrolled, and disconnec
   // The Company choice waits for the same person to reconnect; it never falls back to personal billing.
   expect(store.bot(companyBot.id)!.modelSelection).toEqual({ instanceId: companyClaude, model: "claude-fixture" });
   expect(selectDefaultModelSelection(await described(), undefined, { company })).toEqual(before);
+});
+
+it("knows a desktop an organisation manages from its saved enrollment, before the app delivers it", () => {
+  const userData = join(DATA_DIR, "user-data-enrollment");
+  mkdirSync(userData, { recursive: true });
+  expect(savedEnrollmentOnDisk({ OMB_DESKTOP_PARENT: "1", OMB_USER_DATA: userData })).toBe(false);
+  writeFileSync(join(userData, "company-connection.bin"), "sealed");
+  expect(savedEnrollmentOnDisk({ OMB_DESKTOP_PARENT: "1", OMB_USER_DATA: userData })).toBe(true);
+  // Only the desktop app's own folder counts.
+  expect(savedEnrollmentOnDisk({ OMB_USER_DATA: userData })).toBe(false);
+  expect(savedEnrollmentOnDisk({ OMB_DESKTOP_PARENT: "1" })).toBe(false);
 });

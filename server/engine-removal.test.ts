@@ -12,15 +12,24 @@ function file(path: string, text = "fixture") { mkdirSync(join(path, ".."), { re
 afterEach(async () => { for (const path of scratch.splice(0)) await removeTempDir(path); });
 
 it("covers every built-in CLI runtime and excludes API-only providers", () => {
-  const targets = BUILT_IN_DRIVERS.flatMap(driver => {
-    const cli = (driver.defaultConfig() as { cli?: string }).cli;
-    const runtime = engineRuntime(driver.driverKind, driver.install, cli);
-    if (cli && driver.driverKind !== "customAcp") expect(runtime, driver.driverKind).not.toBeNull();
-    return runtime ? [runtime.key] : [];
-  });
-  expect(targets).toEqual(expect.arrayContaining(["pi", "cline", "codex", "claude", "opencode", "grok", "kimi", "droid", "qwen", "gemini", "cursor-agent", "hermes", "antigravity"]));
-  expect(engineRuntime("openai-compat", undefined, undefined)).toBeNull();
-  expect(engineRuntime("customAcp", { docsUrl: "https://example.test" }, "custom")).toBeNull();
+  // As the product offers them: a sealed test run offers no official
+  // installer (official-engine-install.ts), so Cursor and Hermes would have
+  // no runtime. The run's seal is lifted for this pure check.
+  const sealed = process.env.OMB_TEST_SEALED_PATH;
+  delete process.env.OMB_TEST_SEALED_PATH;
+  try {
+    const targets = BUILT_IN_DRIVERS.flatMap(driver => {
+      const cli = (driver.defaultConfig() as { cli?: string }).cli;
+      const runtime = engineRuntime(driver.driverKind, driver.install, cli);
+      if (cli && driver.driverKind !== "customAcp") expect(runtime, driver.driverKind).not.toBeNull();
+      return runtime ? [runtime.key] : [];
+    });
+    expect(targets).toEqual(expect.arrayContaining(["pi", "cline", "codex", "claude", "opencode", "grok", "kimi", "droid", "qwen", "gemini", "cursor-agent", "hermes", "antigravity"]));
+    expect(engineRuntime("openai-compat", undefined, undefined)).toBeNull();
+    expect(engineRuntime("customAcp", { docsUrl: "https://example.test" }, "custom")).toBeNull();
+  } finally {
+    if (sealed !== undefined) process.env.OMB_TEST_SEALED_PATH = sealed;
+  }
 });
 
 it("removes all managed versions and legacy launchers, keeping accounts, sibling engines and the removal marker", async () => {

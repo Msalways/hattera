@@ -11,10 +11,11 @@ import type { SelectableInstance } from "../default-model-selection.ts";
 import type { EngineCapability } from "../../shared/routing.ts";
 import { engineCapability } from "./capabilities.ts";
 import { checkRedo, routeSelection, type DelegateRequest } from "./delegate.ts";
-import { avoidedBy, createRunWaiter, failureAction, type Timers } from "./failures.ts";
+import { avoidedBy, failureAction } from "./failures.ts";
 import type { Headroom } from "./quota.ts";
 import { decide, type RouterWorld } from "./router.ts";
-import { noteTurnError, settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import { noteTurnError, settleDelegatedRun, startRoutingSpine, startSpineTimers, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import { testClock } from "../testing/test-clock.ts";
 
 afterEach(() => {
   stopRoutingSpine();
@@ -41,25 +42,10 @@ describe("the failure-to-action table (P1-16)", () => {
     expect(act("auth", ok, false)).toEqual({ kind: "report", reason: "no-role" });
   });
 
-  it("rules out the accounts and entries earlier attempts failed on; a sign-in failure rules out only the account's keyed models", () => {
+  it("rules out the accounts and entries earlier attempts failed on; a sign-in failure rules out only the model that failed", () => {
     const run = (instanceId: string, model: string, failureClass: string | null) => ({ failureClass, requested: { instanceId, model, frozen: true as const } });
     expect(avoidedBy([run("acct-a", "m", "auth"), run("acct-b", "m", "unknown_model"), run("acct-c", "m", "quota"), run("acct-d", "m", "engine_startup"), run("acct-e", "m", null)]))
-      .toEqual({ accounts: ["acct-d"], keyedAccounts: ["acct-a"], entries: [{ instanceId: "acct-b", model: "m", variant: "" }] });
-  });
-
-  it("resumes a waiting run once, at its reset", () => {
-    let clock = 1_000;
-    const queue: { at: number; callback: () => void }[] = [];
-    const timers: Timers = { set: (callback, ms) => queue.push({ at: clock + ms, callback }), clear: () => {} };
-    const waiter = createRunWaiter(() => clock, timers);
-    const resumed = vi.fn();
-    waiter.schedule("run-1", 61_000, resumed);
-    expect(queue[0]!.at).toBe(61_000);
-    expect(waiter.waiting()).toEqual(["run-1"]);
-    clock = 61_000;
-    queue[0]!.callback();
-    expect(resumed).toHaveBeenCalledTimes(1);
-    expect(waiter.waiting()).toEqual([]);
+      .toEqual({ accounts: ["acct-d"], signInModels: [{ instanceId: "acct-a", model: "m" }], entries: [{ instanceId: "acct-b", model: "m", variant: "" }] });
   });
 });
 
@@ -79,8 +65,8 @@ const brief = (overrides: Partial<DelegateRequest> = {}): DelegateRequest => ({ 
 const facts = () => ({ effortLevels: null, variants: [] });
 const keyOf = (instanceId: string) => ({ instanceId, model: "model-x", variant: "" });
 
-function spineWithPool(): RoutingSpine {
-  const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-failures-")), appVersion: "1.2.3" });
+function spineWithPool(options: Partial<Parameters<typeof startRoutingSpine>[0]> = {}): RoutingSpine {
+  const spine = startRoutingSpine({ dataDir: mkdtempSync(join(tmpdir(), "omb-failures-")), appVersion: "1.2.3", ...options });
   spine.pool.sync(engines);
   // The owner admits each account's model at its tier (S1 admission).
   spine.pool.patch({ entries: ACCOUNTS.map(({ instanceId, tier }) => ({ instanceId, model: "model-x", tier, status: "in_pool" as const })) });
@@ -101,7 +87,8 @@ function delegated(spine: RoutingSpine, instanceId: string, threadId: string, re
   const decided = decide(world(spine), { role: builder(spine), pick: keyOf(instanceId), reason: "the test's pick", requestedBy: { kind: "lead", botId: "lead" }, ...(constraints ? { constraints } : {}) });
   if (!decided.ok) throw new Error(decided.error);
   const decision = spine.routeDecisions.record(decided.decision);
-  const run = spine.delegations.open({ botId: "worker", roleId: "builder", threadId, requested: { instanceId, model: "model-x" }, selectionSource: "lead", routeDecisionId: decision.id, request });
+  const run = spine.delegations.open({ botId: "worker", audience: ["owner"], roleId: "builder", threadId, requested: { instanceId, model: "model-x" }, selectionSource: "lead", routeDecisionId: decision.id, request,
+    requester: { botId: "lead", threadId: "lead-thread" } });
   spine.delegations.starting(threadId);
   return run;
 }
@@ -140,6 +127,7 @@ describe("delegated run failures (P1-16)", () => {
     const next = spine.delegations.commitReroute(plan, "thread-2", true);
 
     expect(spine.runs.get(run.id)).toMatchObject({ status: "failed", failureClass: "quota" });
+    expect(next.run.requester).toEqual({ botId: "lead", threadId: "lead-thread" });
     expect(next.run).toMatchObject({ status: "queued", previousRunId: run.id, rootRunId: run.rootRunId, threadId: "thread-2", sessionKey: "thread-2", selectionSource: "recovery", roleId: "builder", botId: "worker" });
     expect(spine.routeDecisions.get(next.run.routeDecisionId!)).toMatchObject({ requestedBy: { kind: "system", component: "failure-table" } });
     expect(next.message).toContain(`[Delegated run ${next.run.id}: Slice]`);
@@ -152,9 +140,13 @@ describe("delegated run failures (P1-16)", () => {
     expect(spine.modelChanges.list({ scope: "thread" })).toEqual([]);
   });
 
-  it("quota with the reset in 10 minutes: the run waits, holds no slot, and resumes after the clock passes the reset", () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-    const spine = spineWithPool();
+  it("quota with the reset in 10 minutes: the run waits, holds no slot, and resumes after the clock passes the reset", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const clock = testClock({ now: Date.now, moveTo: (at) => vi.setSystemTime(at) });
+    const spine = spineWithPool({ timerAlarm: clock.alarm });
+    const resume = vi.fn((timer: { ref: string }) => void spine.delegations.starting(spine.runs.get(timer.ref)!.threadId!));
+    spine.timers.handle("run_resume", resume);
+    await startSpineTimers();
     const run = delegated(spine, "acct-a", "thread-1");
     expect(spine.quota.reservations("acct-a")).toHaveLength(1);
     const resetsAt = Date.now() + 10 * 60_000;
@@ -164,15 +156,93 @@ describe("delegated run failures (P1-16)", () => {
     expect(spine.runs.get(run.id)).toMatchObject({ status: "waiting", waitKind: "quota" });
     expect(spine.quota.reservations("acct-a")).toEqual([]);
 
-    const resume = vi.fn(() => spine.delegations.starting("thread-1"));
-    spine.waiter.schedule(run.id, resetsAt, resume);
-    vi.advanceTimersByTime(10 * 60_000 - 1);
+    // Its resume is a durable timer, written with the wait.
+    expect(spine.timers.pending({ kind: "run_resume" })).toEqual([expect.objectContaining({ ref: run.id, dueAt: resetsAt })]);
+    await clock.advance(10 * 60_000 - 1);
     expect(resume).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(1);
+    await clock.advance(1);
     expect(resume).toHaveBeenCalledTimes(1);
     expect(spine.runs.get(run.id)).toMatchObject({ status: "running" });
     expect(spine.delegations.resumeText(run.id)).toContain(`Run ${run.id} resumes`);
     expect(spine.runs.list({ rootRunId: run.rootRunId })).toHaveLength(1);
+  });
+
+  it("a run waiting on quota outlasts a restart and resumes at the reset on its own selection, once (P2-10)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const clock = testClock({ now: Date.now, moveTo: (at) => vi.setSystemTime(at) });
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-failures-"));
+    const first = spineWithPool({ dataDir, timerAlarm: clock.alarm });
+    const run = delegated(first, "acct-a", "thread-1");
+    const resetsAt = Date.now() + 10 * 60_000;
+    noteTurnError({ instanceId: "acct-a", threadId: "thread-1", message: "You've hit your usage limit for this session.", resetsAt });
+    expect(settleDelegatedRun("thread-1", failed)?.recovery).toEqual({ kind: "wait", runId: run.id, until: resetsAt });
+    stopRoutingSpine();
+
+    // The fixture server restarts: the run is still waiting, not interrupted.
+    const resumed: string[] = [];
+    const restart = async () => {
+      const spine = startRoutingSpine({ dataDir, appVersion: "1.2.3", timerAlarm: clock.alarm });
+      spine.timers.handle("run_resume", (timer) => {
+        resumed.push(timer.ref);
+        spine.delegations.starting(spine.runs.get(timer.ref)!.threadId!);
+      });
+      await startSpineTimers();
+      return spine;
+    };
+    const spine = await restart();
+    expect(spine.boot.reconciled.interrupted).toEqual([]);
+    expect(spine.runs.get(run.id)).toMatchObject({ status: "waiting", waitKind: "quota" });
+    // Who to hand the resume back through is on the run itself.
+    expect(spine.runs.get(run.id)?.requester).toEqual({ botId: "lead", threadId: "lead-thread" });
+    await clock.advance(10 * 60_000 - 1);
+    expect(resumed).toEqual([]);
+    await clock.advance(1);
+    expect(resumed).toEqual([run.id]);
+    expect(spine.runs.get(run.id)).toMatchObject({ status: "running", requested: { instanceId: "acct-a", model: "model-x" } });
+    expect(spine.runs.transitions(run.id).map((transition) => transition.toStatus)).toEqual(["queued", "running", "waiting", "running"]);
+    expect(spine.runs.list({ rootRunId: run.rootRunId })).toHaveLength(1);
+    expect(spine.runs.segments.list(run.id).map((segment) => segment.reason)).toEqual(["initial", "resume"]);
+
+    // Another restart never fires it again.
+    settleDelegatedRun("thread-1", { ok: true, reply: "done", failure: "" });
+    stopRoutingSpine();
+    await restart();
+    await clock.advance(60 * 60_000);
+    expect(resumed).toEqual([run.id]);
+  });
+
+  it("a waiting run whose resume fired but did not finish before a restart resumes after it; one without a timer is interrupted (P2-10)", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-failures-"));
+    const first = spineWithPool({ dataDir });
+    const cut = delegated(first, "acct-a", "thread-1");
+    const old = delegated(first, "acct-b", "thread-2");
+    first.runs.atomic(() => {
+      first.runs.transition(cut.id, "waiting", { waitKind: "quota" });
+      first.timers.schedule("run_resume", cut.id, Date.now() - 1, { taskId: "task-1" });
+    });
+    // Claimed (fired) and then the process ends before the run resumed.
+    first.hdb.db.prepare("UPDATE timers SET state = 'fired', fired_at = ?, attempts = 1 WHERE ref = ?").run(Date.now(), cut.id);
+    // A run parked before durable timers: nothing will resume it.
+    first.runs.transition(old.id, "waiting", { waitKind: "quota" });
+    stopRoutingSpine();
+
+    const spine = startRoutingSpine({ dataDir, appVersion: "1.2.3" });
+    expect(spine.boot.order).toEqual(["orphan-sweep", "cut-turns", "waiting-runs", "reconcile"]);
+    expect(spine.boot.resumesRearmed.map((run) => run.id)).toEqual([cut.id]);
+    expect(spine.timers.pending({ kind: "run_resume" })).toEqual([expect.objectContaining({ ref: cut.id, payload: { taskId: "task-1" } })]);
+    expect(spine.runs.get(cut.id)?.status).toBe("waiting");
+    expect(spine.boot.reconciled.interrupted.map((run) => run.id)).toEqual([old.id]);
+  });
+
+  it("a waiting run that is cancelled, fails or resumes another way takes its resume timer with it (P2-10)", () => {
+    const spine = spineWithPool();
+    const run = delegated(spine, "acct-a", "thread-1");
+    noteTurnError({ instanceId: "acct-a", threadId: "thread-1", message: "You've hit your usage limit for this session.", resetsAt: Date.now() + 600_000 });
+    settleDelegatedRun("thread-1", failed);
+    expect(spine.timers.pending({ ref: run.id })).toHaveLength(1);
+    spine.runs.transition(run.id, "cancelled", { reason: "the owner stopped it" });
+    expect(spine.timers.pending({ ref: run.id })).toEqual([]);
+    expect(spine.timers.history("run_resume", run.id).map((timer) => timer.state)).toEqual(["cancelled"]);
   });
 
   it("unknown model: the entry is unavailable for that account and the next candidate is used", () => {
@@ -244,7 +314,7 @@ describe("delegated run failures (P1-16)", () => {
     // too_big is no capability failure: the redo does not climb the ladder.
     expect(routeSelection(brief({ previousRun: run.id }), world(spine), roles(spine), lead, facts, redo.value))
       .toMatchObject({ ok: true, value: { decision: { profile: {}, chosen: { tier: "standard" }, reason: null } } });
-    const again = spine.delegations.open({ botId: "worker", roleId: "builder", threadId: "thread-2", requested: { instanceId: "acct-b", model: "model-x" }, previousRunId: run.id });
+    const again = spine.delegations.open({ botId: "worker", audience: ["owner"], roleId: "builder", threadId: "thread-2", requested: { instanceId: "acct-b", model: "model-x" }, previousRunId: run.id });
     expect(again).toMatchObject({ previousRunId: run.id, rootRunId: run.rootRunId });
     expect(checkRedo("no-such-run", spine.runs).ok).toBe(false);
   });
@@ -310,7 +380,7 @@ describe("delegated run failures (P1-16)", () => {
 
   it("a run on an explicit pick outside any role goes back to the lead", () => {
     const spine = spineWithPool();
-    const run = spine.delegations.open({ botId: "worker", threadId: "thread-1", requested: { instanceId: "acct-a", model: "model-x" } });
+    const run = spine.delegations.open({ botId: "worker", audience: ["owner"], threadId: "thread-1", requested: { instanceId: "acct-a", model: "model-x" } });
     spine.delegations.starting("thread-1");
     noteTurnError({ instanceId: "acct-a", threadId: "thread-1", message: "401 Unauthorized" });
     const settled = settleDelegatedRun("thread-1", failed);

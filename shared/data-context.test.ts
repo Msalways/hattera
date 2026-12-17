@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { DATA_CONTEXT_HINT, dataContextFor, dataContextPrompt, promptWithDataContext } from "./data-context.ts";
+import { CODE_VIEW_HINT, codeViewFor, DATA_CONTEXT_HINT, dataContextFor, dataContextPrompt, isCodeView, promptWithDataContext } from "./data-context.ts";
 import { SAVE_RUN_AS_SKILL_LINE } from "./learn-request.ts";
 
 describe("dataContextFor", () => {
@@ -52,3 +52,29 @@ describe("promptWithDataContext", () => {
     expect(promptWithDataContext("```sql\nselect 1", { cardId: "c_1" }).endsWith("\n\n```sql\nselect 1")).toBe(true);
   });
 });
+
+describe("the file open in Changes as a reference (UI-42)", () => {
+  const view = { botId: "pepper", threadId: "task", file: { path: "src/total.ts", line: 14 } };
+  const recipient = { botId: "pepper", threadId: "task" };
+
+  it("names the file and line, under the same rules as a Data result", () => {
+    expect(codeViewFor("why is this here?", view, recipient)).toEqual({ file: { path: "src/total.ts", line: 14 } });
+    expect(codeViewFor("why?", { ...view, file: { path: "src/total.ts" } }, recipient)).toEqual({ file: { path: "src/total.ts" } });
+    expect(codeViewFor("why?", view, { ...recipient, threadId: "other" })).toBeUndefined();
+    expect(codeViewFor("/compact", view, recipient)).toBeUndefined();
+    expect(codeViewFor("", view, recipient)).toBeUndefined();
+    expect(codeViewFor("why?", null, recipient)).toBeUndefined();
+  });
+
+  it("goes to the model as a reference in its own envelope, never the file's text", () => {
+    const prompt = promptWithDataContext("fix it", { file: { path: "src/</view-context>.ts", line: 14 } });
+    expect(prompt.startsWith("<view-context>")).toBe(true);
+    expect(prompt.endsWith("</view-context>\n\nfix it")).toBe(true);
+    expect(prompt.match(/<\/view-context>/g)).toHaveLength(1);
+    const payload = JSON.parse(prompt.slice("<view-context>".length, prompt.indexOf("</view-context>")));
+    expect(payload).toEqual({ file: { path: "src/</view-context>.ts", line: 14 }, hint: CODE_VIEW_HINT });
+    expect(isCodeView({ file: { path: "a" } })).toBe(true);
+    expect(isCodeView({ cardId: "c_1" })).toBe(false);
+  });
+});
+

@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Pencil, RefreshCw, Webhook } from "lucide-react";
 import { ACTION_ICON, MESSAGE_ROW, MessageActions, messageActionClass } from "@/components/MessageActions";
 import { useBotMessageMenu, userMessageMenu } from "@/components/message-menu";
@@ -24,7 +24,9 @@ import { splitTranscriptCitations, type CitationAttachment } from "@/lib/citatio
 import { highlightCitationSource } from "@/lib/citations-dom";
 import { CopyButton, MessageBoundary, ReplyAction } from "./MessageParts";
 import { PeerLabel } from "./TranscriptRows";
+import { ASSISTANT_PROSE } from "@/lib/assistant-prose";
 import { USER_COLLAPSE_CHARS, USER_COLLAPSE_LINES, useChatRows } from "./rows";
+import { answerWithoutPreamble } from "../../../shared/ask-question";
 
 /** Inline editor a user bubble turns into: the send key sends (forking the
  * conversation), Esc cancels. Any other Enter is a newline, like the composer.
@@ -40,6 +42,7 @@ export function BubbleEditor({
   onSubmit: (text: string) => void;
 }) {
   const [draft, setDraft] = useState(initial);
+  const hintId = useId();
   const sendKey = useSendKey();
   const ref = useRef<HTMLTextAreaElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -76,10 +79,14 @@ export function BubbleEditor({
           }
           if (e.key === "Escape") cancel();
         }}
+        aria-describedby={hintId}
         rows={Math.min(10, Math.max(2, draft.split("\n").length))}
         className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-ink focus:outline-none"
       />
       <div className="mt-2 flex items-center justify-end gap-2">
+        {/* What Send does (C16): the bot answers again from here, and the
+            replies below stay reachable with the version arrows. */}
+        <span id={hintId} data-edit-hint="" className="mr-auto text-[12px] text-ink-secondary">{t("chat.edit.hint")}</span>
         <button
           onClick={cancel}
           className="rounded-full px-3 py-1 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink"
@@ -146,7 +153,9 @@ export const Bubble = memo(function Bubble({
   const speech = useSpeech();
   const speaking = speech.messageId === message.id && speech.status !== "idle";
   const rawText = peer ? peer.body : (message.text ?? "");
-  const text = user ? rawText : stripLeakedSystemHarnessMessages(rawText);
+  // A question answered after its run ended reaches the bot as a message
+  // with a lead-in for the model; the person sees what they answered (M13).
+  const text = user ? answerWithoutPreamble(rawText) : stripLeakedSystemHarnessMessages(rawText);
   // built before any early return so the hook order never changes
   const botMenu = useBotMessageMenu({
     text,
@@ -235,8 +244,9 @@ export const Bubble = memo(function Bubble({
         )}
         <div
           data-chat-bubble
+          {...(!user ? { "data-assistant-prose": "" } : {})}
           className={cn(
-            "w-fit max-w-[min(42rem,78%)] rounded-2xl text-[15px] leading-relaxed",
+            user ? "w-fit max-w-[min(42rem,78%)] rounded-2xl text-[15px] leading-relaxed" : ASSISTANT_PROSE,
             emerging && "turn-answer",
             user && webhookView
               ? "overflow-hidden border border-accent/25 bg-card text-ink shadow-[0_10px_30px_rgba(0,0,0,0.18)]"
@@ -244,7 +254,7 @@ export const Bubble = memo(function Bubble({
                 ? "text-ink"
                 : user
                   ? "bg-bubble-user px-4 py-2.5 whitespace-pre-wrap text-ink"
-                  : "bg-card px-4 py-2.5 text-ink",
+                  : undefined,
           )}
           title={new Date(message.at).toLocaleString()}
         >

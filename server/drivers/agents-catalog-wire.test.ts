@@ -39,7 +39,7 @@ const UPDATE = process.env.UPDATE_AGENTS_CATALOG_GOLDENS === "1";
 
 interface Profile {
   /** Which full golden every tool of this profile must be found in. */
-  family: "direct" | "room" | "external";
+  family: "direct" | "room" | "external" | "knowledge";
   env: Record<string, string>;
 }
 
@@ -83,6 +83,9 @@ function profiles(): Record<string, Profile> {
   for (const name of ["direct+skills+shared+voice", "room+own-thread+skills+shared+voice", "direct+skills+shared+voice+non-chief", "room+own-thread+skills+shared+voice+non-chief"]) {
     all[`${name}+cloud-home`] = { family: all[name]!.family, env: { ...all[name]!.env, OMB_CLOUD_HOME: "1" } };
   }
+  // Knowledge K-13: after the owner's switch, the three knowledge tools in
+  // place of v1's memory tools, on the fullest direct profile.
+  all["direct+skills+shared+voice+knowledge"] = { family: "knowledge", env: { ...all["direct+skills+shared+voice"]!.env, OMB_KNOWLEDGE_TOOLS: "1" } };
   all.external = { family: "external", env: { OMB_EXTERNAL_RUNTIME: "1" } };
   // The external switch wins over every other one; pin that it still does.
   all["external+everything"] = {
@@ -110,7 +113,12 @@ const CHIEF_PROFILE_TARGET = " A Chief of Staff may pass for_bot_id (from list_b
 /** The profile of each family that mounts the most: checked in whole, as
  * readable JSON. Every other profile is a by-name subset of one of these and
  * is pinned by tool names, byte count and sha256 in profiles.json. */
-const FULL = { direct: "direct+skills+shared+voice", room: "room+own-thread+skills+shared+voice", external: "external" } as const;
+const FULL = { direct: "direct+skills+shared+voice", room: "room+own-thread+skills+shared+voice", external: "external", knowledge: "direct+skills+shared+voice+knowledge" } as const;
+/** Knowledge K-13 (R9): the three tools, and v1's memory tools they replace. */
+const KNOWLEDGE_TOOLS = ["knowledge_search", "knowledge_get", "knowledge_note"];
+const V1_MEMORY_TOOLS = ["memory_update", "memory_log", "session_search", "propose_team_memory"];
+/** The three knowledge tools' schemas together, on the wire (K-13). */
+const KNOWLEDGE_SCHEMA_LIMIT = 2_500;
 
 /** Bytes measured when the budget was last set. A profile may not exceed this
  * by more than 2%, and may not undercut it by more than 2% either: a smaller
@@ -168,6 +176,7 @@ const BUDGET_BASELINE: Record<string, number> = {
   "room+own-thread+skills+shared+voice+non-chief": 43812,
   "direct+skills+shared+voice+non-chief+cloud-home": 43022,
   "room+own-thread+skills+shared+voice+non-chief+cloud-home": 42867,
+  "direct+skills+shared+voice+knowledge": 50795,
   "external": 3030,
   "external+everything": 3030,
 };
@@ -320,6 +329,18 @@ describe("agents proxy tools/list golden", () => {
     }
     // A standing external runtime is shown none of them, Chief or not.
     expect(wires["external+everything"]).toBe(wires.external);
+  });
+
+  it("shows the knowledge tools in place of v1's memory tools after the switch, in under 2,500 bytes (K-13)", () => {
+    const v1 = toolsOf(wires[FULL.direct]!).map((tool) => tool.name);
+    const switched = toolsOf(wires[FULL.knowledge]!);
+    expect(v1).toEqual(expect.arrayContaining(V1_MEMORY_TOOLS));
+    expect(switched.map((tool) => tool.name)).toEqual([...v1.filter((name) => !V1_MEMORY_TOOLS.includes(name)), ...KNOWLEDGE_TOOLS]);
+    const knowledge = switched.filter((tool) => KNOWLEDGE_TOOLS.includes(tool.name));
+    expect(knowledge.reduce((sum, tool) => sum + bytes(JSON.stringify(tool)), 0)).toBeLessThan(KNOWLEDGE_SCHEMA_LIMIT);
+    for (const [name, wire] of Object.entries(wires)) {
+      if (name !== FULL.knowledge) expect(toolsOf(wire).some((tool) => KNOWLEDGE_TOOLS.includes(tool.name)), name).toBe(false);
+    }
   });
 
   it("is what the catalog module computes in-process, so another front end mounts the same tools", () => {

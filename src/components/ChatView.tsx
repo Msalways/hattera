@@ -7,6 +7,7 @@ import { useChatViewController } from "./chat-view/useChatViewController";
 import { renderChatViewHeader, renderChatViewBanners } from "./chat-view/ChatViewHeader";
 import { renderChatViewTranscript } from "./chat-view/ChatViewTranscript";
 import { renderChatViewDock } from "./chat-view/ChatViewDock";
+import { usePanelToggleShortcut } from "./right-panel/RightPanel";
 
 export { NewConversationInstead } from "./chat-view/ChatStrips";
 export { ErrorRow, claudeUpdateTarget, FailedTurnRow } from "./chat-view/FailedRows";
@@ -14,6 +15,8 @@ export { ReplyAction, CopyButton, MessageBoundary } from "./chat-view/MessagePar
 
 export function ChatView({ bot: profile }: { bot: Bot }) {
   const s = useChatViewController(profile);
+  // ⌘\ shows or hides the right panel beside this chat (P1).
+  usePanelToggleShortcut();
   const { bot, composerDock, announcement, transcriptKey, following, jumpToLatest } = s;
 
   return (

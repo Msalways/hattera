@@ -5,7 +5,7 @@
 // second profile must not replay the tour, and a phone paired later should
 // see the same hints as already dismissed.
 
-import { withTourFinished } from "@/lib/guided-tour";
+import { withTourFinished, withTourReset } from "@/lib/guided-tour";
 import { SPOTLIGHTS } from "@/lib/first-conversation";
 
 import type { OnboardingOutcome, OnboardingStatus } from "../../shared/api/config";
@@ -144,32 +144,26 @@ export function hintSeenPatch(
 
 // ── beats ──────────────────────────────────────────────────────────────
 
-export type BeatId = "hello" | "reel" | "engines" | "permissions" | "phone" | "bot";
+/** The welcome flow's screens (UI-53): a short welcome, the AI providers,
+ * the first bot. */
+export type BeatId = "hello" | "providers" | "bot";
 
 export interface BeatOptions {
-  /** The desktop app can ask for the microphone; a browser cannot. */
-  dictation: boolean;
-  /** The feature reel ships in a later phase; it is a beat the machine
-   * already knows so that turning it on is one flag. */
-  reel: boolean;
   /** A hosted team workspace: nothing is installed or granted on this
-   * computer, and there is no phone to pair to it. */
+   * computer. */
   hosted?: boolean;
 }
 
-/** Beats in order for this session. The exit beat is always last so the
- * seeded bot is named even when everything else was skipped. A hosted
- * workspace gets a greeting and the bot: its organisation assigns the models,
- * and the reel, engines, microphone and phone beats all describe this
- * computer, which a hosted workspace is not. */
-export function beatsFor(options: BeatOptions): BeatId[] {
+/** Beats in order for this session (UI-53, artboard approved 2026-12-17):
+ * the welcome, the providers, and the first bot. The microphone is asked
+ * for the first time the mic button is pressed, not here; the phone is
+ * paired from Settings; the tour is offered at the end, not started. The
+ * exit beat is always last so the seeded bot is named even when everything
+ * else was skipped. A hosted workspace gets the greeting and the bot: its
+ * organisation assigns the models. */
+export function beatsFor(options: BeatOptions = {}): BeatId[] {
   if (options.hosted) return ["hello", "bot"];
-  const beats: BeatId[] = ["hello"];
-  if (options.reel) beats.push("reel");
-  beats.push("engines");
-  if (options.dictation) beats.push("permissions");
-  beats.push("phone", "bot");
-  return beats;
+  return ["hello", "providers", "bot"];
 }
 
 export function nextBeat(beats: readonly BeatId[], current: BeatId): BeatId | null {
@@ -184,30 +178,34 @@ export function previousBeat(beats: readonly BeatId[], current: BeatId): BeatId 
   return beats[index - 1]!;
 }
 
-/** The card is one element for the whole flow; its width is the one thing
- * that morphs between beats. Engines lays tiles out two across and needs
- * the room; the rest read best narrow. */
-export function beatWidth(beat: BeatId): number {
-  switch (beat) {
-    case "engines":
-      return 680;
-    case "phone":
-      return 620;
-    case "reel":
-      return 720;
-    case "bot":
-      return 520;
-    default:
-      return 460;
-  }
+/** How many screens stand between opening the app and the first message
+ * (UI-53: at most 6). The welcome's beats, plus the tour's coach marks when
+ * the person asked to be shown around. */
+export function screensBeforeFirstMessage(options: BeatOptions & { tour: boolean }, tourSteps: number): number {
+  return beatsFor(options).length + (options.tour ? tourSteps : 0);
 }
 
-/** The footer's step dots. The reel beat draws its own scene dots (six,
- * clickable) just above the footer, and two rows of dots with different
- * counts read as one broken progress bar, so the reel keeps only its own;
- * the footer still says "Step 2 of 5". */
-export function flowDotsShown(beat: BeatId): boolean {
-  return beat !== "reel";
+/** The welcome card keeps one width for every beat (F13): a card that
+ * resized between steps read as a different dialog each time. */
+export const WELCOME_CARD_WIDTH = 460;
+
+/** The config patch that ends the welcome flow with a finish (F13). The
+ * guided tour is offered, not started: "Start chatting" marks its steps
+ * seen so it stays away, "Show me around" clears them so it runs now. A
+ * replay keeps its earlier outcome unless the tour was asked for, which
+ * lifts an earlier skip as Settings' Replay app tour does. */
+export function finishPatch(
+  record: OnboardingStatus | undefined,
+  options: { replay: boolean; tour: boolean },
+  now: Date = new Date(),
+): { onboarding: Partial<OnboardingStatus> } {
+  const { completedAt, version, outcome } = completionPatch(now).onboarding;
+  if (options.replay) {
+    return options.tour
+      ? { onboarding: { completedAt, version, outcome, hintsSeen: withTourReset(record) } }
+      : { onboarding: { completedAt, version } };
+  }
+  return { onboarding: { completedAt, version, outcome, hintsSeen: options.tour ? withTourReset(record) : withTourFinished(record) } };
 }
 
 // ── engines and organisation sign-in ───────────────────────────────────
@@ -232,27 +230,43 @@ export function companyModelCount(state: { providers?: Array<{ configured: boole
   return (state?.providers ?? []).reduce((total, provider) => total + (provider.configured ? provider.models.length : 0), 0);
 }
 
-interface SummaryInstance {
-  install?: unknown;
-  /** Set on Company instances: the organisation this desktop signed in to. */
-  managed?: unknown;
+interface ProviderRow {
+  /** An organisation's policy keeps bots off this instance. */
+  policy?: unknown;
+  snapshot: { state: "available" | "unavailable"; authenticated?: boolean };
+  install?: { server?: unknown; managed?: unknown; settings?: unknown };
 }
 
-/** What the engines beat counts. Personal engines are the rows; Company
- * instances have nothing to install and are not rows, but one that is signed
- * in means bots can run, so an employee with only company models has nothing
- * left to set up. `company` is off wherever organisation sign-in is not
- * offered, which keeps those counts exactly as they were. */
-export function engineSummary<Instance extends SummaryInstance>(
+/** How much is left to do before a provider that is not ready can run a
+ * bot, from its own data, never its name (invariant 16): installed and only
+ * waiting for a sign-in, then one the app installs itself, then one set up
+ * with a key in Settings, then one that needs a terminal. */
+export function setupEffort(instance: ProviderRow): 0 | 1 | 2 | 3 {
+  if (instance.snapshot.state === "available") return 0;
+  if (instance.install?.server || instance.install?.managed) return 1;
+  if (instance.install?.settings) return 2;
+  return 3;
+}
+
+/** The providers screen's rows (UI-53). `ready`: every provider that can
+ * run a bot now, in the server's order. `quickest`: the three providers
+ * this screen can set up with the least left to do (ties keep the server's order), and
+ * `rest` behind "See all providers". A provider the organisation's policy
+ * keeps bots off is never offered. */
+export function providerChoices<Instance extends ProviderRow>(
   instances: readonly Instance[],
   ready: (instance: Instance) => boolean,
-  options: { company: boolean },
-): { ready: Instance[]; setup: Instance[]; company: number; allReady: boolean } {
-  const engines = instances.filter((instance) => instance.install);
-  const personal = engines.filter(ready);
-  const setup = engines.filter((instance) => !ready(instance));
-  const company = options.company ? instances.filter((instance) => instance.managed && ready(instance)).length : 0;
-  return { ready: personal, setup, company, allReady: company > 0 || (personal.length > 0 && setup.length === 0) };
+): { ready: Instance[]; quickest: Instance[]; rest: Instance[] } {
+  const usable = instances.filter((instance) => !instance.policy);
+  const readyRows = usable.filter(ready);
+  const waiting = usable
+    // only what can be set up from here: a company instance is signed in
+    // through the organisation, an added provider is edited in Settings
+    .filter((instance) => instance.install && !ready(instance))
+    .map((instance, index) => ({ instance, index, effort: setupEffort(instance) }))
+    .sort((a, b) => a.effort - b.effort || a.index - b.index)
+    .map(({ instance }) => instance);
+  return { ready: readyRows, quickest: waiting.slice(0, 3), rest: waiting.slice(3) };
 }
 
 /** Whether a Cloud home shows its engine sign-in in place of a chat: the

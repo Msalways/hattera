@@ -9,7 +9,7 @@ import type { SelectableInstance } from "../default-model-selection.ts";
 import type { PlanProviderRow, PlanWindow } from "../plan-usage.ts";
 import { engineCapability } from "./capabilities.ts";
 import { candidates } from "./router.ts";
-import { currentRoutingSpine, noteTurnError, startRoutingSpine, stopRoutingSpine } from "./spine.ts";
+import { currentRoutingSpine, noteTurnError, onRoutingFactsChanged, startRoutingSpine, stopRoutingSpine } from "./spine.ts";
 
 afterEach(() => stopRoutingSpine());
 
@@ -51,6 +51,32 @@ describe("routing spine lifecycle", () => {
     stopRoutingSpine();
     const second = startRoutingSpine({ dataDir, appVersion: "1.2.3" });
     expect(second.runs.get(run.id)?.status).toBe("interrupted");
+  });
+
+  it("tells its facts listeners when what the owner's setup notices read may have changed", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-spine-"));
+    let heard = 0;
+    const stop = onRoutingFactsChanged(() => { heard += 1; });
+    try {
+      const spine = startRoutingSpine({ dataDir, appVersion: "1.2.3" });
+      expect(heard).toBe(1);
+      const run = spine.runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-a" }, selectionSource: "lead", botId: "bot-1" });
+      expect(heard).toBe(1);
+      spine.runs.transition(run.id, "running");
+      expect(heard).toBe(2);
+      spine.pool.sync([]);
+      expect(heard).toBe(3);
+      spine.pool.patch({ leadListCap: 7 });
+      expect(heard).toBe(4);
+      spine.authChecks.record({ instanceId: "instance-a", model: "model-a" }, { outcome: "refused", detail: "401", checkedAt: 1, automatic: false });
+      expect(heard).toBe(5);
+      stopRoutingSpine();
+      expect(heard).toBe(6);
+    } finally {
+      stop();
+    }
+    startRoutingSpine({ dataDir, appVersion: "1.2.3" });
+    expect(heard).toBe(6);
   });
 
   it("refuses a second start while one is running", () => {

@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const sounds = vi.hoisted(() => ({ enabled: true }));
+const sounds = vi.hoisted(() => ({ enabled: true, news: true }));
 vi.mock("./notification-preferences", () => ({
   notificationSoundsEnabled: () => sounds.enabled,
+}));
+vi.mock("./notify-news-preference", () => ({
+  notifyNewsEnabled: () => sounds.news,
 }));
 
 import {
   buildNotificationOptions,
+  interruptsOwner,
   requestNotificationPermission,
   showNotification,
   type NotifyFrame,
@@ -155,5 +159,25 @@ describe("buildNotificationOptions", () => {
       tag: "openmausbot:bot-9",
       icon: undefined,
     });
+  });
+});
+
+describe("which notices interrupt (UI-22)", () => {
+  afterEach(() => { sounds.news = true; });
+
+  it("always shows what blocks on the owner, and news only when the owner asked for it", () => {
+    sounds.news = false;
+    const { notices } = installNotification("granted");
+    for (const kind of ["approval", "question", "takeover", "spend"] as const) {
+      showNotification({ ...frame, kind, threadId: `t-${kind}` }, vi.fn());
+    }
+    for (const kind of ["done", "turn-failed", "routine-failed", "routine-deferred", "incident", "delegation-settled"] as const) {
+      expect(interruptsOwner(kind)).toBe(false);
+      showNotification({ ...frame, kind, threadId: `t-${kind}` }, vi.fn());
+    }
+    expect(notices.map((notice) => notice.title)).toHaveLength(4);
+    sounds.news = true;
+    showNotification({ ...frame, kind: "done", threadId: "t-done" }, vi.fn());
+    expect(notices).toHaveLength(5);
   });
 });

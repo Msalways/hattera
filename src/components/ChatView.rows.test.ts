@@ -213,6 +213,15 @@ describe("chat transcript rows", () => {
     await draw();
   });
 
+  it("draws a bot's answer as prose in the reading column and the person's message as a bubble", () => {
+    const answer = document.querySelector('[data-mid="m2"] [data-chat-bubble]')!;
+    expect(answer.hasAttribute("data-assistant-prose")).toBe(true);
+    expect(answer.className).not.toMatch(/\bbg-card\b|\brounded-2xl\b/);
+    const question = document.querySelector('[data-mid="m0"] [data-chat-bubble]')!;
+    expect(question.hasAttribute("data-assistant-prose")).toBe(false);
+    expect(question.className).toContain("bg-bubble-user");
+  });
+
   it("offers Edit in the hover row of the person's messages, not in the menu", async () => {
     expect(rowButtons(t("chat.editMessage"))).toEqual(["m0", "m3", "m6"]);
     expect(await menusWith(t("chat.editMessage"))).toEqual([]);

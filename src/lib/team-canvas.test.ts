@@ -13,10 +13,10 @@ function section(key: string, chiefs = 0, members = 0): TeamMapSection {
 
 describe("team canvas geometry", () => {
   it("sizes empty, single-column and Chief/member teams", () => {
-    expect(teamSize(section("Empty"))).toEqual({ width: 276, height: 210 });
-    expect(teamSize(section("Members", 0, 3))).toEqual({ width: 276, height: 494 });
-    expect(teamSize(section("Chiefs", 2))).toEqual({ width: 276, height: 352 });
-    expect(teamSize(section("Team", 1, 3))).toEqual({ width: 552, height: 494 });
+    expect(teamSize(section("Empty"))).toEqual({ width: 276, height: 256 });
+    expect(teamSize(section("Members", 0, 3))).toEqual({ width: 276, height: 632 });
+    expect(teamSize(section("Chiefs", 2))).toEqual({ width: 276, height: 444 });
+    expect(teamSize(section("Team", 1, 3))).toEqual({ width: 552, height: 632 });
   });
 
   it("uses the widest first column and tallest row while preserving saved positions", () => {
@@ -26,7 +26,7 @@ describe("team canvas geometry", () => {
       { key: "A", x: 40, y: 40 },
       { key: "B", x: 648, y: 40 },
       { key: "C", x: -80, y: 950 },
-      { key: "D", x: 648, y: 590 },
+      { key: "D", x: 648, y: 728 },
     ]);
     expect(layoutTeams([], {})).toEqual([]);
     expect(layoutTeams([section("constructor")], {})[0]).toMatchObject({ x: 40, y: 40 });

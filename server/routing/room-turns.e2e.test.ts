@@ -20,6 +20,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "../testing/cleanup.ts";
+import { runEnforcementChecks } from "../testing/enforcement-checks.ts";
 import { admitOfferedModels } from "../testing/pool-admission.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import { flushUsageLedger, readUsage } from "../usage-ledger.ts";
@@ -136,7 +137,7 @@ beforeAll(async () => {
     `await import(${JSON.stringify(pathToFileURL(FAKE_CLAUDE).href)});`,
   ].join("\n"), { mode: 0o700 });
   writeFileSync(join(data, "config.json"), JSON.stringify({
-    features: { routingSpine: true },
+    features: { routingSpine: true, enforcementAutoCheck: false },
     instances: { gated: { driver: "claudeAgent", displayName: "Gated fixture", config: { cli: gated } } },
   }));
   const port = await freePortBlock([0, 1]);
@@ -170,6 +171,8 @@ beforeAll(async () => {
     if (Date.now() > seeded) throw new Error(`the pool never held three fixture models: ${JSON.stringify(await pool())}`);
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
+  // Writer roles go only to engines that passed the permission check.
+  expect(await runEnforcementChecks(base, ["gated"])).toEqual({ gated: "pass" });
 }, 60_000);
 
 afterAll(async () => {

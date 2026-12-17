@@ -19,9 +19,10 @@ import { join, dirname, isAbsolute, normalize } from "node:path";
 import { DATA_DIR, stripWorkspaceCredentialEnv } from "../config.ts";
 import { openStartupModelCatalog, writeStartupModelCache } from "../startup-model-catalog.ts";
 import { writeFileAtomic, writeFileAtomicIfChanged } from "../atomic.ts";
-import { augmentedPath } from "../env-path.ts";
+import { augmentedPath, binaryIdentity } from "../env-path.ts";
 import { brokerSocketPath, describeSpawnFailure, execCli, killCliTree, spawnCli } from "../procs.ts";
 import { inReviewFolder, reviewAnswer, reviewModel } from "./review-call.ts";
+import { CLAUDE_CLI_DEFAULT_MODEL, ClaudeListingError, listAnthropicApiModels, listClaudeCliModels, type ListedClaudeModel } from "./claude-models.ts";
 import { classifyResumeFailure, mayReplay, rebuiltSessionNotice, recoveryPromptFor } from "../resume-recovery.ts";
 import { hostTimeZone } from "../turn-clock.ts";
 import { ClaudeLoginController } from "./claude-login-auth.ts";
@@ -43,6 +44,7 @@ import type {
 import { gateServer, resultBudget } from "../mcp-gate-config.ts";
 import { canUseMcpServer } from "../../shared/tool-scope.ts";
 import { assertToolScopeSupported } from "../../shared/tool-scope-support.ts";
+import type { CatalogState } from "../../shared/routing.ts";
 import { newEventId, newId, sessionKeyOf } from "../contracts.ts";
 import { askInputSummary, commandSummary, toolDetailPreview } from "../tool-summary.ts";
 import { claudeToolFacts, createCommandCalls } from "./tool-facts.ts";
@@ -526,9 +528,12 @@ export interface ClaudeConfig {
   requireApiKey?: boolean;
 }
 
-// model catalog ported from upstream packages/contracts/src/model.ts
+// The list Hattera ships, ported from upstream packages/contracts/src/model.ts.
+// Only a labeled fallback: served when neither Claude Code nor the Models API
+// listed the models (claude-models.ts), never mixed into a list they gave.
 export const STATIC_CLAUDE_MODELS: ModelCatalog = {
   default: "claude-sonnet-5",
+  source: "fallback",
   options: [
     { id: "claude-fable-5-1", label: "Claude Fable 5.1" },
     { id: "claude-fable-5", label: "Claude Fable 5" },
@@ -547,15 +552,27 @@ const OFFICIAL_CLAUDE_ID = /^claude-[a-z0-9.-]+$/;
 
 /** Rewrite a leftover API slug (`orcarouter/Qwen…`) to `host::model` when a
  *  local host is serving it, so the turn injects instead of asking for /login.
- *  Official cloud ids and already-encoded inject ids skip the probe. */
+ *  A model the catalog lists as Claude Code's own (not custom) and an
+ *  already-encoded inject id skip the probe. */
 async function resolveClaudeTurnModel(
   model: string | null | undefined,
   env: Record<string, string | undefined>,
+  catalog: ModelCatalog,
 ): Promise<string | null | undefined> {
-  if (!model || decodeInjectId(model) || STATIC_CLAUDE_MODELS.options.some((option) => option.id === model)) {
+  if (!model || decodeInjectId(model) || catalog.options.some((option) => option.id === model && !option.custom)) {
     return model;
   }
   return resolveInjectId(model, await probeLocalInjects(env)) ?? model;
+}
+
+/** The `--model` argument for a turn on `model`, or none: the CLI's own
+ * "default" row (CLAUDE_CLI_DEFAULT_MODEL) means "let Claude Code pick", so
+ * it is passed only when the catalog does not list it as the CLI's row. */
+export function claudeModelArgs(model: string | null | undefined, catalog: ModelCatalog): string[] {
+  if (!model) return [];
+  if (model === CLAUDE_CLI_DEFAULT_MODEL && catalog.source === "provider-listed"
+    && catalog.options.some((option) => option.id === model && !option.custom)) return [];
+  return ["--model", model];
 }
 
 function extrasFromUnknown(value: unknown): Array<{ id: string; label: string }> {
@@ -587,22 +604,51 @@ export function claudeServingVendor(env: Record<string, unknown>): string | unde
   return "anthropic";
 }
 
-/** Extra ids from ~/.claude/settings.json. Official extraModels stay untagged.
+/** ~/.claude/settings.json (or the instance's config dir's), or nothing
+ *  when it is missing or unreadable. */
+function readClaudeSettings(env: Record<string, string | undefined>): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(readFileSync(join(resolveClaudeConfigDir(undefined, env), "settings.json"), "utf8")) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Where a turn's Claude Code sends its API key, when that speaks
+ *  Anthropic's API: the base URL in the turn's environment, "" for
+ *  Anthropic's own. Only the environment the CLI is started with counts: a
+ *  turn leaves this machine's settings.json out (--setting-sources), so the
+ *  key never goes to a host from there. Null when the CLI is switched to
+ *  Bedrock, Vertex or Foundry, which list models their own way. */
+export function claudeApiBase(env: Record<string, string | undefined>): string | null {
+  if (["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"].some((key) => envFlagOn(env[key]))) return null;
+  return env.ANTHROPIC_BASE_URL?.trim() ?? "";
+}
+
+/** What Claude Code itself listed, from claude-models.ts. */
+export interface ClaudeListedCatalog {
+  options: ListedClaudeModel[];
+  /** The row new bots start on; the first listed when absent. */
+  default?: string;
+}
+
+/** The catalog an instance serves: the models Claude Code or the Models API
+ *  listed (`provider-listed`), or, when nothing listed any, the list Hattera
+ *  ships (`fallback`), never the two mixed. On either go the extra ids from
+ *  ~/.claude/settings.json: official extraModels stay untagged.
  *  `model` is Claude Code's last-used slug, not a catalog — listing it as
  *  Custom put a non-inject id in the picker and the turn then had no
  *  ANTHROPIC_API_KEY ("Not logged in · Please run /login"). Live injects
  *  come from mergeLocalInject. */
-export function readClaudeModelCatalog(env: Record<string, string | undefined> = process.env) {
+export function readClaudeModelCatalog(
+  env: Record<string, string | undefined> = process.env,
+  listed: ClaudeListedCatalog | null = null,
+): ModelCatalog {
   // A missing or unreadable settings.json is not fatal: an instance whose
   // environment sets ANTHROPIC_MODEL (a Claude Code install pointed at an
   // Anthropic-compatible host) still lists that model as Custom.
-  let settings: Record<string, unknown> = {};
-  try {
-    settings = JSON.parse(readFileSync(join(resolveClaudeConfigDir(undefined, env), "settings.json"), "utf8")) as Record<string, unknown>;
-  } catch {
-    settings = {};
-  }
-
+  const settings = readClaudeSettings(env);
   const extras = [
     ...extrasFromUnknown(settings.availableModels).map((extra) => ({ ...extra, custom: true })),
     ...extrasFromUnknown(settings.customModels).map((extra) => ({ ...extra, custom: true })),
@@ -616,7 +662,10 @@ export function readClaudeModelCatalog(env: Record<string, string | undefined> =
   // rows are the person's own and their serving provider is not known.
   const vendor = claudeServingVendor({ ...env, ...nestedEnv });
   const official = vendor ? { vendor } : {};
-  const options: ModelCatalog["options"] = STATIC_CLAUDE_MODELS.options.map((option) => ({ ...option, ...official }));
+  const base: ModelCatalog = listed?.options.length
+    ? { default: listed.default ?? listed.options[0]!.id, source: "provider-listed", options: listed.options }
+    : STATIC_CLAUDE_MODELS;
+  const options: ModelCatalog["options"] = base.options.map((option) => ({ ...option, ...official }));
   const seen = new Set(options.map((option) => option.id));
   for (const extra of extras) {
     if (seen.has(extra.id)) continue;
@@ -627,7 +676,7 @@ export function readClaudeModelCatalog(env: Record<string, string | undefined> =
       ? { id: extra.id, label: extra.label, custom: true }
       : { id: extra.id, label: extra.label, ...official });
   }
-  return { default: STATIC_CLAUDE_MODELS.default, options };
+  return { default: base.default, source: base.source, options };
 }
 
 // Resolved from the server root, never relative to this file: bundling inlines
@@ -798,13 +847,22 @@ export function permissionSocketPath(threadId: string, botId?: string) {
   return brokerSocketPath(DATA_DIR, `${prefix}${digest}`);
 }
 
+/** The longest Unix socket path `listen` accepts, in bytes: `sun_path` holds
+ * 108 bytes on Linux and 104 on macOS and the BSDs, the terminating NUL
+ * included. A longer path fails with EINVAL. */
+const UNIX_SOCKET_PATH_MAX = process.platform === "linux" ? 107 : 103;
+
 /** Paths the broker may bind, tried in order. Windows named pipes are never
  * unlinkable, and a hung CLI child from an earlier server process can hold a
  * name for minutes, so fresh suffixes let the new broker bind immediately.
  * POSIX gets a short temp fallback because macOS rejects Unix socket paths
  * longer than its small `sun_path` limit; a deep test HOME or long username
- * can otherwise make every approval silently unavailable. The proxy learns
- * the actual bound path from its argv, so either fallback is transparent. */
+ * can otherwise make every approval silently unavailable. The OS temp folder
+ * is itself only short by default: a deep TMPDIR (a disposable fixture home,
+ * an app container) would put the fallback past the limit too, so the
+ * fallback moves to /tmp when the temp folder's path would not fit. The
+ * broker chmods the socket to 0600 either way. The proxy learns the actual
+ * bound path from its argv, so either fallback is transparent. */
 export function brokerSocketCandidates(threadId: string, botId?: string): string[] {
   const base = permissionSocketPath(threadId, botId);
   if (process.platform !== "win32") {
@@ -812,7 +870,9 @@ export function brokerSocketCandidates(threadId: string, botId?: string): string
       .update(`${DATA_DIR}\0${process.pid}\0${botId ?? ""}\0${threadId}`)
       .digest("hex")
       .slice(0, 16);
-    return [base, join(tmpdir(), `omb-perm-${scope}.sock`)];
+    const name = `omb-perm-${scope}.sock`;
+    const inTemp = join(tmpdir(), name);
+    return [base, Buffer.byteLength(inTemp) <= UNIX_SOCKET_PATH_MAX ? inTemp : join("/tmp", name)];
   }
   return [
     base,
@@ -1283,38 +1343,21 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     if (inheritsUserConfig(catalogEnv)) {
       console.error(`claude (${instanceId}): OMB_CLAUDE_INHERIT_USER_CONFIG=1 — bots inherit this machine's Claude Code MCP servers, skills, hooks and CLAUDE.md on every turn; remove it unless a bot needs a user-scope server`);
     }
-    let models = config.managedModels ? { default: config.managedModels[0], options: config.managedModels.map(id => ({ id, label: id })) } : STATIC_CLAUDE_MODELS;
-    const refreshModels = async () => {
-      if (config.managed) return;
-      try {
-        const resolved = await mergeLocalInject(readClaudeModelCatalog(catalogEnv), catalogEnv);
-        if (resolved.options.length) models = resolved;
-      } catch {
-        // Keep the last usable catalog when settings.json is unreadable.
-      }
-      try { writeStartupModelCache(instanceId, models); } catch { /* derived cache */ }
-    };
-    // A later start serves the saved list and refreshes behind listen.
-    // The first run still waits so the seeded default model does not change.
-    const startupModelRefresh = config.managed ? null : (await openStartupModelCatalog({
-      instanceId,
-      use: (catalog) => { models = catalog; },
-      current: () => models,
-      refresh: refreshModels,
-    }))?.pending ?? null;
-
-    // The installed CLI's version as snapshot() last read it, so a flag the
-    // CLI does not know is never passed to it (CLAUDE_FLAG_FLOORS). The
-    // harness snapshots every instance whenever it describes them — app
-    // load, the Engines page, and right after `claude update`, which is
-    // exactly when the answer changes — so a turn normally finds it filled.
-    // A turn that finds it empty reads the version itself first: the
-    // snapshot-refresh flag every turn passes is newer than the other context
-    // controls, and an unknown flag would reject the turn. If that read
-    // fails, most flags assume a current CLI; the snapshot flag needs a
-    // confirmed version and autocompact a confirmed help listing.
+    // The installed CLI's version, and the binary it was read from, so a
+    // flag the CLI does not know is never passed to it (CLAUDE_FLAG_FLOORS).
+    // The harness snapshots every instance whenever it describes them (app
+    // load, the Engines page, and right after `claude update`), and each
+    // snapshot reads it again. A spawn reads it itself first when the binary
+    // it would run is not the one last read (cliFactsFor): an update or a
+    // downgrade outside Hattera changes the binary before any snapshot sees
+    // it, and the snapshot-refresh flag every turn passes is newer than the
+    // other context controls, so an unknown flag would reject the turn. If
+    // that read fails, most flags assume a current CLI; the snapshot flag
+    // needs a confirmed version and autocompact a confirmed help listing.
     let cliVersion: ClaudeCliVersion | null = null;
     let cliVersionChecked = false;
+    // binaryIdentity of what cliVersion was read from; null until a read.
+    let cliVersionBinary: string | null = null;
     // Whether `claude --help` lists --autocompact, read once per CLI version
     // by snapshot(). The flag is not in every build above its version floor
     // (2.1.129 rejects it), so the listing wins over the floor; null until
@@ -1345,6 +1388,142 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       helpRead = read;
       return read.done;
     };
+    /** Make the version facts describe the binary a spawn starts now. Read
+     * again only when that binary is not the one they were read from (or
+     * none was read yet), so a turn on an unchanged CLI costs one stat. A
+     * changed binary whose version cannot be read keeps none of the old
+     * facts: the flags then fall back to what an unknown CLI gets, and the
+     * next spawn tries again. Its --help is read too when a snapshot had
+     * read one before, so --autocompact follows the binary as well. */
+    const cliFactsFor = async (env: NodeJS.ProcessEnv): Promise<void> => {
+      const binary = binaryIdentity(config.cli);
+      if (cliVersionChecked && (binary === null || binary === cliVersionBinary)) return;
+      const version = await readCliVersion(env);
+      if (!version) {
+        if (cliVersionChecked) {
+          cliVersion = null;
+          cliVersionChecked = false;
+          cliHasAutocompact = null;
+          cliHelpVersion = null;
+        }
+        return;
+      }
+      cliVersion = parseClaudeCliVersion(version);
+      cliVersionChecked = true;
+      cliVersionBinary = binary;
+      if (cliHelpVersion !== null && version !== cliHelpVersion) await readCliHelp(version, env);
+    };
+
+    let models: ModelCatalog = config.managedModels ? { default: config.managedModels[0]!, options: config.managedModels.map(id => ({ id, label: id })) } : STATIC_CLAUDE_MODELS;
+    // What the last listing gave (P1-19). The models served say who listed
+    // them (models.source); this says how the last attempt went.
+    let catalogProbe: Omit<CatalogState, "models" | "source"> = { state: "ok", reason: null, observedAt: null };
+    // What the CLI listed for one binary and account (listingKey), so a
+    // refresh with neither changed serves it instead of starting the CLI
+    // again. An update (a new binary) or a sign-in asks again. A CLI that
+    // answered without models is kept too: that binary answers the same way.
+    let cliListing: { key: string; listed: ClaudeListedCatalog | null; reason: string | null } | null = null;
+    const listingKey = (env: NodeJS.ProcessEnv): string | null => {
+      const binary = binaryIdentity(config.cli);
+      if (!binary) return null;
+      return createHash("sha256").update(JSON.stringify({
+        binary,
+        configDir: env.CLAUDE_CONFIG_DIR ?? null,
+        account: CLAUDE_ACCOUNT_ENV_KEYS.map((key) => env[key] ?? null),
+      })).digest("hex");
+    };
+    // The models served came from the Models API (this process's last answer).
+    let listedByApi = false;
+    type Listing = { listed: ClaudeListedCatalog } | { listed: null; reason: string; final: boolean };
+    /** The models from the most reliable source this instance has (see
+     * claude-models.ts): the Models API for an API key on Anthropic's own
+     * API, else the installed CLI's own list. */
+    const listModels = async (force: boolean): Promise<Listing> => {
+      const env = environment();
+      const apiKey = env.ANTHROPIC_API_KEY;
+      const reasons: string[] = [];
+      // A CLI that reads this machine's own settings (the escape hatch) may
+      // be pointed elsewhere by them: only its own list is sure then.
+      const apiBase = inheritsUserConfig(env) ? null : claudeApiBase(env);
+      if (apiKey && apiBase !== null) {
+        try {
+          const options = await listAnthropicApiModels({ apiKey, baseUrl: apiBase });
+          if (options.length) {
+            listedByApi = true;
+            return { listed: { options } };
+          }
+          reasons.push("The Anthropic Models API listed no models for this key.");
+        } catch (error) {
+          reasons.push(error instanceof Error ? error.message : String(error));
+          // An outage keeps the list the API gave, rather than swapping it
+          // for the CLI's until the API answers again.
+          if (listedByApi) return { listed: null, reason: reasons.join(" "), final: false };
+        }
+      }
+      listedByApi = false;
+      // Never listed through a personal login: it would show that login's
+      // models for an instance that cannot run on it.
+      if (config.requireApiKey && !apiKey) return { listed: null, reason: NO_ANTHROPIC_KEY, final: true };
+      const key = listingKey(env);
+      if (!force && key && cliListing?.key === key) {
+        return cliListing.listed
+          ? { listed: cliListing.listed }
+          : { listed: null, reason: [...reasons, cliListing.reason ?? ""].filter(Boolean).join(" "), final: true };
+      }
+      // The isolation a turn gets: no MCP server starts, and this machine's
+      // own settings stay out. Gated by what is known of the version without
+      // reading it again: a flag this CLI rejects only fails the listing,
+      // which a later refresh retries.
+      const args = [
+        ...(claudeCliSupports(cliVersion, "--strict-mcp-config") ? ["--strict-mcp-config"] : []),
+        ...(!inheritsUserConfig(env) && claudeCliSupports(cliVersion, "--setting-sources") ? ["--setting-sources", "project"] : []),
+      ];
+      try {
+        const options = await inReviewFolder("claude-models", (cwd) => listClaudeCliModels({ cli: config.cli, args, env, cwd }));
+        const listed: ClaudeListedCatalog = {
+          options,
+          ...(options.some((option) => option.id === CLAUDE_CLI_DEFAULT_MODEL) ? { default: CLAUDE_CLI_DEFAULT_MODEL } : {}),
+        };
+        if (key) cliListing = { key, listed, reason: null };
+        return { listed };
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        const final = error instanceof ClaudeListingError && error.answered;
+        if (key && final) cliListing = { key, listed: null, reason };
+        return { listed: null, reason: [...reasons, reason].join(" "), final };
+      }
+    };
+    const refreshModels = async (force = false) => {
+      if (config.managed) return;
+      const listing = await listModels(force);
+      const observedAt = Date.now();
+      try {
+        if (listing.listed) {
+          models = await mergeLocalInject(readClaudeModelCatalog(catalogEnv, listing.listed), catalogEnv);
+          catalogProbe = { state: "ok", reason: null, observedAt };
+        } else {
+          // A list Claude Code gave earlier stays through a failure that may
+          // pass (a slow start, a timeout). A binary that answered it lists
+          // nothing gets Hattera's own list, labeled as the fallback.
+          if (models.source !== "provider-listed" || listing.final) {
+            models = await mergeLocalInject(readClaudeModelCatalog(catalogEnv), catalogEnv);
+          }
+          catalogProbe = { state: "probe_failed", reason: listing.reason, observedAt };
+        }
+      } catch {
+        // Keep the last usable catalog when settings.json is unreadable.
+      }
+      try { writeStartupModelCache(instanceId, models); } catch { /* derived cache */ }
+    };
+    // A later start serves the saved list and refreshes behind listen.
+    // The first run still waits so the seeded default model does not change.
+    const startupModelRefresh = config.managed ? null : (await openStartupModelCatalog({
+      instanceId,
+      use: (catalog) => { models = catalog; },
+      current: () => models,
+      refresh: () => refreshModels(),
+    }))?.pending ?? null;
+
     const listeners = new Set<RuntimeEventListener>();
     // one active turn per session key; a second send while busy is a caller bug
     const active = new Map<string, { stop: () => void; turnId: string; broker?: Awaited<ReturnType<typeof createPermissionBroker>> }>();
@@ -1368,6 +1547,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       systemPromptPath: string | null;
       /** the spawn contract — a different one means a fresh process */
       argsKey: string;
+      /** the engine changed while this process ran a turn: it closes when
+       * that turn ends instead of staying warm (retireSessions) */
+      retireAfterTurn?: boolean;
       /** the volatile half of the system prompt this process was launched
        * with (see SendTurnInput.systemVolatile). A later turn whose volatile
        * text differs delivers the difference in-turn rather than relaunching. */
@@ -1603,13 +1785,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         args.push("--disallowedTools", config.disallowedTools.join(","));
       }
       const turnEnvironment = environment();
-      if (!cliVersionChecked) {
-        const version = await readCliVersion(turnEnvironment);
-        if (version) {
-          cliVersion = parseClaudeCliVersion(version);
-          cliVersionChecked = true;
-        }
-      }
+      // The flags below follow the binary this turn starts, not the one a
+      // snapshot last read (an update or downgrade since).
+      await cliFactsFor(turnEnvironment);
       if (turn.guestConfined && !claudeCliSupports(cliVersion, "--restricted")) {
         throw new Error(withWhy("This Claude Code is too old to run this turn without a shell. Update Claude Code.", turn.confinedWhy));
       }
@@ -1651,9 +1829,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (cliVersionChecked && claudeCliSupports(cliVersion, "--system-prompt-snapshot")) {
         args.push("--system-prompt-snapshot", "off");
       }
-      const turnModel = config.managed ? turn.model : await resolveClaudeTurnModel(turn.model, turnEnvironment);
+      const turnModel = config.managed ? turn.model : await resolveClaudeTurnModel(turn.model, turnEnvironment, models);
       const injected = config.managed ? { model: turnModel ?? null, injected: false } : applyClaudeInject({ ...turnEnvironment }, turnModel);
-      if (injected.model) args.push("--model", injected.model);
+      args.push(...claudeModelArgs(injected.model, models));
       if (turn.effort) args.push("--effort", turn.effort);
 
       // A room prompt can contain section context, skills, memory, playbooks,
@@ -1855,6 +2033,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         configDir: env.CLAUDE_CONFIG_DIR ?? null,
         // hooks on/off changes the settings file the process was launched with
         hooks: Boolean(hooks),
+        // An update that replaces the CLI at the same path leaves a warm
+        // process running the old binary: its identity is part of the key.
+        binary: binaryIdentity(config.cli),
         // Rotating an account's key/helper must not reuse the old process.
         auth: createHash("sha256").update(JSON.stringify({
           settings: authSettings,
@@ -2025,7 +2206,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           cwd,
           env,
           stdio: ["pipe", "pipe", "pipe"],
-        });
+        }, { threadId });
       } catch (error) {
         cleanupUnownedLaunch();
         throw error;
@@ -2097,6 +2278,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         // pooled child. Retire it before announcing completion so an explicit
         // retry resumes on a fresh process; healthy sibling sessions stay warm.
         if (stopReason === "update_required") closeSession(key, "update required");
+        else if (session.retireAfterTurn) closeSession(key, "engine changed");
         // `total` is the CLI's running total for this process; the harness
         // books turn.completed.cost as this turn's own spend
         const cost = turnCostFromRunningTotal(total, session.costTotal ?? null);
@@ -2771,14 +2953,18 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
 
     // Sign in from Settings: the unmodified CLI's own login, driven over pipes
     // (server/drivers/claude-login-auth.ts). Same environment as every turn.
-    const login = new ClaudeLoginController({ cli: config.cli, environment, onAuthenticated: async () => { await refreshModels(); } });
+    const login = new ClaudeLoginController({ cli: config.cli, environment, onAuthenticated: async () => { await refreshModels(true); } });
 
     const snapshot = async (): Promise<ProviderSnapshot> => {
       const env = environment();
+      // Before the read: a binary replaced during it is read again by the
+      // next spawn (cliFactsFor), never taken for the one read here.
+      const binary = binaryIdentity(config.cli);
       const version = await readCliVersion(env);
       if (!version) return { state: "unavailable", reason: `\`${config.cli}\` CLI not found` };
       cliVersion = parseClaudeCliVersion(version);
       cliVersionChecked = true;
+      cliVersionBinary = binary;
       if (version !== cliHelpVersion) await readCliHelp(version, env);
       const update = claudeCliUpdate(version, config.cli);
       const warning = claudeInheritWarning(env);
@@ -2801,20 +2987,24 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
      * no MCP server from any config (`--strict-mcp-config` with none given),
      * this machine's own Claude Code settings left out as on a turn, in an
      * empty temp folder removed after. Titles and memory upkeep use the same
-     * call. The model is the catalog's review model (cheapest listed). */
-    const generateReview = (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"]): Promise<string> => {
+     * call. The model is the one the caller names (K-04), else the catalog's
+     * review model (cheapest listed); a hosted workspace runs only the
+     * models assigned to it, as a turn does. */
+    const generateReview = (prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], named?: string): Promise<string> => {
       if (config.requireApiKey && !input.environment.ANTHROPIC_API_KEY) return Promise.reject(new Error(NO_ANTHROPIC_KEY));
       if (signal?.aborted) return Promise.reject(new Error("Claude review aborted"));
-      return inReviewFolder("claude", (cwd) => claudeOneShot(cwd, prompt, signal, onUsage));
+      if (named !== undefined && config.managedModels && !config.managedModels.includes(named)) return Promise.reject(new Error("This model is not assigned to this workspace."));
+      // Its flags follow the binary it starts, as a turn's do.
+      return cliFactsFor(environment()).then(() => inReviewFolder("claude", (cwd) => claudeOneShot(cwd, prompt, signal, onUsage, named)));
     };
-    const claudeOneShot = (cwd: string, prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"]): Promise<string> =>
+    const claudeOneShot = (cwd: string, prompt: string, signal?: AbortSignal, onUsage?: TextGenerationOptions["onUsage"], named?: string): Promise<string> =>
       new Promise((resolve, reject) => {
-        const model = config.managedModels?.[0] ?? reviewModel(models);
+        const model = named ?? config.managedModels?.[0] ?? reviewModel(models);
         const env = environment(model);
         const child = spawnCli(
           config.cli,
           [
-            "-p", "--model", model, "--output-format", onUsage ? "json" : "text", "--tools", "",
+            "-p", ...claudeModelArgs(model, models), "--output-format", onUsage ? "json" : "text", "--tools", "",
             ...(claudeCliSupports(cliVersion, "--strict-mcp-config") ? ["--strict-mcp-config"] : []),
             ...(!inheritsUserConfig(env) && claudeCliSupports(cliVersion, "--setting-sources") ? ["--setting-sources", "project"] : []),
           ],
@@ -2902,7 +3092,15 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       get models() {
         return models;
       },
-      refreshModels,
+      refreshModels: () => refreshModels(),
+      // A company's hosted list is the operator's, not a probe's.
+      ...(config.managed ? {} : {
+        catalogState: (): CatalogState => ({
+          ...(models.source ? { source: models.source } : {}),
+          ...catalogProbe,
+          models: models.options.length,
+        }),
+      }),
       ...(startupModelRefresh ? { startupModelRefresh } : {}),
       snapshot,
       startAuthentication: () => login.start(),
@@ -2919,6 +3117,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           // A guest's turn runs with no command-running tool and no read
           // outside its folder (guestConfined, GUEST_CLAUDE_TOOLS).
           guestTurns: "confined",
+          // Read, Write, Edit and Bash are the CLI's own tools.
+          builtInTools: true,
           agentsMcp: true,
         customMcp: true,
           computerMcp: true,
@@ -2930,6 +3130,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           nativeImageInput: true,
           effortLevels: ["low", "medium", "high", "xhigh", "max"],
           queueing: true,
+          // Any id goes to the CLI as --model: a saved model Claude Code no
+          // longer lists still runs as saved.
+          runsUnlistedModels: true,
           // Only while this CLI can be told to refresh a resumed session's
           // recorded system prompt (--system-prompt-snapshot). Keeping a
           // session across an update from outside it means the harness keeps
@@ -2943,6 +3146,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           // when an old instance was configured with bypassPermissions.
           localComputerMcp: true,
           hooks: true,
+          // generateText runs the model the caller names (K-04).
+          oneShot: "any-model",
         },
         sendTurn,
         steer,
@@ -2973,8 +3178,15 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           return () => listeners.delete(listener);
         },
       },
-      generateText: (prompt, options) => generateReview(prompt, options?.signal, options?.onUsage),
+      generateText: (prompt, options) => generateReview(prompt, options?.signal, options?.onUsage, options?.model),
       reviewPermission: async (prompt, signal) => reviewAnswer(await generateReview(prompt, signal), "Claude"),
+      retireSessions: () => {
+        for (const [key, session] of sessions) {
+          if (session.closing) continue;
+          if (session.turn) session.retireAfterTurn = true;
+          else closeSession(key, "engine changed");
+        }
+      },
       dispose: async () => {
         try {
           await login.dispose();

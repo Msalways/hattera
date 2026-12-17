@@ -13,14 +13,17 @@ afterEach(async () => {
 });
 
 it("only offers built-in official installers on supported systems and never in a sealed fixture", () => {
-  expect(officialEngineFor("cursorAgent", "win32")).toEqual({ vendor: "cursor" });
-  expect(officialEngineFor("hermesAgent", "linux")).toEqual({ vendor: "hermes" });
-  expect(officialEngineFor("fake", "win32")).toBeNull();
-  expect(officialEngineFor("cursorAgent", "freebsd")).toBeNull();
   const old = process.env.OMB_TEST_SEALED_PATH;
-  process.env.OMB_TEST_SEALED_PATH = "1";
-  try { expect(officialEngineFor("cursorAgent")).toBeNull(); }
-  finally {
+  try {
+    // Outside a sealed run (every test run is sealed: testing/setup.ts).
+    delete process.env.OMB_TEST_SEALED_PATH;
+    expect(officialEngineFor("cursorAgent", "win32")).toEqual({ vendor: "cursor" });
+    expect(officialEngineFor("hermesAgent", "linux")).toEqual({ vendor: "hermes" });
+    expect(officialEngineFor("fake", "win32")).toBeNull();
+    expect(officialEngineFor("cursorAgent", "freebsd")).toBeNull();
+    process.env.OMB_TEST_SEALED_PATH = "1";
+    expect(officialEngineFor("cursorAgent")).toBeNull();
+  } finally {
     if (old === undefined) delete process.env.OMB_TEST_SEALED_PATH;
     else process.env.OMB_TEST_SEALED_PATH = old;
   }
@@ -56,6 +59,29 @@ it.each(["cursor", "hermes"] as const)("runs the official %s installer in the se
   const cli = vendor === "cursor" ? "cursor-agent" : "hermes";
   expect(findCliCandidates(cli).some((path) => path.startsWith(officialEngineBinDir(vendor, base)))).toBe(true);
   if (vendor === "hermes") expect(managedHermesHome(base)).not.toBeNull();
+});
+
+it("says how the installed command failed its --version check and what it printed", async () => {
+  const base = mkdtempSync(join(tmpdir(), "hattera-official-broken-"));
+  scratch.push(base);
+  // Windows has no #! scripts: the broken command is a node script behind a
+  // .cmd launcher, which the CLI resolver runs as `node <script>`.
+  const script = process.platform === "win32" ? [
+    '$dir = Join-Path $env:HERMES_HOME "bin"; New-Item -ItemType Directory -Force $dir | Out-Null',
+    'Set-Content -LiteralPath (Join-Path $dir "hermes.js") -Encoding ascii -Value \'process.stderr.write("no module named hermes\\n"); process.exit(3);\'',
+    'Set-Content -LiteralPath (Join-Path $dir "hermes.cmd") -Encoding ascii -Value \'@echo off\', \'node "%~dp0\\hermes.js" %*\'',
+  ].join("\r\n") : [
+    'home="$HERMES_HOME"; dir=""',
+    'while [ $# -gt 0 ]; do case "$1" in --hermes-home) home="$2"; shift 2 ;; --dir) dir="$2"; shift 2 ;; *) shift ;; esac; done',
+    'bin="${dir:-$home/hermes-agent}/.hermes/bin"',
+    'mkdir -p "$bin"; printf "#!/bin/sh\\necho no module named hermes >&2\\nexit 3\\n" > "$bin/hermes"; chmod +x "$bin/hermes"',
+  ].join("\n");
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    const response = new Response(script, { status: 200 });
+    Object.defineProperty(response, "url", { value: url });
+    return response;
+  }));
+  await expect(installOfficialEngine("hermes", base)).rejects.toThrow("hermes installed, but `hermes --version` exited with code 3. It printed: no module named hermes");
 });
 
 it("rejects an installer redirected away from the provider before executing it", async () => {

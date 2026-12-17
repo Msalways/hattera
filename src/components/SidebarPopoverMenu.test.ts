@@ -37,3 +37,15 @@ it("draws an item's attention dot on the item itself, in its tone", () => {
   // the trigger draws only what renderTrigger returns
   expect(html.split('role="menu"')[0]).not.toMatch(/rounded-full bg-(accent|danger)/);
 });
+
+// F7: the trigger button is a plain box around the shape renderTrigger draws
+// (the rounded "You" row, the header's More), so its focus ring was square
+// around a round control. The ring goes on the shape instead.
+it("puts the trigger's focus ring on the shape it draws, so the ring follows its corners", async () => {
+  const html = render([{ key: "plain", label: "Settings", onSelect: () => {} }]);
+  expect(html).toMatch(/<button[^>]*data-shaped-trigger="true"[^>]*aria-haspopup="menu"/);
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
+  expect(css).toMatch(/\[data-shaped-trigger\]:focus-visible \{\s*outline: none;\s*\}/);
+  expect(css).toMatch(/\[data-shaped-trigger\]:focus-visible > :first-child \{\s*outline: 2px solid var\(--color-focus\);/);
+});

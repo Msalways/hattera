@@ -16,6 +16,7 @@ import type { CommandAllowlistCandidate } from "./command-allowlist.ts";
 import type { TurnDigest } from "./digest.ts";
 import type { BotAvatarCrop } from "./bot-avatar.ts";
 import type { MascotBodyId } from "./mascot-bodies.ts";
+import type { WorkMode } from "./shows-in.ts";
 import type { CredentialTargetId } from "./credential-request.ts";
 import type { TeamSetupRequest } from "./team-setup.ts";
 import type { RoutineRequestCardData } from "./routine-request.ts";
@@ -31,7 +32,7 @@ import type { RuntimeEvent } from "./runtime-events.ts";
 import type { Notification } from "./notification.ts";
 import type { ToolEvent } from "./tool-events.ts";
 import type { Presence } from "./api/presence.ts";
-import type { RunStatusView } from "./routing.ts";
+import type { RunStatusView, RunWaitKindView } from "./routing.ts";
 import type { Routine, RoutineRun } from "./routines.ts";
 import type { WebhookAttempt, WebhookTrigger } from "./webhooks.ts";
 import type { ConfigStatus } from "./api/config.ts";
@@ -364,6 +365,9 @@ export interface WireBot {
   hidden?: boolean;
   /** Optional labeled divider used to organize this bot in the sidebar. */
   section?: string;
+  /** SV-10: the one side of the Personal / Code switch this bot shows on.
+   * Absent means both (shared/shows-in.ts). */
+  showsIn?: WorkMode;
   /** the one message pinned to the top of this bot's active thread */
   pinnedMessageId?: string;
   /** The coordinator for this bot's sidebar section. */
@@ -452,7 +456,11 @@ export type CardAnswerer = (
 export interface WireMessage {
   /** Verified group replication; conveys no execution or person authority. */
   shared?: { groupId: string; eventId: string; origin: string; messageId: string; remote: boolean; author: string };
-  roomRequest?: { id: string; phase: "request" | "result" };
+  /** A room handoff (coordinate_bots). On the request line: `botIds`, the
+   * bots it asked. On a result line: `requestId`, the request line it
+   * answers, and `status`, how that bot's part ended. Lines from before
+   * these fields carry only id and phase. */
+  roomRequest?: { id: string; phase: "request" | "result"; botIds?: string[]; requestId?: string; status?: "completed" | "failed" | "cancelled" };
   id: string;
   role: "bot" | "user";
   kind: "text" | "options" | "activity" | "screen" | "connector" | "secret" | "routine.run" | "goal.run" | "digest" | "compaction";
@@ -463,8 +471,19 @@ export interface WireMessage {
     firstKeptId: string;
     foldedThroughId: string;
     tokensBefore: number;
+    /** An estimate of what the context holds after the fold: the reading
+     * before, less the folded messages, plus the summary (SV-07). Absent on
+     * records written before it existed. */
+    tokensAfter?: number;
+    /** The model's window when the fold was made, when known, so the line
+     * can say "62% to 18%". */
+    window?: number;
     by: "person" | "harness";
   };
+  /** The first line of a fresh thread (SV-07): `text` is a short summary of
+   * the conversation it continues, which the bot reads as history, and this
+   * names that conversation so the line links back. */
+  carriedFrom?: { botId: string; threadId: string; title: string };
   /** Durable provider output stored by the harness; renderers receive only
    * the allowlisted /api/attachments URL. `file` entries are documents, audio
    * and video a bot attached with attach_file; they are opened through the
@@ -585,10 +604,11 @@ export interface WireMessage {
   /** A published Data result, linked to its bot's main viewer. */
   dataResult?: { botId: string; cardId: string; title: string; kind: "table" | "chart" | "text"; sql?: string };
   /** user messages: the Data result the person was viewing when they sent
-   * this (shared/data-context.ts). Its own field, so `text` stays exactly
-   * what they typed; the server puts the hint in front of the text it
-   * sends the model for this turn and for every retry of it. */
-  dataContext?: { cardId: string; draftSql?: string };
+   * this, or the file open in Changes (shared/data-context.ts). Its own
+   * field, so `text` stays exactly what they typed; the server puts the hint
+   * in front of the text it sends the model for this turn and for every
+   * retry of it. */
+  dataContext?: { cardId: string; draftSql?: string } | { file: { path: string; line?: number } };
   /** user messages waiting in the steer-queue while the bot is mid-turn. */
   queued?: boolean;
   /** steer-queue entry this drained user line came from. */
@@ -807,6 +827,9 @@ export interface WireGroup {
   pinnedMessageId?: string;
   /** sidebar section heading this room is filed under. */
   section?: string;
+  /** SV-10: the one side of the Personal / Code switch this room shows on.
+   * Absent means both (shared/shows-in.ts). */
+  showsIn?: WorkMode;
   /** New user-created rooms start with setup pending. */
   setupCompletedAt?: number | null;
   setupSkippedAt?: number | null;
@@ -885,9 +908,9 @@ export interface BotAssignedSkillsWire {
 // ── v2 live frames (UI-06) ─────────────────────────────────────────────
 // Each says what changed in one resource. Presence and tool events carry the
 // new record; the others name what changed, and the client asks for that
-// resource again. Emitters: presence and tool events now (SV-02, SV-03);
-// turn changes with SV-04; needs-you with UI-07; runs after phase 2 (P2-07,
-// P2-11); threads, cards and health with the views that read them.
+// resource again. Emitters: presence and tool events (SV-02, SV-03), turn
+// changes (SV-04), needs-you (UI-07), runs (UI-06, on P2-07 and P2-11);
+// threads, cards and health with the views that read them.
 
 /** One file a turn changed, and whether Undo can restore it (SV-04). Paths
  * are relative to the folder the turn worked in. */
@@ -909,8 +932,12 @@ export type V2Frame =
   | { kind: "presence.changed"; presence: Presence }
   | { kind: "tool.event"; botId: string; threadId: string; event: ToolEvent }
   | { kind: "turn.changes"; threadId: string; turnId: string; files: TurnFileChange[] }
-  | { kind: "needs_you.changed"; itemId: string; botId: string; threadId?: string; open: boolean }
-  | { kind: "run.changed"; runId: string; threadId?: string; status: RunStatusView }
+  /** No `botId` for a setup item (an engine or a model): owner-only. */
+  | { kind: "needs_you.changed"; itemId: string; botId?: string; threadId?: string; open: boolean }
+  /** A run was created, changed status (with what it waits on), recorded
+   * its worker's result or the model it ran on; sent once the write is on
+   * disk, in order. The runs list asks again. */
+  | { kind: "run.changed"; runId: string; threadId?: string; botId?: string; status: RunStatusView; waitKind?: RunWaitKindView; resultReady: boolean }
   | { kind: "thread.changed"; threadId: string; botId?: string; roomId?: string }
   | { kind: "card.changed"; threadId: string; messageId: string; open: boolean }
   /** Owner-only: never sent to a teammate's stream. */

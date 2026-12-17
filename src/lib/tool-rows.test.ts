@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "@/state/store";
-import { digestsCoveredByHeader, segmentToolRun, shownDurationMs, toolCountsByTurn, toolDiff, toolKind, toolStatus, toolTarget, toolTurnStates } from "./tool-rows";
+import { digestsCoveredByHeader, segmentToolRun, shownDurationMs, toolCountsByTurn, toolDiff, toolEditDiff, toolKind, toolStatus, toolTarget, toolTurns, toolTurnStates } from "./tool-rows";
 
 const tool = (id: string, name: string, ok?: boolean): Message => ({ id, role: "bot", kind: "activity", at: 1, tool: { name, ok } });
 const user = (id: string): Message => ({ id, role: "user", kind: "text", text: "hi", at: 1 });
@@ -31,6 +31,15 @@ describe("tool rows", () => {
     expect(toolDiff({ name: "Edit", output: "ok" })).toBeNull();
     expect(toolDiff({ name: "Edit", output: "@@ -1 +1 @@\n-a\n+b" })).toEqual(["@@ -1 +1 @@", "-a", "+b"]);
   });
+  it("reads an edit's diff from its recorded diff, else from the before and after text of its input", () => {
+    expect(toolEditDiff({ name: "Edit", output: "@@ -1 +1 @@\n-a\n+b" })).toEqual({ lines: ["@@ -1 +1 @@", "-a", "+b"], added: 1, removed: 1 });
+    expect(toolEditDiff({ name: "Edit", input: JSON.stringify({ file_path: "a", old_string: "a\nb", new_string: "a\nc" }) }))
+      .toEqual({ lines: [" a", "-b", "+c"], added: 1, removed: 1 });
+    expect(toolEditDiff({ name: "MultiEdit", input: JSON.stringify({ file_path: "a", edits: [{ old_string: "x", new_string: "y" }, { old_string: "p", new_string: "q" }] }) })?.lines)
+      .toEqual(["-x", "+y", "@@", "-p", "+q"]);
+    expect(toolEditDiff({ name: "Edit", input: '{"file_path":"a","old_string":"x"' })).toBeNull();
+    expect(toolEditDiff({ name: "Edit", input: JSON.stringify({ file_path: "a", old_string: "same", new_string: "same" }) })).toBeNull();
+  });
   it("groups only adjacent successful reads and keeps order", () => {
     const segs = segmentToolRun([tool("1", "Read", true), tool("2", "Read", true), tool("3", "Edit", true), tool("4", "Read", true), tool("5", "Read", false), tool("6", "Read", true), tool("7", "Read", true)], false);
     expect(segs.map((s) => s.kind === "group" ? `g:${s.messages.map((m) => m.id).join("")}` : `r:${s.message.id}`)).toEqual(["g:12", "r:3", "r:4", "r:5", "g:67"]);
@@ -42,6 +51,14 @@ describe("tool rows", () => {
   it("counts tools per turn and anchors the count on the turn's first row, not its first tool", () => {
     const counts = toolCountsByTurn([user("u1"), text("t0"), tool("a", "Read", true), text("t"), tool("b", "Bash", true), user("u2"), text("x"), user("u3"), tool("c", "Bash", true)]);
     expect([...counts]).toEqual([["t0", 2], ["c", 1]]);
+  });
+});
+
+describe("toolTurns", () => {
+  it("counts each turn's failed steps and maps every row of a tool turn to its head", () => {
+    const { steps, headOf } = toolTurns([user("u1"), text("t0"), tool("a", "Read", true), tool("b", "Grep", false), user("u2"), text("x")]);
+    expect([...steps]).toEqual([["t0", { count: 2, failed: 1 }]]);
+    expect([...headOf]).toEqual([["t0", "t0"], ["a", "t0"], ["b", "t0"]]);
   });
 });
 

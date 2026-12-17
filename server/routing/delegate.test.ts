@@ -29,7 +29,7 @@ function stores(signedOut: string[] = []) {
 
 const entry = (instanceId: string, model: string, overrides: Partial<PoolEntry> = {}): PoolEntry => ({
   instanceId, model, variant: "", vendor: null, vendorSource: "engine", tier: "standard", tierSource: "suggested", tierBasis: "no_price", check: true,
-  status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, ...overrides,
+  status: "in_pool", place: "host", addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
 });
 const pool = (entries: PoolEntry[]): PoolResponse => ({ version: 1, tiers: ["economy", "standard", "premium"], entries });
 const facts = () => ({ effortLevels: ["low", "high"], variants: ["fast"] });
@@ -54,6 +54,14 @@ describe("delegate input (P1-08)", () => {
     expect(parseDelegateRequest({ title: "T", role: "builder", brief: { goal: "g", doneCheck: "d" }, complexity: "extreme" }))
       .toEqual({ ok: false, error: "complexity is low, medium or high" });
     expect(parseDelegateRequest({ title: "T", brief: { goal: "g", doneCheck: "d" }, selection: { model: "m" } })).toMatchObject({ ok: false });
+  });
+
+  it("takes the brief's facts by id only, and one project id (knowledge K-12)", () => {
+    expect(parseDelegateRequest({ title: "T", role: "builder", project: "harbor", brief: { goal: "g", doneCheck: "d", facts: ["f:12", "f3", "f:12"] } }))
+      .toEqual({ ok: true, value: { title: "T", role: "builder", project: "harbor", brief: { goal: "g", doneCheck: "d", facts: ["f:12", "f3"] } } });
+    expect(parseDelegateRequest({ title: "T", brief: { goal: "g", doneCheck: "d", facts: ["The owner's accountant is Sam."] } }))
+      .toEqual({ ok: false, error: "brief.facts names facts by id only, such as f:12 or f3" });
+    expect(parseDelegateRequest({ title: "T", project: "personal:*", brief: { goal: "g", doneCheck: "d" } })).toMatchObject({ ok: false });
   });
 
   it("names a bot, or a role for Hattera to pick a bot for (P1-15)", () => {
@@ -87,9 +95,9 @@ describe("selection against the pool (P1-08)", () => {
   });
 
   it("refuses a model that needs a key or sign-in its engine does not have (S1 routing)", () => {
-    const checked = checkSelection({ instanceId: "engine-a", model: "keyed" }, undefined, pool([...entries, entry("engine-a", "keyed", { auth: "missing" })]), facts);
+    const checked = checkSelection({ instanceId: "engine-a", model: "keyed" }, undefined, pool([...entries, entry("engine-a", "keyed", { auth: { value: "missing", source: "observed" } })]), facts);
     expect(checked).toMatchObject({ ok: false, error: expect.stringContaining("needs a key or sign-in") });
-    expect(checkSelection({ instanceId: "engine-a", model: "keyed" }, undefined, pool([...entries, entry("engine-a", "keyed", { auth: "present" })]), facts).ok).toBe(true);
+    expect(checkSelection({ instanceId: "engine-a", model: "keyed" }, undefined, pool([...entries, entry("engine-a", "keyed", { auth: { value: "present", source: "probed" } })]), facts).ok).toBe(true);
   });
 
   it("refuses an effort or variant the engine lacks", () => {
@@ -105,15 +113,15 @@ describe("routing a delegated run (P1-14)", () => {
   ];
   const capability = (instanceId: string): EngineCapability => ({
     instanceId, driverKind: "d", vendors: null, needsLogin: "none", state: "ready", reason: null, sessionModelSwitch: null, effortLevels: null, variants: null,
-    toolScopeSupport: "native-and-mcp", approvalModes: null, perCallEnforcement: true, images: true, contextWindow: null, agentsMcp: true, place: "host", provenance: {},
+    toolScopeSupport: "native-and-mcp", approvalModes: null, perCallEnforcement: true, images: true, contextWindow: null, agentsMcp: true, oneShot: null, place: "host", provenance: {},
   });
   const world: RouterWorld = {
     pool: pool(entries), engines: ["engine-a", "engine-b", "engine-c"].map(capability),
-    models: (key) => ({ price: key.instanceId === "engine-c" ? { basis: "free" } : { basis: "subscription" }, contextWindow: null, verified: false }),
+    models: (key) => ({ price: key.instanceId === "engine-c" ? { basis: "free", source: "provider-listed" } : { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false }),
     quota: UNKNOWN_HEADROOM, now: 1,
   };
   const policy = (roleId: string, bots: string[] = []): RolePolicy => ({
-    roleId, defaultTier: "standard", writerClass: "none", allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {}, bots,
+    roleId, defaultTier: "standard", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {}, bots,
     botsSource: bots.length ? "owner" : "none", source: "seed", updatedAt: 1,
   });
   const roles = [policy("builder", ["worker"]), policy("mechanical")];
@@ -194,6 +202,11 @@ describe("results (P1-08)", () => {
   it("tells the worker to submit only when its engine can mount the tool", () => {
     expect(briefText(request(), "RUN", true)).toContain("call submit_result");
     expect(briefText(request(), "RUN", false)).not.toContain("submit_result");
+    // K-12: the run's knowledge section sits after the brief, before how to report.
+    const withKnowledge = briefText(request(), "RUN", true, "Knowledge for this run (...):\n[f:1] fact");
+    expect(withKnowledge.indexOf("Knowledge for this run")).toBeGreaterThan(withKnowledge.indexOf("Done when: tests pass"));
+    expect(withKnowledge.indexOf("Knowledge for this run")).toBeLessThan(withKnowledge.indexOf("call submit_result"));
+    expect(briefText(request(), "RUN", true, "")).toBe(briefText(request(), "RUN", true));
   });
 });
 
@@ -202,7 +215,7 @@ describe("a delegated run's lifecycle (P1-08)", () => {
 
   it("queued at delegate, running at dispatch, succeeded with the submitted result and figures", () => {
     const { runs, delegations } = stores();
-    const run = delegations.open({ botId: "worker", threadId: "t1", requested, reason: "small slice" });
+    const run = delegations.open({ botId: "worker", audience: ["owner"], threadId: "t1", requested, reason: "small slice" });
     expect(run).toMatchObject({ status: "queued", kind: "delegation", selectionSource: "lead", threadId: "t1", sessionKey: "t1" });
     expect(runs.transitions(run.id)[0]).toMatchObject({ toStatus: "queued", reason: "small slice" });
     expect(delegations.submit("t1", "worker", unstructuredResult("early"))).toMatchObject({ ok: false });
@@ -222,7 +235,7 @@ describe("a delegated run's lifecycle (P1-08)", () => {
 
   it("fails with class auth when its engine is signed out, whatever the words", () => {
     const { runs, delegations } = stores(["engine-a"]);
-    const run = delegations.open({ botId: "worker", threadId: "t1", requested });
+    const run = delegations.open({ botId: "worker", audience: ["owner"], threadId: "t1", requested });
     delegations.starting("t1");
     const settled = delegations.settle("t1", { ok: false, reply: "", failure: "Delegated turn did not finish" });
     expect(settled).toMatchObject({ ok: false });
@@ -232,13 +245,13 @@ describe("a delegated run's lifecycle (P1-08)", () => {
 
   it("a worker that reports failed fails its run; a handoff that never ran cancels it", () => {
     const { runs, delegations } = stores();
-    const failing = delegations.open({ botId: "worker", threadId: "t1", requested });
+    const failing = delegations.open({ botId: "worker", audience: ["owner"], threadId: "t1", requested });
     delegations.starting("t1");
     delegations.submit("t1", "worker", { status: "failed", summary: "could not", artifacts: [], openQuestions: [], proposedSplit: [] });
     delegations.settle("t1", { ok: true, reply: "", failure: "" });
     expect(runs.get(failing.id)).toMatchObject({ status: "failed", failureClass: "worker_reported" });
 
-    const dropped = delegations.open({ botId: "worker", threadId: "t2", requested });
+    const dropped = delegations.open({ botId: "worker", audience: ["owner"], threadId: "t2", requested });
     delegations.bindHandoff(dropped.id, "handoff-1");
     expect(delegations.handoffEnded("handoff-1", "dropped", "the delegating turn did not finish")).toMatchObject({ status: "cancelled" });
     expect(delegations.handoffEnded("handoff-1", "dropped", undefined)).toBeNull();
@@ -246,7 +259,7 @@ describe("a delegated run's lifecycle (P1-08)", () => {
 
   it("writes a short lead report", () => {
     const { delegations } = stores();
-    const run = delegations.open({ botId: "worker", threadId: "t1", requested });
+    const run = delegations.open({ botId: "worker", audience: ["owner"], threadId: "t1", requested });
     const report = leadReport(run, { result: unstructuredResult("y".repeat(5000)) }, { tokens: null, durationMs: null });
     expect(report.length).toBeLessThan(2000);
     expect(report).toContain("status: unstructured");

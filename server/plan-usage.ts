@@ -10,7 +10,7 @@ import {
   asRecord,
   couldNotReach,
   errorRow,
-  signInAgain,
+  signInRow,
   type AllowanceCapability,
   type AllowanceRegistry,
   type CredentialReader,
@@ -176,9 +176,9 @@ async function fetchProvider(
   try {
     credential = await deps.credentials.read(account);
   } catch {
-    return errorRow(account, signInAgain(product));
+    return signInRow(account, product);
   }
-  if (credential.expired || !credential.token) return errorRow(account, signInAgain(product));
+  if (credential.expired || !credential.token) return signInRow(account, product);
   try {
     return await capability.fetchUsage(account, credential, deps);
   } catch {

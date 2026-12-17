@@ -39,7 +39,9 @@ createServer((req, res) => {
   forward(req, res, "127.0.0.1", 8799);
 }).listen(8080, "0.0.0.0");
 const environment = { ...process.env, HOME: "/data", OMB_DATA_DIR: home, OMB_PORT: "8799", OMB_WEBHOOK_PORT: "8800",
-  OMB_STATIC_DIR: "/app/dist", OMB_NETWORK_HELPER: "/fixture/peer", OMB_TAILSCALE_ENABLED: "1" };
+  OMB_STATIC_DIR: "/app/dist", OMB_NETWORK_HELPER: "/fixture/peer", OMB_TAILSCALE_ENABLED: "1",
+  // A demo fixture never reaches models.dev: the bundled catalog is enough.
+  OMB_DISABLE_MODEL_CATALOG_FETCH: "1" };
 // Exercise the real launcher; it must establish CLI mode itself.
 for (const key of ["OMB_LOCAL_CLI", "OMB_LOOPBACK_TRUST", "OMB_PERSISTENT_WEB"]) delete environment[key];
 const args = ["/app/dist-server/hattera.js", "web", "--cli-only", "--json", "--data-dir", home, "--port", "8799"];

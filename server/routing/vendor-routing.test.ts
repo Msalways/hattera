@@ -21,7 +21,7 @@ afterEach(() => {
   for (const hdb of opened.splice(0)) hdb.close();
 });
 
-const metered = (cost: number): ModelPrice => ({ basis: "metered", usdPerMTok: { input: cost, output: cost } });
+const metered = (cost: number): ModelPrice => ({ basis: "metered", usdPerMTok: { input: cost, output: cost }, source: "provider-listed" });
 
 /** One engine per account; `vendor` is what its catalog reports, if anything. */
 function engine(instanceId: string, model: string, cost: number, vendor?: string): SelectableInstance {
@@ -63,7 +63,7 @@ function worldOf(pool: PoolStore, engines: SelectableInstance[]): RouterWorld {
 }
 
 const role = (roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy => ({
-  roleId, defaultTier: "standard", writerClass: "none", allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {},
+  roleId, defaultTier: "standard", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {},
   bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...overrides,
 });
 

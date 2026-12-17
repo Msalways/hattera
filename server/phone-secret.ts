@@ -8,7 +8,12 @@ import {
 } from "@hpke/core";
 
 export const PHONE_SECRET_PROTOCOL_VERSION = 1 as const;
-export const PHONE_SECRET_INFO = "Hattera phone credential v1";
+// The HPKE info string is a wire contract shared with the phone app's
+// CryptoKit code, like the "openmausbot-phone-credential-v1" AAD prefix and
+// the "openmausbot:phone-secret-*" message types. It is not a display name:
+// changing it makes every envelope the shipped phone app seals fail to open.
+// The CryptoKit test vector in phone-secret.test.ts pins it.
+export const PHONE_SECRET_INFO = "OpenMausBot phone credential v1";
 export const PHONE_SECRET_MAX_BYTES = 4_096;
 
 const BASE64URL = /^[A-Za-z0-9_-]+$/;

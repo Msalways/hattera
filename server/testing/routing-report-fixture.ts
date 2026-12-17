@@ -18,6 +18,7 @@ import type { Candidate, RouteDecisionDraft } from "../routing/router.ts";
 import { createRunStore, type Run, type SelectionSource } from "../routing/runs.ts";
 import { createRoomThreads } from "../routing/room-threads.ts";
 import type { ReportRoomTurns, RoomThreadKind, RoutingReportResponse } from "../../shared/routing.ts";
+import { emptyDurability } from "./durability-report-fixture.ts";
 
 export const TIERS = ["low", "mid", "top"];
 const POOL = {
@@ -210,7 +211,7 @@ export function buildReportFixture(dataDir: string): ReportFixture {
           requestedBy: { kind: "lead", botId: LEAD_BOT },
           profile: {},
           constraints: {},
-          policy: { roleId: spec.role, defaultTier: "mid", writerClass: "none", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, source: "seed", updatedAt: 1 },
+          policy: { roleId: spec.role, defaultTier: "mid", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, source: "seed", updatedAt: 1 },
           poolVersion: 1,
           quotaSnapshotAt: null,
           candidates: spec.decision.override ? [candidate(spec.decision.top, 1), candidate(spec.key, 2)] : [candidate(spec.key, 1)],
@@ -360,6 +361,8 @@ export function expectedReport({ ids, decisionIds }: Pick<ReportFixture, "ids" |
     ],
     // Every room turn is after the window.
     roomTurns: emptyRoomTurns(),
+    // No phase 2 record: the fixture predates P2-25.
+    durability: emptyDurability(),
     workerSuccess: {
       // 26 briefs; R21 and R22 have not ended; done first: R01 R02 R06 R09
       // R10 R11 R12 R15 R16 R17 R23 R25 R26 R27 R30.

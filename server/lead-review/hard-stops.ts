@@ -20,6 +20,7 @@
 // is a hard stop here.
 import { isOutboundTool } from "../../shared/outbound.ts";
 import type { HardStopClass } from "../../shared/lead-review.ts";
+import { DESTRUCTIVE_SHELL, SHELL_TOOLS } from "../../shared/destructive-command.ts";
 
 export interface ReviewableRequest {
   tool: string;
@@ -49,7 +50,6 @@ function tokens(name: string): string[] {
   return name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
 }
 
-const SHELL_TOOLS = new Set(["bash", "shell", "exec_command", "execute", "run_shell_command", "local_shell", "terminal", "run_terminal_cmd", "command"]);
 const EDIT_TOOLS = new Set(["edit", "write", "multiedit", "notebookedit", "apply_patch", "edit_file", "write_file", "create_file", "replace", "str_replace_editor"]);
 const READ_TOOLS = new Set(["read", "glob", "grep", "ls", "view", "read_file", "list_directory", "list_files", "search", "search_files", "find_files", "todowrite", "todoread"]);
 const WEB_TOOLS = new Set(["webfetch", "web_fetch", "fetch", "websearch", "web_search", "web-search", "search_web"]);
@@ -93,19 +93,6 @@ const OPAQUE_SHELL: RegExp[] = [
   /\bxargs\b/,
 ];
 
-const DESTRUCTIVE_SHELL: RegExp[] = [
-  /(?:^|[;&|(]\s*|\b(?:sudo|xargs|exec)\s+)(?:rm|rmdir|unlink|shred|srm|trash)\b/,
-  /\bfind\b[^;&|]*\s-(?:delete|exec\s+rm|execdir\s+rm)\b/,
-  /\bgit\s+(?:rm\b|reset\s+--hard|clean\b|checkout\s+(?:--|\.)|restore\b|stash\s+(?:drop|clear)|filter-(?:branch|repo)|update-ref\s+-d|reflog\s+expire|gc\s+--prune|rebase\b|branch\s+(?:\S+\s+)*(?:-[dD]\b|--delete\b)|tag\s+(?:-d|--delete)\b)/,
-  /\bgit\s+push\b[^;&|]*(?:\s--force\b|\s-f\b|\s--force-with-lease\b|\s--delete\b|\s-d\b|\s\+\S|\s:\S|--mirror\b|--prune\b)/,
-  /\b(?:drop\s+(?:table|database|schema|index|view|collection|user)|truncate\s+table|delete\s+from|dropdatabase|flushall|flushdb)\b/i,
-  /\b(?:dropdb|dropuser)\b/,
-  /(?:^|[;&|]\s*)(?:dd|mkfs\S*|fdisk|diskutil\s+(?:erase|zero|reformat|partition)|truncate)\b/,
-  /\bdocker\s+(?:rm|rmi|kill|system\s+prune|volume\s+(?:rm|prune)|image\s+prune|container\s+prune|network\s+rm|compose\s+down\s+-v)\b/,
-  /\b(?:kubectl\s+delete|terraform\s+(?:destroy|apply)|helm\s+(?:uninstall|delete)|npm\s+unpublish|gh\s+repo\s+delete|pulumi\s+destroy)\b/,
-  /\bmv\b[^;&|]*\s\/dev\/null\b|>\s*\/dev\/(?:sd|disk|nvme)/,
-  /\b(?:pkill|killall)\b|(?:^|[;&|]\s*)kill\s+-9\b/,
-];
 
 const OUTBOUND_SHELL: RegExp[] = [
   /\bgit\s+(?:push|send-email|request-pull)\b/,
@@ -144,7 +131,7 @@ const ABOVE_LEVEL_TEXT: RegExp[] = [
   /\bdangerouslyDisableSandbox\b|\bbypassPermissions\b|--dangerously-skip-permissions\b|--yolo\b|approval[_-]?mode/i,
 ];
 
-const firstMatch = (patterns: RegExp[], text: string): RegExp | undefined => patterns.find((pattern) => pattern.test(text));
+const firstMatch = (patterns: readonly RegExp[], text: string): RegExp | undefined => patterns.find((pattern) => pattern.test(text));
 
 /** A shell command, read for every class. */
 function classifyShell(command: string): HardStop | null {

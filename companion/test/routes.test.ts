@@ -355,3 +355,62 @@ describe("browser control", () => {
     expect(isBrowserControlAccess("GET", "/api/bots/b1/browser/live/extra")).toBe(false);
   });
 });
+
+describe("phone access (UI-08)", () => {
+  it("reads Needs you and marks items seen, for later or new again", () => {
+    expect(allowed("GET", "/api/needs-you")).toBe(true);
+    expect(allowed("PUT", "/api/needs-you/read")).toBe(true);
+    // only those two verbs: nothing else under needs-you
+    expect(allowed("POST", "/api/needs-you/read")).toBe(false);
+    expect(allowed("DELETE", "/api/needs-you")).toBe(false);
+    expect(allowed("GET", "/api/needs-you/read/extra")).toBe(false);
+  });
+
+  it("approves or denies with the transcript's own verbs", () => {
+    for (const [method, path] of [
+      ["POST", "/api/bots/b1/respond"],
+      ["POST", "/api/threads/t1/respond"],
+      ["PATCH", "/api/bots/b1/cards/m1"],
+      ["POST", "/api/bots/b1/always-allow"],
+    ] as const) expect(allowed(method, path), `${method} ${path}`).toBe(true);
+  });
+
+  it("reads the panel's Details, Library and Changes stat, read only", () => {
+    expect(allowed("GET", "/api/presence")).toBe(true);
+    expect(allowed("GET", "/api/bots/b1/overview")).toBe(true);
+    expect(allowed("GET", "/api/threads/t1/library")).toBe(true);
+    expect(allowed("GET", "/api/threads/t1/changes/stat")).toBe(true);
+    expect(allowed("POST", "/api/presence")).toBe(false);
+    expect(allowed("POST", "/api/threads/t1/changes/stat")).toBe(false);
+  });
+
+  it("keeps the Changes list, a diff and Undo on the computer, and says so", () => {
+    const why = "changes are reviewed and undone on your computer; the phone shows how much changed";
+    expect(ask("GET", "/api/threads/t1/changes")).toEqual({ status: 403, error: why });
+    expect(ask("GET", "/api/threads/t1/changes/turn1/diff")).toEqual({ status: 403, error: why });
+    expect(ask("POST", "/api/threads/t1/changes/turn1/undo")).toEqual({ status: 403, error: why });
+    // the stat's own path cannot be bent into another one
+    expect(allowed("GET", "/api/threads/t1/changes/stat/../turn1/diff")).toBe(false);
+  });
+
+  it("reaches no terminal route: no ticket, no socket, no input", () => {
+    const why = "the terminal is used on your computer; the phone shows what bots ran, read only";
+    for (const [method, path] of [
+      ["POST", "/api/threads/t1/terminal/ticket"],
+      ["GET", "/api/terminal/socket"],
+      ["POST", "/api/terminal/input"],
+      ["GET", "/api/terminal"],
+      ["POST", "/api/threads/t1/terminal"],
+    ] as const) expect(ask(method, path), `${method} ${path}`).toEqual({ status: 403, error: why });
+  });
+
+  it("refuses all of it to a device that is not paired", () => {
+    for (const [method, path] of [
+      ["GET", "/api/needs-you"],
+      ["PUT", "/api/needs-you/read"],
+      ["GET", "/api/presence"],
+      ["GET", "/api/threads/t1/library"],
+      ["GET", "/api/threads/t1/changes/stat"],
+    ] as const) expect(ask(method, path, false)?.status, `${method} ${path}`).toBe(401);
+  });
+});

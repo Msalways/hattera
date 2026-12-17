@@ -96,8 +96,42 @@ export function getDraft(store: Store, id: string): string {
 }
 
 export function setDraft(store: Store, id: string, text: string): void {
+  const before = hasDraft(store, id);
   memoryFor(store, textDraftsByStore, fallbackTextDrafts).set(id, text);
   if (store) saveDraftLater(store, id);
+  if (hasDraft(store, id) !== before) notifyDraftPresence(id);
+}
+
+// Whether a conversation holds unsent words or files, for the sidebar's
+// Draft mark (C8). Listeners hear only when that flips, not per keystroke.
+const presenceListeners = new Map<string, Set<() => void>>();
+function notifyDraftPresence(id: string): void {
+  for (const listener of presenceListeners.get(id) ?? []) listener();
+}
+
+/** Unsent text (not only spaces) or a file waits in this conversation. */
+export function hasDraft(store: Store, id: string): boolean {
+  return getDraft(store, id).trim() !== "" || getDraftAttachments(store, id).length > 0;
+}
+
+/** The draft's words on one line, for a preview; "" when only files wait. */
+export function draftPreview(id: string): string {
+  return getDraft(getStore(), id).replace(/\s+/g, " ").trim();
+}
+
+/** hasDraft, kept current. */
+export function useHasDraft(id: string): boolean {
+  const subscribe = useCallback((listener: () => void) => {
+    const set = presenceListeners.get(id) ?? new Set();
+    set.add(listener);
+    presenceListeners.set(id, set);
+    return () => {
+      set.delete(listener);
+      if (!set.size) presenceListeners.delete(id);
+    };
+  }, [id]);
+  const snapshot = useCallback(() => hasDraft(getStore(), id), [id]);
+  return useSyncExternalStore(subscribe, snapshot, () => false);
 }
 
 // Every keystroke changes the draft, but storage holds all drafts as one JSON
@@ -174,7 +208,9 @@ export function getDraftAttachments(store: Store, id: string): Attachment[] {
 }
 
 export function setDraftAttachments(store: Store, id: string, attachments: Attachment[]): void {
+  const before = hasDraft(store, id);
   memoryFor(store, attachmentDraftsByStore, fallbackAttachmentDrafts).set(id, [...attachments]);
+  if (hasDraft(store, id) !== before) notifyDraftPresence(id);
   const drafts = read(store, ATTACHMENTS_KEY);
   // Blob URLs exist only for this document, and an in-flight image has no
   // durable path yet. Keep both in memory for task switching, but persist

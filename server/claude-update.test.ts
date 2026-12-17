@@ -5,7 +5,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { CLAUDE_CODE_PACKAGE, isAppInstalledClaude, updateClaudeCli, type AppCopy } from "./claude-update.ts";
+import { CLAUDE_CODE_PACKAGE, updateClaudeCli, type AppCopy } from "./claude-update.ts";
+import { runsAppCopy } from "./engine-copies.ts";
 import { ClaudeDriver } from "./drivers/claude.ts";
 import { npmPackageOf } from "./engine-install.ts";
 import { registerPathDir, resetPathCacheForTests } from "./env-path.ts";
@@ -87,8 +88,8 @@ describe("updateClaudeCli", () => {
   });
 });
 
-describe("isAppInstalledClaude", () => {
-  it("is true only when the claude a turn runs is the one in the app's engines folder", () => {
+describe("runsAppCopy", () => {
+  it("is true only when the claude a turn runs is the one in the app's tools folder", () => {
     const root = mkdtempSync(join(tmpdir(), "omb-claude-update-"));
     try {
       const engines = join(root, "tools", "npm", "bin");
@@ -99,13 +100,13 @@ describe("isAppInstalledClaude", () => {
       const name = process.platform === "win32" ? "claude.cmd" : "claude";
       writeFileSync(join(engines, name), process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n", { mode: 0o755 });
       resetPathCacheForTests();
-      registerPathDir(engines);
+      registerPathDir(engines, "ahead");
 
-      expect(isAppInstalledClaude("claude", engines)).toBe(true);
-      // Another engines folder, a configured path, or a wrapper is not the app's copy.
-      expect(isAppInstalledClaude("claude", other)).toBe(false);
-      expect(isAppInstalledClaude("/opt/homebrew/bin/claude", engines)).toBe(false);
-      expect(isAppInstalledClaude("/usr/local/bin/ag claude agp", engines)).toBe(false);
+      expect(runsAppCopy("claude", root)).toBe(true);
+      // Another data folder, a configured path, or a wrapper is not the app's copy.
+      expect(runsAppCopy("claude", other)).toBe(false);
+      expect(runsAppCopy("/opt/homebrew/bin/claude", root)).toBe(false);
+      expect(runsAppCopy("/usr/local/bin/ag claude agp", root)).toBe(false);
     } finally {
       resetPathCacheForTests();
       rmSync(root, { recursive: true, force: true });

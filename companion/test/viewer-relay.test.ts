@@ -226,3 +226,18 @@ describe("VPS companion viewer relay", () => {
     expect(response).not.toContain("101 Switching Protocols");
   });
 });
+
+describe("no terminal through the companion (UI-08)", () => {
+  it("answers a WebSocket upgrade to the terminal with a refusal, never a shell", () => {
+    const relay = new CompanionViewerRelay();
+    for (const device of [null, { id: "device-1", cloudDesktopAccess: false }, { id: "device-1", cloudDesktopAccess: true }]) {
+      let written = "";
+      const socket = { destroyed: false, end: (data: string) => { written = data; } } as unknown as Duplex;
+      const req = { method: "GET", url: "/api/terminal/socket?ticket=abc", headers: { upgrade: "websocket", connection: "Upgrade" } };
+      relay.handleUpgrade(req as never, socket, Buffer.alloc(0), device);
+      // every device, even one trusted with a cloud desktop, is refused
+      expect(written).toMatch(/^HTTP\/1\.1 (401|403|404) /);
+      expect(written).not.toContain("101");
+    }
+  });
+});

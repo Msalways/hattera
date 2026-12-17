@@ -6,9 +6,11 @@ import {
   takeBrowserSignInFromLocation, takePairingCodeFromLocation, takeInvitedEmailFromLocation,
 } from "./lib/session";
 import { bootstrapBrand } from "./lib/brand";
-import { applySkin, readSkin } from "./lib/skins";
+import { applySkinChoice, followSystemScheme, readSkinChoice } from "./lib/skins";
 import { applyFont, readFont } from "./lib/fonts";
+import { trackKeyboardInset } from "./lib/keyboard-inset";
 import { settleAdvancedModeDefault } from "./lib/interface-mode";
+import { settleWorkModeDefault } from "./lib/work-mode";
 import { BrowserSignInPage } from "./pair/BrowserSignInPage";
 import { PairPage } from "./pair/PairPage";
 import "./styles.css";
@@ -20,9 +22,13 @@ import "./styles.css";
 // Simple vs Advanced is decided first: applySkin below writes omb-skin, which
 // would otherwise make every fresh install look like an existing one.
 settleAdvancedModeDefault();
+settleWorkModeDefault();
 if (!window.ogb?.platform) document.documentElement.dataset.browserBrand = "hattera";
-applySkin(readSkin());
+applySkinChoice(readSkinChoice());
+followSystemScheme();
 applyFont(readFont());
+// C11: an on-screen keyboard laid over the page (iOS) pads the app shell.
+trackKeyboardInset();
 
 // Browsers keep the current document when a new pairing link changes only its
 // fragment. Re-enter bootstrap so a fresh link replaces an expired attempt.

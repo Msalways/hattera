@@ -36,7 +36,7 @@ posixOnly("GET/PATCH /api/routing/pool (fake Claude, Codex and no-login OpenCode
     for (const cli of ["fake-claude-cli.ts", "fake-codex-app-server.ts", "fake-acp-cli.ts"]) chmodSync(fake(cli), 0o755);
     home = mkdtempSync(join(tmpdir(), "omb-routing-pool-"));
     mkdirSync(join(home, ".openmausbot"), { recursive: true });
-    writeFileSync(join(home, ".openmausbot", "config.json"), JSON.stringify({ instances: INSTANCES, features: { routingSpine: true } }));
+    writeFileSync(join(home, ".openmausbot", "config.json"), JSON.stringify({ instances: INSTANCES, features: { routingSpine: true, enforcementAutoCheck: false } }));
     const port = await freePortBlock([0, 1]);
     base = `http://127.0.0.1:${port}`;
     const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, OMB_LOOPBACK_TRUST: "owner", OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1) };
@@ -71,16 +71,14 @@ posixOnly("GET/PATCH /api/routing/pool (fake Claude, Codex and no-login OpenCode
   };
   const of = (entries: PoolEntry[], instanceId: string) => entries.filter((entry) => entry.instanceId === instanceId);
 
-  it("lists every model of every ready engine; the no-login engine's free models join the pool at economy, the rest wait for the owner", async () => {
+  it("lists every model of every ready engine as offered: free or not, every model waits for the owner", async () => {
     const models = await catalogs();
     expect(models.opencode).toEqual(FREE_MODELS);
     await expect.poll(async () => (await pool()).entries.length, { timeout: 20_000 })
       .toBe(models.claude!.length + models.codex!.length + models.opencode!.length);
     const { entries } = await pool();
     for (const id of ["claude", "codex", "opencode"]) expect(of(entries, id).map((entry) => entry.model).sort()).toEqual([...models[id]!].sort());
-    for (const entry of of(entries, "opencode")) {
-      expect(entry).toMatchObject({ tier: "economy", tierSource: "suggested", tierBasis: "free", status: "in_pool", addedReason: "seed", available: true });
-    }
+    for (const entry of of(entries, "opencode")) expect(entry).toMatchObject({ tierSource: "suggested", status: "offered", addedReason: "seed", available: true });
     // No price in their catalogs: offered, with no tier until the owner admits them.
     for (const entry of [...of(entries, "claude"), ...of(entries, "codex")]) {
       expect(entry).toMatchObject({ tier: null, tierSource: "suggested", tierBasis: "no_price", status: "offered" });
@@ -100,6 +98,26 @@ posixOnly("GET/PATCH /api/routing/pool (fake Claude, Codex and no-login OpenCode
     for (const entry of of(after.entries, "codex")) expect(entry).toMatchObject({ status: "in_pool", tier: "standard", tierSource: "owner" });
     for (const entry of of(after.entries, "claude")) expect(entry).toMatchObject({ status: "offered" });
     expect((await patch({ admitAll: { instanceId: "codex", tier: "standard" } })).status).toBe(404);
+  });
+
+  it("stores the owner's admission rules: the PATCH's own sync admits what a new rule matches, and removing it takes nothing out", async () => {
+    expect((await patch({ rules: { add: [{ instanceId: "opencode", tier: "gold" }] } })).status).toBe(400);
+    expect((await patch({ rules: { add: [{ instanceId: "opencode", tier: "economy", priceSource: "guessed" }] } })).status).toBe(400);
+    expect((await patch({ rules: { add: "everything" } })).status).toBe(400);
+    expect((await patch({ rules: { remove: ["no-such-rule"] } })).status).toBe(404);
+    expect((await pool()).rules).toEqual([]);
+    const res = await patch({ rules: { add: [{ instanceId: "opencode", tier: "economy" }] } });
+    expect(res.status, await res.clone().text()).toBe(200);
+    const after = (await res.json()) as PoolResponse;
+    expect(after.rules).toEqual([expect.objectContaining({ instanceId: "opencode", priceBasis: null, priceSource: null, auth: null, tier: "economy" })]);
+    for (const entry of of(after.entries, "opencode")) expect(entry).toMatchObject({ status: "in_pool", tier: "economy", tierSource: "owner" });
+    // Another engine's offered models are not the rule's.
+    for (const entry of of(after.entries, "claude")) expect(entry).toMatchObject({ status: "offered" });
+    const removed = await patch({ rules: { remove: [after.rules![0]!.id] } });
+    expect(removed.status).toBe(200);
+    const left = (await removed.json()) as PoolResponse;
+    expect(left.rules).toEqual([]);
+    for (const entry of of(left.entries, "opencode")) expect(entry).toMatchObject({ status: "in_pool" });
   });
 
   it("an owner's removal and tier survive a reseed and bump the version", async () => {

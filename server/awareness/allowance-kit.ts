@@ -37,6 +37,10 @@ export interface PlanProviderRow {
   plan: string | null;
   ok: boolean;
   error: string | null;
+  /** "sign-in": the usage check refused or lacked this account's sign-in.
+   * That is about the allowance read only: the engine's own sign-in, which
+   * chats use, can still be fine. */
+  errorKind?: "sign-in";
   fiveHour: PlanWindow;
   weekly: PlanWindow;
   extra: PlanExtra[];
@@ -370,6 +374,11 @@ export interface AllowanceCapability {
 
 export function signInAgain(product: string): string {
   return `Sign in again in ${product}`;
+}
+
+/** The row for a usage check that its sign-in could not pass. */
+export function signInRow(account: PlanAccount, product: string): PlanProviderRow {
+  return { ...errorRow(account, signInAgain(product)), errorKind: "sign-in" };
 }
 
 export function couldNotReach(product: string): string {

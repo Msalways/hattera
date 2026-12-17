@@ -112,12 +112,19 @@ export interface TaskRecord extends Omit<WireTask, TaskWireDerivedKeys> {
    * one is the bot's main thread (server/main-thread.ts), which clients get
    * worked out (WireBot.mainThreadId). Absent until someone writes. */
   askedAt?: number;
+  /** ui-plan 8.2 Q2: the owner's per-chat switch "Work in its own
+   * worktree"; undefined is the default (on, for a chat whose bot works in a
+   * registered project). */
+  ownWorktree?: boolean;
+  /** The chat's own worktree, once made at its first turn. */
+  workspaceId?: string;
 }
 
 /** TaskRecord fields no client may see. Everything else must be on WireTask:
  * the exactness assertion below fails to compile when either side drifts,
  * so a new server field forces a decision — wire-visible or private here. */
-export type TaskWirePrivateKeys = "resumeCursors" | "lastInstanceId" | "handedMessages" | "appliedCompactionId" | "contextFloor" | "lastContextModel" | "surfaceSource" | "askedAt";
+export type TaskWirePrivateKeys = "resumeCursors" | "lastInstanceId" | "handedMessages" | "appliedCompactionId" | "contextFloor" | "lastContextModel" | "surfaceSource" | "askedAt"
+  | "ownWorktree" | "workspaceId";
 /** WireTask fields computed by toWireTask and never stored on a TaskRecord. */
 export type TaskWireDerivedKeys = "surfaceAuto" | "followsBotModel" | "modelRouting";
 export type TaskWireProjection = Pick<TaskRecord, Exclude<keyof TaskRecord, TaskWirePrivateKeys>> & Pick<WireTask, TaskWireDerivedKeys>;
@@ -135,7 +142,7 @@ export const taskWireProjectionIsExact: TaskWireProjectionIsExact = true;
 export function toWireTask(task: TaskRecord, botModel: ModelSelection): WireTask {
   const { resumeCursors: _resumeCursors, lastInstanceId: _lastInstanceId, handedMessages: _handedMessages,
     appliedCompactionId: _appliedCompactionId, contextFloor: _contextFloor, lastContextModel: _lastContextModel,
-    surfaceSource, askedAt: _askedAt, ...stored } = task;
+    surfaceSource, askedAt: _askedAt, ownWorktree: _ownWorktree, workspaceId: _workspaceId, ...stored } = task;
   const wire: WireTask = { ...stored, modelSelection: structuredClone(task.modelSelection ?? botModel), followsBotModel: task.modelSelection === undefined };
   // Who pinned stays private. A client learns only whether the pin is the
   // machine's own record, so it never presents one as the person's choice.
@@ -493,10 +500,11 @@ export function parseConnectorTools(value: unknown): { ok: true; grants: Record<
   return { ok: true, grants };
 }
 
-/** The line a new bot opens its first chat with. It names the bot, so it
- * is derived from the current name: a rename rewrites it (syncGreeting),
- * and a chat whose greeting predates the rename is corrected when read. */
-export const botGreeting = (name: string) => `Hi, I'm ${name}. What would you like me to do?`;
+/** The line older builds opened a new bot's first chat with (M12: a new
+ * chat now opens empty, on the client's empty state). Chats made then keep
+ * it; it names the bot, so a rename still rewrites it (syncGreeting), and
+ * one whose greeting predates the rename is corrected when read. */
+const legacyGreeting = (name: string) => `Hi, I'm ${name}. What would you like me to do?`;
 const GREETING = /^Hi, I'm [\s\S]+\. What would you like me to do\?$/;
 
 const BOTS_FILE = join(DATA_DIR, "bots.json");
@@ -1314,7 +1322,7 @@ export class Store {
     );
   }
 
-  patchGroup(id: string, patch: Partial<Pick<GroupRecord, "name" | "memberIds" | "defaultResponder" | "bulletin" | "unread" | "lastReadMessageId" | "busyBotId" | "cwd" | "pinnedMessageId" | "section" | "setupCompletedAt" | "setupSkippedAt" | "audienceFloor" | "installedPackage" | "turnTimeoutMinutes" | "sharedGroupId" | "approvalMode" | "approvalGrant" | "leadReview">>): GroupRecord | null {
+  patchGroup(id: string, patch: Partial<Pick<GroupRecord, "name" | "memberIds" | "defaultResponder" | "bulletin" | "unread" | "lastReadMessageId" | "busyBotId" | "cwd" | "pinnedMessageId" | "section" | "setupCompletedAt" | "setupSkippedAt" | "audienceFloor" | "installedPackage" | "turnTimeoutMinutes" | "sharedGroupId" | "approvalMode" | "approvalGrant" | "leadReview" | "showsIn">>): GroupRecord | null {
     const group = this.group(id);
     if (!group) return null;
     if (Object.prototype.hasOwnProperty.call(patch, "section")) {
@@ -1334,7 +1342,7 @@ export class Store {
     if (Object.prototype.hasOwnProperty.call(patch, "turnTimeoutMinutes") && patch.turnTimeoutMinutes == null) {
       delete group.turnTimeoutMinutes;
     }
-    for (const key of ["approvalMode", "approvalGrant", "leadReview"] as const) {
+    for (const key of ["approvalMode", "approvalGrant", "leadReview", "showsIn"] as const) {
       if (Object.prototype.hasOwnProperty.call(patch, key) && patch[key] === undefined) delete group[key];
     }
     if (!group.dm && Object.prototype.hasOwnProperty.call(patch, "pinnedMessageId")) {
@@ -1596,13 +1604,14 @@ export class Store {
     return t;
   }
 
-  /** Point the seeded greeting (the first line of the bot's first chat) at
-   * its current name. Only a root bot line in the seed's exact shape is a
-   * greeting; anything the bot or the person said later is left alone. */
+  /** Point a greeting older builds seeded (the first line of the bot's first
+   * chat) at its current name. Only a root bot line in the seed's exact
+   * shape is a greeting; anything the bot or the person said later is left
+   * alone. */
   private syncGreeting(bot: BotRecord, announce = true): void {
     const first = this.thread(bot.threadId).messages[0];
     if (!first || first.parentId || first.role !== "bot" || first.kind !== "text" || !GREETING.test(first.text ?? "")) return;
-    const text = botGreeting(bot.name);
+    const text = legacyGreeting(bot.name);
     if (first.text === text) return;
     if (announce) {
       this.patchMessage(bot.threadId, first.id, { text });
@@ -1865,11 +1874,6 @@ export class Store {
         "name" | "title" | "description" | "soul" | "color" | "mascotExpression" | "mascotBody" | "modelSelection" | "section" | "cwd" | "visibility" | "toolScope"
       >
     > = {},
-    opts: {
-      /** false = no greeting/onboarding seed. Imported bots must not open
-       * with a first-person greeting the user never asked for. */
-      seedMessages?: boolean;
-    } = {},
   ): BotRecord {
     const toolScope = parseToolScope(profile.toolScope);
     if (!toolScope.ok) throw new Error(toolScope.error);
@@ -1920,17 +1924,9 @@ export class Store {
     } catch (e) {
       console.warn(`[bot-folder] could not write SOUL.md mirror for ${bot.id}: ${(e as Error).message}`);
     }
-    // Announce the owner before its onboarding transcript. SSE clients need
-    // the bot/thread mapping before they can place either message.
+    // A new bot's chat opens empty (M12): no line in the bot's voice that it
+    // never said. The client shows the bot and a few things to ask instead.
     this.emit({ type: "bot", botId: bot.id });
-    // Keep the greeting valid for configured bots and every engine.
-    if (opts.seedMessages !== false) {
-      this.appendMessage(bot.threadId, {
-        role: "bot",
-        kind: "text",
-        text: botGreeting(name),
-      });
-    }
     return bot;
   }
 
@@ -2614,6 +2610,30 @@ export class Store {
     this.saveBots();
     this.emit({ type: "bot", botId: bot.id });
     return true;
+  }
+
+  /** A chat's own-worktree switch and worktree (ui-plan 8.2 Q2). */
+  setChatWorktree(botId: string, threadId: string, patch: { ownWorktree?: boolean; workspaceId?: string }): boolean {
+    const task = this.bot(botId) ? this.taskByThread(botId, threadId) : undefined;
+    if (!task) return false;
+    if (patch.ownWorktree !== undefined) task.ownWorktree = patch.ownWorktree;
+    if (patch.workspaceId !== undefined) task.workspaceId = patch.workspaceId;
+    this.saveBots();
+    this.emit({ type: "bot", botId });
+    return true;
+  }
+
+  /** A new thread's folder, set before it first runs (P2-20: a delegated
+   * run's workspace). A thread that already has a folder keeps it. */
+  pinTaskCwdTo(botId: string, threadId: string, cwd: string): string | null {
+    const task = this.bot(botId) ? this.taskByThread(botId, threadId) : undefined;
+    if (!task) return null;
+    if (task.cwd === undefined) {
+      task.cwd = cwd;
+      this.saveBots();
+      this.emit({ type: "bot", botId });
+    }
+    return task.cwd;
   }
 
   pinTaskCwd(botId: string, threadId: string, fallbackCwd?: string, opts: { none?: boolean; privateOnly?: boolean } = {}): string | null {

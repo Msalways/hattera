@@ -43,6 +43,12 @@ export interface OpenHdbOptions {
   appVersion: string;
   migrations?: readonly HdbMigration[];
   now?: () => Date;
+  /** K-16: lets Hattera's own code load a native SQLite extension through
+   * `db.loadExtension()` (only the sqlite-vec loadable the owner downloaded,
+   * vector-index.ts). node:sqlite keeps the SQL function `load_extension()`
+   * refused either way, and the method stays off until the loader turns it
+   * on for its one call. */
+  allowExtension?: boolean;
 }
 
 export function openHdb(options: OpenHdbOptions): Hdb {
@@ -53,8 +59,9 @@ export function openHdb(options: OpenHdbOptions): Hdb {
   const file = join(options.dataDir, HDB_FILE_NAME);
   const isNew = !existsSync(file);
   if (isNew) closeSync(openSync(file, "a", 0o600));
-  const db = new DatabaseSync(file, { timeout: BUSY_TIMEOUT_MS, enableForeignKeyConstraints: true });
+  const db = new DatabaseSync(file, { timeout: BUSY_TIMEOUT_MS, enableForeignKeyConstraints: true, allowExtension: options.allowExtension ?? false });
   try {
+    if (options.allowExtension) db.enableLoadExtension(false);
     // Reads only until the schema is known to be one this code may touch.
     const applied = verifyApplied(db, migrations);
     try {
