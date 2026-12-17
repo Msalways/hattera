@@ -93,7 +93,9 @@ describe("the embedder child", () => {
   it("restarts after a crash, with backoff, and fails only the request in flight", async () => {
     const { client, children } = fakeClient({ FAKE_EMBEDDER_CRASH_ON: "boom" });
     await expect(client.embed(["boom"], "document")).rejects.toMatchObject({ code: "crashed" });
-    expect((await children[0]!.exited).signal).toBe("SIGKILL");
+    // Killed: a signal on POSIX, a non-zero exit code on Windows.
+    const exit = await children[0]!.exited;
+    expect(exit.signal === "SIGKILL" || (exit.code !== null && exit.code !== 0)).toBe(true);
     expect(client.status()).toMatchObject({ state: "backoff", crashes: 1 });
     await expect(client.embed(["too soon"], "document")).rejects.toMatchObject({ code: "backoff" });
     await sleep(80);

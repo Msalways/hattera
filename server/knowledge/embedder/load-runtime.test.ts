@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { READY_MARKER } from "../components/manifest.ts";
+import { embedderEnv } from "./client.ts";
 import { packageEntry, PREFIXES, sessionOptions, SHARP_STUB_URL } from "./load-runtime.ts";
 import { RuntimeMissingError } from "./protocol.ts";
 
@@ -75,7 +76,7 @@ function probe(runtimeFolder: string, modelFolder: string, env: Record<string, s
     }
   `);
   return new Promise((resolve, reject) => {
-    const child = fork(file, [], { execArgv: ["--experimental-strip-types", "--no-warnings"], env: { PATH: process.env.PATH ?? "", ...env }, stdio: ["ignore", "inherit", "inherit", "ipc"] });
+    const child = fork(file, [], { execArgv: ["--experimental-strip-types", "--no-warnings"], env: embedderEnv(env), stdio: ["ignore", "inherit", "inherit", "ipc"] });
     child.once("message", (message) => { resolve(message as Record<string, unknown>); child.kill(); });
     child.once("exit", (code) => reject(new Error(`probe exited ${code} without an answer`)));
   });
