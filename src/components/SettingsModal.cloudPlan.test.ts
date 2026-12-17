@@ -20,7 +20,7 @@ vi.mock("@/state/store", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/state/store")>(),
   api: vi.fn(),
   // Simple's You page stacks the profile, Usage (3e7fe970) and the account pages.
-  useStore: () => ({ state: { appSettingsSection: fixture.section, config: fixture.config, bots: [] }, dispatch: vi.fn() }),
+  useStore: () => ({ state: { appSettingsSection: fixture.section, config: fixture.config, bots: [], instances: [] }, dispatch: vi.fn() }),
 }));
 vi.mock("./ProIntroduction", () => ({ ProSettingsCard: () => null }));
 vi.mock("./CloudAccountSettings", () => ({ CloudAccountSettings: ({ cloudHome }: { cloudHome?: boolean }) => `CLOUD_PLAN_MARKER${cloudHome ? " home" : ""}` }));

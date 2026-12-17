@@ -183,7 +183,8 @@ describe("reading column (M15)", () => {
     expect(log).toEqual(expect.arrayContaining(["mx-auto", "w-full", "max-w-chat"]));
     const dock = markup.slice(markup.indexOf('role="log"'));
     // the dock's column adds back the 1.25rem gutters its rows pad themselves with
-    expect(dock).toMatch(/class="mx-auto w-full max-w-\[calc\(var\(--container-chat\)\+2\.5rem\)\]"[^>]*>[\s\S]*data-composer-row/);
+    // (a flex column too, so the run card can give way to a long draft)
+    expect(dock).toMatch(/class="mx-auto [^"]*\bw-full max-w-\[calc\(var\(--container-chat\)\+2\.5rem\)\][^"]*"[^>]*>[\s\S]*data-composer-row/);
   });
 
   it("declares the column once, as a theme size every skin shares", () => {

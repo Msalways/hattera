@@ -260,7 +260,7 @@ describe("the send key in hints", () => {
     fixture.config = { onboarding: { completedAt: 1, hintsSeen: [] } };
     setSendKey(mode);
     render(createElement(GuidedTour));
-    expect(document.body.textContent).toContain(`Type anything and press ${label}. Every chat`);
+    expect(document.body.textContent).toContain(`Nothing is sent until you press ${label}.`);
   });
 
   it("names the key on the Cloud's first-job button", () => {
