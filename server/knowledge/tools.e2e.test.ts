@@ -46,6 +46,12 @@ posixOnly("knowledge tools on a live turn (K-13)", () => {
   it("answers a reworded question through knowledge_search and writes its receipt", async () => {
     const model = (await h.pool()).entries.find((entry: { instanceId: string }) => entry.instanceId === "gated").model;
     const bot = await h.createBot("Lead", "gated", model);
+    // The owner makes it the lead: only the lead's own session may search
+    // project:* (the 0053 scope recipes); an unbound bot runs as the general
+    // role and is answered "no relevant memory". Bound before the turn, since
+    // a session fixes its role when it starts.
+    const bound = await h.api("PATCH", "/api/routing/roles", { roles: [{ roleId: "lead", bots: [bot.id] }] });
+    expect(bound.status, JSON.stringify(bound.body)).toBe(200);
     await h.holdLead(bot, "Who does my taxes?");
 
     const mcp = h.dumpOf(bot.threadId)?.mcpConfig?.mcpServers?.agents;
