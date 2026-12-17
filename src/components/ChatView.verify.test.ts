@@ -111,7 +111,7 @@ describe("The run card in the chat pane", () => {
   it("appears once the bot runs a control CLI, with the run as a checklist and its verified steps tagged", () => {
     const markup = render(run);
     expect(markup).toContain(CARD);
-    expect(markup).toContain('class="pointer-events-none absolute inset-x-0 bottom-0 z-[2]"');
+    expect(markup).toContain('class="pointer-events-none absolute inset-x-0 bottom-0 z-[2] flex max-h-[calc(100%-var(--glass-top,0px))] flex-col"');
     expect(markup).toContain(`>${t("chat.verify.title")}<`);
     expect(markup).toContain("2 steps · 2 verified · 1 failed");
     expect(markup).not.toContain("Execution timeline");
@@ -182,7 +182,7 @@ describe("The run card in the chat pane", () => {
     const markup = render(run);
     expect(markup).not.toContain(CARD);
     // the dock itself survives: the composer still renders
-    expect(markup).toContain('class="pointer-events-none absolute inset-x-0 bottom-0 z-[2]"');
+    expect(markup).toContain('class="pointer-events-none absolute inset-x-0 bottom-0 z-[2] flex max-h-[calc(100%-var(--glass-top,0px))] flex-col"');
   });
 
   it("shows the card by default", () => {

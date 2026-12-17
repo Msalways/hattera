@@ -114,8 +114,12 @@ describe("Claude account configuration", () => {
       recorder.stop();
       expect(await provider.reviewPermission?.("review fixture only")).toBe(`${name}@example.test`);
       const recorded = calls(dirs[index]!);
-      expect(recorded).toHaveLength(5);
+      // The model list probe (f697e5ae asks the installed Claude Code which
+      // models it offers), --version, --help, auth status, the turn and the
+      // permission review: each under this instance's own account.
+      expect(recorded).toHaveLength(6);
       expect(recorded.filter(call => call.args[0] === "--help")).toHaveLength(1);
+      expect(recorded.filter(call => call.args[0] === "-p" && !call.args.includes("--include-partial-messages") && !call.args.includes("--model"))).toHaveLength(1);
       for (const call of recorded) {
         expect(call.configDir).toBe(dirs[index]);
         expect(call.home).toBe(process.env.HOME);
