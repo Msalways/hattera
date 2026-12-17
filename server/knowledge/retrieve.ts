@@ -36,6 +36,7 @@ import {
 } from "./pack.ts";
 import { isOwnerOnly, roleScopes } from "./audience.ts";
 import { normaliseName } from "./store.ts";
+import { similarity, type VectorIndex } from "./vector-index.ts";
 
 export type { RetrievalBudget } from "./pack.ts";
 
@@ -56,7 +57,7 @@ export interface RetrievalRun {
   asOf: number;
 }
 
-export type RetrievalList = "fts" | "entity" | "walk" | "legacy" | "brief";
+export type RetrievalList = "fts" | "entity" | "walk" | "legacy" | "brief" | "vector";
 
 export interface KnowledgeSlice {
   /** The packed lines joined by newlines: what a prompt or a tool result
@@ -91,6 +92,18 @@ export interface RetrieveOptions {
   /** Facts the session already has (R4, K-13): ranked as usual, but not
    * packed again; the slice lists them in `repeated` to name by id. */
   served?: ReadonlySet<number>;
+  /** K-19: the query's vector, when the vector search add-on is on. Adds
+   * the nearest visible facts as a third ranked list. Without it the
+   * result is exactly the keyword path's. */
+  vector?: QueryVector;
+}
+
+/** The query embedded by the add-on, and the index to search with it. */
+export interface QueryVector {
+  index: VectorIndex;
+  vector: Float32Array;
+  /** The model the vector was made with: only its vectors are compared. */
+  modelId: string;
 }
 
 /** The principal id of the owner. */
@@ -117,6 +130,10 @@ export const CHANGE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const WALK_ROW_CAP = 2000;
 /** Facts the pinned core considers at most (K-11). */
 const PINNED_CANDIDATE_LIMIT = 500;
+/** K-19: a vector hit counts as evidence (against ABSTAIN_BELOW) by its
+ * cosine similarity, but only from this similarity up. Tuned by K-08's
+ * "plus vectors" arm with the real model. */
+export const VECTOR_EVIDENCE_MIN = 0.5;
 /** Merge chains longer than this are not followed. */
 const MERGE_DEPTH_CAP = 8;
 const MAX_QUERY_TERMS = 32;
@@ -284,6 +301,13 @@ function legacyList(db: DatabaseSync, visible: Visibility, terms: readonly strin
     WHERE episode_fts MATCH $match AND e.scope GLOB 'legacy:?*' AND ${visibleEpisode("e")}
     ORDER BY score, e.id LIMIT ${LIST_LIMIT}`, { match: ftsMatch(terms) }).all() as { id: number; score: number }[];
   return rows.map((row) => ({ id: row.id, score: -row.score }));
+}
+
+/** K-19: the nearest visible facts to the query's vector, under the same
+ * visibility fragment as every other list. */
+function vectorList(visible: Visibility, query: QueryVector): (Ranked & { similarity: number })[] {
+  return query.index.knn(query.vector, LIST_LIMIT, query.modelId, { sql: visibleFact("f"), params: visibilityParams(visible), scopes: visible.scopes })
+    .map((hit) => ({ id: hit.id, score: -hit.distance, similarity: similarity(hit.distance) }));
 }
 
 /** Entities the query names, by name or alias, in the searchable scopes. */
@@ -499,12 +523,13 @@ export function retrieve(db: DatabaseSync, run: RetrievalRun, query: string, mom
   const fts = ftsList(db, visible, terms);
   const { entity, walk } = entityLists(db, visible, seeds, hops);
   const legacy = legacyList(db, visible, terms);
+  const vector = options.vector ? vectorList(visible, options.vector) : [];
   const asked = [...new Set(options.include ?? [])].filter((id) => Number.isSafeInteger(id) && id > 0);
   const briefRows = factRows(db, visible, asked);
   const brief = asked.filter((id) => briefRows.has(id));
-  const candidates = { fts: fts.map((r) => r.id), entity: entity.map((r) => r.id), walk: walk.map((r) => r.id), legacy: legacy.map((r) => r.id), brief };
+  const candidates = { fts: fts.map((r) => r.id), entity: entity.map((r) => r.id), walk: walk.map((r) => r.id), legacy: legacy.map((r) => r.id), brief, vector: vector.map((r) => r.id) };
 
-  const factIds = [...new Set([...candidates.fts, ...candidates.entity, ...candidates.walk])];
+  const factIds = [...new Set([...candidates.fts, ...candidates.entity, ...candidates.walk, ...candidates.vector])];
   const facts = factRows(db, visible, factIds);
   const episodes = episodeRows(db, visible, candidates.legacy);
 
@@ -518,6 +543,7 @@ export function retrieve(db: DatabaseSync, run: RetrievalRun, query: string, mom
   add("fact", fts);
   add("fact", entity);
   add("fact", walk);
+  add("fact", vector);
   add("episode", legacy);
   for (const entry of fused.values()) {
     const row = entry.kind === "fact" ? facts.get(entry.id) : undefined;
@@ -536,8 +562,9 @@ export function retrieve(db: DatabaseSync, run: RetrievalRun, query: string, mom
       seedNames.set(hit.id, grams.length > 0 ? grams : named.map((name) => name.gram));
     }
   }
+  const near = new Map(vector.filter((hit) => hit.similarity >= VECTOR_EVIDENCE_MIN).map((hit) => [hit.id, hit.similarity]));
   const evidence = (entry: Candidate) => entry.kind === "fact"
-    ? coverage(terms, facts.get(entry.id)!.indexed ?? facts.get(entry.id)!.statement, seedNames.get(entry.id) ?? [])
+    ? Math.max(coverage(terms, facts.get(entry.id)!.indexed ?? facts.get(entry.id)!.statement, seedNames.get(entry.id) ?? []), near.get(entry.id) ?? 0)
     : coverage(terms, episodes.get(entry.id)!.text, []);
   const best = ranked.reduce((max, entry) => Math.max(max, evidence(entry)), 0);
 
@@ -545,11 +572,13 @@ export function retrieve(db: DatabaseSync, run: RetrievalRun, query: string, mom
     fts: fts.map((r) => [r.id, round(r.score)]), entity: entity.map((r) => [r.id, r.score]), walk: walk.map((r) => [r.id, r.score]),
     legacy: legacy.map((r) => [r.id, round(r.score)]), fused: ranked.map((entry) => [entry.ref, round(entry.score)]),
     ...(options.include ? { brief } : {}),
+    ...(options.vector ? { vector: vector.map((r) => [r.id, round(r.similarity)]) } : {}),
   };
   const decisions: Record<string, unknown> = {
-    gate: terms.length === 0 && seeds.length === 0 ? "no_terms" : "searched",
+    gate: terms.length === 0 && seeds.length === 0 && vector.length === 0 ? "no_terms" : "searched",
     speed: "fast", hops, scopes: visible.patterns, audience: visible.audience, budget, bestEvidence: round(best),
     ...(options.include ? { briefDropped: asked.length - brief.length + (options.unresolved ?? 0) } : {}),
+    ...(options.vector ? { vectors: { index: options.vector.index.kind, model: options.vector.modelId } } : {}),
   };
   const weak = ranked.length === 0 || best < ABSTAIN_BELOW;
 

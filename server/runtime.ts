@@ -19,7 +19,7 @@ import { writeFileAtomic } from "./atomic.ts";
 import { rm as removeDirectory } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { ToolResults, TOOL_RESULT_MAX_CHARS } from "./tool-results.ts";
-import { extname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 import { authorizeExternalRuntime, externalRuntimeIsActive, type ExternalRuntimeGrant } from "./external-runtime.ts";
 
 import { z } from "zod";
@@ -764,8 +764,12 @@ import { createRoutingRunsRoutes } from "./routes/routing-runs.ts";
 import { createRoutingHealthRoutes } from "./routes/routing-health.ts";
 import { createKnowledgeStatusRoutes } from "./routes/knowledge-status.ts";
 import { createKnowledgeEmbeddingsRoutes } from "./routes/knowledge-embeddings.ts";
-import { createComponentInstaller, createComponentLedger, type ComponentInstaller } from "./knowledge/components/download.ts";
+import { componentFolder, createComponentInstaller, createComponentLedger, type ComponentInstaller } from "./knowledge/components/download.ts";
 import { SHIPPED_COMPONENT_MANIFEST } from "./knowledge/components/manifest.ts";
+import { createEmbeddings, type Embeddings } from "./knowledge/embeddings.ts";
+import { createEmbedderClient, forkEmbedder } from "./knowledge/embedder/client.ts";
+import { EMBEDDER_ENV } from "./knowledge/embedder/protocol.ts";
+import { openVectorIndex } from "./knowledge/vector-index.ts";
 import { createKnowledgeReviewRoutes } from "./routes/knowledge-review.ts";
 import { createKnowledgeToolsRoutes } from "./routes/knowledge-tools.ts";
 import { reviewCount } from "./knowledge/review.ts";
@@ -7729,7 +7733,11 @@ async function runKnowledgeExtraction(spine: RoutingSpine, context: ExtractConte
       onUsage: (usage) => context.spent({ input: usage.input ?? 0, output: usage.output ?? 0, paid: usage.paid, routeDecisionId: usage.routeDecisionId,
         ...(usage.estimated ? { estimated: true } : {}) }),
     })).text,
+    // K-19: the embedding tier of entity resolution, while the add-on is on.
+    nameVectors: async (names) => (await vectorSearch()?.nameVectors(names)) ?? null,
   }, { episodeIds: job.episodeIds, jobId: job.id });
+  // New facts get their vectors soon; until then keyword search finds them.
+  vectorSearch()?.poke();
 }
 const knowledgeIntake = knowledgeJobs && knowledgeSpine?.knowledge
   ? createKnowledgeIntake({ db: knowledgeSpine.hdb.db, store: knowledgeSpine.knowledge, jobs: knowledgeJobs, quietMs: () => captureQuietMs(cfg), log: (line) => console.log(line) })
@@ -18888,7 +18896,8 @@ ROUTES.push(createBotMemoryRoutes({
 ROUTES.push(createDeciderRoutes({ decider }));
 ROUTES.push(createBotCapabilitiesRoutes({ previewBot: computerPreviewBot, capabilities: botCapabilities }));
 // Knowledge K-13: the bot's knowledge tools (server/routes/knowledge-tools.ts).
-INTERNAL_ROUTES.push(createKnowledgeToolsRoutes({ tools: () => (knowledgeTools && knowledgeToolsOn() ? knowledgeTools : null) }));
+INTERNAL_ROUTES.push(createKnowledgeToolsRoutes({ tools: () => (knowledgeTools && knowledgeToolsOn() ? knowledgeTools : null),
+  queryVector: (query) => queryVector(query) }));
 INTERNAL_ROUTES.push(createChiefThreadControlRoutes({
   store, roomHandoffs, threadBusy,
   interruptDirectThread: (botId, threadId, options) => interruptDirectThread(botId, threadId, options),
@@ -19372,8 +19381,50 @@ const embeddingComponents = (): ComponentInstaller | null => {
   }
   return componentInstaller.installer;
 };
-ROUTES.push(createKnowledgeEmbeddingsRoutes({ installer: embeddingComponents,
+// K-18, K-19: the embedder child (started on demand, only once the add-on
+// is on) and the add-on's switch, one per routing spine like the installer.
+const COMPONENTS_TARGET = { root: join(DATA_DIR, "components"), platform: process.platform, arch: process.arch };
+const embedderClient = createEmbedderClient({
+  spawn: () => forkEmbedder(SPAWNED_PROXIES.embedder, {
+    [EMBEDDER_ENV.runtime]: componentFolder(COMPONENTS_TARGET, SHIPPED_COMPONENT_MANIFEST.runtime),
+    [EMBEDDER_ENV.model]: componentFolder(COMPONENTS_TARGET, SHIPPED_COMPONENT_MANIFEST.model),
+  }),
+});
+let embeddingsService: { hdb: unknown; service: Embeddings } | null = null;
+const vectorSearch = (): Embeddings | null => {
+  const spine = knowledgeStore() ? currentRoutingSpine() : null;
+  const installer = embeddingComponents();
+  if (!spine || !installer) return null;
+  if (embeddingsService?.hdb !== spine.hdb) {
+    void embeddingsService?.service.close();
+    const db = spine.hdb.db;
+    const service = createEmbeddings({
+      db, embedder: embedderClient,
+      components: {
+        blockers: () => {
+          const plan = installer.plan();
+          return plan.ready ? plan.components.filter((item) => !item.installed).map((item) => `${item.kind}: not downloaded yet`) : plan.blockers;
+        },
+        remove: (actor) => installer.remove(actor),
+      },
+      openIndex: (modelId) => openVectorIndex(db, { components: COMPONENTS_TARGET, spec: SHIPPED_COMPONENT_MANIFEST["sqlite-vec"], modelId, dataDir: dirname(spine.hdb.file) }),
+    });
+    service.start();
+    embeddingsService = { hdb: spine.hdb, service };
+  }
+  return embeddingsService.service;
+};
+const queryVector = async (query: string) => (await vectorSearch()?.queryVector(query)) ?? null;
+ROUTES.push(createKnowledgeEmbeddingsRoutes({ installer: embeddingComponents, embeddings: vectorSearch,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null }));
+// Resume a backfill after a restart while the add-on is on.
+setImmediate(() => {
+  try {
+    vectorSearch();
+  } catch (error) {
+    console.error(`[knowledge] the vector search add-on did not resume (search uses keywords): ${error instanceof Error ? error.message : String(error)}`);
+  }
+});
 ROUTES.push(createKnowledgeStatusRoutes({ store: knowledgeStore, reimport: legacyImport,
   jobs: () => knowledgeJobs?.status() ?? null,
   proposeImported: () => (knowledgeJobs && knowledgeSpine ? queueImportedEpisodes(knowledgeSpine.hdb.db, knowledgeJobs) : null),
@@ -19385,7 +19436,9 @@ ROUTES.push(createKnowledgeReviewRoutes({
     return spine && knowledge ? { db: spine.hdb.db, store: knowledge } : null;
   },
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
-  changed: () => needsYou.memoryChanged() }));
+  changed: () => needsYou.memoryChanged(),
+  queryVector,
+  forgetVectors: (factIds) => vectorSearch()?.forget(factIds) }));
 setImmediate(() => {
   const spine = currentRoutingSpine();
   const knowledge = knowledgeStore();

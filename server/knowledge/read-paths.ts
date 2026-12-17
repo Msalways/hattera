@@ -7,7 +7,8 @@
 // import and extraction writers, so a new reader has to come through here.
 //
 // A slice that adds a read path adds it here (K-11 pinned core, K-12 run
-// envelope and K-13 tools: added; K-19 vectors).
+// envelope and K-13 tools: added; K-19 vectors: added, on the fake embedder
+// and the brute-force index, the implementation every machine has).
 import type { DatabaseSync } from "node:sqlite";
 
 import { roleScopes } from "./audience.ts";
@@ -19,6 +20,9 @@ import { whyFact } from "./corrections.ts";
 import { KnowledgeReviewError, reviewList } from "./review.ts";
 import { createKnowledgeStore } from "./store.ts";
 import { createKnowledgeTools } from "./tools.ts";
+import { backfillWith } from "./embeddings.ts";
+import { FAKE_MODEL_ID, fakeEmbed } from "./embedder/fake.ts";
+import { bruteForceIndex } from "./vector-index.ts";
 
 /** What a path is read with: the run (its audience and role), the queries
  * and refs a reader may try, and the clock. */
@@ -80,6 +84,20 @@ export const KNOWLEDGE_READ_PATHS: readonly ReadPath[] = [
       const slices = MOMENTS.flatMap((moment) => probe.queries.map((query) => retrieve(probe.db, probe.run, query, moment, probe.budget, { now: probe.now })));
       const text = slices.map((slice) => slice.text).join("\n");
       return { text, refs: [...new Set([...refsIn(text), ...slices.flatMap((slice) => [...slice.served, ...slice.overflow])])] };
+    },
+  },
+  {
+    id: "vector-search",
+    where: "server/knowledge/retrieve.ts retrieve() with the vector search add-on on (K-19): the vector list through the index's KNN, at the three moments",
+    showsText: true,
+    read: (probe) => {
+      const index = bruteForceIndex(probe.db);
+      backfillWith(probe.db, index, FAKE_MODEL_ID, (texts) => texts.map((text) => fakeEmbed(text, "document")), probe.now);
+      const slices = MOMENTS.flatMap((moment) => probe.queries.map((query) => retrieve(probe.db, probe.run, query, moment, probe.budget, {
+        now: probe.now, vector: { index, vector: fakeEmbed(query, "query"), modelId: FAKE_MODEL_ID },
+      })));
+      const text = slices.map((slice) => slice.text).join("\n");
+      return { text, refs: [...new Set([...refsIn(text), ...slices.flatMap((slice) => [...slice.served, ...slice.overflow, ...slice.candidates.vector.map((id) => `f:${id}`)])])] };
     },
   },
   {

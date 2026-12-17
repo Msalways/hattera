@@ -58,3 +58,10 @@ export function l2(a: Float32Array, b: Float32Array): number {
 
 /** Cosine similarity of two unit vectors, from their L2 distance. */
 export const similarity = (distance: number): number => 1 - (distance * distance) / 2;
+
+/** The dot product: the cosine similarity of two unit vectors. */
+export function dot(a: Float32Array, b: Float32Array): number {
+  let sum = 0;
+  for (let index = 0; index < a.length; index += 1) sum += a[index]! * b[index]!;
+  return sum;
+}

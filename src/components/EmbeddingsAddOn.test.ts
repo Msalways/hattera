@@ -5,7 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { EmbeddingComponentsResponse } from "../../shared/knowledge";
+import type { EmbeddingComponentsResponse, EmbeddingsStatusResponse } from "../../shared/knowledge";
 import { acceptanceFor, downloadSize, EmbeddingsSheet } from "./EmbeddingsAddOn";
 
 const licence = (id: string, name: string, terms: string, version: string, notice?: string) =>
@@ -51,5 +51,39 @@ describe("the vector search add-on sheet (K-17)", () => {
       totalBytes: 3 * 1024 * 1024,
       licences: [{ id: "sqlite-vec", version: "MIT OR Apache-2.0" }, { id: "onnxruntime", version: "MIT" }, { id: "gemma", version: "2026-01" }],
     });
+  });
+});
+
+describe("the vector search switch (K-19)", () => {
+  const installed = (): EmbeddingComponentsResponse => {
+    const value = sheet(true);
+    return { ...value, plan: { ...value.plan, totalBytes: 0, components: value.plan.components.map((item) => ({ ...item, installed: true })) } };
+  };
+  const status = (extra: Partial<EmbeddingsStatusResponse> = {}): EmbeddingsStatusResponse => ({
+    enabled: false, modelId: null, facts: 40, embedded: 0, backfilling: false, index: null, notice: null, embedder: { state: "stopped" }, error: null, blockers: [], ...extra,
+  });
+  const renderWith = (value: EmbeddingComponentsResponse, current: EmbeddingsStatusResponse) =>
+    renderToStaticMarkup(createElement(EmbeddingsSheet, { sheet: value, status: current, busy: false, error: null, onAccept: () => {}, onRemove: () => {} }));
+
+  it("offers to turn on once everything is downloaded, and not while something blocks it", () => {
+    expect(renderWith(installed(), status())).toMatch(/<button[^>]*>Turn on vector search/u);
+    expect(renderWith(installed(), status({ blockers: ["model: not downloaded yet"] }))).toMatch(/<button[^>]* disabled=""[^>]*>Turn on vector search/u);
+    expect(renderWith(sheet(true), status())).not.toContain("Turn on vector search");
+  });
+
+  it("shows the backfill progress, the slower-scan notice and the two ways to turn off", () => {
+    const html = renderWith(installed(), status({
+      enabled: true, modelId: "m", embedded: 12, backfilling: true, index: "brute-force", notice: "sqlite-vec could not be loaded (x), so vector search uses the slower built-in scan.",
+      embedder: { state: "ready" },
+    }));
+    for (const text of ["On. 12 of 40 facts have vectors.", "Adding vectors in the background.", "slower built-in scan", "Turn off", "Turn off and delete the downloads"]) expect(html).toContain(text);
+    expect(html).not.toContain("Delete the downloaded parts");
+    expect(html).not.toContain("Turn on vector search");
+  });
+
+  it("says when the embedder stopped, so search is on keywords only", () => {
+    expect(renderWith(installed(), status({ enabled: true, modelId: "m", embedder: { state: "degraded" } }))).toContain("search uses keywords only");
+    expect(renderWith(installed(), status({ enabled: true, modelId: "m", embedder: { state: "unavailable", reason: "The embedding runtime is not installed." } })))
+      .toContain("The embedder could not start: The embedding runtime is not installed.");
   });
 });

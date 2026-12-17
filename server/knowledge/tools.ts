@@ -20,7 +20,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { isOwnerOnly, isPeer } from "./audience.ts";
 import { estimateTokens, renderFact } from "./pack.ts";
 import { createPinnedMemory, latestSession, serveFacts, servedShortIds, withShortIds, type SessionContext } from "./pinned.ts";
-import { knowledgeGet, retrieve, type RetrievalBudget, type RetrievalRun } from "./retrieve.ts";
+import { knowledgeGet, retrieve, type QueryVector, type RetrievalBudget, type RetrievalRun } from "./retrieve.ts";
 import { normaliseName, type KnowledgeStore } from "./store.ts";
 
 /** Per call, by role (3.5): 8 facts and 1,000 tokens for the lead and the
@@ -41,7 +41,8 @@ const MAX_QUERY_CHARS = 500;
 export type KnowledgeToolResult = { ok: true; text: string } | { ok: false; status: number; error: string };
 
 export interface KnowledgeTools {
-  search(botId: string, threadId: string, query: unknown): KnowledgeToolResult;
+  /** `vector`: the query's vector when the vector search add-on is on (K-19). */
+  search(botId: string, threadId: string, query: unknown, vector?: QueryVector | null): KnowledgeToolResult;
   get(botId: string, threadId: string, ref: unknown): KnowledgeToolResult;
   note(botId: string, threadId: string, text: unknown, keep: unknown): KnowledgeToolResult;
 }
@@ -75,14 +76,14 @@ export function createKnowledgeTools(db: DatabaseSync, store: KnowledgeStore, op
   }
 
   return {
-    search(botId, threadId, query) {
+    search(botId, threadId, query, vector) {
       if (typeof query !== "string" || !query.trim()) return { ok: false, status: 400, error: "query is the question to search memory for" };
       if (query.length > MAX_QUERY_CHARS) return { ok: false, status: 400, error: `query is at most ${MAX_QUERY_CHARS} characters` };
       const session = latestSession(db, botId, threadId);
       if (!session) return NO_SESSION;
       const at = now();
       const already = servedShortIds(db, session.id);
-      const slice = retrieve(db, runOf(session, at), query, "tool", budgetOf(session), { now, served: new Set(already.keys()) });
+      const slice = retrieve(db, runOf(session, at), query, "tool", budgetOf(session), { now, served: new Set(already.keys()), ...(vector ? { vector } : {}) });
       const lines = served(session, slice.lines, slice.served, at);
       if (slice.repeated.length) lines.push(`already in context: ${shortList(slice.repeated, already)}`);
       return { ok: true, text: lines.join("\n") };

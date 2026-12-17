@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { DISTRACTORS, PAIRS } from "./facts.ts";
+import { FAKE_MODEL_ID, fakeEmbed } from "../embedder/fake.ts";
 import { documents, fixtureOf, formatReport, replayModel, runEval, type EvalFixture, type EvalModel } from "./run.ts";
 
 const dir = () => mkdtempSync(join(tmpdir(), "omb-knowledge-eval-"));
@@ -83,5 +84,22 @@ describe("the enrichment-recall eval (K-08)", () => {
     const run = await runEval({ dataDir: dir(), model: replayModel(stale) });
     expect(run.report.extraction.failedBatches).toBe(10);
     await expect(replayModel(stale)("x")).rejects.toThrow(/record the run again/);
+  });
+
+  it("adds the \"plus vectors\" arm only with an embedder, leaving the other arms as they were (K-19)", async () => {
+    const fixture = await record(scripted());
+    const plain = (await runEval({ dataDir: dir(), model: replayModel(fixture) })).report;
+    const texts: string[] = [];
+    const embedder = { modelId: FAKE_MODEL_ID, embed: async (list: readonly string[], mode: "query" | "document") => { texts.push(...list); return list.map((text) => fakeEmbed(text, mode)); } };
+    const withVectors = (await runEval({ dataDir: dir(), model: replayModel(fixture), embedder })).report;
+    expect(plain.arms.vectors).toBeUndefined();
+    const { vectors, ...others } = withVectors.arms;
+    expect(others).toEqual(plain.arms);
+    expect(vectors!.recallAt5).toBeGreaterThanOrEqual(vectors!.recallAt1);
+    expect(vectors!.recallAt5).toBeLessThanOrEqual(1);
+    // Every fact embedded as a document, every question as a query.
+    expect(texts).toHaveLength(164 + 80);
+    expect(formatReport(withVectors, fixture)).toContain("| plus vectors: the add-on on, served after the cut (K-19) |");
+    expect(formatReport(plain, fixture)).not.toContain("plus vectors");
   });
 });

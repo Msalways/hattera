@@ -172,3 +172,23 @@ export interface EmbeddingComponentsAcceptance {
   totalBytes: number;
   licences: Array<{ id: string; version: string }>;
 }
+
+/** K-19: GET /api/knowledge/embeddings, and the answer to turning the
+ * vector search add-on on or off. */
+export interface EmbeddingsStatusResponse {
+  enabled: boolean;
+  modelId: string | null;
+  /** Facts search can see, and how many of them have a vector. */
+  facts: number;
+  embedded: number;
+  backfilling: boolean;
+  index: "vec0" | "brute-force" | null;
+  /** Why the index is the slower built-in scan, when it is. */
+  notice: string | null;
+  embedder: { state: string; reason?: string };
+  error: string | null;
+  /** Why it cannot be turned on now (unpinned, not downloaded). */
+  blockers: string[];
+  /** The components an off with deleteComponents removed. */
+  removed?: EmbeddingComponentKind[];
+}

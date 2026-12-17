@@ -6,12 +6,16 @@
 //   POST /api/internal/knowledge/search  {query}
 //   POST /api/internal/knowledge/get     {ref}
 //   POST /api/internal/knowledge/note    {text, keep?}
+import type { QueryVector } from "../knowledge/retrieve.ts";
 import type { KnowledgeTools } from "../knowledge/tools.ts";
 import { PASS, type InternalRouteHandler } from "./table.ts";
 
 export interface KnowledgeToolsRouteDeps {
   /** The tools, or null while knowledge (or the switch to it) is off. */
   tools(): KnowledgeTools | null;
+  /** K-19: the query's vector while the vector search add-on is on; null
+   * (keywords alone) otherwise or when the embedder does not answer. */
+  queryVector?(query: string): Promise<QueryVector | null>;
 }
 
 const PREFIX = "/api/internal/knowledge/";
@@ -23,7 +27,8 @@ export function createKnowledgeToolsRoutes(deps: KnowledgeToolsRouteDeps): Inter
     if (!tools) return json(res, 409, { error: "Knowledge is off; use the memory tools you were given." });
     const body = await readBody();
     const tool = path.slice(PREFIX.length);
-    const result = tool === "search" ? tools.search(sender.id, threadId, body?.query)
+    const vector = tool === "search" && typeof body?.query === "string" && deps.queryVector ? await deps.queryVector(body.query) : null;
+    const result = tool === "search" ? tools.search(sender.id, threadId, body?.query, vector)
       : tool === "get" ? tools.get(sender.id, threadId, body?.ref)
       : tool === "note" ? tools.note(sender.id, threadId, body?.text, body?.keep)
       : null;

@@ -21,7 +21,7 @@ import type { IncomingMessage } from "node:http";
 
 import type { KnowledgeReviewResponse, KnowledgeSearchResponse, KnowledgeWhyResponse, PrivacyDeleteResponse } from "../../shared/knowledge.ts";
 import { createKnowledgeCorrections, KnowledgeCorrectionError, whyFact } from "../knowledge/corrections.ts";
-import { retrieve } from "../knowledge/retrieve.ts";
+import { retrieve, type QueryVector } from "../knowledge/retrieve.ts";
 import { createKnowledgeReview, KnowledgeReviewError, reviewList } from "../knowledge/review.ts";
 import { KnowledgeStoreError, type KnowledgeStore } from "../knowledge/store.ts";
 import type { DatabaseSync } from "node:sqlite";
@@ -35,6 +35,10 @@ export interface KnowledgeReviewDeps {
   fromBot(req: IncomingMessage): boolean;
   /** What waits for review may have changed (the Needs you notice). */
   changed?(): void;
+  /** K-19: the query's vector while the vector search add-on is on. */
+  queryVector?(query: string): Promise<QueryVector | null>;
+  /** K-19: facts deleted for privacy: their vectors leave the index too. */
+  forgetVectors?(factIds: readonly number[]): void;
 }
 
 const LIST = "/api/knowledge/review";
@@ -95,7 +99,8 @@ export function createKnowledgeReviewRoutes(deps: KnowledgeReviewDeps): RouteHan
         if (path === SEARCH) {
           const query = new URL(req.url ?? "/", "http://localhost").searchParams.get("q") ?? "";
           if (!query.trim()) return json(res, 400, { error: "A search names what to look for: ?q=" });
-          const slice = retrieve(k.db, { ...OWNER_SEARCH, asOf: Date.now() }, query, "tool", { maxFacts: 20, maxTokens: 4_000 });
+          const vector = (await deps.queryVector?.(query)) ?? null;
+          const slice = retrieve(k.db, { ...OWNER_SEARCH, asOf: Date.now() }, query, "tool", { maxFacts: 20, maxTokens: 4_000 }, vector ? { vector } : {});
           return json(res, 200, { abstained: slice.abstained, lines: slice.lines.map((line) => ({ ref: /^\[((?:f|ep):\d+)\]/.exec(line)?.[1] ?? null, text: line })) } satisfies KnowledgeSearchResponse);
         }
         const corrections = createKnowledgeCorrections(k.db, k.store);
@@ -105,6 +110,7 @@ export function createKnowledgeReviewRoutes(deps: KnowledgeReviewDeps): RouteHan
           if (!factIds || !episodeIds || factIds.length + episodeIds.length === 0) return json(res, 400, { error: "Name what to delete: {factIds: [...], episodeIds: [...]}." });
           if (body?.confirm !== true) return json(res, 200, { deleted: false, ...corrections.previewDelete({ factIds, episodeIds }) } satisfies PrivacyDeleteResponse);
           const report = corrections.privacyDelete({ factIds, episodeIds });
+          deps.forgetVectors?.(report.facts);
           deps.changed?.();
           return json(res, 200, { deleted: true, facts: report.facts.length, episodes: report.episodes.length, notice: report.notice } satisfies PrivacyDeleteResponse);
         }

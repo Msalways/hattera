@@ -15,7 +15,10 @@
 //    - enrichment: FTS on statement plus enrichment terms;
 //    - walk: the fused ranking with the entity list and the 1 to 2 hop walk;
 //    - shipped: what retrieve() serves, after its cut and abstain gate (the
-//      default path as shipped; the gate judges this one).
+//      default path as shipped; the gate judges this one);
+//    - vectors (K-19, only when an embedder is given): what retrieve()
+//      serves with the vector search add-on on, the query's vector fused as
+//      a third list. The real-model run of this arm needs the owner's go.
 //    Each reports recall@1, recall@5, MRR and questions with no hit.
 // 4. Extraction: the quote-check reject rate and tokens per accepted fact.
 //
@@ -29,7 +32,10 @@ import { createHash } from "node:crypto";
 import { openHdb } from "../../hdb/open.ts";
 import { extractEpisodes, type ExtractionReport } from "../extract.ts";
 import { EXTRACTOR_VERSION } from "../jobs.ts";
-import { retrieve, type RetrievalRun } from "../retrieve.ts";
+import { backfillAll } from "../embeddings.ts";
+import type { EmbedMode } from "../embedder/protocol.ts";
+import { retrieve, type QueryVector, type RetrievalRun } from "../retrieve.ts";
+import { bruteForceIndex } from "../vector-index.ts";
 import { createKnowledgeStore } from "../store.ts";
 import { DISTRACTORS, PAIRS } from "./facts.ts";
 
@@ -78,7 +84,7 @@ export type ArmName = "statement" | "enrichment" | "walk" | "shipped";
 export interface EvalReport {
   questions: number;
   documents: number;
-  arms: Record<ArmName, ArmScore>;
+  arms: Record<ArmName, ArmScore> & { vectors?: ArmScore };
   extraction: {
     calls: number;
     failedBatches: number;
@@ -137,7 +143,11 @@ function score(ranks: ReadonlyArray<number | null>): ArmScore {
 }
 
 /** Runs the eval in a fresh hattera.db under `dataDir`. */
-export async function runEval(options: { dataDir: string; model: EvalModel; batchSize?: number }): Promise<EvalRun> {
+export async function runEval(options: {
+  dataDir: string; model: EvalModel; batchSize?: number;
+  /** K-19's "plus vectors" arm: the embedder and the model it embeds with. */
+  embedder?: { modelId: string; embed(texts: readonly string[], mode: EmbedMode): Promise<Float32Array[]> };
+}): Promise<EvalRun> {
   const batchSize = options.batchSize ?? BATCH_SIZE;
   const hdb = openHdb({ dataDir: options.dataDir, appVersion: "knowledge-eval" });
   try {
@@ -180,23 +190,32 @@ export async function runEval(options: { dataDir: string; model: EvalModel; batc
       return at < 0 ? null : at + 1;
     };
     const run: RetrievalRun = { kind: "session", id: "knowledge-eval", role: "lead", audience: ["owner"], asOf: EVAL_NOW };
-    const ask = (question: string) => {
-      const slice = retrieve(db, run, question, "tool", BUDGET, { now });
+    const ask = (question: string, vector?: QueryVector) => {
+      const slice = retrieve(db, run, question, "tool", BUDGET, { now, ...(vector ? { vector } : {}) });
       const receipt = db.prepare("SELECT lists_json FROM retrieval_receipt WHERE id = ?").get(slice.receiptId) as { lists_json: string };
       const fused = (JSON.parse(receipt.lists_json) as { fused: Array<[string, number]> }).fused
         .filter(([ref]) => ref.startsWith("f:")).map(([ref]) => Number(ref.slice(2)));
       return { fts: slice.candidates.fts, fused, served: slice.served.filter((ref) => ref.startsWith("f:")).map((ref) => Number(ref.slice(2))) };
     };
     const enriched = PAIRS.map(([, question]) => ask(question));
+    let withVectors: ReturnType<typeof ask>[] | null = null;
+    if (options.embedder) {
+      const { embedder } = options;
+      const index = bruteForceIndex(db);
+      await backfillAll(db, index, embedder.modelId, (texts) => embedder.embed(texts, "document"), now);
+      const queries = await embedder.embed(PAIRS.map(([, question]) => question), "query");
+      withVectors = PAIRS.map(([, question], at) => ask(question, { index, vector: queries[at]!, modelId: embedder.modelId }));
+    }
     // The statement-only arm: the same facts with their enrichment terms gone.
     db.exec("DELETE FROM fact_terms");
     const plain = PAIRS.map(([, question]) => ask(question));
 
-    const arms: Record<ArmName, ArmScore> = {
+    const arms: EvalReport["arms"] = {
       statement: score(plain.map((answer, index) => rankOf(index, answer.fts))),
       enrichment: score(enriched.map((answer, index) => rankOf(index, answer.fts))),
       walk: score(enriched.map((answer, index) => rankOf(index, answer.fused))),
       shipped: score(enriched.map((answer, index) => rankOf(index, answer.served))),
+      ...(withVectors ? { vectors: score(withVectors.map((answer, index) => rankOf(index, answer.served))) } : {}),
     };
     const judged = accepted + Object.values(rejected).reduce((sum, count) => sum + count, 0);
     const quoteRejectRate = judged ? Math.round((rejected.quote / judged) * 1000) / 1000 : 0;
@@ -238,6 +257,7 @@ export function formatReport(report: EvalReport, meta: { modelId: string; source
     row("plus enrichment terms", report.arms.enrichment),
     row("plus the entity list and 1 to 2 hop walk (fused)", report.arms.walk),
     row("as shipped: retrieve() after its cut (the gate's arm)", report.arms.shipped),
+    ...(report.arms.vectors ? [row("plus vectors: the add-on on, served after the cut (K-19)", report.arms.vectors)] : []),
     "",
     `Extraction: ${extraction.calls} calls, ${extraction.failedBatches} failed batches, ${extraction.accepted} facts accepted;`
       + ` rejected: ${Object.entries(extraction.rejected).map(([reason, count]) => `${reason} ${count}`).join(", ")}.`,

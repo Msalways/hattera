@@ -116,7 +116,9 @@ export function startRoutingSpine(options: {
   // and Settings, AI, Model routing say why, and that a restart retries.
   let hdb: Hdb;
   try {
-    hdb = openHdb({ dataDir: options.dataDir, appVersion: options.appVersion });
+    // allowExtension: only for the sqlite-vec loadable the owner downloads
+    // (K-16, knowledge/vector-index.ts); off until that one load call.
+    hdb = openHdb({ dataDir: options.dataDir, appVersion: options.appVersion, allowExtension: true });
   } catch (error) {
     recordSpineStartFailed(error, options.dataDir);
     throw error;

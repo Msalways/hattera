@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import {
   EMBEDDING_COMPONENT_KINDS, FACT_STATUSES, KNOWLEDGE_TRUST,
-  type EmbeddingComponentsAcceptance, type EmbeddingComponentsResponse, type KnowledgeReviewResponse, type KnowledgeSearchResponse, type KnowledgeWhyResponse, type PrivacyDeleteResponse,
+  type EmbeddingComponentsAcceptance, type EmbeddingComponentsResponse, type EmbeddingsStatusResponse, type KnowledgeReviewResponse, type KnowledgeSearchResponse, type KnowledgeWhyResponse, type PrivacyDeleteResponse,
 } from "../knowledge.ts";
 import { route } from "./contract.ts";
 
@@ -66,6 +66,20 @@ const embeddingComponentsSchema: z.ZodType<EmbeddingComponentsResponse> = z.obje
   removed: z.array(componentKind).optional(),
 });
 
+const embeddingsStatusSchema: z.ZodType<EmbeddingsStatusResponse> = z.object({
+  enabled: z.boolean(),
+  modelId: z.string().nullable(),
+  facts: z.number(),
+  embedded: z.number(),
+  backfilling: z.boolean(),
+  index: z.enum(["vec0", "brute-force"]).nullable(),
+  notice: z.string().nullable(),
+  embedder: z.object({ state: z.string(), reason: z.string().optional() }),
+  error: z.string().nullable(),
+  blockers: z.array(z.string()),
+  removed: z.array(componentKind).optional(),
+});
+
 export const knowledgeRoutes = {
   // K-15: corrections on active knowledge.
   search: route<undefined, { q: string }>()("GET", "/api/knowledge/search", searchSchema),
@@ -79,6 +93,10 @@ export const knowledgeRoutes = {
   embeddingComponents: route()("GET", "/api/knowledge/embeddings/components", embeddingComponentsSchema),
   acceptEmbeddingComponents: route<EmbeddingComponentsAcceptance>()("POST", "/api/knowledge/embeddings/components/accept", embeddingComponentsSchema),
   removeEmbeddingComponents: route()("DELETE", "/api/knowledge/embeddings/components", embeddingComponentsSchema),
+  // K-19: the add-on's switch and backfill progress.
+  embeddings: route()("GET", "/api/knowledge/embeddings", embeddingsStatusSchema),
+  turnOnEmbeddings: route()("POST", "/api/knowledge/embeddings/on", embeddingsStatusSchema),
+  turnOffEmbeddings: route<{ deleteComponents: boolean }>()("POST", "/api/knowledge/embeddings/off", embeddingsStatusSchema),
   acceptFact: route()("POST", "/api/knowledge/review/facts/:id/accept", knowledgeReviewSchema),
   rejectFact: route()("POST", "/api/knowledge/review/facts/:id/reject", knowledgeReviewSchema),
   editFact: route<{ statement: string; object?: string }>()("POST", "/api/knowledge/review/facts/:id/edit", knowledgeReviewSchema),
