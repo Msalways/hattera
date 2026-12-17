@@ -1,68 +1,38 @@
-// Usage: what this bot has spent across its tasks. Moved verbatim from
-// SettingsPanel.tsx's BotUsageCard (~40-77); its "All bots →" button keeps
-// dispatching toggleAppSettings, which closes this dialog — intended, since
-// the destination is the app-wide Usage settings, not a per-bot view.
-//
-// BotUsageCard used to render nothing at all for a bot with no turns yet,
-// which was fine buried among a dozen other cards in the old aside; as this
-// section's entire content it would otherwise leave the panel blank, so a
-// short placeholder line is added for that case.
+// A bot's Usage in its settings (UI-55): one line of what it has spent, and
+// the way to the one Usage page (Settings, You and account), where every
+// bot's figures and the plan's allowance are. It used to be a second usage
+// page with its own table; now every Usage entry point leads to the same
+// page. Opening it closes this panel: the page is app-wide.
 import { type Bot } from "@/state/store";
 import { t } from "@/lib/i18n";
-import { botUsage, costCaption, formatUsageTokens, formatUsd, hasFiniteCost, tokensColumnLabel, usageDetail } from "@/lib/usage";
-import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
+import { botUsage, formatUsageTokens, formatUsd, hasFiniteCost, usageDetail } from "@/lib/usage";
+import { useStoreActions } from "@/state/app-store";
+
+/** "Pepper so far: $1.20 over 14 replies." in the figures the page shows. */
+export function botUsageLine(bot: Pick<Bot, "name" | "tasks">): string {
+  const usage = botUsage(bot);
+  if (usage.turns === 0) return t("usage.bot.empty");
+  const one = usage.turns === 1;
+  return hasFiniteCost(usage.costUsd)
+    ? t(one ? "usage.bot.lineOne" : "usage.bot.line", { name: bot.name, cost: formatUsd(usage.costUsd), turns: usage.turns })
+    : t(one ? "usage.bot.lineTokensOne" : "usage.bot.lineTokens", { name: bot.name, tokens: formatUsageTokens(usage), turns: usage.turns });
+}
 
 export function UsageSection({ bot }: { bot: Bot }) {
-  const state = useAppSelector((store) => ({ instances: store.instances }), shallowEqual);
   const { dispatch } = useStoreActions();
   const usage = botUsage(bot);
-  const instance = state.instances.find((i) => i.instanceId === bot.modelSelection.instanceId);
-
-  if (usage.turns === 0) {
-    return (
-      <div className="rounded-xl bg-card p-4 text-[13px] text-ink-secondary">
-        {t("usage.bot.empty")}
-      </div>
-    );
-  }
-
   return (
     <div className="rounded-xl bg-card p-4">
-      <div className="flex items-baseline justify-between">
-        <div className="text-[15px] font-medium text-ink">{t("usage.title")}</div>
-        <button
-          onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })}
-          className="text-[12px] text-ink-secondary hover:text-ink"
-        >
-          {t("usage.allBots")} →
-        </button>
-      </div>
-      <div className="mt-3 grid grid-cols-3 gap-3 text-[13px]">
-        <div>
-          <div className="text-[11.5px] uppercase tracking-wide text-ink-secondary">{t("usage.colTurns")}</div>
-          <div className="mt-0.5 tabular-nums text-ink">{usage.turns}</div>
-        </div>
-        <div>
-          <div className="text-[11.5px] uppercase tracking-wide text-ink-secondary">{tokensColumnLabel(usage)}</div>
-          <div
-            className="mt-0.5 tabular-nums text-ink"
-            title={usageDetail(usage)}
-          >
-            {formatUsageTokens(usage)}
-          </div>
-        </div>
-        <div>
-          <div className="text-[11.5px] uppercase tracking-wide text-ink-secondary">{t("usage.colCost")}</div>
-          <div className="mt-0.5 tabular-nums text-ink">
-            {hasFiniteCost(usage.costUsd) ? formatUsd(usage.costUsd) : "—"}
-          </div>
-        </div>
-      </div>
-      <div className="mt-2 text-[12px] text-ink-secondary">
-        {hasFiniteCost(usage.costUsd)
-          ? t("usage.costLine", { caption: costCaption(instance?.snapshot.billing) })
-          : t("usage.bot.unpriced")}
-      </div>
+      <p data-bot-usage-line="" className="text-[13px] text-ink" title={usage.turns ? usageDetail(usage) : undefined}>{botUsageLine(bot)}</p>
+      <p className="mt-1 text-[12px] text-ink-secondary">{t("usage.bot.where")}</p>
+      <button
+        type="button"
+        data-open-usage=""
+        onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })}
+        className="mt-3 rounded-lg bg-control px-3 py-1.5 text-[12.5px] font-medium text-ink hover:bg-raised-hover"
+      >
+        {t("usage.open")}
+      </button>
     </div>
   );
 }

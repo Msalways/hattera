@@ -13,15 +13,17 @@ import { BotProjectDialog } from "../BotProjects";
 import { botListItemPointerIntent } from "@/lib/sidebar-selection";
 import { useShowThreads } from "@/lib/thread-preferences";
 import { botShowsUnread } from "@/lib/bot-unread";
-import { SidebarBotActivity, sidebarBotActivityTasks } from "../SidebarBotActivity";
+import { SidebarBotActivity } from "../SidebarBotActivity";
 import { useLiveMedia } from "@/lib/live-call-media";
 import { liveBadgeFor } from "../LiveCallPill";
 import { BotThreadList } from "./BotThreadList";
 import { RecentConversations } from "./RecentConversations";
 import { draftPreview, useHasDraft } from "@/lib/drafts";
 import { type BotRowProps, useVisibleMessages } from "./botRow";
-import { lastTurnFailure, openBotContextMenu, preview } from "./shared";
-import { nowDoing, presenceRing } from "@/lib/presence-line";
+import { openBotContextMenu, preview } from "./shared";
+import { nowDoing } from "@/lib/presence-line";
+import { botLiveState } from "./live-state";
+import { PresenceRingMark } from "./PresenceRingMark";
 import { SIDEBAR_INLINE, useMediaQuery } from "@/lib/use-media-query";
 
 export const BotListItem = memo(function BotListItem(props: BotRowProps) {
@@ -73,12 +75,7 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
     // another bot was active. The selected row is one soft raised surface.
     selected ? "bg-raised shadow-[0_1px_2px_rgb(0_0_0/0.10)]" : "hover:bg-raised/50",
   );
-  const activityTasks = sidebarBotActivityTasks(bot, pendingQueued);
-  const waiting = bot.activity === "waiting-on-you" || activityTasks.some((task) => task.activity === "waiting-on-you");
-  // Real work in a sibling still outranks an idle coordination wait.
-  const working = !waiting && (Boolean(bot.busy) || activityTasks.some((task) => task.busy || task.activity === "working"));
-  const teammateWait = !waiting && !working && (Boolean(bot.waitingForTeammates) || activityTasks.some((task) => Boolean(task.waitingForTeammates)));
-  const queued = activityTasks.some((task) => task.queued);
+  const { waiting, working, teammateWait, queued, failure, ring } = botLiveState(bot, visible, pendingQueued, instances);
   const showDraft = draft && !selected && !waiting && !teammateWait && !queued;
   const unread = botShowsUnread(bot);
   // this window, a phone or another window is on a Live call with the bot
@@ -86,9 +83,6 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
   // quiet rows drop the last-message preview but keep a line that reports
   // something happening now; an idle bot is just its name
   const statusLine = deleting || working || waiting || teammateWait || queued;
-  // the last turn failed: a small warning dot, never the error as the preview
-  const failure = working || waiting || teammateWait || queued ? null : lastTurnFailure(bot, visible, instances);
-  const ring = presenceRing({ working, waiting, failed: Boolean(failure) });
   // what the bot is doing right now, from its live presence (SV-03)
   const now = nowDoing(ring, presence);
   const body = (
@@ -108,24 +102,7 @@ export const BotListItem = memo(function BotListItem(props: BotRowProps) {
           // decorative; working/unread/motion are the real signals).
           animated={working || unread || (mascotMotion?.kind ?? "none") !== "none"}
         />
-        {ring && (
-          // UI-20 presence ring: green working, amber needs you, red failed,
-          // none idle. The same ring the room header and team map show. It
-          // sits just outside the portrait, so it reads on a photo and on a
-          // mascot alike, and it is the activity signal in icons-only
-          // density, where the line is hidden. No motion: the line moves.
-          <span
-            data-testid="presence-ring"
-            data-ring={ring}
-            {...(ring === "working" ? { "aria-hidden": true } : ring === "needs_you"
-              ? { role: "status", "aria-label": t("sidebar.preview.waiting"), title: t("sidebar.preview.waiting") }
-              : { role: "img", "aria-label": failure ?? undefined, title: failure ?? undefined })}
-            className={cn(
-              "pointer-events-none absolute -inset-[3px] rounded-full border-2",
-              ring === "working" ? "border-success" : ring === "needs_you" ? "border-warning" : "border-danger",
-            )}
-          />
-        )}
+        <PresenceRingMark ring={ring} failure={failure} />
         {teammateWait && <span data-testid="teammate-wait-dot" role="status" aria-label={t("sidebar.preview.waitingOnTeammate")} title={t("sidebar.preview.waitingOnTeammate")}
           className={cn("absolute -right-0.5 -bottom-0.5 rounded-full border-2 border-panel bg-accent", iconOnly ? "size-3" : "size-2.5")} />}
         {!teammateWait && !waiting && !working && queued && <span data-testid="queued-dot" role="status" aria-label={t("task.queued")} title={t("task.queued")}

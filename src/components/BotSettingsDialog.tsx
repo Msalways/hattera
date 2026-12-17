@@ -10,7 +10,7 @@ import type { BotOverview } from "@/lib/bot-overview-types";
 import { cn } from "@/lib/cn";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useCaptionChrome } from "./DesktopCapabilities";
-import { BOT_SECTIONS } from "./bot-settings/sections";
+import { BOT_PAGES, BOT_SECTIONS, botPageOf, type BotSettingsPage } from "./bot-settings/sections";
 import { useBotSettingsDerived } from "./bot-settings/useBotSettingsDerived";
 import { OverviewSection } from "./bot-settings/OverviewSection";
 import { IdentitySection } from "./bot-settings/IdentitySection";
@@ -28,13 +28,14 @@ import { HistorySection, type HistoryRow } from "./bot-settings/HistorySection";
 import { UsageSection } from "./bot-settings/UsageSection";
 import { VisibilitySection } from "./bot-settings/VisibilitySection";
 import { t } from "@/lib/i18n";
+import type { LocaleKey } from "@/locales";
 import { useAdvancedMode } from "@/lib/interface-mode";
 import { SimpleBotPanel } from "./bot-settings/SimpleBotPanel";
 import { BotAvatar } from "./Avatar";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
 import type { PromptPreviewData } from "./bot-settings/PromptPreview";
 
-const sectionLabel = (entry: (typeof BOT_SECTIONS)[number]) => (entry.labelKey ? t(entry.labelKey) : entry.label);
+const sectionLabel = (entry: { label: string; labelKey?: LocaleKey }) => (entry.labelKey ? t(entry.labelKey) : entry.label);
 
 // Deep links the Simple panel already answers (a bare open, Edit profile,
 // "Read all" into the instructions) stay on it; any other section opens the
@@ -87,6 +88,15 @@ export function BotSettingsDialog({ bot, overlay = false }: {
     .filter((entry) => entry.id !== "slack" || slackUrl !== null)
     .filter((entry) => entry.id !== "visibility" || (!window.ogb && ownerOrAdmin === true));
   const visibleSections = sections.filter((entry) => sectionMatches(entry, q));
+  // The rail folds those sections into fewer pages (UI-51); a page keeps the
+  // sections offered here and is drawn while it has one.
+  const pages: BotSettingsPage[] = BOT_PAGES
+    .map((page) => ({ ...page, sections: page.sections.filter((id) => sections.some((entry) => entry.id === id)) }))
+    .filter((page) => page.sections.length > 0);
+  const pageMatches = (page: BotSettingsPage) =>
+    sectionMatches({ id: page.id, label: page.label, labelKey: page.labelKey, icon: page.icon, keywords: [] }, q)
+    || page.sections.some((id) => visibleSections.some((entry) => entry.id === id));
+  const openPage = botPageOf(section).id;
 
   const [overview, setOverview] = useState<BotOverview | null>(null);
   const [overviewError, setOverviewError] = useState(false);
@@ -149,7 +159,7 @@ export function BotSettingsDialog({ bot, overlay = false }: {
   // returning from either editor must reload their overview/prompt too.
   // Await the existing write queue instead of racing a second debounce.
   useEffect(() => {
-    if (section !== "overview" || simpleView) return;
+    if (openPage !== "overview" || simpleView) return;
     let cancelled = false;
     const fetchOverviewAndPrompt = async () => {
       await flushBotPatches(bot.id);
@@ -178,7 +188,7 @@ export function BotSettingsDialog({ bot, overlay = false }: {
     return () => {
       cancelled = true;
     };
-  }, [bot.id, section, simpleView, factsSignature, state.routines, state.webhooks, flushBotPatches]);
+  }, [bot.id, openPage, simpleView, factsSignature, state.routines, state.webhooks, flushBotPatches]);
 
   // Read the file-backed history only when its section is opened. A newer
   // load (or leaving History) invalidates older rows, revision, and errors.
@@ -198,10 +208,10 @@ export function BotSettingsDialog({ bot, overlay = false }: {
   }, [bot.id, flushBotPatches]);
 
   useEffect(() => {
-    if (section !== "history") return;
+    if (openPage !== "history") return;
     void loadHistory();
     return () => { historyRequest.current++; };
-  }, [section, loadHistory]);
+  }, [openPage, loadHistory]);
 
   // A rollback failure (the row's soul text no longer round-trips the
   // server's validation, say) still reloads history so the list matches
@@ -230,9 +240,10 @@ export function BotSettingsDialog({ bot, overlay = false }: {
     // an external deep link) clears that filter so it cannot hide the body.
     if (collapsed) return;
     if (q) { setQuery(""); return; }
-    dialogRef.current?.querySelector(`[data-bot-settings-section="${section}"]`)
+    // a section further down its page scrolls to its own heading
+    dialogRef.current?.querySelector(section === openPage ? `[data-bot-settings-section="${section}"]` : `[data-bot-settings-block="${section}"]`)
       ?.scrollIntoView({ block: "nearest" });
-  }, [collapsed, section, q]);
+  }, [collapsed, section, openPage, q]);
 
   useEffect(() => {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -308,7 +319,7 @@ export function BotSettingsDialog({ bot, overlay = false }: {
         // while the user consults another section. It fetches when it
         // becomes the active section. Always mounted; visibility toggled
         // via hidden on the accordion body wrapper.
-        return <MemorySection bot={bot} active={!collapsed && section === "memory"} onToggle={(enabled) => derived.patch({ memoryEnabled: enabled })} />;
+        return <MemorySection bot={bot} active={!collapsed && openPage === botPageOf("memory").id} onToggle={(enabled) => derived.patch({ memoryEnabled: enabled })} />;
       case "routines":
         return <RoutinesSection bot={bot} routines={derived.botRoutines} runs={state.routineRuns} />;
       case "access":
@@ -345,6 +356,33 @@ export function BotSettingsDialog({ bot, overlay = false }: {
     }
   };
 
+  /** A folded page's body: its sections stacked, each under its own heading
+   * when there are several. A closed page draws only Memory, which stays
+   * mounted in the same place so its unsaved draft survives. */
+  const renderPageBody = (page: BotSettingsPage, open = true) => {
+    if (page.sections.length === 1) return open || page.sections[0] === "memory" ? renderSectionBody(page.sections[0]!) : null;
+    return (
+      <div className="flex flex-col gap-5">
+        {page.sections.map((id) => {
+          const entry = sections.find((candidate) => candidate.id === id)!;
+          return (
+            <section key={id} data-bot-settings-block={id} aria-label={sectionLabel(entry)} className="flex flex-col gap-2">
+              <h3 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-ink-secondary">{sectionLabel(entry)}</h3>
+              {open || id === "memory" ? renderSectionBody(id) : null}
+            </section>
+          );
+        })}
+      </div>
+    );
+  };
+  const memoryPage = botPageOf("memory").id;
+  const testInChat = (
+    <button type="button" data-bot-settings-test onClick={() => dispatch({ type: "toggleSettings", open: false })}
+      className="rounded-lg bg-control px-2.5 py-1 text-[12.5px] text-ink hover:bg-raised-hover">
+      {t("botSettings.testInChat")}
+    </button>
+  );
+
   return (
     <>
       <aside
@@ -378,27 +416,28 @@ export function BotSettingsDialog({ bot, overlay = false }: {
                 <h1 id="bot-settings-title" className="truncate text-[20px] font-semibold">{bot.name}</h1>
                 {bot.title && <p className="truncate text-ink-secondary">{bot.title}</p>}
               </div>
-              <button type="button" className="hattera-settings-test" onClick={() => dispatch({ type: "toggleSettings", open: false })}>Test in chat</button>
+              <button type="button" className="hattera-settings-test" onClick={() => dispatch({ type: "toggleSettings", open: false })}>{t("botSettings.testInChat")}</button>
             </div>
             <div className="hattera-settings-layout">
               <nav className="hattera-settings-nav" aria-label={`${bot.name} settings`}>
-                {sections.map((entry) => {
+                {pages.map((entry) => {
                   const Icon = entry.icon;
-                  return <button key={entry.id} type="button" aria-current={section === entry.id ? "page" : undefined}
+                  return <button key={entry.id} type="button" aria-current={openPage === entry.id ? "page" : undefined}
                     onClick={() => dispatch({ type: "toggleSettings", open: true, section: entry.id })}>
                     <Icon size={18} /><span>{sectionLabel(entry)}</span>
                   </button>;
                 })}
               </nav>
               <div className="hattera-settings-content">
-                {sections.map((entry) => {
+                {pages.map((entry) => {
                   const Icon = entry.icon;
-                  return <section key={entry.id} hidden={section !== entry.id} aria-labelledby={`hattera-settings-${entry.id}`}>
+                  return <section key={entry.id} hidden={openPage !== entry.id} aria-labelledby={`hattera-settings-${entry.id}`}>
                     <header className="hattera-settings-section-header">
                       <span className="hattera-settings-section-icon"><Icon size={24} /></span>
                       <h2 id={`hattera-settings-${entry.id}`}>{sectionLabel(entry)}</h2>
                     </header>
-                    {entry.id === "memory" ? <div hidden={section !== "memory"}>{renderSectionBody("memory")}</div> : section === entry.id ? renderSectionBody(entry.id) : null}
+                    {/* Memory's page stays mounted so its unsaved draft survives */}
+                    {entry.id === memoryPage ? <div hidden={openPage !== memoryPage}>{renderPageBody(entry, openPage === memoryPage)}</div> : openPage === entry.id ? renderPageBody(entry) : null}
                   </section>;
                 })}
               </div>
@@ -429,9 +468,10 @@ export function BotSettingsDialog({ bot, overlay = false }: {
           </button>
         )}
         <div {...dragProps} className={cn("flex shrink-0 items-center justify-between px-4 py-3", !advanced ? undefined : padClass)}>
-          <span id="bot-settings-title" className="truncate text-[15px] font-semibold text-ink">
+          <span id="bot-settings-title" className="min-w-0 flex-1 truncate text-[15px] font-semibold text-ink">
             {bot.name}
           </span>
+          {testInChat}
           <button
             type="button"
             onClick={() => dispatch({ type: "toggleSettings", open: false })}
@@ -463,20 +503,20 @@ export function BotSettingsDialog({ bot, overlay = false }: {
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-          {visibleSections.length === 0 && (
+          {!pages.some(pageMatches) && (
             <div className="px-4 py-4 text-[12.5px] leading-relaxed text-ink-secondary">
               Nothing matches “{query.trim()}”
             </div>
           )}
-          {/* Walk all sections so Memory keeps a stable mount (draft survival)
+          {/* Walk every page so Memory's keeps a stable mount (draft survival)
               even when search filters its row out of view. Other unmatched
               rows are omitted entirely. */}
-          {sections.map((entry) => {
-            const { id, icon: Icon } = entry;
-            const label = sectionLabel(entry);
-            const matched = sectionMatches(entry, q);
-            if (!matched && id !== "memory") return null;
-            const open = !collapsed && section === id;
+          {pages.map((page) => {
+            const { id, icon: Icon } = page;
+            const label = sectionLabel(page);
+            const matched = pageMatches(page);
+            if (!matched && id !== memoryPage) return null;
+            const open = !collapsed && openPage === id;
             return (
               <div
                 key={id}
@@ -487,7 +527,7 @@ export function BotSettingsDialog({ bot, overlay = false }: {
                 <button
                   type="button"
                   onClick={() => {
-                    if (section === id && !collapsed) {
+                    if (openPage === id && !collapsed) {
                       dispatch({ type: "toggleSettings", open: true });
                       return;
                     }
@@ -509,14 +549,14 @@ export function BotSettingsDialog({ bot, overlay = false }: {
                     )}
                   />
                 </button>
-                {/* Memory stays mounted (hidden when collapsed) so drafts survive;
-                    other sections only mount while expanded. */}
-                {id === "memory" ? (
+                {/* Memory's page stays mounted (hidden when collapsed) so
+                    drafts survive; other pages only mount while expanded. */}
+                {id === memoryPage ? (
                   <div hidden={!open} className="px-4 pb-4 pt-1">
-                    {renderSectionBody("memory")}
+                    {renderPageBody(page, open)}
                   </div>
                 ) : (
-                  open && <div className="px-4 pb-4 pt-1">{renderSectionBody(id)}</div>
+                  open && <div className="px-4 pb-4 pt-1">{renderPageBody(page)}</div>
                 )}
               </div>
             );

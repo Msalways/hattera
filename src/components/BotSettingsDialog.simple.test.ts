@@ -57,6 +57,8 @@ vi.mock("./bot-settings/SkillsSection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./bot-settings/SkillsSection")>()),
   useManagedSkills: () => ({ ...fixture.skills, setReviewing: () => {}, enableReviewed: () => Promise.resolve() }),
 }));
+// The roles card reads the routing roles; its own suite covers it.
+vi.mock("./bot-settings/BotRolesCard", () => ({ BotRolesCard: ({ botId }: { botId: string }) => `ROLES:${botId};` }));
 vi.mock("@/state/app-store", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/state/app-store")>(),
   ...(await import("@/testing/store-hooks")).storeHooksFrom(() => stubbedStore.useStore()),
@@ -334,9 +336,12 @@ describe("the bot settings dialog", () => {
     const full = dialog(bot);
     expect(isSimple(full)).toBe(false);
     expect(full.html).toContain("Search settings");
-    for (const label of ["Overview", "Identity", "Instructions", "Skills", "Memory", "Routines", "Access", "Model", "Permissions", "Voice &amp; alerts", "History", "Usage"]) {
-      expect(full.html).toContain(`>${label}</span>`);
-    }
+    // the sections fold into eight rows (UI-51), Instructions among them
+    const rows = [...full.html.matchAll(/<span class="min-w-0 flex-1 truncate">([^<]+)<\/span>/g)].map((match) => match[1]);
+    expect(rows).toEqual(["About", "Instructions", "Model", "Skills and memory", "Routines", "Access and permissions", "Voice &amp; alerts", "History and usage"]);
+    // "Test in chat" stays beside the bot's name, and goes back to the chat
+    click(find(full, "data-bot-settings-test"));
+    expect(fixture.dispatch).toHaveBeenLastCalledWith({ type: "toggleSettings", open: false });
 
     click(find(full, "data-bot-settings-back"));
     expect(isSimple(dialog(bot))).toBe(true);
@@ -419,6 +424,26 @@ describe("the bot settings dialog", () => {
     expect(rowOpen(dialog(makeBot()), "model")).toBe(false);
   });
 
+  it("opens the folded row that holds a deep-linked section, its sections stacked under headings", () => {
+    fixture.advanced = true;
+    fixture.storeState = { settingsOpen: true, botSettingsSection: "permissions", botSettingsExpandAccordion: true };
+    const rendered = dialog(makeBot());
+    expect(rowOpen(rendered, "access")).toBe(true);
+    expect(rendered.html).toContain('data-bot-settings-block="access"');
+    expect(rendered.html).toContain('data-bot-settings-block="permissions"');
+    expect(rendered.html.indexOf('data-bot-settings-block="access"')).toBeLessThan(rendered.html.indexOf('data-bot-settings-block="permissions"'));
+  });
+
+  it("finds a folded row by a section inside it", () => {
+    fixture.advanced = true;
+    const rendered = dialog(makeBot());
+    const search = rendered.nodes.find((node) => node.props["aria-label"] === "Search settings")!;
+    (search.props.onChange as (e: unknown) => void)({ target: { value: "usage" } });
+    const after = dialog(makeBot());
+    expect(find(after, "data-bot-settings-section", "history").props.hidden).toBe(false);
+    expect(find(after, "data-bot-settings-section", "voice")).toBeUndefined();
+  });
+
   it("leaves Advanced mode on today's panel", () => {
     fixture.advanced = true;
     const rendered = dialog(makeBot());
@@ -484,6 +509,18 @@ describe("model routing picks each conversation's model (A6)", () => {
     expect(section.html).toContain("data-routed-model-notice");
     expect(section.nodes.some((node) => node.type === ModelPicker)).toBe(false);
     expect(section.html).not.toContain("Backup models for this bot");
+  });
+
+  it("keeps a control on the Model page while routing runs: the roles the bot serves (UI-51)", () => {
+    fixture.values = [];
+    fixture.own = 0;
+    fixture.storeState = { ...fixture.storeState, config: { features: { routingSpine: true } } };
+    const section = capture(() => ModelSection({ bot: makeBot(routed) }));
+    expect(section.html).toContain("data-routed-model-notice");
+    expect(section.html).toContain("ROLES:scout;");
+    // the spine off: no roles to bind
+    fixture.storeState = { ...fixture.storeState, config: { features: { routingSpine: false } } };
+    expect(capture(() => ModelSection({ bot: makeBot() })).html).not.toContain("ROLES:");
   });
 
   it("a bot whose threads carry no routing (spine off, or the lead) keeps its model choice", () => {

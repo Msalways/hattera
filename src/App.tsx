@@ -139,7 +139,6 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   // or a sheet over the chat and leaves the sidebar alone.
   const sidePanelOpen = Boolean(bot) && (state.settingsOpen || (state.computerOpen && rightPanelInline) || state.inspectorOpen || state.activityOpen);
   const collapseSidebar = sidePanelOpen && !sidebarAndPanelFit;
-  const calendarFocus = state.activeView === "routines";
   // Turning Advanced mode off closes the inspector it no longer offers.
   const advanced = useAdvancedMode();
   useEffect(() => {
@@ -349,12 +348,12 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
   return (
     <div data-app-shell className="flex h-full flex-col">
       {/* fixed-position popup, bottom-left — outside the layout flow */}
-      <UpdateBanner sidebarIndicator={!calendarFocus && (sidebarInline || drawerOpen)} />
+      <UpdateBanner sidebarIndicator={sidebarInline || drawerOpen} />
       {/* The one bottom-left card at a time: the card after the update, the
           free trial's notice (here and on My Cloud), the My Cloud card, the star. */}
       <AppNotices quiet={paletteOpen || drawerOpen || Boolean(localVmWorkspaceBotId)} viewer={viewer} />
       <div className="relative flex min-h-0 flex-1" data-hattera-settings-open={state.settingsOpen && Boolean(bot) && !remoteClient && document.documentElement.dataset.browserBrand === "hattera" ? "" : undefined}>
-      {!calendarFocus && <button
+      <button
         type="button"
         ref={menuButtonRef}
         aria-label="Open bot list"
@@ -364,22 +363,22 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
         className="absolute left-3 top-3 z-30 rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink md:hidden"
       >
         <Menu size={18} />
-      </button>}
-      {drawerOpen && !calendarFocus && (
+      </button>
+      {drawerOpen && (
         <div
           aria-hidden
           onMouseDown={(e) => e.target === e.currentTarget && setDrawerOpen(false)}
           className="absolute inset-0 z-30 bg-black/50 md:hidden"
         />
       )}
-      {!calendarFocus && <Sidebar
+      <Sidebar
         collapseToIcons={collapseSidebar}
         open={drawerOpen}
         onClose={() => {
           setDrawerOpen(false);
           menuButtonRef.current?.focus();
         }}
-      />}
+      />
       {state.activeView === "team-map" ? (
         <TeamMapPage />
       ) : state.activeView === "routines" ? (
@@ -463,12 +462,12 @@ function Shell({ viewer }: { viewer: WelcomeViewer | null }) {
           drag region wins, so on a narrow window the header's drag region
           swallowed it. This no-drag twin, after the headers, cuts the
           button's corner back out. It paints nothing and takes no clicks. */}
-      {!calendarFocus && <span
+      <span
         aria-hidden
         data-drawer-button-no-drag
         style={captionChrome.noDragStyle}
         className="pointer-events-none absolute left-3 top-3 size-[30px] md:hidden"
-      />}
+      />
       </div>
       {/* Renderer-drawn caption buttons for the overlay-less frameless
           Windows window. Deliberately the LAST child of the shell: Blink

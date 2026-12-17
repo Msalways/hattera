@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowRight, BookOpen, Box, Loader2, Monitor, Network, Plus, Save, Users, X } from "lucide-react";
+import { ArrowRight, BookOpen, Bot as BotIcon, Box, LayoutGrid, List, Loader2, Monitor, Network, Plus, Save, Users, X } from "lucide-react";
 
-import { api, formatTime, openBot, openThread, type Bot } from "@/state/store";
+import { api, formatTime, openBot, openThread, visibleMessages, type Bot } from "@/state/store";
 import { useAppSelector, useGetState, useStoreDispatch } from "@/state/app-store";
 import { useBots, useConfig, useGroups } from "@/state/resources";
 import {
@@ -10,6 +10,7 @@ import {
   buildTeamMapEdges,
   buildTeamMapSections,
   teamMapBotCount,
+  teamMapCounts,
   type TeamMapEdge,
   type TeamMapSnapshot,
 } from "@/lib/team-map";
@@ -18,6 +19,9 @@ import { useShowThreads } from "@/lib/thread-preferences";
 import { useCaptionChrome } from "@/components/DesktopCapabilities";
 import { placeOffered } from "@/lib/place";
 import { TeamCanvas } from "./TeamCanvas";
+import { TeamMapList } from "./team-map/TeamMapList";
+import { botLiveState } from "./sidebar/live-state";
+import { PHONE_SCREEN, useMediaQuery } from "@/lib/use-media-query";
 import { TeamDialog } from "./TeamDialog";
 import { TeamMemoryDialog } from "./TeamMemoryDialog";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -296,6 +300,15 @@ export function TeamMapPage() {
     return buildTeamMapSections(bots, names).sort((a, b) => order(a.key) - order(b.key));
   }, [bots, teamNames, groups]);
   const edges = useMemo(() => buildTeamMapEdges(bots, snapshot), [bots, snapshot]);
+  // The title line counts the same rings the cards and the sidebar wear.
+  const pendingQueued = useAppSelector((state) => state.pendingQueued);
+  const instances = useAppSelector((state) => state.instances);
+  const counts = useMemo(() => teamMapCounts(bots.map((bot) => botLiveState(bot, visibleMessages(bot), pendingQueued, instances).ring)), [bots, pendingQueued, instances]);
+  // Board or List: List is the default on a phone; a choice made here holds
+  // until the page is left.
+  const phone = useMediaQuery(PHONE_SCREEN);
+  const [chosenView, setChosenView] = useState<"board" | "list" | null>(null);
+  const view = chosenView ?? (phone ? "list" : "board");
 
   const refresh = useCallback(async () => {
     try {
@@ -341,14 +354,27 @@ export function TeamMapPage() {
   return (
     <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-app text-ink">
       <header {...dragProps} className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-hairline/40 px-6 py-4 max-md:pl-12">
-        <div>
+        <div className="min-w-0">
           <div className="flex items-center gap-2.5">
             <Network size={18} className="text-ink-secondary" />
             <h1 className="text-[17px] font-semibold">Team map</h1>
             <span className="ml-1 text-[11px] text-ink-secondary">{teamMapBotCount(bots.length)}</span>
           </div>
-          <p className="mt-1 text-[12px] text-ink-secondary">{t("canvas.description")}</p>
+          <p className="mt-1 text-[12px] text-ink-secondary">{t("canvas.liveTitle")}</p>
+          <p data-testid="team-map-counts" className="mt-0.5 text-[12px] text-ink">{counts}</p>
         </div>
+        <div className="flex items-center gap-2">
+        <div role="radiogroup" aria-label={t("canvas.view.label")} className="flex items-center rounded-lg border border-hairline/60 bg-panel p-0.5">
+          {(["board", "list"] as const).map((option) => {
+            const Icon = option === "board" ? LayoutGrid : List;
+            return <button key={option} role="radio" aria-checked={view === option} data-map-view={option} onClick={() => setChosenView(option)}
+              className={cn("flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12px]", view === option ? "bg-control font-medium text-ink" : "text-ink-secondary hover:text-ink")}>
+              <Icon size={13} aria-hidden="true" />{t(option === "board" ? "canvas.view.board" : "canvas.view.list")}
+            </button>;
+          })}
+        </div>
+        {!remoteClient && <button data-map-new-bot="" onClick={() => dispatch({ type: "toggleNewBot", open: true })}
+          className="flex items-center gap-1.5 rounded-lg border border-hairline/60 bg-panel px-3 py-2 text-[12px] font-medium hover:bg-control"><BotIcon size={14} aria-hidden="true" />{t("canvas.newBot")}</button>}
         {!remoteClient && <div className="flex items-center gap-2">
           <button onClick={() => setComputersOpen((value) => !value)} aria-label="Computers" aria-expanded={computersOpen} className="rounded-lg p-2 text-ink-secondary hover:bg-control hover:text-ink"><Monitor size={17} /></button>
           <details className="relative" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.removeAttribute("open"); }} onKeyDown={(event) => {
@@ -365,12 +391,13 @@ export function TeamMapPage() {
             </div>
           </details>
         </div>}
+        </div>
       </header>
       {(error || refreshError) && <div role="alert" className="flex shrink-0 items-center justify-between gap-3 border-b border-danger/20 bg-danger/10 px-6 py-2 text-[12px] text-danger">
         {error || refreshError}
         <button aria-label={t("common.close")} className="rounded p-1 hover:bg-danger/10" onClick={() => { setError(null); setRefreshError(null); }}><X size={14} /></button>
       </div>}
-      <div className="relative flex min-h-0 flex-1">
+      {view === "list" ? <TeamMapList sections={sections} canManage={!remoteClient} /> : <div className="relative flex min-h-0 flex-1">
       <TeamCanvas sections={sections} canManage={!remoteClient} onMove={requestMove}
         connectedBotIds={settingsOpen ? edges.flatMap((edge) => edge.sourceBotId === selectedId ? [edge.targetBotId] : edge.targetBotId === selectedId ? [edge.sourceBotId] : []) : []}
         onComputer={openBotAccess}
@@ -384,7 +411,7 @@ export function TeamMapPage() {
         isEmpty={(key) => ![...allBots, ...groups].some((record) => record.section?.trim() === key)} />
       {!remoteClient && <CanvasComputers open={computersOpen} createRequest={createComputerRequest} drop={computerDrop} sections={sections}
         onClose={() => setComputersOpen(false)} onDropHandled={clearComputerDrop} onChange={setComputers} />}
-      </div>
+      </div>}
       {edges.length > 0 && <details className="shrink-0 border-t border-hairline/40 bg-panel px-6 py-3">
         <summary className="cursor-pointer text-[12px] text-ink-secondary">{t("canvas.handoffs")} · {edges.length}</summary>
         <div className="mt-3 max-h-48 space-y-2 overflow-y-auto">{edges.slice(0, 12).map((edge) => <EdgeRow key={`${edge.sourceBotId}:${edge.targetBotId}`} edge={edge} bots={bots} />)}</div>

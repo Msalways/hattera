@@ -66,3 +66,25 @@ export function planProviderForInstance(report: PlanUsageReport | null, instance
   if (!report || !instanceId) return null;
   return report.providers.find((provider) => provider.id === instanceId) ?? null;
 }
+
+const WEEK_SECONDS = 7 * 24 * 60 * 60;
+
+/** The plan's use this week for the sidebar's foot (UI-55): the highest
+ * weekly percent any signed-in plan reports, so the line warns about the
+ * plan nearest its limit. A provider's own reporting comes first (a percent
+ * metric over a seven-day window); the older weekly window otherwise. Null
+ * when no plan reports a weekly figure. */
+export function weeklyPlanUsed(report: PlanUsageReport | null): { percent: number; provider: string } | null {
+  let best: { percent: number; provider: string } | null = null;
+  for (const provider of report?.providers ?? []) {
+    if (!provider.ok) continue;
+    const metric = provider.reporting?.metrics.find((entry) => entry.unit === "percent" && entry.windowSeconds === WEEK_SECONDS && (entry.used !== null || entry.remaining !== null));
+    const used = metric
+      ? metric.used ?? (metric.remaining === null ? null : 100 - metric.remaining)
+      : provider.weekly.available ? provider.weekly.usedPercent : null;
+    if (used === null || !Number.isFinite(used)) continue;
+    const percent = Math.max(0, Math.min(100, Math.round(used)));
+    if (!best || percent > best.percent) best = { percent, provider: provider.name };
+  }
+  return best;
+}

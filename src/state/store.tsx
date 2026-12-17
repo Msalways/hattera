@@ -314,7 +314,11 @@ export type AppSettingsSection =
   | "activity"
   | "backups"
   | "workspaces"
-  | "skills";
+  | "skills"
+  | "newBots"
+  | "permissions"
+  | "apps"
+  | "advanced";
 
 export type BotSettingsSection =
   | "overview"

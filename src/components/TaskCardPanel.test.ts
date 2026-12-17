@@ -94,6 +94,31 @@ describe("TaskCardPanel", () => {
   });
 });
 
+describe("Mark done (UI-31)", () => {
+  const fields = { kind: "task" as const, status: "open" as const, hasCard: true, cardVersion: 1 };
+  const markDone = () => host.querySelector<HTMLButtonElement>("[data-mark-done]");
+
+  it("appears only when the done check is met, and closes the thread", async () => {
+    server.handle = (path, method) => {
+      if (method === "GET") return { groupId: "room-1", threads: [thread()] } satisfies RoomThreadsResponse;
+      if (method === "POST" && path === "/api/routing/rooms/room-1/threads/thread-t/close") return { thread: thread({ status: "closed", closedAt: 3 }) };
+      throw new Error(`unexpected ${method} ${path}`);
+    };
+    await act(async () => root.render(createElement(TaskCardPanel, { groupId: "room-1", threadId: "thread-t", fields })));
+    expect(markDone()).toBeNull();
+    await act(async () => root.render(createElement(TaskCardPanel, { groupId: "room-1", threadId: "thread-t", fields, doneMet: true })));
+    expect(markDone()?.textContent).toBe("Mark done");
+    await act(async () => markDone()!.click());
+    expect(server.calls.at(-1)).toEqual({ path: "/api/routing/rooms/room-1/threads/thread-t/close", method: "POST", body: {} });
+  });
+
+  it("is not offered on a closed thread", async () => {
+    server.handle = () => ({ groupId: "room-1", threads: [thread({ status: "closed", closedAt: 2 })] });
+    await act(async () => root.render(createElement(TaskCardPanel, { groupId: "room-1", threadId: "thread-t", fields: { ...fields, status: "closed" }, doneMet: true })));
+    expect(markDone()).toBeNull();
+  });
+});
+
 describe("the discussion line (1b-05)", () => {
   const discussion = { discussionId: "d-1", status: "open" as const, roundsUsed: 3, budget: 3 };
 

@@ -40,6 +40,19 @@ export interface FileDiffResponse {
   binary: boolean;
 }
 
+/** The Changes stat (UI-08): how much the kept turns changed, without a
+ * path or a line of content. What a phone reads of Changes. */
+export interface ChangesStatResponse {
+  tracked: boolean;
+  reason?: ChangesUntracked;
+  /** Kept turns that changed something. */
+  turns: number;
+  /** Distinct files across those turns. */
+  files: number;
+  added: number;
+  removed: number;
+}
+
 export interface UndoRequest {
   /** One file; leave out for the whole turn: Undo takes every file still
    * kept, Redo every file undone. */
@@ -63,6 +76,14 @@ export const changesRoutes = {
     folder: z.string().optional(),
     turns: z.array(turn),
   })),
+  stat: route()("GET", "/api/threads/:threadId/changes/stat", z.object({
+    tracked: z.boolean(),
+    reason: z.enum(CHANGES_UNTRACKED).optional(),
+    turns: z.number(),
+    files: z.number(),
+    added: z.number(),
+    removed: z.number(),
+  }) satisfies z.ZodType<ChangesStatResponse>),
   diff: route<undefined, { path: string }>()("GET", "/api/threads/:threadId/changes/:turnId/diff", z.object({
     path: z.string(), diff: z.string(), truncated: z.boolean(), binary: z.boolean(),
   })),

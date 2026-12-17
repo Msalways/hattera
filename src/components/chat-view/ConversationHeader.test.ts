@@ -48,10 +48,10 @@ function Header({ bot, rename }: { bot: Bot; rename: number }) {
 }
 let renameCount = 0;
 
-const render = (bot: Bot = pepper) => act(async () => {
+const render = (bot: Bot = pepper, state = initialState) => act(async () => {
   const actions: StoreActions = { dispatch: (action) => { sent.push(action); }, flushBotPatches: async () => null, refreshInstances: async () => {}, refreshModels: async () => {} };
   root.render(createElement(StoreActionsContext.Provider, { value: actions },
-    createElement(StateSourceContext.Provider, { value: fixedSource(initialState) }, createElement(Header, { bot, rename: renameCount }))));
+    createElement(StateSourceContext.Provider, { value: fixedSource(state) }, createElement(Header, { bot, rename: renameCount }))));
 });
 
 beforeEach(() => {
@@ -73,6 +73,23 @@ const openMore = async () => {
 };
 const menuItems = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
 const menuItem = (label: string) => menuItems().find((item) => item.textContent?.includes(label))!;
+
+describe("the phone's one row (UI-61)", () => {
+  it("keeps menu room, the bot, its status and the needs-you count on one row", async () => {
+    const waiting = { id: "card:t-open:a1", kind: "approval", botId: "pepper", where: { threadId: "t-open" }, link: "/bot/pepper/thread/t-open",
+      createdAt: NOW, mode: "both", blocking: true, durable: false, read: "new", requestId: "a1" } as const;
+    await render({ ...pepper, busy: true } as Bot, { ...initialState, needsYou: [waiting] });
+    const row = host.querySelector("[data-chathead-row]")!;
+    // the status says Needs you over Working, and hides from md up
+    expect(row.querySelector("[data-phone-status]")?.getAttribute("data-phone-status")).toBe("needsYou");
+    expect(row.querySelector("[data-phone-status]")!.className).toContain("md:hidden");
+    expect(row.querySelector("[data-phone-needs-you]")?.getAttribute("aria-label")).toBe("Needs you: 1 waiting");
+    // idle with nothing waiting: neither shows
+    await render(pepper);
+    expect(host.querySelector("[data-phone-status]")).toBeNull();
+    expect(host.querySelector("[data-phone-needs-you]")).toBeNull();
+  });
+});
 
 describe("the open conversation in the header", () => {
   it("names the thread beside the bot, with a pencil that renames it in place", async () => {

@@ -13,6 +13,8 @@ import { BotEditorStore, initialState, type Action, type AppState, type Bot, typ
 
 const server = vi.hoisted(() => ({ calls: [] as Array<{ path: string; method: string; body: unknown }> }));
 serveFakeApi((path, method, body) => {
+  // the sidebar's foot reads the plan's use (UI-55); no plan reports here
+  if (path.startsWith("/api/plan-usage")) return { fetchedAt: "2026-12-17T00:00:00.000Z", providers: [] };
   server.calls.push({ path, method, body });
   const id = path.split("/").at(-1)!;
   if (!body || typeof body !== "object") return {};

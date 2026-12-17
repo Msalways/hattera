@@ -19,7 +19,9 @@ import { attentionJumpAction, attentionOwnerName, AttentionThreadRows, crossBotA
 import { formatUpdatedAt, orderedThreadList, threadByline, threadRecency, threadUpdatedLabel, useRelativeNow } from "./SidebarThreadRow";
 import { ClosedThreadList, NewTaskSheet, roomThreadFields, ThreadKindChip } from "./TaskCardPanel";
 import type { RoomThreadKind } from "../../shared/routing";
-import { useStoreActions } from "@/state/app-store";
+import { useAppSelector, useStoreActions } from "@/state/app-store";
+import { roomThreadStatuses } from "./sidebar/GroupRows";
+import { roomTaskStatus, type RoomTaskStatus } from "@/lib/room-activity";
 
 /** Click-to-switch used to close this menu immediately, which unmounted the
  * row before a double-click (or right-click) could start a rename. Linger
@@ -109,6 +111,7 @@ function ConversationTaskPicker({
   newLabel,
   roomThreadsError,
   namesOpenThread = false,
+  openStatus = null,
 }: {
   threadId: string;
   tasks: PickerTask[];
@@ -130,6 +133,8 @@ function ConversationTaskPicker({
   roomThreadsError?: string;
   /** A room's picker names the open thread on its button (QW-3). */
   namesOpenThread?: boolean;
+  /** UI-31: the open room thread's live status, shown on its button. */
+  openStatus?: RoomTaskStatus | null;
 }) {
   const [open, setOpen] = useState(false);
   const motion = useMenuMotion(open);
@@ -141,7 +146,8 @@ function ConversationTaskPicker({
   const finishingRename = useRef(false);
   const now = useRelativeNow();
 
-  const current = tasks.find((t) => t.threadId === threadId);
+  // a closed open thread is listed apart, and its button still names it
+  const current = tasks.find((t) => t.threadId === threadId) ?? closed?.find((t) => t.threadId === threadId);
 
   const clearDismiss = () => {
     if (dismissTimer.current) {
@@ -271,6 +277,7 @@ function ConversationTaskPicker({
           // 390px screen. Capped by its slot, the title truncates instead.
           className="flex min-w-0 max-w-[min(260px,100%)] items-center gap-1.5 rounded-full border border-hairline/40 px-2.5 py-1 text-[12.5px] text-ink hover:bg-raised"
         >
+          {openStatus && <TaskStatusChip status={openStatus} />}
           <span dir="auto" className="truncate">{current?.title ?? t("task.switch")}</span>
           <ChevronDown size={12} className="shrink-0 text-ink-secondary" />
         </button>
@@ -395,7 +402,7 @@ function ConversationTaskPicker({
                       className="min-w-0 flex-1 text-left"
                       title={t("task.renameHint")}
                     >
-                      <div className="flex min-w-0 items-center gap-1.5"><span dir="auto" className="truncate text-[13px] text-ink">{task.title}</span>{task.kind && <ThreadKindChip kind={task.kind} />}</div>
+                      <div className="flex min-w-0 items-center gap-1.5">{namesOpenThread && <TaskStatusDot status={roomTaskStatus(task)} />}<span dir="auto" className="truncate text-[13px] text-ink">{task.title}</span>{task.kind && <ThreadKindChip kind={task.kind} />}</div>
                       <div className="text-[11px] text-ink-secondary">
                         {task.activity === "waiting-on-you" ? `${t("task.waiting")} · ` : task.waitingForTeammates ? `${t("task.waitingOnTeammate")} · ` : task.busy ? `${t("chat.activity.working")} · ` : task.unread ? `${t("task.unread")} · ` : ""}
                         <TaskUpdatedTime task={task} now={now} />
@@ -469,6 +476,25 @@ function ConversationTaskPicker({
   );
 }
 
+const STATUS_WORD = { working: "room.threads.status.working", needs_you: "room.threads.status.needsYou", done: "room.threads.status.done" } as const;
+const STATUS_DOT = { working: "bg-success", needs_you: "bg-warning", done: "bg-ink-secondary/50" } as const;
+
+/** A room thread's live status as a dot, named for a screen reader. */
+function TaskStatusDot({ status }: { status: RoomTaskStatus | null }) {
+  if (!status) return <span aria-hidden="true" className="size-1.5 shrink-0" />;
+  return <span data-task-status={status} role="img" aria-label={t(STATUS_WORD[status])} title={t(STATUS_WORD[status])} className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT[status])} />;
+}
+
+/** The open room thread's status on its tab: dot and word (UI-31). */
+function TaskStatusChip({ status }: { status: RoomTaskStatus }) {
+  return (
+    <span data-open-task-status={status} className="flex shrink-0 items-center gap-1 text-[11px] text-ink-secondary">
+      <span aria-hidden="true" className={cn("size-1.5 rounded-full", STATUS_DOT[status])} />
+      {t(STATUS_WORD[status])}
+    </span>
+  );
+}
+
 /** The sibling-activity dropdown shown only while the sidebar thread tree is
  * hidden, ordered exactly like the sidebar so both surfaces agree. */
 export function BotActivityPicker({ bot }: { bot: Bot }) {
@@ -524,15 +550,19 @@ export function TaskPicker({ bot }: { bot: Bot }) {
  * transcript is the private bot-to-bot exchange rather than user work. */
 export function GroupTaskPicker({ group }: { group: Group }) {
   const { dispatch } = useStoreActions();
+  const bots = useAppSelector((state) => state.bots);
   // Task threads (phase 1b): each task carries its kind and status only
-  // while the server has them on; closed threads are listed apart.
+  // while the server has them on; closed threads are listed apart. Each
+  // thread's live status is the one its sidebar row shows (UI-31).
   const { tasks, closed, recorded } = useMemo(() => {
-    const all = (group.tasks ?? []).map((task) => {
+    const all = (group.tasks ? roomThreadStatuses(group, bots) : []).map((task) => {
       const fields = roomThreadFields(task);
-      return { ...task, busy: Boolean(task.working || task.busyBotId), ...(fields ? { kind: fields.kind } : {}), closed: fields?.status === "closed", recorded: fields !== null };
+      return { ...task, ...(fields ? { kind: fields.kind } : {}), closed: fields?.status === "closed", recorded: fields !== null };
     });
     return { tasks: all.filter((task) => !task.closed), closed: all.filter((task) => task.closed), recorded: all.some((task) => task.recorded) };
-  }, [group.tasks]);
+  }, [group, bots]);
+  const open = [...tasks, ...closed].find((task) => task.threadId === group.threadId);
+  const openStatus = open ? roomTaskStatus(open) : null;
   const roomThreadsError = group.roomThreadsError || null;
   // QW-9: one "new" entry. While task threads are on it opens the New task
   // sheet (a remote client cannot create one, so it starts a plain thread).
@@ -552,6 +582,7 @@ export function GroupTaskPicker({ group }: { group: Group }) {
       {...(roomThreadsError ? { roomThreadsError } : {})}
       busy={false}
       namesOpenThread
+      openStatus={openStatus}
       newLabel={newLabel}
       onNew={startNew}
       onSwitch={(threadId) => dispatch({ type: "switchGroupTask", groupId: group.id, threadId })}
