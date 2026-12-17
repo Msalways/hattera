@@ -71,7 +71,9 @@ function pruneSlot(baseDir: string, slot: string, keep: readonly string[]): void
     const version = /^[0-9a-f-]{36}$/i.test(name);
     const staleMarker = /^active-[0-9a-f-]{36}\.json$/i.test(name);
     if (!version && !staleMarker) continue;
-    if (version && (!active || active.startsWith(path + sep) || keep.some((kept) => resolve(kept).startsWith(path + sep)))) continue;
+    // On Windows a version's bin directory is the version directory itself
+    // (stagedBinDir), so the active copy is `path` or lies inside it.
+    if (version && (!active || active === path || active.startsWith(path + sep) || keep.some((kept) => resolve(kept).startsWith(path + sep)))) continue;
     try { rmSync(path, { recursive: true, force: true }); } catch { /* still in use: the next boot removes it */ }
   }
 }
