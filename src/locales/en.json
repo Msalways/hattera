@@ -5283,6 +5283,7 @@
   "details.usage.line": "This chat about {chat}. {name} in total {total}.",
   "details.usage.turns": "{count} replies in this chat so far.",
   "details.usage.none": "No usage in this chat yet.",
+  "details.usage.open": "Open Usage",
   "details.lineage": "Who works here",
   "details.lineage.alone": "{name} works alone in this chat so far.",
   "details.lineage.helpers": "{name}, with helpers: {helpers}",

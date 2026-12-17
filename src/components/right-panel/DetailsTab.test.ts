@@ -89,6 +89,24 @@ describe("Details tab", () => {
     expect(usageLine({ ...bot, tasks: [{ threadId: "t1", title: "", createdAt: 1 }] } as Bot)).toBe("No usage in this chat yet.");
   });
 
+  it("links the usage line to the one Usage page (UI-55)", async () => {
+    await render();
+    await click("[data-details-usage-open]");
+    expect(dispatch).toHaveBeenCalledWith({ type: "toggleAppSettings", open: true, section: "usage" });
+  });
+
+  it("has no Usage link on a remote client, which has no Usage page", async () => {
+    const before = window.ogb;
+    window.ogb = { ...before, remoteClient: { active: true } } as typeof window.ogb;
+    try {
+      const node = await render();
+      expect(node.querySelector("[data-details-usage]")).not.toBeNull();
+      expect(node.querySelector("[data-details-usage-open]")).toBeNull();
+    } finally {
+      window.ogb = before;
+    }
+  });
+
   it("compacts this thread through the compact route", async () => {
     await render();
     await click("[data-details-compact]");

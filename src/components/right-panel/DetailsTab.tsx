@@ -311,6 +311,15 @@ export function DetailsTab({ bot: profile }: { bot: Bot }) {
       body: (
         <>
           <p className="text-[13px] text-ink" data-details-usage>{usageLine(bot)}</p>
+          {/* UI-55: every bot's usage and the plan live on one page in
+              Settings; a remote client has no Settings Usage page. */}
+          {!remoteClient && (
+            <div>
+              <button type="button" className={ACTION} data-details-usage-open onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })}>
+                {t("details.usage.open")}
+              </button>
+            </div>
+          )}
           {advanced && <Ledger usage={usage} instances={state.instances} bot={bot} />}
           <AccountAllowance instanceId={instanceId} instanceName={instanceName} open engineSignedIn={engineSignedIn} />
         </>
