@@ -31,6 +31,8 @@ import { t } from "@/lib/i18n";
 import { COMPACT_SQUARE } from "@/lib/compact-chip";
 import { threadsOnOwnModel } from "../../shared/thread-model";
 import { ThreadModelsLine } from "./ThreadModelsLine";
+import { RoutingChoice } from "./run-sheet/RoutingChoice";
+import { RunSheet } from "./run-sheet/RunSheet";
 
 type ModelOption = InstanceInfo["models"]["options"][number];
 const COMPACT_MODEL_COUNT = 5;
@@ -527,6 +529,8 @@ export function ModelPicker({
   const [refreshing, setRefreshing] = useState(false);
   const [probingLocal, setProbingLocal] = useState<string | null>(null);
   const [scope, setScope] = useState<"bot" | "thread">("thread");
+  // "Why this model: see the run" (UI-17) opens the run sheet over the window.
+  const [whyOpen, setWhyOpen] = useState(false);
   // Simple mode opens on the plain-words view; a provider's "Set up" (or
   // Advanced mode) shows the full picker in the same popover.
   const advanced = useAdvancedMode();
@@ -972,6 +976,19 @@ export function ModelPicker({
           {follows !== undefined && (
             <FollowBotModelRow name={profile.name} model={botModelName} follows={follows} onPick={pickBotModel} />
           )}
+          {/* UI-17: with routing on, "Let routing choose" first and a pick
+              below pins this thread's model; "Why this model" either way. */}
+          {threadId && routing !== undefined && (
+            <RoutingChoice botId={bot.id} threadId={threadId} routing={routing} modelName={modelLabel(active, selection.model)}
+              onWhy={() => { setOpen(false); setWhyOpen(true); }} onReleased={() => setOpen(false)} />
+          )}
+          {threadId && routing === undefined && (
+            <button type="button" onClick={() => { setOpen(false); setWhyOpen(true); }} data-why-this-model
+              className="flex shrink-0 items-center gap-1 border-b border-hairline/40 px-4 py-1.5 text-left text-[12px] text-accent-text hover:bg-control/60">
+              {t("model.routing.whyModel")}
+              <ChevronRight size={12} aria-hidden="true" />
+            </button>
+          )}
           <div className="flex min-h-0 min-w-0 flex-1">
           {simpleView ? (
             <SimpleModelPane
@@ -1036,21 +1053,20 @@ export function ModelPicker({
             onAddApiKeys={window.ogb?.remoteClient?.active === true ? undefined : openApiKeys} />}
 
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
-            {threadId && routed && (
-              <p data-model-routing-scope className="shrink-0 border-b border-hairline/40 px-3 py-2 text-[11px] text-ink-secondary">{t("model.routing.threadOnly")}</p>
-            )}
             {threadId && !routed && (
               <div className="shrink-0 border-b border-hairline/40 px-3 py-2">
-                <div role="group" aria-label="Apply model changes to" className="flex gap-1">
+                {/* UI-17: with routing off the bot has a model of its own, so a
+                    pick can also become its default. */}
+                <div role="group" aria-label={t("model.scope.aria")} className="flex gap-1">
                   {(["thread", "bot"] as const).map((value) => (
-                    <button key={value} type="button" aria-pressed={scope === value} onClick={() => setScope(value)}
+                    <button key={value} type="button" aria-pressed={scope === value} onClick={() => setScope(value)} data-model-scope={value}
                       className={cn("rounded-lg px-2 py-1 text-[12px]", scope === value ? "bg-control text-ink" : "text-ink-secondary hover:bg-control/60")}>
-                      {value === "bot" ? "Thread + bot default" : "Only this thread"}
+                      {value === "bot" ? t("model.scope.makeDefault", { name: profile.name }) : t("model.scope.thread")}
                     </button>
                   ))}
                 </div>
                 <p className="mt-1 text-[11px] text-ink-secondary">
-                  {scope === "bot" ? "The bot's model: this thread, groups, and every thread that uses the bot's model." : "This thread only. It keeps this model when the bot's model changes."}
+                  {scope === "bot" ? t("model.scope.makeDefaultHint") : t("model.scope.threadHint")}
                 </p>
               </div>
             )}
@@ -1324,6 +1340,7 @@ export function ModelPicker({
           </button>
         </div>
       )}
+      {whyOpen && threadId && <RunSheet threadId={threadId} botId={bot.id} onClose={() => setWhyOpen(false)} />}
       <ConfirmDialog
         open={pendingSwitch !== null}
         title={t("model.providerSwitch.title")}

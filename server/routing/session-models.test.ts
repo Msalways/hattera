@@ -123,4 +123,19 @@ describe("the frozen per-thread selection", () => {
     sessions.setByPerson("thread-1", "bot-1", { instanceId: "acct-b", model: "model-b", effort: "high" }, "person");
     expect(ledger.list({ scope: "thread" })).toHaveLength(2);
   });
+
+  it("UI-17: Let routing choose drops the owner's pin with one person ModelChange; the router picks again next turn", () => {
+    const { ledger, sessions } = open();
+    sessions.freeze("thread-1", "bot-1", () => routeSession(world(pool), roles, "bot-1"));
+    // A router pick is routing's choice already: nothing to drop.
+    expect(sessions.releaseToRouter("thread-1", "bot-1", "person")).toBe(false);
+    sessions.setByPerson("thread-1", "bot-1", { instanceId: "acct-b", model: "model-b" }, "person");
+    expect(sessions.releaseToRouter("thread-1", "bot-1", "person")).toBe(true);
+    expect(sessions.get("thread-1", "bot-1")).toBeNull();
+    expect(sessions.releaseToRouter("thread-1", "bot-1", "person")).toBe(false);
+    expect(sessions.freeze("thread-1", "bot-1", () => routeSession(world(pool), roles, "bot-1"))).toMatchObject({ picked: true, thread: { source: "router", selection: { instanceId: "acct-a" } } });
+    expect(ledger.list({ scope: "thread", scopeId: "bot-1/thread-1" }).map((row) => [row.source, row.from?.instanceId ?? null, row.to?.instanceId ?? null])).toEqual([
+      ["router", null, "acct-a"], ["person", "acct-a", "acct-b"], ["person", "acct-b", null], ["router", null, "acct-a"],
+    ]);
+  });
 });

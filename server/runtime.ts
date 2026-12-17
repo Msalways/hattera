@@ -582,7 +582,7 @@ import {
   currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, stopRoutingSpine, type RoutingSpine,
   endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText,
-  chooseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute,
+  chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute,
 } from "./routing/spine.ts";
 import { checkOverride, endWhenStopped, RoomOverrideError, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurnPlan } from "./routing/room-turns.ts";
 import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
@@ -19432,6 +19432,17 @@ ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage:
 ROUTES.push(createWhyModelRoutes({
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
   cloudRefusal: cloudThreadRefusal,
+  // UI-17 "Let routing choose": a bot's own thread only (a room's models are
+  // its overrides), while the spine chooses it and no delegated run owns it.
+  letRoutingChoose: (threadId, botId) => {
+    const bot = botId ? store.bot(botId) : store.botByThread(threadId);
+    if (!bot || !store.taskByThread(bot.id, threadId)) return null;
+    if (!sessionModelsOf(bot.id, chiefBotIds())?.routed || spineOwnsThread(threadId)) return "not_routed";
+    const released = releaseSessionModel(threadId, bot.id, "person");
+    if (released === null) return "not_routed";
+    if (released) broadcast({ kind: "bot", bot: wireBot(store.bot(bot.id)!) });
+    return released ? "released" : "not_pinned";
+  },
   input: (threadId, botId) => {
     const room = store.groupByThread(threadId);
     const bot = botId ? store.bot(botId) : store.botByThread(threadId);

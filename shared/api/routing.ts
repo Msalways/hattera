@@ -230,7 +230,7 @@ const SPINE_OPERATIONS = [
   "session-started", "usage-fields", "owns-thread", "selects-turn", "delegated-run", "run-starting",
   "run-tokens", "run-settle", "handoff-ended", "turn-error", "room-plan", "room-run-start",
   "room-run-end", "running-sessions", "room-run-selection", "room-usage-selection", "lead-turn",
-  "session-model", "session-models-read", "session-model-set", "model-change",
+  "session-model", "session-models-read", "session-model-set", "session-model-release", "model-change",
 ] as const satisfies readonly SpineOperation[];
 const spineOperation: z.ZodType<SpineOperation> = z.enum(SPINE_OPERATIONS);
 const spineStart: z.ZodType<SpineStart> = z.discriminatedUnion("state", [

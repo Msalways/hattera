@@ -107,6 +107,15 @@ const why: z.ZodType<WhyThisModel> = z.object({
 
 export type WhyModelQuery = { bot?: string };
 
+/** "Let routing choose" (UI-17): the owner's pin on this conversation's
+ * model is dropped and the router picks again at its next turn. `released`
+ * is false when there was no pin (routing chooses already). Refused with 409
+ * while the routing spine does not choose this conversation's model. */
+export interface LetRoutingChooseResponse {
+  released: boolean;
+}
+
 export const whyModelRoutes = {
   read: route<undefined, WhyModelQuery>()("GET", "/api/threads/:threadId/why-model", why),
+  letRoutingChoose: route<undefined, WhyModelQuery>()("DELETE", "/api/threads/:threadId/model-pin", z.object({ released: z.boolean() })),
 } as const;

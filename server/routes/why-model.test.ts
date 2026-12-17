@@ -24,7 +24,8 @@ const found: WhyModelInput = {
 };
 
 function deps(overrides: Partial<WhyModelRouteDeps> = {}): WhyModelRouteDeps {
-  return { input: vi.fn((threadId: string) => (threadId === "t1" ? found : null)), fromBot: () => false, cloudRefusal: () => null, ...overrides };
+  return { input: vi.fn((threadId: string) => (threadId === "t1" ? found : null)), fromBot: () => false, cloudRefusal: () => null,
+    letRoutingChoose: vi.fn((threadId: string) => (threadId === "t1" ? "released" as const : null)), ...overrides };
 }
 
 async function get(routeDeps: WhyModelRouteDeps, path: string, auth: RequestAuth = OWNER, method = "GET") {
@@ -61,5 +62,23 @@ describe("GET /api/threads/:threadId/why-model", () => {
     expect((await get(deps(), "/api/threads/t1/why-model?bot=..%2Fx")).status).toBe(400);
     expect((await get(deps(), "/api/threads/t1/why-model", OWNER, "POST")).status).toBe(405);
     expect((await get(deps(), "/api/threads/t1/messages")).body).toEqual({ from: "inline routes" });
+  });
+});
+
+describe("DELETE /api/threads/:threadId/model-pin (UI-17, Let routing choose)", () => {
+  it("is the owner's", async () => {
+    expect(requiredScope("DELETE", "/api/threads/t1/model-pin")).toBe("admin");
+    expect((await get(deps(), "/api/threads/t1/model-pin", MEMBER, "DELETE")).status).toBe(403);
+    expect((await get(deps({ fromBot: () => true }), "/api/threads/t1/model-pin", OWNER, "DELETE")).status).toBe(403);
+  });
+
+  it("drops the pin, says when there was none, refuses where routing does not choose", async () => {
+    const routeDeps = deps();
+    expect(await get(routeDeps, "/api/threads/t1/model-pin?bot=pepper", OWNER, "DELETE")).toEqual({ status: 200, body: { released: true } });
+    expect(routeDeps.letRoutingChoose).toHaveBeenCalledWith("t1", "pepper");
+    expect((await get(deps({ letRoutingChoose: () => "not_pinned" }), "/api/threads/t1/model-pin", OWNER, "DELETE")).body).toEqual({ released: false });
+    expect(await get(deps({ letRoutingChoose: () => "not_routed" }), "/api/threads/t1/model-pin", OWNER, "DELETE")).toMatchObject({ status: 409, body: { code: "not_routed" } });
+    expect((await get(deps(), "/api/threads/nope/model-pin", OWNER, "DELETE")).status).toBe(404);
+    expect((await get(deps(), "/api/threads/t1/model-pin", OWNER, "GET")).status).toBe(405);
   });
 });

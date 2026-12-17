@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { spineHealth } from "./spine-health.ts";
 import {
   chooseLeadTurn, chooseSessionModel, endRoomRun, noteRunTokens, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, sessionModelsOf,
-  setSessionModel, settleDelegatedRun, spineChoosesTurn, spineOwnsThread, SpineStoreError, startRoomRun, startRoutingSpine, stopRoutingSpine, type SessionRoute,
+  releaseSessionModel, setSessionModel, settleDelegatedRun, spineChoosesTurn, spineOwnsThread, SpineStoreError, startRoomRun, startRoutingSpine, stopRoutingSpine, type SessionRoute,
 } from "./spine.ts";
 import { UNKNOWN_HEADROOM } from "./router.ts";
 
@@ -41,6 +41,7 @@ const CLASSIFIED: Record<string, "must" | "may"> = {
   "session-model": "must",
   "session-models-read": "may",
   "session-model-set": "must",
+  "session-model-release": "must",
 };
 
 afterEach(() => {
@@ -118,8 +119,9 @@ describe("spine hooks over a failing hattera.db", () => {
     expect(spineHealth()).toMatchObject({ status: "failing", lastKind: "must", failingOperations: ["room-plan", "session-model"] });
     spine.hdb.db.exec("ALTER TABLE thread_selections RENAME TO thread_selections_hidden");
     expect(() => setSessionModel("thread-1", "bot-1", selection, "person")).toThrow(SpineStoreError);
+    expect(() => releaseSessionModel("thread-1", "bot-1", "person")).toThrow(SpineStoreError);
     expect(sessionModelsOf("bot-1", [])).toBeNull();
-    expect(spineHealth().failingOperations).toEqual(["room-plan", "session-model", "session-model-set", "session-models-read"]);
+    expect(spineHealth().failingOperations).toEqual(["room-plan", "session-model", "session-model-release", "session-model-set", "session-models-read"]);
     spine.hdb.db.exec("ALTER TABLE thread_selections_hidden RENAME TO thread_selections");
     expect(setSessionModel("thread-1", "bot-1", selection, "person")).toMatchObject({ selection, source: "person" });
     expect(chooseSessionModel("thread-1", "bot-1", route)).toEqual({ selection, picked: false, source: "person" });

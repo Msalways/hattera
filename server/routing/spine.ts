@@ -434,6 +434,14 @@ export function setSessionModel(threadId: string, botId: string, selection: Lead
   return guarded("must", "session-model-set", `could not save the model of thread ${threadId}`, null, (spine) => spine.sessionModels.setByPerson(threadId, botId, selection, actor));
 }
 
+/** UI-17: "Let routing choose" for one thread: the owner's pin is dropped
+ * and the router picks again at the next turn. False when the thread had no
+ * pin; null while the spine is off. Must: like a switch, a release that
+ * cannot be recorded is refused. */
+export function releaseSessionModel(threadId: string, botId: string, actor: string): boolean | null {
+  return guarded("must", "session-model-release", `could not let routing choose the model of thread ${threadId}`, null, (spine) => spine.sessionModels.releaseToRouter(threadId, botId, actor));
+}
+
 /** The room turn is dispatched: its run, frozen on the plan's selection,
  * and the engine session it runs in (its own, keyed by the run id, with
  * `ownSession`; else none, the thread's), or null while the spine is off.
