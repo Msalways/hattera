@@ -5564,5 +5564,9 @@
   "changes.ref.open": "Open {path} in Changes",
   "changes.ref.openLine": "Open {path} at line {line} in Changes",
   "terminal.history.showFix": "Show the fix",
-  "terminal.history.showFixHint": "Open {path} at line {line} in Changes"
+  "terminal.history.showFixHint": "Open {path} at line {line} in Changes",
+  "chat.worktree.label": "Works in its own folder",
+  "chat.worktree.on": "This chat gets its own folder on a branch of its own, so your main checkout stays clean, and Undo covers what commands change too.",
+  "chat.worktree.off": "This chat works in the project folder itself, on whatever branch it has.",
+  "chat.worktree.failed": "That did not change. The chat may have started already."
 }

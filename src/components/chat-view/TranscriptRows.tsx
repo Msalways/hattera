@@ -15,6 +15,7 @@ import { t } from "@/lib/i18n";
 import { type ToolTurnState } from "@/lib/tool-rows";
 import { useChatRows } from "./rows";
 import { useAppSelector, useStoreActions } from "@/state/app-store";
+import { ChatWorktreeSwitch } from "./ChatWorktreeSwitch";
 import { emptyChatSuggestions, takeSuggestion } from "@/lib/empty-chat";
 
 /** Who wrote a relayed line and how it arrived, above the bubble — the
@@ -136,6 +137,8 @@ export function EmptyChat({ bot }: { bot: Bot }) {
           </button>
         ))}
       </div>
+      {/* Only a bot with a folder can work in a registered project's worktree. */}
+      {bot.cwd && <ChatWorktreeSwitch threadId={bot.threadId} />}
     </div>
   );
 }
