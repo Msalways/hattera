@@ -410,6 +410,15 @@ describe("control-hattera ui drives the real renderer", () => {
     const afterSave = await ui("snapshot", info.ui);
     const transcriptAfterSave = (afterSave.snapshot as string).slice((afterSave.snapshot as string).indexOf('log "Conversation with Pepper"'));
     expect(transcriptAfterSave.match(/StaticText "hello"/g)).toHaveLength(1);
+    // The draft grows the composer; the run card above it gives way instead
+    // of sliding its header under the chat header, where its buttons cannot
+    // be clicked (the CI window is only 577px tall).
+    const cardClear = await ui("eval", info.ui, "--js", `(() => {
+      const card = document.querySelector('section[aria-label="This run"]').getBoundingClientRect();
+      const head = document.querySelector('[data-chat-main] [data-glass-bar="top"]').getBoundingClientRect();
+      return card.top >= head.bottom;
+    })()`);
+    expect(cardClear).toMatchObject({ ok: true, result: true });
 
     await ui("click", info.ui, "--name", "Collapse the run");
     const collapsed = await ui("snapshot", info.ui);
