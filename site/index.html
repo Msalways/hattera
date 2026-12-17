@@ -1,88 +1,17 @@
 <!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <title>Get started with Hattera</title>
-  <meta name="description" content="Start Hattera, connect a model provider and create your first bot.">
-  <link rel="icon" href="assets/hattera-mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css">
-  <script src="script.js" defer></script>
-</head>
-<body>
-  <a class="skip" href="#content">Skip to guide</a>
-  <div class="layout">
-    <aside class="rail" aria-label="Quick-start navigation">
-      <a class="brand" href="#top"><img src="assets/hattera-mark.svg" width="32" height="32" alt=""><span>Hattera <small>Quick start</small></span></a>
-      <nav aria-label="Guide steps">
-        <a href="#start"><span>1</span> Start Hattera</a>
-        <a href="#connect"><span>2</span> Connect a provider</a>
-        <a href="#first-bot"><span>3</span> Meet your bot</a>
-        <a href="#first-chat"><span>4</span> Start a conversation</a>
-        <a href="#next"><span>5</span> Bring bots together</a>
-        <a href="#help"><span>?</span> Troubleshooting</a>
-      </nav>
-      <a class="repo" href="https://github.com/Msalways/hattera">View the repository</a>
-    </aside>
-
-    <main id="content">
-      <header class="hero" id="top">
-        <p class="breadcrumb">Hattera / Quick start</p>
-        <h1>Your own workspace for AI agents.</h1>
-        <p class="lead">Run Hattera on your computer, connect a model provider, and give your first bot a task. Each bot has its own model, instructions, memory and permissions.</p>
-        <p class="prereq"><strong>Before you start:</strong> Node.js 24 or later, npm, and a model provider you can connect.</p>
-        <div class="command"><code id="start-command">npm exec --yes --package=hattera@2.0.0 -- hattera web --cli-only</code><button type="button" data-copy="start-command" hidden>Copy command</button></div>
-        <div class="hero-actions"><a class="text-link" href="#start">Continue the guide</a><a class="text-link" href="#next">See what comes next</a></div>
-      </header>
-
-      <section id="start" class="step">
-        <div class="step-title"><span class="number">1</span><div><p class="overline">Start Hattera</p><h2>Run the local workspace.</h2></div></div>
-        <p>Open a terminal and run the command above.</p>
-        <p>Open the address printed in your terminal. Hattera keeps running after the command exits.</p>
-        <div class="note"><strong>What you should see</strong><p>The Hattera workspace opens in your browser. You’ll connect a provider before sending a bot its first task.</p></div>
-      </section>
-
-      <section id="connect" class="step">
-        <div class="step-title"><span class="number">2</span><div><p class="overline">Connect a provider</p><h2>Choose where your bot runs.</h2></div></div>
-        <p>In Hattera, open <strong>Settings → Model providers and accounts</strong>. Add a supported provider account and complete its setup. Hattera supports engines including Claude Code, Codex and OpenCode, as well as API providers.</p>
-        <p class="secondary">Each provider has its own setup and authorization. Hattera sends requests to the provider you choose.</p>
-      </section>
-
-      <section id="first-bot" class="step">
-        <div class="step-title"><span class="number">3</span><div><p class="overline">Meet your bot</p><h2>Start with your first bot.</h2></div></div>
-        <p>On a fresh workspace, Hattera creates a starter bot with a friendly name, such as Nova. Follow or skip the welcome tour, open the bot’s conversation, and choose a configured model before sending a message.</p>
-        <p>To add your own bot later, open the sidebar’s new-chat menu and choose <strong>Create new bot</strong>. Give it a name, select a model, and choose its instructions and permissions.</p>
-        <figure><img src="assets/agent-profile-desktop.png" width="1512" height="982" alt="A Hattera bot conversation beside its agent profile" loading="lazy"><figcaption>A bot and its profile. This repository screenshot is from an earlier build; the current layout may differ.</figcaption></figure>
-      </section>
-
-      <section id="first-chat" class="step">
-        <div class="step-title"><span class="number">4</span><div><p class="overline">Start a conversation</p><h2>Ask for something useful.</h2></div></div>
-        <p>Open the bot’s conversation and try:</p>
-        <blockquote>Help me plan my week. Ask me what I need to get done, then organize it into a short list of priorities.</blockquote>
-        <p>Continue in the same thread. If the bot requests an action that needs your approval, review it in the conversation.</p>
-      </section>
-
-      <section id="next" class="step">
-        <div class="step-title"><span class="number">5</span><div><p class="overline">Bring bots together</p><h2>Give a question more than one perspective.</h2></div></div>
-        <p>Create another bot on a different configured model. Choose <strong>Create room</strong>, add both bots, and set the default responder to <strong>Everyone responds</strong>. Ask a question and read their replies in the room.</p>
-        <p>A Chief of Staff can also delegate work to permitted teammates and bring their results back. Each bot’s Markdown memory, permissions and model stay with that bot.</p>
-        <p>A bot’s approval level controls how requests for actions are reviewed. Available options depend on its provider, and some actions may still need your input.</p>
-        <div class="two-col"><div><h3>Remember</h3><p>Inspect and edit bot memory as Markdown files.</p></div><div><h3>Repeat</h3><p>Use Tools → Routines to schedule work while Hattera is running.</p></div></div>
-      </section>
-
-      <section id="help" class="step">
-        <h2>Need a hand?</h2>
-        <details><summary>Provider sign-in did not finish</summary><p>If sign-in expired or was cancelled, start it again in <strong>Settings → Model providers and accounts</strong> and follow that provider's prompts. After completing setup, choose <strong>Check again</strong> where offered.</p></details>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>Hattera ? Your agents, working together</title><meta name="description" content="Meet Hattera: a local-first app for personal AI agents."><link rel="icon" href="assets/hattera-mark.svg" type="image/svg+xml"><link rel="stylesheet" href="styles.css"><script src="script.js" defer></script></head>
+<body id="top"><a class="skip" href="#content">Skip to content</a><header class="header wrap"><a class="brand" href="#top"><img src="assets/hattera-mark.svg" width="32" height="32" alt=""> Hattera</a><nav aria-label="Main navigation"><a href="#how">How it works</a><a href="#new">What's new</a><a href="#start">Quick start</a><a href="https://github.com/Msalways/hattera">GitHub</a></nav></header>
+<main id="content"><section class="hero wrap split"><div><p class="eyebrow">A local-first app for personal AI agents</p><h1>Your agents, working together.</h1><p class="lead">Give each bot a model, instructions and memory; bring bots together when a task needs more than one perspective.</p><p class="quiet">Your configured provider receives the data you send to it.</p><div class="actions"><a class="button primary" href="#how">See how it works</a><a class="button secondary" href="#start">Start with npm 2.0.0</a></div></div><figure><img src="assets/agent-profile-desktop.png" width="1512" height="982" alt="A bot conversation beside its agent profile"><figcaption>Earlier build; current layout may differ.</figcaption></figure></section>
+<section id="how" class="story wrap split"><div><p class="eyebrow">A room for different perspectives</p><h2>One question, more than one perspective.</h2><p>Create bots with different supported models, bring them into a room and ask a question. With <strong>Everyone responds</strong> selected, each bot can reply.</p><blockquote>Compare two ways to plan a household budget and recommend one.</blockquote><p class="quiet">The demonstration shows a shared group across installations, not this example.</p></div><figure><a href="assets/three-cli-team.mp4"><img src="assets/three-cli-team.jpg" width="1920" height="1080" alt="Three shared conversations showing a delegated reply" loading="lazy"></a><figcaption>Earlier isolated demonstration; simulated Tailscale transport. <a href="assets/three-cli-team.mp4">Watch the demonstration</a>.</figcaption></figure></section>
+<section class="story wrap split"><div><p class="eyebrow">From one conversation to the next</p><h2>Give the work continuity.</h2><div class="feature"><h3>Memory you can inspect</h3><p>A bot can keep notes in Markdown memory.</p></div><div class="feature"><h3>Help from teammates</h3><p>A Chief of Staff can delegate to permitted teammates and return their results.</p></div><div class="feature"><h3>Work that repeats</h3><p>Use Routines for work you want to repeat while Hattera is running.</p></div></div><figure><img src="assets/docs-automations.png" width="1280" height="736" alt="An earlier scheduling screen" loading="lazy"><figcaption>Earlier build; this historical scheduling screen is not the current Routines interface.</figcaption></figure></section>
+<section id="new" class="story wrap"><p class="eyebrow">A clear view of what's available</p><h2>What's new</h2><div class="release"><h3>Available now ? npm 2.0.0</h3><p>Start Hattera locally, connect supported model providers, and use bots, rooms and routines from the published package.</p></div>
+<div class="release"><h3>On main ? not yet in the npm package</h3><p>The next release includes a revised chat screen with model and mode controls near the composer, a Library for shared files, and a Changes tab for reviewing and undoing a turn?s changes. Main also adds model-by-model readiness and sign-in checks.</p></div>
+<p>The npm 2.0.0 command below runs the published package; it does not include these main-branch changes. <a href="https://github.com/Msalways/hattera/blob/main/CHANGELOG.md">Read the changelog</a>.</p><p><a href="#start">Go to the Quick start command</a> ? <a href="https://github.com/Msalways/hattera/tree/main">Explore main on GitHub</a></p></section>
+<section id="start" class="story wrap"><p class="eyebrow">Quick start ? npm 2.0.0</p><h2>Try Hattera.</h2><p>Start the local app with Node.js 24 or later and npm.</p><div class="command"><code id="start-command">npm exec --yes --package=hattera@2.0.0 -- hattera web --cli-only</code><button type="button" data-copy="start-command" hidden>Copy command</button></div><ol><li>Open the address printed in your terminal. Hattera keeps running after the command exits.</li><li>In <strong>Settings ? Model providers and accounts</strong>, connect a supported provider.</li><li>Open the starter bot, select a configured model and send a message. You can follow or skip the welcome tour.</li></ol><p>Try asking:</p><blockquote>Help me plan my week. Ask what I need to do, then suggest priorities.</blockquote><p>To add your own bot, open the sidebar's new-chat menu and choose <strong>Create new bot</strong>.</p><h3>Need a hand?</h3><details><summary>Provider sign-in did not finish</summary><p>If sign-in expired or was cancelled, start it again in <strong>Settings → Model providers and accounts</strong> and follow that provider's prompts. After completing setup, choose <strong>Check again</strong> where offered.</p></details>
         <details><summary>Provider setup failed or the CLI is not detected</summary><p>Try account setup again. If an installed CLI is still not detected, expand <strong>CLI path and updates</strong> in <strong>Settings → Model providers and accounts</strong> and use <strong>Set CLI</strong> to choose its executable.</p></details>
         <details><summary>My bot has not answered</summary><p>Check the conversation for an approval request or an error. If the app offers <strong>Retry</strong>, use it; also check that the bot's selected provider account is signed in and refresh its status in settings. These checks address common causes; they do not diagnose every stalled run.</p></details>
         <details><summary>How do I stop Hattera?</summary><p>Run this in a terminal:</p><div class="command"><code id="stop-command">npm exec --yes --package=hattera@2.0.0 -- hattera stop</code><button type="button" data-copy="stop-command" hidden>Copy command</button></div></details>
         <details><summary>Where is my data?</summary><p>New installations use <code>~/.hattera</code>. An existing legacy data directory is reused when present.</p></details>
         <details><summary>What if the port is in use?</summary><p>Close the conflicting application or choose another port by adding <code>--port 8800</code> to the start command. Open the address printed by Hattera.</p></details>
-      </section>
-      <footer><p><img src="assets/hattera-mark.svg" width="24" height="24" alt=""> Hattera</p><div><a href="https://github.com/Msalways/hattera">GitHub</a><a href="https://www.npmjs.com/package/hattera">npm</a><a href="https://github.com/Msalways/hattera/blob/main/LICENSING.md">License</a></div><small>Hattera began from OpenMausBot by Milind Soni and contributors (Apache-2.0) and has since gone its own way.</small></footer>
-    </main>
-  </div>
-  <p class="sr-only" role="status" id="copy-status" aria-live="polite"></p>
-</body>
-</html>
+      </section></main>
+<footer class="wrap"><p><img src="assets/hattera-mark.svg" width="24" height="24" alt=""> Hattera</p><nav aria-label="Footer"><a href="https://github.com/Msalways/hattera">GitHub</a><a href="https://www.npmjs.com/package/hattera">npm</a><a href="https://github.com/Msalways/hattera/blob/main/LICENSING.md">License</a></nav><small>Hattera began from OpenMausBot by Milind Soni and contributors (Apache-2.0) and has since gone its own way.</small></footer><p class="sr-only" role="status" id="copy-status" aria-live="polite"></p></body></html>
