@@ -72,6 +72,11 @@ export interface ProcessStore {
   get(id: string): ProcessRow | null;
   /** Live rows of a run (P2-13 stops a run's processes). */
   liveForRun(runId: string): ProcessRow[];
+  /** Whether the process of a live row is still there (P2-14's probe after
+   * a sleep): its pid exists and, when its start time and executable were
+   * read, they still match. A row whose facts were never read counts as
+   * there while its pid exists: a pid alone never decides it is gone. */
+  isAlive(row: ProcessRow): boolean;
   /** Stops a cancelled run's processes (P2-13): each live process this boot
    * spawned for the run gets SIGTERM (its group; Windows ends its tree),
    * then SIGKILL after the grace if it has not exited. Returns the rows
@@ -151,6 +156,11 @@ export function createProcessStore(hdb: { db: DatabaseSync; bootId: string }, no
     get,
     liveForRun(runId) {
       return (db.prepare("SELECT * FROM run_processes WHERE run_id = ? AND state = 'live' ORDER BY started_at, id").all(runId) as unknown as Row[]).map(toProcess);
+    },
+    isAlive(row) {
+      const seen = control.facts([row.pid]).get(row.pid);
+      if (!seen) return false;
+      return !row.osStartTime || !row.exe || (seen.startTime === row.osStartTime && seen.exe === row.exe);
     },
     stopRun(runId, { graceMs = ORPHAN_GRACE_MS } = {}) {
       // Only this boot's children: an earlier boot's are the sweep's, which

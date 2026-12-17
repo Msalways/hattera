@@ -15,7 +15,7 @@ import { createTimerService, type Alarm, type TimerService } from "./timers.ts";
 import { createOutbox, type Outbox } from "./outbox.ts";
 import { createRunQueue, type RunQueue } from "./queue.ts";
 import { BACKUP_KINDS, BACKUP_PERIOD_MS, nextBackupDue, pruneBackups, takeScheduledBackup, type BackupKind } from "../hdb/backup.ts";
-import { endOrphanQueued, reconcile, wakeKey, type ReconcileReport } from "./reconcile.ts";
+import { endOrphanQueued, reconcile, reconcileAfterWake, wakeKey, type ReconcileReport } from "./reconcile.ts";
 import { cancelRequestedFrom, cancelRun, type CancelReport } from "./cancel.ts";
 import { createEnforcementStore, type EnforcementStore } from "./enforcement.ts";
 import { createAuthCheckStore, type AuthCheckStore } from "./auth-check-store.ts";
@@ -334,6 +334,17 @@ export function cancelSpineRun(runId: string, by: string, reason: string, stopLi
 export function cancelSpineRequest(requester: { botId?: string; threadId: string }, by: string, reason: string, stopLive: (run: Run) => void): CancelReport | null {
   return guarded("may", "cancel-request", `could not stop the runs asked for from thread ${requester.threadId}`, null,
     (spine) => cancelRequestedFrom(cancelDeps(spine, stopLive), requester, by, reason));
+}
+
+/** The machine woke from a sleep (P2-14): runs whose engine processes all
+ * died while it slept are decided once by the cut-turn rule (rerun once, or
+ * interrupted with the requester woken). The runtime then fires the durable
+ * timers that came due. May: a store error leaves those turns to fail on
+ * their own, as before; it is recorded. Returns the runs decided. */
+export function spineAfterWake(): { rerun: Run[]; interrupted: Run[] } {
+  const decided = guarded("may", "after-wake", "could not check the runs after a sleep", { rerun: [], interrupted: [] },
+    (spine) => reconcileAfterWake({ db: spine.hdb.db, runs: spine.runs, timers: spine.timers, outbox: spine.outbox, now: Date.now, bootId: spine.hdb.bootId, processes: spine.processes }));
+  return decided;
 }
 
 /** spawnCli's recorder while the spine runs. May: a child that could not be

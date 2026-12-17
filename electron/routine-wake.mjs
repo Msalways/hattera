@@ -16,8 +16,12 @@ export const ROUTINE_WAKE_POLL_MS = 60_000;
  * the display to turn off — the same one the companion uses. */
 export const ROUTINE_WAKE_BLOCKER = "prevent-app-suspension";
 
-/** Should the hold be on? Pure, so it can be tested without Electron. */
+/** Should the hold be on? Pure, so it can be tested without Electron.
+ * `status.runs`: the owner keeps the machine awake while runs are active
+ * (the server's own setting, P2-14), which holds whatever the routine
+ * toggle and the battery say. */
 export function routineWakeDecision({ enabled, onBattery, status }) {
+  if (status?.runs === true) return { hold: true, reason: "runs", at: null };
   if (!enabled) return { hold: false, reason: "off", at: null };
   if (onBattery) return { hold: false, reason: "battery", at: null };
   if (!status || status.hold !== true) return { hold: false, reason: "idle", at: null };

@@ -21,6 +21,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import type { Outbox } from "./outbox.ts";
+import type { ProcessStore } from "./processes.ts";
 import type { InterruptReason, Run, RunStore } from "./runs.ts";
 import type { TimerService } from "./timers.ts";
 
@@ -42,6 +43,10 @@ export const isRerun = (payload: unknown): payload is RerunPayload =>
 
 /** The stop reason of a turn a restart cut. */
 export const CUT_BY_RESTART = "cut by restart";
+/** The stop reason of a turn whose engine died while the machine slept
+ * (P2-14). */
+export const CUT_BY_SLEEP = "engine gone after a sleep";
+const CUT_LABELS: readonly string[] = [CUT_BY_RESTART, CUT_BY_SLEEP];
 
 /** What a `wake_requester` row says about an interrupted run. */
 export interface InterruptedWake {
@@ -99,26 +104,36 @@ export function reconcile(deps: ReconcileDeps): ReconcileReport {
       continue;
     }
     // running: what did its cut turn do?
-    const segments = deps.runs.segments.list(run.id);
-    const open = segments.find((segment) => segment.status === "running") ?? null;
-    // A rerun handed back but not started before another restart: its cut
-    // turn is the last one, already ended by the earlier pass.
-    const last = segments.at(-1) ?? null;
-    const cut = open ?? (last?.status === "interrupted" && last.stopReason === CUT_BY_RESTART ? last : null);
-    const quiet = cut !== null && cut.toolCalls === 0 && !cut.toolCallsUnsure;
-    const reruns = segments.filter((segment) => segment.reason === "rerun_after_restart").length;
-    if (run.kind === "delegation" && run.requester && run.threadId && quiet && reruns === 0) {
-      deps.runs.atomic(() => {
-        if (open) deps.runs.segments.end(run.id, "interrupted", CUT_BY_RESTART);
-        const payload: RerunPayload = { rerun: true };
-        deps.timers.schedule("run_resume", run.id, deps.now(), payload);
-      });
-      report.rerun.push(deps.runs.get(run.id)!);
-      continue;
-    }
-    interrupt(run);
+    const decided = decideCutRun(deps, run, reasonFor(run), CUT_BY_RESTART);
+    report[decided.rerun ? "rerun" : "interrupted"].push(decided.run);
   }
   return report;
+}
+
+/** A running run whose turn was cut (by a restart, or by its engine dying
+ * across a sleep, P2-14), decided once by Q63's rule: a delegation whose
+ * cut turn made no tool call (counted, not unsure) and never ran again is
+ * handed back once through a `run_resume` timer due now; any other is
+ * interrupted with `reason` and its requester woken. `label` is the cut
+ * segment's stop reason. */
+export function decideCutRun(deps: ReconcileDeps, run: Run, reason: InterruptReason, label: string): { rerun: boolean; run: Run } {
+  const segments = deps.runs.segments.list(run.id);
+  const open = segments.find((segment) => segment.status === "running") ?? null;
+  // A rerun handed back but not started before another cut: its cut turn
+  // is the last one, already ended by the earlier pass.
+  const last = segments.at(-1) ?? null;
+  const cut = open ?? (last?.status === "interrupted" && CUT_LABELS.includes(last.stopReason ?? "") ? last : null);
+  const quiet = cut !== null && cut.toolCalls === 0 && !cut.toolCallsUnsure;
+  const reruns = segments.filter((segment) => segment.reason === "rerun_after_restart").length;
+  if (run.kind === "delegation" && run.requester && run.threadId && quiet && reruns === 0) {
+    deps.runs.atomic(() => {
+      if (open) deps.runs.segments.end(run.id, "interrupted", label);
+      const payload: RerunPayload = { rerun: true };
+      deps.timers.schedule("run_resume", run.id, deps.now(), payload);
+    });
+    return { rerun: true, run: deps.runs.get(run.id)! };
+  }
+  return { rerun: false, run: interruptRun(deps, run, reason, label === CUT_BY_RESTART ? "restart" : label) };
 }
 
 /** Queued delegations an earlier boot left whose handoff did not survive the
@@ -136,4 +151,23 @@ export function endOrphanQueued(deps: Pick<ReconcileDeps, "db" | "runs" | "outbo
     ended.push(interruptRun(deps, now, Number(row?.clean_exit ?? 0) === 1 ? "upgrade" : "crash", "its handoff did not survive the restart"));
   }
   return ended;
+}
+
+/** After a sleep (P2-14): each running run of this boot whose recorded
+ * engine processes are all gone had its turn cut while the machine slept.
+ * Its processes are marked ended and the run is decided once by the
+ * cut-turn rule (decideCutRun): rerun once if the turn made no tool call,
+ * else interrupted (`crash`) with its requester woken. A run with no
+ * recorded process, or one still there, is left to its turn. */
+export function reconcileAfterWake(deps: ReconcileDeps & { bootId: string; processes: Pick<ProcessStore, "liveForRun" | "isAlive" | "exited"> }): { rerun: Run[]; interrupted: Run[] } {
+  const decided: { rerun: Run[]; interrupted: Run[] } = { rerun: [], interrupted: [] };
+  for (const run of deps.runs.list({ status: "running" })) {
+    if (run.bootId !== deps.bootId) continue;
+    const rows = deps.processes.liveForRun(run.id).filter((row) => row.bootId === deps.bootId);
+    if (!rows.length || rows.some((row) => deps.processes.isAlive(row))) continue;
+    for (const row of rows) deps.processes.exited(row.id, null);
+    const outcome = decideCutRun(deps, run, "crash", CUT_BY_SLEEP);
+    decided[outcome.rerun ? "rerun" : "interrupted"].push(outcome.run);
+  }
+  return decided;
 }

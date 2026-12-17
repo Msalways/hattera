@@ -198,6 +198,9 @@ export interface RunStore {
    * parent, oldest first: what stopping that conversation's request reaches
    * first (P2-13); the runs under them are reached through them. */
   liveAskedFrom(requester: { botId?: string; threadId: string }): Run[];
+  /** Whether any run is running or queued: what keeps the machine awake
+   * while the owner's setting is on (P2-14). */
+  anyActive(): boolean;
   /** Whether a run has ended (no move leaves its status). */
   ended(run: Pick<Run, "status">): boolean;
   /** A live run's worker submitted its result (P2-11): kept on the run
@@ -560,6 +563,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       return rows.map(toRun);
     },
     ended: (run) => !UNFINISHED.includes(run.status),
+    anyActive: () => db.prepare("SELECT 1 FROM runs WHERE status IN ('running', 'queued') LIMIT 1").get() !== undefined,
     assign(id, { botId, threadId, sessionKey }) {
       return inTransaction(db, () => {
         const run = mustGet(id);

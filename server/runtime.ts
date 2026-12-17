@@ -219,6 +219,7 @@ import {
   DATA_DIR,
   skillsLibraryEnabled,
   routingSpineEnabled,
+  keepAwakeWhileRunningEnabled,
   enforcementAutoCheckEnabled,
   authAutoCheckEnabled,
   modelCatalogRefreshSetting,
@@ -575,13 +576,13 @@ import type { SkillsLibrarySkillWire } from "../shared/wire.ts";
 import { runSkillsLibraryBootSweep } from "./skills-library-migration.ts";
 import {
   currentRoutingSpine, delegatedRunFor, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
-  spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, type RoutingSpine,
+  spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine,
   endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText,
   chooseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute,
 } from "./routing/spine.ts";
 import type { Timer } from "./routing/timers.ts";
 import type { OutboxRow } from "./routing/outbox.ts";
-import { isRerun } from "./routing/reconcile.ts";
+import { isRerun, wakeKey } from "./routing/reconcile.ts";
 import { checkOverride, endWhenStopped, RoomOverrideError, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurnPlan } from "./routing/room-turns.ts";
 import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routing/room-session-close.ts";
 import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
@@ -758,6 +759,8 @@ import { roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThread
 import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
 import { createDelegateInternal, DELEGATED_RESULT_PATH, failQueuedRun } from "./routing/delegate-internal.ts";
 import type { QueueEntry } from "./routing/queue.ts";
+import { createAwakeClock, type SleepGap } from "./routing/awake-clock.ts";
+import { createKeepAwake, keepAwakeHelperFor, shellHelper } from "./keep-awake.ts";
 import { runsTodayOf } from "./routing/role-target.ts";
 import { BUDGET_SPENT_LINE, discussionState, threadDecisionsFrom, type DiscussionHost } from "./routing/discussions.ts";
 import { LEAD_ROLE } from "./routing/roles.ts";
@@ -7356,6 +7359,11 @@ const turnContext = new Map<string, { tokens?: number; window?: number }>();
 // unique arguments would let one pathological turn grow the server forever.
 const repeats = new RepeatDetector({ thresholds: [5, 10, 20], maxKeysPerThread: 256 });
 
+// Awake time (P2-14): a sleep mid-turn is not silence, so the stall
+// watchdog and room turn budgets count only the time the machine was awake.
+const awakeClock = createAwakeClock();
+awakeClock.start();
+
 // ── stall watchdog ─────────────────────────────────────────────────────
 // ask_bot has a short inline wait budget, while room turns have a separately
 // configurable absolute ceiling. The main 1:1 path had none, so a wedged CLI
@@ -7404,6 +7412,7 @@ function stoppedTurnText(threadId: string, turnId: string | undefined, cause?: s
 const watchdog = new TurnWatchdog({
   stallMs: TURN_STALL_MS,
   checkMs: 60_000,
+  now: () => awakeClock.now(),
   onStall: (turn) => {
     const stalledResourceOwner = turnResourceOwners.get(turn.threadId);
     const stalledGeneration = directTurnGenerationByThread.get(turn.threadId);
@@ -11700,6 +11709,53 @@ function reportCancelledRuns(leadId: string, wake: { runId: string | null; threa
   markTaskContextExternallyUpdated(lead, threadId);
   if (wake.wake) wakeDelegationSource(lead, threadId, "a cancelled run", text);
 }
+
+// ── Sleep-safe runs and keep-awake (P2-14, spike SP-7) ──────────────────
+
+/** The machine woke from a sleep: runs whose engine processes all died
+ * while it slept are decided once by the cut-turn rule; their watches are
+ * dropped first so the dead turn's failure is not handled a second time,
+ * and their turns are stopped. Then the durable timers that came due fire
+ * in due order (a rerun's hand-back among them). */
+function handleWake(gap: SleepGap): void {
+  console.log(`[awake-clock] this machine slept about ${Math.round(gap.ms / 60_000)} minute(s); checking the runs`);
+  const decided = spineAfterWake();
+  const spine = currentRoutingSpine();
+  for (const run of [...decided.rerun, ...decided.interrupted]) {
+    if (!run.threadId || !run.botId) continue;
+    delegationWatch.delete(run.threadId);
+    if (store.taskByThread(run.botId, run.threadId)) {
+      void interruptDirectThread(run.botId, run.threadId, { reason: "Its engine stopped while this machine slept." })
+        .catch((error) => console.error(`[awake-clock] could not stop the cut turn of run ${run.id}: ${error instanceof Error ? error.message : String(error)}`));
+    }
+  }
+  for (const run of decided.interrupted) {
+    const wake = spine?.outbox.byKey(wakeKey(run.id));
+    if (wake) spine!.outbox.deliver(wake.id);
+  }
+  void spine?.timers.fireDue();
+  keepAwake.sync();
+}
+awakeClock.onWake(handleWake);
+
+/** The owner's keep-awake while runs are active (features.keepAwakeWhileRunning):
+ * the desktop shell holds it when it runs Hattera (it reads `runs` from
+ * /api/routines/wake), else a built-in helper of this platform. */
+const shellKeepAwake = shellHelper();
+const keepAwake = createKeepAwake({
+  enabled: () => keepAwakeWhileRunningEnabled(cfg),
+  active: () => {
+    try {
+      return currentRoutingSpine()?.runs.anyActive() ?? false;
+    } catch (error) {
+      console.error(`[keep-awake] could not read whether runs are active: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
+  },
+  helper: DESKTOP_MANAGED ? shellKeepAwake : keepAwakeHelperFor({ platform: process.platform, desktop: false, pid: process.pid }),
+});
+onRoutingFactsChanged(() => keepAwake.sync());
+setInterval(() => keepAwake.sync(), 60_000).unref();
 
 bus.subscribe((event: RuntimeEvent) => {
   if (shouldIgnoreProviderEvent(event)) return;
@@ -16361,7 +16417,7 @@ async function runGroupMemberTurn(
         tool: { name: roomTurnTimeoutMessage(bot.name, timeoutMinutes), ok: false },
       });
       finish("timed_out");
-    });
+    }, () => awakeClock.now());
     let releaseTurnLevel = () => {};
     const finish = (value: GroupMemberTurnOutcome) => {
       if (done) return;
@@ -23356,9 +23412,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       return json(res, 201, { routine });
     }
     // The desktop shell polls this to decide whether to hold the computer
-    // awake: a run in flight, or a routine due within the hour.
+    // awake: a routine run in flight or due within the hour, or (P2-14)
+    // active spine runs while the owner's keep-awake setting is on.
     if (path === "/api/routines/wake" && method === "GET") {
-      return json(res, 200, routines!.wakeHold());
+      // P2-14: runs are active and the owner keeps the machine awake for
+      // them; the shell holds that regardless of routines.
+      return json(res, 200, { ...routines!.wakeHold(), ...(shellKeepAwake.held() ? { runs: true } : {}) });
     }
     let routineMatch = path.match(/^\/api\/routines\/([\w-]+)\/run$/);
     if (routineMatch && method === "POST") {

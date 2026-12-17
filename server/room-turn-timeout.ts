@@ -67,12 +67,16 @@ export class RoomTurnDeadline {
   private fired = false;
   private armedAt = 0;
   private fire: () => void;
+  /** The clock a held budget is charged by: awake time in the server
+   * (P2-14), so a sleep is not charged to the turn. */
+  private now: () => number;
 
   // plain field assignments, not parameter properties — the server runs
   // under Node's type-stripping, which cannot transform the latter
-  constructor(minutes: number, fire: () => void) {
+  constructor(minutes: number, fire: () => void, now: () => number = Date.now) {
     this.remainingMs = roomTurnTimeoutMs(minutes);
     this.fire = fire;
+    this.now = now;
   }
 
   /** Begin counting down the budget. */
@@ -105,7 +109,7 @@ export class RoomTurnDeadline {
 
   private hold(): void {
     if (this.timer === null) return;
-    this.remainingMs -= Date.now() - this.armedAt;
+    this.remainingMs -= this.now() - this.armedAt;
     clearTimeout(this.timer);
     this.timer = null;
     // A delayed event loop can deliver the card event after the deadline
@@ -119,7 +123,7 @@ export class RoomTurnDeadline {
       this.expired();
       return;
     }
-    this.armedAt = Date.now();
+    this.armedAt = this.now();
     this.timer = setTimeout(() => {
       this.timer = null;
       this.expired();
