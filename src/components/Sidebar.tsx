@@ -42,6 +42,7 @@ export function Sidebar({ open, onClose, collapseToIcons = false }: {
       aria-label={t("sidebar.aria")}
       data-native-view-overlay
       data-sidebar
+      data-tour="sidebar"
       onClick={event => {
         // Selecting the current conversation does not change selectedId,
         // so the app's navigation effect alone cannot close the drawer.

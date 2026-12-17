@@ -3,15 +3,14 @@
 // the workspace's real onboarding record. Served by Vite in dev at
 // /onboarding-preview.html; not part of the packaged app.
 //
-// The flow talks to whatever harness the dev proxy points at, so the engines
-// beat shows real data when `pnpm dev:server` is running and its
+// The flow talks to whatever harness the dev proxy points at, so the
+// providers beat shows real data when `pnpm dev:server` is running and its
 // empty or error states when it is not. Saving the preview bot fails on
 // purpose (there is no such bot), which exercises the exit beat's error path.
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { DesktopCapabilitiesProvider } from "@/components/DesktopCapabilities";
 import { WelcomeFlow } from "@/components/onboarding/WelcomeFlow";
-import type { MausMotion } from "@/lib/mascot";
 import { type BeatId, beatsFor } from "@/lib/onboarding";
 import { SKINS, type SkinId } from "@/lib/skins";
 import { StoreProvider, type Bot } from "@/state/store";
@@ -23,9 +22,9 @@ const PREVIEW_BOT: Bot = {
   modelSelection: { instanceId: "", model: "" },
 };
 
-const BEATS = beatsFor({ dictation: true });
+const BEATS = beatsFor();
 
-/** ?beat=engines&skin=linen&reduced=1&all=1 — so a screenshot script can
+/** ?beat=providers&skin=linen&reduced=1&all=1: so a screenshot script can
  * open any state directly. Unknown values fall back to the defaults. */
 function fromUrl() {
   const params = new URLSearchParams(location.search);
@@ -36,12 +35,11 @@ function fromUrl() {
     skin: skin && SKINS.some((s) => s.id === skin) ? skin : ("midnight" as SkinId),
     reduced: params.get("reduced") === "1",
     all: params.get("all") === "1",
-    entrance: (params.get("entrance") ?? "arrive") as Exclude<MausMotion, "none">,
   };
 }
 
 /** One window-sized stage in one skin. The flow fills it via `embedded`. */
-function Stage({ skin, beat, run, scale = 1, entrance }: { skin: SkinId; beat: BeatId; run: number; scale?: number; entrance: Exclude<MausMotion, "none"> }) {
+function Stage({ skin, beat, run, scale = 1 }: { skin: SkinId; beat: BeatId; run: number; scale?: number }) {
   const width = 1100;
   const height = 720;
   return (
@@ -54,8 +52,6 @@ function Stage({ skin, beat, run, scale = 1, entrance }: { skin: SkinId; beat: B
         <WelcomeFlow
           key={`${skin}-${beat}-${run}`}
           embedded
-          dictation
-          entrance={entrance}
           initialBeat={beat}
           bot={PREVIEW_BOT}
           onDone={() => {}}
@@ -76,21 +72,6 @@ function Preview() {
   useEffect(() => {
     document.documentElement.dataset.reducedMotion = reduced ? "true" : "false";
   }, [reduced]);
-
-  // ?debug=1 — after a few seconds, log what the guide's face was drawn as.
-  // Lets a headless run inspect the animation loop's output without DevTools.
-  useEffect(() => {
-    if (!new URLSearchParams(location.search).has("debug")) return;
-    const timer = setTimeout(() => {
-      const paths = document.querySelectorAll<SVGPathElement>(".welcome-maus svg path");
-      paths.forEach((el, i) => {
-        console.log(`[maus-debug] path ${i} d=${(el.getAttribute("d") ?? "").slice(0, 60)} transform=${el.getAttribute("transform") ?? ""} opacity=${el.style.opacity}`);
-      });
-      const groups = document.querySelectorAll<SVGGElement>(".welcome-maus svg g[transform]");
-      groups.forEach((el, i) => console.log(`[maus-debug] g ${i} transform=${el.getAttribute("transform")}`));
-    }, 3500);
-    return () => clearTimeout(timer);
-  }, []);
 
   const control =
     "rounded-lg border border-hairline/40 bg-inset px-2 py-1.5 text-[13px] text-ink focus:outline-none";
@@ -129,10 +110,10 @@ function Preview() {
           onClick={() => setRun((r) => r + 1)}
           className="rounded-lg bg-raised px-3 py-1.5 text-[13px] text-ink hover:bg-raised-hover"
         >
-          Replay entrance
+          Replay
         </button>
         <span className="ml-auto text-[12px] text-ink-secondary">
-          Use Back / Continue inside the card to walk the real transitions.
+          Use Back / Continue inside the card to walk the flow.
         </span>
       </header>
 
@@ -141,12 +122,12 @@ function Preview() {
           {SKINS.map((s) => (
             <div key={s.id} className="flex flex-col gap-1.5">
               <div className="text-[12px] text-ink-secondary">{s.name}</div>
-              <Stage skin={s.id} beat={beat} run={run} scale={0.42} entrance={initial.entrance} />
+              <Stage skin={s.id} beat={beat} run={run} scale={0.42} />
             </div>
           ))}
         </div>
       ) : (
-        <Stage skin={skin} beat={beat} run={run} entrance={initial.entrance} />
+        <Stage skin={skin} beat={beat} run={run} />
       )}
     </div>
   );

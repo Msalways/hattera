@@ -16,6 +16,7 @@ import { type ToolTurnState } from "@/lib/tool-rows";
 import { useChatRows } from "./rows";
 import { useAppSelector, useStoreActions } from "@/state/app-store";
 import { emptyChatSuggestions, takeSuggestion } from "@/lib/empty-chat";
+import { FirstTasks, useFirstTasksDue } from "./FirstTasks";
 
 /** Who wrote a relayed line and how it arrived, above the bubble — the
  * same shape as a room's cluster label. Looked up by id, then by name for
@@ -97,11 +98,14 @@ export function RoutineRunRow({ message, botId }: { message: Message; botId: str
 
 /** A conversation with nothing in it yet: who it is with, and a few things
  * to ask (M12). A new bot's chat opens here, not on a greeting it never
- * said. A suggestion goes into the message box to edit or send. */
+ * said. A suggestion goes into the message box to edit or send. The first
+ * bot's chat after onboarding shows the first tasks instead (UI-53). */
 export function EmptyChat({ bot }: { bot: Bot }) {
   const { dispatch } = useStoreActions();
   const advanced = useAdvancedMode();
   const setup = useAppSelector((state) => Boolean(state.instances.find((instance) => instance.instanceId === bot.modelSelection.instanceId)?.capabilities?.agentsMcp));
+  const firstTasks = useFirstTasksDue(bot);
+  if (firstTasks) return <FirstTasks bot={bot} />;
   const suggestions = emptyChatSuggestions(bot, { setup });
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 py-24 text-center">

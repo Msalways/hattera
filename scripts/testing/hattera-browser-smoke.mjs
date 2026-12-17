@@ -75,10 +75,10 @@ try {
   // Dismiss each through its visible control before using the rest of the UI.
   await pause(1_200);
   for (let i = 0; i < 5; i++) {
-    await evaluate('Array.from(document.querySelectorAll("button")).find(button => button.textContent?.trim() === "Skip tour" && button.getClientRects().length)?.click()');
+    await evaluate('Array.from(document.querySelectorAll("button")).find(button => ["Skip tour", "Skip setup"].includes(button.textContent?.trim() ?? "") && button.getClientRects().length)?.click()');
     await pause(800);
   }
-  await until(() => evaluate('!document.querySelector("[data-tour-card]") && !document.querySelector(".welcome-card")'), 10_000, 'onboarding tour dismissal');
+  await until(() => evaluate('!document.querySelector("[data-tour-card]") && !document.querySelector("[data-welcome-beat]")'), 10_000, 'onboarding tour dismissal');
   const botsUrl = new URL('/api/bots', base);
   const replies = (bot) => bot.messages?.filter((message) => message.role === 'bot' && message.text === 'hello from fake claude') ?? [];
   const beforeReplies = replies((await (await fetch(botsUrl)).json()).bots[0]).length;

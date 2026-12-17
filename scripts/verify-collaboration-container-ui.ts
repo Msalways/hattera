@@ -34,22 +34,22 @@ try {
     // Existing profiles can have completed onboarding. When a tour is offered,
     // dismiss its visible control, including delayed account hydration.
     for (let attempt = 0; attempt < 14; attempt++) {
-      const visible = await page.evaluate('Array.from(document.querySelectorAll("button")).some(item=>item.textContent.trim()==="Skip tour"&&item.getClientRects().length)');
-      if (visible) await page.button("Skip tour");
+      const visible = await page.evaluate('Array.from(document.querySelectorAll("button")).find(item=>["Skip tour","Skip setup"].includes(item.textContent.trim())&&item.getClientRects().length)?.textContent.trim() ?? ""');
+      if (visible) await page.button(visible);
       await new Promise(done => setTimeout(done, 400));
     }
-    await page.wait(() => page.evaluate('!document.querySelector("[data-tour-card]")&&!document.querySelector(".welcome-card")'), "onboarding dismissed");
+    await page.wait(() => page.evaluate('!document.querySelector("[data-tour-card]")&&!document.querySelector("[data-welcome-beat]")'), "onboarding dismissed");
     await page.wait(() => page.evaluate('document.querySelector("[data-chat-route]")?.textContent.includes("Next request: this server")&&!!Array.from(document.querySelectorAll("[data-chat-route] button")).find(item=>item.textContent.includes("OpenCode container team"))'), "local account route and team shortcut");
     await page.button("Open team: OpenCode container team", "[data-chat-route]");
     await page.wait(() => page.evaluate('!!document.querySelector("[data-roomhead-control=name]")'), "room controls");
     // The existing feature walkthrough can start after the brand welcome tour.
     // Dismiss visible controls and wait for its delayed hydration before capture.
     for (let attempt = 0; attempt < 14; attempt++) {
-      const visible = await page.evaluate('Array.from(document.querySelectorAll("button")).some(item=>item.textContent.trim()==="Skip tour"&&item.getClientRects().length)');
-      if (visible) await page.button("Skip tour");
+      const visible = await page.evaluate('Array.from(document.querySelectorAll("button")).find(item=>["Skip tour","Skip setup"].includes(item.textContent.trim())&&item.getClientRects().length)?.textContent.trim() ?? ""');
+      if (visible) await page.button(visible);
       await new Promise(done => setTimeout(done, 400));
     }
-    await page.wait(() => page.evaluate('!Array.from(document.querySelectorAll("button")).some(item=>item.textContent.trim()==="Skip tour"&&item.getClientRects().length)'), "all first-visit guides dismissed");
+    await page.wait(() => page.evaluate('!Array.from(document.querySelectorAll("button")).some(item=>["Skip tour","Skip setup"].includes(item.textContent.trim())&&item.getClientRects().length)'), "all first-visit guides dismissed");
     // Sharing lives in the room setup sheet, which the room's name opens; a
     // group is a room in the UI (6fb743d5).
     await page.click("[data-roomhead-control=name]");

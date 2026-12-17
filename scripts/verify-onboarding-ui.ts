@@ -57,11 +57,12 @@ const holdConfigWrite = () => evaluate(`(() => {
 // The standard fixture suppresses onboarding. This opt-in entry skips that
 // suppression; only this fixture browser's localStorage is cleared.
 await evaluate("localStorage.clear(); setTimeout(() => { location.search = '?onboarding=1'; }, 0); true");
-await textVisible("Your name");
+await textVisible("What should your bots call you?");
 await evaluate("document.documentElement.dataset.reducedMotion = 'true'; true");
 await screenshot("welcome");
-await type("Your name", "Onboarding fixture");
-await type("Email", "onboarding@example.test");
+// UI-53: one optional field, no email
+assert.equal(await evaluate("document.querySelectorAll('[data-welcome-beat] input[type=email]').length"), 0);
+await type("What should your bots call you?", "Onboarding fixture");
 await evaluate(`(() => {
   const original = window.fetch.bind(window);
   window.fetch = (input, init) => {
@@ -74,45 +75,35 @@ await evaluate(`(() => {
   return true;
 })()`);
 await click("Continue");
-await textVisible("Couldn't save your details");
-assert.equal(await evaluate("document.querySelector('input[type=email]').value"), "onboarding@example.test");
+await textVisible("Couldn't save your name");
+assert.equal(await evaluate("document.querySelector('#welcome-your-name').value"), "Onboarding fixture");
 await click("Continue");
-await textVisible("Check again");
-assert.equal((await config()).profile.email, "onboarding@example.test");
+await textVisible("You are ready");
+assert.equal((await config()).profile.name, "Onboarding fixture");
 console.log("PASS profile failure preserves input; retry persists before advancing");
 
-await screenshot("engines");
-const inventoryBefore = await evaluate("[...document.querySelectorAll('.welcome-card [aria-expanded]')].map(e => e.textContent)");
-await evaluate(`(() => {
-  const original = window.fetch.bind(window);
-  window.fetch = (input, init) => {
-    if (String(input) === '/api/instances') {
-      window.fetch = original;
-      return Promise.resolve(new Response(JSON.stringify({error:'Fixture inventory unavailable'}), {status:503}));
-    }
-    return original(input, init);
-  };
-  return true;
-})()`);
-await click("Check again");
-await textVisible("Couldn't check your AI connections");
-assert.deepEqual(await evaluate("[...document.querySelectorAll('.welcome-card [aria-expanded]')].map(e => e.textContent)"), inventoryBefore);
-await click("Check again");
-await poll(async () => (await snapshot()).includes("Couldn't check your AI connections"), false, "inventory retry");
+await screenshot("providers");
+// only ready providers are listed, each by the catalog's own name
+const listed = await evaluate("[...document.querySelectorAll('[data-provider-row]')].map(row => row.getAttribute('data-provider-row'))");
 const starter = await evaluate("fetch('/api/bots').then(r => r.json()).then(data => data.bots.find(bot => bot.name === 'Pepper'))");
 assert.ok(starter?.modelSelection?.instanceId && starter.modelSelection.model, "starter has a model without opening the picker");
 const engines = await evaluate("fetch('/api/instances').then(r => r.json()).then(data => data.instances)");
+for (const id of listed) {
+  const engine = engines.find((candidate: any) => candidate.instanceId === id);
+  assert.equal(engine?.snapshot.state, "available", `${id} is listed as ready`);
+}
 const selected = engines.find((engine: any) => engine.instanceId === starter.modelSelection.instanceId);
 assert.equal(selected?.snapshot.state, "available", "starter uses an available provider");
 assert.notEqual(selected?.snapshot.authenticated, false, "starter uses a connected account");
 assert.equal(starter.modelSelection.model, selected.models.default);
+await textVisible("Add more providers");
 await click("Continue");
 await textVisible("Start chatting with Pepper");
 await screenshot("meet-bot");
 // The tour is offered, not started (F13): this recipe asks for it.
 await click("Show me around first");
-await textVisible("This is where you talk to your bots");
-console.log("PASS engine failure/retry, welcome completion and the tour on request");
+await textVisible("Talk to Pepper here");
+console.log("PASS ready providers listed, welcome completion and the tour on request");
 
 // Complete every live-interface step and verify its server record. A missing
 // optional browser tab may skip itself, but every required anchor must work.
@@ -120,22 +111,27 @@ for (const step of TOUR_STEPS) {
   if ((await config()).onboarding.hintsSeen.includes(step.id)) continue;
   await poll(() => evaluate("Boolean(document.querySelector('[data-tour-card] button'))"), true, step.id);
   await screenshot(step.id);
-  await click(step.id === "tour.done" ? "Finish" : "Next");
+  await click(step.id === "tour.done" ? "Start chatting" : "Next");
   await poll(async () => (await config()).onboarding.hintsSeen.includes(step.id), true, `saved ${step.id}`);
 }
 await poll(() => evaluate("document.querySelectorAll('[data-tour-card]').length"), 0, "tour closed");
-await type("Message Pepper", "FIRST_MESSAGE_AFTER_ONBOARDING_7J");
+// UI-53: a first task fills the message box and never sends by itself
+await textVisible("Tidy my Downloads folder");
+await evaluate("document.querySelector('[data-first-tasks] button')?.click(); true");
+await poll(() => evaluate("document.querySelector('textarea[data-message-box]')?.value.startsWith('Tidy my Downloads folder') ?? false"), true, "first task fills the box");
+await delay(1_000);
+assert.equal(await evaluate(`fetch('/api/threads/${starter.threadId}/messages?limit=20').then(r => r.json()).then(data => data.messages.filter(message => message.role === 'user').length)`), 0, "first task did not send");
 await ui("press", "--keys", "Enter");
 await poll(() => evaluate(`fetch('/api/threads/${starter.threadId}/messages?limit=20').then(r => r.json()).then(data => data.messages.some(message => message.role === 'bot' && message.kind === 'text' && message.turnSucceeded === true))`), true, "first onboarding message completes");
 console.log("PASS connected default selected automatically; first message succeeds without a model pick");
 await evaluate("setTimeout(() => location.reload(), 0); true");
 await textVisible("Message Pepper");
-assert.equal(await evaluate("document.querySelectorAll('.welcome-card, [data-tour-card]').length"), 0);
+assert.equal(await evaluate("document.querySelectorAll('[data-welcome-beat], [data-tour-card]').length"), 0);
 console.log("PASS full guided tour, saved progress, reload stays dismissed");
 
 await openSettings();
 await click("Replay app tour");
-await textVisible("This is where you talk to your bots");
+await textVisible("Talk to Pepper here");
 await holdConfigWrite();
 await click("Next");
 await poll(() => evaluate("window.heldWrites"), 1, "Next pending");
@@ -147,10 +143,10 @@ console.log("PASS Settings replay and Skip queued behind slow Next");
 
 await openSettings();
 await click("Replay welcome tour");
-await textVisible("Your name");
+await textVisible("What should your bots call you?");
 await holdConfigWrite();
-await click("Skip tour");
-await poll(() => evaluate("document.querySelectorAll('.welcome-card').length"), 0, "slow completion cannot trap welcome");
+await click("Skip setup");
+await poll(() => evaluate("document.querySelectorAll('[data-welcome-beat]').length"), 0, "slow completion cannot trap welcome");
 await evaluate("window.releaseWrite(); true");
 console.log("PASS welcome replay can close while persistence is pending");
 await poll(async () => Boolean((await config()).onboarding.completedAt), true, "welcome save completed");
@@ -175,7 +171,7 @@ await evaluate(`(() => {
 await click("Replay app tour");
 await textVisible("Couldn't save your progress");
 await click("Replay app tour");
-await textVisible("This is where you talk to your bots");
+await textVisible("Talk to Pepper here");
 await click("Skip tour");
 await poll(async () => (await config()).onboarding.hintsSeen.filter((id: string) => id.startsWith("tour.")).length, TOUR_STEPS.length, "legacy replay saved");
 console.log("PASS legacy-install replay and failed replay retry");

@@ -13,6 +13,7 @@ const mounts = vi.hoisted(() => ({ thought: 0, live: 0 }));
 vi.mock("@/state/resources", () => ({ useThreadToolEvents: () => undefined }));
 vi.mock("./MessagesList", () => ({ MessagesList: () => null }));
 vi.mock("./TranscriptRows", () => ({ EmptyChat: () => null }));
+vi.mock("./FirstTasks", () => ({ useFirstTasksDone: () => {} }));
 vi.mock("../TurnPresence", () => ({ TurnPresence: () => null }));
 vi.mock("../ThoughtBlock", async () => {
   const { useEffect } = await import("react");

@@ -32,7 +32,8 @@ const phase = (title: string, detail: string) => { phases.push({timeMs:Date.now(
 const sharing = 'section[aria-label="Share this group"]';
 const dismissTour = async (page: (typeof pages)[number]) => {
   for (let attempt = 0; attempt < 14; attempt++) {
-    if (await page.evaluate('Array.from(document.querySelectorAll("button")).some(item=>item.textContent.trim()==="Skip tour"&&item.getClientRects().length)')) await page.button("Skip tour");
+    const visible = await page.evaluate('Array.from(document.querySelectorAll("button")).find(item=>["Skip tour","Skip setup"].includes(item.textContent.trim())&&item.getClientRects().length)?.textContent.trim() ?? ""');
+    if (visible) await page.button(visible);
     await pause(400);
   }
 };
