@@ -57,8 +57,8 @@ try {
     await page.wait(() => page.evaluate('!!document.querySelector("[data-sidebar]")'), "app shell");
     // Dismiss onboarding through its controls; no injected store or mocked UI.
     for (let attempt = 0; attempt < 10; attempt++) {
-      await page.evaluate('Array.from(document.querySelectorAll("button")).find(item => item.textContent.trim() === "Skip tour")?.click()');
-      if (attempt > 2 && await page.evaluate('!document.querySelector("[data-tour-card]") && !document.querySelector(".welcome-card")')) break;
+      await page.evaluate('Array.from(document.querySelectorAll("button")).find(item => ["Skip tour", "Skip setup"].includes(item.textContent.trim()))?.click()');
+      if (attempt > 2 && await page.evaluate('!document.querySelector("[data-tour-card]") && !document.querySelector("[data-welcome-beat]")')) break;
       await new Promise(done => setTimeout(done, 400));
     }
     await page.click(`[data-sidebar-group-row="${groups[index]!.id}"]`);

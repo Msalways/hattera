@@ -33,7 +33,7 @@ import { useWelcomeViewer, WelcomeGate } from "./WelcomeGate";
 import { WelcomeFlow } from "./WelcomeFlow";
 import * as stubbedStore from "@/state/store";
 
-type Node = ReactElement<Record<string, unknown> & { onClick?: () => void; onClose?: () => void; onOpenOrganisation?: () => void; children?: ReactNode }>;
+type Node = ReactElement<Record<string, unknown> & { onClick?: () => void; onClose?: () => void; onOpenOrganisation?: () => void; onOpenProviders?: () => void; children?: ReactNode }>;
 function render(component: () => ReactNode) {
   fixture.index = 0;
   fixture.effects = [];
@@ -188,7 +188,7 @@ describe("who gets the welcome flow", () => {
     expect(gate(LOCAL_VIEWER).tree).not.toBeNull();
   });
 
-  it("resumes on the engines beat after the organisation row opens Settings", () => {
+  it("resumes on the providers beat after the organisation row opens Settings", () => {
     vi.stubGlobal("window", LOCAL_PAGE);
     const first = gate(LOCAL_VIEWER).tree!;
     first.props.onOpenOrganisation!();
@@ -197,11 +197,21 @@ describe("who gets the welcome flow", () => {
     expect(gate(LOCAL_VIEWER).tree).toBeNull();
     store.state = { ...store.state, appSettingsOpen: false };
     const resumed = gate(LOCAL_VIEWER).tree!;
-    expect(resumed.props.initialBeat).toBe("engines");
+    expect(resumed.props.initialBeat).toBe("providers");
     // finishing forgets it: a later Settings replay starts at the greeting
     (resumed.props.onDone as () => void)();
     store.state = { ...store.state, welcomeOpen: true };
     expect(gate(LOCAL_VIEWER).tree?.props.initialBeat).toBeUndefined();
+  });
+
+  it("steps aside for Add more providers and resumes on the providers beat (UI-53)", () => {
+    vi.stubGlobal("window", LOCAL_PAGE);
+    gate(LOCAL_VIEWER).tree!.props.onOpenProviders!();
+    expect(store.dispatch).toHaveBeenCalledWith({ type: "toggleAppSettings", open: true, section: "engines" });
+    store.state = { ...store.state, appSettingsOpen: true, appSettingsSection: "engines" };
+    expect(gate(LOCAL_VIEWER).tree).toBeNull();
+    store.state = { ...store.state, appSettingsOpen: false };
+    expect(gate(LOCAL_VIEWER).tree!.props.initialBeat).toBe("providers");
   });
 });
 

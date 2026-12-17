@@ -53,8 +53,9 @@ export function WelcomeGate({ viewer }: { viewer: WelcomeViewer | null }) {
   const state = useAppSelector((store) => ({ appSettingsCloudLink: store.appSettingsCloudLink, appSettingsOpen: store.appSettingsOpen, appSettingsSection: store.appSettingsSection, bots: store.bots, config: store.config, welcomeOpen: store.welcomeOpen }), shallowEqual);
   const { dispatch } = useStoreActions();
   const [dismissed, setDismissed] = useState(false);
-  // Set when the engines beat's organisation row opened Settings, so closing
-  // Settings brings the person back to that beat rather than the greeting.
+  // Set when the providers beat opened Settings ("Add more providers", or the
+  // organisation row), so closing Settings brings the person back to that
+  // beat rather than the greeting.
   const [resumeAt, setResumeAt] = useState<BeatId | undefined>(undefined);
   const remoteClient = window.ogb?.remoteClient?.active === true;
   if (!viewer) return null;
@@ -82,9 +83,10 @@ export function WelcomeGate({ viewer }: { viewer: WelcomeViewer | null }) {
     });
   // Explicit desktop connection Settings need no local provider onboarding.
   // Organisation remains optional; closing Settings resumes the normal tour.
+  // Model providers, opened from the providers beat, resumes it the same way.
   // OMB Cloud steps it aside too, but only when the Cloud page's "Open in the
   // app" link opened it; a normal visit there keeps the tour as before.
-  if (state.appSettingsOpen && (["desktopWorkspaces", "organization"].includes(state.appSettingsSection) ||
+  if (state.appSettingsOpen && (["desktopWorkspaces", "organization", "engines"].includes(state.appSettingsSection) ||
     (state.appSettingsSection === "cloudAccount" && state.appSettingsCloudLink > 0))) return null;
   if (!state.welcomeOpen && !due) return null;
   const bot = state.bots.find((b) => !b.hidden) ?? null;
@@ -95,8 +97,12 @@ export function WelcomeGate({ viewer }: { viewer: WelcomeViewer | null }) {
       replay={replay}
       hosted={viewer.hosted}
       initialBeat={resumeAt}
+      onOpenProviders={() => {
+        setResumeAt("providers");
+        dispatch({ type: "toggleAppSettings", open: true, section: "engines" });
+      }}
       onOpenOrganisation={() => {
-        setResumeAt("engines");
+        setResumeAt("providers");
         dispatch({ type: "toggleAppSettings", open: true, section: "organization" });
       }}
       onDone={(reason, options) => {

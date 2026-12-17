@@ -8,7 +8,6 @@ import {
   completionPatch,
   finishPatch,
   EMPTY_ONBOARDING,
-  engineSummary,
   hintSeen,
   hostedMember,
   spotlightsQuiet,
@@ -21,6 +20,9 @@ import {
   skipPatch,
   toursEnded,
   previousBeat,
+  providerChoices,
+  screensBeforeFirstMessage,
+  setupEffort,
   welcomeDue,
   welcomeViewer,
   WELCOME_CARD_WIDTH,
@@ -139,7 +141,7 @@ describe("first run on an OMB Cloud home", () => {
   });
 });
 
-describe("organisation sign-in in the engines beat", () => {
+describe("organisation sign-in in the providers beat", () => {
   const bridge = { begin: () => {} };
 
   it("is offered only by the packaged local desktop", () => {
@@ -162,34 +164,37 @@ describe("organisation sign-in in the engines beat", () => {
   });
 });
 
-describe("engineSummary", () => {
-  type Row = { id: string; install?: object; managed?: object; ok: boolean };
+describe("providerChoices (UI-53)", () => {
+  type Row = { id: string; ok: boolean; policy?: object; managed?: object; snapshot: { state: "available" | "unavailable"; authenticated?: boolean }; install?: { server?: object; managed?: object; settings?: string } };
   const ok = (row: Row) => row.ok;
-  const personal = (id: string, ready: boolean): Row => ({ id, install: {}, ok: ready });
-  const company = (id: string, ready: boolean): Row => ({ id, managed: { organizationId: "org", organizationName: "Org" }, ok: ready });
+  const row = (id: string, extra: Partial<Row> = {}): Row => ({ id, ok: false, snapshot: { state: "unavailable" }, install: {}, ...extra });
+  const ids = (rows: Row[]) => rows.map((r) => r.id);
 
-  it("counts a signed-in Company engine as ready when nothing personal is", () => {
-    const rows = [personal("claude", false), personal("codex", false), company("company.claude", true)];
-    const summary = engineSummary(rows, ok, { company: true });
-    expect(summary.allReady).toBe(true);
-    expect(summary.company).toBe(1);
-    // personal rows stay listed, below, as before
-    expect(summary.ready.map((row) => row.id)).toEqual([]);
-    expect(summary.setup.map((row) => row.id)).toEqual(["claude", "codex"]);
+  it("lists every ready provider, in the server's order, and none a policy keeps bots off", () => {
+    const rows = [row("a", { ok: true }), row("b"), row("c", { ok: true, managed: {}, install: undefined }), row("d", { ok: true, policy: {} })];
+    expect(ids(providerChoices(rows, ok).ready)).toEqual(["a", "c"]);
   });
 
-  it("does not count a Company engine that cannot run", () => {
-    const summary = engineSummary([personal("claude", false), company("company.claude", false)], ok, { company: true });
-    expect(summary.company).toBe(0);
-    expect(summary.allReady).toBe(false);
+  it("offers the three with the least left to do, by their own setup data", () => {
+    const rows = [
+      row("terminal"),
+      row("key", { install: { settings: "connections" } }),
+      row("app-installs", { install: { server: {} } }),
+      row("sign-in-only", { snapshot: { state: "available", authenticated: false } }),
+      row("terminal-2"),
+      row("company", { managed: {}, install: undefined }),
+    ];
+    const choices = providerChoices(rows, ok);
+    expect(ids(choices.quickest)).toEqual(["sign-in-only", "app-installs", "key"]);
+    // ties keep the server's order; a company instance is not set up here
+    expect(ids(choices.rest)).toEqual(["terminal", "terminal-2"]);
   });
 
-  it("counts exactly as before where organisation sign-in is not offered", () => {
-    const rows = [personal("claude", true), personal("codex", false), company("company.claude", true)];
-    const summary = engineSummary(rows, ok, { company: false });
-    expect(summary).toEqual({ ready: [rows[0]], setup: [rows[1]], company: 0, allReady: false });
-    expect(engineSummary([personal("claude", true)], ok, { company: false }).allReady).toBe(true);
-    expect(engineSummary([], ok, { company: false }).allReady).toBe(false);
+  it("ranks by setup effort only", () => {
+    expect(setupEffort(row("x", { snapshot: { state: "available", authenticated: false } }))).toBe(0);
+    expect(setupEffort(row("x", { install: { managed: {} } }))).toBe(1);
+    expect(setupEffort(row("x", { install: { settings: "connections" } }))).toBe(2);
+    expect(setupEffort(row("x"))).toBe(3);
   });
 });
 
@@ -244,36 +249,32 @@ describe("persistence patches", () => {
   });
 });
 
-describe("beat machine", () => {
-  // F13: first run is the greeting, the model providers and the first bot.
-  it("lists three beats, plus the microphone on a desktop that can dictate", () => {
-    expect(beatsFor({ dictation: false })).toEqual(["hello", "engines", "bot"]);
-    expect(beatsFor({ dictation: true })).toEqual(["hello", "engines", "permissions", "bot"]);
-  });
-
-  it("always ends on the bot beat", () => {
-    for (const dictation of [true, false]) {
-      expect(beatsFor({ dictation }).at(-1)).toBe("bot");
-      expect(beatsFor({ dictation, hosted: true }).at(-1)).toBe("bot");
-    }
+describe("beat machine (UI-53)", () => {
+  it("is the welcome, the providers and the first bot; the microphone is asked for on first use", () => {
+    expect(beatsFor()).toEqual(["hello", "providers", "bot"]);
   });
 
   it("gives a hosted workspace a greeting and the bot, nothing about this computer", () => {
-    expect(beatsFor({ dictation: true, hosted: true })).toEqual(["hello", "bot"]);
+    expect(beatsFor({ hosted: true })).toEqual(["hello", "bot"]);
   });
 
   it("walks forward and back and stops at the ends", () => {
-    const beats = beatsFor({ dictation: true });
-    expect(nextBeat(beats, "hello")).toBe("engines");
-    expect(nextBeat(beats, "permissions")).toBe("bot");
+    const beats = beatsFor();
+    expect(nextBeat(beats, "hello")).toBe("providers");
+    expect(nextBeat(beats, "providers")).toBe("bot");
     expect(nextBeat(beats, "bot")).toBeNull();
-    expect(previousBeat(beats, "engines")).toBe("hello");
+    expect(previousBeat(beats, "providers")).toBe("hello");
     expect(previousBeat(beats, "hello")).toBeNull();
-    expect(nextBeat(beatsFor({ dictation: false }), "permissions")).toBeNull();
+  });
+
+  it("puts at most 6 screens before the first message: 3 without the tour, 6 with it", () => {
+    expect(screensBeforeFirstMessage({ tour: false }, TOUR_STEPS.length)).toBe(3);
+    expect(screensBeforeFirstMessage({ tour: true }, TOUR_STEPS.length)).toBe(6);
+    expect(screensBeforeFirstMessage({ tour: true, hosted: true }, TOUR_STEPS.length)).toBe(5);
   });
 
   it("keeps one card width for every beat", () => {
-    expect(WELCOME_CARD_WIDTH).toBe(540);
+    expect(WELCOME_CARD_WIDTH).toBe(460);
   });
 });
 

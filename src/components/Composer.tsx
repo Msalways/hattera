@@ -967,7 +967,19 @@ export function Composer({
       return;
     }
     baseText.current = text.trim();
-    setRecording((r) => !r);
+    if (recording) {
+      setRecording(false);
+      return;
+    }
+    // UI-53: the microphone is asked for here, the first time it is needed,
+    // not during onboarding. macOS asks once; a choice already made answers
+    // at once, and a refusal ends the helper with its own message.
+    const bridge = window.ogb;
+    void (async () => {
+      const status = await bridge.permStatus?.().catch(() => null);
+      if (status?.mic === "not-determined") await bridge.permRequestMic?.().catch(() => false);
+      setRecording(true);
+    })();
   };
 
   return (
@@ -1450,11 +1462,14 @@ export function Composer({
                   {effectiveChannelMode === "goal" ? "/goal" : t("composer.goal.chip")}
                 </button>
               )}
-              {modeBot && <ThreadModeControl bot={modeBot} />}
               {/* Model and context sit with the mode, by the message box
-                  (UI-12). A room's members each run their own model. */}
-              {modeBot && !remoteClient && (
-                <ModelPicker key={modeBot.threadId} bot={modeBot} threadId={modeBot.threadId} menuDirection="up" />
+                  (UI-12). A room's members each run their own model. The
+                  pair is one stop of the guided tour (UI-53). */}
+              {modeBot && (
+                <span data-tour="mode-model" className="inline-flex items-center gap-1 rounded-full">
+                  <ThreadModeControl bot={modeBot} />
+                  {!remoteClient && <ModelPicker key={modeBot.threadId} bot={modeBot} threadId={modeBot.threadId} menuDirection="up" />}
+                </span>
               )}
               {modeBot && <ChatUsageEntry bot={modeBot} instances={state.instances} compact onOpenDetails={() => dispatch({ type: "togglePanel", open: true, tab: "details" })} />}
               {/* A room's own level (SV-08): one chip for every member. */}

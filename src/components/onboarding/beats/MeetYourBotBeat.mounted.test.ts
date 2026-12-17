@@ -21,7 +21,7 @@ let host: HTMLDivElement;
 let onFinish: ReturnType<typeof vi.fn<(options: { tour: boolean }) => void>>;
 
 function mount(bot: Bot | null) {
-  act(() => root.render(createElement(MeetYourBotBeat, { bot, onFinish, setMascot: vi.fn(), bump: vi.fn() })));
+  act(() => root.render(createElement(MeetYourBotBeat, { bot, onFinish })));
 }
 const button = (text: string) => Array.from(host.querySelectorAll("button")).find((b) => b.textContent === text) as HTMLButtonElement | undefined;
 const nameField = () => host.querySelector<HTMLInputElement>("#welcome-bot-name")!;
@@ -52,7 +52,9 @@ describe("the first bot beat", () => {
     expect(nameField().value).toBe("");
     mount(pepper);
     expect(nameField().value).toBe("Pepper");
-    expect(host.textContent).toContain("Pepper is ready in your sidebar.");
+    // UI-53: the artboard's title and line
+    expect(host.querySelector("h1")?.textContent).toBe("Meet your first bot");
+    expect(host.textContent).toContain("Give it a name. The color and the one instruction are optional");
     expect(button("Start chatting with Pepper")).toBeDefined();
   });
 
@@ -77,7 +79,6 @@ describe("the first bot beat", () => {
 
   it("makes a bot when there is none, and waits for its name", async () => {
     mount(null);
-    expect(host.textContent).toContain("Name your first bot.");
     expect(button("Name your bot to start")!.disabled).toBe(true);
     expect(button("Show me around first")!.disabled).toBe(true);
     type(nameField(), "Juniper");

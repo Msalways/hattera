@@ -1,12 +1,11 @@
-// Runs the guided tour on the live interface. One spotlight at a time,
-// pointing at a real control, with Next on every step; the tour presses the
-// controls itself (the Tools menu, its items, the Computer button), so it
-// never waits on the user and the app reacts exactly as it would for them.
-// Clicking the pointed-at control counts as Next too. Every advance is
-// written to the server's hint list first, so a reload lands on the same
-// step.
+// Runs the guided tour on the live interface (UI-53): one coach mark at a
+// time, pointing at a real control, with Next and Skip tour on every step
+// and Start chatting on the last. Clicking the pointed-at control counts as
+// Next too; the click still reaches the control (the tour listens, it never
+// stops the event). Every advance is written to the server's hint list
+// first, so a reload lands on the same step.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ANCHOR_EFFECTS, currentStep, stepNumber, TOUR_STEPS, withTourFinished, type TourEffect, type TourStep } from "@/lib/guided-tour";
+import { currentStep, lastStep, stepNumber, TOUR_STEPS, withTourFinished, type TourStep } from "@/lib/guided-tour";
 import { t } from "@/lib/i18n";
 import type { MausState } from "@/lib/mascot";
 import { hintSeenPatch, personWaiting, skipPatch } from "@/lib/onboarding";
@@ -16,41 +15,18 @@ import { api } from "@/state/store";
 import { Spotlight } from "./Spotlight";
 import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
-const MASCOT: Record<TourStep["id"], MausState> = {
-  "tour.composer": "happy",
-  "tour.model": "curious",
-  "tour.computer": "working",
-  "tour.computer-browser": "curious",
-  "tour.tools": "curious",
-  "tour.apps": "happy",
-  "tour.apps-panel": "proud",
-  "tour.automations": "happy",
-  "tour.automations-page": "drowsy",
-  "tour.done": "celebrate",
+const STEP: Record<TourStep["id"], { copy: LocaleKey; mascot: MausState }> = {
+  "tour.composer": { copy: "onboarding.tour.messageBox", mascot: "happy" },
+  "tour.model": { copy: "onboarding.tour.chips", mascot: "curious" },
+  "tour.done": { copy: "onboarding.tour.sidebar", mascot: "celebrate" },
 };
 
-// {key}: the composer step names the send key chosen in Settings.
-const copy = (id: TourStep["id"], key: string) => t(`onboarding.tour.${id.slice(5)}` as LocaleKey, { key });
-
-function visible(anchor: string): HTMLElement | null {
-  const all = Array.from(document.querySelectorAll<HTMLElement>(`[data-tour="${anchor}"]`));
-  return all.filter((el) => el.getClientRects().length > 0).at(-1) ?? null;
-}
-
-function anchorPresent(anchor: string | null): boolean {
-  return !anchor || visible(anchor) !== null;
-}
-
-/** Press a control the way the user would; false when it is not on screen. */
-function press(anchor: string): boolean {
-  const el = visible(anchor);
-  if (!el) return false;
-  el.click();
-  return true;
+function anchorOnScreen(anchor: string): boolean {
+  return Array.from(document.querySelectorAll<HTMLElement>(`[data-tour="${anchor}"]`)).some((el) => el.getClientRects().length > 0);
 }
 
 export function GuidedTour() {
-  const state = useAppSelector((store) => ({ bots: store.bots, computerOpen: store.computerOpen, config: store.config, groups: store.groups, pluginsOpen: store.pluginsOpen, selectedId: store.selectedId, tourOpen: store.tourOpen, welcomeOpen: store.welcomeOpen }), shallowEqual);
+  const state = useAppSelector((store) => ({ bots: store.bots, config: store.config, groups: store.groups, selectedId: store.selectedId, tourOpen: store.tourOpen, welcomeOpen: store.welcomeOpen }), shallowEqual);
   const { dispatch } = useStoreActions();
   const record = state.config?.onboarding;
   const step = currentStep(record);
@@ -61,9 +37,10 @@ export function GuidedTour() {
   const closed = useRef(false);
   const [dismissed, setDismissed] = useState(false);
   const [failed, setFailed] = useState(false);
-  const entered = useRef<string | null>(null);
-  const [fallback, setFallback] = useState<string | null>(null);
   const sendKey = useSendKey();
+  // the step whose control is not on screen (a folded sidebar): its card
+  // sits in the middle instead, so the tour never waits on a hidden target
+  const [centered, setCentered] = useState<string | null>(null);
 
   useEffect(() => {
     if (!state.tourOpen) return;
@@ -71,42 +48,6 @@ export function GuidedTour() {
     setDismissed(false);
     setFailed(false);
   }, [state.tourOpen]);
-
-  const run = useCallback(
-    (effect: TourEffect | undefined) => {
-      switch (effect) {
-        case "openComputer":
-          if (!state.computerOpen) dispatch({ type: "toggleComputer", open: true });
-          return;
-        case "closeComputer":
-          dispatch({ type: "toggleComputer", open: false });
-          return;
-        case "openTools": {
-          // the menu is a toggle: only press it when it is closed
-          const trigger = visible("tools");
-          if (trigger && trigger.getAttribute("aria-expanded") !== "true") trigger.click();
-          return;
-        }
-        case "openApps":
-          if (!press("nav-apps")) dispatch({ type: "togglePlugins", open: true });
-          return;
-        case "closeApps":
-          dispatch({ type: "togglePlugins", open: false });
-          return;
-        case "openAutomations":
-          // The Routines row is in both modes; a folded Tools section hides
-          // it, so open the page directly then.
-          if (!press("nav-automations")) dispatch({ type: "showRoutines" });
-          return;
-        case "backToChat":
-          dispatch({ type: "showChat" });
-          return;
-        default:
-          return;
-      }
-    },
-    [dispatch, state.computerOpen],
-  );
 
   const save = useCallback(
     (finish: boolean, id?: TourStep["id"], skip = false) => {
@@ -128,32 +69,21 @@ export function GuidedTour() {
     [dispatch],
   );
 
-  const advance = useCallback(
-    (fromAnchor = false) => {
-      if (!step || saving.current || closed.current) return;
-      saving.current = true;
-      setFailed(false);
-      void save(false, step.id).then(() => {
-        // Only move the interface after progress was saved. A queued skip
-        // owns cleanup and must not have its panels reopened by this request.
-        if (!closed.current && !(fromAnchor && step.onExit && ANCHOR_EFFECTS.has(step.onExit))) run(step.onExit);
-      }).catch(() => setFailed(true)).finally(() => { saving.current = false; });
-    },
-    [step, run, save],
-  );
+  const advance = useCallback(() => {
+    if (!step || saving.current || closed.current) return;
+    saving.current = true;
+    setFailed(false);
+    void save(false, step.id).catch(() => setFailed(true)).finally(() => { saving.current = false; });
+  }, [step, save]);
 
   const close = useCallback((skipped: boolean) => {
     if (closed.current) return;
     closed.current = true;
     setDismissed(true);
-    // leave nothing open behind: the panel, the menu, the Automations page
-    if (state.computerOpen) run("closeComputer");
-    if (state.pluginsOpen) run("closeApps");
-    run("backToChat");
     void save(true, undefined, skipped).catch(() => {});
     dispatch({ type: "toggleTour", open: false });
-  }, [state.computerOpen, state.pluginsOpen, run, save, dispatch]);
-  // Finish ends this tour only; Skip ends every tour, as in the welcome flow.
+  }, [save, dispatch]);
+  // Start chatting ends this tour only; Skip ends every tour, as in the welcome flow.
   const finish = useCallback(() => close(false), [close]);
   const skip = useCallback(() => close(true), [close]);
 
@@ -164,42 +94,21 @@ export function GuidedTour() {
   const waiting = personWaiting(conversation?.messages);
   const active = !dismissed && Boolean(record?.completedAt) && !state.welcomeOpen && step !== null && !waiting;
 
-  // entering a step runs its effect once per step
   useEffect(() => {
-    if (!active || !step || entered.current === step.id) return;
-    entered.current = step.id;
-    run(step.onEnter);
-  }, [active, step, run]);
-
-  // a step whose control is not on screen points at its fallback, or skips
-  // itself, after the layout has a moment to settle (a menu closing, a
-  // page changing, a panel mounting). Its enter effect is pressed once
-  // more first: on a cold load the sidebar may not have been there yet.
-  useEffect(() => {
-    if (!active || !step?.skipIfMissing) return;
-    let second: ReturnType<typeof setTimeout> | undefined;
-    const decide = () => {
-      if (anchorPresent(step.anchor)) return;
-      if (step.fallbackAnchor && anchorPresent(step.fallbackAnchor)) setFallback(step.id);
-      else advance();
-    };
-    const first = setTimeout(() => {
-      if (anchorPresent(step.anchor)) return;
-      run(step.onEnter);
-      second = setTimeout(decide, 300);
+    if (!active || !step) return;
+    const timer = setTimeout(() => {
+      if (!anchorOnScreen(step.anchor)) setCentered(step.id);
     }, 400);
-    return () => {
-      clearTimeout(first);
-      if (second) clearTimeout(second);
-    };
-  }, [active, step, advance, run]);
+    return () => clearTimeout(timer);
+  }, [active, step]);
 
-  // clicking the pointed-at control is as good as Next
+  // clicking the pointed-at control is as good as Next; the last step ends
+  // only by its own button, so a click in the sidebar never closes the tour
   useEffect(() => {
-    if (!active || !step?.anchor || step.id === "tour.apps-panel" || step.id === "tour.automations-page" || step.id === "tour.done") return;
+    if (!active || !step || lastStep(step)) return;
     const onClick = (event: MouseEvent) => {
       const target = event.target as Element | null;
-      if (target?.closest(`[data-tour="${step.anchor}"]`)) advance(true);
+      if (target?.closest(`[data-tour="${step.anchor}"]`)) advance();
     };
     document.addEventListener("click", onClick, true);
     return () => document.removeEventListener("click", onClick, true);
@@ -209,19 +118,20 @@ export function GuidedTour() {
   if (window.ogb?.remoteClient?.active === true) return null;
 
   const { current, total } = stepNumber(step);
-  const closing = step.id === "tour.done";
-  const anchor = fallback === step.id && step.fallbackAnchor ? step.fallbackAnchor : step.anchor;
+  // the copy names the bot being talked to, as the artboard does
+  const botName = (state.bots.find((b) => b.id === state.selectedId) ?? state.bots.find((b) => !b.hidden))?.name ?? "";
+  const closing = lastStep(step);
   return (
     <Spotlight
-      anchor={anchor}
+      anchor={centered === step.id ? null : step.anchor}
       placement={step.placement}
-      mascot={MASCOT[step.id]}
-      progress={closing ? undefined : t("onboarding.tour.progress", { current, total })}
-      primary={{ label: closing ? t("onboarding.tour.finish") : t("onboarding.tour.next"), onClick: closing ? finish : () => advance() }}
-      secondary={closing ? undefined : { label: t("onboarding.tour.skip"), onClick: skip }}
+      mascot={STEP[step.id].mascot}
+      progress={t("onboarding.tour.position", { current, total })}
+      primary={{ label: closing ? t("onboarding.tour.startChatting") : t("onboarding.tour.next"), onClick: closing ? finish : advance }}
+      secondary={{ label: t("onboarding.tour.skip"), onClick: skip }}
       onDone={finish}
     >
-      {copy(step.id, sendKeyLabel(sendKey))}
+      {t(STEP[step.id].copy, { name: botName, key: sendKeyLabel(sendKey) })}
       {failed && <p role="alert" className="mt-2 text-danger">{t("onboarding.tour.error")}</p>}
     </Spotlight>
   );

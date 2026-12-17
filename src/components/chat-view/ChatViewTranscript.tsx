@@ -7,6 +7,7 @@ import { ThoughtSlot } from "../ThoughtBlock";
 import { localDay } from "@/lib/transcript-derivations";
 import { MessagesList } from "./MessagesList";
 import { EmptyChat } from "./TranscriptRows";
+import { useFirstTasksDone } from "./FirstTasks";
 import { ChatRowsContext } from "./rows";
 import { OpenChangedFileProvider, OpenSavedFileProvider, ToolEventsProvider } from "../ToolEvents";
 import { useThreadToolEvents } from "@/state/resources";
@@ -27,6 +28,8 @@ export function renderChatViewTranscript(s: ChatViewController) {
   } = s;
   // Typed tool events (SV-02) turn this thread's tool rows into event lines (UI-13).
   const toolEvents = useThreadToolEvents(bot.threadId);
+  // the first message ends the first tasks (UI-53)
+  useFirstTasksDone(bot, messages.length > 0);
   // A saved file's card opens the right panel's Library tab on that file
   // (UI-18); an edit line's View opens the Changes tab on it (SV-04).
   const threadId = bot.threadId;

@@ -23,6 +23,7 @@ vi.mock("../changes/TurnChanges", async () => {
   return { TurnChanges: ({ turn, mode }: { turn: { turnId: string }; mode: string }) => h("span", { "data-summary": turn.turnId, "data-mode": mode }) };
 });
 vi.mock("./TranscriptRows", () => ({ EmptyChat: () => null }));
+vi.mock("./FirstTasks", () => ({ useFirstTasksDone: () => {} }));
 vi.mock("../TurnPresence", () => ({ TurnPresence: () => null }));
 vi.mock("../ThoughtBlock", async () => {
   const { useEffect } = await import("react");
