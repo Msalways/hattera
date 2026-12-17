@@ -5,71 +5,22 @@
 // identity, and nothing is pushed anywhere (a dry run to a local bare
 // repository at most).
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync, appendFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { openHdb, type Hdb } from "../hdb/open.ts";
-import { createRunStore, runHasEnded, type RunStore } from "../routing/runs.ts";
-import type { CommitIdentity } from "../../shared/projects.ts";
+import type { Hdb } from "../hdb/open.ts";
+import { fixtureRepo, mainGit, OWNER, temp, workspaceFixture } from "../testing/workspace-fixture.ts";
 import { checkPushRefspecs, gitEnv, identityEnv, runGit } from "./git.ts";
-import { createGitKind, gitRunRefs, GIT_WORKTREE_KIND, setupCommand, type GitKind } from "./git-kind.ts";
-import { createProjectStore, type ProjectStore } from "./projects.ts";
-import { createRunLeases, type RunLeases } from "./run-leases.ts";
-import { createWorkspaceStore, type WorkspaceStore } from "./workspaces.ts";
+import { GIT_WORKTREE_KIND, setupCommand } from "./git-kind.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
   for (const hdb of opened.splice(0)) if (hdb.db.isOpen) hdb.close();
 });
 
-const temp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
-const OWNER: CommitIdentity = { name: "Owner Fixture", email: "owner@example.invalid" };
-const FIXTURE = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"];
-
-/** Plain git in the main checkout of a `.pgit` fixture. */
-const mainGit = (root: string, ...args: string[]) =>
-  execFileSync("git", [...FIXTURE, `--git-dir=${join(root, ".pgit")}`, `--work-tree=${root}`, ...args], { cwd: root, env: gitEnv(), encoding: "utf8" });
-
-/** A repository on `main` with git in `.pgit`, a .gitignore, a
- * .worktreeinclude naming `.env`, and a setup file. */
-function fixtureRepo(setup: string[] | null = [process.execPath, "-e", "require('fs').writeFileSync('setup-ran', 'ok')"]): string {
-  const root = temp("omb-gitkind-repo-");
-  const git = (...args: string[]) => execFileSync("git", [...FIXTURE, ...args], { cwd: root, env: gitEnv(), stdio: "pipe" });
-  git("init", "-q", "-b", "main");
-  writeFileSync(join(root, "README.md"), "fixture\n");
-  writeFileSync(join(root, ".gitignore"), ".env\n.cache/\nsetup-ran\n");
-  writeFileSync(join(root, ".worktreeinclude"), ".env\n");
-  if (setup) writeFileSync(join(root, "hattera.workspace.json"), JSON.stringify({ setup: { default: setup } }));
-  git("add", "-A");
-  git("commit", "-q", "-m", "base");
-  renameSync(join(root, ".git"), join(root, ".pgit"));
-  appendFileSync(join(root, ".pgit", "info", "exclude"), ".pgit\n");
-  // Ignored files in the main checkout: one listed in .worktreeinclude, one not.
-  writeFileSync(join(root, ".env"), "TOKEN=fixture\n");
-  mkdirSync(join(root, ".cache"));
-  writeFileSync(join(root, ".cache", "big"), "not copied\n");
-  return root;
-}
-
-async function setUp(options: { identity?: CommitIdentity | null; setup?: string[] | null } = {}) {
-  const hdb = openHdb({ dataDir: temp("omb-gitkind-db-"), appVersion: "9.9.9" });
-  opened.push(hdb);
-  const repo = fixtureRepo(options.setup === undefined ? undefined : options.setup);
-  const projects: ProjectStore = createProjectStore(hdb);
-  const identity = options.identity === undefined ? OWNER : options.identity;
-  const project = await projects.register({ name: "fixture", components: [{ componentId: "app", path: repo, gitDirName: ".pgit", defaultBranch: "main", commitIdentity: identity }] });
-  let leases: RunLeases | null = null;
-  const runs: RunStore = createRunStore(hdb, Date.now, { ended: (run) => leases?.runEnded(run) });
-  const workspaces: WorkspaceStore = createWorkspaceStore(hdb, runHasEnded(runs));
-  const root = temp("omb-gitkind-root-");
-  const gitKind: GitKind = createGitKind({ projects, workspaces, root });
-  const refFailures: string[] = [];
-  leases = createRunLeases({ db: hdb.db, runs, workspaces, granted: () => {}, observer: gitRunRefs(workspaces, gitKind, (message) => refFailures.push(message)) });
-  return { hdb, repo, projectId: project.id, projects, runs, workspaces, gitKind, leases, root, refFailures };
-}
+const setUp = (options: Parameters<typeof workspaceFixture>[1] = {}) => workspaceFixture(opened, options);
 
 describe("git workspace kind (P2-19)", () => {
   it("creates a slice workspace on a new branch at the base commit in a .pgit repo, and leaves the main checkout untouched", async () => {
@@ -225,7 +176,7 @@ describe("git workspace kind (P2-19)", () => {
   });
 
   it("refuses forced, hard and destructive git calls at the runner", async () => {
-    const gitDir = join(fixtureRepo(null), ".pgit");
+    const gitDir = join(fixtureRepo({ setup: null }), ".pgit");
     for (const args of [["worktree", "remove", "--force", "x"], ["worktree", "remove", "-f", "x"], ["reset", "--hard"], ["branch", "-D", "x"], ["push", "--force", "origin", "main"], ["clean", "-f"]]) {
       await expect(runGit(gitDir, args)).rejects.toThrow(/refused/);
     }

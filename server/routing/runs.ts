@@ -142,6 +142,9 @@ export interface TransitionDetails {
   failureClass?: string;
   /** Only with `succeeded` or `failed`. */
   result?: unknown;
+  /** Only with `interrupted`: why, when known (P2-21 sets
+   * `workspace_missing`). */
+  interruptReason?: InterruptReason;
 }
 
 export interface RunFilter {
@@ -219,7 +222,7 @@ const UNFINISHED_SQL = UNFINISHED.map((status) => `'${status}'`).join(", ");
 /** What the boot pass marks interrupted. A suspended or paused run is
  * meant to outlast a restart; P2-11's reconciler decides those. */
 const CUT_BY_RESTART: readonly RunStatus[] = ["queued", "running", "waiting"];
-const DETAIL_KEYS = new Set(["reason", "waitKind", "failureClass", "result"]);
+const DETAIL_KEYS = new Set(["reason", "waitKind", "failureClass", "result", "interruptReason"]);
 
 /** A runs row as SQLite returns it; toRun reads it. */
 export interface RunRow {
@@ -409,14 +412,15 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     }
     if (details.failureClass !== undefined && to !== "failed") throw new Error(`A failure class belongs only to a failed run, not ${to}.`);
     if (details.result !== undefined && to !== "succeeded" && to !== "failed") throw new Error(`A result belongs only to a finished run, not ${to}.`);
+    if (details.interruptReason !== undefined && to !== "interrupted") throw new Error(`An interrupt reason belongs only to an interrupted run, not ${to}.`);
     return inTransaction(db, () => {
       const run = mustGet(id);
       if (!MOVES[run.status].includes(to)) throw new Error(`Run ${id} cannot move from ${run.status} to ${to}.`);
       const at = now();
       db.prepare(`UPDATE runs SET status = ?, wait_kind = ?, failure_class = coalesce(?, failure_class),
-        result_json = coalesce(?, result_json), boot_id = ?, updated_at = ? WHERE id = ?`).run(
+        result_json = coalesce(?, result_json), interrupt_reason = ?, boot_id = ?, updated_at = ? WHERE id = ?`).run(
         to, details.waitKind ?? null, details.failureClass ?? null,
-        details.result === undefined ? null : JSON.stringify(details.result), bootId, at, id,
+        details.result === undefined ? null : JSON.stringify(details.result), details.interruptReason ?? null, bootId, at, id,
       );
       writeTransition(id, run.status, to, details.reason ?? null, at);
       if (run.status === "running") segments.end(id, to === "interrupted" ? "interrupted" : "ended", to);

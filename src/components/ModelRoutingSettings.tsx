@@ -9,6 +9,7 @@ import type { PoolResponse } from "../../shared/routing";
 import { useRoutingPool, useRoutingRoles } from "@/state/routing-reads";
 import { ModelPoolSettings, errorText } from "./ModelPoolSettings";
 import { ProjectsSettings } from "./ProjectsSettings";
+import { WorkspaceCleanup } from "./WorkspaceCleanup";
 import { LeadSelectionSettings, RoutingRolesSettings } from "./RoutingRolesSettings";
 import { RoutingEnforcementSettings } from "./RoutingEnforcementSettings";
 import { RoutingHealthNotice } from "./RoutingHealthNotice";
@@ -58,6 +59,7 @@ function RunningModelRoutingSettings() {
       <LeadSelectionSettings roles={roles} pool={pool} onChange={rolesRead.set} />
       <RoutingRunsSettings />
       <ProjectsSettings />
+      <WorkspaceCleanup />
     </div>
   );
 }

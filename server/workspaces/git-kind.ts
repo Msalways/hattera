@@ -96,8 +96,10 @@ export interface GitKind {
   settled(workspaceId: string): Promise<void>;
   diff(workspaceId: string, options?: { hunks?: boolean; maxHunkBytes?: number }): Promise<WorkspaceDiff>;
   /** Removes a clean, merged workspace; otherwise marks it kept with the
-   * reason. Never forces. */
-  remove(workspaceId: string): Promise<Workspace>;
+   * reason. Never forces. With `keepBranch` (the owner's OK for a stale,
+   * unmerged workspace, P2-21) only the worktree goes: the branch and an
+   * archive ref keep its commits, and the workspace is `archived`. */
+  remove(workspaceId: string, options?: { keepBranch?: boolean }): Promise<Workspace>;
 }
 
 interface Located {
@@ -326,10 +328,10 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         return result;
       });
     },
-    async remove(workspaceId) {
+    async remove(workspaceId, options = {}) {
       const located = locate(workspaceId);
       const { workspace, component, gitDir, path } = located;
-      if (workspace.state === "removed") return workspace;
+      if (workspace.state === "removed" || workspace.state === "archived") return workspace;
       if (workspaces.lease(workspaceId)) throw new WorkspaceError(409, `workspace ${workspaceId} has a writer; remove it after the lease is released`);
       const keep = (reason: string) => workspaces.setState(workspaceId, "kept", reason);
       if (!existsSync(path)) return keep("workspace folder is missing");
@@ -341,7 +343,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       if (branch) {
         const landed = [component.defaultBranch, ...(component.integrationBranch ? [component.integrationBranch] : [])].map((name) => `refs/heads/${name}`);
         const unmerged = Number((await runGit(gitDir, ["rev-list", "--count", `refs/heads/${branch}`, "--not", ...landed])).trim());
-        if (unmerged > 0) return keep(`unmerged: ${unmerged} commit(s) on ${branch} are not on ${landed.map((ref) => ref.slice("refs/heads/".length)).join(" or ")}`);
+        if (unmerged > 0 && !options.keepBranch) return keep(`unmerged: ${unmerged} commit(s) on ${branch} are not on ${landed.map((ref) => ref.slice("refs/heads/".length)).join(" or ")}`);
         const head = (await runGit(gitDir, ["rev-parse", `refs/heads/${branch}`])).trim();
         await runGit(gitDir, ["update-ref", `refs/hattera/archive/${workspaceId}`, head]);
       }
@@ -351,6 +353,7 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         if (error instanceof GitError) return keep(`git refused to remove the worktree: ${error.message}`);
         throw error;
       }
+      if (branch && options.keepBranch) return workspaces.setState(workspaceId, "archived", `worktree removed; branch ${branch} kept, and refs/hattera/archive/${workspaceId}`);
       if (branch) {
         try {
           await runGit(gitDir, ["branch", "-d", branch], quiet());

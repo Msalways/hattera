@@ -16,6 +16,9 @@ import type { RequestAuth } from "../request-auth.ts";
 import { dispatchRoutes } from "../routes/table.ts";
 import { createWorkspaceRoutes } from "../routes/workspaces.ts";
 import { createRunStore, runHasEnded, type RunStore } from "../routing/runs.ts";
+import { createGitKind } from "./git-kind.ts";
+import { createJanitor } from "./janitor.ts";
+import { createProjectStore } from "./projects.ts";
 import { createRunLeases } from "./run-leases.ts";
 import { createWorkspaceStore, DEFAULT_LEASE_TTL_MS, type WorkspaceStore } from "./workspaces.ts";
 
@@ -176,7 +179,10 @@ describe("workspace lease routes (P2-18)", () => {
   async function serve(scopes: RequestAuth["scopes"] = ["admin"]) {
     const { hdb, runs, workspaces } = open();
     const leases = createRunLeases({ db: hdb.db, runs, workspaces, granted: () => {} });
-    const routes = [createWorkspaceRoutes({ spine: () => ({ workspaces, leases }), fromBot: (req: IncomingMessage) => Boolean(req.headers.authorization) })];
+    const root = mkdtempSync(join(tmpdir(), "omb-workspaces-root-"));
+    const projects = createProjectStore(hdb);
+    const janitor = createJanitor({ projects, workspaces, gitKind: createGitKind({ projects, workspaces, root }), runs, root, notify: () => {} });
+    const routes = [createWorkspaceRoutes({ spine: () => ({ workspaces, leases, janitor }), fromBot: (req: IncomingMessage) => Boolean(req.headers.authorization) })];
     const server = createServer(async (req, res) => {
       const url = new URL(req.url ?? "/", "http://localhost");
       const handled = await dispatchRoutes(routes, { req, res, url, path: url.pathname, method: req.method ?? "GET", auth: { kind: "loopback", scopes } as RequestAuth, json, readBody });

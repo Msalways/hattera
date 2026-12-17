@@ -5277,5 +5277,16 @@
   "settings.projects.commitName": "Commit name",
   "settings.projects.commitEmail": "Commit email",
   "settings.projects.identityHint": "The repository's own config may hold no identity (for example when a wrapper sets it). Hattera uses this one for its commits and the agents' commits in this project's workspaces.",
-  "settings.projects.register": "Register project"
+  "settings.projects.register": "Register project",
+  "settings.workspaces.title": "Workspace cleanup",
+  "settings.workspaces.subtitle": "Worktrees Hattera made for its work, and any made by hand under its workspace folder. Nothing is removed until you clean up; unmerged work idle for {days} days or more is removed only if you tick it, and its branch stays.",
+  "settings.workspaces.none": "No worktrees to look after.",
+  "settings.workspaces.class.remove": "Can be removed: merged and clean",
+  "settings.workspaces.class.stale": "Stale: unmerged and idle",
+  "settings.workspaces.class.keep": "Kept",
+  "settings.workspaces.class.adoptable": "Made by hand",
+  "settings.workspaces.class.foreign": "Outside the workspace folder",
+  "settings.workspaces.removeStale": "Remove this worktree too (the branch stays)",
+  "settings.workspaces.adopt": "Adopt",
+  "settings.workspaces.apply": "Clean up ({count})"
 }

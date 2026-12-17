@@ -30,6 +30,9 @@ export type WorkspacePurpose = (typeof WORKSPACE_PURPOSES)[number];
 export const WORKSPACE_STATES = ["creating", "setting-up", "setup-failed", "ready", "active", "idle", "queued-for-merge", "merging",
   "merged", "archived", "kept", "removed", "failed"] as const;
 export type WorkspaceState = (typeof WORKSPACE_STATES)[number];
+/** Who made the workspace: Hattera, or the owner by hand and then adopted
+ * (P2-21). */
+export type WorkspaceAuthority = "hattera" | "adopted";
 /** `run:<id>` or `owner`. */
 export type LeaseHolder = `run:${string}` | "owner";
 export type LeaseEvent = "granted" | "queued" | "released" | "expired" | "reclaimed" | "left_queue" | "owner_took" | "owner_released" | "renewed";
@@ -60,6 +63,7 @@ export interface NewWorkspace {
   baseRef?: string;
   baseSha?: string;
   sliceKey?: string;
+  authority?: WorkspaceAuthority;
 }
 
 export interface Workspace {
@@ -77,6 +81,7 @@ export interface Workspace {
   pathRel: string;
   placeId: string;
   sliceKey: string | null;
+  authority: WorkspaceAuthority;
   createdAt: number;
   updatedAt: number;
 }
@@ -163,6 +168,7 @@ interface WorkspaceRow {
   path_rel: string;
   place_id: string;
   slice_key: string | null;
+  authority: WorkspaceAuthority;
   created_at: number;
   updated_at: number;
 }
@@ -194,6 +200,7 @@ function toWorkspace(row: WorkspaceRow): Workspace {
     pathRel: row.path_rel,
     placeId: row.place_id,
     sliceKey: row.slice_key,
+    authority: row.authority,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
   };
@@ -287,9 +294,9 @@ export function createWorkspaceStore(hdb: { db: DatabaseSync }, runEnded: RunEnd
         const pathRel = relativeFolder(asked);
         if (!pathRel) throw new WorkspaceError(400, `a workspace path names a folder under the place's workspace root, relative to it; ${JSON.stringify(asked)} does not`);
         db.prepare(`INSERT INTO workspaces (id, project_id, component_id, kind, purpose, branch, base_ref, base_sha, head_sha, state, state_reason, path_rel,
-          place_id, slice_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'creating', NULL, ?, ?, ?, ?, ?)`).run(
+          place_id, slice_key, authority, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'creating', NULL, ?, ?, ?, ?, ?, ?)`).run(
           id, input.projectId, input.componentId, kind, input.purpose, input.branch ?? null, input.baseRef ?? null, input.baseSha ?? null,
-          pathRel, input.placeId ?? "host", input.sliceKey ?? null, at, at,
+          pathRel, input.placeId ?? "host", input.sliceKey ?? null, input.authority ?? "hattera", at, at,
         );
         return mustGet(id);
       });
