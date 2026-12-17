@@ -764,6 +764,130 @@ export interface ReportRoomTurns extends RoomTurnPromptCounts {
   reuse: ReportPrefixReuse;
 }
 
+// ── Durability and workspaces (P2-25) ──────────────────────────────────
+
+/** Durations in milliseconds, by nearest rank (as ReportBytes), and the
+ * longest. */
+export interface ReportDurations {
+  median: number;
+  p90: number;
+  max: number;
+}
+
+/** What the durability figures cannot see, named so the owner reads the
+ * numbers with them:
+ * - `lease-wait-in-memory`: a run waiting for a workspace lease keeps its
+ *   held-back turn in memory, so a restart interrupts it (counted under
+ *   interrupted runs) instead of resuming it.
+ * - `terminal-history-in-memory`: the workspace terminal's history is not
+ *   in hattera.db.
+ * - `chat-worktrees-no-lease`: a chat's own worktree has no run and takes no
+ *   lease; its writes never show as lease waits.
+ * - `workspace-state-not-history`: hattera.db keeps a workspace's current
+ *   state, not its past ones; workspace figures are where the workspaces
+ *   created in the window stand now. */
+export const REPORT_DURABILITY_GAPS = ["lease-wait-in-memory", "terminal-history-in-memory", "chat-worktrees-no-lease", "workspace-state-not-history"] as const;
+export type ReportDurabilityGap = (typeof REPORT_DURABILITY_GAPS)[number];
+
+export interface ReportChecks {
+  /** run_checks commands run (evidence rows). */
+  runs: number;
+  /** Exit code 0 and not timed out. */
+  passed: number;
+  /** passed / runs; null when none ran. */
+  rate: number | null;
+}
+
+/** Phase 2's durability and workspace figures over the report's window
+ * (P2-25), read from hattera.db only. */
+export interface ReportDurability {
+  /** Phase 2 tables this hattera.db does not have yet (written before their
+   * migration): what they would hold reads as none. */
+  missingTables: string[];
+  /** Runs that ended `interrupted` in the window, the cut runs handed back
+   * once instead, and the requesters told. */
+  interrupted: {
+    runs: number;
+    /** By interrupt reason; `unknown` for a run interrupted before 0058. */
+    byReason: Array<{ reason: string; runs: number }>;
+    /** Cut turns without a tool call handed back once (a rerun `run_resume`
+     * timer made in the window). */
+    rerunOnce: number;
+    /** Interrupted runs whose requester (the lead) was woken through the
+     * outbox, and of those wakes, the ones delivered. */
+    reportedToLead: number;
+    reportDelivered: number;
+  };
+  /** Engine processes of an earlier boot found at boot, in the window:
+   * still running and stopped (`reaped`), or no longer there (`gone`). */
+  orphanProcesses: { reaped: number; gone: number };
+  /** Timers fired in the window; late means more than `lateAfterMs` after
+   * the time they were due. */
+  timers: {
+    lateAfterMs: number;
+    fired: number;
+    late: number;
+    /** How late the late ones were; null when none was. */
+    lateBy: ReportDurations | null;
+    byKind: Array<{ kind: string; fired: number; late: number; maxLateMs: number | null }>;
+  };
+  /** Outbox rows written in the window. */
+  outbox: {
+    rows: number;
+    delivered: number;
+    /** Delivered on the first try. */
+    firstTry: number;
+    /** Rows that had at least one failed try. */
+    retried: number;
+    /** Failed tries over all rows. */
+    failedTries: number;
+    /** Not delivered yet. */
+    undelivered: number;
+  };
+  /** Runs that queued for a workspace's writer lease in the window. */
+  leaseWaits: {
+    waits: number;
+    granted: number;
+    /** Left the line without the lease (their run ended). */
+    left: number;
+    /** Still in line at the window's end. */
+    waiting: number;
+    /** From queuing to the grant, over the granted ones. */
+    waited: ReportDurations | null;
+  };
+  /** Workspaces created in the window, by where they stand now. */
+  workspaces: {
+    created: number;
+    /** Merged, or removed with a branch (removal needs the branch to be on
+     * the default or integration branch). */
+    merged: number;
+    /** Kept because of uncommitted changes. */
+    keptDirty: number;
+    /** Kept for another reason (unmerged commits, folder missing, git
+     * refused). */
+    keptOther: number;
+    /** Worktree removed: `removed` without a branch, or `archived`. */
+    removed: number;
+    /** Failed, or its setup did. */
+    failed: number;
+    /** Still in use or being set up. */
+    open: number;
+  };
+  /** run_checks commands in the window, and per role of the run that ran
+   * them (null: no run, or a run with no role). */
+  checks: ReportChecks & { byRole: Array<ReportChecks & { roleId: string | null }> };
+  /** Cancels that stopped work under them (the cancel cascade, P2-13). */
+  cascades: {
+    /** Cancels whose requester was told what stopped. */
+    stops: number;
+    /** Runs those notices name as stopped. */
+    runsStopped: number;
+    /** Runs cancelled because their parent was (`parent_cancelled`). */
+    throughParent: number;
+  };
+  gaps: ReportDurabilityGap[];
+}
+
 /** GET /api/routing/report?since=&until= (the owner's), and the v2 part of
  * scripts/measure-routing.ts: one computation, server/routing/report.ts. */
 export interface RoutingReportResponse {
@@ -791,6 +915,8 @@ export interface RoutingReportResponse {
   vendorShare: Array<{ roleId: string | null; total: { turns: number; tokens: number }; vendors: ReportVendorShare[] }>;
   workerSuccess: ReportSuccess & { byRole: Array<ReportSuccess & { roleId: string | null }> };
   roomTurns: ReportRoomTurns;
+  /** Phase 2: runs surviving restarts, and workspaces (P2-25). */
+  durability: ReportDurability;
 }
 
 // ── Room thread overrides (P1-21) ──────────────────────────────────────

@@ -15,6 +15,7 @@ import { json, readBody } from "../harness/http.ts";
 import { HDB_FILE_NAME } from "../hdb/open.ts";
 import type { RequestAuth } from "../request-auth.ts";
 import { requiredScope } from "../request-auth.ts";
+import { buildDurabilityFixture, DURABILITY_WINDOW, EXPECTED_DURABILITY } from "../testing/durability-report-fixture.ts";
 import { buildReportFixture, EXPECTED_ROOM_TURNS, expectedReport, FIRST_BOOT, LEAD_BOT, ROOM_WINDOW, WINDOW, type ReportFixture } from "../testing/routing-report-fixture.ts";
 import type { RoutingReportResponse } from "../../shared/routing.ts";
 import { createRoutingReportRoutes, type RoutingReportDeps } from "./routing-report.ts";
@@ -37,9 +38,9 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => new Promise((done) => server.close(done))));
 });
 
-async function serve(options: { spineOn?: boolean; auth?: RequestAuth } = {}): Promise<string> {
+async function serve(options: { spineOn?: boolean; auth?: RequestAuth; db?: DatabaseSync } = {}): Promise<string> {
   const deps: RoutingReportDeps = {
-    spine: () => (options.spineOn === false ? null : { hdb: { db } }),
+    spine: () => (options.spineOn === false ? null : { hdb: { db: options.db ?? db } }),
     usage: (range) => {
       ranges.push(range);
       return fixture.usage.filter((row) => Date.parse(row.at) >= range.from.getTime() && Date.parse(row.at) <= range.to.getTime());
@@ -85,6 +86,19 @@ describe("GET /api/routing/report", () => {
     const { status, body } = await get(await serve(), `?since=${ROOM_WINDOW.since}&until=${ROOM_WINDOW.until}`);
     expect(status).toBe(200);
     expect(body.roomTurns).toEqual(EXPECTED_ROOM_TURNS);
+  });
+
+  it("gives restarts and workspaces (P2-25) from a hattera.db with phase 2 records", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-report-route-p2-"));
+    buildDurabilityFixture(dataDir);
+    const phase2 = new DatabaseSync(join(dataDir, HDB_FILE_NAME), { readOnly: true });
+    try {
+      const { status, body } = await get(await serve({ db: phase2 }), `?since=${DURABILITY_WINDOW.since}&until=${DURABILITY_WINDOW.until}`);
+      expect(status).toBe(200);
+      expect(body.durability).toEqual(EXPECTED_DURABILITY);
+    } finally {
+      phase2.close();
+    }
   });
 
   it("starts at hattera.db's first boot and ends now when no window is given", async () => {

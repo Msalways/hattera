@@ -8,6 +8,7 @@ import {
   FACT_SOURCES,
   ONE_SHOT_SUPPORT,
   ENFORCEMENT_RESULTS,
+  REPORT_DURABILITY_GAPS,
   ROOM_THREAD_KINDS,
   RUN_STATUSES,
   WRITER_CLASSES,
@@ -40,6 +41,9 @@ import {
   type PoolPatch,
   type PoolResponse,
   type ReportBytes,
+  type ReportChecks,
+  type ReportDurability,
+  type ReportDurations,
   type ReportOutcome,
   type ReportPrefixReuse,
   type ReportSelection,
@@ -287,6 +291,27 @@ const successFields = { briefs: z.number(), finished: z.number(), firstTryDone: 
 const bytes: z.ZodType<ReportBytes> = z.object({ median: z.number(), p90: z.number() });
 const reuse: z.ZodType<ReportPrefixReuse> = z.object({ pairs: z.number(), sameStable: z.number(), share: nullable(z.number()), notMeasured: z.number() });
 const promptCounts = { turns: z.number(), measured: z.number(), notMeasured: z.number() };
+const durations: z.ZodType<ReportDurations> = z.object({ median: z.number(), p90: z.number(), max: z.number() });
+const checkFields = { runs: z.number(), passed: z.number(), rate: nullable(z.number()) } satisfies Record<keyof ReportChecks, z.ZodType>;
+const durability: z.ZodType<ReportDurability> = z.object({
+  missingTables: z.array(z.string()),
+  interrupted: z.object({
+    runs: z.number(), byReason: z.array(z.object({ reason: z.string(), runs: z.number() })), rerunOnce: z.number(), reportedToLead: z.number(), reportDelivered: z.number(),
+  }),
+  orphanProcesses: z.object({ reaped: z.number(), gone: z.number() }),
+  timers: z.object({
+    lateAfterMs: z.number(), fired: z.number(), late: z.number(), lateBy: durations.nullable(),
+    byKind: z.array(z.object({ kind: z.string(), fired: z.number(), late: z.number(), maxLateMs: nullable(z.number()) })),
+  }),
+  outbox: z.object({ rows: z.number(), delivered: z.number(), firstTry: z.number(), retried: z.number(), failedTries: z.number(), undelivered: z.number() }),
+  leaseWaits: z.object({ waits: z.number(), granted: z.number(), left: z.number(), waiting: z.number(), waited: durations.nullable() }),
+  workspaces: z.object({
+    created: z.number(), merged: z.number(), keptDirty: z.number(), keptOther: z.number(), removed: z.number(), failed: z.number(), open: z.number(),
+  }),
+  checks: z.object({ ...checkFields, byRole: z.array(z.object({ ...checkFields, roleId: nullable(z.string()) })) }),
+  cascades: z.object({ stops: z.number(), runsStopped: z.number(), throughParent: z.number() }),
+  gaps: z.array(z.enum(REPORT_DURABILITY_GAPS)),
+});
 const report: z.ZodType<RoutingReportResponse> = z.object({
   window: z.object({ since: nullable(z.number()), until: z.number(), sinceSource: z.enum(["given", "first_boot", "none"]) }),
   tiers: z.array(z.string()),
@@ -333,6 +358,7 @@ const report: z.ZodType<RoutingReportResponse> = z.object({
     byKind: z.array(z.object({ ...promptCounts, kind: threadKind, totalBytes: bytes.nullable(), turnBytes: bytes.nullable(), reuse })),
     reuse,
   }),
+  durability,
 });
 
 // ── rooms: per-thread model overrides and task threads ──
