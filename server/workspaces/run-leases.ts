@@ -35,6 +35,14 @@ export interface RunLeasesDeps {
    * has committed, and only while the run still holds the lease. The
    * caller moves it to running and dispatches its turn. */
   granted(runId: string): void;
+  /** Told after commit when a run starts or stops holding a workspace's
+   * lease (the git kind writes the run's start and end refs, P2-19). */
+  observer?: LeaseObserver;
+}
+
+export interface LeaseObserver {
+  taken(workspaceId: string, runId: string): void;
+  released(workspaceId: string, runId: string): void;
 }
 
 export type BeginResult =
@@ -83,6 +91,28 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
     return runId;
   }
 
+  const holderRun = (workspaceId: string): string | null => {
+    const holder = workspaces.lease(workspaceId)?.holder;
+    return holder?.startsWith("run:") ? holder.slice("run:".length) : null;
+  };
+
+  /** Runs `work` and tells the observer, after commit, which run stopped
+   * and which started holding the workspace's lease. */
+  function watched<T>(workspaceId: string, work: () => T): T {
+    const before = holderRun(workspaceId);
+    const result = work();
+    const after = holderRun(workspaceId);
+    const observer = deps.observer;
+    if (observer && before !== after) {
+      queueMicrotask(() => {
+        const now = holderRun(workspaceId);
+        if (before !== null && now !== before) observer.released(workspaceId, before);
+        if (after !== null && now === after) observer.taken(workspaceId, after);
+      });
+    }
+    return result;
+  }
+
   function mustRun(runId: string): Run {
     const run = runs.get(runId);
     if (!run) throw new WorkspaceError(404, `there is no run ${runId}`);
@@ -114,7 +144,7 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
         if (run.workspaceId === null) throw new WorkspaceError(400, `run ${runId} names no workspace`);
         if (run.status !== "queued") throw new WorkspaceError(409, `run ${runId} is ${run.status}; a run takes its lease before its engine starts`);
         checkWriter(run);
-        const taken = workspaces.takeForRun(run.workspaceId, runId);
+        const taken = watched(run.workspaceId, () => workspaces.takeForRun(run.workspaceId!, runId));
         if (taken.granted) return { granted: true };
         runs.transition(runId, "waiting", { waitKind: "lease", reason: `workspace ${run.workspaceId} is held by ${taken.heldBy}; place ${taken.position} in line` });
         return { granted: false, heldBy: taken.heldBy, position: taken.position };
@@ -122,7 +152,8 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
     },
     runEnded(run) {
       if (run.workspaceId === null) return;
-      handOn(run.workspaceId, workspaces.release(run.workspaceId, run.id, `its run ended (${run.status})`));
+      const workspaceId = run.workspaceId;
+      watched(workspaceId, () => handOn(workspaceId, workspaces.release(workspaceId, run.id, `its run ended (${run.status})`)));
     },
     afterTurn(runId) {
       return inTransaction(db, (): AfterTurn => {
@@ -136,7 +167,7 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
         }
         // Its lease expired during the turn: it asks again, and waits in
         // line when someone else has it now.
-        const taken = workspaces.takeForRun(run.workspaceId, runId);
+        const taken = watched(run.workspaceId, () => workspaces.takeForRun(run.workspaceId!, runId));
         if (taken.granted) return "go_on";
         runs.transition(runId, "waiting", { waitKind: "lease", reason: `its lease expired; workspace ${run.workspaceId} is held by ${taken.heldBy}` });
         return "waiting";
@@ -144,7 +175,7 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
     },
     ownerTake(workspaceId, reason) {
       return inTransaction(db, () => {
-        const outcome = workspaces.ownerTake(workspaceId, reason);
+        const outcome = watched(workspaceId, () => workspaces.ownerTake(workspaceId, reason));
         if (outcome.pause === null) return { paused: null, afterTurn: false };
         const run = mustRun(outcome.pause);
         return { paused: run.id, afterTurn: !pauseNow(run) && run.status === "running" };
@@ -152,7 +183,7 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
     },
     ownerRelease(workspaceId, reason) {
       return inTransaction(db, () => {
-        const outcome = workspaces.ownerRelease(workspaceId, reason);
+        const outcome = watched(workspaceId, () => workspaces.ownerRelease(workspaceId, reason));
         if (outcome.start === null) return { handedTo: null };
         // A run whose turn has not ended yet was never paused: it just goes
         // on holding the lease.
@@ -162,6 +193,16 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
     },
     expireDue() {
       return inTransaction(db, () => workspaces.expireDue().map(({ workspaceId, expiredRunId, outcome }) => {
+        // The expiry already happened inside the store: the observer hears
+        // it as a release by this run, then of whoever holds the lease now.
+        if (deps.observer) {
+          const observer = deps.observer;
+          queueMicrotask(() => {
+            const now = holderRun(workspaceId);
+            if (now !== expiredRunId) observer.released(workspaceId, expiredRunId);
+            if (now !== null) observer.taken(workspaceId, now);
+          });
+        }
         // A run that is between turns asks again and waits in line; a run
         // mid-turn finds out in afterTurn.
         const expired = runs.get(expiredRunId);

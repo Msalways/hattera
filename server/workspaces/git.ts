@@ -5,16 +5,30 @@
 // and git's own environment variables from Hattera's process are dropped, so
 // a GIT_DIR or GIT_INDEX_FILE that Hattera happened to start with can never
 // point a call at another repository.
+//
+// Rules this runner enforces on every call (P2-19, SP-6):
+// - No forced or destructive options: `--force`, `--hard`, `-D` and
+//   `--mirror` are refused, whatever the subcommand.
+// - Hattera never pushes. A push the owner asks for later may name branches
+//   only: a refspec that touches `refs/hattera/` (run and archive refs) or
+//   names a whole ref namespace is refused (`checkPushRefspecs`).
+// - The commit identity is passed with `-c user.name=... -c user.email=...`
+//   on Hattera's calls and as GIT_CONFIG_* variables for engines and the
+//   terminal (`identityEnv`). There is no fallback to the global identity:
+//   a call that needs one and has none is refused.
 import { execFile } from "node:child_process";
 
 const GIT_TIMEOUT_MS = 30_000;
 
 export class GitError extends Error {
   readonly args: readonly string[];
-  constructor(args: readonly string[], message: string) {
+  /** git's exit code; null when git did not run or was stopped. */
+  readonly exitCode: number | null;
+  constructor(args: readonly string[], message: string, exitCode: number | null = null) {
     super(message);
     this.name = "GitError";
     this.args = args;
+    this.exitCode = exitCode;
   }
 }
 
@@ -25,14 +39,105 @@ export function gitEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   return { ...env, ...extra };
 }
 
+/** The author and committer of commits made in a workspace. */
+export interface GitIdentity {
+  name: string;
+  email: string;
+}
+
+export class MissingIdentityError extends Error {
+  constructor(what: string) {
+    super(`${what} needs a commit identity, and the component has none. Set the commit name and email on the project component (Settings, Projects); Hattera never falls back to the global git identity.`);
+    this.name = "MissingIdentityError";
+  }
+}
+
+function checkIdentity(identity: GitIdentity | null | undefined, what: string): GitIdentity {
+  if (!identity || !identity.name.trim() || !identity.email.trim()) throw new MissingIdentityError(what);
+  return identity;
+}
+
+/** The environment for a process that may run git in a workspace (an
+ * engine, the terminal): Hattera's environment without git's variables,
+ * plus the identity as GIT_CONFIG_* entries, which outrank every config
+ * file, the global one included. */
+export function identityEnv(identity: GitIdentity | null | undefined, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const checked = checkIdentity(identity, "A process in a writer workspace");
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(base)) if (!key.startsWith("GIT_")) env[key] = value;
+  return {
+    ...env,
+    GIT_CONFIG_COUNT: "2",
+    GIT_CONFIG_KEY_0: "user.name",
+    GIT_CONFIG_VALUE_0: checked.name,
+    GIT_CONFIG_KEY_1: "user.email",
+    GIT_CONFIG_VALUE_1: checked.email,
+  };
+}
+
+const REFUSED_OPTIONS = new Set(["--force", "-f", "--hard", "-D", "--mirror"]);
+const NO_FORCE_SHORT = new Set(["worktree", "branch", "checkout", "switch", "clean", "push", "update-ref", "rm"]);
+
+/** Refspecs a push may carry: branches only, never Hattera's private refs or
+ * a whole namespace. */
+export function checkPushRefspecs(refspecs: readonly string[]): void {
+  if (refspecs.length === 0) throw new GitError(["push"], "a push names its branches; a bare push could send whatever push.default and remote config say");
+  for (const refspec of refspecs) {
+    const sides = refspec.replace(/^\+/, "").split(":");
+    if (refspec.startsWith("+") || sides.some((side) => side.includes("*") || side.startsWith("refs/hattera/") || side === "refs/hattera" || (side.startsWith("refs/") && !side.startsWith("refs/heads/")))) {
+      throw new GitError(["push", refspec], `push refspec ${refspec} is refused: a push sends named branches only, never refs/hattera/* or a whole ref namespace`);
+    }
+  }
+}
+
+function checkArgs(args: readonly string[]): void {
+  const sub = args.find((arg) => !arg.startsWith("-"));
+  for (const arg of args) {
+    if (REFUSED_OPTIONS.has(arg) && (arg !== "-f" || (sub !== undefined && NO_FORCE_SHORT.has(sub)))) {
+      throw new GitError(args, `git ${sub ?? ""} ${arg} is refused: Hattera never forces, hard-resets or mirrors`);
+    }
+  }
+  if (sub === "push") checkPushRefspecs(args.slice(args.indexOf("push") + 1).filter((arg) => !arg.startsWith("-")).slice(1));
+}
+
+export interface RunGitOptions {
+  cwd?: string;
+  /** The work tree, for calls that read or write files. */
+  workTree?: string;
+  /** Added as `-c user.name=... -c user.email=...`; required for calls
+   * that make commits. */
+  identity?: GitIdentity;
+  /** Extra variables, such as GIT_INDEX_FILE for a temporary index. */
+  env?: NodeJS.ProcessEnv;
+  /** Config given with `-c` (for example core.hooksPath). */
+  config?: Readonly<Record<string, string>>;
+}
+
+/** The arguments `runGit` passes, for tests and logs. */
+export function gitArgs(gitDir: string, args: readonly string[], options: RunGitOptions = {}): string[] {
+  checkArgs(args);
+  const config = { ...options.config, ...(options.identity ? { "user.name": options.identity.name, "user.email": options.identity.email } : {}) };
+  return [
+    ...Object.entries(config).flatMap(([key, value]) => ["-c", `${key}=${value}`]),
+    `--git-dir=${gitDir}`,
+    ...(options.workTree ? [`--work-tree=${options.workTree}`] : []),
+    ...args,
+  ];
+}
+
 /** Run git against `gitDir`. Resolves with stdout; rejects with a GitError
  * carrying git's own message. */
-export function runGit(gitDir: string, args: readonly string[], options: { cwd?: string } = {}): Promise<string> {
-  const full = [`--git-dir=${gitDir}`, ...args];
+export function runGit(gitDir: string, args: readonly string[], options: RunGitOptions = {}): Promise<string> {
+  let full: string[];
+  try {
+    full = gitArgs(gitDir, args, options);
+  } catch (error) {
+    return Promise.reject(error);
+  }
   return new Promise((resolvePromise, rejectPromise) => {
-    execFile("git", full, { cwd: options.cwd, env: gitEnv(), windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
+    execFile("git", full, { cwd: options.cwd, env: gitEnv(options.env), windowsHide: true, encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
       (error, stdout, stderr) => {
-        if (error) rejectPromise(new GitError(args, `git ${args[0] ?? ""}: ${(stderr || error.message).trim().slice(0, 400)}`));
+        if (error) rejectPromise(new GitError(args, `git ${args[0] ?? ""}: ${(stderr || error.message).trim().slice(0, 400)}`, typeof error.code === "number" ? error.code : null));
         else resolvePromise(stdout);
       });
   });

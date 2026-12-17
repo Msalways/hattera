@@ -52,8 +52,9 @@ export interface NewWorkspace {
   componentId: string;
   kind: string;
   purpose: WorkspacePurpose;
-  /** Relative to the place's workspace root. */
-  pathRel: string;
+  /** Relative to the place's workspace root; a function gets the new
+   * workspace's id (a kind that names its folder after it). */
+  pathRel: string | ((id: string) => string);
   placeId?: string;
   branch?: string;
   baseRef?: string;
@@ -279,11 +280,12 @@ export function createWorkspaceStore(hdb: { db: DatabaseSync }, runEnded: RunEnd
     create(input) {
       const kind = input.kind.trim();
       if (!kind) throw new WorkspaceError(400, "a workspace needs a kind");
-      const pathRel = relativeFolder(input.pathRel);
-      if (!pathRel) throw new WorkspaceError(400, `a workspace path names a folder under the place's workspace root, relative to it; ${JSON.stringify(input.pathRel)} does not`);
       return inTransaction(db, () => {
         const at = now();
         const id = ulid(at);
+        const asked = typeof input.pathRel === "function" ? input.pathRel(id) : input.pathRel;
+        const pathRel = relativeFolder(asked);
+        if (!pathRel) throw new WorkspaceError(400, `a workspace path names a folder under the place's workspace root, relative to it; ${JSON.stringify(asked)} does not`);
         db.prepare(`INSERT INTO workspaces (id, project_id, component_id, kind, purpose, branch, base_ref, base_sha, head_sha, state, state_reason, path_rel,
           place_id, slice_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'creating', NULL, ?, ?, ?, ?, ?)`).run(
           id, input.projectId, input.componentId, kind, input.purpose, input.branch ?? null, input.baseRef ?? null, input.baseSha ?? null,

@@ -27,6 +27,9 @@ import type { QuotaHeadroom, RouterWorld } from "./router.ts";
 import { createRunStore, runHasEnded, type Run, type RunStore } from "./runs.ts";
 import { createWorkspaceStore, type WorkspaceStore } from "../workspaces/workspaces.ts";
 import { createRunLeases, type RunLeases } from "../workspaces/run-leases.ts";
+import { createGitKind, gitRunRefs, type GitKind } from "../workspaces/git-kind.ts";
+import { createProjectStore } from "../workspaces/projects.ts";
+import { workspaceRoot } from "../workspaces/root.ts";
 import { writtenFilesOf, type Segment } from "./segments.ts";
 import { createProcessStore, readProcessFacts, type ProcessStore, type SweepReport } from "./processes.ts";
 import { setCliProcessRecorder, type CliProcessRecorder } from "../procs.ts";
@@ -109,6 +112,9 @@ export interface RoutingSpine {
    * then such a run stays in its waiting or paused status, holding the
    * lease, and the owner sees it there. */
   onLeaseGranted(start: ((runId: string) => void) | null): void;
+  /** The git workspace kind (P2-19): worktrees under this place's
+   * workspace root, run refs at lease take and release, diffs, remove. */
+  readonly gitKind: GitKind;
   /** Runtime hook for every session.started: keeps the engine's answer for
    * the bot's session in the thread and writes it to that bot's live run.
    * Returns the run it wrote to, if any. */
@@ -147,6 +153,9 @@ export function startRoutingSpine(options: {
   now?: () => number;
   /** SIGTERM to SIGKILL grace for an orphan the boot pass stops. */
   orphanGraceMs?: number;
+  /** Where this machine's workspaces live (absolute); the default is under
+   * the data folder (root.ts). */
+  workspaceRoot?: string;
 }): RoutingSpine {
   if (current) throw new Error("The routing spine is already started.");
   // A start that throws is recorded for the owner (A3): the health route
@@ -173,8 +182,9 @@ export function startRoutingSpine(options: {
     const freed = workspaces.reconcile();
     if (freed.length) console.log(`[routing-spine] ${freed.length} workspace lease(s) of ended runs released`);
     let startOnGrant: ((runId: string) => void) | null = null;
-    leases = createRunLeases({ db: hdb.db, runs, workspaces, granted: (runId) => startOnGrant?.(runId) });
-    const workspaceLeases = { workspaces, leases, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
+    const gitKind = createGitKind({ projects: createProjectStore(hdb, options.now), workspaces, root: workspaceRoot(options.dataDir, options.workspaceRoot) });
+    leases = createRunLeases({ db: hdb.db, runs, workspaces, granted: (runId) => startOnGrant?.(runId), observer: gitRunRefs(workspaces, gitKind) });
+    const workspaceLeases = { workspaces, leases, gitKind, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
     const roles = createRoleStore(hdb, modelChanges, options.now);
@@ -586,7 +596,7 @@ export function stopRoutingSpine(): void {
 }
 
 function createSpine(hdb: Hdb, runs: RunStore, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, waiter: RunWaiter, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null,
-  workspaceLeases: Pick<RoutingSpine, "workspaces" | "leases" | "onLeaseGranted">): RoutingSpine {
+  workspaceLeases: Pick<RoutingSpine, "workspaces" | "leases" | "gitKind" | "onLeaseGranted">): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
   // restarted server learns it again from the next session.started.
