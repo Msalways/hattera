@@ -235,7 +235,7 @@ describe("the Terminal tab in a workspace (UI-41)", () => {
     await act(() => (host.querySelector("[data-terminal-take-over]") as HTMLButtonElement).click());
     await settle();
     expect(calls("/terminal/take-over").map(([url, init]) => [String(url), init?.method])).toEqual([["/api/threads/t1/terminal/take-over", "POST"]]);
-    expect(host.querySelector('[data-terminal-lease="owner"]')!.textContent).toContain("You have this worktree");
+    expect(host.querySelector('[data-terminal-lease="owner"]')!.textContent).toContain("You have this folder");
     expect((term as unknown as { options: Record<string, unknown> }).options.disableStdin).toBe(false);
     serve({ workspaceId: WORKSPACE, holder: "free", writable: true });
     await act(() => (host.querySelector("[data-terminal-hand-back]") as HTMLButtonElement).click());
