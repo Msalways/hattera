@@ -27,7 +27,7 @@ import { pickRoleBot, runsTodayOf } from "./role-target.ts";
 import { getRunText, listRunsText, parseListRuns, readableBy } from "./run-tools.ts";
 import { checksText, doneRefusal, parseRunChecks, passed } from "../workspaces/checks.ts";
 import { WorkspaceError, type Workspace } from "../workspaces/workspaces.ts";
-import { resolveWorkspace, type WorkspaceStamp } from "../workspaces/delegated.ts";
+import { resolveWorkspace, runProject, type WorkspaceStamp } from "../workspaces/delegated.ts";
 import type { DelegatedResult } from "./delegate.ts";
 import { checkDelegateSource, startLine } from "./room-thread-runs.ts";
 import type { QueueEntry, QueueTarget } from "./queue.ts";
@@ -282,6 +282,9 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         throw error;
       }
     }
+    const projected = runProject(request.project, workspace);
+    if (!projected.ok) return reply(409, { error: projected.error });
+    const project = projected.value;
     // Discovery can yield: the turn must still be live before anything is written.
     if (!deps.live(caller)) return reply(401, { error: "the internal turn capability has expired" });
     const canSubmit = deps.canSubmit(selection.instanceId);
@@ -294,6 +297,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       request, ...(redo?.value ? { previousRunId: redo.value.run.id } : {}), requester: { botId: from.id, threadId: fromThreadId },
       ...(request.onParentCancel ? { onParentCancel: request.onParentCancel } : {}),
       ...(workspace ? { workspaceId: workspace.id } : {}),
+      ...(project ? { project } : {}),
     };
     if (waitOn) {
       const queueTarget = waitOn;

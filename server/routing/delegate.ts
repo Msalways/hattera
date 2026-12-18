@@ -528,10 +528,12 @@ export interface Delegations {
    * sees only what all of them may see. */
   /** `requester` is the lead bot and the thread it delegated from, kept on
    * the run so a resume after a restart reports back there (P2-10). */
-  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester?: Requester; onParentCancel?: OnParentCancel; workspaceId?: string }): Run;
+  /** `project` is the project the run works on, kept on the run (0072) so
+   * its worker's knowledge session covers that project's memory. */
+  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester?: Requester; onParentCancel?: OnParentCancel; workspaceId?: string; project?: string }): Run;
   /** A queued run that waits in the capacity queue (P2-12) on its role, or
    * on a named bot, with no thread until a slot frees. */
-  openWaiting(input: { botId?: string; roleId?: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester: Requester; onParentCancel?: OnParentCancel; workspaceId?: string }): Run;
+  openWaiting(input: { botId?: string; roleId?: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester: Requester; onParentCancel?: OnParentCancel; workspaceId?: string; project?: string }): Run;
   /** A waiting run's slot freed: it gets the bot and the thread its turn
    * runs in (a fresh thread is a fresh session). */
   assign(runId: string, botId: string, threadId: string, request?: DelegateRequest): Run;
@@ -629,7 +631,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
   }
 
   return {
-    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId }) {
+    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId, project }) {
       const run = runs.create({
         kind: "delegation",
         requested,
@@ -646,12 +648,13 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(requester ? { requester } : {}),
         ...(workspaceId ? { workspaceId } : {}),
         ...(onParentCancel ? { onParentCancel } : {}),
+        ...(project ? { project } : {}),
         audience,
       });
       if (request) requests.set(run.id, request);
       return run;
     },
-    openWaiting({ botId, roleId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId }) {
+    openWaiting({ botId, roleId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId, project }) {
       const run = runs.create({
         kind: "delegation",
         requested,
@@ -664,6 +667,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         requester,
         ...(onParentCancel ? { onParentCancel } : {}),
         ...(workspaceId ? { workspaceId } : {}),
+        ...(project ? { project } : {}),
         audience,
       });
       if (request) requests.set(run.id, request);

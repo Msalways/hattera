@@ -20,6 +20,12 @@
 // Enrichment terms are lower-cased, de-duplicated, capped at 8, and a term
 // whose every word is already in the statement is dropped.
 //
+// Scope (memory eval fix M1): a fact lands in its episodes' scope, except in
+// a project's conversation (episodes in `project:<id>`), where a fact quoted
+// from the owner's own words goes where its answer files it: the project,
+// the owner's personal scope, or their work preferences (factScope). A peer's
+// or a bot's words never leave the episodes' scope.
+//
 // Idempotency: the key is the episode ids plus the extractor version. A job
 // whose key already has a result adds nothing and calls no model; the same
 // key with a different payload is an ExtractionConflictError.
@@ -28,7 +34,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { inTransaction } from "../routing/transaction.ts";
 import type { KnowledgeTrust } from "../../shared/knowledge.ts";
-import { extractionHead, extractionPrompt, parseAnswer, type AnswerFact, type PromptEntity, type PromptFact } from "./extract-prompt.ts";
+import { extractionHead, extractionPrompt, parseAnswer, type AnswerFact, type FactScope, type PromptEntity, type PromptFact } from "./extract-prompt.ts";
 import { EXTRACTOR_VERSION, type KnowledgeJobs } from "./jobs.ts";
 import { applyDecisions, conflictPairs, conflictPrompt, parseDecisions, type ConflictReport } from "./conflicts.ts";
 import { factFingerprint, readPredicates } from "./predicates.ts";
@@ -92,6 +98,7 @@ interface EpisodeRow {
 }
 
 interface Accepted {
+  scope: string;
   subject: { kind: EntityKind; name: string };
   predicate: string;
   object: { kind: EntityKind; name: string } | { literal: string };
@@ -161,6 +168,22 @@ function localDate(value: string): number | null {
 
 const objectText = (object: Accepted["object"]) => ("literal" in object ? object.literal : object.name);
 
+const PROJECT_PREFIX = "project:";
+
+/** The project a job's episodes come from, or null outside a project. */
+export const projectOfScope = (scope: string): string | null => (scope.startsWith(PROJECT_PREFIX) ? scope.slice(PROJECT_PREFIX.length) : null);
+
+/** Where a fact is filed: its episodes' scope, except for the owner's own
+ * words in a project's conversation, which the answer files under the
+ * project (the default), the owner's personal scope or their work
+ * preferences. */
+export function factScope(episodeScope: string, trust: KnowledgeTrust, asked: FactScope | undefined): string {
+  if (projectOfScope(episodeScope) === null || trust !== "owner") return episodeScope;
+  if (asked === "personal") return "personal:owner";
+  if (asked === "work_prefs") return "work_prefs:owner";
+  return episodeScope;
+}
+
 export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: readonly number[]; jobId?: number }): Promise<ExtractionResult> {
   const { db } = deps;
   const now = deps.now ?? Date.now;
@@ -202,7 +225,7 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
 
   const predicates = readPredicates(db);
   const prompt = extractionPrompt(extractionHead(predicates), {
-    entities, facts, episodes: episodes.map((episode) => ({ id: episode.id, principal: episode.principal, trust: episode.trust, occurredAt: episode.occurred_at, text: episode.text })),
+    project: projectOfScope(scope), entities, facts, episodes: episodes.map((episode) => ({ id: episode.id, principal: episode.principal, trust: episode.trust, occurredAt: episode.occurred_at, text: episode.text })),
   });
   const reply = await deps.call(prompt);
   const answer = parseAnswer(reply);
@@ -232,19 +255,20 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     // A fact about a principal is that principal's own words.
     if (fact.subject.kind === "principal" && (episode.principal !== fact.subject.name || (episode.trust !== "owner" && episode.trust !== "peer"))) return "trust";
     const object = "literal" in fact.object ? { literal: fact.object.literal } : { kind: fact.object.kind, name: fact.object.name };
-    if (blocked.get(factFingerprint(fact.subject.name, fact.predicate, objectText(object)), scope)) return "never_infer";
-    const identity = `${fact.subject.kind}\u0000${normaliseName(fact.subject.name)}\u0000${fact.predicate}\u0000${normaliseName(fact.statement)}`;
-    if (seen.has(identity) || existing(fact.subject.kind, fact.subject.name, fact.predicate, fact.statement)) return "duplicate";
+    const filed = factScope(scope, episode.trust, fact.scope);
+    if (blocked.get(factFingerprint(fact.subject.name, fact.predicate, objectText(object)), filed)) return "never_infer";
+    const identity = `${filed}\u0000${fact.subject.kind}\u0000${normaliseName(fact.subject.name)}\u0000${fact.predicate}\u0000${normaliseName(fact.statement)}`;
+    if (seen.has(identity) || existing(filed, fact.subject.kind, fact.subject.name, fact.predicate, fact.statement)) return "duplicate";
     seen.add(identity);
     return {
-      subject: { kind: fact.subject.kind, name: fact.subject.name }, predicate: fact.predicate, object, statement: fact.statement,
+      scope: filed, subject: { kind: fact.subject.kind, name: fact.subject.name }, predicate: fact.predicate, object, statement: fact.statement,
       source: { episodeId: episode.id, quotedSpan: episode.text.slice(span.start, span.end), ...span }, validFrom, confidence: fact.confidence,
       trust: episode.trust, terms: cleanTerms(fact.terms ?? [], fact.statement),
     };
   }
 
-  function existing(kind: EntityKind, name: string, predicate: string, statement: string): boolean {
-    const subject = findEntity(db, { kind, name, scope });
+  function existing(factScopeName: string, kind: EntityKind, name: string, predicate: string, statement: string): boolean {
+    const subject = findEntity(db, { kind, name, scope: factScopeName });
     if (subject === null) return false;
     const statements = db.prepare("SELECT statement FROM fact WHERE subject_entity_id = ? AND predicate = ? AND status IN ('proposed', 'active')").all(subject, predicate) as { statement: string }[];
     return statements.some((row) => normaliseName(row.statement) === normaliseName(statement));
@@ -256,10 +280,11 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
   // A principal is never resolved by similarity (step 1).
   const refs = accepted.flatMap((fact) => [fact.subject, ...("kind" in fact.object ? [fact.object] : [])]).filter((ref) => ref.kind !== "principal");
   const kinds = [...new Set(refs.map((ref) => ref.kind))];
+  const scopes = [...new Set(accepted.map((fact) => fact.scope))].sort();
   const names = deps.nameVectors && kinds.length
-    ? await deps.nameVectors([...refs.map((ref) => ref.name), ...(db.prepare(`SELECT canonical_name AS name FROM entity
+    ? await deps.nameVectors([...refs.map((ref) => ref.name), ...scopes.flatMap((filed) => (db.prepare(`SELECT canonical_name AS name FROM entity
         WHERE scope = ? AND kind IN (SELECT value FROM json_each(?)) AND merged_into IS NULL ORDER BY id DESC LIMIT ${NAME_TIER_LIMIT}`)
-        .all(scope, JSON.stringify(kinds)) as { name: string }[]).map((row) => row.name)])
+        .all(filed, JSON.stringify(kinds)) as { name: string }[]).map((row) => row.name))])
     : null;
   const committed = inTransaction(db, (): ExtractionResult => {
     const raced = recorded();
@@ -267,12 +292,12 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
       if (raced.payload_hash !== payload) throw new ExtractionConflictError(key);
       return { factIds: JSON.parse(raced.fact_ids_json) as number[], report: JSON.parse(raced.report_json) as ExtractionReport, replayed: true };
     }
-    const entity = (kind: EntityKind, name: string) => resolveEntity(db, deps.store, { kind, name, scope }, EXTRACT_ACTOR, names ?? undefined).id;
+    const entity = (filed: string, kind: EntityKind, name: string) => resolveEntity(db, deps.store, { kind, name, scope: filed }, EXTRACT_ACTOR, names ?? undefined).id;
     const factIds = accepted.map((fact) => deps.store.addFact({
-      subjectEntityId: entity(fact.subject.kind, fact.subject.name),
+      subjectEntityId: entity(fact.scope, fact.subject.kind, fact.subject.name),
       predicate: fact.predicate,
-      object: "literal" in fact.object ? { literal: fact.object.literal } : { entityId: entity(fact.object.kind, fact.object.name) },
-      statement: fact.statement, scope, audience, validFrom: fact.validFrom, status: "proposed", confidence: fact.confidence, trust: fact.trust,
+      object: "literal" in fact.object ? { literal: fact.object.literal } : { entityId: entity(fact.scope, fact.object.kind, fact.object.name) },
+      statement: fact.statement, scope: fact.scope, audience, validFrom: fact.validFrom, status: "proposed", confidence: fact.confidence, trust: fact.trust,
       ...(fact.terms.length ? { terms: { extractorVersion: EXTRACTOR_VERSION, terms: fact.terms } } : {}),
     }, [fact.source], EXTRACT_ACTOR));
     report.accepted = factIds.length;

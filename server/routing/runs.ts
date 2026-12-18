@@ -76,6 +76,10 @@ export interface NewRun {
    * audience.ts), frozen with the run in run_audience. Without one, the run
    * inherits its parent's, else the run it redoes. */
   audience?: readonly string[];
+  /** The project the run works on (knowledge `project:{project}` scopes),
+   * frozen with the run in run_project (0072). Without one, the run
+   * inherits its parent's, else the run it redoes. */
+  project?: string;
   /** The workspace the run writes in (P2-18). The writer lease is taken
    * separately, before the engine starts (server/workspaces/run-leases.ts). */
   workspaceId?: string;
@@ -236,6 +240,8 @@ export interface RunStore {
   atomic<T>(work: () => T): T;
   /** The run's audience, sorted, or null when it was created without one. */
   audience(id: string): string[] | null;
+  /** The project the run works on, or null when it has none. */
+  project(id: string): string | null;
 }
 
 /** Phase 1 has one principal and one place (phase-1-slices section 2). */
@@ -423,6 +429,11 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     return rows.length ? rows.map((row) => row.principal) : null;
   }
 
+  function projectOf(runId: string): string | null {
+    const row = db.prepare("SELECT project FROM run_project WHERE run_id = ?").get(runId) as { project: string } | undefined;
+    return row?.project ?? null;
+  }
+
   /** The role's current definition version; null for a role id with no
    * definition (a run may name a role the owner has not defined). */
   function currentRoleVersion(roleId: string): number | null {
@@ -452,6 +463,8 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       if (audience && (audience.length === 0 || audience.some((principal) => typeof principal !== "string" || !principal))) {
         throw new Error("A run's audience names at least one principal.");
       }
+      const project = input.project ?? (parent ? projectOf(parent.id) : null) ?? (previousRunId ? projectOf(previousRunId) : null);
+      if (project !== null && (!project || /[\s:*]/.test(project))) throw new Error("A run's project is one project id, without spaces, colons or stars.");
       const roleId = input.roleId ?? null;
       const roleVersion = roleId === null ? null : keptRoleVersion !== undefined ? keptRoleVersion : currentRoleVersion(roleId);
       db.prepare(`INSERT INTO runs (
@@ -469,6 +482,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         const row = db.prepare("INSERT INTO run_audience (run_id, principal) VALUES (?, ?)");
         for (const principal of audience) row.run(id, principal);
       }
+      if (project !== null) db.prepare("INSERT INTO run_project (run_id, project) VALUES (?, ?)").run(id, project);
       return announce(id);
     });
   }
@@ -601,6 +615,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       });
     },
     audience: audienceOf,
+    project: projectOf,
     atomic: (work) => inTransaction(db, work),
     markCancel(id, by) {
       return inTransaction(db, () => {
