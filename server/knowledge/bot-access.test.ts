@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { HDB_MIGRATIONS } from "../hdb/migrations/index.ts";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { botMemoryAccess, botMemoryAccessLog, BotAccessError, parseGrants, resetBotMemoryAccess, setBotMemoryAccess, type MemoryGrant } from "./bot-access.ts";
 import { buildEnvelope } from "./envelope.ts";
@@ -20,8 +21,8 @@ afterEach(() => {
   for (const hdb of opened.splice(0)) hdb.close();
 });
 
-function open() {
-  const hdb = openHdb({ dataDir: mkdtempSync(join(tmpdir(), "omb-bot-access-")), appVersion: "9.9.9", now: () => new Date(1_000) });
+function open(dataDir = mkdtempSync(join(tmpdir(), "omb-bot-access-"))) {
+  const hdb = openHdb({ dataDir, appVersion: "9.9.9", now: () => new Date(1_000) });
   opened.push(hdb);
   const store = createKnowledgeStore(hdb.db, { now: () => NOW - 1_000 });
   const entity = (kind: "principal" | "project", name: string, scope: string) => store.addEntity({ kind, name, scope }, "system:test");
@@ -62,6 +63,41 @@ describe("memory access per bot (memory eval fix M8)", () => {
     expect(lead.pinned).toContain("penicillin");
     expect(botMemoryAccess(hdb.db, "juniper", "lead")).toMatchObject({ custom: false, role: "lead" });
     expect(botMemoryAccess(hdb.db, "juniper", "lead").grants).toContainEqual({ audience: "owner", scope: "personal:owner", mode: "pinned", sensitive: true });
+  });
+
+  it("a personal bot's default pins personal memory but no sensitive fact until the owner grants it", () => {
+    const { hdb, store } = open();
+    const assistant = reads(hdb, store, "atlas", "general", "Where does the owner live, any allergy?");
+    expect(assistant.pinned).toContain("The owner lives in Antwerp.");
+    expect(assistant.pinned).not.toContain("penicillin");
+    expect(botMemoryAccess(hdb.db, "atlas", "general").grants).toContainEqual({ audience: "owner", scope: "personal:owner", mode: "pinned", sensitive: false });
+  });
+
+  it("a coding or worker bot's default reads its project, its role and its run, never personal memory or work preferences", () => {
+    const { hdb } = open();
+    const read = (role: string, query: string) => retrieve(hdb.db, { kind: "session", id: `s-${role}`, role, botId: `dev-${role}`, audience: ["owner"], project: "tidepool", asOf: NOW },
+      query, "tool", { maxFacts: 10, maxTokens: 1_500 }).text;
+    for (const role of ["worker", "builder", "planner", "designer", "verifier", "mechanical"]) {
+      expect(read(role, "calendar view bookings Tidepool")).toContain("calendar view");
+      const personal = read(role, "Where does the owner live? Antwerp penicillin tabs spaces");
+      expect(personal).not.toContain("Antwerp");
+      expect(personal).not.toContain("penicillin");
+      expect(personal).not.toContain("tabs");
+      expect(botMemoryAccess(hdb.db, `dev-${role}`, role).grants.map((grant) => grant.scope.split(":")[0]).sort()).toEqual(["project", "project", "role", "role", "run", "run"]);
+    }
+  });
+
+  it("keeps every grant the owner set before the least-privilege defaults (0077)", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-bot-access-0077-"));
+    const before = openHdb({ dataDir, appVersion: "9.9.9", migrations: HDB_MIGRATIONS.filter((migration) => migration.number < 77) });
+    const chosen = [grant("personal:owner", { mode: "pinned", sensitive: true }), grant("work_prefs:owner")];
+    setBotMemoryAccess(before.db, { botId: "dev", role: "builder", grants: chosen, actor: "owner", at: NOW });
+    before.close();
+    const { hdb } = open(dataDir);
+    expect(botMemoryAccess(hdb.db, "dev", "builder")).toMatchObject({ custom: true, grants: expect.arrayContaining(chosen) });
+    const read = retrieve(hdb.db, { kind: "session", id: "s-dev", role: "builder", botId: "dev", audience: ["owner"], asOf: NOW },
+      "allergic penicillin", "tool", { maxFacts: 10, maxTokens: 1_500 }).text;
+    expect(read).toContain("penicillin");
   });
 
   it("a personal bot granted a project reads it in search, get and its envelope, which its role's default never gives it", () => {
