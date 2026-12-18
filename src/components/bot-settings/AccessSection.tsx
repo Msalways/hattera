@@ -20,6 +20,7 @@ import { shortPath } from "@/lib/short-path";
 import { useDesktopCapabilities } from "../DesktopCapabilities";
 import { CloudBackendPicker } from "../CloudBackendPicker";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { ProjectOffer } from "../ProjectOffer";
 import { Switch } from "../SettingsPrimitives";
 import { ProposalStatus } from "./ProposalStatus";
 import { ToolSelectionCard } from "./ToolSelectionCard";
@@ -109,6 +110,7 @@ function WorkingFolder({ bot }: { bot: Bot }) {
         </form>
       )}
       {error && <div className="mt-2 text-[12px] text-danger">{error}</div>}
+      {!error && <ProjectOffer folder={bot.cwd} />}
       {pinnedElsewhere && (
         <div className="mt-2 text-[12px] text-ink-secondary">
           New tasks start here. This task is pinned to {pinned ? <span className="font-mono">{shortPath(pinned, home)}</span> : "the home folder"} — start a new task to use the new folder.

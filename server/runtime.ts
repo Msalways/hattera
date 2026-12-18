@@ -19856,6 +19856,10 @@ async function pinChatWorktree(bot: BotRecord, threadId: string): Promise<void> 
   try {
     const made = await ensureChatWorktree(spine, bot.cwd, threadId, task);
     if (!made) return;
+    if ("skipped" in made) {
+      store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `Working in the project folder: ${made.skipped}`, ok: true } });
+      return;
+    }
     store.setChatWorktree(bot.id, threadId, { workspaceId: made.workspace.id });
     store.pinTaskCwdTo(bot.id, threadId, made.path);
   } catch (error) {

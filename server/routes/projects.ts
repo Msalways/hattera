@@ -3,6 +3,9 @@
 //   POST   /api/projects                                   register
 //   PATCH  /api/projects/:projectId/components/:componentId edit one component
 //   DELETE /api/projects/:projectId
+//   GET    /api/projects/detect?folder=                     the repository a
+//          folder is in and whether it is registered, so Settings can offer
+//          to register a bot's or a chat's folder
 // Every call is the owner's: the session must hold the admin scope (the
 // answers carry this machine's folder paths), and a request carrying a bot's
 // turn capability is refused whatever scope its loopback origin gives it.
@@ -12,8 +15,11 @@ import type { IncomingMessage } from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 
+import { validateBotCwd } from "../bot-cwd.ts";
+import { componentContaining } from "../workspaces/chat-worktree.ts";
+import { detectRepository } from "../workspaces/git.ts";
 import { createProjectStore, ProjectError, type ProjectStore } from "../workspaces/projects.ts";
-import { COMMAND_TIMEOUT_MS, PROJECT_COMMAND_KINDS, type ComponentPatch, type NewProject, type ProjectsResponse } from "../../shared/projects.ts";
+import { COMMAND_TIMEOUT_MS, PROJECT_COMMAND_KINDS, type ComponentPatch, type NewProject, type ProjectFolderDetection, type ProjectsResponse } from "../../shared/projects.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface ProjectRoutesDeps {
@@ -29,6 +35,7 @@ export interface ProjectRoutesDeps {
 const SPINE_OFF = "Projects live in hattera.db, which opens with the routing spine. Turn on features.routingSpine in config.json and restart Hattera to use them.";
 const OWNER_ONLY = "Only the owner can read and change projects, from Settings or with an administrator session.";
 const ROOT = "/api/projects";
+const DETECT = "/api/projects/detect";
 const ONE = /^\/api\/projects\/([0-9A-Z]{26})$/;
 const COMPONENT = /^\/api\/projects\/([0-9A-Z]{26})\/components\/([a-z][a-z0-9_-]{0,39})$/;
 
@@ -67,10 +74,10 @@ const componentPatch = z.strictObject({
 const issues = (error: z.ZodError) => error.issues.map((issue) => `${issue.path.join(".") || "body"}: ${issue.message}`).join("; ");
 
 export function createProjectRoutes(deps: ProjectRoutesDeps): RouteHandler {
-  return async ({ req, res, path, method, auth, json, readBody }) => {
+  return async ({ req, res, url, path, method, auth, json, readBody }) => {
     const one = ONE.exec(path);
     const component = COMPONENT.exec(path);
-    if (path !== ROOT && !one && !component) return PASS;
+    if (path !== ROOT && path !== DETECT && !one && !component) return PASS;
     res.setHeader("cache-control", "no-store");
     if (deps.fromBot(req) || !auth.scopes.includes("admin")) return json(res, 403, { error: OWNER_ONLY });
     const hdb = deps.hdb();
@@ -79,6 +86,19 @@ export function createProjectRoutes(deps: ProjectRoutesDeps): RouteHandler {
     const list = (): ProjectsResponse => ({ projects: store.list(), workspaceRoot: deps.workspaceRoot() });
     try {
       if (path === ROOT && method === "GET") return json(res, 200, list());
+      if (path === DETECT && method === "GET") {
+        const asked = url.searchParams.get("folder");
+        const folder = asked ? validateBotCwd(asked) : null;
+        if (!folder || !folder.ok || folder.cwd === null) return json(res, 400, { error: `Send ?folder= with an absolute folder on this machine${folder && !folder.ok ? ` (${folder.error})` : ""}` });
+        const repository = await detectRepository(folder.cwd);
+        const at = componentContaining(store, folder.cwd);
+        const answer: ProjectFolderDetection = {
+          folder: folder.cwd,
+          repository,
+          registered: at ? { ...at, projectName: store.get(at.projectId)?.name ?? "" } : null,
+        };
+        return json(res, 200, answer);
+      }
       if (path === ROOT && method === "POST") {
         const parsed = newProject.safeParse(await readBody(req, 64 * 1024).catch(() => undefined));
         if (!parsed.success) return json(res, 400, { error: `Send { name, components: [{ componentId, path, gitDirName, defaultBranch, integrationBranch?, commands?, commitIdentity? }] } (${issues(parsed.error)})` });

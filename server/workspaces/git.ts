@@ -17,6 +17,10 @@
 //   terminal (`identityEnv`). There is no fallback to the global identity:
 //   a call that needs one and has none is refused.
 import { execFile } from "node:child_process";
+import { readdirSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+import type { DetectedRepository } from "../../shared/projects.ts";
 
 const GIT_TIMEOUT_MS = 30_000;
 
@@ -179,5 +183,70 @@ export async function hasBranch(gitDir: string, branch: string): Promise<boolean
   } catch (error) {
     if (error instanceof GitError) return false;
     throw error;
+  }
+}
+
+/** The branch HEAD names, and whether it has no commit yet (a repository
+ * made with `git init` and nothing committed: its branch is "unborn", so no
+ * ref exists for it). `branch` is null on a detached HEAD. */
+export async function headBranch(gitDir: string): Promise<{ branch: string | null; unborn: boolean }> {
+  let branch: string | null = null;
+  try {
+    // symbolic-ref reads HEAD itself, so it names an unborn branch too.
+    branch = (await runGit(gitDir, ["symbolic-ref", "--quiet", "--short", "HEAD"])).trim() || null;
+  } catch (error) {
+    if (!(error instanceof GitError)) throw error;
+  }
+  let unborn = false;
+  try {
+    await runGit(gitDir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  } catch (error) {
+    if (!(error instanceof GitError)) throw error;
+    unborn = true;
+  }
+  return { branch, unborn };
+}
+
+const isDirectory = (path: string) => {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
+/** Dot folders of `folder` that look like a git dir, in the order tried. A
+ * `.git` file (a linked worktree's pointer) is not one: that folder belongs
+ * to another repository's checkout. */
+function gitDirCandidates(folder: string): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(folder).filter((name) => name.startsWith(".") && name !== "." && name !== "..");
+  } catch {
+    return [];
+  }
+  const rank = (name: string) => (name === ".git" ? 0 : name === ".pgit" ? 1 : 2);
+  return names
+    .filter((name) => isDirectory(join(folder, name)) && isDirectory(join(folder, name, "objects")) && isDirectory(join(folder, name, "refs")))
+    .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
+/** The repository a folder is in, found by looking in the folder and each
+ * folder above it for a git dir: `.git` first, then `.pgit`, then any other
+ * dot folder laid out as one (the owner's repos may keep git elsewhere).
+ * Null outside a repository. */
+export async function detectRepository(folder: string): Promise<DetectedRepository | null> {
+  let current = resolve(folder);
+  if (!isDirectory(current)) return null;
+  for (;;) {
+    for (const gitDirName of gitDirCandidates(current)) {
+      const gitDir = join(current, gitDirName);
+      if (!(await isGitDir(gitDir))) continue;
+      const head = await headBranch(gitDir);
+      return { root: current, gitDirName, branch: head.branch, hasCommits: !head.unborn };
+    }
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
   }
 }

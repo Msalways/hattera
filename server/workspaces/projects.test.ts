@@ -3,7 +3,7 @@
 // folders. The fixtures keep git in `.pgit` the way the owner's repos do;
 // they are made with plain git and never pushed anywhere.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -17,7 +17,8 @@ import { createProjectRoutes } from "../routes/projects.ts";
 import { dispatchRoutes } from "../routes/table.ts";
 import { createRunStore } from "../routing/runs.ts";
 import type { NewComponent } from "../../shared/projects.ts";
-import { gitEnv } from "./git.ts";
+import { unbornRepo } from "../testing/workspace-fixture.ts";
+import { detectRepository, gitEnv } from "./git.ts";
 import { createProjectStore, ProjectError } from "./projects.ts";
 
 const opened: Hdb[] = [];
@@ -113,6 +114,17 @@ describe("projects and the path registry (P2-17)", () => {
     expect(hdb.db.prepare("SELECT count(*) AS n FROM project_components").get()).toEqual(expect.objectContaining({ n: 0 }));
   });
 
+  it("registers a repository with no commits yet on its HEAD branch, and still refuses another branch there", async () => {
+    const { projects } = openStore();
+    const root = unbornRepo({ branch: "master" });
+    const other = await refusal(projects.register({ name: "p", components: [component(root, { gitDirName: ".git", defaultBranch: "main" })] }));
+    expect(other.message).toMatch(/default branch main does not exist/);
+    expect((await refusal(projects.register({ name: "p", components: [component(root, { gitDirName: ".git", defaultBranch: "master", integrationBranch: "develop" })] }))).message)
+      .toMatch(/integration branch develop does not exist/);
+    const project = await projects.register({ name: "fresh", components: [component(root, { gitDirName: ".git", defaultBranch: "master" })] });
+    expect(project.components[0]).toMatchObject({ path: root, gitDirName: ".git", defaultBranch: "master" });
+  });
+
   it("static: no table other than path_registry holds an absolute path, by column name or by value", async () => {
     const { hdb, projects } = openStore();
     const root = fixtureRepo();
@@ -140,6 +152,25 @@ describe("projects and the path registry (P2-17)", () => {
     }
     expect(pathColumns).toEqual([]);
     expect(pathValues).toEqual([]);
+  });
+});
+
+describe("detecting the repository a folder is in", () => {
+  it("names the root, the git dir and the HEAD branch, from the root or a folder inside it", async () => {
+    const root = fixtureRepo();
+    mkdirSync(join(root, "server", "api"), { recursive: true });
+    expect(await detectRepository(root)).toEqual({ root, gitDirName: ".pgit", branch: "main", hasCommits: true });
+    expect(await detectRepository(join(root, "server", "api"))).toEqual({ root, gitDirName: ".pgit", branch: "main", hasCommits: true });
+  });
+
+  it("reads an unborn HEAD branch, a detached HEAD, and nothing outside a repository", async () => {
+    const fresh = unbornRepo({ branch: "trunk" });
+    expect(await detectRepository(fresh)).toEqual({ root: fresh, gitDirName: ".git", branch: "trunk", hasCommits: false });
+    const detached = fixtureRepo({ gitDirName: ".git" });
+    execFileSync("git", ["checkout", "-q", "--detach"], { cwd: detached, env: gitEnv(), stdio: "pipe" });
+    expect(await detectRepository(detached)).toEqual({ root: detached, gitDirName: ".git", branch: null, hasCommits: true });
+    expect(await detectRepository(temp("omb-projects-plain-"))).toBeNull();
+    expect(await detectRepository(join(temp("omb-projects-plain-"), "missing"))).toBeNull();
   });
 });
 
@@ -194,5 +225,27 @@ describe("project routes (P2-17)", () => {
   it("refuses a client session, and answers 409 while the spine is off", async () => {
     expect((await call(await serve(["client"]), "GET", "/api/projects")).status).toBe(403);
     expect((await call(await serve(["admin"], false), "GET", "/api/projects")).status).toBe(409);
+    expect((await call(await serve(["client"]), "GET", "/api/projects/detect?folder=%2Ftmp")).status).toBe(403);
+    expect((await call(await serve(["admin"], false), "GET", "/api/projects/detect?folder=%2Ftmp")).status).toBe(409);
+  });
+
+  it("detects the repository at a folder and whether it is registered, for the owner only", async () => {
+    const base = await serve();
+    const root = unbornRepo({ branch: "master" });
+    mkdirSync(join(root, "web"));
+    const detect = async (folder: string, headers: Record<string, string> = {}) => call(base, "GET", `/api/projects/detect?folder=${encodeURIComponent(folder)}`, undefined, headers);
+    const before = await detect(join(root, "web"));
+    expect(before.status).toBe(200);
+    expect(await before.json()).toEqual({ folder: join(root, "web"), repository: { root, gitDirName: ".git", branch: "master", hasCommits: false }, registered: null });
+    expect(await (await detect(temp("omb-projects-plain-"))).json()).toMatchObject({ repository: null, registered: null });
+    expect((await detect("relative/folder")).status).toBe(400);
+    expect((await call(base, "GET", "/api/projects/detect")).status).toBe(400);
+    expect((await detect(root, { authorization: BOT })).status).toBe(403);
+    const created = await call(base, "POST", "/api/projects", { name: "fresh", components: [component(root, { gitDirName: ".git", defaultBranch: "master" })] });
+    expect(created.status).toBe(201);
+    const { project } = await created.json() as { project: { id: string } };
+    for (const folder of [root, join(root, "web")]) {
+      expect((await (await detect(folder)).json() as { registered: unknown }).registered).toEqual({ projectId: project.id, projectName: "fresh", componentId: "app" });
+    }
   });
 });

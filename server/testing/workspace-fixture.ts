@@ -61,6 +61,16 @@ export function fixtureRepo(options: { setup?: string[] | null; origin?: boolean
   return root;
 }
 
+/** A repository made with `git init` and no commit yet: its HEAD branch is
+ * unborn. Git stays in `.git` unless `gitDirName` names another folder. */
+export function unbornRepo(options: { branch?: string; gitDirName?: string } = {}): string {
+  const root = temp("omb-workspace-unborn-");
+  execFileSync("git", [...FIXTURE, "init", "-q", "-b", options.branch ?? "master"], { cwd: root, env: gitEnv(), stdio: "pipe" });
+  writeFileSync(join(root, "README.md"), "not committed yet\n");
+  if (options.gitDirName && options.gitDirName !== ".git") renameSync(join(root, ".git"), join(root, options.gitDirName));
+  return root;
+}
+
 /** A hattera.db with the fixture registered as a project, and the run,
  * workspace, lease and git kind stores wired as the spine wires them. */
 export async function workspaceFixture(opened: Hdb[], options: { identity?: CommitIdentity | null; setup?: string[] | null; origin?: boolean } = {}) {
