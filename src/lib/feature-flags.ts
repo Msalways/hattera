@@ -1,7 +1,7 @@
 import { t } from "./i18n";
 
 export interface FeatureFlagConfig {
-  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; routinesInConversation?: boolean; llmThreadTitles?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; routingSpineFailed?: boolean; keepAwakeWhileRunning?: boolean };
+  features?: { skillAuthoring?: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; routinesInConversation?: boolean; llmThreadTitles?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; routingSpineFailed?: boolean; keepAwakeWhileRunning?: boolean; knowledgeMemory?: boolean };
   keepAwake?: { helper: string | null };
   browserEngine?: { kind: "engine" | "unavailable"; reason?: string; installable?: boolean; installing?: boolean; installError?: string };
 }
@@ -86,6 +86,13 @@ export function routingSpineRunning(config: FeatureFlagConfig | null | undefined
  * way out, since its pool, roles and runs routes do not answer. */
 export function routingSpineStartFailed(config: FeatureFlagConfig | null | undefined): boolean {
   return config?.features?.routingSpineFailed === true;
+}
+
+/** The owner switched every bot to Hattera's memory (features.
+ * knowledgeMemory, effective with knowledge on; mirrors the server's
+ * knowledgeMemorySwitched): the old memory files are no longer used. */
+export function knowledgeMemorySwitchedOn(config: FeatureFlagConfig | null | undefined): boolean {
+  return config?.features?.knowledgeMemory === true;
 }
 
 /** The owner's keep-awake while runs are active (P2-14, features.
