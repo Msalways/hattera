@@ -38,6 +38,7 @@ export function extractionHead(predicates: readonly Predicate[]): string {
       + " \"personal\" for a fact about the owner's own life (home, family, health, food, hobbies, plans outside the project),"
       + " \"work_prefs\" for how the owner wants any work done in every project (tools, review and branch habits). Leave it out otherwise.",
     "- Leave out greetings, thanks, small talk and anything only the assistant guessed.",
+    "- Never record a password, a door, alarm or PIN code, an API key or token, a card or bank number, or a government id, nor anything the speaker asked not to be saved; text shown as «redacted N chars» was removed and is never a fact.",
     "",
     "Answer with JSON only, no other text:",
     "{\"facts\": [{\"subject\": {\"kind\": \"person\", \"name\": \"...\"}, \"predicate\": \"...\", \"object\": {\"kind\": \"person\", \"name\": \"...\"} or {\"literal\": \"...\"},"
