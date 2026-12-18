@@ -27,7 +27,7 @@ import { inTransaction } from "../routing/transaction.ts";
 import { TEAM_MEMORY_PROMPT, type PromptPart } from "../system-prompt.ts";
 import { isOwnerOnly, roleScopes } from "./audience.ts";
 import { entityRef, estimateTokens, renderFact } from "./pack.ts";
-import { pinnedFacts, type PinnedFact, type RetrievalRun } from "./retrieve.ts";
+import { goneReasons, pinnedFacts, type GoneFact, type GoneReason, type PinnedFact, type RetrievalRun } from "./retrieve.ts";
 
 /** Memory index budgets in tokens, by role and audience kind: `owner` when
  * the audience is exactly the owner, `peer` otherwise. Roles not listed (the
@@ -158,29 +158,6 @@ export function renderCore(facts: readonly PinnedFact[], budget: number): { line
   const cut = facts.length - served.length;
   if (cut > 0 && (estimateTokens([...lines, cutLine(cut)].join("\n")) <= budget || served.length === 0)) lines.push(cutLine(cut));
   return { lines, served, tokens: estimateTokens(lines.join("\n")), cut };
-}
-
-/** Why a pinned fact the session's index showed is gone from its view:
- * - `superseded`: a newer fact replaced it;
- * - `withdrawn`: retracted, gone stale, orphaned, ended or deleted;
- * - `hidden`: still current, but no longer visible to this session (the
- *   owner changed what the bot's memory may read). Not a change in the
- *   fact, so the bot is never told it is outdated or false. */
-export type GoneReason = "superseded" | "withdrawn" | "hidden";
-
-export interface GoneFact { factId: number; reason: GoneReason }
-
-/** The reason each fact left the session's view, read from the fact's own
- * status and validity only (never its content). */
-function goneReasons(db: DatabaseSync, ids: readonly number[], at: number): GoneFact[] {
-  const read = db.prepare("SELECT status, superseded_by, valid_to FROM fact WHERE id = ?");
-  return ids.map((factId) => {
-    const row = read.get(factId) as { status: string; superseded_by: number | null; valid_to: number | null } | undefined;
-    const ended = row?.valid_to !== null && row?.valid_to !== undefined && row.valid_to <= at;
-    if (row && (row.status === "superseded" || (ended && row.superseded_by !== null))) return { factId, reason: "superseded" };
-    if (!row || ended || (row.status !== "active" && row.status !== "proposed")) return { factId, reason: "withdrawn" };
-    return { factId, reason: "hidden" };
-  });
 }
 
 /** How the change line and `knowledge_get pinned` name each reason. */
