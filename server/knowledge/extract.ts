@@ -16,7 +16,11 @@
 // - quote: the quoted span is found verbatim in its episode, after NFC and
 //   collapsing whitespace; the source keeps the episode's own text at the
 //   offsets found, so the store's span check (K-1) holds.
-// - predicate: in the vocabulary (hattera.db 0051).
+// - predicate: in the vocabulary (hattera.db 0051), and fitting the scope
+//   the fact is filed in (memory eval fix M7, 0075): a job is offered only
+//   the predicates that fit its episodes' scope (in a project's
+//   conversation, also the owner's personal and work preference scopes),
+//   and a fact whose predicate belongs elsewhere is refused.
 // - never_infer: the fact's fingerprint is not one the owner retracted for
 //   good in its scope.
 // - trust (KS10): a fact about a principal (the owner, a peer) quotes that
@@ -57,7 +61,7 @@ import { extractionHead, extractionPrompt, parseAnswer, type AnswerFact, type Fa
 import { EXTRACTOR_VERSION, type KnowledgeJobs } from "./jobs.ts";
 import { applyDecisions, conflictPairs, conflictPrompt, parseDecisions, type ConflictReport } from "./conflicts.ts";
 import { hasNeverSave } from "./never-save.ts";
-import { factFingerprint, readPredicates } from "./predicates.ts";
+import { factFingerprint, fitsScope, readPredicates } from "./predicates.ts";
 import { findEntity, isPrincipalName, resolveEntity, type NameVectors } from "./resolve.ts";
 import { normaliseName, type EntityKind, type FactSensitivity, type KnowledgeActor, type KnowledgeStore } from "./store.ts";
 
@@ -259,15 +263,17 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     WHERE f.status = 'active' AND f.scope = ? AND f.subject_entity_id IN (${entities.map(() => "?").join(",")}) ORDER BY f.id DESC LIMIT ?`)
     .all(scope, ...entities.map((entity) => entity.id), MAX_PROMPT_FACTS) as unknown as PromptFact[]) : [];
 
-  const predicates = readPredicates(db);
+  // M7: the vocabulary that fits where this job's facts may be filed.
+  const project = projectOfScope(scope);
+  const predicates = readPredicates(db, project ? [scope, "personal:owner", "work_prefs:owner"] : [scope]);
   const prompt = extractionPrompt(extractionHead(predicates), {
-    project: projectOfScope(scope), entities, facts, episodes: episodes.map((episode) => ({ id: episode.id, principal: episode.principal, trust: episode.trust, occurredAt: episode.occurred_at, text: episode.text })),
+    project, entities, facts, episodes: episodes.map((episode) => ({ id: episode.id, principal: episode.principal, trust: episode.trust, occurredAt: episode.occurred_at, text: episode.text })),
   });
   const reply = await deps.call(prompt);
   const answer = parseAnswer(reply);
 
   const report: ExtractionReport = { accepted: 0, rejected: { invalid: answer.malformed, quote: 0, predicate: 0, never_infer: 0, trust: 0, duplicate: 0, never_save: 0 } };
-  const vocabulary = new Set(predicates.map((predicate) => predicate.name));
+  const vocabulary = new Map(predicates.map((predicate) => [predicate.name, predicate]));
   const byId = new Map(episodes.map((episode) => [episode.id, episode]));
   const blocked = db.prepare("SELECT 1 FROM never_infer WHERE fingerprint = ? AND scope = ?");
   const seen = new Set<string>();
@@ -297,6 +303,8 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     if (fact.subject.kind === "principal" && (episode.principal !== fact.subject.name || (episode.trust !== "owner" && episode.trust !== "peer"))) return "trust";
     const object = "literal" in fact.object ? { literal: fact.object.literal } : { kind: fact.object.kind, name: fact.object.name };
     const filed = factScope(scope, episode.trust, fact.scope);
+    // M7: a work predicate's fact belongs in a project, not in a personal scope.
+    if (!fitsScope(vocabulary.get(fact.predicate)!, filed)) return "predicate";
     if (blocked.get(factFingerprint(fact.subject.name, fact.predicate, objectText(object)), filed)) return "never_infer";
     const identity = `${filed}\u0000${fact.subject.kind}\u0000${normaliseName(fact.subject.name)}\u0000${fact.predicate}\u0000${normaliseName(fact.statement)}`;
     if (seen.has(identity) || existing(filed, fact.subject.kind, fact.subject.name, fact.predicate, fact.statement)) return "duplicate";

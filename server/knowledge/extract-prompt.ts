@@ -22,7 +22,9 @@ export type FactScope = (typeof FACT_SCOPES)[number];
 export const SENSITIVE = ["health", "personal"] as const;
 export const MAX_TERMS_ASKED = 8;
 
-/** The fixed head: instructions, then the vocabulary. */
+/** The fixed head: instructions, then the vocabulary the job is offered
+ * (M7: the predicates that fit its scopes, each scoped one marked with the
+ * scope kinds its facts belong in). */
 export function extractionHead(predicates: readonly Predicate[]): string {
   return [
     "You extract durable facts from a conversation for a personal assistant's memory.",
@@ -52,7 +54,7 @@ export function extractionHead(predicates: readonly Predicate[]): string {
     `Entity kinds: ${ENTITY_KINDS.join(", ")}.`,
     "",
     "Predicates (name, cardinality, meaning):",
-    ...predicates.map((predicate) => `- ${predicate.name} (${predicate.cardinality}): ${predicate.meaning}`),
+    ...predicates.map((predicate) => `- ${predicate.name} (${predicate.cardinality}${predicate.scopes ? `; ${predicate.scopes.join(" or ")} facts only` : ""}): ${predicate.meaning}`),
     "",
   ].join("\n");
 }
