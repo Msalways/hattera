@@ -144,7 +144,7 @@ export interface ConfigStatus {
   /** UI language override; "" (or absent) follows the system language. */
   language?: string;
   /** Opt-in flags. Absent means off. */
-  features?: { skillAuthoring: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; routingSpineFailed?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; keepAwakeWhileRunning?: boolean };
+  features?: { skillAuthoring: boolean; showToolCalls?: boolean; browser?: boolean; sharedComputers?: boolean; claudeUserMcp?: boolean; llmThreadTitles?: boolean; skillsLibrary?: boolean; routingSpine?: boolean; routingSpineFailed?: boolean; autoRecall?: boolean; routinesInConversation?: boolean; keepAwakeWhileRunning?: boolean; knowledgeMemory?: boolean };
   /** Keep-awake while runs are active (P2-14): what holds the machine
    * awake here (the desktop app or a built-in helper), or null when nothing
    * can, so the switch is not available here. */

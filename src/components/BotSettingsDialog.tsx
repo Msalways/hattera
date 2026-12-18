@@ -8,6 +8,7 @@ import { ChevronDown, ChevronLeft, Search, X } from "lucide-react";
 import { api, useStore, type Bot } from "@/state/store";
 import type { BotOverview } from "@/lib/bot-overview-types";
 import { cn } from "@/lib/cn";
+import { knowledgeMemorySwitchedOn } from "@/lib/feature-flags";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useCaptionChrome } from "./DesktopCapabilities";
 import { BOT_PAGES, BOT_SECTIONS, botPageOf, type BotSettingsPage } from "./bot-settings/sections";
@@ -326,7 +327,7 @@ export function BotSettingsDialog({ bot, overlay = false }: {
         // via hidden on the accordion body wrapper.
         return (
           <>
-            <MemorySection bot={bot} active={memoryOnScreen} onToggle={(enabled) => derived.patch({ memoryEnabled: enabled })} />
+            <MemorySection bot={bot} active={memoryOnScreen} switched={knowledgeMemorySwitchedOn(state.config)} onToggle={(enabled) => derived.patch({ memoryEnabled: enabled })} />
             <MemoryAccessCard botId={bot.id} active={memoryOnScreen} />
           </>
         );
