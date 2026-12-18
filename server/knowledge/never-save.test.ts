@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { extractionAnswer } from "../testing/extraction-answer.ts";
+
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { extractEpisodes } from "./extract.ts";
 import { findNeverSave, hasNeverSave, redactNeverSave } from "./never-save.ts";
@@ -118,7 +120,7 @@ describe("the never-save filter on the way into hattera.db (memory eval fix M3)"
       { subject: { kind: "principal", name: "owner" }, predicate: "lives_in", object: { literal: "Antwerp" }, statement: "The owner lives in Antwerp.",
         quote: { episode: line, text: "I live in Antwerp" }, valid_from: null, confidence: 0.9, terms: ["home", "sk_live_FAKEFAKE51Hx0aQ2ZpX9rT"] },
     ] };
-    const result = await extractEpisodes({ db: hdb.db, store, call: async (prompt) => { prompts.push(prompt); return JSON.stringify(answer); } }, { episodeIds: [line] });
+    const result = await extractEpisodes({ db: hdb.db, store, call: async (prompt) => { prompts.push(prompt); return extractionAnswer(answer.facts); } }, { episodeIds: [line] });
     expect(result.report).toMatchObject({ accepted: 0, rejected: { never_save: 3 } });
     expect(hdb.db.prepare("SELECT count(*) AS n FROM fact").get()).toEqual({ n: 0 });
     expect(prompts[0]).toContain("Never record a password, a door, alarm or PIN code, an API key or token, a card or bank number, or a government id");

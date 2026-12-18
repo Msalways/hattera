@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { extractionAnswer } from "../testing/extraction-answer.ts";
+
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { workspaceDir } from "../workspace.ts";
 import { createKnowledgeCorrections, PRIVACY_DELETE_NOTICE, whyFact } from "./corrections.ts";
@@ -38,10 +40,10 @@ function said(store: KnowledgeStore, text: string) {
   return store.addEpisode({ kind: "message", principal: "owner", trust: "owner", scope: "personal:owner", audience: ["owner"], occurredAt: NOW - 5_000, text }, "system:test");
 }
 
-const answer = (episode: number, quote: string, name: string, statement: string, terms: string[] = []) => JSON.stringify({ facts: [{
+const answer = (episode: number, quote: string, name: string, statement: string, terms: string[] = []) => extractionAnswer([{
   subject: { kind: "person", name }, predicate: "accountant_of", object: { kind: "principal", name: "owner" },
   statement, quote: { episode, text: quote }, valid_from: null, confidence: 0.9, terms,
-}] });
+}]);
 
 async function learned(hdb: Hdb, store: KnowledgeStore, episode: number, quote: string, name: string, statement: string, terms: string[] = []) {
   const result = await extractEpisodes({ db: hdb.db, store, call: async () => answer(episode, quote, name, statement, terms) }, { episodeIds: [episode] });

@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { compactFact, type ScriptedFact } from "../testing/extraction-answer.ts";
+
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { extractionHead } from "./extract-prompt.ts";
 import { cleanTerms, extractEpisodes, extractionKey, ExtractionConflictError, findSpan, IMPORT_BATCH, queueImportedEpisodes } from "./extract.ts";
@@ -36,14 +38,16 @@ function episode(store: KnowledgeStore, who: typeof OWNER | typeof PEER | typeof
   return store.addEpisode({ kind, principal: who.principal, trust: who.trust, scope: who.scope, audience: [...who.audience], occurredAt, text }, "system:test");
 }
 
-/** A scripted model: answers `facts` (or raw text), and keeps every prompt. */
+/** A scripted model: answers `facts` in the reply's compact form (an item
+ * that is not a fact goes as written), or raw text, and keeps every prompt. */
 function script(answer: unknown[] | string) {
   const prompts: string[] = [];
+  const isFact = (item: unknown): item is ScriptedFact => typeof item === "object" && item !== null && "statement" in item && "quote" in item;
   return {
     prompts,
     call: async (prompt: string) => {
       prompts.push(prompt);
-      return typeof answer === "string" ? answer : JSON.stringify({ facts: answer });
+      return typeof answer === "string" ? answer : JSON.stringify({ facts: answer.map((item) => (isFact(item) ? compactFact(item) : item)) });
     },
   };
 }
@@ -169,6 +173,42 @@ describe("extraction (K-05)", () => {
       return (await script([]).call(prompt));
     };
     await expect(extractEpisodes({ db: hdb.db, store, call: racing }, { episodeIds: [other] })).rejects.toBeInstanceOf(ExtractionConflictError);
+  });
+
+  it("reads the compact reply: kind:name refs, a literal as v, the quote as [episode, words], from left out when unknown", async () => {
+    const { hdb, store } = setup();
+    const said = episode(store, OWNER, "My accountant is Sam Okafor. I'm Noor, by the way.");
+    const reply = [
+      "{\"facts\": [",
+      `{"s":"person:Sam Okafor","p":"accountant_of","o":"principal:owner","st":"Sam Okafor is the owner's accountant.","q":[${said},"My accountant is Sam Okafor"],"c":0.9,"t":["taxes","bookkeeper"]},`,
+      `{"s":"principal:owner","p":"preferred_name","v":"Noor","st":"The owner wants to be called Noor.","q":[${said},"I'm Noor"],"c":0.9}`,
+      "]}",
+    ].join("\n");
+    const result = await extractEpisodes({ db: hdb.db, store, call: script(reply).call }, { episodeIds: [said] });
+    expect(result.report).toMatchObject({ accepted: 2, rejected: { invalid: 0, quote: 0 } });
+    expect(facts(hdb)).toMatchObject([
+      { predicate: "accountant_of", statement: "Sam Okafor is the owner's accountant.", valid_from: null, object_literal: null },
+      { predicate: "preferred_name", statement: "The owner wants to be called Noor.", object_literal: "Noor" },
+    ]);
+    expect(hdb.db.prepare("SELECT quoted_span FROM fact_source ORDER BY fact_id").all()).toEqual([{ quoted_span: "My accountant is Sam Okafor" }, { quoted_span: "I'm Noor" }]);
+  });
+
+  it("counts a fact with both an entity and a literal object, or neither, as malformed", async () => {
+    const { hdb, store } = setup();
+    const said = episode(store, OWNER, "My accountant is Sam Okafor.");
+    const base = { s: "person:Sam Okafor", p: "accountant_of", st: "Sam Okafor is the owner's accountant.", q: [said, "My accountant is Sam Okafor"], c: 0.9 };
+    const reply = JSON.stringify({ facts: [{ ...base, o: "principal:owner", v: "owner" }, base, { ...base, o: "nokind:owner" }] });
+    const result = await extractEpisodes({ db: hdb.db, store, call: script(reply).call }, { episodeIds: [said] });
+    expect(result.report).toMatchObject({ accepted: 0, rejected: { invalid: 3 } });
+  });
+
+  it("asks for the compact reply, with no reasoning or notes beside it", () => {
+    const head = extractionHead(readPredicates(setup().hdb.db, ["personal:owner"]));
+    expect(head).toContain('"q": [1, "..."]');
+    expect(head).toContain('"o": "kind:name"');
+    expect(head).not.toContain('"quote": {');
+    expect(head).not.toContain('"subject": {');
+    expect(head).toContain("no reasoning");
   });
 
   it("drops a duplicate of a fact already proposed, and counts a malformed one", async () => {

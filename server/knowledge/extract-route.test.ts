@@ -47,14 +47,14 @@ interface Fake {
   selectable: SelectableInstance;
   declared: ProviderAdapter["capabilities"];
   engine: OneShotEngine;
-  prompts: Array<{ prompt: string; model: string | undefined }>;
+  prompts: Array<{ prompt: string; model: string | undefined; reasoning?: string }>;
 }
 
 function fake(instanceId: string, model: string, price: ModelPrice, options: { oneShot?: boolean } = {}): Fake {
   const prompts: Fake["prompts"] = [];
   const oneShot = options.oneShot !== false;
   const generateText = async (prompt: string, call?: TextGenerationOptions) => {
-    prompts.push({ prompt, model: call?.model });
+    prompts.push({ prompt, model: call?.model, ...(call?.reasoning ? { reasoning: call.reasoning } : {}) });
     call?.onUsage?.({ model: call.model ?? model, input: 10, output: 5 });
     return `facts from ${instanceId}`;
   };
@@ -127,7 +127,8 @@ describe("the router picks the knowledge model (K-04)", () => {
     const { deps, booked, decisions } = await setup([at(paid, "economy"), at(free, "economy"), at(middle, "standard")]);
     const { text, decision } = await knowledgeText(deps, { jobId: "job-1", prompt: "extract facts" });
     expect(text).toBe("facts from acct-free");
-    expect(free.prompts).toEqual([{ prompt: "extract facts", model: "free-low" }]);
+    // Knowledge calls ask for no extended thinking: their reply is a short JSON list.
+    expect(free.prompts).toEqual([{ prompt: "extract facts", model: "free-low", reasoning: "off" }]);
     expect([...paid.prompts, ...middle.prompts]).toEqual([]);
     expect(decision).toMatchObject({ roleId: KNOWLEDGE_ROLE, chosenBy: "router-top", profile: { complexity: "low" }, chosen: { instanceId: "acct-free", model: "free-low", tier: "economy" } });
     expect(decisions()).toEqual([{ role_id: KNOWLEDGE_ROLE, chosen_instance_id: "acct-free", chosen_model: "free-low" }]);

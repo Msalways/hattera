@@ -14,15 +14,16 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir } from "../testing/cleanup.ts";
+import { extractionAnswer } from "../testing/extraction-answer.ts";
 import { startSpineHarness, type SpineHarness } from "../testing/spine-harness.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
 
-const ANSWER = JSON.stringify({ facts: [{
+const ANSWER = extractionAnswer([{
   subject: { kind: "person", name: "Sam Okafor" }, predicate: "accountant_of", object: { kind: "principal", name: "owner" },
   statement: "Sam Okafor is the owner's accountant.", quote: { episode: 1, text: "My accountant is Sam Okafor" }, valid_from: null, confidence: 0.9,
   terms: ["taxes", "tax", "bookkeeper"],
-}] });
+}]);
 
 posixOnly("episodes, a knowledge job and a proposed fact from a quiet chat (K-03, K-05)", () => {
   let h: SpineHarness;
