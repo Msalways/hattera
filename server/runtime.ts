@@ -764,7 +764,7 @@ import { narrowAlwaysAllow } from "./always-allow.ts";
 import { createWorkspaceRoutes } from "./routes/workspaces.ts";
 import { createChatWorktreeRoutes } from "./routes/workspaces-chat.ts";
 import { createWorkspaceChangesRoutes } from "./routes/workspace-changes.ts";
-import { ensureChatWorktree } from "./workspaces/chat-worktree.ts";
+import { conversationProject, ensureChatWorktree } from "./workspaces/chat-worktree.ts";
 import { deliveredNotices } from "./workspaces/notices.ts";
 import { createWorktreeTurns, type WorktreeTurns } from "./workspaces/turn-checkpoints.ts";
 import { createRoutingQuotaRoutes } from "./routes/routing-quota.ts";
@@ -7799,7 +7799,10 @@ function pinnedCoreFor(botId: string, threadId: string | undefined, instanceId: 
   const run = runId ? knowledgeSpine.runs.get(runId) : null;
   const role = run ? run.roleId ?? "general" : conversationRole(knowledgeSpine.hdb.db, botId);
   const audience = (run ? knowledgeSpine.runs.audience(run.id) : null) ?? threadAudience;
-  const session = { key: `${botId}/${threadId}/${instanceId}`, fresh: options.fresh, role, audience };
+  // The project the session reads `project:{project}` for: a delegated
+  // run's own (0072), else the project the conversation is in (M1).
+  const project = run ? knowledgeSpine.runs.project(run.id) : knowledgeConversationProject(botId, threadId);
+  const session = { key: `${botId}/${threadId}/${instanceId}`, fresh: options.fresh, role, audience, ...(project ? { project } : {}) };
   return options.peek ? pinnedMemory.peek(session) : pinnedMemory.sessionCore(session);
 }
 // K-13: the three knowledge tools, in the conversation's session.
@@ -7811,6 +7814,14 @@ const pendingPinnedChange = (core: PinnedCore | null): PinnedChange | null => (c
 const announcePinnedChange = (change: PinnedChange | null) => {
   if (change) pinnedMemory?.announce(change);
 };
+
+/** The project a bot's conversation is in, for its knowledge (M1): the
+ * chat's worktree's project, else the registered project at its folder. */
+function knowledgeConversationProject(botId: string, threadId: string | undefined): string | null {
+  const bot = store.bot(botId);
+  if (!bot || !knowledgeSpine) return null;
+  return conversationProject(knowledgeSpine, bot.cwd, threadId === undefined ? undefined : store.taskByThread(botId, threadId));
+}
 
 /** A finished turn as knowledge reads it: the person's message and the
  * bot's reply with their ids, times and sender, or null when the reply is
@@ -7826,6 +7837,7 @@ function knowledgeTurnFor(botId: string, threadId: string, turnId: string): Know
     botId, threadId, turnId,
     person: { messageId: asked.id, text: extractTurnImages(asked.text ?? "").text, at: asked.at, senderId: asked.sender ? asked.sender.id ?? "" : null },
     bot: { messageId: reply.id, text: reply.text ?? "", at: reply.at },
+    project: knowledgeConversationProject(botId, threadId),
   };
 }
 
@@ -19971,8 +19983,10 @@ const delegateInternal = createDelegateInternal({
   knowledgeEnvelope: ({ runId, roleId, audience, request, fromBotId, fromThreadId }) => {
     if (!knowledgeSpine?.knowledge || !knowledgeMemorySwitched(cfg)) return "";
     const db = knowledgeSpine.hdb.db;
+    // The run's project as kept with the run: the lead's, else its workspace's (0072).
+    const project = knowledgeSpine.runs.project(runId);
     return buildEnvelope(db, {
-      runId, role: roleId ?? "general", audience, ...(request.project ? { project: request.project } : {}), asOf: Date.now(),
+      runId, role: roleId ?? "general", audience, ...(project ? { project } : {}), asOf: Date.now(),
       brief: { goal: request.brief.goal, ...(request.brief.scopeIn ? { scopeIn: request.brief.scopeIn } : {}), ...(request.brief.files ? { files: request.brief.files } : {}),
         ...(request.brief.facts ? { facts: request.brief.facts } : {}) },
       shortId: sessionShortIds(db, fromBotId, fromThreadId),

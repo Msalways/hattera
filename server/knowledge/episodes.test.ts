@@ -122,3 +122,34 @@ describe("episodes from new chats (K-03)", () => {
     expect(jobsOf(first.hdb)).toHaveLength(1);
   });
 });
+
+describe("episodes of a conversation in a project (memory eval fix M1)", () => {
+  it("the owner's words in a project's conversation go to that project's scope, for the owner", () => {
+    const { hdb, intake } = setup();
+    intake.noteTurn({ ...turn("Tidepool uses Postgres.", "Noted."), project: "tidepool" });
+    expect(episodesOf(hdb)).toEqual([
+      expect.objectContaining({ principal: "owner", trust: "owner", scope: "project:tidepool", audience: "owner" }),
+      expect.objectContaining({ principal: "bot:bot-a", trust: "bot", scope: "project:tidepool", audience: "owner" }),
+    ]);
+    expect(speakerOf(null, "tidepool")).toMatchObject({ scope: "project:tidepool", audience: ["owner"] });
+    expect(speakerOf(null, null)).toMatchObject({ scope: "personal:owner" });
+  });
+
+  it("a peer's words stay in the peer's scope, in a project or not", () => {
+    const { hdb, intake } = setup();
+    intake.noteTurn({ ...turn("We ship on Fridays.", "Understood.", { senderId: "peer:key-1" }), project: "tidepool" });
+    expect(episodesOf(hdb)).toEqual([
+      expect.objectContaining({ scope: "peer:key-1", audience: "owner,peer:key-1" }),
+      expect.objectContaining({ scope: "peer:key-1", audience: "owner,peer:key-1" }),
+    ]);
+  });
+
+  it("a lane whose scope changes queues what it held in the old scope first, so no job mixes scopes", () => {
+    const { hdb, intake } = setup();
+    intake.noteTurn(turn("I live in Leeds.", "Noted."));
+    intake.noteTurn({ ...turn("Tidepool uses Postgres.", "Noted."), project: "tidepool" });
+    expect(jobsOf(hdb)).toEqual([expect.objectContaining({ status: "queued", episode_ids_json: "[1,2]" })]);
+    vi.advanceTimersByTime(QUIET_MS);
+    expect(jobsOf(hdb).map((row) => (row as { episode_ids_json: string }).episode_ids_json)).toEqual(["[1,2]", "[3,4]"]);
+  });
+});

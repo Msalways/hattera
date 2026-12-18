@@ -235,3 +235,57 @@ describe("the embedding tier of resolution in extraction (K-19)", () => {
     expect(plain.subject).not.toBe(plain.known);
   });
 });
+
+describe("facts said in a project's conversation (memory eval fix M1)", () => {
+  const PROJECT_OWNER = { principal: "owner", trust: "owner", scope: "project:tidepool", audience: ["owner"] } as const;
+  const PROJECT_BOT = { principal: "bot:tidepool-dev", trust: "bot", scope: "project:tidepool", audience: ["owner"] } as const;
+  const said = (store: KnowledgeStore, who: typeof PROJECT_OWNER | typeof PROJECT_BOT, text: string) =>
+    store.addEpisode({ kind: "message", principal: who.principal, trust: who.trust, scope: who.scope, audience: [...who.audience], occurredAt: new Date(2026, 10, 2, 10).getTime(), text }, "system:test");
+  const filed = (hdb: Hdb) => hdb.db.prepare(`SELECT f.statement, f.scope, e.scope AS subject_scope,
+      (SELECT group_concat(principal) FROM fact_audience a WHERE a.fact_id = f.id) AS audience FROM fact f JOIN entity e ON e.id = f.subject_entity_id ORDER BY f.id`).all();
+  const fact = (episodeId: number, quote: string, statement: string, extra: Record<string, unknown> = {}) => ({
+    subject: { kind: "project", name: "Tidepool" }, predicate: "uses", object: { literal: quote }, statement,
+    quote: { episode: episodeId, text: quote }, valid_from: null, confidence: 0.9, ...extra,
+  });
+
+  it("files the project's facts in the project, and the owner's personal facts and work preferences in their own scopes", async () => {
+    const { hdb, store } = setup();
+    const line = said(store, PROJECT_OWNER, "Tidepool uses Postgres. I am allergic to penicillin. Never push straight to main, in any repo.");
+    const model = script([
+      fact(line, "Tidepool uses Postgres", "Tidepool's database is Postgres."),
+      fact(line, "Tidepool uses Postgres", "Tidepool runs on Postgres.", { scope: "project" }),
+      { ...fact(line, "I am allergic to penicillin", "The owner is allergic to penicillin.", { scope: "personal" }),
+        subject: { kind: "principal", name: "owner" }, predicate: "allergic_to", object: { literal: "penicillin" } },
+      { ...fact(line, "Never push straight to main, in any repo", "The owner never wants anything pushed straight to main.", { scope: "work_prefs" }),
+        subject: { kind: "principal", name: "owner" }, predicate: "prefers", object: { literal: "no pushes to main" } },
+    ]);
+    const result = await extractEpisodes({ db: hdb.db, store, call: model.call }, { episodeIds: [line] });
+    expect(result.report.accepted).toBe(4);
+    expect(filed(hdb)).toEqual([
+      { statement: "Tidepool's database is Postgres.", scope: "project:tidepool", subject_scope: "project:tidepool", audience: "owner" },
+      { statement: "Tidepool runs on Postgres.", scope: "project:tidepool", subject_scope: "project:tidepool", audience: "owner" },
+      { statement: "The owner is allergic to penicillin.", scope: "personal:owner", subject_scope: "personal:owner", audience: "owner" },
+      { statement: "The owner never wants anything pushed straight to main.", scope: "work_prefs:owner", subject_scope: "work_prefs:owner", audience: "owner" },
+    ]);
+    // The prompt names the project, so the model knows to file each fact.
+    expect(model.prompts[0]).toContain("These episodes come from a conversation in the project \"tidepool\"");
+  });
+
+  it("a bot's words in a project's conversation stay in the project, whatever the answer files them under", async () => {
+    const { hdb, store } = setup();
+    const owner = said(store, PROJECT_OWNER, "We picked Stripe.");
+    const bot = said(store, PROJECT_BOT, "Tidepool uses Stripe for payments.");
+    const model = script([fact(bot, "Tidepool uses Stripe for payments", "Tidepool uses Stripe for payments.", { scope: "personal" })]);
+    await extractEpisodes({ db: hdb.db, store, call: model.call }, { episodeIds: [owner, bot] });
+    expect(filed(hdb)).toEqual([expect.objectContaining({ scope: "project:tidepool" })]);
+  });
+
+  it("outside a project the answer's scope changes nothing, and the prompt names no project", async () => {
+    const { hdb, store } = setup();
+    const line = episode(store, OWNER, "My accountant is Sam Okafor");
+    const model = script([accountantFact(line, "My accountant is Sam Okafor", { scope: "work_prefs" })]);
+    await extractEpisodes({ db: hdb.db, store, call: model.call }, { episodeIds: [line] });
+    expect(filed(hdb)).toEqual([expect.objectContaining({ scope: "personal:owner" })]);
+    expect(model.prompts[0]).not.toContain("These episodes come from a conversation in the project");
+  });
+});

@@ -13,7 +13,7 @@ import type { RequestAuth } from "../request-auth.ts";
 import { dispatchRoutes } from "../routes/table.ts";
 import { createChatWorktreeRoutes } from "../routes/workspaces-chat.ts";
 import { mainGit, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
-import { chatBranch, chatWorktreeState, componentAt, ensureChatWorktree, type ChatWorktreeTask } from "./chat-worktree.ts";
+import { chatBranch, chatWorktreeState, componentAt, conversationProject, ensureChatWorktree, type ChatWorktreeTask } from "./chat-worktree.ts";
 import { createWorktreeTurns } from "./turn-checkpoints.ts";
 import { writeFileSync } from "node:fs";
 
@@ -45,6 +45,21 @@ describe("a chat's own worktree (ui-plan 8.2 Q2)", () => {
     expect(await turns.restore(made!.workspace.id, kept, "README.md")).toEqual({ status: "restored" });
     // Asked again before its folder is pinned, the same worktree is used.
     expect((await ensureChatWorktree(fixture, fixture.repo, "thread-abc", { workspaceId: made!.workspace.id }))?.workspace.id).toBe(made!.workspace.id);
+  });
+
+  it("names the project a conversation is in, for its memory (memory eval fix M1)", async () => {
+    const fixture = await workspaceFixture(opened, { setup: null });
+    const elsewhere = temp("omb-not-a-project-");
+    // Before its first turn: the bot's folder decides.
+    expect(conversationProject(fixture, fixture.repo, undefined)).toBe(fixture.projectId);
+    expect(conversationProject(fixture, fixture.repo, {})).toBe(fixture.projectId);
+    expect(conversationProject(fixture, elsewhere, {})).toBeNull();
+    expect(conversationProject(fixture, undefined, {})).toBeNull();
+    // Once run: the folder the chat is pinned to, or its own worktree's project.
+    expect(conversationProject(fixture, fixture.repo, { cwd: elsewhere })).toBeNull();
+    expect(conversationProject(fixture, elsewhere, { cwd: fixture.repo })).toBe(fixture.projectId);
+    const made = await ensureChatWorktree(fixture, fixture.repo, "thread-mem", {});
+    expect(conversationProject(fixture, fixture.repo, { cwd: made!.path, workspaceId: made!.workspace.id })).toBe(fixture.projectId);
   });
 
   it("is not made when the owner turned it off, once the chat has run, or outside a registered project", async () => {

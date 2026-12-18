@@ -42,6 +42,16 @@ export function componentAt(projects: Pick<ProjectStore, "list">, folder: string
   return null;
 }
 
+/** The project a 1:1 conversation is in (memory eval fix M1): the project
+ * of the chat's own worktree, else the registered component at the chat's
+ * pinned folder, or at its bot's folder before the chat has run. Null when
+ * it is in none: its memory is then the owner's personal memory. */
+export function conversationProject(deps: Pick<ChatWorktreeDeps, "projects" | "workspaces">, botFolder: string | null | undefined, task: ChatWorktreeTask | undefined): string | null {
+  const workspace = task?.workspaceId ? deps.workspaces.get(task.workspaceId) : null;
+  if (workspace) return workspace.projectId;
+  return componentAt(deps.projects, task && task.cwd !== undefined ? task.cwd : botFolder)?.projectId ?? null;
+}
+
 /** The branch a chat's worktree starts: one per chat, never a slice's. */
 export const chatBranch = (threadId: string) => `hattera/chat-${threadId.replace(/[^\w-]/g, "").slice(0, 24)}`;
 
