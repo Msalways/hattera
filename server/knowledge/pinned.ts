@@ -6,8 +6,9 @@
 // budget, and stored with the session (migration 0054). Every later turn of
 // that session sends the same bytes, whatever is written meanwhile (K-4):
 // nothing retrieved enters a running session's prefix. A pinned fact that
-// appears or stops being current mid-session reaches the session as one
-// `memory_changed: ...` line in front of the person's next message, and
+// appears or leaves the session's view mid-session reaches the session as
+// one `memory_changed: ...` line in front of the person's next message (which
+// says why: replaced, withdrawn, or only no longer visible to the bot), and
 // takes full effect at the next session. The change counts as reported only
 // once the turn carrying the line was sent (announce); a turn that failed
 // before that leaves it owed to the next one. A health or safety fact is
@@ -26,7 +27,7 @@ import { inTransaction } from "../routing/transaction.ts";
 import { TEAM_MEMORY_PROMPT, type PromptPart } from "../system-prompt.ts";
 import { isOwnerOnly, roleScopes } from "./audience.ts";
 import { entityRef, estimateTokens, renderFact } from "./pack.ts";
-import { pinnedFacts, type PinnedFact, type RetrievalRun } from "./retrieve.ts";
+import { goneReasons, pinnedFacts, type GoneFact, type GoneReason, type PinnedFact, type RetrievalRun } from "./retrieve.ts";
 
 /** Memory index budgets in tokens, by role and audience kind: `owner` when
  * the audience is exactly the owner, `peer` otherwise. Roles not listed (the
@@ -159,6 +160,17 @@ export function renderCore(facts: readonly PinnedFact[], budget: number): { line
   return { lines, served, tokens: estimateTokens(lines.join("\n")), cut };
 }
 
+/** How the change line and `knowledge_get pinned` name each reason. */
+export const GONE_LABELS: Readonly<Record<GoneReason, { one: string; many: string; list: string }>> = {
+  superseded: { one: "replaced by a newer fact", many: "replaced by newer facts", list: "replaced by a newer fact" },
+  withdrawn: { one: "retracted, ended or deleted", many: "retracted, ended or deleted", list: "retracted, ended or deleted" },
+  hidden: {
+    one: "no longer visible to this bot", many: "no longer visible to this bot",
+    list: "no longer visible to this bot (its memory access changed; not outdated or false)",
+  },
+};
+const GONE_ORDER: readonly GoneReason[] = ["superseded", "withdrawn", "hidden"];
+
 /** The facts a session's index showed: the first ones it considered, as
  * renderCore keeps a prefix (the same for a core frozen before M9). */
 const indexed = (row: { snapshot_json: string; cut_count: number }) => {
@@ -184,8 +196,8 @@ export interface PinnedMemory {
   announce(change: PinnedChange): void;
   /** The pinned facts as they are now, for `knowledge_get pinned` (K-13):
    * every current one, which of them are new since the session froze its
-   * core, and the frozen ones that are no longer current. */
-  pinnedNow(sessionId: string): { facts: PinnedFact[]; added: Set<number>; gone: number[] } | null;
+   * core, and the frozen ones that left its view, each with its reason. */
+  pinnedNow(sessionId: string): { facts: PinnedFact[]; added: Set<number>; gone: GoneFact[] } | null;
 }
 
 export interface PinnedChange {
@@ -256,16 +268,21 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
     pinnedNow(sessionId) {
       const row = db.prepare("SELECT * FROM knowledge_session WHERE id = ?").get(sessionId) as SessionRow | undefined;
       if (!row) return null;
-      const facts = row.budget_tokens === 0 ? [] : candidates(runOf(row.id, row.role_id, JSON.parse(row.audience_json) as string[], row.project, row.bot_id, now()));
+      const at = now();
+      const facts = row.budget_tokens === 0 ? [] : candidates(runOf(row.id, row.role_id, JSON.parse(row.audience_json) as string[], row.project, row.bot_id, at));
       const visible = new Set(facts.map((entry) => entry.fact.id));
       const snapshot = new Set(JSON.parse(row.snapshot_json) as number[]);
-      return { facts, added: new Set(facts.filter((entry) => !snapshot.has(entry.fact.id)).map((entry) => entry.fact.id)), gone: indexed(row).filter((id) => !visible.has(id)) };
+      return {
+        facts, added: new Set(facts.filter((entry) => !snapshot.has(entry.fact.id)).map((entry) => entry.fact.id)),
+        gone: goneReasons(db, indexed(row).filter((id) => !visible.has(id)), at),
+      };
     },
 
     pendingChange(sessionId) {
       const row = db.prepare("SELECT * FROM knowledge_session WHERE id = ?").get(sessionId) as SessionRow | undefined;
       if (!row || row.budget_tokens === 0) return null;
-      const run = runOf(row.id, row.role_id, JSON.parse(row.audience_json) as string[], row.project, row.bot_id, now());
+      const at = now();
+      const run = runOf(row.id, row.role_id, JSON.parse(row.audience_json) as string[], row.project, row.bot_id, at);
       const facts = candidates(run);
       const visible = new Set(facts.map((entry) => entry.fact.id));
       const snapshot = new Set(JSON.parse(row.snapshot_json) as number[]);
@@ -285,9 +302,23 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
         named.push({ factId: entry.fact.id, shortId: next });
         namedLines.push(renderFact(entry.fact, `f${next}`));
       }
+      // A fact that only left this bot's view (its access changed) is not
+      // a change in the fact: said so plainly, so the bot never reports a
+      // true fact as outdated or false.
+      const reasons = goneReasons(db, gone, at);
+      const counted = (reason: GoneReason) => reasons.filter((entry) => entry.reason === reason).length;
       const total = added.length + gone.length;
-      const parts = [added.length ? `${added.length} new` : "", gone.length ? `${gone.length} no longer current` : ""].filter(Boolean).join(", ");
-      const line = `memory_changed: ${total} pinned ${total === 1 ? "fact" : "facts"} (${parts}) since this session started; call knowledge_get pinned to see them.`;
+      const parts = [
+        added.length ? `${added.length} new` : "",
+        ...GONE_ORDER.map((reason) => {
+          const count = counted(reason);
+          return count ? `${count} ${count === 1 ? GONE_LABELS[reason].one : GONE_LABELS[reason].many}` : "";
+        }),
+      ].filter(Boolean).join(", ");
+      const hidden = counted("hidden");
+      const hiddenNote = hidden === 0 ? "" : ` ${hidden === 1 ? "The fact no longer visible was" : `The ${hidden} facts no longer visible were`} not changed:`
+        + " the owner changed what this bot's memory may read. Do not treat them as outdated or false; just do not use them here.";
+      const line = `memory_changed: ${total} pinned ${total === 1 ? "fact" : "facts"} (${parts}) since this session started; call knowledge_get pinned to see what is pinned now.${hiddenNote}`;
       return {
         sessionId: row.id, line: namedLines.length ? `${line} Health and safety, in full: ${namedLines.join(" ")}` : line,
         changed: [...added.map((entry) => entry.fact.id), ...gone], named,
