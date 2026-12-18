@@ -30,12 +30,21 @@ import { entityRef, estimateTokens, renderFact } from "./pack.ts";
 import { goneReasons, pinnedFacts, type GoneFact, type GoneReason, type PinnedFact, type RetrievalRun } from "./retrieve.ts";
 
 /** Memory index budgets in tokens, by role and audience kind: `owner` when
- * the audience is exactly the owner, `peer` otherwise. Roles not listed (the
- * dev roles) pin nothing. M9: the index holds values, not whole facts, so it
- * needs about a third of the old pinned core's 1,200 and 1,000 tokens. */
+ * the audience is exactly the owner, `peer` otherwise. Roles not listed pin
+ * nothing. M9: the index holds values, not whole facts, so it needs about a
+ * third of the old pinned core's 1,200 and 1,000 tokens. Coding roles pin
+ * only the owner's work preferences (0078), in a small index for the owner
+ * alone. */
+const CODING_INDEX = { owner: 150, peer: 0 };
 export const PINNED_BUDGETS: Readonly<Record<string, { owner: number; peer: number }>> = {
   lead: { owner: 500, peer: 150 },
   general: { owner: 400, peer: 0 },
+  worker: CODING_INDEX,
+  planner: CODING_INDEX,
+  builder: CODING_INDEX,
+  designer: CODING_INDEX,
+  verifier: CODING_INDEX,
+  mechanical: CODING_INDEX,
 };
 
 export function pinnedBudget(role: string, audience: readonly string[]): number {
