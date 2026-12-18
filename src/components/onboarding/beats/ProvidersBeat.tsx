@@ -4,6 +4,12 @@
 // the least left to do, the rest behind "See all providers"; Continue opens
 // once one is ready, and "Skip for now" moves on without one.
 //
+// With model routing on, "You are ready" also carries the model pool's
+// first-run step (PoolFirstRun): the pool starts empty and only the owner
+// admits models, so no chat could start until they did. One step per
+// provider, at the tiers the listed prices suggest; once anything is in the
+// pool it says how many models the bots can use.
+//
 // Every name, mark and order comes from GET /api/instances (the server's
 // catalog of providers on this computer); nothing here names a provider.
 // The "quickest" order is read from each provider's own setup data
@@ -21,6 +27,11 @@ import { instanceRoutes } from "../../../../shared/api/instances";
 import { OrganisationRow } from "./OrganisationRow";
 import { BeatBody, BeatTitle, PrimaryButton, QuietButton, type BeatProps } from "./shared";
 import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
+import { PoolFirstRun } from "@/components/PoolFirstRun";
+import { routingSpineRunning } from "@/lib/feature-flags";
+import { useRoutingPool } from "@/state/routing-reads";
+import { routingRoutes } from "../../../../shared/api/routing";
+import type { PoolPatch } from "../../../../shared/routing";
 
 /** What a ready row says under its name: how it is connected. */
 function readyDetail(instance: InstanceInfo): string {
@@ -67,6 +78,47 @@ function ReadyPill() {
   );
 }
 
+/** The pool's first-run step on this screen, or how many models the pool
+ * holds once the owner admitted some. */
+function PoolStep({ instances }: { instances: InstanceInfo[] }) {
+  const poolRead = useRoutingPool();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  // A provider may still be listing its models when this opens: read the
+  // pool again (the server syncs it) when a ready provider's list changes.
+  const listed = instances.map((instance) => `${instance.instanceId}:${instance.models.options.length}`).join(",");
+  const seen = useRef(listed);
+  const { refetch } = poolRead;
+  useEffect(() => {
+    if (seen.current === listed) return;
+    seen.current = listed;
+    void refetch();
+  }, [listed, refetch]);
+  const pool = poolRead.data;
+  if (!pool) return null;
+  const engineName = (instanceId: string) => instances.find((instance) => instance.instanceId === instanceId)?.displayName ?? instanceId;
+  const admit = async (admitAll: NonNullable<PoolPatch["admitAll"]>) => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      poolRead.set(await request(routingRoutes.patchPool, { body: { admitAll } }));
+    } catch (cause) {
+      setError(cause instanceof Error && cause.message ? cause.message : t("settings.routing.saveError"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const inPool = pool.entries.filter((entry) => entry.status === "in_pool").length;
+  return (
+    <div className="mt-4">
+      {error && <p role="alert" className="mb-2 text-[12px] text-danger">{error}</p>}
+      <PoolFirstRun pool={pool} busy={busy} engineName={engineName} onAdmit={(admitAll) => void admit(admitAll)} />
+      {inPool > 0 && <p data-pool-ready className="text-[12.5px] text-ink-secondary">{t("onboarding.providers.poolReady", { count: inPool })}</p>}
+    </div>
+  );
+}
+
 export function ProvidersBeat({
   onNext,
   onSkip,
@@ -80,7 +132,7 @@ export function ProvidersBeat({
   /** The organisation row's Settings link; the flow resumes here. */
   onOpenOrganisation?: () => void;
 }) {
-  const state = useAppSelector((store) => ({ instances: store.instances }), shallowEqual);
+  const state = useAppSelector((store) => ({ instances: store.instances, config: store.config }), shallowEqual);
   const { dispatch } = useStoreActions();
   const organisation = organisationSignIn(window.ogb, { hosted });
   const [loaded, setLoaded] = useState(false);
@@ -165,6 +217,7 @@ export function ProvidersBeat({
           </button>{" "}
           {t("onboarding.providers.addMoreWhen")}
         </p>
+        {routingSpineRunning(state.config) && <PoolStep instances={instances} />}
         <PrimaryButton onClick={onNext} className="mt-4">{t("onboarding.continue")}</PrimaryButton>
       </div>
     );

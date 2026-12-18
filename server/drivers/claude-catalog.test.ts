@@ -6,7 +6,9 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { DATA_DIR } from "../config.ts";
 import { readStartupModelCache, startupModelCachePath, writeStartupModelCache } from "../startup-model-catalog.ts";
-import { ClaudeDriver, readClaudeModelCatalog, STATIC_CLAUDE_MODELS } from "./claude.ts";
+import { claudeServingVendor, ClaudeDriver, readClaudeModelCatalog, STATIC_CLAUDE_MODELS } from "./claude.ts";
+import { ANTHROPIC_API_ORIGIN } from "./claude-models.ts";
+import { catalogPriceLookup, type ModelCatalog as ModelsDevCatalog } from "../model-catalog/catalog.ts";
 
 /** Never the CLI installed on this machine: creating an instance asks its CLI
  * for the models it lists. */
@@ -152,6 +154,11 @@ describe("readClaudeModelCatalog", () => {
     [{ CLAUDE_CODE_USE_BEDROCK: "0" }, "anthropic"],
     [{ CLAUDE_CODE_USE_FOUNDRY: "1" }, undefined],
     [{ ANTHROPIC_BASE_URL: "https://gateway.example.test" }, undefined],
+    // Anthropic's own default endpoint, set explicitly, is still Anthropic.
+    [{ ANTHROPIC_BASE_URL: ANTHROPIC_API_ORIGIN }, "anthropic"],
+    [{ ANTHROPIC_BASE_URL: `${ANTHROPIC_API_ORIGIN}/` }, "anthropic"],
+    [{ ANTHROPIC_BASE_URL: `${ANTHROPIC_API_ORIGIN}/gateway` }, undefined],
+    [{ ANTHROPIC_BASE_URL: ANTHROPIC_API_ORIGIN, CLAUDE_CODE_USE_BEDROCK: "1" }, undefined],
   ] as const)("reports the official rows' vendor from Claude Code's settings env %j", (settingsEnv, vendor) => {
     const home = mkdtempSync(join(tmpdir(), "omb-claude-vendor-"));
     scratchDirs.push(home);
@@ -159,6 +166,34 @@ describe("readClaudeModelCatalog", () => {
     writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ env: settingsEnv }));
     const vendors = new Set(readClaudeModelCatalog({ HOME: home }).options.map((option) => option.vendor));
     expect([...vendors]).toEqual([vendor]);
+  });
+
+  it("prices a listed row by the concrete id Claude Code says it resolves to, from models.dev under the serving vendor", () => {
+    const home = mkdtempSync(join(tmpdir(), "omb-claude-price-"));
+    scratchDirs.push(home);
+    const catalog = { origin: "cache", updatedAt: "2026-01-01T00:00:00Z", providers: {
+      anthropic: { id: "anthropic", name: "Anthropic", env: [], models: { "fixture-big-2": { id: "fixture-big-2", name: "Big 2", cost: { input: 5, output: 25 } } } },
+    } } as unknown as ModelsDevCatalog;
+    const prices = catalogPriceLookup({ get: () => catalog });
+    const listed = { options: [
+      { id: "default", label: "Default", resolvedModel: "fixture-big-2" },
+      { id: "big", label: "Big", resolvedModel: "fixture-big-2" },
+      // Claude Code gave no concrete id: the price stays unknown, whatever the alias says.
+      { id: "fixture-big-2", label: "Big 2 by name" },
+      { id: "other", label: "Other", resolvedModel: "fixture-unlisted" },
+    ] };
+    const asOf = Date.parse("2026-01-01T00:00:00Z");
+    const price = { basis: "metered", usdPerMTok: { input: 5, output: 25 }, source: "provider-listed", asOf };
+    expect(readClaudeModelCatalog({ HOME: home }, listed, prices).options).toEqual([
+      { id: "default", label: "Default", vendor: "anthropic", price },
+      { id: "big", label: "Big", vendor: "anthropic", price },
+      { id: "fixture-big-2", label: "Big 2 by name", vendor: "anthropic" },
+      { id: "other", label: "Other", vendor: "anthropic" },
+    ]);
+    // An unknown serving vendor prices nothing: a gateway's prices are its own.
+    expect(readClaudeModelCatalog({ HOME: home, ANTHROPIC_BASE_URL: "https://gateway.example.test" }, listed, prices).options.filter((option) => option.price)).toEqual([]);
+    // The shipped fallback list carries no engine-given ids, so no price.
+    expect(readClaudeModelCatalog({ HOME: home }, null, prices).options.filter((option) => option.price)).toEqual([]);
   });
 
   it("takes the instance environment when settings.json sets nothing", () => {
@@ -190,7 +225,8 @@ describe("ClaudeDriver catalog", () => {
     try {
       await instance.startupModelRefresh;
       const haiku = instance.models.options.filter((option) => option.id === "claude-haiku-5-5");
-      expect(haiku).toEqual([{ id: "claude-haiku-5-5", label: "Claude Haiku 5.5", contextWindow: 1_000_000, ...(process.env.ANTHROPIC_BASE_URL ? {} : { vendor: "anthropic" }) }]);
+      const vendor = claudeServingVendor(process.env);
+      expect(haiku).toEqual([{ id: "claude-haiku-5-5", label: "Claude Haiku 5.5", contextWindow: 1_000_000, ...(vendor ? { vendor } : {}) }]);
       expect(instance.models.options.some((option) => option.id === "claude-haiku-4-5")).toBe(true);
       expect(instance.models.default).toBe("claude-sonnet-5");
       expect(readStartupModelCache(instanceId)?.options).toContainEqual(haiku[0]);

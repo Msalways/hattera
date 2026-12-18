@@ -14,7 +14,7 @@ import { ensureDirs } from "../config.ts";
 import type { ProviderInstance } from "../contracts.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
-import { ClaudeDriver, claudeModelArgs, STATIC_CLAUDE_MODELS, type ClaudeConfig } from "./claude.ts";
+import { ClaudeDriver, claudeModelArgs, setClaudeListedPrices, STATIC_CLAUDE_MODELS, type ClaudeConfig } from "./claude.ts";
 import { listAnthropicApiModels, parseClaudeInitializeModels } from "./claude-models.ts";
 import { startupModelCachePath } from "../startup-model-catalog.ts";
 
@@ -44,6 +44,27 @@ describe("parseClaudeInitializeModels", () => {
     ]);
   });
 
+  it("keeps the concrete id Claude Code says an alias resolves to, as given, and nothing it did not give", () => {
+    // `resolvedModel` is the CLI's own field ("Canonical wire model id this
+    // row's value resolves to"): the only source of a concrete id for an
+    // alias. Never read from the alias text.
+    expect(parseClaudeInitializeModels({
+      models: [
+        { value: "default", resolvedModel: "fixture-big-2", displayName: "Default (recommended)" },
+        { value: "big", resolvedModel: "fixture-big-2", displayName: "Big" },
+        { value: "small", displayName: "Small" },
+        { value: "odd", resolvedModel: "has space", displayName: "Odd" },
+        { value: "none", resolvedModel: 7, displayName: "None" },
+      ],
+    })).toEqual([
+      { id: "default", label: "Default (recommended)", listedAs: "Default (recommended)", resolvedModel: "fixture-big-2" },
+      { id: "big", label: "Big", listedAs: "Big", resolvedModel: "fixture-big-2" },
+      { id: "small", label: "Small", listedAs: "Small" },
+      { id: "odd", label: "Odd", listedAs: "Odd" },
+      { id: "none", label: "None", listedAs: "None" },
+    ]);
+  });
+
   it("lists nothing when the answer has no model list", () => {
     expect(parseClaudeInitializeModels({ commands: [] })).toEqual([]);
     expect(parseClaudeInitializeModels(null)).toEqual([]);
@@ -61,10 +82,12 @@ describe("listAnthropicApiModels", () => {
       seen.push({ url: String(url), headers: init.headers as Record<string, string> });
       return new Response(JSON.stringify(pages[seen.length - 1]), { status: 200 });
     }) as unknown as typeof fetch;
+    // The Models API lists the concrete ids the key calls: each is its own
+    // resolved id.
     expect(await listAnthropicApiModels({ apiKey: "test-key", baseUrl: "http://127.0.0.1:9/", fetch: fetchStub })).toEqual([
-      { id: "fixture-new", label: "Fixture New", listedAs: "Fixture New", contextWindow: 500_000 },
-      { id: "fixture-mid", label: "fixture-mid" },
-      { id: "fixture-old", label: "Fixture Old", listedAs: "Fixture Old" },
+      { id: "fixture-new", label: "Fixture New", listedAs: "Fixture New", contextWindow: 500_000, resolvedModel: "fixture-new" },
+      { id: "fixture-mid", label: "fixture-mid", resolvedModel: "fixture-mid" },
+      { id: "fixture-old", label: "Fixture Old", listedAs: "Fixture Old", resolvedModel: "fixture-old" },
     ]);
     expect(seen.map((call) => call.url)).toEqual([
       "http://127.0.0.1:9/v1/models?limit=1000",
@@ -198,6 +221,36 @@ describe("ClaudeDriver model list (fake CLI)", () => {
     await instance!.refreshModels!();
     expect(instance!.models.options.find((option) => option.id === "fam-alpha")).toMatchObject({ label: "Alpha 9.2", listedAs: "Alpha 9.2" });
     expect(instance!.models.options.find((option) => option.id === "fixture-alpha-9-1")).toMatchObject({ listedAs: "Alpha 9.1" });
+  });
+
+  it.skipIf(process.platform === "win32")("prices each listed row by the concrete id Claude Code resolves it to, and again after the price list is refreshed", async () => {
+    // Re-listed after a models.dev refresh (metadata.readsModelCatalog), so
+    // the pool sees the new price without starting the CLI again.
+    expect(ClaudeDriver.metadata.readsModelCatalog).toBe(true);
+    let cost = { input: 3, output: 15 };
+    setClaudeListedPrices((vendor, model) => (vendor === "anthropic" && model === "fixture-big-2"
+      ? { basis: "metered", usdPerMTok: cost, source: "provider-listed", asOf: 1 } : undefined));
+    try {
+      const wrapper = join(scratch, "claude");
+      install(wrapper, { FAKE_CLAUDE_MODELS: JSON.stringify([
+        { value: "default", resolvedModel: "fixture-big-2", displayName: "Default (recommended)", description: "x" },
+        { value: "fam-small", displayName: "Small", description: "x" },
+      ]) });
+      await create({ ANTHROPIC_BASE_URL: "" }, { cli: wrapper });
+      expect(instance!.models.options.map(({ id, price }) => ({ id, price }))).toEqual([
+        { id: "default", price: { basis: "metered", usdPerMTok: { input: 3, output: 15 }, source: "provider-listed", asOf: 1 } },
+        // No concrete id from Claude Code: unknown, never guessed from the alias.
+        { id: "fam-small", price: undefined },
+      ]);
+      // The concrete id is not a catalog field of its own.
+      expect(instance!.models.options[0]).not.toHaveProperty("resolvedModel");
+      cost = { input: 4, output: 20 };
+      await instance!.refreshModels!();
+      expect(listings()).toBe(1);
+      expect(instance!.models.options[0]!.price).toMatchObject({ usdPerMTok: { input: 4, output: 20 } });
+    } finally {
+      setClaudeListedPrices(null);
+    }
   });
 
   it("runs a bracketed id as the one --model argument Claude Code listed", async () => {

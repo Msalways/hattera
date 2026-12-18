@@ -58,6 +58,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "../atomic.ts";
 import { OPENAI_COMPATIBLE_NPM, PROVIDER_PRESETS, type ProviderPreset } from "./presets.ts";
+import type { ModelPrice } from "../../shared/routing.ts";
 import {
   MODEL_CATALOG_SCHEMA,
   catalogStats,
@@ -440,6 +441,39 @@ export function catalogEntries(catalog: ModelCatalog, presets: readonly Provider
     (a.recommended ?? Infinity) - (b.recommended ?? Infinity) ||
     a.label.localeCompare(b.label, "en", { sensitivity: "base" }) ||
     a.id.localeCompare(b.id));
+}
+
+const listedCost = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+
+/** A model's cost in US dollars per million input and output tokens, as
+ * models.dev lists it under one provider id and the model's exact key;
+ * undefined when the catalog does not list the model, or lists no usable
+ * pair. Exact keys only: no model is ever matched by its id's text. */
+export function catalogModelCost(catalog: Pick<ModelCatalog, "providers">, vendor: string, model: string): { input: number; output: number } | undefined {
+  const provider = Object.hasOwn(catalog.providers, vendor) ? catalog.providers[vendor] : undefined;
+  const found = provider && Object.hasOwn(provider.models, model) ? provider.models[model] : undefined;
+  const input = listedCost(found?.cost?.input);
+  const output = listedCost(found?.cost?.output);
+  return input !== undefined && output !== undefined ? { input, output } : undefined;
+}
+
+/** A model's listed price (`provider-listed`, dated by the catalog's
+ * `updatedAt`, so a free price on old data expires) by provider id and exact
+ * model key: free when input and output are both 0, else metered. For
+ * drivers whose engine names the vendor and the concrete model id but no
+ * price. Read anew on every call, so a refresh is seen at once. */
+export function catalogPriceLookup(store: Pick<ModelCatalogStore, "get">): (vendor: string, model: string) => ModelPrice | undefined {
+  return (vendor, model) => {
+    const catalog = store.get();
+    const asOf = Date.parse(catalog.updatedAt);
+    if (Number.isNaN(asOf)) return undefined;
+    const cost = catalogModelCost(catalog, vendor, model);
+    if (!cost) return undefined;
+    return cost.input === 0 && cost.output === 0
+      ? { basis: "free", source: "provider-listed", asOf }
+      : { basis: "metered", usdPerMTok: cost, source: "provider-listed", asOf };
+  };
 }
 
 /** Per-model facts the router reads (S1): whether a model of a catalog

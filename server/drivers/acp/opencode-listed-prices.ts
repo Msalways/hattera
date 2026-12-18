@@ -53,7 +53,7 @@
 import { readFileSync, statSync } from "node:fs";
 
 import type { ModelPrice } from "../../../shared/routing.ts";
-import { CATALOG_MAX_BYTES, openCodeCatalogCachePath, type ModelCatalog as ModelsDevCatalog } from "../../model-catalog/catalog.ts";
+import { CATALOG_MAX_BYTES, catalogModelCost, openCodeCatalogCachePath, type ModelCatalog as ModelsDevCatalog } from "../../model-catalog/catalog.ts";
 import { processModelCatalog } from "../../model-catalog/process-catalog.ts";
 import { openCodeConfigs } from "./opencode-config.ts";
 
@@ -151,11 +151,7 @@ function fromModelsDev(env: Record<string, string | undefined>): Dated | undefin
     cost: (id) => {
       const separator = id.indexOf("/");
       if (separator <= 0) return undefined;
-      const provider = catalog.providers[id.slice(0, separator)];
-      const model = provider && Object.hasOwn(provider.models, id.slice(separator + 1)) ? provider.models[id.slice(separator + 1)] : undefined;
-      const input = price(model?.cost?.input);
-      const output = price(model?.cost?.output);
-      return input !== undefined && output !== undefined ? { input, output } : undefined;
+      return catalogModelCost(catalog, id.slice(0, separator), id.slice(separator + 1));
     },
   };
 }

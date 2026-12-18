@@ -13,8 +13,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { spineHealth } from "./spine-health.ts";
 import {
   chooseLeadTurn, chooseSessionModel, endRoomRun, noteRunTokens, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, sessionModelsOf,
-  releaseSessionModel, setSessionModel, settleDelegatedRun, spineChoosesTurn, spineOwnsThread, SpineStoreError, startRoomRun, startRoutingSpine, stopRoutingSpine, type SessionRoute,
+  releaseSessionModel, setSessionModel, settleDelegatedRun, spineChoosesTurn, spineOwnsThread, SpineStoreError, startRoomRun, startRoutingSpine, stopRoutingSpine, turnRouteRefusedTool, type SessionRoute,
 } from "./spine.ts";
+import { settingsPath, settingsSpot } from "../../shared/app-paths.ts";
+import { RouteRefusedError } from "./session-models.ts";
 import { UNKNOWN_HEADROOM } from "./router.ts";
 
 const SPINE = join(dirname(fileURLToPath(import.meta.url)), "spine.ts");
@@ -120,14 +122,38 @@ describe("spine hooks over a failing hattera.db", () => {
     expect(spineHealth().status).toBe("recovered");
   });
 
-  it("must: a thread's model that cannot be read or picked throws instead of running on the bot's default, and is recorded (A6)", () => {
+  it("an empty pool refuses the turn with the router's words and leaves the spine's health alone (A6)", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    start();
+    // The pool is empty: the router cannot pick, so nothing runs and nothing
+    // is frozen. hattera.db answered every read: this is not a store failure,
+    // so it is not wrapped as one and the health stays ok (a fresh install
+    // once read "Model routing cannot read or write its records" here).
+    expect(() => chooseSessionModel("thread-1", "bot-1", route)).toThrow(RouteRefusedError);
+    expect(() => chooseSessionModel("thread-1", "bot-1", route)).toThrow(/No pool entry can serve the general role/);
+    expect(() => planRoomTurn("thread-2", "bot-1", selection, route)).toThrow(RouteRefusedError);
+    expect(() => planRoomTurn("thread-2", "bot-1", selection, route)).not.toThrow(SpineStoreError);
+    expect(spineHealth()).toMatchObject({ status: "ok", failures: 0, failingOperations: [] });
+    // The turn's row says so plainly and links to the pool's first-run step.
+    let refused: unknown;
+    try {
+      chooseSessionModel("thread-1", "bot-1", route);
+    } catch (error) {
+      refused = error;
+    }
+    const tool = turnRouteRefusedTool("Scout", refused as RouteRefusedError);
+    expect(tool.settingsLink).toBe(settingsPath("routing", settingsSpot.poolSetup));
+    expect(tool.name).toMatch(/^error: Scout's turn did not run: no model in the model pool can serve the general role yet\./);
+    expect(tool.name).toContain("Settings, AI, Model routing");
+    expect(tool.name).not.toContain("hattera.db");
+  });
+
+  it("must: a thread's model that cannot be read throws instead of running on the bot's default, and is recorded (A6)", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const spine = start();
-    // The pool is empty: the router cannot pick, so nothing runs and nothing is frozen.
-    expect(() => chooseSessionModel("thread-1", "bot-1", route)).toThrow(/could not choose the model of thread thread-1: could not pick a model for this conversation: No pool entry can serve the general role/);
-    expect(() => planRoomTurn("thread-2", "bot-1", selection, route)).toThrow(SpineStoreError);
-    expect(spineHealth()).toMatchObject({ status: "failing", lastKind: "must", failingOperations: ["room-plan", "session-model"] });
     spine.hdb.db.exec("ALTER TABLE thread_selections RENAME TO thread_selections_hidden");
+    expect(() => chooseSessionModel("thread-1", "bot-1", route)).toThrow(SpineStoreError);
+    expect(() => planRoomTurn("thread-2", "bot-1", selection, route)).toThrow(SpineStoreError);
     expect(() => setSessionModel("thread-1", "bot-1", selection, "person")).toThrow(SpineStoreError);
     expect(() => releaseSessionModel("thread-1", "bot-1", "person")).toThrow(SpineStoreError);
     expect(sessionModelsOf("bot-1", [])).toBeNull();
