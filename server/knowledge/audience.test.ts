@@ -62,19 +62,19 @@ describe("the 3.4 scope matrix (K-09)", () => {
   const COLUMNS: Record<string, { run: RetrievalRun; sees: Cell[] }> = {
     "owner 1:1 lead": { run: run("lead", ["owner"]),
       sees: ["personal", "prefs", "prefsWidened", "ownProject", "sharedProject", "peerProject", "thisRun", "peerScope", "legacy"] },
-    "lead with a peer": { run: run("lead", ["peer:p1"]),
-      sees: ["prefsWidened", "sharedProject", "peerProject", "thisRun", "peerScope"] },
-    // Least privilege (0077): a dev role reads its project, its role and its run only.
+    // 0078: a peer reads only its own run and its own scope unless the owner grants more.
+    "lead with a peer": { run: run("lead", ["peer:p1"]), sees: ["thisRun", "peerScope"] },
+    // A dev role reads the owner's work preferences, its project, its role and its run (0077, 0078).
     "dev role on project x": { run: run("builder", ["owner"], "x"),
-      sees: ["ownProject", "sharedProject", "builderRole", "thisRun"] },
-    // A coding bot's own conversation, or a delegated run with no role (0077).
-    "worker on project x": { run: run("worker", ["owner"], "x"), sees: ["ownProject", "sharedProject", "thisRun"] },
-    "worker with a peer on project x": { run: run("worker", ["peer:p1"], "x"), sees: ["sharedProject", "thisRun"] },
+      sees: ["prefs", "prefsWidened", "ownProject", "sharedProject", "builderRole", "thisRun"] },
+    // A coding bot's own conversation, or a delegated run with no role (0077, 0078).
+    "worker on project x": { run: run("worker", ["owner"], "x"), sees: ["prefs", "prefsWidened", "ownProject", "sharedProject", "thisRun"] },
+    "worker with a peer on project x": { run: run("worker", ["peer:p1"], "x"), sees: ["thisRun"] },
     "personal role": { run: run("general", ["owner"]), sees: ["personal", "prefs", "prefsWidened", "thisRun"] },
     // M1: a conversation in project x (its bot works in x's folder) reads x's memory too, for the owner alone.
     "personal role in project x": { run: run("general", ["owner"], "x"), sees: ["personal", "prefs", "prefsWidened", "ownProject", "sharedProject", "thisRun"] },
-    "personal role in project x with a peer": { run: run("general", ["peer:p1"], "x"), sees: ["prefsWidened", "thisRun"] },
-    "peer run of a dev role": { run: run("builder", ["peer:p1"], "x"), sees: ["sharedProject", "builderRole", "thisRun"] },
+    "personal role in project x with a peer": { run: run("general", ["peer:p1"], "x"), sees: ["thisRun"] },
+    "peer run of a dev role": { run: run("builder", ["peer:p1"], "x"), sees: ["thisRun"] },
     "a role with no recipe": { run: run("knowledge", ["owner"]), sees: [] },
   };
 
@@ -109,13 +109,13 @@ describe("run audience (K-09)", () => {
 
   it("only narrows what is visible when the owner joins a peer's run", () => {
     const { hdb, store } = open();
-    const words = { peerOnly: ["peer:p1", ["peer:p1"]], shared: ["peer:p1", ["owner", "peer:p1"]], prefs: ["work_prefs:owner", ["owner", "peer:p1"]] } as const;
+    const words = { peerOnly: ["peer:p1", ["peer:p1"]], shared: ["peer:p1", ["owner", "peer:p1"]], ownRun: ["run:r-1", ["owner", "peer:p1"]] } as const;
     const ids = Object.fromEntries(Object.entries(words).map(([word, [scope, audience]]) => [word, fact(store, `yy${word}`, scope, [...audience])]));
     const visible = (audience: string[]) => Object.keys(words).filter((word) => reaches(hdb, run("lead", audience), `yy${word}`, ids[word]!));
     const alone = visible(["peer:p1"]);
     const watched = visible(["peer:p1", "owner"]);
-    expect(alone).toEqual(["peerOnly", "shared", "prefs"]);
-    expect(watched).toEqual(["shared", "prefs"]);
+    expect(alone).toEqual(["peerOnly", "shared", "ownRun"]);
+    expect(watched).toEqual(["shared", "ownRun"]);
     expect(watched.every((word) => alone.includes(word))).toBe(true);
   });
 
@@ -182,16 +182,30 @@ describe("scopes are per principal (K-09)", () => {
     const leaked = fact(store, "zzleak", "personal:owner", ["owner", "peer:p1"]);
     const scopes = roleScopes(hdb.db, run("lead", ["peer:p1"]));
     expect(scopes.searchable.some((scope) => scope.startsWith("personal:") || scope.startsWith("legacy:"))).toBe(false);
-    expect(scopes.pinned).toEqual(["work_prefs:owner"]);
+    expect(scopes.pinned).toEqual([]);
     expect(reaches(hdb, run("lead", ["peer:p1"]), "zzleak", leaked)).toBe(false);
   });
 
   it("pins what the matrix pins", () => {
     const { hdb } = open();
     expect(roleScopes(hdb.db, run("lead", ["owner"])).pinned).toEqual(["personal:owner", "work_prefs:owner"]);
-    expect(roleScopes(hdb.db, run("builder", ["owner"], "x")).pinned).toEqual([]);
-    // least privilege (0077): no work preferences unless the owner grants them
-    expect(roleScopes(hdb.db, run("builder", ["owner"], "x")).searchable).toEqual(["project:x", "role:builder", "run:r-1"]);
-    expect(roleScopes(hdb.db, run("builder", ["owner"])).searchable).toEqual(["role:builder", "run:r-1"]);
+    // 0078: coding bots read the owner's work preferences by default, pinned in a small index.
+    expect(roleScopes(hdb.db, run("builder", ["owner"], "x")).pinned).toEqual(["work_prefs:owner"]);
+    expect(roleScopes(hdb.db, run("builder", ["owner"], "x")).searchable).toEqual(["project:x", "role:builder", "run:r-1", "work_prefs:owner"]);
+    expect(roleScopes(hdb.db, run("builder", ["owner"])).searchable).toEqual(["role:builder", "run:r-1", "work_prefs:owner"]);
+    expect(roleScopes(hdb.db, run("worker", ["owner"], "x")).pinned).toEqual(["work_prefs:owner"]);
+  });
+
+  it("gives a peer audience only its own run and its own scope by default, in every seeded role (0078)", () => {
+    const { hdb } = open();
+    const seeded = hdb.db.prepare("SELECT DISTINCT role_id FROM role_knowledge_scopes WHERE source = 'seed'").all() as { role_id: string }[];
+    expect(seeded.map((row) => row.role_id).sort()).toEqual(["builder", "designer", "general", "lead", "mechanical", "planner", "verifier", "worker"]);
+    const peerRows = hdb.db.prepare("SELECT DISTINCT scope_pattern FROM role_knowledge_scopes WHERE audience = 'peer' AND source = 'seed'").all() as { scope_pattern: string }[];
+    expect(peerRows.map((row) => row.scope_pattern).sort()).toEqual(["peer:{peer}", "run:{run}"]);
+    for (const { role_id: role } of seeded) {
+      const scopes = roleScopes(hdb.db, run(role, ["peer:p1"], "x"));
+      expect(scopes.searchable.every((scope) => scope === "run:r-1" || scope === "peer:p1")).toBe(true);
+      expect(scopes.pinned).toEqual([]);
+    }
   });
 });

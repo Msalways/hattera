@@ -147,12 +147,19 @@ describe("pinned core (K-11)", () => {
     expect(hdb.db.prepare("SELECT count(*) AS n FROM session_served WHERE moment = 'delta'").get()).toEqual({ n: 1 });
   });
 
-  it("gives a peer's lead no personal pin, only work preferences shared with the peer", () => {
-    const { pinned, fact } = open();
+  it("gives a peer's lead no pin by default, and with the owner's grant only work preferences shared with the peer", () => {
+    const { hdb, pinned, fact } = open();
     fact("The owner's home address is 1 Canary Lane.", { audience: ["owner", "peer:p1"] });
     fact("The owner reviews pull requests in the morning.", { scope: "work_prefs:owner", audience: ["owner", "peer:p1"] });
     fact("The owner prefers tabs.", { scope: "work_prefs:owner", audience: ["owner"] });
 
+    // 0078: a peer reads nothing of the owner's unless the owner grants it.
+    const bare = pinned.sessionCore({ key: "bot-1/peer-thread/bare", botId: "bot-1", fresh: false, role: "lead", audience: ["peer:p1"] });
+    expect(bare.text).toBe("");
+    setBotMemoryAccess(hdb.db, { botId: "bot-1", role: "lead", grants: [
+      { audience: "owner", scope: "personal:owner", mode: "pinned", sensitive: false },
+      { audience: "peer", scope: "work_prefs:owner", mode: "pinned", sensitive: false },
+    ], actor: "owner", at: NOW });
     for (const audience of [["peer:p1"], ["owner", "peer:p1"]]) {
       const core = pinned.sessionCore({ key: `bot-1/peer-thread/${audience.length}`, botId: "bot-1", fresh: false, role: "lead", audience });
       expect(core.text).not.toContain("Canary");
@@ -162,12 +169,29 @@ describe("pinned core (K-11)", () => {
     }
   });
 
-  it("pins nothing for a dev role", () => {
+  it("pins only the owner's work preferences for a dev role, in a small index", () => {
     const { pinned, fact } = open();
     fact("The owner prefers short answers.", { scope: "work_prefs:owner" });
+    fact("The owner lives in Lisbon.");
     const core = pinned.sessionCore({ key: "builder/thread/engine", botId: "builder", fresh: false, role: "builder", audience: ["owner"] });
-    expect(core).toMatchObject({ text: "", tokens: 0, budget: 0, served: 0 });
-    expect(pinnedBudget("builder", ["owner"])).toBe(0);
+    expect(core.text).toContain("The owner prefers short answers.");
+    expect(core.text).not.toContain("Lisbon");
+    expect(pinnedBudget("builder", ["owner"])).toBe(150);
+    expect(pinnedBudget("builder", ["peer:p1"])).toBe(0);
+  });
+
+  it("lets a new coding bot in a project read a work preference such as 'use pnpm' with no grant (owner decision, 0078)", () => {
+    const { hdb, pinned, fact, store } = open();
+    fact("The owner wants pnpm used, never npm or yarn.", { scope: "work_prefs:owner" });
+    fact("The owner lives in Lisbon.");
+    const role = conversationRole(hdb.db, "coder", "tidepool");
+    expect(role).toBe("worker");
+    const session: PinSession = { key: "coder/thread-1/engine-1", botId: "coder", fresh: false, role, audience: ["owner"], project: "tidepool" };
+    const core = pinned.sessionCore(session);
+    expect(core.text).toContain("pnpm");
+    expect(core.text).not.toContain("Lisbon");
+    const found = createKnowledgeTools(hdb.db, store, { now: () => NOW }).search("coder", "thread-1", "which package manager, pnpm or npm?");
+    expect(found.ok && "text" in found ? found.text : "").toContain("pnpm");
   });
 
   it("respects the budget and marks the cut", () => {

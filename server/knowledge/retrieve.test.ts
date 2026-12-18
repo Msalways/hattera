@@ -38,6 +38,10 @@ function helpers(store: KnowledgeStore) {
 }
 
 const OWNER_RUN: RetrievalRun = { kind: "session", id: "s-1", role: "lead", audience: ["owner"], asOf: NOW };
+/** A peer reads nothing of the owner's by default (0078): the owner shares
+ * their projects with peers through the lead's recipe. */
+const shareProjectsWithPeers = (hdb: Hdb) => hdb.db.prepare(
+  "INSERT INTO role_knowledge_scopes (role_id, audience, scope_pattern, mode, source) VALUES ('lead', 'peer', 'project:*', 'searchable', 'owner')").run();
 const BUDGET = { maxFacts: 8, maxTokens: 1000 };
 const receipt = (hdb: Hdb, id: number) => hdb.db.prepare("SELECT * FROM retrieval_receipt WHERE id = ?").get(id) as {
   subject_kind: string; subject_id: string; moment: string; query_hash: string; lists_json: string; served_json: string; decisions_json: string; tokens: number;
@@ -103,6 +107,7 @@ describe("retrieve() on the keyword path (K-07)", () => {
     const visible = [0, 1, 2].map((index) => k.fact(subject, `Harbor deadline shared note ${index}.`, { scope: "project:harbor", audience: ["owner", "peer:p1"] }));
     hdb.db.exec("COMMIT");
     expect(store.counts().totals.facts.active).toBe(10_003);
+    shareProjectsWithPeers(hdb);
 
     const run: RetrievalRun = { kind: "run", id: "r-1", role: "lead", audience: ["owner", "peer:p1"], asOf: NOW };
     const slice = retrieve(hdb.db, run, "harbor deadline", "tool", { maxFacts: 10, maxTokens: 2000 }, { now: () => NOW });
@@ -257,6 +262,7 @@ describe("retrieve() on the keyword path (K-07)", () => {
     hdb.db.prepare("INSERT INTO memory_review (kind, payload_json, created_at) VALUES ('conflict', ?, 1)").run(JSON.stringify({ factIds: [a, b] }));
     hdb.db.prepare("INSERT INTO memory_review (kind, payload_json, created_at) VALUES ('conflict', ?, 1)").run(JSON.stringify({ factIds: [a, hidden] }));
     const peer: RetrievalRun = { kind: "run", id: "r-4", role: "lead", audience: ["owner", "peer:p1"], asOf: NOW };
+    shareProjectsWithPeers(hdb);
     const slice = retrieve(hdb.db, peer, "harbor launch", "tool", BUDGET, { now: () => NOW });
     expect(slice.lines.filter((line) => line.includes("(conflict)"))).toHaveLength(2);
     // The older of the visible pair is possibly outdated; the newer is not.
