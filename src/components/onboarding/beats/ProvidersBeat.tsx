@@ -15,7 +15,9 @@ import { InstanceProviderMark } from "@/components/ProviderIcons";
 import { brand } from "@/lib/brand";
 import { t } from "@/lib/i18n";
 import { organisationSignIn, providerChoices, setupEffort } from "@/lib/onboarding";
-import { api, type InstanceInfo } from "@/state/store";
+import type { InstanceInfo } from "@/state/store";
+import { request } from "@/lib/api";
+import { instanceRoutes } from "../../../../shared/api/instances";
 import { OrganisationRow } from "./OrganisationRow";
 import { BeatBody, BeatTitle, PrimaryButton, QuietButton, type BeatProps } from "./shared";
 import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
@@ -91,15 +93,15 @@ export function ProvidersBeat({
   const [showAll, setShowAll] = useState(false);
 
   const refresh = useCallback(async () => {
-    const request = ++latestRequest.current;
+    const asked = ++latestRequest.current;
     setFailed(false);
     try {
-      const d = await api("/api/instances", { signal: AbortSignal.timeout(10_000) });
-      if (request !== latestRequest.current) return;
+      const d = await request(instanceRoutes.list, { timeoutMs: 10_000 });
+      if (asked !== latestRequest.current) return;
       dispatch({ type: "instances", instances: d.instances ?? [] });
       setLoaded(true);
     } catch {
-      if (request === latestRequest.current) setFailed(true);
+      if (asked === latestRequest.current) setFailed(true);
     }
   }, [dispatch]);
 
