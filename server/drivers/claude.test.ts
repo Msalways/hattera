@@ -1535,6 +1535,30 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(seen.settings.claudeMdExcludes).toEqual([join(homedir(), ".claude", "CLAUDE.md")]);
   });
 
+  it("turns Claude Code's own auto memory off when Hattera's memory serves the bot, by its documented setting", async () => {
+    await create();
+    const dump = join(scratch, "engine-memory.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+
+    await instance.adapter.sendTurn({ threadId: "t-engine-memory", text: "hi", engineMemoryOff: true });
+    await recorder.until((e) => e.type === "turn.completed");
+    const off = JSON.parse(readFileSync(dump, "utf8"));
+    // Claude Code 2.1.296's settings schema: "When false, Claude will not
+    // read from or write to the auto-memory directory."
+    expect(off.settings.autoMemoryEnabled).toBe(false);
+    // The documented setting, not the undocumented environment switch.
+    expect(off.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBeUndefined();
+
+    // Hattera's memory off for the bot: the engine's own memory is left as
+    // the person set it up, and the changed setting starts a new process.
+    recorder.events.length = 0;
+    await instance.adapter.sendTurn({ threadId: "t-engine-memory", text: "again" });
+    await recorder.until((e) => e.type === "turn.completed");
+    const on = JSON.parse(readFileSync(dump, "utf8"));
+    expect(on.settings.autoMemoryEnabled).toBeUndefined();
+    expect(on.pid).not.toBe(off.pid);
+  });
+
   it("inherits the machine's configuration again when the escape hatch is set", async () => {
     const dump = join(scratch, "inherit.json");
     await create(undefined, { FAKE_CLAUDE_DUMP: dump, OMB_CLAUDE_INHERIT_USER_CONFIG: "1" });
