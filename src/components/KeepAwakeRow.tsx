@@ -4,7 +4,9 @@
 // helper on this platform) the row says it is not available here and offers
 // no switch. The server holds or releases as soon as it is changed.
 import { useState } from "react";
-import { api, useStore, type ConfigStatus } from "@/state/store";
+import { useStore } from "@/state/store";
+import { request } from "@/lib/api";
+import { configRoutes } from "../../shared/api/config";
 import { keepAwakeAvailable, keepAwakeWhileRunningOn } from "@/lib/feature-flags";
 import { t } from "@/lib/i18n";
 import { SettingRow, Switch } from "./SettingsPrimitives";
@@ -42,7 +44,7 @@ export function KeepAwakeRow() {
     setSaving(true);
     setError("");
     try {
-      const config: ConfigStatus = await api("/api/config", { method: "PATCH", body: JSON.stringify({ features: { keepAwakeWhileRunning: !on } }) });
+      const config = await request(configRoutes.patch, { body: { features: { keepAwakeWhileRunning: !on } } });
       dispatch({ type: "configStatus", config });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t("settings.keepAwake.error"));

@@ -10,8 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/lib/i18n";
 import type { InstanceInfo } from "@/state/store";
 
-const store = vi.hoisted(() => ({ api: vi.fn(), dispatch: vi.fn() }));
-vi.mock("@/state/store", async (importOriginal) => ({ ...await importOriginal<typeof import("@/state/store")>(), api: store.api }));
+const store = vi.hoisted(() => ({ request: vi.fn(), dispatch: vi.fn() }));
+vi.mock("@/lib/api", async (importOriginal) => ({ ...await importOriginal<typeof import("@/lib/api")>(), request: store.request }));
 vi.mock("@/components/Avatar", () => ({ MausAvatar: () => null }));
 vi.mock("@/components/ProviderIcons", () => ({ InstanceProviderMark: () => null }));
 vi.mock("@/components/EngineSetup", async () => {
@@ -33,7 +33,7 @@ type Callback = ReturnType<typeof vi.fn<() => void>>;
 let props: { onNext: Callback; onSkip: Callback; onOpenProviders: Callback };
 
 function mount(instances: InstanceInfo[]) {
-  store.api.mockResolvedValue({ instances });
+  store.request.mockResolvedValue({ instances });
   const value = { state: { ...initialState, instances }, dispatch: store.dispatch } as never;
   act(() => root.render(createElement(BotEditorStore, { value, children: createElement(ProvidersBeat, props) })));
 }
@@ -43,7 +43,7 @@ const rowNames = () => Array.from(host.querySelectorAll("[data-provider-row]")).
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   setLocale("en");
-  store.api.mockReset();
+  store.request.mockReset();
   store.dispatch.mockReset();
   props = { onNext: vi.fn<() => void>(), onSkip: vi.fn<() => void>(), onOpenProviders: vi.fn<() => void>() };
   host = document.createElement("div");
