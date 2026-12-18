@@ -5,8 +5,8 @@
 // - One line per fact (R5): `[f:12] 2026-11-02 personal:owner: <statement>`
 //   (a `peer:<key>` scope reads "peer:<key> (the peer's, not the owner's)"),
 //   then the marks "(unconfirmed)" for a proposed fact (A2), "(was: X until
-//   date)" for a recent change (A4) and "(conflict)" for an open conflict
-//   (A3). Enrichment terms are search material only and never appear here.
+//   date)" for a recent change (A4), "(conflict)" for an open conflict
+//   (A3) and "(possibly outdated)" for the older fact of one. Enrichment terms are search material only and never appear here.
 // - A legacy episode (K-02) is one line marked "(old note)".
 // - Round-robin across entities (HydraDB's fair round-robin, 1.6), so one
 //   well-connected entity such as the owner cannot fill the budget.
@@ -32,6 +32,8 @@ export interface PackFact {
   /** The fact this one superseded within the change window (A4). */
   was: { value: string; until: number | null } | null;
   conflict: boolean;
+  /** The older fact of an open conflict: a newer value may replace it. */
+  outdated: boolean;
   /** The subject entity after merges: the round-robin group and the
    * overflow pointer's name. */
   entity: { id: number; name: string };
@@ -89,6 +91,7 @@ export function renderFact(fact: PackFact, ref: string = factRef(fact.id)): stri
   if (fact.unconfirmed) line += " (unconfirmed)";
   if (fact.was) line += ` (was: ${oneLine(fact.was.value)}${fact.was.until === null ? "" : ` until ${isoDate(fact.was.until)}`})`;
   if (fact.conflict) line += " (conflict)";
+  if (fact.outdated) line += " (possibly outdated)";
   return line;
 }
 
