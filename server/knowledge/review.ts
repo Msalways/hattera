@@ -1,17 +1,23 @@
-// K-14: the owner's review of what knowledge proposes (KS3 option C):
-// proposed facts, entity merges and conflicts, each with the quoted words it
-// came from. Nothing proposed is pinned or served beyond the owner before
-// the owner accepts it.
+// K-14: the owner's review of what knowledge learned (KS3 option C, as the
+// owner changed it on 2026-12-18): facts not yet reviewed, entity merges and
+// conflicts, each with the quoted words it came from. A fact waits in one
+// of two ways (memory eval fix M4):
+// - in use, not yet reviewed: extraction made it active at once and left an
+//   open `accept_fact` item naming it (extract.ts); it is served like any
+//   active fact while it waits;
+// - proposed: a sensitive fact (health, personal), or a bot's kept note; it
+//   is not pinned or served beyond the owner before the owner accepts it.
 //
-// - Accept a fact: it becomes active through store.setStatus, which also
-//   applies a pending supersede (K-06): an earlier fact it replaces is closed
-//   then, not before.
+// - Accept a fact: a proposed one becomes active through store.setStatus,
+//   which also applies a pending supersede (K-06); one in use is marked
+//   reviewed (its item is accepted).
 // - Reject a fact: retracted, plus never_infer rows (predicates.ts
 //   factFingerprint, the fingerprint extraction checks) for every name its
-//   subject and object go by, so it is not proposed again.
+//   subject and object go by, so it is not learned again. A fact in use that
+//   had replaced an earlier one gives that one back (store.reopenSuperseded).
 // - Edit a fact: the owner's own wording becomes an active fact with the
-//   same sources, and supersedes the proposal; an earlier fact the proposal
-//   was to replace is replaced by the owner's fact instead.
+//   same sources, and supersedes the one reviewed; an earlier fact it was to
+//   replace is replaced by the owner's fact instead.
 // - A merge item, accepted: the entities become one node (entity.merged_into)
 //   with the one the owner picks; rejected, they stay apart. A merge is
 //   undone with store.unmergeEntity.
@@ -100,10 +106,23 @@ const SENSITIVE_FIRST = (a: ReviewFact, b: ReviewFact) => Number(a.sensitivity =
  * personal facts and peers' words, and no role's recipe reaches all of them. */
 export type ReviewViewer = "owner" | { kind: "run" | "session"; role: string; audience: readonly string[] };
 
+/** Facts waiting for review: proposed, or active with an open accept_fact
+ * item (in use, not yet reviewed). An item whose fact has since left use
+ * (superseded, retracted) no longer counts. */
+const WAITING_FACTS = `SELECT ${FACT_COLUMNS} FROM fact WHERE status = 'proposed'
+  OR (status = 'active' AND id IN (SELECT x.value FROM memory_review r, json_each(r.payload_json, '$.factIds') x WHERE r.kind = 'accept_fact' AND r.status = 'open'))`;
+
+/** The open accept_fact item that marks an active fact as not yet reviewed. */
+function unreviewedItem(db: DatabaseSync, factId: number): number | null {
+  const row = db.prepare(`SELECT r.id FROM memory_review r, json_each(r.payload_json, '$.factIds') x
+    WHERE r.kind = 'accept_fact' AND r.status = 'open' AND x.value = ? ORDER BY r.id LIMIT 1`).get(factId) as { id: number } | undefined;
+  return row ? Number(row.id) : null;
+}
+
 /** How many items wait for the owner's review (the badge and the Needs you
  * notice): a count only, no words. */
 export function reviewCount(db: DatabaseSync): number {
-  const facts = (db.prepare("SELECT count(*) AS n FROM fact WHERE status = 'proposed'").get() as { n: number }).n;
+  const facts = (db.prepare(`SELECT count(*) AS n FROM (${WAITING_FACTS})`).get() as { n: number }).n;
   const items = (db.prepare("SELECT count(*) AS n FROM memory_review WHERE status = 'open' AND kind IN ('merge_entities', 'conflict')").get() as { n: number }).n;
   return Number(facts) + Number(items);
 }
@@ -111,7 +130,7 @@ export function reviewCount(db: DatabaseSync): number {
 /** What waits for the owner. Refused to anyone but the owner in person. */
 export function reviewList(db: DatabaseSync, viewer: ReviewViewer): KnowledgeReviewResponse {
   if (viewer !== "owner") throw new KnowledgeReviewError("owner_only", "Only the owner reviews what knowledge proposes, from Settings.");
-  const proposed = (db.prepare(`SELECT ${FACT_COLUMNS} FROM fact WHERE status = 'proposed' ORDER BY scope, id`).all() as unknown as FactRow[])
+  const proposed = (db.prepare(`${WAITING_FACTS} ORDER BY scope, id`).all() as unknown as FactRow[])
     .map((row) => reviewFact(db, { ...row, id: Number(row.id), subject_entity_id: Number(row.subject_entity_id), object_entity_id: row.object_entity_id === null ? null : Number(row.object_entity_id) }));
   const byScope = new Map<string, ReviewFact[]>();
   for (const fact of proposed) byScope.set(fact.scope, [...(byScope.get(fact.scope) ?? []), fact]);
@@ -152,10 +171,13 @@ export interface KnowledgeReview {
 }
 
 export function createKnowledgeReview(db: DatabaseSync, store: KnowledgeStore): KnowledgeReview {
-  const proposedFact = (id: number) => {
+  /** A fact waiting for review, and its "not yet reviewed" item when it is
+   * already in use. */
+  const waitingFact = (id: number) => {
     const row = factRow(db, id);
-    if (row.status !== "proposed") throw new KnowledgeReviewError("invalid", `Fact ${id} is ${row.status}, not waiting for review.`);
-    return row;
+    const item = row.status === "active" ? unreviewedItem(db, id) : null;
+    if (row.status !== "proposed" && item === null) throw new KnowledgeReviewError("invalid", `Fact ${id} is ${row.status}, not waiting for review.`);
+    return { row, item };
   };
   const openItem = (id: number, kind?: "merge_entities" | "conflict") => {
     const row = db.prepare("SELECT kind, status, payload_json FROM memory_review WHERE id = ?").get(id) as { kind: string; status: string; payload_json: string } | undefined;
@@ -171,20 +193,27 @@ export function createKnowledgeReview(db: DatabaseSync, store: KnowledgeStore): 
   return {
     acceptFact(factId) {
       inTransaction(db, () => {
-        proposedFact(factId);
-        store.setStatus(factId, "active", OWNER);
+        const { item } = waitingFact(factId);
+        if (item === null) store.setStatus(factId, "active", OWNER);
+        else store.resolveReview(item, "accepted", OWNER);
       });
     },
 
     rejectFact(factId) {
-      inTransaction(db, () => reject(proposedFact(factId), "Rejected by the owner in review"));
+      inTransaction(db, () => {
+        const { row, item } = waitingFact(factId);
+        // In use before review, it may have replaced an earlier fact: that one holds again.
+        if (item !== null) store.reopenSuperseded(factId, OWNER);
+        reject(row, "Rejected by the owner in review");
+        if (item !== null) store.resolveReview(item, "rejected", OWNER);
+      });
     },
 
     editFact(factId, edit) {
       const statement = edit.statement.replace(/\s+/g, " ").trim();
       if (!statement) throw new KnowledgeReviewError("invalid", "An edited fact needs its sentence.");
       return inTransaction(db, () => {
-        const row = proposedFact(factId);
+        const { row, item } = waitingFact(factId);
         const audience = (db.prepare("SELECT principal FROM fact_audience WHERE fact_id = ? ORDER BY principal").all(factId) as { principal: string }[]).map((entry) => entry.principal);
         const sources = (db.prepare("SELECT episode_id, quoted_span, span_start, span_end FROM fact_source WHERE fact_id = ? ORDER BY episode_id, span_start").all(factId) as
           { episode_id: number; quoted_span: string; span_start: number; span_end: number }[])
@@ -199,6 +228,11 @@ export function createKnowledgeReview(db: DatabaseSync, store: KnowledgeStore): 
         // What the proposal was to replace, the owner's fact replaces.
         const pending = db.prepare("SELECT id FROM fact WHERE superseded_by = ? AND status = 'active' AND valid_to IS NULL ORDER BY id").all(factId) as { id: number }[];
         for (const { id } of pending) store.supersede(Number(id), owned, OWNER);
+        // What the fact in use already replaced, the owner's fact replaces now.
+        if (item !== null) {
+          for (const id of store.reopenSuperseded(factId, OWNER)) store.supersede(id, owned, OWNER);
+          store.resolveReview(item, "accepted", OWNER, { editedInto: owned });
+        }
         store.setStatus(factId, "superseded", OWNER, { supersededBy: owned });
         return owned;
       });

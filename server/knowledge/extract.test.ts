@@ -56,7 +56,7 @@ const accountantFact = (episodeId: number, quote = "My accountant is Sam Okafor"
 const facts = (hdb: Hdb) => hdb.db.prepare("SELECT id, predicate, statement, status, trust, valid_from, object_literal FROM fact ORDER BY id").all();
 
 describe("extraction (K-05)", () => {
-  it("one call per job: a proposed fact with its quoted span and cleaned enrichment terms, found by keyword search", async () => {
+  it("one call per job: a fact in use, not yet reviewed, with its quoted span and cleaned enrichment terms, found by keyword search", async () => {
     const { hdb, store } = setup();
     const said = episode(store, OWNER, "My accountant is Sam Okafor. He does my returns every April.");
     episode(store, BOT, "Noted, Sam Okafor handles your taxes.");
@@ -64,7 +64,9 @@ describe("extraction (K-05)", () => {
     const result = await extractEpisodes({ db: hdb.db, store, call: model.call }, { episodeIds: [said, said + 1] });
     expect(model.prompts).toHaveLength(1);
     expect(result).toMatchObject({ replayed: false, report: { accepted: 1, rejected: { invalid: 0, quote: 0, predicate: 0, never_infer: 0, trust: 0, duplicate: 0, never_save: 0 } } });
-    expect(facts(hdb)).toEqual([expect.objectContaining({ predicate: "accountant_of", statement: "Sam Okafor is the owner's accountant.", status: "proposed", trust: "owner" })]);
+    // M4: active at once, marked "not yet reviewed" by an open accept_fact item.
+    expect(facts(hdb)).toEqual([expect.objectContaining({ predicate: "accountant_of", statement: "Sam Okafor is the owner's accountant.", status: "active", trust: "owner" })]);
+    expect(hdb.db.prepare("SELECT kind, status, payload_json FROM memory_review").all()).toEqual([{ kind: "accept_fact", status: "open", payload_json: JSON.stringify({ factIds: result.factIds }) }]);
     expect(hdb.db.prepare("SELECT episode_id, quoted_span, span_start, span_end FROM fact_source").all())
       .toEqual([{ episode_id: said, quoted_span: "My accountant is Sam Okafor", span_start: 0, span_end: 27 }]);
     const terms = (hdb.db.prepare("SELECT terms, extractor_version FROM fact_terms").get() as { terms: string; extractor_version: string });
@@ -136,7 +138,7 @@ describe("extraction (K-05)", () => {
       quote: { episode: said, text: "I live in Leeds" }, valid_from: null, confidence: 0.9, terms: ["home"],
     }]).call }, { episodeIds: [said] });
     expect(result.report.accepted).toBe(1);
-    expect(facts(hdb)).toEqual([expect.objectContaining({ trust: "peer", status: "proposed" })]);
+    expect(facts(hdb)).toEqual([expect.objectContaining({ trust: "peer", status: "active" })]);
   });
 
   it("a never_infer fingerprint blocks the fact", async () => {
@@ -287,5 +289,33 @@ describe("facts said in a project's conversation (memory eval fix M1)", () => {
     await extractEpisodes({ db: hdb.db, store, call: model.call }, { episodeIds: [line] });
     expect(filed(hdb)).toEqual([expect.objectContaining({ scope: "personal:owner" })]);
     expect(model.prompts[0]).not.toContain("These episodes come from a conversation in the project");
+  });
+});
+
+describe("usable before review (memory eval fix M4)", () => {
+  const fact = (episodeId: number, predicate: string, statement: string, quote: string, extra: Record<string, unknown> = {}) => ({
+    subject: { kind: "principal", name: "owner" }, predicate, object: { literal: quote }, statement, quote: { episode: episodeId, text: quote }, valid_from: null, confidence: 0.9, ...extra,
+  });
+  const rows = (hdb: Hdb) => hdb.db.prepare(`SELECT f.statement, f.status, f.sensitivity,
+      (SELECT count(*) FROM memory_review r, json_each(r.payload_json, '$.factIds') x WHERE r.kind = 'accept_fact' AND r.status = 'open' AND x.value = f.id) AS unreviewed
+    FROM fact f ORDER BY f.id`).all();
+
+  it("a fact is in use at once and marked not yet reviewed; a health or personal one waits for the owner, with its sensitivity set", async () => {
+    const { hdb, store } = setup();
+    const said = episode(store, OWNER, "I live in Antwerp. I am allergic to penicillin. I take sertraline daily. I am a practising Quaker.");
+    await extractEpisodes({ db: hdb.db, store, call: script([
+      fact(said, "lives_in", "The owner lives in Antwerp.", "I live in Antwerp"),
+      // A health predicate is health whatever the answer says.
+      fact(said, "allergic_to", "The owner is allergic to penicillin.", "I am allergic to penicillin"),
+      fact(said, "uses", "The owner takes sertraline daily.", "I take sertraline daily", { sensitivity: "health" }),
+      fact(said, "member_of", "The owner is a practising Quaker.", "I am a practising Quaker", { sensitivity: "personal" }),
+    ]).call }, { episodeIds: [said] });
+    expect(rows(hdb)).toEqual([
+      { statement: "The owner lives in Antwerp.", status: "active", sensitivity: "normal", unreviewed: 1 },
+      { statement: "The owner is allergic to penicillin.", status: "proposed", sensitivity: "health", unreviewed: 0 },
+      { statement: "The owner takes sertraline daily.", status: "proposed", sensitivity: "health", unreviewed: 0 },
+      { statement: "The owner is a practising Quaker.", status: "proposed", sensitivity: "personal", unreviewed: 0 },
+    ]);
+    expect(extractionHead(readPredicates(hdb.db))).toContain("Such facts wait for the owner's review before use.");
   });
 });

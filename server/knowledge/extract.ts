@@ -1,6 +1,16 @@
 // K-05: extraction. One structured model call per job (on the router's pick,
-// K-04), then deterministic checks, then the facts that pass land
-// `proposed`, with their sources and enrichment terms, in one transaction.
+// K-04), then deterministic checks, then the facts that pass land, with
+// their sources and enrichment terms, in one transaction.
+//
+// Usable before review (memory eval fix M4, the owner's decision of
+// 2026-12-18): a fact lands `active`, served at once, with an open
+// `accept_fact` review item that marks it "not yet reviewed" for the review
+// list (review.ts), where the owner can still accept, edit or reject it. A
+// sensitive fact (health, or personal: beliefs, sexuality, politics, legal or
+// money troubles) lands `proposed` and waits for the owner, as every fact
+// did before. Sensitivity is the answer's, and always `health` for a
+// predicate that is about health (HEALTH_PREDICATES), so the pinned core
+// puts health first without an owner edit.
 //
 // The checks, each counted when it rejects a fact:
 // - quote: the quoted span is found verbatim in its episode, after NFC and
@@ -43,7 +53,7 @@ import { applyDecisions, conflictPairs, conflictPrompt, parseDecisions, type Con
 import { hasNeverSave } from "./never-save.ts";
 import { factFingerprint, readPredicates } from "./predicates.ts";
 import { findEntity, isPrincipalName, resolveEntity, type NameVectors } from "./resolve.ts";
-import { normaliseName, type EntityKind, type KnowledgeActor, type KnowledgeStore } from "./store.ts";
+import { normaliseName, type EntityKind, type FactSensitivity, type KnowledgeActor, type KnowledgeStore } from "./store.ts";
 
 export const EXTRACT_ACTOR: KnowledgeActor = "system:knowledge-extract";
 export const MAX_TERMS = 8;
@@ -103,6 +113,7 @@ interface EpisodeRow {
 
 interface Accepted {
   scope: string;
+  sensitivity: FactSensitivity;
   subject: { kind: EntityKind; name: string };
   predicate: string;
   object: { kind: EntityKind; name: string } | { literal: string };
@@ -173,6 +184,14 @@ function localDate(value: string): number | null {
 const objectText = (object: Accepted["object"]) => ("literal" in object ? object.literal : object.name);
 
 const PROJECT_PREFIX = "project:";
+
+/** Predicates whose facts are about health whatever the answer says. */
+export const HEALTH_PREDICATES: ReadonlySet<string> = new Set(["allergic_to"]);
+
+/** A fact's sensitivity: health for a health predicate, else the answer's. */
+export function factSensitivity(predicate: string, asked: "health" | "personal" | undefined): FactSensitivity {
+  return HEALTH_PREDICATES.has(predicate) ? "health" : asked ?? "normal";
+}
 
 /** The project a job's episodes come from, or null outside a project. */
 export const projectOfScope = (scope: string): string | null => (scope.startsWith(PROJECT_PREFIX) ? scope.slice(PROJECT_PREFIX.length) : null);
@@ -267,7 +286,7 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     if (seen.has(identity) || existing(filed, fact.subject.kind, fact.subject.name, fact.predicate, fact.statement)) return "duplicate";
     seen.add(identity);
     return {
-      scope: filed, subject: { kind: fact.subject.kind, name: fact.subject.name }, predicate: fact.predicate, object, statement: fact.statement,
+      scope: filed, sensitivity: factSensitivity(fact.predicate, fact.sensitivity), subject: { kind: fact.subject.kind, name: fact.subject.name }, predicate: fact.predicate, object, statement: fact.statement,
       source: { episodeId: episode.id, quotedSpan: episode.text.slice(span.start, span.end), ...span }, validFrom, confidence: fact.confidence,
       trust: episode.trust, terms: cleanTerms(fact.terms ?? [], fact.statement),
     };
@@ -299,13 +318,20 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
       return { factIds: JSON.parse(raced.fact_ids_json) as number[], report: JSON.parse(raced.report_json) as ExtractionReport, replayed: true };
     }
     const entity = (filed: string, kind: EntityKind, name: string) => resolveEntity(db, deps.store, { kind, name, scope: filed }, EXTRACT_ACTOR, names ?? undefined).id;
-    const factIds = accepted.map((fact) => deps.store.addFact({
-      subjectEntityId: entity(fact.scope, fact.subject.kind, fact.subject.name),
-      predicate: fact.predicate,
-      object: "literal" in fact.object ? { literal: fact.object.literal } : { entityId: entity(fact.scope, fact.object.kind, fact.object.name) },
-      statement: fact.statement, scope: fact.scope, audience, validFrom: fact.validFrom, status: "proposed", confidence: fact.confidence, trust: fact.trust,
-      ...(fact.terms.length ? { terms: { extractorVersion: EXTRACTOR_VERSION, terms: fact.terms } } : {}),
-    }, [fact.source], EXTRACT_ACTOR));
+    const factIds = accepted.map((fact) => {
+      const usable = fact.sensitivity === "normal";
+      const id = deps.store.addFact({
+        subjectEntityId: entity(fact.scope, fact.subject.kind, fact.subject.name),
+        predicate: fact.predicate,
+        object: "literal" in fact.object ? { literal: fact.object.literal } : { entityId: entity(fact.scope, fact.object.kind, fact.object.name) },
+        statement: fact.statement, scope: fact.scope, audience, validFrom: fact.validFrom, status: usable ? "active" : "proposed", confidence: fact.confidence,
+        trust: fact.trust, sensitivity: fact.sensitivity,
+        ...(fact.terms.length ? { terms: { extractorVersion: EXTRACTOR_VERSION, terms: fact.terms } } : {}),
+      }, [fact.source], EXTRACT_ACTOR);
+      // In use now, reviewed later: the open item is the "not yet reviewed" mark.
+      if (usable) deps.store.addReview("accept_fact", { factIds: [id] }, EXTRACT_ACTOR);
+      return id;
+    });
     report.accepted = factIds.length;
     db.prepare("INSERT INTO extraction_result (idempotency_key, payload_hash, fact_ids_json, report_json, job_id, created_at) VALUES (?, ?, ?, ?, ?, ?)")
       .run(key, payload, JSON.stringify(factIds), JSON.stringify(report), input.jobId ?? null, now());

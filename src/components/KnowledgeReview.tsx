@@ -46,6 +46,7 @@ export function KnowledgeReview() {
       <div>
         {fact.statement}
         {fact.sensitivity !== "normal" && <span className="ml-2 text-[11.5px] text-danger">{t("settings.knowledge.sensitive")}</span>}
+        {fact.status === "active" && <span className="ml-2 text-[11.5px] text-ink-secondary">{t("settings.knowledge.inUse")}</span>}
         {fact.peer && <span className="ml-2 text-[11.5px] text-ink-secondary">{t("settings.knowledge.fromPeer", { peer: fact.peer })}</span>}
       </div>
       {fact.sources.map((source) => (
