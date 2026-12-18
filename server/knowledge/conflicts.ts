@@ -1,7 +1,13 @@
-// K-06: change over time (KS2). A new fact may change an active one: only
-// when an active fact has the same subject and a cardinality-one predicate
-// in the same scope does one batched model call per job decide, per pair,
-// `supersede` (a change), `coexist` (both hold) or `unsure`.
+// K-06: change over time (KS2). A new fact may change an active one with
+// the same subject and predicate in the same scope; one batched model call
+// per job decides, per pair, `supersede` (a change), `coexist` (both hold)
+// or `unsure`. Which active facts are asked about:
+// - a cardinality-one predicate: every one (a subject has one value);
+// - a cardinality-many predicate (memory eval fix M2: an ORM swap, a moved
+//   meeting, a new due date): those whose statement shares a content word
+//   with the new one beyond the subject's names and the predicate's own
+//   words, the closest MANY_PAIRS of them. Unrelated values (a second
+//   language, another tool) are never asked about.
 //
 // - supersede closes the fact that started earlier (store.supersede): its
 //   validity ends where the later one starts (valid_to), its status becomes
@@ -24,7 +30,16 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { z } from "zod";
 
+import { tokenize } from "./retrieve.ts";
 import type { KnowledgeActor, KnowledgeStore } from "./store.ts";
+
+/** Held values of a cardinality-many predicate asked about per new fact. */
+export const MANY_PAIRS = 3;
+
+/** Words that only repeat what every fact of the pair shares: common words,
+ * the subject's names and the predicate's own words. */
+const COMMON = new Set(("a an and are as at be by for from has have in is it its of on or the their they this to was were will with now "
+  + "also every all any not no one owner owner's s").split(" "));
 
 export interface ConflictPair {
   /** The active fact already held. */
@@ -62,18 +77,38 @@ const factRow = (db: DatabaseSync, id: number) => {
   return { ...row, id: Number(row.id), start: Number(row.start) };
 };
 
-/** The active facts the new ones may change: same subject, same scope, a
- * cardinality-one predicate. */
+/** The active facts the new ones may change: same subject, predicate and
+ * scope; for a cardinality-many predicate, only the closest related ones
+ * (see the head of this file). */
 export function conflictPairs(db: DatabaseSync, newIds: readonly number[]): ConflictPair[] {
   if (!newIds.length) return [];
   const own = new Set(newIds);
   const pairs: ConflictPair[] = [];
-  const find = db.prepare(`SELECT old.id FROM fact new JOIN knowledge_predicate p ON p.name = new.predicate AND p.cardinality = 'one'
+  const find = db.prepare(`SELECT old.id, old.statement, p.cardinality FROM fact new JOIN knowledge_predicate p ON p.name = new.predicate
     JOIN fact old ON old.subject_entity_id = new.subject_entity_id AND old.predicate = new.predicate AND old.scope = new.scope
       AND old.status = 'active' AND old.id <> new.id
     WHERE new.id = ? ORDER BY old.id`);
+  const fresh = db.prepare("SELECT statement, predicate, subject_entity_id FROM fact WHERE id = ?");
+  const names = db.prepare(`SELECT canonical_name AS name FROM entity WHERE id = ?1
+    UNION ALL SELECT alias FROM entity_alias WHERE entity_id = ?1`);
   for (const newId of newIds) {
-    for (const { id } of find.all(newId) as { id: number }[]) if (!own.has(Number(id))) pairs.push({ oldId: Number(id), newId });
+    const held = (find.all(newId) as { id: number; statement: string; cardinality: "one" | "many" }[]).filter((row) => !own.has(Number(row.id)));
+    if (!held.length) continue;
+    if (held[0]!.cardinality === "one") {
+      for (const row of held) pairs.push({ oldId: Number(row.id), newId });
+      continue;
+    }
+    const fact = fresh.get(newId) as { statement: string; predicate: string; subject_entity_id: number };
+    const shared = new Set([...COMMON, ...fact.predicate.split("_"),
+      ...(names.all(fact.subject_entity_id) as { name: string }[]).flatMap((row) => tokenize(row.name))]);
+    const words = (statement: string) => new Set(tokenize(statement).filter((word) => !shared.has(word)));
+    const said = words(fact.statement);
+    held.map((row) => ({ id: Number(row.id), overlap: [...words(row.statement)].filter((word) => said.has(word)).length }))
+      .filter((row) => row.overlap > 0)
+      .sort((a, b) => b.overlap - a.overlap || b.id - a.id)
+      .slice(0, MANY_PAIRS)
+      .sort((a, b) => a.id - b.id)
+      .forEach((row) => pairs.push({ oldId: row.id, newId }));
   }
   return pairs;
 }
