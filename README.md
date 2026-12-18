@@ -22,15 +22,11 @@
 
 ## What's new
 
-### Available now · npm 2.0.0
+### New in 3.0.0
 
-Start Hattera locally, connect supported model providers, and use bots, rooms and routines from the published package.
+Hattera 3.0.0 is available now on npm. It includes a revised chat screen with model and mode controls near the composer, a Library for shared files, and a Changes tab for reviewing and undoing a turn's changes. It also adds model-by-model readiness and sign-in checks.
 
-### On main · not yet in the npm package
-
-The next release includes a revised chat screen with model and mode controls near the composer, a Library for shared files, and a Changes tab for reviewing and undoing a turn’s changes. Main also adds model-by-model readiness and sign-in checks.
-
-The npm 2.0.0 command below runs the published package; it does not include these main-branch changes. [Read the changelog](https://github.com/Msalways/hattera/blob/main/CHANGELOG.md).
+[Read the integration details](https://github.com/Msalways/hattera/pull/64).
 
 [Explore the Hattera site](https://msalways.github.io/hattera/).
 
@@ -39,7 +35,7 @@ The npm 2.0.0 command below runs the published package; it does not include thes
 With Node.js 24 or later and npm, start the local web workspace:
 
 ```sh
-npm exec --yes --package=hattera@2.0.0 -- hattera web --cli-only
+npm exec --yes --package=hattera@3.0.0 -- hattera web --cli-only
 ```
 
 Open the printed address and connect a model provider in the app. The runtime stays running after the command exits.
@@ -48,7 +44,7 @@ Open the printed address and connect a model provider in the app. The runtime st
 <summary>Stop the local runtime</summary>
 
 ```sh
-npm exec --yes --package=hattera@2.0.0 -- hattera stop
+npm exec --yes --package=hattera@3.0.0 -- hattera stop
 ```
 
 </details>
