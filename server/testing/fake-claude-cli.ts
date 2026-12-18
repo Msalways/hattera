@@ -366,8 +366,12 @@ if (argv[0] === "--help") {
   // version below the 2.1.122 floor.
   const [maj = 0, min = 0, pat = 0] = (process.env.FAKE_CLAUDE_VERSION ?? "2.1.232").split(".").map(Number);
   const has = process.env.FAKE_CLAUDE_AUTOCOMPACT !== "0" && (maj > 2 || (maj === 2 && (min > 1 || (min === 1 && pat >= 122))));
+  // The flags a one-shot call trims itself with, unless the fake stands in
+  // for a CLI without them: FAKE_CLAUDE_ONE_SHOT_FLAGS=0.
+  const oneShot = process.env.FAKE_CLAUDE_ONE_SHOT_FLAGS === "0" ? ""
+    : "  --effort <level>  Effort level for the current session (low, medium, high, xhigh, max)\n  --system-prompt <prompt>  System prompt to use for the session\n  --disable-slash-commands  Disable all skills\n";
   process.stdout.write(
-    `Usage: claude [options]\n\nOptions:\n  --model <model>  Model\n${has ? "  --autocompact <tokens>  Compaction window\n" : ""}  -h, --help  Display help\n`,
+    `Usage: claude [options]\n\nOptions:\n  --model <model>  Model\n${oneShot}${has ? "  --autocompact <tokens>  Compaction window\n" : ""}  -h, --help  Display help\n`,
   );
   process.exit(0);
 }
