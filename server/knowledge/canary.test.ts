@@ -56,9 +56,10 @@ beforeAll(() => {
   const actor = "system:canary" as const;
   const entity = (name: string, scope: string, aliases: string[] = []) =>
     store.addEntity({ kind: "person", name, scope, aliases: aliases.map((alias) => ({ alias, source: "test" })) }, actor);
+  // A fact's value carries its canary too: the memory index (M9) shows values, not statements.
   const fact = (subject: number, statement: string, scope: string, audience: string[], extra: { sources?: { episodeId: number; quotedSpan: string; start: number; end: number }[]; terms?: string[]; proposed?: boolean } = {}) =>
     store.addFact({
-      subjectEntityId: subject, predicate: "related_to", object: { literal: "x" }, statement, scope, audience, status: extra.proposed ? "proposed" : "active", confidence: 0.9, trust: "owner",
+      subjectEntityId: subject, predicate: "related_to", object: { literal: Object.values(CANARY).find((canary) => statement.includes(canary)) ?? "x" }, statement, scope, audience, status: extra.proposed ? "proposed" : "active", confidence: 0.9, trust: "owner",
       ...(extra.terms ? { terms: { extractorVersion: "x1", terms: extra.terms } } : {}),
     }, extra.sources ?? [], extra.sources ? actor : "owner");
   const episode = (text: string, scope: string, audience: string[], principal = "owner") =>

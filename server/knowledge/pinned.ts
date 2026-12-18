@@ -25,15 +25,16 @@ import type { DatabaseSync } from "node:sqlite";
 import { inTransaction } from "../routing/transaction.ts";
 import { TEAM_MEMORY_PROMPT, type PromptPart } from "../system-prompt.ts";
 import { isOwnerOnly, roleScopes } from "./audience.ts";
-import { estimateTokens, renderFact } from "./pack.ts";
+import { entityRef, estimateTokens, renderFact } from "./pack.ts";
 import { pinnedFacts, type PinnedFact, type RetrievalRun } from "./retrieve.ts";
 
-/** Pinned-core budgets in tokens (3.5), by role and audience kind: `owner`
- * when the audience is exactly the owner, `peer` otherwise. Roles not listed
- * (the dev roles) pin nothing. */
+/** Memory index budgets in tokens, by role and audience kind: `owner` when
+ * the audience is exactly the owner, `peer` otherwise. Roles not listed (the
+ * dev roles) pin nothing. M9: the index holds values, not whole facts, so it
+ * needs about a third of the old pinned core's 1,200 and 1,000 tokens. */
 export const PINNED_BUDGETS: Readonly<Record<string, { owner: number; peer: number }>> = {
-  lead: { owner: 1_200, peer: 300 },
-  general: { owner: 1_000, peer: 0 },
+  lead: { owner: 500, peer: 150 },
+  general: { owner: 400, peer: 0 },
 };
 
 export function pinnedBudget(role: string, audience: readonly string[]): number {
@@ -80,36 +81,70 @@ interface SessionRow {
   budget_tokens: number; core_text: string; core_tokens: number; cut_count: number; snapshot_json: string; announced_json: string;
 }
 
-const HEADER = "\n\nPinned memory (frozen for this session; cite a fact by its id, such as [f1]; knowledge_search finds more):\n";
+const HEADER = "\n\nMemory index (frozen for this session; one line per topic, most important first, values only;"
+  + " knowledge_get ent:N reads a topic in full with its links, knowledge_search finds facts by words; cite the f ids they give):\n";
 
-/** Render the core under `budget`: facts in priority order until the next
- * one would not fit, then one marked line for those left out (K-6). */
+/** The longest value an index item shows, and the longest note. */
+const VALUE_MAX = 48;
+const NOTE_MAX = 56;
+
+/** Cut at a word boundary under `max` characters, marked with "...". */
+function shorten(text: string, max: number): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  if (line.length <= max) return line;
+  const cut = line.slice(0, max - 3);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > max / 2 ? cut.slice(0, space) : cut).trimEnd()}...`;
+}
+
+/** One fact as an index item: its relation and value ("lives in Antwerp",
+ * "was Ghent" when it changed lately); a note, whose value says nothing,
+ * as the start of its statement. */
+export function indexItem(entry: PinnedFact): string {
+  if (entry.predicate === "note" || !entry.value) return shorten(entry.fact.statement, NOTE_MAX);
+  const was = entry.fact.was ? ` (was ${shorten(entry.fact.was.value, VALUE_MAX)})` : "";
+  return `${entry.predicate.replaceAll("_", " ")} ${shorten(entry.value, VALUE_MAX)}${was}`;
+}
+
+/** M9: the memory index under `budget`. Facts in priority order, each as a
+ * short item on its topic's line (its subject entity, named with its ref so
+ * knowledge_get reads it in full); topics in the order of their first fact.
+ * Stops at the first fact that would not fit, so the index is a prefix of
+ * the facts, then one marked line for those left out (K-6). Nothing in it
+ * depends on the clock: the same facts give the same bytes. */
 export function renderCore(facts: readonly PinnedFact[], budget: number): { lines: string[]; served: PinnedFact[]; tokens: number; cut: number } {
   if (budget <= 0 || facts.length === 0) return { lines: [], served: [], tokens: 0, cut: 0 };
-  const lines: string[] = [];
+  const topics = new Map<number, { head: string; items: string[] }>();
   const served: PinnedFact[] = [];
-  let tokens = 0;
-  const cutLine = (left: number) => `[more] ${left} more pinned ${left === 1 ? "fact" : "facts"} left out for the ${budget}-token budget: knowledge_search finds them`;
+  const render = () => [...topics.values()].map((topic) => `${topic.head}: ${topic.items.join("; ")}`);
+  const cutLine = (left: number) => `[more] ${left} more ${left === 1 ? "fact" : "facts"} left out for the ${budget}-token budget: knowledge_search finds them`;
   for (const [index, entry] of facts.entries()) {
-    const line = renderFact(entry.fact, `f${index + 1}`);
+    const { id, name } = entry.fact.entity;
+    const topic = topics.get(id);
+    const item = indexItem(entry);
+    if (topic) topic.items.push(item);
+    else topics.set(id, { head: `${shorten(name, VALUE_MAX)} [${entityRef(id)}]`, items: [item] });
     const left = facts.length - index - 1;
     const reserve = left > 0 ? estimateTokens(cutLine(left)) + 1 : 0;
-    const cost = estimateTokens(line) + (lines.length > 0 ? 1 : 0);
-    if (tokens + cost + reserve > budget) break;
-    lines.push(line);
-    served.push(entry);
-    tokens += cost;
-  }
-  const cut = facts.length - served.length;
-  if (cut > 0) {
-    const line = cutLine(cut);
-    if (tokens + estimateTokens(line) + 1 <= budget || served.length === 0) {
-      lines.push(line);
-      tokens = estimateTokens(lines.join("\n"));
+    if (estimateTokens(render().join("\n")) + reserve > budget) {
+      if (topic) topic.items.pop();
+      else topics.delete(id);
+      break;
     }
+    served.push(entry);
   }
-  return { lines, served, tokens, cut };
+  const lines = render();
+  const cut = facts.length - served.length;
+  if (cut > 0 && (estimateTokens([...lines, cutLine(cut)].join("\n")) <= budget || served.length === 0)) lines.push(cutLine(cut));
+  return { lines, served, tokens: estimateTokens(lines.join("\n")), cut };
 }
+
+/** The facts a session's index showed: the first ones it considered, as
+ * renderCore keeps a prefix (the same for a core frozen before M9). */
+const indexed = (row: { snapshot_json: string; cut_count: number }) => {
+  const snapshot = JSON.parse(row.snapshot_json) as number[];
+  return snapshot.slice(0, snapshot.length - row.cut_count);
+};
 
 export interface PinnedMemory {
   /** The session's frozen core: built and stored at the session's first
@@ -185,8 +220,8 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
           id, session.key, epoch, session.role, JSON.stringify(built.audience), session.project ?? null, session.botId, at, built.budget,
           built.text, built.core.tokens, built.core.cut, JSON.stringify(built.facts.map((entry) => entry.fact.id)),
         );
-        const served = db.prepare("INSERT INTO session_served (session_id, fact_id, moment, short_id, served_at) VALUES (?, ?, 'pin', ?, ?)");
-        built.core.served.forEach((entry, index) => served.run(id, entry.fact.id, index + 1, at));
+        // M9: the index names values, not whole facts, so it serves none:
+        // a read gives a fact in full, with the session's next short id.
         return { sessionId: id, text: built.text, tokens: built.core.tokens, budget: built.budget, served: built.core.served.length, cut: built.core.cut };
       });
     },
@@ -204,9 +239,7 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
       const facts = row.budget_tokens === 0 ? [] : candidates(runOf(row.id, row.role_id, JSON.parse(row.audience_json) as string[], row.project, row.bot_id, now()));
       const visible = new Set(facts.map((entry) => entry.fact.id));
       const snapshot = new Set(JSON.parse(row.snapshot_json) as number[]);
-      const pinnedServed = (db.prepare("SELECT fact_id FROM session_served WHERE session_id = ? AND moment = 'pin' ORDER BY short_id").all(row.id) as { fact_id: number }[])
-        .map((entry) => entry.fact_id);
-      return { facts, added: new Set(facts.filter((entry) => !snapshot.has(entry.fact.id)).map((entry) => entry.fact.id)), gone: pinnedServed.filter((id) => !visible.has(id)) };
+      return { facts, added: new Set(facts.filter((entry) => !snapshot.has(entry.fact.id)).map((entry) => entry.fact.id)), gone: indexed(row).filter((id) => !visible.has(id)) };
     },
 
     pendingChange(sessionId) {
@@ -217,10 +250,8 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
       const visible = new Set(facts.map((entry) => entry.fact.id));
       const snapshot = new Set(JSON.parse(row.snapshot_json) as number[]);
       const announced = new Set(JSON.parse(row.announced_json) as number[]);
-      const pinnedServed = (db.prepare("SELECT fact_id FROM session_served WHERE session_id = ? AND moment = 'pin' ORDER BY short_id").all(row.id) as { fact_id: number }[])
-        .map((entry) => entry.fact_id);
       const added = facts.filter((entry) => !snapshot.has(entry.fact.id) && !announced.has(entry.fact.id));
-      const gone = pinnedServed.filter((id) => !visible.has(id) && !announced.has(id));
+      const gone = indexed(row).filter((id) => !visible.has(id) && !announced.has(id));
       if (added.length === 0 && gone.length === 0) return null;
 
       // Health facts get the session's next short ids now; announce() serves
@@ -283,7 +314,7 @@ export function sessionShortIds(db: DatabaseSync, botId: string, threadId: strin
 export function withPinnedCore(parts: PromptPart[], core: PinnedCore | null): PromptPart[] {
   if (!core) return parts;
   return parts.map((part) => {
-    if (part.id === "user-profile") return { id: "pinned-memory", label: `Pinned memory (${core.tokens} tokens${core.cut ? `, ${core.cut} left out` : ""})`, text: core.text };
+    if (part.id === "user-profile") return { id: "pinned-memory", label: `Memory index (${core.tokens} tokens${core.cut ? `, ${core.cut} left out` : ""})`, text: core.text };
     if (part.id === "memory") return { ...part, text: "" };
     // K-13: the v1 memory tools are hidden after the switch, so the prompt
     // stops naming them (session_search, propose_team_memory).

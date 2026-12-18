@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { workspaceDir } from "../workspace.ts";
 import { createKnowledgeCorrections, PRIVACY_DELETE_NOTICE, whyFact } from "./corrections.ts";
+import { createPinnedMemory } from "./pinned.ts";
 import { extractEpisodes } from "./extract.ts";
 import { importLegacyMemory } from "./import-legacy.ts";
 import { factFingerprint } from "./predicates.ts";
@@ -177,6 +178,17 @@ describe("privacy delete (K-15)", () => {
     // A deleted row never changes again.
     expect(() => hdb.db.prepare("UPDATE fact SET status = 'active' WHERE id = ?").run(fact)).toThrow(/never edited in place/);
     expect(() => hdb.db.prepare("UPDATE episode SET text = 'back' WHERE id = ?").run(episode)).toThrow(/immutable/);
+  });
+
+  it("clears a frozen memory index that showed the deleted fact, though the index served no fact in full (M9)", async () => {
+    const { hdb, store, corrections } = setup();
+    const episode = said(store, "Zara Quill keeps the Brightwater trust papers.");
+    const fact = await learned(hdb, store, episode, "Zara Quill keeps the Brightwater trust papers", "Zara Quill", "Zara Quill is the owner's Brightwater trustee.");
+    const core = createPinnedMemory(hdb.db, { now: () => NOW }).sessionCore({ key: "lead/thread/engine", botId: "lead", fresh: true, role: "lead", audience: ["owner"] });
+    expect(core.text).toContain("Zara Quill");
+    expect(hdb.db.prepare("SELECT count(*) AS n FROM session_served").get()).toEqual({ n: 0 });
+    expect(corrections.privacyDelete({ factIds: [fact] })).toMatchObject({ sessions: 1 });
+    expect(hdb.db.prepare("SELECT core_text FROM knowledge_session").all()).toEqual([{ core_text: "" }]);
   });
 
   it("keeps a fact two episodes support when one is deleted, without that episode's words", () => {

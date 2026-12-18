@@ -40,19 +40,21 @@ const text = (result: KnowledgeToolResult) => {
 };
 
 describe("knowledge tools (K-13)", () => {
-  it("searches with short ids that continue the pinned core's, and returns served facts by id only", () => {
+  it("searches with short ids the session numbers in order, and returns served facts by id only", () => {
     const { tools, fact, owner, sam, begin } = open();
     fact(owner, "The owner prefers short answers.", { scope: "work_prefs:owner" });
     const tax = fact(sam, "Sam Okafor is the owner's accountant.", { scope: "project:home", terms: { extractorVersion: "x1", terms: ["taxes", "bookkeeper"] } });
     const core = begin();
+    // In the memory index (M9), which serves no fact in full.
     expect(core.served).toBe(1);
 
     const first = text(tools.search("bot-1", "thread-1", "who does my taxes?"));
-    expect(first).toBe("[f2] 2026-12-14 project:home: Sam Okafor is the owner's accountant.");
+    expect(first).toBe("[f1] 2026-12-14 project:home: Sam Okafor is the owner's accountant.");
     const second = text(tools.search("bot-1", "thread-1", "who does my taxes?"));
-    expect(second).toBe("already in context: f2");
-    const pinnedAgain = text(tools.search("bot-1", "thread-1", "short answers"));
-    expect(pinnedAgain).toBe("already in context: f1");
+    expect(second).toBe("already in context: f1");
+    // An indexed fact comes in full the first time it is read, then by id.
+    expect(text(tools.search("bot-1", "thread-1", "short answers"))).toBe("[f2] 2026-12-14 work_prefs:owner: The owner prefers short answers.");
+    expect(text(tools.search("bot-1", "thread-1", "short answers"))).toBe("already in context: f2");
     expect(tax).toBeGreaterThan(0);
   });
 
@@ -66,6 +68,9 @@ describe("knowledge tools (K-13)", () => {
     }, [{ episodeId: episode, quotedSpan: "Sam does my taxes", start: 0, end: 17 }], "system:test");
     begin();
 
+    // The memory index (M9) serves nothing: a short id names a fact once read.
+    expect(text(tools.get("bot-1", "thread-1", "f1"))).toBe("not found: f1");
+    expect(text(tools.get("bot-1", "thread-1", `f:${old}`))).toBe("[f1] 2026-12-14 personal:owner: The owner lives in Lisbon.");
     expect(text(tools.get("bot-1", "thread-1", "f1"))).toBe("[f1] 2026-12-14 personal:owner: The owner lives in Lisbon.");
     expect(text(tools.get("bot-1", "thread-1", `f:${sourced}`))).toBe(`[f2] 2026-12-14 project:home: Sam Okafor is the owner's accountant.\n  source ep:${episode} 2026-11-02: "Sam does my taxes"`);
     expect(text(tools.get("bot-1", "thread-1", "f2"))).toContain("Sam Okafor is the owner's accountant.");

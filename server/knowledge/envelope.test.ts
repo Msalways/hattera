@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import { buildEnvelope, type EnvelopeInput } from "./envelope.ts";
-import { createPinnedMemory, sessionShortIds } from "./pinned.ts";
+import { createPinnedMemory, serveFacts, sessionShortIds } from "./pinned.ts";
 import { createKnowledgeStore, type NewFact } from "./store.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -80,9 +80,11 @@ describe("a delegated run's knowledge section (K-12)", () => {
 
   it("turns the lead's session short ids into facts under the run's audience", () => {
     const { hdb, fact, owner } = open();
-    fact(owner, "The owner prefers short answers.", { scope: "work_prefs:owner" });
-    fact(owner, "The owner lives in Porto.", { scope: "personal:owner" });
-    createPinnedMemory(hdb.db, { now: () => NOW }).sessionCore({ key: "lead-bot/thread-1/engine", botId: "lead-bot", fresh: false, role: "lead", audience: ["owner"] });
+    const short = fact(owner, "The owner prefers short answers.", { scope: "work_prefs:owner" });
+    const porto = fact(owner, "The owner lives in Porto.", { scope: "personal:owner" });
+    const session = createPinnedMemory(hdb.db, { now: () => NOW }).sessionCore({ key: "lead-bot/thread-1/engine", botId: "lead-bot", fresh: false, role: "lead", audience: ["owner"] });
+    // The lead read both in full (its memory index serves none, M9), so they have short ids.
+    serveFacts(hdb.db, session.sessionId, [short, porto], "tool", NOW);
     const shortId = sessionShortIds(hdb.db, "lead-bot", "thread-1");
     const served = (hdb.db.prepare("SELECT fact_id, short_id FROM session_served ORDER BY short_id").all() as { fact_id: number; short_id: number }[]);
     expect(served).toHaveLength(2);

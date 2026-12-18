@@ -50,8 +50,8 @@ posixOnly("pinned core in the prompt inspector (K-11)", () => {
     expect(preview.status).toBe(200);
     const sections = preview.body.sections as { id: string; label: string; text: string }[];
     const pinned = sections.find((section) => section.id === "pinned-memory");
-    expect(pinned?.label).toMatch(/^Pinned memory \(\d+ tokens\)$/);
-    expect(pinned?.text).toMatch(/\[f1\] \d{4}-\d{2}-\d{2} work_prefs:owner: The owner prefers short answers\./);
+    expect(pinned?.label).toMatch(/^Memory index \(\d+ tokens\)$/);
+    expect(pinned?.text).toMatch(/^owner \[ent:\d+\]: prefers short answers$/m);
     expect(sections.some((section) => section.id === "user-profile" || section.id === "memory")).toBe(false);
   }, 60_000);
 });
