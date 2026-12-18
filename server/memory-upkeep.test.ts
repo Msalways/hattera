@@ -11,7 +11,7 @@ import { mergeTopicText, parseTopicHeader } from "./memory-topics.ts";
 import { applyMoves, MAX_MOVES, organizeCandidates, ORGANIZE_MARKER, parseMoves } from "./memory-organize.ts";
 import { flushMemoryJournal, readMemoryJournal } from "./memory-journal.ts";
 import { applyTidy, contradictionBudget, contradictionCandidates, parseContradictions, planTidy } from "./memory-tidy.ts";
-import { createMemoryUpkeep, MAX_PENDING_THREADS, NO_TEXT_ENGINE, type UpkeepBot, type UpkeepEngine } from "./memory-upkeep.ts";
+import { createMemoryUpkeep, KNOWLEDGE_SWITCHED, MAX_PENDING_THREADS, NO_TEXT_ENGINE, type UpkeepBot, type UpkeepEngine } from "./memory-upkeep.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { aboutMeLine, appendAboutMe, commitLearned, listLearnedFacts, planLearned, removeLearned } from "./profile-learned.ts";
 import { ensureWorkspace, readMemoryTopic, workspaceDir, writeMemoryFile, writeMemoryTopic, WORKSPACES_DIR } from "./workspace.ts";
@@ -211,6 +211,8 @@ describe("the upkeep loop", () => {
   let organizePrompts: string[];
   /** The transcript restoreTurn reads, by turn id. */
   let transcript: Map<string, CaptureTurn>;
+  /** The owner's switch to Hattera's knowledge (features.knowledgeMemory). */
+  let switched: boolean;
 
   const upkeep = () => createMemoryUpkeep({
     bots: () => [BOT],
@@ -225,6 +227,7 @@ describe("the upkeep loop", () => {
     restoreTurn: (_botId, _threadId, turnId) => transcript.get(turnId) ?? null,
     quietMs: () => 60_000,
     tidyHour: () => 3,
+    knowledgeSwitched: () => switched,
     now: () => clock,
   });
 
@@ -241,6 +244,7 @@ describe("the upkeep loop", () => {
     organizeAnswer = '{"moves": []}';
     organizePrompts = [];
     transcript = new Map();
+    switched = false;
     engine = {
       generateText: async (prompt) => {
         // the organize step has its own answer, so scripted answers stay in order
@@ -334,6 +338,54 @@ describe("the upkeep loop", () => {
     engine = {};
     expect((await upkeep().capture({ botId: BOT.id, threadId: "t", turns: [{ person: "x", bot: "y" }] })).note).toBe(NO_TEXT_ENGINE);
     expect(prompts).toEqual([]);
+  });
+
+  it("writes no new fact after the owner's switch to Hattera's knowledge, and keeps every v1 note", async () => {
+    ensureWorkspace(BOT.id);
+    writeMemoryFile(BOT.id, "- 2026-09-01 · Trip · until 2026-09-02\n- 2026-09-10 · The person is vegetarian\n");
+    const before = memory();
+    switched = true;
+    answers.push(JSON.stringify([{ text: "Likes jazz", kind: "preference", aboutUser: true, confidence: 0.9 }]));
+    const loop = upkeep();
+    // a finished turn is not queued, and a batch handed in directly makes no model call
+    loop.noteTurn(BOT.id, "t1", { person: "I like jazz", bot: "Nice", turnId: "turn-1" });
+    loop.flushThread("t1");
+    await loop.idle();
+    const report = await loop.capture({ botId: BOT.id, threadId: "t1", turns: [{ person: "I like jazz", bot: "Nice" }] });
+    expect(report).toMatchObject({ added: 0, topics: 0, aboutMe: 0, note: KNOWLEDGE_SWITCHED });
+    // no scheduled tidy either: no prompt reads these notes any more
+    clock = new Date(2026, 8, 25, 4, 0);
+    await loop.tick();
+    expect(loop.status(BOT.id).lastTidy).toBeUndefined();
+    expect(prompts).toEqual([]);
+    expect(organizePrompts).toEqual([]);
+    expect(aboutMeAdded).toEqual([]);
+    expect(memory()).toBe(before);
+  });
+
+  it("leaves turns saved at shutdown untouched while switched, and captures them if the owner switches back", async () => {
+    const pending = join(DATA_DIR, "memory-capture-pending.json");
+    const jazz = { person: "I like jazz", bot: "Nice", turnId: "turn-1" };
+    transcript.set("turn-1", jazz);
+    const first = upkeep();
+    first.noteTurn(BOT.id, "t1", jazz);
+    first.stop();
+    switched = true;
+    const second = upkeep();
+    second.start();
+    second.flushThread("t1");
+    await second.idle();
+    second.stop();
+    expect(prompts).toEqual([]);
+    expect(existsSync(pending)).toBe(true);
+    switched = false;
+    answers.push(JSON.stringify([{ text: "Likes jazz", kind: "preference" }]));
+    const third = upkeep();
+    third.start();
+    third.flushThread("t1");
+    await third.idle();
+    expect(memory()).toContain("Likes jazz");
+    third.stop();
   });
 
   it("tidies: archives the expired, merges duplicates, strikes a contradiction, all undoable rows", async () => {

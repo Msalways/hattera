@@ -808,6 +808,7 @@ import { buildEnvelope } from "./knowledge/envelope.ts";
 import { createKnowledgeTools } from "./knowledge/tools.ts";
 import { extractEpisodes, queueImportedEpisodes } from "./knowledge/extract.ts";
 import { knowledgeText, type KnowledgeRouteDeps } from "./knowledge/extract-route.ts";
+import { heldBackFromPrompts } from "./knowledge/v1-screen.ts";
 import { importLegacyMemory, importLegacyMemoryOnce, type LegacyImportReport, type LegacySources } from "./knowledge/import-legacy.ts";
 import { onSpineHealthChanged, recordSpineFailure, spineFailingSince, spineHealthIfOn, spineStart } from "./routing/spine-health.ts";
 import { createRoutingReportRoutes } from "./routes/routing-report.ts";
@@ -1846,6 +1847,13 @@ function recentWorkFilter(): { include?: (threadId: string) => boolean } {
 
 /** The conversations a bot's recent-work brief may draw on: its own, and the
  * rooms roomFeedsBot allows. */
+/** Team memory as a prompt block. After the owner's switch an entry naming
+ * health or safety, or holding a secret, is held back as v2 holds back its
+ * own sensitive facts (server/knowledge/v1-screen.ts). */
+function teamMemoryPrompt(section: string | null | undefined): string {
+  return teamMemory.systemPrompt(section, knowledgeMemorySwitched(cfg) ? { leaveOut: (entry) => heldBackFromPrompts(`${entry.name} ${entry.aliases.join(" ")} ${entry.detail}`) } : {});
+}
+
 function recentWorkSources(bot: BotRecord) {
   return {
     groups: store.groups.filter((group) => !group.memberIds.includes(bot.id) || roomFeedsBot(group, bot)),
@@ -4731,7 +4739,7 @@ function previewSystemPrompt(bot: BotRecord) {
     { id: "routine", label: "Routines", text: agentsMounted ? ROUTINE_PROMPT : "" },
     { id: "profile", label: "Profile changes", text: agentsMounted ? PROFILE_PROMPT : "" },
     { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) },
-    { id: "team-memory", label: "Team memory", text: teamMemory.systemPrompt(bot.section) + (agentsMounted ? TEAM_MEMORY_PROMPT : "") },
+    { id: "team-memory", label: "Team memory", text: teamMemoryPrompt(bot.section) + (agentsMounted ? TEAM_MEMORY_PROMPT : "") },
     teamAvailabilityPart(agentsMounted && coordination ? peers : []),
     { id: "memory", label: "Memory", text: memorySystemPrompt(bot.id, { managedWrites: agentsMounted, fileTools: Boolean(privateWorkspace), enabled: bot.memoryEnabled !== false }) },
     { id: "skills", label: "Skills index", text: privateWorkspace ? skillsSystemPrompt(bot.id, skillsLibraryEnabled(cfg) ? bot.assignedSkills : undefined) : "" },
@@ -7660,6 +7668,9 @@ const memoryUpkeep = createMemoryUpkeep({
   ...(lendingMemory ? { writing: <T>(botId: string, write: () => T): T => lendingMemory.trustedWrite(botId, write) } : {}),
   quietMs: () => captureQuietMs(cfg),
   tidyHour: () => tidyHour(cfg),
+  // After the owner's switch v1 memory is read-only: no capture, no About me
+  // line, no scheduled tidy (server/memory-upkeep.ts).
+  knowledgeSwitched: () => knowledgeMemorySwitched(cfg),
   log: (line) => console.log(line),
 });
 
@@ -7874,7 +7885,9 @@ bus.subscribe((event: RuntimeEvent) => {
     const messages = store.messagesFor(event.threadId);
     const reply = messages.findLast((message) => message.role === "bot" && message.kind === "text" && message.turnId === event.turnId);
     const bot = store.botByThread(event.threadId) ?? (reply?.from ? store.bot(reply.from.botId) : undefined);
-    if (!bot || bot.memoryEnabled === false) return;
+    // After the owner's switch the turn is kept as knowledge episodes instead,
+    // and session_search, the log's only reader, is hidden.
+    if (!bot || bot.memoryEnabled === false || knowledgeMemorySwitched(cfg)) return;
     const tools = messages
       .filter((message) => message.kind === "activity" && message.turnId === event.turnId && message.tool?.name)
       .map((message) => message.tool!.name);
@@ -13936,7 +13949,7 @@ async function startTurn(
         { id: "profile", label: "Profile changes", text: profilePrompt },
         { id: "learn", label: "Skill authoring", text: learnPrompt },
         { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) },
-        { id: "team-memory", label: "Team memory", text: teamMemory.systemPrompt(bot.section) + (integrations.agents ? TEAM_MEMORY_PROMPT : "") },
+        { id: "team-memory", label: "Team memory", text: teamMemoryPrompt(bot.section) + (integrations.agents ? TEAM_MEMORY_PROMPT : "") },
         // who on the team roster is busy right now; volatile, so a teammate
         // starting or finishing work never changes the stable half
         teamAvailabilityPart(coordinationPrompt ? sectionPeers : []),
@@ -16552,7 +16565,7 @@ async function runGroupMemberTurn(
     teamAvailabilityPart(outsideRoom),
     { id: "recent", label: "Recent work", text: recentWorkPrompt(recentLines) },
     { id: "section-context", label: "Section context", text: sectionContextSystemPrompt(bot.section) },
-    { id: "team-memory", label: "Team memory", text: teamMemory.systemPrompt(bot.section) + (integrations.agents ? TEAM_MEMORY_PROMPT : "") },
+    { id: "team-memory", label: "Team memory", text: teamMemoryPrompt(bot.section) + (integrations.agents ? TEAM_MEMORY_PROMPT : "") },
     // the room path has always put a newline before memory and trimmed
     // the block's leading space; keep that so existing prompts are
     // byte-identical. The write guidance follows the tools actually
@@ -21123,6 +21136,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         }
         if (internalSender.memoryEnabled === false) {
           return json(res, 403, { error: "Memory is disabled for this bot." });
+        }
+        // After the owner's switch v1 notes are read-only; a session started
+        // before it may still hold the old tools.
+        if (knowledgeMemorySwitched(cfg)) {
+          return json(res, 409, { error: "Memory now lives in Hattera's knowledge, so notes are no longer saved here. Facts from this conversation are remembered on their own; use knowledge_search to look one up." });
         }
         const room = store.groupByThread(internalCapability.threadId);
         if (room && !roomFeedsBot(room, internalSender)) {
