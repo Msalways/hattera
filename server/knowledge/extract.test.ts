@@ -12,6 +12,7 @@ import { extractionHead } from "./extract-prompt.ts";
 import { cleanTerms, extractEpisodes, extractionKey, ExtractionConflictError, findSpan, IMPORT_BATCH, queueImportedEpisodes } from "./extract.ts";
 import { createKnowledgeJobs, EXTRACTOR_VERSION } from "./jobs.ts";
 import { factFingerprint, readPredicates } from "./predicates.ts";
+import { retrieve } from "./retrieve.ts";
 import { createKnowledgeStore, normaliseName, type KnowledgeStore, type NewEpisode } from "./store.ts";
 import { fakeEmbed } from "./embedder/fake.ts";
 
@@ -317,5 +318,33 @@ describe("usable before review (memory eval fix M4)", () => {
       { statement: "The owner is a practising Quaker.", status: "proposed", sensitivity: "personal", unreviewed: 0 },
     ]);
     expect(extractionHead(readPredicates(hdb.db))).toContain("Such facts wait for the owner's review before use.");
+  });
+});
+
+describe("plans and deadlines with a future date (memory eval fix M6)", () => {
+  it("a plan holds from the day it was made, so it is found before the day it happens; a future change of state still starts on its date", async () => {
+    const { hdb, store } = setup();
+    const saidOn = new Date(2026, 10, 20, 9, 30).getTime();
+    const said = episode(store, OWNER, "I have a dentist appointment with Dr. Lena Vos on 10 December. Tidepool's beta is due 1 February. From 4 January I join Initech.", saidOn);
+    const plan = (predicate: string, quote: string, statement: string, validFrom: string) => ({
+      subject: { kind: "principal", name: "owner" }, predicate, object: { literal: quote }, statement, quote: { episode: said, text: quote }, valid_from: validFrom, confidence: 0.9,
+    });
+    const model = script([
+      // The model gives each plan the day it happens as valid_from.
+      plan("plans", "I have a dentist appointment with Dr. Lena Vos on 10 December", "The owner has a dentist appointment with Dr. Lena Vos on 10 December 2026.", "2026-12-10"),
+      plan("deadline", "Tidepool's beta is due 1 February", "Tidepool's beta is due on 1 February 2027.", "2027-02-01"),
+      plan("works_at", "From 4 January I join Initech", "The owner works at Initech from 4 January 2027.", "2027-01-04"),
+    ]);
+    await extractEpisodes({ db: hdb.db, store, call: model.call }, { episodeIds: [said] });
+    expect((hdb.db.prepare("SELECT predicate, valid_from FROM fact ORDER BY id").all() as { predicate: string; valid_from: number }[])).toEqual([
+      { predicate: "plans", valid_from: new Date(2026, 10, 20).getTime() },
+      { predicate: "deadline", valid_from: new Date(2026, 10, 20).getTime() },
+      { predicate: "works_at", valid_from: new Date(2027, 0, 4).getTime() },
+    ]);
+    // Asked on 1 December: the appointment is there.
+    const run = { kind: "session" as const, id: "s", role: "lead", audience: ["owner"], asOf: new Date(2026, 11, 1).getTime() };
+    const text = retrieve(hdb.db, run, "When is my dentist appointment?", "tool", { maxFacts: 8, maxTokens: 1000 }).text;
+    expect(text).toContain("dentist appointment with Dr. Lena Vos on 10 December 2026");
+    expect(model.prompts[0]).toContain("A plan, appointment or deadline holds from the day it is made");
   });
 });
