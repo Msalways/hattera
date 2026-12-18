@@ -81,3 +81,25 @@ export interface ComponentPatch {
   commands?: ProjectCommand[];
   commitIdentity?: CommitIdentity | null;
 }
+
+/** The repository a folder is in (server/workspaces/git.ts). */
+export interface DetectedRepository {
+  /** The repository's root: the folder holding the git dir. */
+  root: string;
+  gitDirName: string;
+  /** HEAD's branch; null on a detached HEAD. */
+  branch: string | null;
+  /** False until the first commit. */
+  hasCommits: boolean;
+}
+
+/** GET /api/projects/detect?folder= : what Hattera can offer to register
+ * when the owner sets a bot's or a chat's folder. */
+export interface ProjectFolderDetection {
+  /** The folder asked about, resolved. */
+  folder: string;
+  /** Null when the folder is in no git repository. */
+  repository: DetectedRepository | null;
+  /** The registered component the folder is (or is inside), if any. */
+  registered: { projectId: string; projectName: string; componentId: string } | null;
+}

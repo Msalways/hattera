@@ -7,7 +7,8 @@
 // - Registration checks the repository before anything is written: the path
 //   is an absolute folder, `<path>/<git dir name>` is a git dir (repos may
 //   use `.pgit`), and the default branch (and the integration branch, when
-//   one is named) exists. A refusal says which check failed.
+//   one is named) exists. A repository with no commit yet is accepted with
+//   its HEAD branch as the default branch. A refusal says which check failed.
 // - Git is reached only through ./git.ts (explicit git dir, no shell).
 // - The commit identity is optional here; the git workspace kind (P2-19)
 //   refuses a writer workspace on a component without one rather than let
@@ -19,7 +20,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { ulid } from "../hdb/ulid.ts";
 import { inTransaction } from "../routing/transaction.ts";
 import type { CommitIdentity, ComponentPatch, NewComponent, NewProject, ProjectCommand, ProjectComponentView, ProjectView } from "../../shared/projects.ts";
-import { hasBranch, isGitDir } from "./git.ts";
+import { hasBranch, headBranch, isGitDir } from "./git.ts";
 import { relativeFolder } from "./paths.ts";
 
 /** The only place today: this machine. */
@@ -77,6 +78,11 @@ export function checkRelative(path: string, what: string): string {
   return folder;
 }
 
+async function isUnbornHead(gitDir: string, branch: string): Promise<boolean> {
+  const head = await headBranch(gitDir);
+  return head.unborn && head.branch === branch;
+}
+
 async function checkRepository(component: { componentId: string; path: string; gitDirName: string; defaultBranch: string; integrationBranch?: string | null }): Promise<string> {
   const label = `component ${component.componentId}`;
   if (!isAbsolute(component.path)) throw new ProjectError(400, `${label}: the path must be absolute on this machine; ${JSON.stringify(component.path)} is not`);
@@ -92,7 +98,10 @@ async function checkRepository(component: { componentId: string; path: string; g
   if (!(await isGitDir(gitDir))) {
     throw new ProjectError(400, `${label}: ${root} is not a git repository with its git dir in ${component.gitDirName}`);
   }
-  if (!(await hasBranch(gitDir, component.defaultBranch))) {
+  // A repository with no commit yet has no branch ref at all; its HEAD
+  // branch is still the branch its first commit will make, so it is a valid
+  // default branch. Features that need a commit wait for the first one.
+  if (!(await hasBranch(gitDir, component.defaultBranch)) && !(await isUnbornHead(gitDir, component.defaultBranch))) {
     throw new ProjectError(400, `${label}: the default branch ${component.defaultBranch} does not exist in ${root}`);
   }
   if (component.integrationBranch && !(await hasBranch(gitDir, component.integrationBranch))) {

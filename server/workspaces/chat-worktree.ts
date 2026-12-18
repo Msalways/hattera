@@ -10,7 +10,9 @@
 // The worktree is a `scratch` workspace made at the chat's first turn, from
 // the component's default branch; its processes carry the component's
 // commit identity (procs.ts hook). A chat has no run, so it takes no lease.
-import { resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+
+import { hasBranch, headBranch } from "./git.ts";
 
 import type { GitKind } from "./git-kind.ts";
 import type { ProjectStore } from "./projects.ts";
@@ -42,14 +44,36 @@ export function componentAt(projects: Pick<ProjectStore, "list">, folder: string
   return null;
 }
 
+/** The registered component whose folder is `folder` or holds it (the
+ * deepest, when components nest). A bot that works in `repo/server` talks
+ * about the same app as one in `repo`, so its memory belongs to the
+ * project. Worktrees still use componentAt: a worktree starts at the
+ * component's root and would lose the subfolder. */
+export function componentContaining(projects: Pick<ProjectStore, "list">, folder: string | null | undefined): { projectId: string; componentId: string } | null {
+  if (!folder) return null;
+  const target = resolve(folder);
+  let best: { projectId: string; componentId: string; depth: number } | null = null;
+  for (const project of projects.list()) {
+    for (const component of project.components) {
+      if (!component.path) continue;
+      const root = resolve(component.path);
+      const inside = relative(root, target);
+      if (inside.split(sep)[0] === ".." || isAbsolute(inside)) continue;
+      if (!best || root.length > best.depth) best = { projectId: project.id, componentId: component.componentId, depth: root.length };
+    }
+  }
+  return best ? { projectId: best.projectId, componentId: best.componentId } : null;
+}
+
 /** The project a 1:1 conversation is in (memory eval fix M1): the project
  * of the chat's own worktree, else the registered component at the chat's
- * pinned folder, or at its bot's folder before the chat has run. Null when
+ * pinned folder, or at its bot's folder before the chat has run (that
+ * folder or one inside it). Null when
  * it is in none: its memory is then the owner's personal memory. */
 export function conversationProject(deps: Pick<ChatWorktreeDeps, "projects" | "workspaces">, botFolder: string | null | undefined, task: ChatWorktreeTask | undefined): string | null {
   const workspace = task?.workspaceId ? deps.workspaces.get(task.workspaceId) : null;
   if (workspace) return workspace.projectId;
-  return componentAt(deps.projects, task && task.cwd !== undefined ? task.cwd : botFolder)?.projectId ?? null;
+  return componentContaining(deps.projects, task && task.cwd !== undefined ? task.cwd : botFolder)?.projectId ?? null;
 }
 
 /** The branch a chat's worktree starts: one per chat, never a slice's. */
@@ -76,15 +100,35 @@ export function chatWorktreeState(deps: Pick<ChatWorktreeDeps, "projects" | "wor
 
 /** At a chat's first turn: its own worktree, made now, when the switch is
  * on and the bot's folder is a registered project; else null (the chat
- * works where it would have). Throws when making the worktree fails: the
- * caller says so in the chat and goes on in the project folder. */
-export async function ensureChatWorktree(deps: ChatWorktreeDeps, botFolder: string | null | undefined, threadId: string, task: ChatWorktreeTask): Promise<{ workspace: Workspace; path: string } | null> {
+ * works where it would have). `skipped` with a plain reason when the
+ * repository has no commit yet: a worktree starts from a commit, so the
+ * chat works in the project folder until the first one. Throws when making
+ * the worktree fails: the caller says so in the chat and goes on in the
+ * project folder. */
+export async function ensureChatWorktree(deps: ChatWorktreeDeps, botFolder: string | null | undefined, threadId: string, task: ChatWorktreeTask): Promise<{ workspace: Workspace; path: string } | { skipped: string } | null> {
   if (task.cwd !== undefined || task.ownWorktree === false) return null;
   const component = componentAt(deps.projects, botFolder);
   if (!component) return null;
   const existing = task.workspaceId ? deps.workspaces.get(task.workspaceId) : null;
+  if (!existing) {
+    const reason = await noCommitYet(deps.projects, component);
+    if (reason) return { skipped: reason };
+  }
   const workspace = existing && existing.state === "ready" ? existing
     : await deps.gitKind.create({ ...component, purpose: "scratch", branch: chatBranch(threadId), sliceKey: `chat:${threadId}` });
   if (workspace.state !== "ready") throw new Error(`the chat's worktree was made but its setup did not finish: ${workspace.stateReason ?? workspace.state}`);
   return { workspace, path: deps.gitKind.pathOf(workspace.id) };
+}
+
+/** Why a component cannot start a worktree yet: its default branch has no
+ * commit because the repository has none. Null when it has one (or when
+ * something else is wrong, which making the worktree reports itself). */
+export async function noCommitYet(projects: Pick<ProjectStore, "list">, where: { projectId: string; componentId: string }): Promise<string | null> {
+  const component = projects.list().find((project) => project.id === where.projectId)?.components.find((item) => item.componentId === where.componentId);
+  if (!component?.path) return null;
+  const gitDir = join(component.path, component.gitDirName);
+  if (await hasBranch(gitDir, component.defaultBranch)) return null;
+  const head = await headBranch(gitDir);
+  if (!head.unborn || head.branch !== component.defaultBranch) return null;
+  return `the repository has no commits yet; a chat gets its own folder after the first commit on ${component.defaultBranch}`;
 }
