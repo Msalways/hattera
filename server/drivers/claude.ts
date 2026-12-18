@@ -2048,6 +2048,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       if (isolated) settings.claudeMdExcludes = [join(homedir(), ".claude", "CLAUDE.md")];
       if (hooks) settings.hooks = claudeHookSettings(HOOK_HELPER_PATH);
       if (turn.guestConfined) settings.permissions = GUEST_CLAUDE_PERMISSIONS;
+      // Hattera's memory serves the bot: Claude Code's auto memory neither
+      // reads nor writes its memory folder. The documented setting (2.1.296's
+      // schema: "When false, Claude will not read from or write to the
+      // auto-memory directory"), not the undocumented environment switch.
+      if (turn.engineMemoryOff) settings.autoMemoryEnabled = false;
       const authSettingsPath = mcpConfigPath && Object.keys(settings).length
         ? join(dirname(mcpConfigPath), "auth-settings.json") : null;
       if (authSettingsPath) args.push("--settings", authSettingsPath);
@@ -2073,6 +2078,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         configDir: env.CLAUDE_CONFIG_DIR ?? null,
         // hooks on/off changes the settings file the process was launched with
         hooks: Boolean(hooks),
+        // so does the engine's own memory switch
+        engineMemoryOff: Boolean(turn.engineMemoryOff),
         // An update that replaces the CLI at the same path leaves a warm
         // process running the old binary: its identity is part of the key.
         binary: binaryIdentity(config.cli),
