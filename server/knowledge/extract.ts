@@ -34,6 +34,13 @@
 // - never_save (memory eval fix M3): the statement, value, subject or a
 //   search term holds a credential, password, code, card, bank or
 //   government number, or the mark of one masked (never-save.ts).
+// Each rejected fact also leaves an `extract.rejected` ledger row against the
+// episode it quoted (memory fix 22): the reason, the job's key, and the
+// predicate, subject kind, asked scope or wrong answer keys, never its words.
+// An object the answer wrote as an entity of a kind that is no entity kind is
+// kept as the fact's value (extract-prompt.ts), and leaves an
+// `extract.converted` ledger row the same way: what was converted, the job's
+// key and the predicate, never the words.
 // Enrichment terms are lower-cased, de-duplicated, capped at 8, and a term
 // whose every word is already in the statement is dropped.
 //
@@ -46,8 +53,11 @@
 // Scope (memory eval fix M1): a fact lands in its episodes' scope, except in
 // a project's conversation (episodes in `project:<id>`), where a fact quoted
 // from the owner's own words goes where its answer files it: the project,
-// the owner's personal scope, or their work preferences (factScope). A peer's
-// or a bot's words never leave the episodes' scope.
+// the owner's personal scope, or their work preferences (factScope). In the
+// owner's own conversation (`personal:owner`) the owner's work preferences go
+// to `work_prefs:owner` too (memory fix 22): coding bots read that scope, not
+// the owner's personal one. A peer's or a bot's words never leave the
+// episodes' scope.
 //
 // Idempotency: the key is the episode ids plus the extractor version. A job
 // whose key already has a result adds nothing and calls no model; the same
@@ -100,7 +110,7 @@ export class ExtractionConflictError extends Error {
 
 export interface ExtractDeps {
   db: DatabaseSync;
-  store: Pick<KnowledgeStore, "addEntity" | "addFact" | "addReview" | "supersede">;
+  store: Pick<KnowledgeStore, "addEntity" | "addFact" | "addReview" | "supersede" | "recordRejected" | "recordConverted">;
   /** A model call on the router's pick; resolves with its reply. A job makes
    * at most two: the extraction, and the conflict check when one is due. */
   call(prompt: string): Promise<string>;
@@ -135,6 +145,18 @@ interface Accepted {
   trust: KnowledgeTrust;
   terms: string[];
 }
+
+/** A fact the answer gave that extraction dropped: the episode it is
+ * recorded against (the one it quoted, else the job's first) and the
+ * ledger's detail, which names the reason and never the fact's words. */
+interface Rejection {
+  episodeId: number;
+  detail: { reason: RejectReason; key: string; fields?: string[]; predicate?: string; subjectKind?: string; scope?: FactScope };
+}
+
+/** A predicate name as the registry writes them (0051): only such a name is
+ * kept in the ledger, so a model's free text never is. */
+const PREDICATE_NAME = /^[a-z][a-z_]{0,63}$/;
 
 /** The idempotency key of an extraction: its episodes and the extractor. */
 export function extractionKey(episodeIds: readonly number[], extractorVersion = EXTRACTOR_VERSION): string {
@@ -214,15 +236,28 @@ export function factSensitivity(predicate: string, asked: "health" | "personal" 
 /** The project a job's episodes come from, or null outside a project. */
 export const projectOfScope = (scope: string): string | null => (scope.startsWith(PROJECT_PREFIX) ? scope.slice(PROJECT_PREFIX.length) : null);
 
+/** The owner's own scope: their 1:1 conversations with their bots. */
+const OWNER_SCOPE = "personal:owner";
+
 /** Where a fact is filed: its episodes' scope, except for the owner's own
- * words in a project's conversation, which the answer files under the
+ * words. In a project's conversation the answer files those under the
  * project (the default), the owner's personal scope or their work
- * preferences. */
+ * preferences; in the owner's own conversation (personal:owner) a work
+ * preference goes to their work preferences (memory fix 22), so coding bots,
+ * which read work_prefs:owner and not the owner's personal scope, see how
+ * the owner wants work done wherever the owner said it. */
 export function factScope(episodeScope: string, trust: KnowledgeTrust, asked: FactScope | undefined): string {
-  if (projectOfScope(episodeScope) === null || trust !== "owner") return episodeScope;
-  if (asked === "personal") return "personal:owner";
-  if (asked === "work_prefs") return "work_prefs:owner";
+  if (trust !== "owner") return episodeScope;
+  if (asked === "work_prefs" && (projectOfScope(episodeScope) !== null || episodeScope === OWNER_SCOPE)) return "work_prefs:owner";
+  if (projectOfScope(episodeScope) === null) return episodeScope;
+  if (asked === "personal") return OWNER_SCOPE;
   return episodeScope;
+}
+
+/** The scopes a job's facts may be filed in, whose vocabulary it is offered. */
+function filedScopes(scope: string): string[] {
+  if (projectOfScope(scope) !== null) return [scope, OWNER_SCOPE, "work_prefs:owner"];
+  return scope === OWNER_SCOPE ? [scope, "work_prefs:owner"] : [scope];
 }
 
 export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: readonly number[]; jobId?: number }): Promise<ExtractionResult> {
@@ -266,24 +301,42 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
 
   // M7: the vocabulary that fits where this job's facts may be filed.
   const project = projectOfScope(scope);
-  const predicates = readPredicates(db, project ? [scope, "personal:owner", "work_prefs:owner"] : [scope]);
+  const predicates = readPredicates(db, filedScopes(scope));
   const prompt = extractionPrompt(extractionHead(predicates), {
     project, entities, facts, episodes: episodes.map((episode) => ({ id: episode.id, principal: episode.principal, trust: episode.trust, occurredAt: episode.occurred_at, text: episode.text })),
   });
   const reply = await deps.call(prompt);
   const answer = parseAnswer(reply);
 
-  const report: ExtractionReport = { accepted: 0, rejected: { invalid: answer.malformed, quote: 0, predicate: 0, never_infer: 0, trust: 0, duplicate: 0, never_save: 0 } };
+  const report: ExtractionReport = { accepted: 0, rejected: { invalid: 0, quote: 0, predicate: 0, never_infer: 0, trust: 0, duplicate: 0, never_save: 0 } };
   const vocabulary = new Map(predicates.map((predicate) => [predicate.name, predicate]));
   const byId = new Map(episodes.map((episode) => [episode.id, episode]));
   const blocked = db.prepare("SELECT 1 FROM never_infer WHERE fingerprint = ? AND scope = ?");
   const seen = new Set<string>();
   const accepted: Accepted[] = [];
-  const reject = (reason: RejectReason) => { report.rejected[reason] += 1; };
+  // Every fact the answer gave and extraction dropped, with its reason, for
+  // the ledger (memory fix 22): a count alone could not say why a job that
+  // was answered stored nothing.
+  const rejections: Rejection[] = [];
+  const episodeOf = (id: number | null) => (id !== null && byId.has(id) ? id : episodes[0]!.id);
+  const reject = (reason: RejectReason, episode: number | null, detail: Omit<Rejection["detail"], "reason" | "key">) => {
+    report.rejected[reason] += 1;
+    rejections.push({ episodeId: episodeOf(episode), detail: { reason, key, ...detail } });
+  };
+  for (const problem of answer.malformed) reject("invalid", problem.episode, { fields: problem.fields });
+  // Each fact whose object the answer gave in the wrong key and was read as
+  // a value, by name only, so a job's ledger says what was read differently.
+  const conversions = answer.facts.filter((fact) => fact.objectAsValue).map((fact) => ({
+    episodeId: episodeOf(fact.quote.episode),
+    detail: { conversion: "object_as_value", key, ...(PREDICATE_NAME.test(fact.predicate) ? { predicate: fact.predicate } : {}) },
+  }));
   for (const fact of answer.facts) {
     const verdict = check(fact);
-    if (typeof verdict === "string") reject(verdict);
-    else accepted.push(verdict);
+    if (typeof verdict === "string") {
+      reject(verdict, fact.quote.episode, {
+        ...(PREDICATE_NAME.test(fact.predicate) ? { predicate: fact.predicate } : {}), subjectKind: fact.subject.kind, ...(fact.scope ? { scope: fact.scope } : {}),
+      });
+    } else accepted.push(verdict);
   }
 
   function check(fact: AnswerFact): Accepted | RejectReason {
@@ -343,6 +396,8 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
       return { factIds: JSON.parse(raced.fact_ids_json) as number[], report: JSON.parse(raced.report_json) as ExtractionReport, replayed: true };
     }
     const entity = (filed: string, kind: EntityKind, name: string) => resolveEntity(db, deps.store, { kind, name, scope: filed }, EXTRACT_ACTOR, names ?? undefined).id;
+    for (const rejection of rejections) deps.store.recordRejected(rejection.episodeId, rejection.detail, EXTRACT_ACTOR);
+    for (const conversion of conversions) deps.store.recordConverted(conversion.episodeId, conversion.detail, EXTRACT_ACTOR);
     const factIds = accepted.map((fact) => {
       const usable = fact.sensitivity === "normal";
       const id = deps.store.addFact({
