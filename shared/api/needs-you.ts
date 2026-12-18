@@ -194,14 +194,15 @@ export interface NeedsYouSetupItem extends NeedsYouItemBase {
   run?: undefined;
 }
 
-/** Owner-only, whole: about the owner's own memory, never a bot. Its count
- * is all it says; the review itself is in Settings. */
+/** Owner-only, whole: about the owner's own memory, never a bot. Its counts
+ * are all it says; the review itself is in Settings. `count` is everything
+ * the review holds, `waiting` what waits on the owner (the badge counts it). */
 export interface NeedsYouMemoryItem extends NeedsYouItemBase {
   kind: NeedsYouMemoryKind;
   botId?: undefined;
   where: null;
   subject?: undefined;
-  memory: { count: number };
+  memory: { count: number; waiting?: number };
   requestId?: undefined;
   edit?: undefined;
   routine?: undefined;
@@ -298,7 +299,7 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     ...itemBase,
     kind: z.enum(NEEDS_YOU_MEMORY_KINDS),
     where: z.null(),
-    memory: z.object({ count: z.number() }),
+    memory: z.object({ count: z.number(), waiting: z.number().optional() }),
   }),
   z.object({
     ...itemBase,

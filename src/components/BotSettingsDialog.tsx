@@ -98,6 +98,10 @@ export function BotSettingsDialog({ bot, overlay = false }: {
     sectionMatches({ id: page.id, label: page.label, labelKey: page.labelKey, icon: page.icon, keywords: [] }, q)
     || page.sections.some((id) => visibleSections.some((entry) => entry.id === id));
   const openPage = botPageOf(section).id;
+  // Whether the memory page is on screen: the Hattera profile shows the open
+  // page whatever the accordion says; the fold-out view only with its row
+  // expanded. Its notes and access card load then, and only then.
+  const memoryOnScreen = openPage === botPageOf("memory").id && (hatteraBrowser || !collapsed);
 
   const [overview, setOverview] = useState<BotOverview | null>(null);
   const [overviewError, setOverviewError] = useState(false);
@@ -322,8 +326,8 @@ export function BotSettingsDialog({ bot, overlay = false }: {
         // via hidden on the accordion body wrapper.
         return (
           <>
-            <MemorySection bot={bot} active={!collapsed && openPage === botPageOf("memory").id} onToggle={(enabled) => derived.patch({ memoryEnabled: enabled })} />
-            <MemoryAccessCard botId={bot.id} active={!collapsed && openPage === botPageOf("memory").id} />
+            <MemorySection bot={bot} active={memoryOnScreen} onToggle={(enabled) => derived.patch({ memoryEnabled: enabled })} />
+            <MemoryAccessCard botId={bot.id} active={memoryOnScreen} />
           </>
         );
       case "routines":

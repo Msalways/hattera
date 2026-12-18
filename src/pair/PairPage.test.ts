@@ -6,7 +6,8 @@ const f = vi.hoisted(() => ({ effects: [] as EffectCallback[], pair: vi.fn() }))
 vi.mock("react", async original => ({ ...await original<typeof import("react")>(), useEffect: (effect: EffectCallback) => { f.effects.push(effect); } }));
 vi.mock("../lib/session", async original => ({ ...await original<typeof import("../lib/session")>(), pairWithCode: f.pair, readSessionState: vi.fn().mockResolvedValue({ kind: "unauthenticated", error: "" }) }));
 vi.mock("../components/DesktopWorkspaceSwitcher", () => ({ DesktopWorkspaceSwitcher: () => null }));
-import { PairPage, githubSignInTarget, pairIntro, pairsAutomatically } from "./PairPage";
+import { PairPage, githubSignInTarget, pairIntro, pairsAutomatically, sentDeviceLabel } from "./PairPage";
+import { defaultDeviceLabel } from "../lib/session";
 import en from "../locales/en.json";
 
 const code = "ABCD-EFGH-JK23";
@@ -100,4 +101,15 @@ it("says how to get a new link when this computer's sign-in link was spent or ex
   const html = renderToStaticMarkup(createElement(PairPage, { initialCode: null, signInFailed: true }));
   expect(html).toContain(en["signIn.localFailed"].replace(/'/g, "&#x27;"));
   expect(html).not.toContain("My Cloud");
+});
+
+it("offers the device's name as a hint, so typing replaces it instead of adding to it", () => {
+  vi.stubGlobal("window", {});
+  const html = render(code);
+  const field = /<input id="pair-label"[^>]*>/.exec(html)![0];
+  expect(field).toContain('value=""');
+  expect(field).toContain(`placeholder="${defaultDeviceLabel()}"`);
+  // left empty, the hint is the name sent; typed, the owner's words are
+  expect(sentDeviceLabel("  ")).toBe(defaultDeviceLabel());
+  expect(sentDeviceLabel(" Work laptop ")).toBe("Work laptop");
 });

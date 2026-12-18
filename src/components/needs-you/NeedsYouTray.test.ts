@@ -170,6 +170,16 @@ describe("the Needs you row", () => {
     expect(trayGroups([approval, failed, price, dismissed, bot("x", { read: "later" })]).count).toBe(1);
   });
 
+  it("counts every memory item that waits on the owner, and keeps that notice listed once seen", async () => {
+    const memory: NeedsYouItem = { id: "memory:memory_review", kind: "memory_review", where: null, memory: { count: 5, waiting: 3 },
+      link: "/?settings=general#knowledge-review", createdAt: Date.now() - 60_000, mode: "personal", blocking: true, durable: true, read: "seen" };
+    await render([approval, memory]);
+    expect(host.querySelector("[data-needs-you-count]")!.textContent).toBe("4");
+    expect(trayGroups([memory]).open.concat(trayGroups([memory]).other)).toEqual([memory]);
+    // put aside, it leaves the badge as any item does
+    expect(trayGroups([{ ...memory, read: "later" }]).count).toBe(0);
+  });
+
   it("shows no badge when nothing blocks, before the list arrives too", async () => {
     await render([failed, price]);
     expect(host.querySelector("[data-needs-you-count]")).toBeNull();
