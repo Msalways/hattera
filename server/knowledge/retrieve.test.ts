@@ -258,11 +258,15 @@ describe("retrieve() on the keyword path (K-07)", () => {
     hdb.db.prepare("INSERT INTO memory_review (kind, payload_json, created_at) VALUES ('conflict', ?, 1)").run(JSON.stringify({ factIds: [a, hidden] }));
     const peer: RetrievalRun = { kind: "run", id: "r-4", role: "lead", audience: ["owner", "peer:p1"], asOf: NOW };
     const slice = retrieve(hdb.db, peer, "harbor launch", "tool", BUDGET, { now: () => NOW });
-    expect(slice.lines.filter((line) => line.endsWith("(conflict)"))).toHaveLength(2);
+    expect(slice.lines.filter((line) => line.includes("(conflict)"))).toHaveLength(2);
+    // The older of the visible pair is possibly outdated; the newer is not.
+    expect(slice.lines.find((line) => line.includes("in March"))).toMatch(/\(conflict\) \(possibly outdated\)$/);
+    expect(slice.lines.find((line) => line.includes("in April"))).toMatch(/\(conflict\)$/);
 
     hdb.db.exec("DELETE FROM memory_review WHERE id = 1");
     const onlyHidden = retrieve(hdb.db, peer, "harbor launch", "tool", BUDGET, { now: () => NOW });
     expect(onlyHidden.text).not.toContain("(conflict)");
+    expect(onlyHidden.text).not.toContain("(possibly outdated)");
   });
 
   it("keeps the query text out of the receipt and records the run and moment", () => {

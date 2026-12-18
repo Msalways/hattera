@@ -437,22 +437,27 @@ function wasValue(db: DatabaseSync, visible: Visibility, fact: FactRow): PackFac
   return value ? { value, until: old.until } : null;
 }
 
-/** A3: an open conflict review naming this fact and another the run's
- * audience may see. A conflict with a hidden fact is not marked, so the mark
- * never reveals that the hidden fact exists. The review's payload lists its
- * facts as `factIds` (K-06 writes it). */
-function inConflict(db: DatabaseSync, visible: Visibility, id: number): boolean {
-  return visibleQuery(db, visible, `
-    SELECT 1 FROM memory_review r, json_each(r.payload_json, '$.factIds') mine, json_each(r.payload_json, '$.factIds') other
+/** A3: an open, undecided conflict review naming this fact and another the
+ * run's audience may see; `outdated` when this fact is the older of the two
+ * (the payload lists `factIds` as [older, newer], K-06 writes it), so its
+ * value is possibly outdated. A conflict a model decided (`decided`) is not
+ * disputed: it waits for the owner's review, unmarked. A conflict with a
+ * hidden fact is not marked, so the mark never reveals that the hidden fact
+ * exists. */
+function conflictMark(db: DatabaseSync, visible: Visibility, id: number): { conflict: boolean; outdated: boolean } {
+  const row = visibleQuery(db, visible, `
+    SELECT mine.key = 0 AS older FROM memory_review r, json_each(r.payload_json, '$.factIds') mine, json_each(r.payload_json, '$.factIds') other
       JOIN fact f ON f.id = other.value
-    WHERE r.kind = 'conflict' AND r.status = 'open' AND mine.value = $id AND other.value <> $id AND ${visibleFact("f")}
-    LIMIT 1`, { id }).get() !== undefined;
+    WHERE r.kind = 'conflict' AND r.status = 'open' AND json_extract(r.payload_json, '$.decided') IS NULL
+      AND mine.value = $id AND other.value <> $id AND ${visibleFact("f")}
+    ORDER BY older DESC LIMIT 1`, { id }).get() as { older: number } | undefined;
+  return { conflict: row !== undefined, outdated: row?.older === 1 };
 }
 
 function toPackFact(db: DatabaseSync, visible: Visibility, row: FactRow): PackFact {
   return {
     kind: "fact", id: row.id, date: row.valid_from ?? row.recorded_at, scope: row.scope, statement: row.statement,
-    unconfirmed: row.status === "proposed", was: wasValue(db, visible, row), conflict: inConflict(db, visible, row.id),
+    unconfirmed: row.status === "proposed", was: wasValue(db, visible, row), ...conflictMark(db, visible, row.id),
     entity: rootEntity(db, row.subject_entity_id),
   };
 }

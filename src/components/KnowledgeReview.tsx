@@ -106,7 +106,9 @@ export function KnowledgeReview() {
       ))}
       {list.conflicts.map((conflict) => (
         <section key={`conflict-${conflict.reviewId}`} className="mt-2">
-          <div className="text-[12px] font-medium text-ink-secondary">{t("settings.knowledge.conflict")}</div>
+          <div className="text-[12px] font-medium text-ink-secondary">
+            {conflict.decided === "supersede" ? t("settings.knowledge.decidedChange") : conflict.decided === "coexist" ? t("settings.knowledge.decidedBoth") : t("settings.knowledge.conflict")}
+          </div>
           <ul className="mt-1 flex flex-col gap-2">
             {conflict.facts.map((fact) => factRow(fact,
               <button type="button" className={button} disabled={busy}

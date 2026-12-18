@@ -9,13 +9,21 @@
 //   words, the closest MANY_PAIRS of them. Unrelated values (a second
 //   language, another tool) are never asked about.
 //
+// - The decision runs right after extraction, on the same cheapest capable
+//   pooled model (extract-route.ts), and is applied at once: nothing waits
+//   for the owner. Each decided pair leaves an open `conflict` review item
+//   with `decided` ("supersede" or "coexist"): decided, not reviewed yet.
+//   The owner's review keeps it, or undoes it (review.ts resolveConflict,
+//   through store.reopenSuperseded), and the ledger keeps the history.
 // - supersede closes the fact that started earlier (store.supersede): its
 //   validity ends where the later one starts (valid_to), its status becomes
 //   `superseded` with superseded_by, and nothing is deleted. A fact starts at
 //   its valid_from, else when it was said (its first source episode). So a
 //   late import of an older fact never closes a newer one: it is the one
-//   closed. Two facts that start at the same time close nothing: they
-//   become a conflict.
+//   closed. Two facts that start the same day (a plan or a deadline holds
+//   from the day it was made, extract.ts M6, so two said that day always
+//   do) are ordered by when each was first said, then recorded, then by id:
+//   the one said later is the change.
 // - a later fact that starts in the future closes nothing yet: the earlier
 //   one stays active with valid_to at that date, so each is current in its
 //   own time (retrieve reads validity at run.asOf).
@@ -25,7 +33,9 @@
 //   active. A proposed fact never hides an active one.
 // - unsure, or a pair the answer does not decide, keeps both active and
 //   adds one `conflict` review item, payload {"factIds": [older, newer]}
-//   (K-07 marks conflicts by it).
+//   with no `decided` (K-07 marks conflicts by it, and the older value as
+//   possibly outdated). So does every pair when no model can decide now
+//   (KnowledgeNoModelError): the facts stay, the owner decides.
 import type { DatabaseSync } from "node:sqlite";
 
 import { z } from "zod";
@@ -57,7 +67,10 @@ export interface ConflictReport {
   /** Supersedes waiting for their successor to become active. */
   pending: number;
   coexist: number;
+  /** Open conflicts left for the owner, undecided. */
   reviews: number;
+  /** Why no model decided: every pair was left open. */
+  undecided?: string;
 }
 
 interface FactRow {
@@ -65,17 +78,29 @@ interface FactRow {
   statement: string;
   status: string;
   start: number;
+  said: number;
+  recorded_at: number;
   valid_from: number | null;
 }
 
-/** When a fact starts holding: its valid_from, else when it was first said. */
+/** When a fact starts holding (its valid_from, else when it was first
+ * said), and when it was first said and recorded, to order equal starts. */
 const factRow = (db: DatabaseSync, id: number) => {
-  const row = db.prepare(`SELECT f.id, f.statement, f.status, f.valid_from,
-      coalesce(f.valid_from, (SELECT min(e.occurred_at) FROM fact_source s JOIN episode e ON e.id = s.episode_id WHERE s.fact_id = f.id), f.recorded_at) AS start
-    FROM fact f WHERE f.id = ?`).get(id) as FactRow | undefined;
+  const row = db.prepare(`WITH first AS (SELECT min(e.occurred_at) AS at FROM fact_source s JOIN episode e ON e.id = s.episode_id WHERE s.fact_id = ?1)
+    SELECT f.id, f.statement, f.status, f.valid_from, f.recorded_at,
+      coalesce(f.valid_from, (SELECT at FROM first), f.recorded_at) AS start, coalesce((SELECT at FROM first), f.recorded_at) AS said
+    FROM fact f WHERE f.id = ?1`).get(id) as FactRow | undefined;
   if (!row) throw new Error(`fact ${id} does not exist`);
-  return { ...row, id: Number(row.id), start: Number(row.start) };
+  return { ...row, id: Number(row.id), start: Number(row.start), said: Number(row.said), recorded_at: Number(row.recorded_at) };
 };
+
+/** The pair as [earlier, later]: by start, then when first said, then
+ * recorded, then id. Never a tie, so a decision always has a direction. */
+function ordered(db: DatabaseSync, pair: ConflictPair): [FactRow, FactRow] {
+  const a = factRow(db, pair.oldId), b = factRow(db, pair.newId);
+  const first = a.start - b.start || a.said - b.said || a.recorded_at - b.recorded_at || a.id - b.id;
+  return first <= 0 ? [a, b] : [b, a];
+}
 
 /** The active facts the new ones may change: same subject, predicate and
  * scope; for a cardinality-many predicate, only the closest related ones
@@ -150,24 +175,35 @@ export function parseDecisions(reply: string, count: number): ConflictDecision[]
   return out;
 }
 
-/** Apply the decisions, in the caller's transaction. */
+/** Apply the decisions, in the caller's transaction: at once, each with its
+ * review item (decided, or open when undecided). */
 export function applyDecisions(db: DatabaseSync, store: Pick<KnowledgeStore, "supersede" | "addReview">, pairs: readonly ConflictPair[],
   decisions: readonly ConflictDecision[], actor: KnowledgeActor): ConflictReport {
   const report: ConflictReport = { pairs: pairs.length, superseded: 0, scheduled: 0, pending: 0, coexist: 0, reviews: 0 };
   pairs.forEach((pair, index) => {
     const decision = decisions[index] ?? "unsure";
+    const [earlier, later] = ordered(db, pair);
+    const factIds = [earlier.id, later.id];
     if (decision === "coexist") {
+      store.addReview("conflict", { factIds, decided: "coexist" }, actor);
       report.coexist += 1;
       return;
     }
-    const a = factRow(db, pair.oldId), b = factRow(db, pair.newId);
-    const [earlier, later] = a.start <= b.start ? [a, b] : [b, a];
-    if (decision === "unsure" || earlier.start === later.start || !["active", "proposed"].includes(earlier.status)) {
-      store.addReview("conflict", { factIds: [pair.oldId, pair.newId] }, actor);
+    if (decision === "unsure" || !["active", "proposed"].includes(earlier.status)) {
+      store.addReview("conflict", { factIds }, actor);
       report.reviews += 1;
       return;
     }
     report[store.supersede(earlier.id, later.id, actor)] += 1;
+    store.addReview("conflict", { factIds, decided: "supersede" }, actor);
   });
   return report;
+}
+
+/** No model can decide now: every pair stays an open conflict for the
+ * owner, both facts in use, the older one marked possibly outdated where
+ * bots read it (retrieve.ts). In the caller's transaction. */
+export function leaveUndecided(db: DatabaseSync, store: Pick<KnowledgeStore, "addReview">, pairs: readonly ConflictPair[], why: string, actor: KnowledgeActor): ConflictReport {
+  for (const pair of pairs) store.addReview("conflict", { factIds: ordered(db, pair).map((fact) => fact.id) }, actor);
+  return { pairs: pairs.length, superseded: 0, scheduled: 0, pending: 0, coexist: 0, reviews: pairs.length, undecided: why };
 }
