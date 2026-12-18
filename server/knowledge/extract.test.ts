@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { compactFact, type ScriptedFact } from "../testing/extraction-answer.ts";
 
 import { openHdb, type Hdb } from "../hdb/open.ts";
-import { extractionHead } from "./extract-prompt.ts";
+import { ENTITY_KINDS, extractionHead } from "./extract-prompt.ts";
 import { cleanTerms, extractEpisodes, extractionKey, ExtractionConflictError, findSpan, IMPORT_BATCH, queueImportedEpisodes } from "./extract.ts";
 import { createKnowledgeJobs, EXTRACTOR_VERSION } from "./jobs.ts";
 import { factFingerprint, readPredicates } from "./predicates.ts";
@@ -193,11 +193,13 @@ describe("extraction (K-05)", () => {
     expect(hdb.db.prepare("SELECT quoted_span FROM fact_source ORDER BY fact_id").all()).toEqual([{ quoted_span: "My accountant is Sam Okafor" }, { quoted_span: "I'm Noor" }]);
   });
 
-  it("counts a fact with both an entity and a literal object, or neither, as malformed", async () => {
+  // An object of a kind that is no entity kind is kept as a value (see "keeps
+  // a fact whose object names an unknown kind as a value" below).
+  it("counts a fact with both an entity and a literal object, or neither, or an entity of a known kind with no name, as malformed", async () => {
     const { hdb, store } = setup();
     const said = episode(store, OWNER, "My accountant is Sam Okafor.");
     const base = { s: "person:Sam Okafor", p: "accountant_of", st: "Sam Okafor is the owner's accountant.", q: [said, "My accountant is Sam Okafor"], c: 0.9 };
-    const reply = JSON.stringify({ facts: [{ ...base, o: "principal:owner", v: "owner" }, base, { ...base, o: "nokind:owner" }] });
+    const reply = JSON.stringify({ facts: [{ ...base, o: "principal:owner", v: "owner" }, base, { ...base, o: "principal: " }] });
     const result = await extractEpisodes({ db: hdb.db, store, call: script(reply).call }, { episodeIds: [said] });
     expect(result.report).toMatchObject({ accepted: 0, rejected: { invalid: 3 } });
   });
@@ -529,5 +531,53 @@ describe("a work preference said in the owner's own conversation (memory fix 22)
     ]);
     for (const row of rejected) expect(row.detail_json).not.toMatch(/pnpm|yarn|owner always/);
     expect(rejected.every((row) => row.detail.key === rejected[0]!.detail.key)).toBe(true);
+  });
+
+  // The live case of 2026-12-18, later the same evening: the second fact's
+  // object came back as "kind:name" with a kind that is no entity kind, and
+  // the whole fact was lost as invalid.
+  const SAID_MORE = "Another work preference for my coding: run tests with vitest, and keep pull requests small, one task per PR.";
+
+  it("keeps a fact whose object names an unknown kind as a value, and records the conversion by name only", async () => {
+    const { hdb, store } = setup();
+    const owner = store.addEpisode({ kind: "message", principal: OWNER.principal, trust: OWNER.trust, scope: OWNER.scope, audience: [...OWNER.audience], occurredAt: at, text: SAID_MORE }, "system:test");
+    const reply = `{"facts": [
+{"s":"principal:owner","p":"prefers","v":"vitest","st":"The owner prefers to run tests with vitest.","q":[${owner},"run tests with vitest"],"c":0.95,"t":["testing","test runner"],"sc":"work_prefs"},
+{"s":"principal:owner","p":"prefers","o":"practice:small pull requests, one task per PR","st":"The owner keeps pull requests small, one task per pull request.","q":[${owner},"keep pull requests small, one task per PR"],"c":0.95,"t":["pr size","code review"],"sc":"work_prefs"}
+]}`;
+    const result = await extractEpisodes({ db: hdb.db, store, call: async () => reply }, { episodeIds: [owner] });
+    expect(result.report).toMatchObject({ accepted: 2, rejected: { invalid: 0 } });
+    expect(hdb.db.prepare("SELECT predicate, scope, status, object_literal, object_entity_id FROM fact ORDER BY id").all()).toEqual([
+      { predicate: "prefers", scope: "work_prefs:owner", status: "active", object_literal: "vitest", object_entity_id: null },
+      { predicate: "prefers", scope: "work_prefs:owner", status: "active", object_literal: "practice:small pull requests, one task per PR", object_entity_id: null },
+    ]);
+    expect(ledger(hdb, "extract.rejected")).toEqual([]);
+    const converted = ledger(hdb, "extract.converted");
+    expect(converted.map(({ target_kind, target_id, detail }) => ({ target_kind, target_id, detail }))).toEqual([
+      { target_kind: "episode", target_id: String(owner), detail: { conversion: "object_as_value", key: extractionKey([owner]), predicate: "prefers" } },
+    ]);
+    expect(converted[0]!.detail_json).not.toMatch(/practice|pull|vitest/);
+  });
+
+  it("still rejects a fact whose subject names an unknown kind, an object that is both an entity and a value, and a known kind with no name", async () => {
+    const { hdb, store } = setup();
+    const owner = store.addEpisode({ kind: "message", principal: OWNER.principal, trust: OWNER.trust, scope: OWNER.scope, audience: [...OWNER.audience], occurredAt: at, text: SAID_MORE }, "system:test");
+    const quote = [owner, "keep pull requests small"];
+    const reply = JSON.stringify({ facts: [
+      { s: "practice:small pull requests", p: "prefers", v: "one task per PR", st: "Pull requests are small.", q: quote, c: 0.9 },
+      { s: "principal:owner", p: "prefers", o: "practice:small pull requests", v: "small pull requests", st: "The owner keeps pull requests small.", q: quote, c: 0.9 },
+      { s: "principal:owner", p: "prefers", o: "topic:", st: "The owner keeps pull requests small.", q: quote, c: 0.9 },
+    ] });
+    const result = await extractEpisodes({ db: hdb.db, store, call: async () => reply }, { episodeIds: [owner] });
+    expect(result.report).toMatchObject({ accepted: 0, rejected: { invalid: 3 } });
+    expect(ledger(hdb, "extract.rejected").map((row) => row.detail.fields)).toEqual([["s"], ["o"], ["o"]]);
+    expect(ledger(hdb, "extract.converted")).toEqual([]);
+  });
+
+  it("the prompt lists the entity kinds the answer is read with, and sends anything else to v", async () => {
+    const { hdb } = setup();
+    const head = extractionHead(readPredicates(hdb.db, ["personal:owner"]));
+    expect(head).toContain(`Entity kinds: ${ENTITY_KINDS.join(", ")}.`);
+    expect(head).toMatch(/Anything that is not one of these entity kinds[^\n]*goes in v/);
   });
 });

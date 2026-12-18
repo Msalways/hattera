@@ -37,6 +37,10 @@
 // Each rejected fact also leaves an `extract.rejected` ledger row against the
 // episode it quoted (memory fix 22): the reason, the job's key, and the
 // predicate, subject kind, asked scope or wrong answer keys, never its words.
+// An object the answer wrote as an entity of a kind that is no entity kind is
+// kept as the fact's value (extract-prompt.ts), and leaves an
+// `extract.converted` ledger row the same way: what was converted, the job's
+// key and the predicate, never the words.
 // Enrichment terms are lower-cased, de-duplicated, capped at 8, and a term
 // whose every word is already in the statement is dropped.
 //
@@ -106,7 +110,7 @@ export class ExtractionConflictError extends Error {
 
 export interface ExtractDeps {
   db: DatabaseSync;
-  store: Pick<KnowledgeStore, "addEntity" | "addFact" | "addReview" | "supersede" | "recordRejected">;
+  store: Pick<KnowledgeStore, "addEntity" | "addFact" | "addReview" | "supersede" | "recordRejected" | "recordConverted">;
   /** A model call on the router's pick; resolves with its reply. A job makes
    * at most two: the extraction, and the conflict check when one is due. */
   call(prompt: string): Promise<string>;
@@ -320,6 +324,12 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     rejections.push({ episodeId: episodeOf(episode), detail: { reason, key, ...detail } });
   };
   for (const problem of answer.malformed) reject("invalid", problem.episode, { fields: problem.fields });
+  // Each fact whose object the answer gave in the wrong key and was read as
+  // a value, by name only, so a job's ledger says what was read differently.
+  const conversions = answer.facts.filter((fact) => fact.objectAsValue).map((fact) => ({
+    episodeId: episodeOf(fact.quote.episode),
+    detail: { conversion: "object_as_value", key, ...(PREDICATE_NAME.test(fact.predicate) ? { predicate: fact.predicate } : {}) },
+  }));
   for (const fact of answer.facts) {
     const verdict = check(fact);
     if (typeof verdict === "string") {
@@ -387,6 +397,7 @@ export async function extractEpisodes(deps: ExtractDeps, input: { episodeIds: re
     }
     const entity = (filed: string, kind: EntityKind, name: string) => resolveEntity(db, deps.store, { kind, name, scope: filed }, EXTRACT_ACTOR, names ?? undefined).id;
     for (const rejection of rejections) deps.store.recordRejected(rejection.episodeId, rejection.detail, EXTRACT_ACTOR);
+    for (const conversion of conversions) deps.store.recordConverted(conversion.episodeId, conversion.detail, EXTRACT_ACTOR);
     const factIds = accepted.map((fact) => {
       const usable = fact.sensitivity === "normal";
       const id = deps.store.addFact({
