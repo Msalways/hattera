@@ -29,7 +29,7 @@ function open(audience: string[] = ["owner"]) {
     subjectEntityId: subject, predicate: "note", object: { literal: "x" }, statement, scope: "personal:owner", audience: ["owner"],
     status: "active", confidence: 0.9, trust: "owner", ...extra,
   }, [], "owner");
-  const begin = () => createPinnedMemory(hdb.db, { now: () => clock }).sessionCore({ key: "bot-1/thread-1/engine", fresh: true, role: "lead", audience });
+  const begin = () => createPinnedMemory(hdb.db, { now: () => clock }).sessionCore({ key: "bot-1/thread-1/engine", botId: "bot-1", fresh: true, role: "lead", audience });
   const tools = createKnowledgeTools(hdb.db, store, { now: () => clock });
   return { hdb, store, fact, owner, sam, begin, tools, tick: (ms: number) => { clock += ms; } };
 }

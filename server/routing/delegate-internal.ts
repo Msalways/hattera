@@ -180,6 +180,8 @@ export interface DelegateInternalDeps<C extends DelegateCaller, O extends Delega
 /** What the run's knowledge section is built from. */
 export interface KnowledgeEnvelopeInput {
   runId: string;
+  /** The bot the run is given to (its memory grants, M8). */
+  botId: string;
   roleId: string | undefined;
   audience: readonly string[];
   request: DelegateRequest;
@@ -338,7 +340,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);
       },
       message: () => briefText(request, runId, canSubmit,
-        deps.knowledgeEnvelope?.({ runId, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId }) ?? ""),
+        deps.knowledgeEnvelope?.({ runId, botId: worker.id, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId }) ?? ""),
       ...(roomThreadId ? { roomThreadStart: () => startLine(worker.name, runId) } : {}),
       onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
     });
@@ -398,7 +400,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         if (run.workspaceId) deps.pinWorkingFolder?.(target.id, task.threadId, spine.gitKind.pathOf(run.workspaceId));
       },
       message: () => briefText(request, run.id, canSubmit,
-        deps.knowledgeEnvelope?.({ runId: run.id, roleId: run.roleId ?? undefined, audience: spine.runs.audience(run.id) ?? [], request, fromBotId: lead.id, fromThreadId: leadThreadId }) ?? ""),
+        deps.knowledgeEnvelope?.({ runId: run.id, botId: target.id, roleId: run.roleId ?? undefined, audience: spine.runs.audience(run.id) ?? [], request, fromBotId: lead.id, fromThreadId: leadThreadId }) ?? ""),
       ...(payload.roomThreadId ? { roomThreadStart: () => startLine(target.name, run.id) } : {}),
     });
     if (!opened.ok) {

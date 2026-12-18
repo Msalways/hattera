@@ -794,6 +794,7 @@ import { createEmbeddings, type Embeddings } from "./knowledge/embeddings.ts";
 import { createEmbedderClient, forkEmbedder } from "./knowledge/embedder/client.ts";
 import { EMBEDDER_ENV } from "./knowledge/embedder/protocol.ts";
 import { openVectorIndex } from "./knowledge/vector-index.ts";
+import { createKnowledgeAccessRoutes } from "./routes/knowledge-access.ts";
 import { createKnowledgeReviewRoutes } from "./routes/knowledge-review.ts";
 import { createKnowledgeToolsRoutes } from "./routes/knowledge-tools.ts";
 import { reviewCount } from "./knowledge/review.ts";
@@ -7802,7 +7803,9 @@ function pinnedCoreFor(botId: string, threadId: string | undefined, instanceId: 
   // The project the session reads `project:{project}` for: a delegated
   // run's own (0072), else the project the conversation is in (M1).
   const project = run ? knowledgeSpine.runs.project(run.id) : knowledgeConversationProject(botId, threadId);
-  const session = { key: `${botId}/${threadId}/${instanceId}`, fresh: options.fresh, role, audience, ...(project ? { project } : {}) };
+  // The bot's own memory grants, when the owner set them, decide what the
+  // session reads, in its conversation and in a delegated run alike (M8).
+  const session = { key: `${botId}/${threadId}/${instanceId}`, botId, fresh: options.fresh, role, audience, ...(project ? { project } : {}) };
   return options.peek ? pinnedMemory.peek(session) : pinnedMemory.sessionCore(session);
 }
 // K-13: the three knowledge tools, in the conversation's session.
@@ -19980,13 +19983,13 @@ const delegateInternal = createDelegateInternal({
   leadSelection: (bot, threadId) => leadOwnSelection(bot, threadId),
   // K-12: after the owner's switch, a delegated run's first message carries
   // its knowledge section, built under the run's own audience and role.
-  knowledgeEnvelope: ({ runId, roleId, audience, request, fromBotId, fromThreadId }) => {
+  knowledgeEnvelope: ({ runId, botId, roleId, audience, request, fromBotId, fromThreadId }) => {
     if (!knowledgeSpine?.knowledge || !knowledgeMemorySwitched(cfg)) return "";
     const db = knowledgeSpine.hdb.db;
     // The run's project as kept with the run: the lead's, else its workspace's (0072).
     const project = knowledgeSpine.runs.project(runId);
     return buildEnvelope(db, {
-      runId, role: roleId ?? "general", audience, ...(project ? { project } : {}), asOf: Date.now(),
+      runId, botId, role: roleId ?? "general", audience, ...(project ? { project } : {}), asOf: Date.now(),
       brief: { goal: request.brief.goal, ...(request.brief.scopeIn ? { scopeIn: request.brief.scopeIn } : {}), ...(request.brief.files ? { files: request.brief.files } : {}),
         ...(request.brief.facts ? { facts: request.brief.facts } : {}) },
       shortId: sessionShortIds(db, fromBotId, fromThreadId),
@@ -20151,6 +20154,18 @@ ROUTES.push(createKnowledgeReviewRoutes({
   changed: () => needsYou.memoryChanged(),
   queryVector,
   forgetVectors: (factIds) => vectorSearch()?.forget(factIds) }));
+// M8: the owner chooses each bot's memory access; its default is the role
+// its own conversations run as.
+ROUTES.push(createKnowledgeAccessRoutes({
+  knowledge: () => {
+    const spine = currentRoutingSpine();
+    return spine && knowledgeStore() ? { db: spine.hdb.db } : null;
+  },
+  fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
+  botRole: (botId) => {
+    const spine = currentRoutingSpine();
+    return spine && store.bot(botId) ? conversationRole(spine.hdb.db, botId) : null;
+  } }));
 setImmediate(() => {
   const spine = currentRoutingSpine();
   const knowledge = knowledgeStore();

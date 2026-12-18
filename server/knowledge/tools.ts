@@ -64,8 +64,11 @@ export function createKnowledgeTools(db: DatabaseSync, store: KnowledgeStore, op
   const now = options.now ?? Date.now;
   const pinned = createPinnedMemory(db, { now });
 
-  const runOf = (session: SessionContext, at: number): RetrievalRun => ({
-    kind: "session", id: session.id, role: session.role, audience: session.audience, ...(session.project ? { project: session.project } : {}), asOf: at,
+  // The session's bot decides its scopes (M8); a session from before 0076
+  // is the calling bot's, whose conversation it is.
+  const runOf = (session: SessionContext, at: number, botId: string): RetrievalRun => ({
+    kind: "session", id: session.id, role: session.role, audience: session.audience, ...(session.project ? { project: session.project } : {}),
+    botId: session.botId ?? botId, asOf: at,
   });
   const shortList = (ids: readonly number[], shortIds: ReadonlyMap<number, number>) => ids.map((id) => `f${shortIds.get(id)}`).join(", ");
 
@@ -83,7 +86,7 @@ export function createKnowledgeTools(db: DatabaseSync, store: KnowledgeStore, op
       if (!session) return NO_SESSION;
       const at = now();
       const already = servedShortIds(db, session.id);
-      const slice = retrieve(db, runOf(session, at), query, "tool", budgetOf(session), { now, served: new Set(already.keys()), ...(vector ? { vector } : {}) });
+      const slice = retrieve(db, runOf(session, at, botId), query, "tool", budgetOf(session), { now, served: new Set(already.keys()), ...(vector ? { vector } : {}) });
       const lines = served(session, slice.lines, slice.served, at);
       if (slice.repeated.length) lines.push(`already in context: ${shortList(slice.repeated, already)}`);
       return { ok: true, text: lines.join("\n") };
@@ -121,7 +124,7 @@ export function createKnowledgeTools(db: DatabaseSync, store: KnowledgeStore, op
         if (id === undefined) return { ok: true, text: `not found: ${asked}` };
         global = `f:${id}`;
       }
-      const result = knowledgeGet(db, runOf(session, at), global, budget, { now });
+      const result = knowledgeGet(db, runOf(session, at, botId), global, budget, { now });
       if (!result.found) return { ok: true, text: `not found: ${asked}` };
       return { ok: true, text: served(session, result.lines, result.served, at).join("\n") };
     },

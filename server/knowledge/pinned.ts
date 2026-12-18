@@ -51,6 +51,10 @@ export function conversationRole(db: DatabaseSync, botId: string): string {
 export interface PinSession {
   /** The conversation: a bot in a thread on one engine. */
   key: string;
+  /** The bot the conversation is with: its memory grants, when the owner
+   * set them, decide the scopes instead of the role's recipe (M8). Null
+   * only for a reader that is no bot's (the owner's own preview). */
+  botId: string | null;
   /** The conversation's context was rebuilt (a rewind or a compaction):
    * a new session starts and gets a new core. */
   fresh: boolean;
@@ -72,7 +76,7 @@ export interface PinnedCore {
 }
 
 interface SessionRow {
-  id: string; epoch: number; role_id: string; audience_json: string; project: string | null; started_at: number;
+  id: string; epoch: number; role_id: string; audience_json: string; project: string | null; bot_id: string | null; started_at: number;
   budget_tokens: number; core_text: string; core_tokens: number; cut_count: number; snapshot_json: string; announced_json: string;
 }
 
@@ -144,8 +148,8 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
 
   const current = (key: string) => db.prepare("SELECT * FROM knowledge_session WHERE session_key = ? ORDER BY epoch DESC LIMIT 1").get(key) as SessionRow | undefined;
 
-  const runOf = (id: string, role: string, audience: readonly string[], project: string | null, asOf: number): RetrievalRun => ({
-    kind: "session", id, role, audience: [...audience], ...(project ? { project } : {}), asOf,
+  const runOf = (id: string, role: string, audience: readonly string[], project: string | null, botId: string | null, asOf: number): RetrievalRun => ({
+    kind: "session", id, role, audience: [...audience], ...(project ? { project } : {}), botId, asOf,
   });
 
   const candidates = (run: RetrievalRun) => {
@@ -156,7 +160,7 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
   const build = (id: string, session: PinSession, at: number) => {
     const audience = [...new Set(session.audience)].sort();
     const budget = pinnedBudget(session.role, audience);
-    const run = runOf(id, session.role, audience, session.project ?? null, at);
+    const run = runOf(id, session.role, audience, session.project ?? null, session.botId, at);
     const facts = budget > 0 ? candidates(run) : [];
     const core = renderCore(facts, budget);
     return { audience, budget, facts, core, text: core.lines.length > 0 ? `${HEADER}${core.lines.join("\n")}\n` : "" };
@@ -176,9 +180,9 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
         const id = `${session.key}#${epoch}`;
         const at = now();
         const built = build(id, session, at);
-        db.prepare(`INSERT INTO knowledge_session (id, session_key, epoch, role_id, audience_json, project, started_at, budget_tokens, core_text, core_tokens, cut_count, snapshot_json)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-          id, session.key, epoch, session.role, JSON.stringify(built.audience), session.project ?? null, at, built.budget,
+        db.prepare(`INSERT INTO knowledge_session (id, session_key, epoch, role_id, audience_json, project, bot_id, started_at, budget_tokens, core_text, core_tokens, cut_count, snapshot_json)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+          id, session.key, epoch, session.role, JSON.stringify(built.audience), session.project ?? null, session.botId, at, built.budget,
           built.text, built.core.tokens, built.core.cut, JSON.stringify(built.facts.map((entry) => entry.fact.id)),
         );
         const served = db.prepare("INSERT INTO session_served (session_id, fact_id, moment, short_id, served_at) VALUES (?, ?, 'pin', ?, ?)");
@@ -197,7 +201,7 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
     pinnedNow(sessionId) {
       const row = db.prepare("SELECT * FROM knowledge_session WHERE id = ?").get(sessionId) as SessionRow | undefined;
       if (!row) return null;
-      const facts = row.budget_tokens === 0 ? [] : candidates(runOf(row.id, row.role_id, JSON.parse(row.audience_json) as string[], row.project, now()));
+      const facts = row.budget_tokens === 0 ? [] : candidates(runOf(row.id, row.role_id, JSON.parse(row.audience_json) as string[], row.project, row.bot_id, now()));
       const visible = new Set(facts.map((entry) => entry.fact.id));
       const snapshot = new Set(JSON.parse(row.snapshot_json) as number[]);
       const pinnedServed = (db.prepare("SELECT fact_id FROM session_served WHERE session_id = ? AND moment = 'pin' ORDER BY short_id").all(row.id) as { fact_id: number }[])
@@ -208,7 +212,7 @@ export function createPinnedMemory(db: DatabaseSync, options: { now?: () => numb
     pendingChange(sessionId) {
       const row = db.prepare("SELECT * FROM knowledge_session WHERE id = ?").get(sessionId) as SessionRow | undefined;
       if (!row || row.budget_tokens === 0) return null;
-      const run = runOf(row.id, row.role_id, JSON.parse(row.audience_json) as string[], row.project, now());
+      const run = runOf(row.id, row.role_id, JSON.parse(row.audience_json) as string[], row.project, row.bot_id, now());
       const facts = candidates(run);
       const visible = new Set(facts.map((entry) => entry.fact.id));
       const snapshot = new Set(JSON.parse(row.snapshot_json) as number[]);
@@ -295,15 +299,17 @@ export interface SessionContext {
   role: string;
   audience: string[];
   project: string | null;
+  /** The bot the session belongs to (M8), null for one started before 0076. */
+  botId: string | null;
 }
 
 /** The latest session of a bot's conversation, or null when it has none
  * (before the owner's switch, nothing starts one). */
 export function latestSession(db: DatabaseSync, botId: string, threadId: string): SessionContext | null {
   const prefix = `${botId}/${threadId}/`.replace(/[\\%_]/g, (char) => `\\${char}`);
-  const row = db.prepare("SELECT id, role_id, audience_json, project FROM knowledge_session WHERE session_key LIKE ? ESCAPE '\\' ORDER BY started_at DESC, epoch DESC, id DESC LIMIT 1")
-    .get(`${prefix}%`) as { id: string; role_id: string; audience_json: string; project: string | null } | undefined;
-  return row ? { id: row.id, role: row.role_id, audience: JSON.parse(row.audience_json) as string[], project: row.project } : null;
+  const row = db.prepare("SELECT id, role_id, audience_json, project, bot_id FROM knowledge_session WHERE session_key LIKE ? ESCAPE '\\' ORDER BY started_at DESC, epoch DESC, id DESC LIMIT 1")
+    .get(`${prefix}%`) as { id: string; role_id: string; audience_json: string; project: string | null; bot_id: string | null } | undefined;
+  return row ? { id: row.id, role: row.role_id, audience: JSON.parse(row.audience_json) as string[], project: row.project, botId: row.bot_id } : null;
 }
 
 /** The session's served set (R4): fact id to short id (R5). */

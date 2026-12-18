@@ -19,6 +19,7 @@ import { useSlackManagementUrl } from "./bot-settings/useSlackManagement";
 import { SoulSection } from "./bot-settings/SoulSection";
 import { SkillsSection } from "./bot-settings/SkillsSection";
 import { MemorySection } from "./bot-settings/MemorySection";
+import { MemoryAccessCard } from "./bot-settings/MemoryAccessCard";
 import { RoutinesSection } from "./bot-settings/RoutinesSection";
 import { AccessSection } from "./bot-settings/AccessSection";
 import { ModelSection } from "./bot-settings/ModelSection";
@@ -319,7 +320,12 @@ export function BotSettingsDialog({ bot, overlay = false }: {
         // while the user consults another section. It fetches when it
         // becomes the active section. Always mounted; visibility toggled
         // via hidden on the accordion body wrapper.
-        return <MemorySection bot={bot} active={!collapsed && openPage === botPageOf("memory").id} onToggle={(enabled) => derived.patch({ memoryEnabled: enabled })} />;
+        return (
+          <>
+            <MemorySection bot={bot} active={!collapsed && openPage === botPageOf("memory").id} onToggle={(enabled) => derived.patch({ memoryEnabled: enabled })} />
+            <MemoryAccessCard botId={bot.id} active={!collapsed && openPage === botPageOf("memory").id} />
+          </>
+        );
       case "routines":
         return <RoutinesSection bot={bot} routines={derived.botRoutines} runs={state.routineRuns} />;
       case "access":
