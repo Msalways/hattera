@@ -33,7 +33,8 @@ export function extractionHead(predicates: readonly Predicate[]): string {
     "- A fact about a speaker comes from that speaker's own words. The person who owns this assistant is the subject {\"kind\": \"principal\", \"name\": \"owner\"}; a peer is {\"kind\": \"principal\", \"name\": \"peer:<key>\"} as their episodes name them.",
     "- statement: one self-contained plain sentence that makes sense alone (name the people, no pronouns).",
     "- predicate: one name from the list below, nothing else. Leave out a fact no predicate fits.",
-    "- valid_from: the date the fact starts to hold, as YYYY-MM-DD, worked out from the episode's own date when the words are relative (\"next Friday\"); null when unknown.",
+    "- valid_from: the date the fact starts to hold, as YYYY-MM-DD, worked out from the episode's own date when the words are relative (\"next Friday\"); null when unknown."
+      + " A plan, appointment or deadline holds from the day it is made, not the day it happens: its valid_from is the episode's date, and the statement names the day it happens (\"on 10 December 2026\").",
     `- terms: 3 to ${MAX_TERMS_ASKED} lower-case search words for the fact that the statement does not already use: synonyms, words someone would ask with, and the other forms of a key word, since search does not stem ("tax" and "taxes", "bookkeeper").`,
     "- confidence: 0 to 1, how sure the words make the fact.",
     "- scope: only when the episodes say they come from a project's conversation, and only for the owner's own words: \"project\" for a fact about that project's work,"
