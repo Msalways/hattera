@@ -152,6 +152,8 @@ export async function knowledgeText(deps: KnowledgeRouteDeps, call: KnowledgeCal
   try {
     text = await generate(call.prompt, {
       model: chosen.model,
+      // A short JSON reply: thinking would only add output tokens.
+      reasoning: "off",
       ...(call.signal ? { signal: call.signal } : {}),
       onUsage: (usage) => {
         reported = true;

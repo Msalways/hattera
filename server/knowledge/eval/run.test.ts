@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { extractionAnswer } from "../../testing/extraction-answer.ts";
+
 import { DISTRACTORS, PAIRS } from "./facts.ts";
 import { FAKE_MODEL_ID, fakeEmbed } from "../embedder/fake.ts";
 import { documents, fixtureOf, formatReport, replayModel, runEval, type EvalFixture, type EvalModel } from "./run.ts";
@@ -37,7 +39,7 @@ function scripted(options: { terms?: boolean } = {}): EvalModel {
       statement: episode.text, quote: { episode: episode.episode, text: episode.text.replace(/\.$/, "") }, valid_from: null, confidence: 0.9,
       terms: options.terms === false ? [] : termsFor(episode.text),
     }));
-    return { text: JSON.stringify({ facts }), usage: { input: Math.ceil(prompt.length / 4), output: 400 } };
+    return { text: extractionAnswer(facts), usage: { input: Math.ceil(prompt.length / 4), output: 400 } };
   };
 }
 
@@ -71,8 +73,8 @@ describe("the enrichment-recall eval (K-08)", () => {
   it("a recording with its enrichment terms removed reproduces the statement-only arm", async () => {
     const fixture = await record(scripted());
     const stripped: EvalFixture = { ...fixture, calls: fixture.calls.map((call) => {
-      const answer = JSON.parse(call.reply) as { facts?: Array<{ terms: string[] }> };
-      return answer.facts ? { ...call, reply: JSON.stringify({ facts: answer.facts.map((fact) => ({ ...fact, terms: [] })) }) } : call;
+      const answer = JSON.parse(call.reply) as { facts?: Array<{ t: string[] }> };
+      return answer.facts ? { ...call, reply: JSON.stringify({ facts: answer.facts.map((fact) => ({ ...fact, t: [] })) }) } : call;
     }) };
     const full = (await runEval({ dataDir: dir(), model: replayModel(fixture) })).report;
     const plain = (await runEval({ dataDir: dir(), model: replayModel(stripped) })).report;

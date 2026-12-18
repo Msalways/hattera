@@ -3890,6 +3890,20 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(ONE_SHOT_SYSTEM_PROMPT.length).toBeLessThan(200);
   });
 
+  it("turns thinking off for a one-shot that asks for no reasoning, through the documented setting, and only then", async () => {
+    // Knowledge extraction paid ~3k output tokens for a reply of about a
+    // hundred: thinking counts as output, and Claude Code turns it on by itself.
+    await create();
+    const dump = join(scratch, "one-shot-no-thinking.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await expect(instance.generateText!("extract the facts", { reasoning: "off" })).resolves.toBe("fake generated text");
+    const off = JSON.parse(readFileSync(dump, "utf8"));
+    expect(JSON.parse(off.argv[off.argv.indexOf("--settings") + 1])).toEqual({ alwaysThinkingEnabled: false });
+    expect(off.argv[off.argv.indexOf("--effort") + 1]).toBe("low");
+    await expect(instance.generateText!("review this")).resolves.toBe("fake generated text");
+    expect(JSON.parse(readFileSync(dump, "utf8")).argv).not.toContain("--settings");
+  });
+
   it("passes none of those flags to a CLI whose --help does not list them", async () => {
     await create(undefined, { FAKE_CLAUDE_ONE_SHOT_FLAGS: "0" });
     const dump = join(scratch, "one-shot-old-cli.json");
@@ -3897,6 +3911,8 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     await expect(instance.generateText!("extract the facts")).resolves.toBe("fake generated text");
     const seen = JSON.parse(readFileSync(dump, "utf8"));
     for (const flag of ["--system-prompt", "--effort", "--disable-slash-commands"]) expect(seen.argv).not.toContain(flag);
+    await expect(instance.generateText!("extract the facts", { reasoning: "off" })).resolves.toBe("fake generated text");
+    expect(JSON.parse(readFileSync(dump, "utf8")).argv).not.toContain("--settings");
   });
 
   it("never falls back to personal authentication for API-key-only helper calls", async () => {
