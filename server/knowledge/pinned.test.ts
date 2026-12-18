@@ -174,6 +174,17 @@ describe("pinned core (K-11)", () => {
     expect(conversationRole(hdb.db, "bot-1")).toBe("general");
     hdb.db.prepare("INSERT INTO bot_roles (role_id, bot_id, added_at) VALUES ('lead', 'bot-1', 1)").run();
     expect(conversationRole(hdb.db, "bot-1")).toBe("lead");
+    expect(conversationRole(hdb.db, "bot-1", "tidepool")).toBe("lead");
+  });
+
+  it("runs a bot bound to a working role as that role, and a bot working in a project as a worker; the rest are personal", () => {
+    const { hdb } = open();
+    hdb.db.prepare("INSERT INTO bot_roles (role_id, bot_id, added_at) VALUES ('verifier', 'checker', 1), ('builder', 'checker', 1)").run();
+    expect(conversationRole(hdb.db, "checker")).toBe("builder");
+    expect(conversationRole(hdb.db, "checker", "tidepool")).toBe("builder");
+    // A coding partner works in a project's folder: no personal memory there.
+    expect(conversationRole(hdb.db, "dev", "tidepool")).toBe("worker");
+    expect(conversationRole(hdb.db, "dev", null)).toBe("general");
   });
 });
 
