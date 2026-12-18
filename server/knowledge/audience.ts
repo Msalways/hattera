@@ -13,10 +13,13 @@
 // - a delegated run inherits the audience of the turn that delegated it,
 //   and a child run its parent's (runs.ts writes it with the run).
 //
-// A role's scopes come from role_knowledge_scopes (migration 0053), read for
-// the run's role and audience kind: `owner` when the audience is exactly
-// {owner}, `peer` otherwise. Personal and legacy scopes are refused here to
-// any audience that is not exactly the owner, whatever a row says.
+// A run's scopes come from its bot's grants when the owner set them
+// (bot_knowledge_grant, migration 0076, memory eval fix M8), else from its
+// role's recipe (role_knowledge_scopes, migration 0053), read for the run's
+// audience kind: `owner` when the audience is exactly {owner}, `peer`
+// otherwise. Personal and legacy scopes are refused here to any audience
+// that is not exactly the owner, whatever a row says. A scope's sensitive
+// facts (health and the like) are read only where a row says so.
 import type { DatabaseSync } from "node:sqlite";
 
 import type { KnowledgeTrust } from "../../shared/knowledge.ts";
@@ -77,6 +80,9 @@ export interface ScopeRun {
   kind: "run" | "session";
   id: string;
   role: string;
+  /** The bot the run or session belongs to: its grants, when the owner set
+   * them, replace the role's recipe (M8). Absent or null: the recipe. */
+  botId?: string | null;
   audience: readonly string[];
   /** The project the run works on, for `project:{project}` rows. */
   project?: string;
@@ -87,27 +93,54 @@ export interface RoleScopes {
   searchable: string[];
   /** The scope patterns pinned at session start. */
   pinned: string[];
+  /** The scope patterns whose sensitive facts the run may read. */
+  sensitive: string[];
+}
+
+export type AudienceKind = "owner" | "peer";
+
+export interface ScopeRow {
+  scope_pattern: string;
+  mode: "pinned" | "searchable";
+  sensitive: number;
+}
+
+/** The bot's own grants for an audience kind, or null when the owner has
+ * not set the bot's memory access (its role's recipe applies). */
+export function botGrantRows(db: DatabaseSync, botId: string, audience: AudienceKind): ScopeRow[] | null {
+  if (!db.prepare("SELECT 1 FROM bot_knowledge_access WHERE bot_id = ?").get(botId)) return null;
+  return db.prepare("SELECT scope_pattern, mode, sensitive FROM bot_knowledge_grant WHERE bot_id = ? AND audience = ? ORDER BY scope_pattern")
+    .all(botId, audience) as unknown as ScopeRow[];
+}
+
+/** A role's recipe for an audience kind (0053, sensitive since 0076). */
+export function recipeRows(db: DatabaseSync, role: string, audience: AudienceKind): ScopeRow[] {
+  return db.prepare("SELECT scope_pattern, mode, sensitive FROM role_knowledge_scopes WHERE role_id = ? AND audience = ? ORDER BY scope_pattern")
+    .all(role, audience) as unknown as ScopeRow[];
 }
 
 /** Scopes only the owner's own audience may ever read. */
-const OWNER_ONLY_KINDS = ["personal:", "legacy:"];
+export const OWNER_ONLY_KINDS = ["personal:", "legacy:"];
 
-/** The run's scope patterns: exact scopes or `<kind>:*` prefixes, sorted. */
+/** The run's scope patterns: exact scopes or `<kind>:*` prefixes, sorted.
+ * Its bot's grants when the owner set them, else its role's recipe. */
 export function roleScopes(db: DatabaseSync, run: ScopeRun): RoleScopes {
   const ownerOnly = isOwnerOnly(run.audience);
-  const rows = db.prepare("SELECT scope_pattern, mode FROM role_knowledge_scopes WHERE role_id = ? AND audience = ?")
-    .all(run.role, ownerOnly ? "owner" : "peer") as { scope_pattern: string; mode: "pinned" | "searchable" }[];
+  const kind: AudienceKind = ownerOnly ? "owner" : "peer";
+  const rows = (run.botId ? botGrantRows(db, run.botId, kind) : null) ?? recipeRows(db, run.role, kind);
   const peers = [...new Set(run.audience)].filter(isPeer).map((principal) => principal.slice(PEER_PREFIX.length));
   const searchable = new Set<string>();
   const pinned = new Set<string>();
+  const sensitive = new Set<string>();
   for (const row of rows) {
     for (const pattern of fill(row.scope_pattern, run, peers)) {
-      if (!ownerOnly && OWNER_ONLY_KINDS.some((kind) => pattern.startsWith(kind))) continue;
+      if (!ownerOnly && OWNER_ONLY_KINDS.some((prefix) => pattern.startsWith(prefix))) continue;
       searchable.add(pattern);
       if (row.mode === "pinned") pinned.add(pattern);
+      if (row.sensitive === 1) sensitive.add(pattern);
     }
   }
-  return { searchable: [...searchable].sort(), pinned: [...pinned].sort() };
+  return { searchable: [...searchable].sort(), pinned: [...pinned].sort(), sensitive: [...sensitive].sort() };
 }
 
 /** A pattern with its placeholders filled; none when the run lacks what a

@@ -121,6 +121,30 @@ export interface PrivacyDeleteResponse {
   notice: string;
 }
 
+/** M8: one memory scope granted to a bot. */
+export interface BotMemoryGrant {
+  /** `owner`: the owner's own conversations; `peer`: one with anyone else in it. */
+  audience: "owner" | "peer";
+  /** `project:tidepool`, `project:*`, or `project:{project}` (the run's own). */
+  scope: string;
+  /** `pinned`: also in the always-loaded memory; `searchable`: on demand. */
+  mode: "pinned" | "searchable";
+  /** The bot may read this scope's health and other sensitive facts. */
+  sensitive: boolean;
+}
+
+/** M8: GET, PUT and DELETE /api/knowledge/bots/:botId/access. */
+export interface BotMemoryAccessResponse {
+  botId: string;
+  /** The owner set this bot's access; false while the role's default applies. */
+  custom: boolean;
+  grants: BotMemoryGrant[];
+  defaults: BotMemoryGrant[];
+  role: string;
+  /** The latest changes, newest first. */
+  log: { at: number; actor: string; action: "set" | "reset"; before: BotMemoryGrant[]; after: BotMemoryGrant[] }[];
+}
+
 /** K-17: the vector search add-on's downloadable components. */
 export const EMBEDDING_COMPONENT_KINDS = ["sqlite-vec", "runtime", "model"] as const;
 export type EmbeddingComponentKind = (typeof EMBEDDING_COMPONENT_KINDS)[number];

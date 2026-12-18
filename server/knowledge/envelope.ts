@@ -37,6 +37,9 @@ export interface EnvelopeBrief {
 export interface EnvelopeInput {
   runId: string;
   role: string;
+  /** The bot the run is given to: its memory grants, when the owner set
+   * them, decide the scopes instead of the role's recipe (M8). */
+  botId: string | null;
   audience: readonly string[];
   project?: string;
   brief: EnvelopeBrief;
@@ -77,7 +80,7 @@ export function buildEnvelope(db: DatabaseSync, input: EnvelopeInput, options: {
   const include = [...new Set(resolved.filter((id): id is number => id !== null))];
   const query = [input.brief.goal, input.brief.scopeIn ?? "", ...(input.brief.files ?? [])].filter(Boolean).join("\n");
   const slice = retrieve(db, {
-    kind: "run", id: input.runId, role: input.role, audience: input.audience, ...(input.project ? { project: input.project } : {}), asOf: input.asOf,
+    kind: "run", id: input.runId, role: input.role, botId: input.botId, audience: input.audience, ...(input.project ? { project: input.project } : {}), asOf: input.asOf,
   }, query, "envelope", budget, { ...(options.now ? { now: options.now } : {}), include, unresolved: resolved.filter((id) => id === null).length });
   const dropped = resolved.filter((id) => id === null).length + include.filter((id) => !slice.candidates.brief.includes(id)).length;
   return { text: `${HEADER}\n${slice.text}`, served: slice.served, overflow: slice.overflow, dropped, receiptId: slice.receiptId };

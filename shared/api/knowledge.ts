@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import {
   EMBEDDING_COMPONENT_KINDS, FACT_STATUSES, KNOWLEDGE_TRUST,
-  type EmbeddingComponentsAcceptance, type EmbeddingComponentsResponse, type EmbeddingsStatusResponse, type KnowledgeReviewResponse, type KnowledgeSearchResponse, type KnowledgeWhyResponse, type PrivacyDeleteResponse,
+  type BotMemoryAccessResponse, type BotMemoryGrant, type EmbeddingComponentsAcceptance, type EmbeddingComponentsResponse, type EmbeddingsStatusResponse, type KnowledgeReviewResponse, type KnowledgeSearchResponse, type KnowledgeWhyResponse, type PrivacyDeleteResponse,
 } from "../knowledge.ts";
 import { route } from "./contract.ts";
 
@@ -80,7 +80,23 @@ const embeddingsStatusSchema: z.ZodType<EmbeddingsStatusResponse> = z.object({
   removed: z.array(componentKind).optional(),
 });
 
+const grantSchema: z.ZodType<BotMemoryGrant> = z.object({
+  audience: z.enum(["owner", "peer"]), scope: z.string(), mode: z.enum(["pinned", "searchable"]), sensitive: z.boolean(),
+});
+const botAccessSchema: z.ZodType<BotMemoryAccessResponse> = z.object({
+  botId: z.string(),
+  custom: z.boolean(),
+  grants: z.array(grantSchema),
+  defaults: z.array(grantSchema),
+  role: z.string(),
+  log: z.array(z.object({ at: z.number(), actor: z.string(), action: z.enum(["set", "reset"]), before: z.array(grantSchema), after: z.array(grantSchema) })),
+});
+
 export const knowledgeRoutes = {
+  // M8: the owner's choice of what each bot's memory may read.
+  botAccess: route()("GET", "/api/knowledge/bots/:botId/access", botAccessSchema),
+  setBotAccess: route<{ grants: BotMemoryGrant[] }>()("PUT", "/api/knowledge/bots/:botId/access", botAccessSchema),
+  resetBotAccess: route()("DELETE", "/api/knowledge/bots/:botId/access", botAccessSchema),
   // K-15: corrections on active knowledge.
   search: route<undefined, { q: string }>()("GET", "/api/knowledge/search", searchSchema),
   why: route()("GET", "/api/knowledge/facts/:id/why", whySchema),
