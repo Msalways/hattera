@@ -13,6 +13,10 @@
 //   - tidy-up: nightly, and on demand, expired entries are archived, exact
 //     duplicates merged (MEMORY.md and topic files) and contradictions in
 //     MEMORY.md struck (server/memory-tidy.ts).
+// After the owner's switch to Hattera's knowledge (features.knowledgeMemory,
+// knowledgeSwitched) none of this writes: no capture, no About me line and
+// no scheduled tidy, since no prompt reads these notes then. Every note stays
+// as it was, readable in the Memory panel and importable as legacy episodes.
 // Every memory write is a journal row with actor "upkeep", so the Memory
 // panel shows it and Undo works. The model steps need a one-shot text call
 // (`generateText`: Claude and the chat-completion engines, or
@@ -75,6 +79,9 @@ export interface UpkeepDeps {
   restoreTurn?: (botId: string, threadId: string, turnId: string) => CaptureTurn | null;
   quietMs: () => number;
   tidyHour: () => number;
+  /** The owner switched to Hattera's knowledge: v1 memory is read-only, so
+   * capture, About me and the scheduled tidy write nothing. Off when absent. */
+  knowledgeSwitched?: () => boolean;
   /** Wraps each synchronous burst of writes this makes to one bot's memory
    * (capture, organize, tidy), so the host can tell them from writes made
    * elsewhere (an OMB Cloud home: server/lending-memory.ts). */
@@ -215,6 +222,8 @@ async function askModel(engine: UpkeepEngine, prompt: string): Promise<string | 
   }
 }
 
+export const KNOWLEDGE_SWITCHED = "Memory now lives in Hattera's knowledge, so these notes are kept as they are and nothing new is added.";
+
 export const NO_TEXT_ENGINE = "This bot's engine cannot make the quick background model call upkeep uses, so only expired notes and exact duplicates are tidied.";
 
 export interface MemoryUpkeep {
@@ -266,12 +275,14 @@ export function createMemoryUpkeep(deps: UpkeepDeps): MemoryUpkeep {
   };
 
   const writing = deps.writing ?? (<T>(_botId: string, write: () => T): T => write());
+  const switched = () => deps.knowledgeSwitched?.() === true;
 
   async function capture(batch: CaptureBatch): Promise<CaptureReport> {
     const bot = deps.bot(batch.botId);
     const at = now().getTime();
     const off: CaptureReport = { at, added: 0, topics: 0, aboutMe: 0, note: "upkeep is off" };
     if (!upkeepEnabled(bot)) return off;
+    if (switched()) return { at, added: 0, topics: 0, aboutMe: 0, note: KNOWLEDGE_SWITCHED };
     const engine = deps.engine(bot.id);
     if (!engine?.generateText) {
       const report = { at, added: 0, topics: 0, aboutMe: 0, note: NO_TEXT_ENGINE };
@@ -300,6 +311,7 @@ export function createMemoryUpkeep(deps: UpkeepDeps): MemoryUpkeep {
     // Re-read after the await: the bot or the person may have written since.
     // From here to the journal rows there is no await, so no write interleaves.
     if (!upkeepEnabled(deps.bot(bot.id))) return off;
+    if (switched()) return { at, added: 0, topics: 0, aboutMe: 0, note: KNOWLEDGE_SWITCHED };
     const { parsed, added, topics } = writing(bot.id, () => {
       const before = readRaw(bot.id, "MEMORY.md");
       const archiveBefore = readRaw(bot.id, ARCHIVE_PATH);
@@ -536,7 +548,7 @@ export function createMemoryUpkeep(deps: UpkeepDeps): MemoryUpkeep {
   }
 
   async function tick(): Promise<void> {
-    if (paused) return;
+    if (paused || switched()) return;
     for (const bot of deps.bots()) {
       if (paused) return;
       if (!upkeepEnabled(bot) || deps.busy(bot.id) || !due(bot.id)) continue;
@@ -550,7 +562,7 @@ export function createMemoryUpkeep(deps: UpkeepDeps): MemoryUpkeep {
 
   return {
     noteTurn(botId, threadId, turn) {
-      if (!upkeepEnabled(deps.bot(botId))) return;
+      if (!upkeepEnabled(deps.bot(botId)) || switched()) return;
       if (!turn.person.trim() && !turn.bot.trim()) return;
       buffer.add(botId, threadId, turn);
     },
@@ -566,7 +578,9 @@ export function createMemoryUpkeep(deps: UpkeepDeps): MemoryUpkeep {
     tick,
     start() {
       if (timer) return;
-      if (deps.restoreTurn) {
+      // While switched the saved turns stay on disk, captured only if the
+      // owner switches back.
+      if (deps.restoreTurn && !switched()) {
         try {
           for (const saved of takePending()) {
             if (!upkeepEnabled(deps.bot(saved.botId))) continue;

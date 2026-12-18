@@ -217,9 +217,10 @@ export class TeamMemory {
   }
 
   /** The accepted entries as a prompt block, under the byte budget; when it
-   * has to cut, the newest stay. Empty when there is nothing accepted. */
-  systemPrompt(section: string | null | undefined): string {
-    const accepted = this.entries(section).filter((entry) => entry.status === "accepted");
+   * has to cut, the newest stay. Empty when there is nothing accepted.
+   * `leaveOut` holds entries back from the prompt only; they stay saved. */
+  systemPrompt(section: string | null | undefined, options: { leaveOut?: (entry: TeamMemoryEntry) => boolean } = {}): string {
+    const accepted = this.entries(section).filter((entry) => entry.status === "accepted" && !options.leaveOut?.(entry));
     if (accepted.length === 0) return "";
     const label = sectionContextLabel(section);
     const header =
