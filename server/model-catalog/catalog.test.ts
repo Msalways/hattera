@@ -10,6 +10,7 @@ import {
   ModelCatalogStore,
   catalogEntries,
   catalogModelLookup,
+  catalogPriceLookup,
   modelCatalogCachePath,
   type ModelCatalog,
   type ModelCatalogOptions,
@@ -459,5 +460,26 @@ describe("model facts for routing (S1)", () => {
     expect(lookup("vendor-a", "plain")).toEqual({ tools: true, reasoning: false, images: false });
     expect(lookup("vendor-a", "missing")).toBeUndefined();
     expect(lookup("vendor-b", "seeing")).toBeUndefined();
+  });
+
+  it("reads a model's listed price by provider and exact model key, dated by the catalog, and nothing it does not list", () => {
+    const updatedAt = "2026-01-01T00:00:00Z";
+    const lookup = catalogPriceLookup({ get: () => ({ origin: "cache", updatedAt, providers: { "vendor-a": {
+      id: "vendor-a", name: "A", env: [], models: {
+        paid: { id: "paid", name: "P", cost: { input: 3, output: 15 } },
+        gratis: { id: "gratis", name: "G", cost: { input: 0, output: 0 } },
+        unpriced: { id: "unpriced", name: "U" },
+        broken: { id: "broken", name: "B", cost: { input: -1, output: 2 } },
+      } } } }) as unknown as ModelCatalog });
+    const asOf = Date.parse(updatedAt);
+    expect(lookup("vendor-a", "paid")).toEqual({ basis: "metered", usdPerMTok: { input: 3, output: 15 }, source: "provider-listed", asOf });
+    expect(lookup("vendor-a", "gratis")).toEqual({ basis: "free", source: "provider-listed", asOf });
+    expect(lookup("vendor-a", "unpriced")).toBeUndefined();
+    expect(lookup("vendor-a", "broken")).toBeUndefined();
+    // Exact keys only: no prefix, case or alias matching.
+    expect(lookup("vendor-a", "Paid")).toBeUndefined();
+    expect(lookup("vendor-a", "paid-latest")).toBeUndefined();
+    expect(lookup("vendor-a", "toString")).toBeUndefined();
+    expect(lookup("vendor-b", "paid")).toBeUndefined();
   });
 });

@@ -8,7 +8,9 @@
 // all" can also remember the step as an admission rule for that engine's new
 // models, and the rules are listed with Remove. An entry the owner admitted
 // whose price left free is marked with what it became, with Keep and Remove;
-// one a rule admitted goes back to the offered list on its own. Every name shown (engine, model, vendor) comes from the
+// one a rule admitted goes back to the offered list on its own. While nothing
+// is in the pool, its first-run step (PoolFirstRun) comes first: each engine's
+// models in one step at their suggested tiers. Every name shown (engine, model, vendor) comes from the
 // routing and engine APIs; vendor suggestions are the vendors already in the
 // pool.
 import { useState, type ReactNode } from "react";
@@ -23,6 +25,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { useAppSelector, shallowEqual } from "@/state/app-store";
 import { useSettingsSpot } from "@/lib/settings-spot";
 import { settingsSpot } from "../../shared/app-paths";
+import { PoolFirstRun } from "./PoolFirstRun";
 
 /** One selection as a stable string, for keys and select values. */
 export function selectionKey(selection: { instanceId: string; model: string; variant?: string }): string {
@@ -490,6 +493,7 @@ export function ModelPoolSettings({ pool, onChange }: { pool: PoolResponse; onCh
       {anyUnknown && <p data-pool-unknown-note className="mb-3 rounded-lg bg-warning/10 px-3 py-2 text-[12px] text-ink-secondary">{t("settings.routing.pool.unknownNote")}</p>}
       <datalist id={VENDOR_SUGGESTIONS}>{vendorsOf(pool).map((vendor) => <option key={vendor} value={vendor} />)}</datalist>
       <div className="space-y-4">
+        <PoolFirstRun pool={pool} busy={busy} engineName={engineName} onAdmit={(admitAll) => void save({ admitAll })} />
         {groups.map((group) => (
           <section key={group.id} data-pool-tier={group.id} aria-label={group.label}>
             <h4 className="text-[13px] font-medium text-ink">{group.label} <span className="text-ink-secondary">({group.entries.length})</span></h4>

@@ -24,12 +24,15 @@ export interface FailedTurnTool {
   claudeUpdate?: boolean;
   /** the place this turn could not use, and where that place came from */
   place?: PlaceRow;
+  /** the spot in Settings that fixes this (shared/app-paths.ts settingsPath),
+   * such as the model pool when the router had nothing to pick */
+  settingsLink?: string;
 }
 
 /** The activity row a failed turn is stored as. */
 export function failedTurnTool(
   cause: string,
-  flags: { setup?: boolean; terminal?: boolean; claudeUpdate?: boolean; place?: PlaceRow } = {},
+  flags: { setup?: boolean; terminal?: boolean; claudeUpdate?: boolean; place?: PlaceRow; settingsLink?: string } = {},
 ): FailedTurnTool {
   const words = cause.length > FAILED_TURN_MAX_CHARS ? `${cause.slice(0, FAILED_TURN_MAX_CHARS - 1)}…` : cause;
   return {
@@ -39,6 +42,7 @@ export function failedTurnTool(
     ...(flags.terminal ? { terminal: true } : {}),
     ...(flags.claudeUpdate ? { claudeUpdate: true } : {}),
     ...(flags.place ? { place: flags.place } : {}),
+    ...(flags.settingsLink ? { settingsLink: flags.settingsLink } : {}),
   };
 }
 
