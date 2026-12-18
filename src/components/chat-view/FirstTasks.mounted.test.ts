@@ -10,9 +10,9 @@ import { setLocale } from "@/lib/i18n";
 import { EMPTY_ONBOARDING, WELCOME_VERSION } from "@/lib/onboarding";
 import type { Bot } from "@/state/store";
 
-const mocks = vi.hoisted(() => ({ append: vi.fn(), api: vi.fn(), dispatch: vi.fn(), changes: null as null | { tracked: boolean } }));
+const mocks = vi.hoisted(() => ({ append: vi.fn(), request: vi.fn(), dispatch: vi.fn(), changes: null as null | { tracked: boolean } }));
 vi.mock("@/lib/drafts", async (importOriginal) => ({ ...await importOriginal<typeof import("@/lib/drafts")>(), appendComposerDraft: mocks.append }));
-vi.mock("@/state/store", async (importOriginal) => ({ ...await importOriginal<typeof import("@/state/store")>(), api: mocks.api }));
+vi.mock("@/lib/api", async (importOriginal) => ({ ...await importOriginal<typeof import("@/lib/api")>(), request: mocks.request }));
 vi.mock("@/state/changes", () => ({
   useThreadChanges: () => ({ state: mocks.changes ? { status: "ready", changes: mocks.changes } : { status: "loading" }, reload: () => {} }),
 }));
@@ -20,6 +20,7 @@ vi.mock("../Avatar", () => ({ BotAvatar: () => null }));
 const { BotEditorStore, initialState } = await import("@/state/store");
 const { EmptyChat } = await import("./TranscriptRows");
 const { useFirstTasksDone } = await import("./FirstTasks");
+const { configRoutes } = await import("../../../shared/api/config");
 
 const pepper = { id: "pepper", threadId: "t1", name: "Pepper", title: "", description: "", messages: [], modelSelection: { instanceId: "p1", model: "m" } } as unknown as Bot;
 const juniper = { ...pepper, id: "juniper", name: "Juniper", threadId: "t2" } as unknown as Bot;
@@ -38,8 +39,8 @@ beforeEach(() => {
   vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0));
   setLocale("en");
   mocks.append.mockReset();
-  mocks.api.mockReset();
-  mocks.api.mockResolvedValue({ onboarding: finished });
+  mocks.request.mockReset();
+  mocks.request.mockResolvedValue({ onboarding: finished });
   mocks.dispatch.mockReset();
   mocks.changes = null;
   host = document.createElement("div");
@@ -74,7 +75,7 @@ describe("the first message", () => {
     expect(mocks.append.mock.calls[0]![1]).toContain("Tidy my Downloads folder");
     expect(mocks.append.mock.calls[1]![1]).toContain("morning brief every weekday");
     // nothing went to the server and no message was added
-    expect(mocks.api).not.toHaveBeenCalled();
+    expect(mocks.request).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(mocks.dispatch).not.toHaveBeenCalled();
   });
@@ -99,10 +100,10 @@ describe("the first message", () => {
       return null;
     }
     mount(createElement(Probe, { hasMessages: false }));
-    expect(mocks.api).not.toHaveBeenCalled();
+    expect(mocks.request).not.toHaveBeenCalled();
     mount(createElement(Probe, { hasMessages: true }));
     await act(async () => { await Promise.resolve(); });
-    expect(mocks.api).toHaveBeenCalledWith("/api/config", { method: "PUT", body: JSON.stringify({ onboarding: { hintsSeen: ["first.tasks"] } }) });
+    expect(mocks.request).toHaveBeenCalledWith(configRoutes.put, { body: { onboarding: { hintsSeen: ["first.tasks"] } } });
     expect(mocks.dispatch).toHaveBeenCalledWith({ type: "configStatus", config: { onboarding: finished } });
   });
 });
