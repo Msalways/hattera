@@ -1984,8 +1984,8 @@
     ]
   },
   "direct+skills+shared+voice+knowledge": {
-    "bytes": 50795,
-    "sha256": "f78b89791f916dab8282744026b35a2803983fe3486e551be3f824ab586ad7c5",
+    "bytes": 50860,
+    "sha256": "87e067008158370196ff81f525c5dc308e7899a16c425dd7a9829a15915e8d11",
     "tools": [
       "tool_result_read",
       "list_shared_computers",

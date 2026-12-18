@@ -324,12 +324,15 @@ describe("facts said in a project's conversation (memory eval fix M1)", () => {
     expect(filed(hdb)).toEqual([expect.objectContaining({ scope: "project:tidepool" })]);
   });
 
-  it("outside a project the answer's scope changes nothing, and the prompt names no project", async () => {
+  it("outside a project only a work preference leaves the conversation's scope: project and personal change nothing, and the prompt names no project", async () => {
     const { hdb, store } = setup();
     const line = episode(store, OWNER, "My accountant is Sam Okafor");
-    const model = script([accountantFact(line, "My accountant is Sam Okafor", { scope: "work_prefs" })]);
+    const model = script([
+      accountantFact(line, "My accountant is Sam Okafor", { scope: "project" }),
+      accountantFact(line, "My accountant is Sam Okafor", { scope: "personal", statement: "The owner's accountant is Sam Okafor." }),
+    ]);
     await extractEpisodes({ db: hdb.db, store, call: model.call }, { episodeIds: [line] });
-    expect(filed(hdb)).toEqual([expect.objectContaining({ scope: "personal:owner" })]);
+    expect(filed(hdb)).toEqual([expect.objectContaining({ scope: "personal:owner" }), expect.objectContaining({ scope: "personal:owner" })]);
     expect(model.prompts[0]).not.toContain("These episodes come from a conversation in the project");
   });
 });
@@ -449,5 +452,82 @@ describe("facts about an app: the work vocabulary (memory eval fix M7)", () => {
     const filedPersonal = await extractEpisodes({ db: hdb.db, store, call: script([bug(project, { scope: "personal" })]).call }, { episodeIds: [project] });
     expect(filedPersonal.report).toMatchObject({ accepted: 0, rejected: { predicate: 1 } });
     expect(hdb.db.prepare("SELECT count(*) AS n FROM fact").get()).toEqual({ n: 0 });
+  });
+});
+
+describe("a work preference said in the owner's own conversation (memory fix 22)", () => {
+  // The live case of 2026-12-18: the owner told their lead bot, in their 1:1
+  // (scope personal:owner), how all their coding is to be done.
+  const SAID = "A work preference for all my coding: always use pnpm, never npm or yarn, and write commit messages in conventional commit style.";
+  const REPLY = "Noted, saved as a preference for your review: always use pnpm (not npm/yarn), and Conventional Commits style for commit messages.";
+  const at = new Date(2026, 11, 18, 22, 1).getTime();
+  const conversation = (store: KnowledgeStore) => [
+    store.addEpisode({ kind: "message", principal: OWNER.principal, trust: OWNER.trust, scope: OWNER.scope, audience: [...OWNER.audience], occurredAt: at, text: SAID }, "system:test"),
+    store.addEpisode({ kind: "message", principal: BOT.principal, trust: BOT.trust, scope: BOT.scope, audience: [...BOT.audience], occurredAt: at + 9_000, text: REPLY }, "system:test"),
+  ];
+  const ledger = (hdb: Hdb, action: string) => (hdb.db.prepare("SELECT target_kind, target_id, detail_json FROM knowledge_ledger WHERE action = ? ORDER BY id").all(action) as
+    { target_kind: string; target_id: string; detail_json: string }[]).map((row) => ({ ...row, detail: JSON.parse(row.detail_json) as Record<string, unknown> }));
+
+  it("the prompt offers the work preference scope in a personal conversation, and a representative reply files the preference in work_prefs:owner", async () => {
+    const { hdb, store } = setup();
+    const [owner, bot] = conversation(store);
+    const prompts: string[] = [];
+    // What a model writes for this prompt: compact, one fact per line, the
+    // scope given because the prompt now offers it outside a project.
+    const reply = `{"facts": [
+{"s":"principal:owner","p":"prefers","v":"pnpm, never npm or yarn","st":"The owner always uses pnpm for coding, never npm or yarn.","q":[${owner},"always use pnpm, never npm or yarn"],"c":0.95,"t":["package manager","install","node"],"sc":"work_prefs"},
+{"s":"principal:owner","p":"prefers","v":"conventional commits","st":"The owner writes commit messages in conventional commit style.","q":[${owner},"write commit messages in conventional commit style"],"c":0.95,"t":["git","commit format"],"sc":"work_prefs"}
+]}`;
+    const result = await extractEpisodes({ db: hdb.db, store, call: async (prompt) => { prompts.push(prompt); return reply; } }, { episodeIds: [owner!, bot!] });
+    expect(result.report).toMatchObject({ accepted: 2 });
+    expect(hdb.db.prepare("SELECT predicate, scope, status, trust, object_literal FROM fact ORDER BY id").all()).toEqual([
+      { predicate: "prefers", scope: "work_prefs:owner", status: "active", trust: "owner", object_literal: "pnpm, never npm or yarn" },
+      { predicate: "prefers", scope: "work_prefs:owner", status: "active", trust: "owner", object_literal: "conventional commits" },
+    ]);
+    // The rule the model reads: work_prefs in any conversation, not only a project's.
+    expect(prompts[0]).toMatch(/"work_prefs" for how the owner wants any work done[^\n]*in any conversation/);
+    expect(prompts[0]).toContain("- prefers (many):");
+  });
+
+  it("a bot's words filed as a work preference stay in the conversation's scope", async () => {
+    const { hdb, store } = setup();
+    const [owner, bot] = conversation(store);
+    const reply = JSON.stringify({ facts: [{ s: "topic:package manager", p: "uses", v: "pnpm", st: "The package manager is pnpm.", q: [bot, "always use pnpm"], c: 0.9, sc: "work_prefs" }] });
+    await extractEpisodes({ db: hdb.db, store, call: async () => reply }, { episodeIds: [owner!, bot!] });
+    expect(hdb.db.prepare("SELECT scope, trust FROM fact").all()).toEqual([{ scope: "personal:owner", trust: "bot" }]);
+  });
+
+  it("reads null for a field that does not apply as left out, as it does for from", async () => {
+    const { hdb, store } = setup();
+    const [owner, bot] = conversation(store);
+    const reply = JSON.stringify({ facts: [
+      { s: "principal:owner", p: "prefers", o: null, v: "pnpm", st: "The owner always uses pnpm.", q: [owner, "always use pnpm"], from: null, c: 0.9, t: null, sc: "work_prefs", sens: null },
+      { s: "principal:owner", p: "prefers", v: "conventional commits", st: "The owner writes conventional commits.", q: [owner, "conventional commit style"], c: 0.9, sc: null },
+    ] });
+    const result = await extractEpisodes({ db: hdb.db, store, call: async () => reply }, { episodeIds: [owner!, bot!] });
+    expect(result.report).toMatchObject({ accepted: 2, rejected: { invalid: 0 } });
+    expect(hdb.db.prepare("SELECT scope FROM fact ORDER BY id").all()).toEqual([{ scope: "work_prefs:owner" }, { scope: "personal:owner" }]);
+  });
+
+  it("records every rejected fact in the ledger with its reason, by ids and names only, never the words", async () => {
+    const { hdb, store } = setup();
+    const [owner, bot] = conversation(store);
+    const reply = JSON.stringify({ facts: [
+      { s: "principal:owner", p: "work_preference", v: "pnpm", st: "The owner always uses pnpm.", q: [owner, "always use pnpm"], c: 0.9, sc: "work_prefs" },
+      { s: "principal:owner", p: "prefers", v: "pnpm", st: "The owner always uses pnpm.", q: [bot, "always use pnpm"], c: 0.9 },
+      { s: "principal:owner", p: "prefers", v: "yarn", st: "The owner uses yarn.", q: [owner, "always use yarn"], c: 0.9 },
+      { s: "principal:owner", p: "prefers", v: "pnpm", st: "The owner always uses pnpm.", q: [owner, "always use pnpm"], c: 0.9, sens: "unknown" },
+    ] });
+    const result = await extractEpisodes({ db: hdb.db, store, call: async () => reply }, { episodeIds: [owner!, bot!] });
+    expect(result.report).toMatchObject({ accepted: 0, rejected: { predicate: 1, trust: 1, quote: 1, invalid: 1 } });
+    const rejected = ledger(hdb, "extract.rejected");
+    expect(rejected.map(({ target_kind, target_id, detail }) => ({ target_kind, target_id, detail }))).toEqual([
+      { target_kind: "episode", target_id: String(owner), detail: { reason: "invalid", key: expect.any(String), fields: ["sens"] } },
+      { target_kind: "episode", target_id: String(owner), detail: { reason: "predicate", key: expect.any(String), predicate: "work_preference", subjectKind: "principal", scope: "work_prefs" } },
+      { target_kind: "episode", target_id: String(bot), detail: { reason: "trust", key: expect.any(String), predicate: "prefers", subjectKind: "principal" } },
+      { target_kind: "episode", target_id: String(owner), detail: { reason: "quote", key: expect.any(String), predicate: "prefers", subjectKind: "principal" } },
+    ]);
+    for (const row of rejected) expect(row.detail_json).not.toMatch(/pnpm|yarn|owner always/);
+    expect(rejected.every((row) => row.detail.key === rejected[0]!.detail.key)).toBe(true);
   });
 });
