@@ -10,7 +10,9 @@ import { t } from "@/lib/i18n";
 import { hintSeenPatch } from "@/lib/onboarding";
 import { threadPanelMode } from "@/lib/right-panel";
 import { useThreadChanges } from "@/state/changes";
-import { api, type Bot } from "@/state/store";
+import type { Bot } from "@/state/store";
+import { request } from "@/lib/api";
+import { configRoutes } from "../../../shared/api/config";
 import { useAppSelector, shallowEqual, useStoreActions } from "@/state/app-store";
 
 /** Whether this bot's empty chat shows the first tasks. */
@@ -32,7 +34,7 @@ export function useFirstTasksDone(bot: Pick<Bot, "id">, hasMessages: boolean): v
     const patch = hintSeenPatch(record, FIRST_TASKS_HINT);
     if (!patch) return;
     sent.current = true;
-    void api("/api/config", { method: "PUT", body: JSON.stringify(patch) })
+    void request(configRoutes.put, { body: patch })
       .then((config) => dispatch({ type: "configStatus", config }))
       .catch(() => {
         sent.current = false;
