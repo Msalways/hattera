@@ -52,6 +52,7 @@ import { migration0069WorkspaceAuthority } from "./0069_workspace_authority.ts";
 import { migration0070Evidence } from "./0070_evidence.ts";
 import { migration0071QuotaPolicyVersions } from "./0071_quota_policy_versions.ts";
 import { migration0072RunProject } from "./0072_run_project.ts";
+import { migration0075PredicateVocabularies } from "./0075_predicate_vocabularies.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -104,4 +105,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0070Evidence,
   migration0071QuotaPolicyVersions,
   migration0072RunProject,
+  migration0075PredicateVocabularies,
 ];
