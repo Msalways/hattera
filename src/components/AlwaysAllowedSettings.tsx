@@ -8,9 +8,12 @@
 // admin only, as the command routes are.
 import { useCallback, useEffect, useState } from "react";
 import { api, useStore } from "@/state/store";
+import { request } from "@/lib/api";
 import { t } from "@/lib/i18n";
 import { useOwnerOrAdmin } from "@/lib/use-owner-or-admin";
-import type { AllCommandAllowlistResponse, BotCommandAllowlistRule } from "../../shared/command-allowlist";
+import { botRoutes } from "../../shared/api/bots";
+import type { AllCommandAllowlistResponse, BotCommandAllowlistRule, CommandAllowlistResponse } from "../../shared/command-allowlist";
+import type { WireBot } from "../../shared/wire";
 import { Card } from "./SettingsPrimitives";
 
 export interface AllowedThread {
@@ -149,17 +152,17 @@ export function AlwaysAllowedSettings() {
   const removeTool = (botId: string, key: string) => {
     const bot = state.bots.find((entry) => entry.id === botId);
     if (!bot) return;
-    void run(() => api(`/api/bots/${encodeURIComponent(botId)}`, {
-      method: "PATCH", body: JSON.stringify({ alwaysAllow: (bot.alwaysAllow ?? []).filter((entry) => entry !== key) }),
+    void run(() => request(botRoutes.patch, {
+      params: { botId }, body: { alwaysAllow: (bot.alwaysAllow ?? []).filter((entry) => entry !== key) },
     }));
   };
   // The thread PATCH only narrows (server/always-allow.ts).
   const removeThreadTool = (botId: string, thread: AllowedThread, key: string) => void run(() =>
-    api(`/api/bots/${encodeURIComponent(botId)}/tasks/${encodeURIComponent(thread.threadId)}`, {
+    api<{ bot: WireBot }>(`/api/bots/${encodeURIComponent(botId)}/tasks/${encodeURIComponent(thread.threadId)}`, {
       method: "PATCH", body: JSON.stringify({ alwaysAllow: thread.list.filter((entry) => entry !== key) }),
     }));
   const removeCommand = (botId: string, ruleId: string) => void run(async () => {
-    await api(`/api/bots/${encodeURIComponent(botId)}/command-allowlist/${encodeURIComponent(ruleId)}`, { method: "DELETE" });
+    await api<CommandAllowlistResponse>(`/api/bots/${encodeURIComponent(botId)}/command-allowlist/${encodeURIComponent(ruleId)}`, { method: "DELETE" });
     await load();
   });
   return (
