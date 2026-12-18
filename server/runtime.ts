@@ -799,7 +799,7 @@ import { openVectorIndex } from "./knowledge/vector-index.ts";
 import { createKnowledgeAccessRoutes } from "./routes/knowledge-access.ts";
 import { createKnowledgeReviewRoutes } from "./routes/knowledge-review.ts";
 import { createKnowledgeToolsRoutes } from "./routes/knowledge-tools.ts";
-import { reviewCount } from "./knowledge/review.ts";
+import { reviewCounts } from "./knowledge/review.ts";
 import { createKnowledgeIntake, type KnowledgeTurn } from "./knowledge/episodes.ts";
 import { createKnowledgeJobs, type ExtractContext } from "./knowledge/jobs.ts";
 import { turnAudience } from "./knowledge/audience.ts";
@@ -7788,6 +7788,8 @@ async function runKnowledgeExtraction(spine: RoutingSpine, context: ExtractConte
   }, { episodeIds: job.episodeIds, jobId: job.id });
   // New facts get their vectors soon; until then keyword search finds them.
   vectorSearch()?.poke();
+  // What the job proposed or decided reaches Needs you now.
+  needsYou.memoryChanged();
 }
 const knowledgeIntake = knowledgeJobs && knowledgeSpine?.knowledge
   ? createKnowledgeIntake({ db: knowledgeSpine.hdb.db, store: knowledgeSpine.knowledge, jobs: knowledgeJobs, quietMs: () => captureQuietMs(cfg), log: (line) => console.log(line) })
@@ -9468,7 +9470,7 @@ ROUTES.push(createPresenceRoutes({ presence: () => liveFrames.presence(), visibl
 const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.json"), openCardsAtStart: openRequestCardMessages, broadcast, routineRuns: () => routines?.listRuns() ?? null,
   routineReportsTo: (run) => routineSourceOwner(run)?.threadId, waitingOwner: () => discussionHost.discussions()?.waitingOwner() ?? null,
   setupFacts, onSetupFactsChanged: onRoutingFactsChanged,
-  memoryReviewCount: () => (knowledgeSpine?.knowledge ? reviewCount(knowledgeSpine.hdb.db) : null),
+  memoryReviewCount: () => (knowledgeSpine?.knowledge ? reviewCounts(knowledgeSpine.hdb.db) : null),
   runs: () => currentRoutingSpine()?.runs ?? null,
   runEndReason: (run) => currentRoutingSpine()?.runs.transitions(run.id).at(-1)?.reason ?? null,
   spineHealth: () => {
@@ -9484,8 +9486,8 @@ onSpineHealthChanged(() => {
   const health = spineHealthIfOn();
   if (health) broadcast({ kind: "health.changed", component: "spine", status: health.status === "not_started" ? "down" : health.status === "failing" ? "degraded" : "ok" });
 });
-// The memory notice is a daily one: read again every few minutes, so a new
-// day or a finished extraction job reaches the list without a hook of its own.
+// The memory notice is read again after each extraction job and every few
+// minutes, so a new day reaches the list too.
 const MEMORY_NOTICE_REFRESH_MS = 5 * 60_000;
 if (knowledgeSpine?.knowledge) setInterval(() => needsYou.memoryChanged(), MEMORY_NOTICE_REFRESH_MS).unref();
 ROUTES.push(createNeedsYouRoutes({ needsYou, visibleFor: (auth) => visibleTo(viewerFor(auth)) }));

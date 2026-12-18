@@ -82,6 +82,8 @@ const { LocalComputerAutoWarning } = await import("./LocalComputerAutoWarning");
 const { ModelPicker } = await import("./ModelPicker");
 const { ThreadModelsLine } = await import("./ThreadModelsLine");
 const { ModelSection } = await import("./bot-settings/ModelSection");
+const { MemoryAccessCard } = await import("./bot-settings/MemoryAccessCard");
+const { MemorySection } = await import("./bot-settings/MemorySection");
 
 afterAll(() => vi.unstubAllGlobals());
 
@@ -450,6 +452,32 @@ describe("the bot settings dialog", () => {
     expect(isSimple(rendered)).toBe(false);
     expect(rendered.html).toContain("Search settings");
     expect(rendered.nodes.some((node) => node.props["data-bot-settings-back"])).toBe(false);
+  });
+});
+
+describe("a bot's memory page", () => {
+  const memoryActive = (rendered: { nodes: Node[] }) => [MemorySection, MemoryAccessCard]
+    .map((type) => rendered.nodes.find((node) => node.type === type)?.props.active);
+
+  it("loads its access card and notes on the Hattera profile as soon as Memory is the open page, with no accordion to expand", () => {
+    vi.stubGlobal("document", { documentElement: { dataset: { browserBrand: "hattera" } } });
+    try {
+      fixture.storeState = { settingsOpen: true, botSettingsSection: "memory", botSettingsExpandAccordion: false };
+      expect(memoryActive(dialog(makeBot()))).toEqual([true, true]);
+      // another page open: the memory page stays mounted, and idle
+      fixture.storeState = { settingsOpen: true, botSettingsSection: "model", botSettingsExpandAccordion: false };
+      expect(memoryActive(dialog(makeBot()))).toEqual([false, false]);
+    } finally {
+      vi.stubGlobal("document", undefined);
+    }
+  });
+
+  it("loads in the full view when its row is open, and not while the row is folded", () => {
+    fixture.advanced = true;
+    fixture.storeState = { settingsOpen: true, botSettingsSection: "memory", botSettingsExpandAccordion: true };
+    expect(memoryActive(dialog(makeBot()))).toEqual([true, true]);
+    fixture.storeState = { settingsOpen: true, botSettingsSection: "memory", botSettingsExpandAccordion: false };
+    expect(memoryActive(dialog(makeBot()))).toEqual([false, false]);
   });
 });
 

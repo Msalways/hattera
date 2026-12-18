@@ -41,6 +41,13 @@ export function pairsAutomatically(
     && ["localhost", "127.0.0.1", "[::1]"].includes(hostname));
 }
 
+/** The name a pairing sends for this device: what the owner typed, else
+ * the browser and system the field offers as its hint. The hint is never the
+ * field's value, so typing replaces it instead of adding to it. */
+export function sentDeviceLabel(typed: string): string {
+  return typed.trim() || defaultDeviceLabel();
+}
+
 /** What the page says above the form. My Cloud has no server screen to
  * read a code from: it says where its connection starts instead. */
 export function pairIntro({ mode, sent, email, cloudHome }: { mode: "email" | "code" | null; sent: boolean; email: string; cloudHome: boolean }): string {
@@ -60,7 +67,7 @@ export function PairPage({ initialCode, initialEmail = null, reason: givenReason
   signInFailed?: boolean;
 }) {
   const [code, setCode] = useState(initialCode ?? "");
-  const [label, setLabel] = useState(defaultDeviceLabel());
+  const [label, setLabel] = useState("");
   const [environment, setEnvironment] = useState<EnvironmentDescriptor | null>(null);
   const [session, setSession] = useState<SessionState | null>(null);
   const [busy, setBusy] = useState(false);
@@ -78,7 +85,7 @@ export function PairPage({ initialCode, initialEmail = null, reason: givenReason
     if (!initialCode || !pairsAutomatically(initialCode, undefined, undefined, undefined, environment?.capabilities.localCli === true)) return;
     setOpening(true);
     let active = true;
-    void pairWithCode({ code: initialCode, label, attemptId }).then((result) => {
+    void pairWithCode({ code: initialCode, label: sentDeviceLabel(label), attemptId }).then((result) => {
       if (!active) return;
       if (result.ok) { location.replace(pairedDestination(location.search)); return; }
       setOpening(false);
@@ -113,7 +120,7 @@ export function PairPage({ initialCode, initialEmail = null, reason: givenReason
     e.preventDefault();
     setBusy(true);
     setError(null);
-    const result = await pairWithCode({ code, label, attemptId });
+    const result = await pairWithCode({ code, label: sentDeviceLabel(label), attemptId });
     setBusy(false);
     if (result.ok) {
       location.replace(pairedDestination(location.search));
@@ -126,7 +133,7 @@ export function PairPage({ initialCode, initialEmail = null, reason: givenReason
     e.preventDefault();
     setBusy(true);
     setError(null);
-    const result = sent ? await verifyEmailSignIn({ email, code: otp, label }) : await startEmailSignIn(email);
+    const result = sent ? await verifyEmailSignIn({ email, code: otp, label: sentDeviceLabel(label) }) : await startEmailSignIn(email);
     setBusy(false);
     if (!result.ok) {
       setError(result.error);
@@ -230,7 +237,7 @@ export function PairPage({ initialCode, initialEmail = null, reason: givenReason
                 <label className={fieldLabel} htmlFor="signin-label">
                   This device
                 </label>
-                <input id="signin-label" value={label} onChange={(e) => setLabel(e.target.value)} maxLength={80} className={input} />
+                <input id="signin-label" value={label} placeholder={defaultDeviceLabel()} onChange={(e) => setLabel(e.target.value)} maxLength={80} className={input} />
               </>
             ) : null}
             {error ? <p role="alert" className="mt-3 text-[13px] text-danger">{error}</p> : null}
@@ -269,7 +276,7 @@ export function PairPage({ initialCode, initialEmail = null, reason: givenReason
             <label className={fieldLabel} htmlFor="pair-label">
               This device
             </label>
-            <input id="pair-label" value={label} onChange={(e) => setLabel(e.target.value)} maxLength={80} className={input} />
+            <input id="pair-label" value={label} placeholder={defaultDeviceLabel()} onChange={(e) => setLabel(e.target.value)} maxLength={80} className={input} />
             {error ? <p role="alert" className="mt-3 text-[13px] text-danger">{error}</p> : null}
             <button type="submit" disabled={busy || code.replace(/[^a-z0-9]/gi, "").length < 12} className={button}>
               {busy ? "Connecting…" : "Connect"}
