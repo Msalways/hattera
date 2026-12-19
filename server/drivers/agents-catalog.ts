@@ -23,7 +23,7 @@ import { roomThreadTools } from "./room-thread-tools.ts";
 const COMPLEXITY_PROPERTY = {
   type: "string",
   enum: ["low", "medium", "high"],
-  description: "How hard the slice is. low: mechanical work (renames, formatting, small fixes); free and cheapest models first. medium (the default): the role's default tier. high: design, debugging or wide changes; opens the role's high-risk tiers and ranks the top tier first. Set it on every delegate.",
+  description: "How hard the slice is. low: mechanical work (renames, formatting, small fixes); free and cheapest models first. medium (the default): the role's default tier. high: design, debugging or wide changes; ranks the highest tier open to the slice first. The role's high-risk tiers open only with high_risk, so hard work alone stays in the role's allowed tiers. Set it on every delegate.",
 } as const;
 export interface CatalogProfile {
   /** A standing process outside any turn: peer tools and polling only. */
@@ -417,7 +417,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
           description: "What the slice needs.",
           properties: {
             tier: { type: "string", description: "Only this tier's candidates." },
-            high_risk: { type: "boolean", description: "Auth, money, migrations or concurrency: opens the role's high-risk tiers." },
+            high_risk: { type: "boolean", description: "Auth, money, migrations or concurrency: opens the role's high-risk tiers; complexity still decides which tier ranks first." },
             complexity: COMPLEXITY_PROPERTY,
           },
         },
@@ -462,7 +462,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
           },
         },
         tier: { type: "string", description: "Optional: route within this tier of the role." },
-        high_risk: { type: "boolean", description: "Auth, money, migrations or concurrency: opens the role's high-risk tiers." },
+        high_risk: { type: "boolean", description: "Auth, money, migrations or concurrency: opens the role's high-risk tiers; complexity still decides which tier ranks first." },
         complexity: COMPLEXITY_PROPERTY,
         effort: { type: "string", description: "Optional reasoning effort the engine supports." },
         reason: { type: "string", description: "One line on why, when you pick other than the top candidate or above the role's default tier; stored with the route." },

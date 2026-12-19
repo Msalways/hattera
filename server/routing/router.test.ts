@@ -380,11 +380,23 @@ describe("complexity to tier (S1 routing)", () => {
     expect(medium.slice(0, 2)).toEqual(["acct-f/std-free", "acct-a/std-paid"]);
   });
 
-  it("high ranks the premium tier first and opens the role's high-risk tiers", () => {
+  it("high ranks the highest allowed tier first, and never opens the role's high-risk tiers on its own", () => {
     expect(order({ complexity: "high" })[0]).toBe("acct-a/top-paid");
     const verifier = role("verifier", { allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"] });
     expect(order({}, verifier)).not.toContain("acct-a/top-paid");
-    expect(order({ complexity: "high" }, verifier)[0]).toBe("acct-a/top-paid");
+    // Hard work alone stays in the allowed tiers: their top, standard, first.
+    const hard = order({ complexity: "high" }, verifier);
+    expect(hard).not.toContain("acct-a/top-paid");
+    expect(hard.slice(0, 2)).toEqual(["acct-f/std-free", "acct-a/std-paid"]);
+  });
+
+  it("high-risk opens the high-risk tiers without moving the first tier; with high complexity the highest open tier ranks first", () => {
+    const verifier = role("verifier", { allowedTiers: ["economy", "standard"], highRiskTiers: ["premium"] });
+    const risky = order({ highRisk: true }, verifier);
+    expect(risky).toContain("acct-a/top-paid");
+    expect(risky.slice(0, 2)).toEqual(["acct-f/std-free", "acct-a/std-paid"]);
+    expect(order({ highRisk: true, complexity: "medium" }, verifier)).toEqual(risky);
+    expect(order({ highRisk: true, complexity: "high" }, verifier)[0]).toBe("acct-a/top-paid");
   });
 
   it("the router's own top pick on a high brief needs no reason; it is recorded with the profile", () => {

@@ -128,8 +128,9 @@ export interface RouterWorld {
 }
 
 /** How hard the lead judges the work (S1): low prefers free models and the
- * cheapest tiers, medium (the default) the role's default tier, high opens
- * the role's high-risk tiers and ranks the highest tier first. */
+ * cheapest tiers, medium (the default) the role's default tier, high the
+ * highest tier open to the brief: the role's allowed tiers, and its
+ * high-risk tiers too only when the brief is also high-risk. */
 export const COMPLEXITIES = ["low", "medium", "high"] as const;
 export type Complexity = (typeof COMPLEXITIES)[number];
 export const isComplexity = (value: unknown): value is Complexity => COMPLEXITIES.includes(value as Complexity);
@@ -139,7 +140,8 @@ export interface RouteProfile {
   /** The lead's judgement of the work's difficulty; absent is medium. */
   complexity?: Complexity;
   /** The brief is marked high-risk (auth, money, migrations, concurrency):
-   * the role's high-risk tiers join its allowed tiers. */
+   * the role's high-risk tiers join its allowed tiers. It does not move the
+   * tier ranked first; complexity does. */
   highRisk?: boolean;
   /** The requester asked for this one tier (P1-14): candidates come from it
    * only. It must be one the role may run on for this brief, and one above
@@ -297,10 +299,12 @@ const keyOf = (entry: PoolKey): PoolKey => ({ instanceId: entry.instanceId, mode
 const keyText = (key: PoolKey) => `${key.instanceId} · ${key.model}${key.variant ? ` (${key.variant})` : ""}`;
 const sameKey = (a: PoolKey, b: PoolKey) => a.instanceId === b.instanceId && a.model === b.model && a.variant === b.variant;
 
-/** The tiers a role may run on for this brief, in the pool's order. A
- * high-risk or high-complexity brief opens the role's high-risk tiers. */
+/** The tiers a role may run on for this brief, in the pool's order. Only a
+ * high-risk brief opens the role's high-risk tiers: they are the owner's
+ * reserve for work that is costly to get wrong, and hard work alone is not
+ * that. Complexity then picks the tier ranked first among those opened. */
 function allowedTiersFor(role: RolePolicy, profile: RouteProfile, poolTiers: readonly string[]): string[] {
-  const allowed = new Set([...role.allowedTiers, ...(profile.highRisk || profile.complexity === "high" ? role.highRiskTiers : [])]);
+  const allowed = new Set([...role.allowedTiers, ...(profile.highRisk ? role.highRiskTiers : [])]);
   return poolTiers.filter((tier) => allowed.has(tier));
 }
 
