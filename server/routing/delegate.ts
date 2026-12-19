@@ -372,6 +372,12 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
     ...(brief.scopeOut ? [`Out of scope: ${brief.scopeOut}`] : []),
     ...(brief.files?.length ? [`Files: ${brief.files.join(", ")}`] : []),
     `Done when: ${brief.doneCheck}`,
+    // C8: integrate merges a slice's committed head only, the one its result
+    // was stamped with; a worker that left its work uncommitted had its
+    // slice refused. A review checkout is read-only: nothing to commit.
+    ...(request.workspace && !("purpose" in request.workspace && request.workspace.purpose === "review")
+      ? [`You work in your own worktree, on its own branch: commit every change there before you ${canSubmit ? "call submit_result" : "finish"}, since Hattera merges committed work only. Never commit to or switch to the default branch; merging is Hattera's.`]
+      : []),
     ...(knowledge ? ["", knowledge] : []),
     "",
     canSubmit

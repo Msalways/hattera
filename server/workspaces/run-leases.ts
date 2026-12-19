@@ -27,7 +27,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Run, RunStore } from "../routing/runs.ts";
 import type { TimerService } from "../routing/timers.ts";
 import { inTransaction } from "../routing/transaction.ts";
-import { WorkspaceError, type LeaseHolder, type LeaseOutcome, type WorkspaceStore } from "./workspaces.ts";
+import { WorkspaceError, type LeaseHolder, type LeaseOutcome, type MergeTakeResult, type WorkspaceStore } from "./workspaces.ts";
 
 export interface RunLeasesDeps {
   db: DatabaseSync;
@@ -86,6 +86,13 @@ export interface RunLeases {
   armExpiry(): void;
   /** When the next run lease runs out, or null. */
   nextExpiry(): number | null;
+  /** Hattera's merge job takes the integration workspace's lease, the
+   * merge lock (C8). A waiting run handed the free lease instead is
+   * started, as on any release. */
+  mergeTake(workspaceId: string, jobId: string, reason?: string): MergeTakeResult;
+  /** The merge job hands the lease on: to the oldest waiting run, which
+   * starts. */
+  mergeRelease(workspaceId: string, jobId: string, reason: string, event?: "released" | "reclaimed"): { handedTo: string | null };
 }
 
 const PAUSED_BY_OWNER = "the owner took the workspace lease";
@@ -249,6 +256,16 @@ export function createRunLeases(deps: RunLeasesDeps): RunLeases {
         return { workspaceId, expiredRunId, handedTo: handOn(workspaceId, outcome) };
       });
       });
+    },
+    mergeTake(workspaceId, jobId, reason) {
+      return armed(() => {
+        const taken = watched(workspaceId, () => workspaces.mergeTake(workspaceId, jobId, reason));
+        if (!taken.granted) handOn(workspaceId, taken.outcome);
+        return taken;
+      });
+    },
+    mergeRelease(workspaceId, jobId, reason, event) {
+      return armed(() => ({ handedTo: handOn(workspaceId, watched(workspaceId, () => workspaces.mergeRelease(workspaceId, jobId, reason, event))) }));
     },
     nextExpiry: () => workspaces.nextExpiry(),
     armExpiry: () => inTransaction(db, armExpiry),

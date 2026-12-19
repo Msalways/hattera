@@ -1,0 +1,265 @@
+// C8 acceptance tests: `integrate` merges a lead's finished slices into an
+// integration workspace, Hattera's own job holding the merge lock. Fixture
+// repositories in temporary folders (git in `.pgit`); the check commands are
+// node one-liners; no engine and no server run. Nothing is pushed.
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import type { Hdb } from "../hdb/open.ts";
+import { createDelegateInternal, INTEGRATE_PATH } from "../routing/delegate-internal.ts";
+import type { BotRecord } from "../store.ts";
+import { mainGit, OWNER, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
+import { createBlobStore } from "./blobs.ts";
+import { CHECKS_TEXT_LIMIT, createChecks, directLaunch } from "./checks.ts";
+import { integrate, integrateText, parseIntegrate, recoverMerges } from "./integrate.ts";
+
+const opened: Hdb[] = [];
+afterEach(() => {
+  for (const hdb of opened.splice(0)) if (hdb.db.isOpen) hdb.close();
+});
+const settled = () => new Promise<void>((done) => setTimeout(done, 0));
+
+/** Fails while the tree holds bad.txt. */
+const CHECK = [process.execPath, "-e", "process.exit(require('fs').existsSync('bad.txt') ? 1 : 0)"];
+
+async function setUp(options: { integrationBranch?: boolean; checks?: boolean } = {}) {
+  const fixture = await workspaceFixture(opened, { setup: null });
+  if (options.integrationBranch) {
+    mainGit(fixture.repo, "branch", "integration");
+    await fixture.projects.editComponent(fixture.projectId, "app", { integrationBranch: "integration" });
+  }
+  if (options.checks !== false) await fixture.projects.editComponent(fixture.projectId, "app", { commands: [{ kind: "check", cmd: CHECK, cwdRel: "" }] });
+  const blobs = createBlobStore(fixture.hdb, join(temp("omb-blobs-"), "blobs"));
+  const checks = createChecks({ db: fixture.hdb.db, workspaces: fixture.workspaces, projects: fixture.projects, blobs, pathOf: (id) => fixture.gitKind.pathOf(id),
+    env: () => ({ PATH: dirname(process.execPath), NO_COLOR: "1" }), launch: directLaunch });
+  const deps = { runs: fixture.runs, workspaces: fixture.workspaces, leases: fixture.leases, gitKind: fixture.gitKind, projects: fixture.projects, checks };
+  let threads = 0;
+  /** A delegated run of the lead's that finished done in its own slice,
+   * with `files` committed there (or left uncommitted). */
+  async function slice(key: string, files: Record<string, string>, options: { commit?: boolean; lead?: string } = {}) {
+    const workspace = await fixture.gitKind.create({ projectId: fixture.projectId, componentId: "app", purpose: "slice", branch: `hattera/${key}`, sliceKey: key });
+    const path = fixture.gitKind.pathOf(workspace.id);
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(path, name), text);
+    if (options.commit !== false) {
+      worktreeGit(path, "add", "-A");
+      worktreeGit(path, "commit", "-q", "-m", key);
+    }
+    const run = fixture.runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" }, selectionSource: "lead", roleId: "builder",
+      botId: "worker", threadId: `t-${++threads}`, sessionKey: `s-${threads}`, workspaceId: workspace.id, requester: { botId: options.lead ?? "lead", threadId: "lead-thread" } });
+    fixture.runs.transition(run.id, "running");
+    const headSha = await fixture.gitKind.head(workspace.id);
+    fixture.runs.transition(run.id, "succeeded", { result: { status: "done", summary: key, artifacts: [], openQuestions: [], proposedSplit: [],
+      workspace: { workspaceId: workspace.id, purpose: "slice", branch: workspace.branch, headSha, diff: { files: 1, added: 1, removed: 0 } } } });
+    return { run: fixture.runs.get(run.id)!, workspace, path, headSha };
+  }
+  const mine = (lead = "lead") => fixture.runs.askedBy(lead, {});
+  return { ...fixture, deps, checks, slice, mine };
+}
+
+describe("integrate (C8)", () => {
+  it("two independent slices merge cleanly with --no-ff on a new hattera/integration branch, the checks run after each, and the default branch is untouched", async () => {
+    const { deps, slice, mine, repo, gitKind, workspaces, hdb } = await setUp();
+    const mainBefore = mainGit(repo, "rev-parse", "main").trim();
+    const a = await slice("p-a", { "a.txt": "a\n" });
+    const b = await slice("p-b", { "b.txt": "b\n" });
+    const result = await integrate(deps, { runs: [a.run.id, b.run.id] }, mine());
+
+    expect(result.branch).toBe(`hattera/integration/${a.run.rootRunId.toLowerCase()}`);
+    expect(result.entries).toEqual([
+      expect.objectContaining({ runId: a.run.id, outcome: "merged", checked: true, already: false }),
+      expect.objectContaining({ runId: b.run.id, outcome: "merged", checked: true, already: false, head: result.head }),
+    ]);
+    const path = gitKind.pathOf(result.workspaceId);
+    expect(readFileSync(join(path, "a.txt"), "utf8")).toBe("a\n");
+    expect(readFileSync(join(path, "b.txt"), "utf8")).toBe("b\n");
+    // Two merge commits (--no-ff), each with the component's identity, the slices' exact heads as second parents.
+    const merges = worktreeGit(path, "log", "--merges", "--format=%P|%an <%ae>", `${result.before}..HEAD`).trim().split("\n");
+    expect(merges.map((line) => line.split("|")[1])).toEqual([`${OWNER.name} <${OWNER.email}>`, `${OWNER.name} <${OWNER.email}>`]);
+    expect(merges.map((line) => line.split("|")[0]!.split(" ")[1]).sort()).toEqual([a.headSha, b.headSha].sort());
+    expect(result.before).toBe(mainBefore);
+    expect(mainGit(repo, "rev-parse", "main").trim()).toBe(mainBefore);
+    expect(mainGit(repo, "status", "--porcelain")).toBe("");
+    expect(workspaces.get(result.workspaceId)).toMatchObject({ purpose: "integration", headSha: result.head, branch: result.branch });
+    expect(workspaces.get(a.workspace.id)).toMatchObject({ state: "merged" });
+    expect(workspaces.get(b.workspace.id)).toMatchObject({ state: "merged" });
+    expect(hdb.db.prepare("SELECT count(*) AS n FROM evidence WHERE workspace_id = ?").get(result.workspaceId)).toEqual({ n: 2 });
+    // The merge lock was Hattera's job, taken and handed back; nobody holds it now.
+    expect(workspaces.lease(result.workspaceId)).toBeNull();
+    expect(workspaces.history(result.workspaceId).map((entry) => [entry.event, entry.holder])).toEqual([["granted", `merge:${result.jobId}`], ["released", `merge:${result.jobId}`]]);
+    const text = integrateText(result);
+    expect(text.length).toBeLessThan(CHECKS_TEXT_LIMIT);
+    expect(text).toContain(`integrate into ${result.branch} [workspace ${result.workspaceId}]: 2 of 2 merged`);
+
+    // Again for the same task: the same branch and workspace, nothing new.
+    const again = await integrate(deps, { runs: [a.run.id, b.run.id] }, mine());
+    expect(again).toMatchObject({ workspaceId: result.workspaceId, head: result.head });
+    expect(again.entries.map((entry) => entry.outcome === "merged" && entry.already)).toEqual([true, true]);
+  });
+
+  it("a conflict is aborted and names the paths: the integration branch stays at its old head with no conflict marker, the rest are not tried", async () => {
+    const { deps, slice, mine, gitKind, workspaces } = await setUp({ integrationBranch: true });
+    const one = await slice("p-one", { "README.md": "one\n" });
+    const two = await slice("p-two", { "README.md": "two\n" });
+    const three = await slice("p-three", { "three.txt": "3\n" });
+    const result = await integrate(deps, { runs: [one.run.id, two.run.id, three.run.id] }, mine());
+
+    expect(result.branch).toBe("integration");
+    expect(result.entries).toEqual([
+      expect.objectContaining({ runId: one.run.id, outcome: "merged" }),
+      { runId: two.run.id, outcome: "conflict", branch: "hattera/p-two", paths: ["README.md"] },
+      { runId: three.run.id, outcome: "not-tried" },
+    ]);
+    const path = gitKind.pathOf(result.workspaceId);
+    expect(worktreeGit(path, "rev-parse", "HEAD").trim()).toBe(result.head);
+    expect(readFileSync(join(path, "README.md"), "utf8")).toBe("one\n");
+    expect(worktreeGit(path, "show", "HEAD:README.md")).not.toMatch(/<<<<<<<|>>>>>>>|=======/);
+    expect(await gitKind.status(result.workspaceId)).toEqual({ paths: [], merging: false });
+    expect(existsSync(join(path, "three.txt"))).toBe(false);
+    expect(workspaces.get(two.workspace.id)).toMatchObject({ state: "ready", stateReason: expect.stringMatching(/^conflict merging into integration: README.md/) });
+    expect(workspaces.get(three.workspace.id)).toMatchObject({ state: "ready", stateReason: expect.stringMatching(/not merged: an earlier entry stopped/) });
+    expect(integrateText(result)).toMatch(/2\. run \S+ \(hattera\/p-two\): conflict in README.md; aborted/);
+  });
+
+  it("a failing combined check takes the merge back: the integration head returns to before that merge, failed-integration with the check output", async () => {
+    const { deps, slice, mine, gitKind, workspaces } = await setUp();
+    const good = await slice("p-good", { "good.txt": "fine\n" });
+    const bad = await slice("p-bad", { "bad.txt": "breaks the check\n" });
+    const result = await integrate(deps, { runs: [good.run.id, bad.run.id] }, mine());
+
+    const afterGood = result.entries[0]!.outcome === "merged" ? result.entries[0]!.head : "";
+    expect(result.entries[1]).toMatchObject({ runId: bad.run.id, outcome: "failed-integration", checks: expect.stringMatching(/^check: failed \(exit 1\)/) });
+    expect(result.head).toBe(afterGood);
+    const path = gitKind.pathOf(result.workspaceId);
+    expect(worktreeGit(path, "rev-parse", "HEAD").trim()).toBe(afterGood);
+    expect(existsSync(join(path, "bad.txt"))).toBe(false);
+    expect(existsSync(join(path, "good.txt"))).toBe(true);
+    expect(workspaces.get(result.workspaceId)?.headSha).toBe(afterGood);
+    expect(workspaces.get(bad.workspace.id)).toMatchObject({ state: "ready", stateReason: expect.stringMatching(/^failed-integration/) });
+    expect(integrateText(result)).toMatch(/failed-integration[\s\S]*checks:\ncheck: failed \(exit 1\)/);
+  });
+
+  it("with no check commands the merge stands, and the result says it is unchecked", async () => {
+    const { deps, slice, mine } = await setUp({ checks: false });
+    const one = await slice("p-unchecked", { "u.txt": "u\n" });
+    const result = await integrate(deps, { runs: [one.run.id] }, mine());
+    expect(result.entries).toEqual([expect.objectContaining({ outcome: "merged", checked: false })]);
+    expect(integrateText(result)).toContain("unchecked (the project has no check commands)");
+  });
+
+  it("an uncommitted slice, and one that moved after its result, are refused with why; nothing after them is tried", async () => {
+    const { deps, slice, mine, workspaces } = await setUp();
+    const loose = await slice("p-loose", { "loose.txt": "not committed\n" }, { commit: false });
+    const after = await slice("p-after", { "after.txt": "x\n" });
+    const first = await integrate(deps, { runs: [loose.run.id, after.run.id] }, mine());
+    expect(first.entries).toEqual([
+      { runId: loose.run.id, outcome: "refused", reason: expect.stringMatching(/uncommitted changes \(loose.txt\): the slice must commit its work/) },
+      { runId: after.run.id, outcome: "not-tried" },
+    ]);
+    expect(first.head).toBe(first.before);
+    expect(workspaces.get(loose.workspace.id)?.state).toBe("ready");
+
+    const moved = await slice("p-moved", { "moved.txt": "1\n" });
+    writeFileSync(join(moved.path, "moved.txt"), "2\n");
+    worktreeGit(moved.path, "commit", "-q", "-am", "after the result");
+    const second = await integrate(deps, { runs: [moved.run.id] }, mine());
+    expect(second.entries).toEqual([{ runId: moved.run.id, outcome: "refused", reason: expect.stringMatching(/moved after its result: it is at \w+, its result was stamped at \w+/) }]);
+  });
+
+  it("a run the caller did not ask for is refused as missing; only another lead's runs refuse the whole call", async () => {
+    const { deps, slice, mine } = await setUp();
+    const own = await slice("p-own", { "own.txt": "o\n" });
+    const theirs = await slice("p-theirs", { "theirs.txt": "t\n" }, { lead: "other-lead" });
+    const result = await integrate(deps, { runs: [own.run.id, theirs.run.id] }, mine());
+    expect(result.entries).toEqual([
+      expect.objectContaining({ runId: own.run.id, outcome: "merged" }),
+      { runId: theirs.run.id, outcome: "refused", reason: `there is no run ${theirs.run.id} among the runs you asked for` },
+    ]);
+    await expect(integrate(deps, { runs: [theirs.run.id] }, mine())).rejects.toThrow(/none of these runs is one of yours/);
+    // Nor may a lead merge into another task's integration workspace.
+    const other = await integrate(deps, { runs: [theirs.run.id] }, mine("other-lead"));
+    await expect(integrate(deps, { runs: [own.run.id], workspaceId: other.workspaceId }, mine())).rejects.toThrow(/no integration workspace .* among your tasks'/);
+  });
+
+  it("the endpoint: a lead's call returns the compact text; a delegated run's worker cannot integrate", async () => {
+    const fixture = await setUp();
+    const one = await fixture.slice("p-endpoint", { "e.txt": "e\n" });
+    const spine = { runs: fixture.runs, workspaces: fixture.workspaces, leases: fixture.leases, gitKind: fixture.gitKind, projects: fixture.projects, checks: fixture.checks };
+    const handle = createDelegateInternal({ spine: () => spine } as never);
+    const call = (body: unknown, delegatedRunId?: string) => handle("POST", INTEGRATE_PATH, async () => body,
+      { threadId: "lead-thread", depth: 0, openedThreads: 0, ...(delegatedRunId ? { delegatedRunId } : {}) }, { id: "lead" } as BotRecord);
+    const reply = await call({ runs: [one.run.id] });
+    expect(reply).toMatchObject({ status: 200, body: { merged: 1, entries: 1, text: expect.stringMatching(/1 of 1 merged/) } });
+    expect(await call({ runs: [one.run.id] }, one.run.id)).toMatchObject({ status: 403 });
+    expect(await call({ runs: [] })).toMatchObject({ status: 400 });
+    expect(await call({ runs: [one.run.id], command: "git merge" })).toMatchObject({ status: 400 });
+    expect(parseIntegrate({ runs: ["a", "a"] })).toMatchObject({ ok: false, error: "runs names each run once" });
+  });
+});
+
+describe("the merge lock (C8, P2-20, 0079)", () => {
+  it("a run holding the integration workspace's lease blocks a merge, which says who holds it and merges nothing", async () => {
+    const { deps, slice, mine, gitKind, runs, leases, projectId, workspaces } = await setUp({ integrationBranch: true });
+    const one = await slice("p-blocked", { "blocked.txt": "b\n" });
+    const target = await gitKind.integration(projectId, "app");
+    const fixer = runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" }, selectionSource: "lead", roleId: "builder", workspaceId: target.id });
+    expect(leases.begin(fixer.id)).toEqual({ granted: true });
+    await expect(integrate(deps, { runs: [one.run.id] }, mine())).rejects.toThrow(new RegExp(`held by run ${fixer.id}; nothing was merged`));
+    expect(workspaces.get(one.workspace.id)?.state).toBe("ready");
+    expect(workspaces.lease(target.id)?.holder).toBe(`run:${fixer.id}`);
+    await settled();
+  });
+
+  it("a run that asks while a merge holds the lease waits in line, gets it when the merge ends, and the owner cannot take it mid-merge", async () => {
+    const { gitKind, runs, leases, projectId, workspaces, hdb } = await setUp({ integrationBranch: true });
+    const target = await gitKind.integration(projectId, "app");
+    expect(leases.mergeTake(target.id, "job-1")).toMatchObject({ granted: true, lease: { holder: "merge:job-1", expiresAt: null } });
+    const run = runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" }, selectionSource: "lead", roleId: "builder", workspaceId: target.id });
+    expect(leases.begin(run.id)).toEqual({ granted: false, heldBy: "merge:job-1", position: 1 });
+    expect(runs.get(run.id)).toMatchObject({ status: "waiting", waitKind: "lease" });
+    expect(() => leases.ownerTake(target.id)).toThrow(/Hattera is merging into workspace .* \(merge job-1\)/);
+    // A second merge does not wait: it is refused, naming the holder.
+    expect(leases.mergeTake(target.id, "job-2")).toMatchObject({ granted: false, heldBy: "merge:job-1", waiting: 1 });
+    expect(leases.mergeRelease(target.id, "job-1", "done")).toEqual({ handedTo: run.id });
+    expect(workspaces.lease(target.id)?.holder).toBe(`run:${run.id}`);
+    // A merge never jumps the line: with the run holding it, refused again.
+    expect(leases.mergeTake(target.id, "job-3")).toMatchObject({ granted: false, heldBy: `run:${run.id}` });
+    expect(workspaces.history(target.id).map((entry) => [entry.event, entry.holder])).toEqual([
+      ["granted", "merge:job-1"], ["queued", `run:${run.id}`], ["released", "merge:job-1"], ["granted", `run:${run.id}`],
+    ]);
+    // Only the merge kind carries a job, and the schema says so.
+    expect(() => hdb.db.prepare("INSERT INTO workspace_lease_holders (workspace_id, holder_kind, since) VALUES (?, 'merge', 1)").run(target.id)).toThrow(/CHECK|UNIQUE|PRIMARY/);
+    await settled();
+  });
+
+  it("boot: a merge holder an earlier process left stays through the lease reconcile, then the recovery aborts the half merge, takes back an unchecked merge commit, and releases it", async () => {
+    const { deps, slice, gitKind, projectId, workspaces, leases } = await setUp({ integrationBranch: true });
+    const one = await slice("p-crash-a", { "README.md": "a\n" });
+    const two = await slice("p-crash-b", { "README.md": "b\n" });
+    const target = await gitKind.integration(projectId, "app");
+    const path = gitKind.pathOf(target.id);
+    const checkedHead = await gitKind.head(target.id);
+    workspaces.setHead(target.id, checkedHead);
+    // The crashed job: lock taken, slices queued, one merge committed before
+    // its checks ended, the next stopped half way on a conflict.
+    expect(leases.mergeTake(target.id, "job-crashed").granted).toBe(true);
+    workspaces.setState(one.workspace.id, "merging");
+    workspaces.setState(two.workspace.id, "queued-for-merge");
+    worktreeGit(path, "merge", "--no-ff", "-q", "-m", "merged before the crash", one.headSha);
+    expect(() => worktreeGit(path, "merge", "--no-ff", "-q", "-m", "half", two.headSha)).toThrow();
+    expect(existsSync(join(gitKind.gitDirsOf(target.id).admin, "MERGE_HEAD"))).toBe(true);
+
+    // The lease reconcile at boot leaves it to the recovery.
+    expect(workspaces.reconcile()).toEqual([]);
+    expect(workspaces.lease(target.id)?.holder).toBe("merge:job-crashed");
+    expect(await recoverMerges(deps)).toEqual([{ workspaceId: target.id, jobId: "job-crashed", aborted: true, failed: null }]);
+    expect(worktreeGit(path, "rev-parse", "HEAD").trim()).toBe(checkedHead);
+    expect(await gitKind.status(target.id)).toEqual({ paths: [], merging: false });
+    expect(readFileSync(join(path, "README.md"), "utf8")).toBe("fixture\n");
+    expect(workspaces.lease(target.id)).toBeNull();
+    expect(workspaces.history(target.id).at(-1)).toMatchObject({ event: "reclaimed", holder: "merge:job-crashed" });
+    expect(workspaces.get(one.workspace.id)).toMatchObject({ state: "ready", stateReason: expect.stringMatching(/cut short by a restart/) });
+    expect(workspaces.get(two.workspace.id)?.state).toBe("ready");
+    expect(await recoverMerges(deps)).toEqual([]);
+  });
+});

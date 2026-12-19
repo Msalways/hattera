@@ -5663,6 +5663,7 @@
   "changes.branch.purpose.integration": "merging",
   "terminal.lease.run": "A run is working in this folder, so the terminal is read only. Take over this folder to type; the run pauses after its current turn.",
   "terminal.lease.owner": "You have this folder. Runs that need it wait until you hand it back.",
+  "terminal.lease.merge": "Hattera is merging finished slices into this folder, so the terminal is read only until the merge ends.",
   "terminal.lease.takeOver": "Take over this folder",
   "terminal.lease.handBack": "Hand back",
   "terminal.lease.failed": "That did not work. Who holds this folder is as it was.",

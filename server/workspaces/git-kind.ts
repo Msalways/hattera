@@ -20,9 +20,11 @@
 //   so untracked and binary files are listed and the worktree's own index
 //   is never touched.
 // - Review checkouts (P2-20) are detached at an exact commit, with every
-//   file and folder made read-only, and take no lease. The integration
-//   workspace is one per component, on its integration branch; its lease is
-//   the merge lock.
+//   file and folder made read-only, and take no lease. An integration
+//   workspace is one per integration branch: the component's owner-set
+//   branch, or one Hattera makes under `hattera/integration/` from the
+//   default branch for a task's slices (C8, `integrate`). Its lease is the
+//   merge lock.
 // - Remove only a clean workspace with nothing unmerged, after writing
 //   `refs/hattera/archive/<workspaceId>`, with `worktree remove` (no
 //   force) and `branch -d` (never -D). Anything else is kept, with the reason.
@@ -39,6 +41,8 @@ import type { LeaseObserver } from "./run-leases.ts";
 import { WorkspaceError, type Workspace, type WorkspaceStore } from "./workspaces.ts";
 
 export const GIT_WORKTREE_KIND = "git_worktree";
+/** Where Hattera's own integration branches live (C8, `integrate`). */
+export const HATTERA_INTEGRATION_PREFIX = "hattera/integration/";
 /** The repository's own setup file, read from the new worktree. */
 export const SETUP_FILE = "hattera.workspace.json";
 /** Ignored files to bring into new worktrees, one git pattern per line, read
@@ -112,11 +116,30 @@ export interface GitKind {
   diff(workspaceId: string, options?: { hunks?: boolean; maxHunkBytes?: number; path?: string }): Promise<WorkspaceDiff>;
   /** A read-only review checkout, detached at `sha` (P2-20). No lease. */
   createReview(input: NewReviewCheckout): Promise<Workspace>;
-  /** The component's integration workspace on its integration branch: the
-   * live one, or a new one (P2-20). Its lease is the merge lock. */
-  integration(projectId: string, componentId: string): Promise<Workspace>;
+  /** An integration workspace: the live one on the branch, or a new one
+   * (P2-20). Without `branch`, the component's owner-set integration branch
+   * (refused when none is set). A `branch` under `hattera/integration/` is
+   * made from the default branch when it does not exist yet (C8). Its
+   * lease is the merge lock. */
+  integration(projectId: string, componentId: string, options?: { branch?: string }): Promise<Workspace>;
   /** The worktree's HEAD commit now. */
   head(workspaceId: string): Promise<string>;
+  /** What is uncommitted in the worktree (untracked files too, ignored
+   * ones not), and whether a merge is stopped half way (MERGE_HEAD). */
+  status(workspaceId: string): Promise<{ paths: string[]; merging: boolean }>;
+  /** Whether `sha` is HEAD or an ancestor of it. */
+  contains(workspaceId: string, sha: string): Promise<boolean>;
+  /** Merges `sha` into the worktree's branch with --no-ff and the
+   * component's identity (C8). On a conflict or any refusal the merge is
+   * aborted and the worktree is back at its previous head, unchanged;
+   * `conflicts` lists the paths git could not merge. */
+  merge(workspaceId: string, sha: string, message: string): Promise<{ merged: true; head: string } | { merged: false; conflicts: string[]; reason: string }>;
+  /** Moves the branch back to `sha`, an ancestor of HEAD, without force
+   * (`reset --keep`: git refuses rather than lose an uncommitted change). */
+  moveBack(workspaceId: string, sha: string): Promise<void>;
+  /** Aborts a merge stopped half way (MERGE_HEAD present); false when none
+   * was. */
+  abortMerge(workspaceId: string): Promise<boolean>;
   /** A commit of the worktree's whole state now (untracked files too),
    * through a temporary index, on no ref (SV-04b keeps it under a turn ref). */
   snapshot(workspaceId: string, message: string): Promise<string>;
@@ -411,23 +434,39 @@ export function createGitKind(deps: GitKindDeps): GitKind {
       workspaces.setHead(workspace.id, sha);
       return workspaces.setState(workspace.id, "ready", "read-only review checkout");
     },
-    async integration(projectId, componentId) {
+    async integration(projectId, componentId, options = {}) {
       const where = componentAt(projectId, componentId);
-      const branch = where.component.integrationBranch;
+      const ownerSet = where.component.integrationBranch;
+      const branch = options.branch ?? ownerSet;
       if (!branch) throw new WorkspaceError(409, `${projectId}/${componentId} has no integration branch; the owner sets one in Settings, Projects`);
-      const live = workspaces.list({ projectId, componentId }).find((found) => found.purpose === "integration" && found.kind === GIT_WORKTREE_KIND && USABLE_STATES.has(found.state));
+      // Hattera makes only its own integration branches; any other must be
+      // the one the owner set.
+      const own = branch.startsWith(HATTERA_INTEGRATION_PREFIX);
+      if (branch !== ownerSet && !own) throw new WorkspaceError(409, `${branch} is not an integration branch of ${projectId}/${componentId}: the owner's is ${ownerSet ?? "not set"}, and Hattera's are under ${HATTERA_INTEGRATION_PREFIX}`);
+      // One live workspace per integration branch, found by its branch.
+      const live = workspaces.list({ projectId, componentId })
+        .find((found) => found.purpose === "integration" && found.kind === GIT_WORKTREE_KIND && found.branch === branch && USABLE_STATES.has(found.state));
       if (live) return live;
       identityOf(where.component, "The integration workspace");
-      if (!(await hasBranch(where.gitDir, branch))) throw new WorkspaceError(409, `integration branch ${branch} does not exist in ${projectId}/${componentId}`);
-      const baseSha = (await runGit(where.gitDir, ["rev-parse", `refs/heads/${branch}`])).trim();
+      const exists = await hasBranch(where.gitDir, branch);
+      if (!exists && !own) throw new WorkspaceError(409, `integration branch ${branch} does not exist in ${projectId}/${componentId}`);
+      // A branch Hattera makes starts from the default branch, as slices do.
+      const baseRef = exists ? branch : where.component.defaultBranch;
+      let baseSha: string;
+      try {
+        baseSha = (await runGit(where.gitDir, ["rev-parse", "--verify", "--quiet", `refs/heads/${baseRef}^{commit}`])).trim();
+      } catch (error) {
+        if (error instanceof GitError) throw new WorkspaceError(409, `${baseRef} has no commit in ${projectId}/${componentId}; an integration workspace starts from a commit`);
+        throw error;
+      }
       const workspace = workspaces.create({
-        projectId, componentId, kind: GIT_WORKTREE_KIND, purpose: "integration", pathRel: (id) => `${projectId}/${id}`, branch, baseRef: branch, baseSha,
+        projectId, componentId, kind: GIT_WORKTREE_KIND, purpose: "integration", pathRel: (id) => `${projectId}/${id}`, branch, baseRef, baseSha,
       });
       const path = join(root, workspace.pathRel);
       try {
         mkdirSync(dirname(path), { recursive: true });
-        // The branch exists: checked out here, no new branch.
-        await runGit(where.gitDir, ["worktree", "add", path, branch], quiet());
+        // An existing branch is checked out here; a new one starts at the base.
+        await runGit(where.gitDir, exists ? ["worktree", "add", path, branch] : ["worktree", "add", "-b", branch, path, baseSha], quiet());
       } catch (error) {
         workspaces.setState(workspace.id, "failed", error instanceof Error ? error.message : String(error));
         throw error instanceof GitError ? new WorkspaceError(409, `the integration workspace could not be made: ${error.message}`) : error;
@@ -453,6 +492,67 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     async head(workspaceId) {
       const located = locate(workspaceId);
       return (await runGit(worktreeAdminDir(located.path), ["rev-parse", "HEAD"], { cwd: located.path, workTree: located.path })).trim();
+    },
+    async status(workspaceId) {
+      const located = locate(workspaceId);
+      const admin = worktreeAdminDir(located.path);
+      const paths = lines(await runGit(admin, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], quiet({ cwd: located.path, workTree: located.path })))
+        .map((entry) => entry.slice(3));
+      return { paths, merging: existsSync(join(admin, "MERGE_HEAD")) };
+    },
+    async contains(workspaceId, sha) {
+      const located = locate(workspaceId);
+      try {
+        await runGit(worktreeAdminDir(located.path), ["merge-base", "--is-ancestor", sha, "HEAD"], { cwd: located.path, workTree: located.path });
+        return true;
+      } catch (error) {
+        // Exit 1 is git's "no"; anything else (an unknown commit) is an error.
+        if (error instanceof GitError && error.exitCode === 1) return false;
+        throw error;
+      }
+    },
+    async merge(workspaceId, sha, message) {
+      const located = locate(workspaceId);
+      const identity = identityOf(located.component, "A merge");
+      const admin = worktreeAdminDir(located.path);
+      // rerere off: a recorded resolution must never settle a conflict
+      // silently (C8-d: no silent semantic merges).
+      const git = quiet({ cwd: located.path, workTree: located.path, config: { "rerere.enabled": "false" }, env: { GIT_MERGE_AUTOEDIT: "no" } });
+      const before = (await runGit(admin, ["rev-parse", "HEAD"], git)).trim();
+      try {
+        await runGit(admin, ["merge", "--no-ff", "--no-edit", "-m", message, sha], { ...git, identity });
+      } catch (error) {
+        if (!(error instanceof GitError)) throw error;
+        const conflicts = lines(await runGit(admin, ["diff", "--name-only", "--diff-filter=U", "-z"], git));
+        if (existsSync(join(admin, "MERGE_HEAD"))) await runGit(admin, ["merge", "--abort"], git);
+        const after = (await runGit(admin, ["rev-parse", "HEAD"], git)).trim();
+        if (after !== before) throw new WorkspaceError(409, `the merge of ${sha} failed and left ${located.workspace.branch ?? workspaceId} at ${after}, not ${before}: ${error.message}`);
+        return { merged: false, conflicts, reason: error.message };
+      }
+      return { merged: true, head: (await runGit(admin, ["rev-parse", "HEAD"], git)).trim() };
+    },
+    async moveBack(workspaceId, sha) {
+      const located = locate(workspaceId);
+      const admin = worktreeAdminDir(located.path);
+      const git = quiet({ cwd: located.path, workTree: located.path });
+      const head = (await runGit(admin, ["rev-parse", "HEAD"], git)).trim();
+      if (head === sha) return;
+      try {
+        await runGit(admin, ["merge-base", "--is-ancestor", sha, "HEAD"], git);
+      } catch (error) {
+        if (error instanceof GitError) throw new WorkspaceError(409, `${sha} is not behind HEAD ${head} of workspace ${workspaceId}; only Hattera's own merge commits are taken back`);
+        throw error;
+      }
+      await runGit(admin, ["reset", "--keep", sha], git);
+      const now = (await runGit(admin, ["rev-parse", "HEAD"], git)).trim();
+      if (now !== sha) throw new WorkspaceError(409, `workspace ${workspaceId} is at ${now} after moving back to ${sha}`);
+    },
+    async abortMerge(workspaceId) {
+      const located = locate(workspaceId);
+      const admin = worktreeAdminDir(located.path);
+      if (!existsSync(join(admin, "MERGE_HEAD"))) return false;
+      await runGit(admin, ["merge", "--abort"], quiet({ cwd: located.path, workTree: located.path }));
+      return true;
     },
     async remove(workspaceId, options = {}) {
       const located = locate(workspaceId);

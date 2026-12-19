@@ -54,7 +54,9 @@ export type TerminalEndReason = "exit" | "closed" | "replaced" | "idle" | "signe
  * read-only, with Take over. */
 export interface TerminalLease {
   workspaceId: string;
-  holder: "free" | "owner" | "run";
+  /** `merge`: Hattera is merging finished slices into this integration
+   * workspace (C8); read-only, and the owner cannot take it mid-merge. */
+  holder: "free" | "owner" | "run" | "merge";
   /** The run holding it, when one does. */
   runId?: string;
   /** Whether the owner's typing reaches the shell now. */

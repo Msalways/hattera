@@ -208,6 +208,15 @@ describe("results (P1-08)", () => {
     expect(withKnowledge.indexOf("Knowledge for this run")).toBeLessThan(withKnowledge.indexOf("call submit_result"));
     expect(briefText(request(), "RUN", true, "")).toBe(briefText(request(), "RUN", true));
   });
+
+  it("tells a worker in a writer workspace to commit before submit_result; a review checkout or no workspace is not told (C8)", () => {
+    const slice = briefText({ ...request(), workspace: { project: "p", purpose: "slice", sliceKey: "k" } }, "RUN", true);
+    expect(slice).toMatch(/commit every change there before you call submit_result[\s\S]*Never commit to or switch to the default branch/);
+    expect(slice.indexOf("commit every change")).toBeLessThan(slice.indexOf("call submit_result once"));
+    expect(briefText({ ...request(), workspace: { workspaceId: "01W" } }, "RUN", false)).toContain("commit every change there before you finish");
+    expect(briefText({ ...request(), workspace: { project: "p", purpose: "review" } }, "RUN", true)).not.toContain("commit every change");
+    expect(briefText(request(), "RUN", true)).not.toContain("commit every change");
+  });
 });
 
 describe("a delegated run's lifecycle (P1-08)", () => {

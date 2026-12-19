@@ -5,6 +5,7 @@
 //   POST /api/internal/runs/list                  list_runs      (P2-11) the runs the lead asked for, from records
 //   POST /api/internal/runs/get                   get_run        (P2-11) one of them, in detail
 //   POST /api/internal/run-checks                 run_checks     (P2-22) the project's own commands in a workspace
+//   POST /api/internal/integrate                  integrate      (C8) Hattera merges finished slices into an integration workspace
 //
 // delegate: a handoff into a fresh thread on a teammate, frozen on a model
 // the lead chose from the pool, recorded as a run. The checks are routing's
@@ -28,6 +29,7 @@ import { getRunText, listRunsText, parseListRuns, readableBy } from "./run-tools
 import { checksText, doneRefusal, parseRunChecks, passed } from "../workspaces/checks.ts";
 import { WorkspaceError, type Workspace } from "../workspaces/workspaces.ts";
 import { resolveWorkspace, runProject, type WorkspaceStamp } from "../workspaces/delegated.ts";
+import { integrate, integrateText, parseIntegrate } from "../workspaces/integrate.ts";
 import type { DelegatedResult } from "./delegate.ts";
 import { checkDelegateSource, startLine } from "./room-thread-runs.ts";
 import type { QueueEntry, QueueTarget } from "./queue.ts";
@@ -42,6 +44,8 @@ import type { RoutingSpine } from "./spine.ts";
 export const DELEGATED_RESULT_PATH = "/api/internal/delegated-run/result";
 /** run_checks (P2-22). */
 export const RUN_CHECKS_PATH = "/api/internal/run-checks";
+/** integrate (C8): a lead's call only. */
+export const INTEGRATE_PATH = "/api/internal/integrate";
 /** The routes a delegated run's worker may call. */
 export const DELEGATED_RUN_PATHS: ReadonlySet<string> = new Set([DELEGATED_RESULT_PATH, RUN_CHECKS_PATH]);
 
@@ -480,6 +484,28 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     }
   }
 
+  /** integrate: Hattera merges a lead's finished slices, in order, into an
+   * integration workspace and runs the combined checks (C8). A lead's
+   * tool: a delegated run's worker merges nothing. */
+  async function integrateRuns(readBody: () => Promise<unknown>, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
+    const spine = deps.spine();
+    if (!spine) return reply(409, { error: "integrate needs the routing spine, which is off" });
+    if (caller.delegatedRunId) return reply(403, { error: "a delegated run does not integrate; its lead does" });
+    const parsed = parseIntegrate(await readBody());
+    if (!parsed.ok) return reply(400, { error: parsed.error });
+    try {
+      const result = await integrate({ runs: spine.runs, workspaces: spine.workspaces, leases: spine.leases, gitKind: spine.gitKind, projects: spine.projects, checks: spine.checks },
+        parsed.value, spine.runs.askedBy(from.id, {}));
+      return reply(200, {
+        text: integrateText(result), workspaceId: result.workspaceId, branch: result.branch, head: result.head,
+        merged: result.entries.filter((entry) => entry.outcome === "merged").length, entries: result.entries.length,
+      });
+    } catch (error) {
+      if (error instanceof WorkspaceError) return reply(error.status, { error: error.message });
+      throw error;
+    }
+  }
+
   async function listRuns(readBody: () => Promise<unknown>, from: BotRecord): Promise<DelegateInternalReply> {
     const spine = deps.spine();
     if (!spine) return reply(409, { error: "the routing spine is off" });
@@ -510,6 +536,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     if (path === "/api/internal/runs/list") return listRuns(readBody, sender);
     if (path === "/api/internal/runs/get") return getRun(readBody, sender);
     if (path === RUN_CHECKS_PATH) return runChecks(readBody, caller, sender);
+    if (path === INTEGRATE_PATH) return integrateRuns(readBody, caller, sender);
     return null;
   };
   return Object.assign(handle, { dispatchQueued });

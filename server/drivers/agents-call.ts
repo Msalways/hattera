@@ -851,6 +851,13 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     if (!ok || r.error) return { text: `Couldn't run the checks: ${String(r.error ?? "unknown reason")}`, isError: true };
     return { text: String(r.text) };
   }
+  if (name === "integrate") {
+    const body: Record<string, unknown> = { runs: args.runs };
+    if (typeof args.workspace_id === "string") body.workspaceId = args.workspace_id;
+    const { ok, body: r } = await apiResponse("/api/internal/integrate", { method: "POST", body: JSON.stringify(body) });
+    if (!ok || r.error) return { text: `Couldn't integrate: ${String(r.error ?? "unknown reason")}`, isError: true };
+    return { text: String(r.text) };
+  }
   if (name === "submit_result") {
     const split = Array.isArray(args.proposed_split) ? args.proposed_split : undefined;
     const { ok, body: r } = await apiResponse("/api/internal/delegated-run/result", { method: "POST", body: JSON.stringify({

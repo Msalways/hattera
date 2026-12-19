@@ -41,6 +41,7 @@ import { createJanitor, type Janitor } from "../workspaces/janitor.ts";
 import { createBlobStore, type BlobStore } from "../workspaces/blobs.ts";
 import { checksLaunch, createChecks, type Checks } from "../workspaces/checks.ts";
 import { scheduleWorkspaceUpkeep } from "../workspaces/upkeep.ts";
+import { recoverMerges } from "../workspaces/integrate.ts";
 import { terminalShell } from "../terminal/env.ts";
 import { writtenFilesOf, type Segment } from "./segments.ts";
 import { createProcessStore, readProcessFacts, type ProcessStore, type SweepReport } from "./processes.ts";
@@ -241,6 +242,13 @@ export function startRoutingSpine(options: {
     const runLeases = leases;
     timers.handle("lease_expiry", () => void runLeases.expireDue());
     runLeases.armExpiry();
+    // C8: a merge job an earlier process left holding an integration
+    // workspace's lease was cut short. Its worktree goes back to the last
+    // checked head (a half merge aborted) before the lease is released;
+    // until then a run asking for it waits and a new merge is refused.
+    void recoverMerges({ workspaces, leases: runLeases, gitKind }).then((recovered) => {
+      if (recovered.length) console.log(`[routing-spine] ${recovered.length} merge(s) cut short by a restart put back${recovered.some((found) => found.failed) ? "; some could not be, and their workspaces are marked failed" : ""}`);
+    }, (error: unknown) => console.error(`[routing-spine] could not put back the merges a restart cut short: ${error instanceof Error ? error.message : String(error)}`));
     // P2-21: store workspaces whose folder is gone fail, and their runs stop
     // (after the lease reconcile, so the released leases hand on). Each
     // one's owner notice and requester wake go through the outbox, which

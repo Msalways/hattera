@@ -105,5 +105,7 @@ describe("the terminal in a workspace (SV-05)", () => {
     expect(of(null)).toEqual({ workspaceId: "ws-1", holder: "free", writable: true });
     expect(of("owner")).toEqual({ workspaceId: "ws-1", holder: "owner", writable: true });
     expect(of("run:r1")).toEqual({ workspaceId: "ws-1", holder: "run", runId: "r1", writable: false });
+    // Hattera's merge job (C8): read-only, and no run id to show.
+    expect(of("merge:j1")).toEqual({ workspaceId: "ws-1", holder: "merge", writable: false });
   });
 });
