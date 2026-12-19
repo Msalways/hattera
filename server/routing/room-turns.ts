@@ -7,9 +7,11 @@
 //      (1b-04, room-asks.ts), source `lead`;
 //   3. with the routing spine on, this bot's frozen selection in this
 //      thread (A6, session-models.ts): the router's pick at its first turn
-//      here, source `router_top`. The bot's default, copied into the run
-//      (source `bot_default`), only for the lead, which keeps its own model
-//      (lead.ts), and while the spine is off (spine.ts planRoomTurn).
+//      here, source `router_top`. The lead is never routed: its turn runs
+//      on the owner's lead selection or a backup (P1-17, lead.ts), source
+//      `lead`, as its direct chats do. The bot's default, copied into the
+//      run (source `bot_default`), only for a lead the owner set no
+//      selection for, and while the spine is off (spine.ts planRoomTurn).
 //
 // The turn runs on the run's selection. An override is read once, when the
 // turn starts, so changing it mid-turn applies from the next run. Nothing
@@ -23,6 +25,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { EffortLevel, ModelSelection } from "../../shared/wire.ts";
 import type { LeadSelection, PoolResponse, RoomOverrideView } from "../../shared/routing.ts";
 import type { EngineFacts } from "./delegate.ts";
+import { LeadWaitError, type LeadTurn } from "./lead.ts";
 import { threadScopeId, type ModelChangeLedger } from "./model-changes.ts";
 import type { RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
 import type { ThreadSelection } from "./session-models.ts";
@@ -32,9 +35,11 @@ export type RoomTurnSource = Extract<SelectionSource, "owner_override" | "lead" 
 
 /** The third source: this bot's frozen selection in the thread, read (and
  * picked by the router at its first turn) only when neither an override nor
- * an ask decides; or, for the lead, its bot's default. */
+ * an ask decides; for the lead, the lead's turn (lead.ts), chosen only then
+ * too, since choosing it records a switch to or from a backup. */
 export type RoomFallback =
   | { kind: "session"; freeze: () => ThreadSelection }
+  | { kind: "lead"; choose: () => LeadTurn | null; botDefault: ModelSelection }
   | { kind: "bot_default"; selection: ModelSelection };
 
 /** Phase 1b (plan 1d, 1b-04): the lead asked this bot to speak, with a
@@ -57,6 +62,9 @@ export interface RoomTurnPlan {
   /** The lead's ask this turn answers (1b-04), even when the owner's
    * override wins. */
   askNodeId?: string;
+  /** The one line the owner reads in the thread when the lead's turn moved
+   * to or from a backup (lead.ts). */
+  notice?: string;
 }
 
 export interface StoredOverride {
@@ -102,6 +110,12 @@ export function resolveRoomTurn(input: { override: LeadSelection | null; leadAsk
     };
   }
   if (input.fallback.kind === "bot_default") return { selection: { ...input.fallback.selection }, source: "bot_default" };
+  if (input.fallback.kind === "lead") {
+    const turn = input.fallback.choose();
+    if (!turn) return { selection: { ...input.fallback.botDefault }, source: "bot_default" };
+    if (turn.kind === "wait") throw new LeadWaitError(turn.error, turn.notice);
+    return { selection: clean(turn.selection), source: "lead", ...(turn.notice ? { notice: turn.notice } : {}) };
+  }
   const thread = input.fallback.freeze();
   return {
     selection: clean(thread.selection),

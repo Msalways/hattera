@@ -10,6 +10,7 @@ import { openHdb, type Hdb } from "../hdb/open.ts";
 import type { PoolEntry, PoolResponse } from "../../shared/routing.ts";
 import { createModelChangeLedger, type ModelChangeLedger } from "./model-changes.ts";
 import { checkOverride, createRoomTurns, endWhenStopped, resolveRoomTurn, RoomOverrideError, roomRunEnd, roomRunOutcome, TIMED_OUT_STILL_STOPPING, TIMED_OUT_STOPPED, type RoomTurns } from "./room-turns.ts";
+import { LeadWaitError, type LeadTurn } from "./lead.ts";
 import { createRunStore, type RunStore } from "./runs.ts";
 
 const opened: Hdb[] = [];
@@ -47,6 +48,26 @@ describe("the room turn's selection order (P1-21)", () => {
     expect(fallback).toEqual({ selection: botDefault, source: "bot_default" });
     // A copy: the plan never holds the bot record's own object.
     expect(fallback.selection).not.toBe(botDefault);
+  });
+
+  it("for the lead, the third source is the lead's turn (P1-17), chosen only when no override decides", () => {
+    let chosen = 0;
+    const lead = (turn: LeadTurn | null) => ({ kind: "lead", botDefault, choose: () => {
+      chosen += 1;
+      return turn;
+    } }) as const;
+    // An override wins, and choosing (which records a switch) never runs.
+    expect(resolveRoomTurn({ override: picked, fallback: lead({ kind: "run", selection: asked, notice: null }) })).toEqual({ selection: picked, source: "owner_override" });
+    expect(chosen).toBe(0);
+    expect(resolveRoomTurn({ override: null, fallback: lead({ kind: "run", selection: asked, notice: null }) })).toEqual({ selection: asked, source: "lead" });
+    expect(resolveRoomTurn({ override: null, fallback: lead({ kind: "run", selection: picked, notice: "on backup 1" }) })).toEqual({ selection: picked, source: "lead", notice: "on backup 1" });
+    // No lead selection set: the lead's own default.
+    expect(resolveRoomTurn({ override: null, fallback: lead(null) })).toEqual({ selection: botDefault, source: "bot_default" });
+    // Nothing can run: no plan, and the wait's words and notice travel with the error.
+    const waiting = lead({ kind: "wait", until: 5, error: "The lead waits until 5", notice: "no backup can run" });
+    expect(() => resolveRoomTurn({ override: null, fallback: waiting })).toThrow(LeadWaitError);
+    expect(() => resolveRoomTurn({ override: null, fallback: waiting })).toThrow(expect.objectContaining({ message: "The lead waits until 5", notice: "no backup can run" }));
+    expect(chosen).toBe(5);
   });
 
   it("with the spine on, the third source is the bot's frozen selection in the thread, read only when nothing else decides (A6)", () => {

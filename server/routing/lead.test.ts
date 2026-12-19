@@ -8,7 +8,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SelectableInstance } from "../default-model-selection.ts";
 import { planLeadTurn } from "./lead.ts";
-import { startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
+import { planRoomTurn, startRoutingSpine, stopRoutingSpine, type RoutingSpine, type SessionRoute } from "./spine.ts";
+import { LeadWaitError } from "./lead.ts";
+import { UNKNOWN_HEADROOM } from "./router.ts";
 import { admitOfferedInStore } from "../testing/pool-admission.ts";
 
 afterEach(() => {
@@ -90,5 +92,35 @@ describe("the lead's backup list in action (P1-17)", () => {
       .toMatchObject({ kind: "run", backup: 0, switched: true });
     expect(planLeadTurn({ constant: pick("a"), backups: [pick("b")], inUse: null, blocked: () => blocked(null) })).toMatchObject({ kind: "wait", until: null });
     expect(planLeadTurn({ constant: pick("a"), backups: [pick("b")], inUse: null, blocked: (selection) => blocked(selection.instanceId === "a" ? null : 9) })).toMatchObject({ kind: "wait", until: 9 });
+  });
+});
+
+describe("the lead's group turns run on the lead selection too (P1-17)", () => {
+  const route = (spine: RoutingSpine, engines: SelectableInstance[]): SessionRoute => ({
+    world: () => ({ pool: spine.pool.list(engines), engines: [], models: () => null, quota: UNKNOWN_HEADROOM, now: Date.now() }),
+    roles: (current) => current.roles.list(context),
+    chiefBotIds: context.chiefBotIds,
+  });
+  const botDefault = { instanceId: "acct-own", model: "model-own" };
+
+  it("a room turn of the lead, a goal coordinator's for one, runs on the owner's lead selection, never its bot's model", () => {
+    const spine = leadSpine(["acct-b2"]);
+    const engines = ACCOUNTS.map((instanceId) => engine(instanceId));
+    expect(planRoomTurn("room-thread", "chief", botDefault, route(spine, engines))).toEqual({ selection: pick("acct-lead"), source: "lead" });
+    // Its own default only once the owner clears the lead selection.
+    spine.roles.setLead({ selection: null }, { pool: spine.pool.list(engines), facts: () => ({ effortLevels: null, variants: [] }) });
+    expect(planRoomTurn("room-thread", "chief", botDefault, route(spine, engines))).toEqual({ selection: botDefault, source: "bot_default" });
+  });
+
+  it("moves to a backup with one notice, and waits, never on its bot's model, when nothing can run", () => {
+    const spine = leadSpine(["acct-b2"]);
+    const until = Date.now() + 3_600_000;
+    spine.quota.recordLimitError("acct-lead", { message: "usage limit reached", resetsAt: until });
+    const engines = ACCOUNTS.map((instanceId) => engine(instanceId));
+    expect(planRoomTurn("room-thread", "chief", botDefault, route(spine, engines))).toEqual({ selection: pick("acct-b2"), source: "lead", notice: expect.stringContaining("backup 1 (acct-b2 · model-x)") });
+    spine.quota.recordLimitError("acct-b2", { message: "usage limit reached", resetsAt: until });
+    expect(() => planRoomTurn("room-thread", "chief", botDefault, route(spine, engines))).toThrow(LeadWaitError);
+    // A wait is the owner's limits, not a store failure.
+    expect(spine.modelChanges.list({ scope: "lead", scopeId: "turn" })).toHaveLength(1);
   });
 });
