@@ -575,15 +575,16 @@ describe("a teammate's registered project (benchmark 2026-12-19: the lead search
     expect("project" in bots[1]!).toBe(false);
   });
 
-  it("names the project and its folder on the teammate's roster line", () => {
+  it("names the project, never its folder, on the teammate's roster line", () => {
     const line = renderRoster(withProjects(bots, projects).filter((bot) => bot.id === "plot"), { max: 5, empty: "none", about: false });
-    expect(line).toBe('- Plotbook Dev — General assistant (works in project "plotbook-bench", folder /work/plotbook-bench) [id: plot]');
+    expect(line).toBe('- Plotbook Dev — General assistant (works in project "plotbook-bench") [id: plot]');
+    expect(line).not.toContain("/work/plotbook-bench");
   });
 
-  it("tells an ordinary bot where a project's work and folder are only when a teammate has a project", () => {
+  it("tells an ordinary bot who a project's work belongs with only when a teammate has a project", () => {
     const withRule = peerRosterSystemPrompt(withProjects(bots, projects).filter((bot) => bot.id !== "lead"));
     expect(withRule).toContain(PROJECT_ROSTER_RULE);
-    expect(withRule).toContain("never search the disk for a project");
+    expect(withRule).toContain("never search the disk for a project, and never put a project's folder in a brief");
     expect(peerRosterSystemPrompt(bots.filter((bot) => bot.id === "near"))).not.toContain(PROJECT_ROSTER_RULE);
   });
 });

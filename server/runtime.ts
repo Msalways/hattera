@@ -21304,7 +21304,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
               statusText: peerStatusWords(status),
               title: b.title || undefined,
               description: b.description || undefined,
-              project: b.project,
+              project: b.project ? { name: b.project.name } : undefined,
             };
           });
         return json(res, 200, { bots });
