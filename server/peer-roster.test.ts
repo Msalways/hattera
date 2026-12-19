@@ -18,6 +18,8 @@ import {
   roomPeerRosterSystemPrompt,
   roomRosterLine,
   teammateAvailabilityPrompt,
+  withProjects,
+  PROJECT_ROSTER_RULE,
   type RosterMember,
 } from "./peer-roster.ts";
 import { chiefOfStaffSystemPrompt } from "./chief-of-staff.ts";
@@ -546,5 +548,43 @@ describe("live peer roster for coordination briefs", () => {
     expect(block).toContain("[LIVE TEAMMATES]");
     expect(block).toContain("1 teammate is unavailable right now");
     expect(block).not.toContain("Ghost");
+  });
+});
+
+describe("a teammate's registered project (benchmark 2026-12-19: the lead searched the disk)", () => {
+  const projects = [
+    { name: "plotbook-bench", components: [{ path: "/work/plotbook-bench" }] },
+    { name: "Lumen", components: [{ path: null }, { path: "/work/lumen/" }] },
+  ];
+  const bots = [
+    { id: "lead", name: "Luna" },
+    { id: "plot", name: "Plotbook Dev", cwd: "/work/plotbook-bench" },
+    { id: "lumen", name: "Lumen Dev", cwd: "/work/lumen/crates/core" },
+    { id: "near", name: "Near Miss", cwd: "/work/plotbook-bench-old" },
+  ];
+
+  it("gives a bot the project its folder is, or is inside, and nothing for a sibling folder with the same prefix", () => {
+    const named = withProjects(bots, projects);
+    expect(named.map((bot) => bot.project ?? null)).toEqual([
+      null,
+      { name: "plotbook-bench", path: "/work/plotbook-bench" },
+      { name: "Lumen", path: "/work/lumen" },
+      null,
+    ]);
+    // the input is left as it was
+    expect("project" in bots[1]!).toBe(false);
+  });
+
+  it("names the project, never its folder, on the teammate's roster line", () => {
+    const line = renderRoster(withProjects(bots, projects).filter((bot) => bot.id === "plot"), { max: 5, empty: "none", about: false });
+    expect(line).toBe('- Plotbook Dev — General assistant (works in project "plotbook-bench") [id: plot]');
+    expect(line).not.toContain("/work/plotbook-bench");
+  });
+
+  it("tells an ordinary bot who a project's work belongs with only when a teammate has a project", () => {
+    const withRule = peerRosterSystemPrompt(withProjects(bots, projects).filter((bot) => bot.id !== "lead"));
+    expect(withRule).toContain(PROJECT_ROSTER_RULE);
+    expect(withRule).toContain("never search the disk for a project, and never put a project's folder in a brief");
+    expect(peerRosterSystemPrompt(bots.filter((bot) => bot.id === "near"))).not.toContain(PROJECT_ROSTER_RULE);
   });
 });

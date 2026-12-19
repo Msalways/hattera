@@ -114,3 +114,24 @@ describe("chiefOfStaffSystemPrompt", () => {
     expect(prompt).not.toContain("Quill");
   });
 });
+
+describe("chiefOfStaffSystemPrompt and registered projects", () => {
+  const team = [
+    { id: "chief", name: "Luna", chiefOfStaff: true },
+    { id: "plot", name: "Plotbook Dev", project: { name: "plotbook-bench", path: "/work/plotbook-bench" } },
+  ];
+
+  it("hands a project's work to the teammate who works in it, with the tool the lead has", () => {
+    const prompt = chiefOfStaffSystemPrompt("chief", team, true);
+    expect(prompt).toContain('Plotbook Dev — General assistant (works in project "plotbook-bench")');
+    expect(prompt).not.toContain("/work/plotbook-bench");
+    expect(prompt).toContain("never search the disk for a project");
+    expect(prompt).toContain("Hand a project's work to that teammate with a self-contained brief (delegate_bot)");
+    expect(chiefOfStaffSystemPrompt("chief", team, true, true)).toContain("(coordinate_bots)");
+  });
+
+  it("says nothing about projects when no teammate has one, or when the lead cannot delegate", () => {
+    expect(chiefOfStaffSystemPrompt("chief", [team[0]!, { id: "plot", name: "Plotbook Dev" }], true)).not.toContain("Hand a project's work");
+    expect(chiefOfStaffSystemPrompt("chief", team, false)).not.toContain("Hand a project's work");
+  });
+});
