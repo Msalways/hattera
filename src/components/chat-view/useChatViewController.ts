@@ -76,7 +76,7 @@ export function useChatViewController(profile: Bot) {
   // edit versions, reply targets, the Retry row: once per list, not per row
   const lookups = useMemo(() => transcriptLookups(allMessages, messages), [allMessages, messages]);
   // The bot's run in the current ask — every command it ran, the control-CLI
-  // ones verified — for the run card. Saving mirrors the /learn gate: the
+  // ones verified — for the turn's Commands row. Saving mirrors the /learn gate: the
   // flag, an engine with the agents tools, and a bot that can take a message
   // now — plus a run with something to keep.
   const recordedRun = useMemo(() => runSteps(messages), [messages]);
@@ -86,11 +86,6 @@ export function useChatViewController(profile: Bot) {
   );
   const canSaveRun =
     skillAuthoringEnabled(state.config) && engineSupportsAgents && recordedRunCounts.passed > 0 && recordedRunCounts.running === 0 && !bot.busy;
-  // A dismissal is pinned to the run's last step, per thread: the card comes
-  // back when the bot runs another command, not merely when a step settles,
-  // and stays away across a switch to another thread and back.
-  const [runDismissed, setRunDismissed] = useState<ReadonlyMap<string, string>>(() => new Map());
-  const lastRunStep = recordedRun.at(-1);
   const showRunCard = useShowRunCard();
 
   // one message at a time may be in edit mode
@@ -282,7 +277,7 @@ export function useChatViewController(profile: Bot) {
     composerDockRef, composerDock, advanced, canWrite, computerStarting, mascotMotion, findOpen, setFindOpen,
     titleRename, setTitleRename,
     replyTo, selectReply, clearReply, consumeReply, restoreReply, messages, lookups, recordedRun, canSaveRun,
-    runDismissed, setRunDismissed, lastRunStep, showRunCard, lastBotTextId, unreadDivider, live,
+    showRunCard, lastBotTextId, unreadDivider, live,
     resolveThoughtAnchorFor, thoughtAnchors, growToEnd, mentionPeers, headerAnimated, rows, place, editingId,
     setEditingId, startEdit, cancelEdit, submitEdit, lastUserMessage, lastUserMessageHasAttachments,
     toolInFlight, popping, focusAcrossRegroup, presenceVisible, announcement, busySince, regenerate,
