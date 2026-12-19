@@ -68,6 +68,17 @@ describe("workspace", () => {
     expect(workspaceLocationsPrompt(BOT, undefined)).toContain("inspect the working directory");
   });
 
+  it("tells a conversation in its own worktree to change only that, never the main checkout", () => {
+    const own = workspaceLocationsPrompt(BOT, "/data/wt/proj/run-1", "/projects/plotbook", { ownWorktree: true });
+    expect(own).toContain("currentWorkingFolder is this conversation's own worktree of configuredProjectFolder");
+    expect(own).toContain("also when a request names the project");
+    expect(own).toContain("configuredProjectFolder is the shared main checkout other conversations start from: never edit it.");
+    // a conversation working in the project folder itself, or with no
+    // worktree, is told nothing of the kind
+    expect(workspaceLocationsPrompt(BOT, "/projects/plotbook", "/projects/plotbook", { ownWorktree: true })).not.toContain("own worktree");
+    expect(workspaceLocationsPrompt(BOT, "/data/wt/proj/run-1", "/projects/plotbook")).not.toContain("own worktree");
+  });
+
   it("tells a bot with attach_file to deliver a file saved outside its folders, and no one else", () => {
     const thread = ensureTaskWorkspace(BOT, "thread-first");
     expect(workspaceLocationsPrompt(BOT, thread, undefined, { attachFile: true }))
