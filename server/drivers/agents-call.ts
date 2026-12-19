@@ -556,7 +556,11 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
         ? (b.status === "available" ? "" : b.statusText)
         : (b.busy ? "busy" : "");
       const team = typeof b.section === "string" ? `, team: ${peerName(b.section) || "General"}` : "";
-      return `- ${b.name}${role}${about} [id: ${b.id}, model: ${b.model}${team}${state ? `, ${state}` : ""}]`;
+      // The registered project the teammate works in, so a request about a
+      // project goes to the bot that works in it (and its folder is known).
+      const project = jsonRecord(b.project) && typeof b.project.name === "string" && typeof b.project.path === "string"
+        ? ` (works in project "${peerName(b.project.name)}", folder ${String(b.project.path).slice(0, 240)})` : "";
+      return `- ${b.name}${role}${about}${project} [id: ${b.id}, model: ${b.model}${team}${state ? `, ${state}` : ""}]`;
     });
     return {
       text: `Reachable teammates:\n${lines.join("\n")}\n\n${COORDINATING ? "Use coordinate_bots for advice or concrete work, then end your turn. Busy teammates queue and results resume you automatically." : "Assign work with delegate_bot. Use ask_bot only for a short answer you need inline."}`,
