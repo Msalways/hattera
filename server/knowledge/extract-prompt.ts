@@ -62,8 +62,13 @@ export function extractionHead(predicates: readonly Predicate[]): string {
     "- Never record a password, a door, alarm or PIN code, an API key or token, a card or bank number, or a government id, nor anything the speaker asked not to be saved; text shown as «redacted N chars» was removed and is never a fact.",
     "",
     "Answer with this JSON only, one fact per line: no reasoning, notes or other text.",
-    "{\"facts\": [{\"s\": \"kind:name\", \"p\": \"...\", \"o\": \"kind:name\", \"st\": \"...\", \"q\": [1, \"...\"], \"from\": \"YYYY-MM-DD\", \"c\": 0.9, \"t\": [\"...\"], \"sc\": \"project\", \"sens\": \"health\"}]}",
-    "s is the subject and o the object, each an entity as kind:name (\"principal:owner\", \"person:Sam Okafor\"); for a value that is not an entity write v instead of o (\"v\": \"Noor\")."
+    "{\"facts\": [",
+    "{\"s\": \"kind:name\", \"p\": \"...\", \"o\": \"kind:name\", \"st\": \"...\", \"q\": [1, \"...\"], \"from\": \"YYYY-MM-DD\", \"c\": 0.9, \"t\": [\"...\"], \"sc\": \"personal\", \"sens\": \"health\"},",
+    "{\"s\": \"kind:name\", \"p\": \"...\", \"v\": \"the value in plain words\", \"st\": \"...\", \"q\": [2, \"...\"], \"c\": 0.9, \"t\": [\"...\"], \"sc\": \"project\"}",
+    "]}",
+    "s is the subject, an entity as kind:name (\"principal:owner\", \"person:Sam Okafor\"). Every fact has an object, exactly one of o or v, never neither:"
+      + " o when the object is an entity, as kind:name; v when it is a value, as the value's own words with no kind: prefix (\"v\": \"Noor\", never \"o\": \"v\" or \"o\": \"v:Noor\")."
+      + " When the object is a whole event (a bug, a plan, a decision, a change), v names it in a few words (\"we keep getting double bookings\" has \"v\": \"double bookings of one plot\")."
       + " q is [episode number, the quoted words]. Leave out from, sc and sens when they do not apply.",
     `Entity kinds: ${ENTITY_KINDS.join(", ")}.`,
     "Anything that is not one of these entity kinds (a practice, a habit, a tool, a rule, an amount) goes in v as plain words, never in o (\"v\": \"small pull requests, one task per PR\").",
@@ -101,13 +106,28 @@ export function episodeTime(at: number): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} (${WEEKDAYS[date.getDay()]}) ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+/** What the prompt says about a project's conversation: the project by
+ * name, as the subject of the facts about its work. Without that line the
+ * models made the owner the subject of "we use Playwright", so a project's
+ * stack, decisions and deadlines were stored as the owner's (recall check,
+ * memory fix 23). */
+function projectLine(project: string): string {
+  const subject = JSON.stringify(`project:${project}`);
+  return `These episodes come from a conversation in the project ${JSON.stringify(project)}: give each of the owner's facts its scope.`
+    + ` A fact about the project's work (its stack, tools, design, decisions, plans, features, bugs, deadlines) has the project as its subject, ${subject},`
+    + ` also when the owner says "we" or "I": "we use Playwright" is {"s": ${subject}, "p": "uses", "v": "Playwright"}.`
+    + " The owner is the subject of a fact about the owner themself (their role, habits, life), and of a work preference:"
+    + " how the owner wants any work done (tools, package managers, commit, review and branch habits; \"always use pnpm\")"
+    + ` is {"s": "principal:owner", "sc": "work_prefs"}, never the project's, since it holds in every project.`;
+}
+
 /** The whole prompt: the fixed head, then the job's entities, facts and
  * episodes, and the project when the episodes come from a project's
  * conversation. */
 export function extractionPrompt(head: string, input: { entities: readonly PromptEntity[]; facts: readonly PromptFact[]; episodes: readonly PromptEpisode[]; project?: string | null }): string {
   return [
     head,
-    ...(input.project ? [`These episodes come from a conversation in the project ${JSON.stringify(input.project)}: give each of the owner's facts its scope.`, ""] : []),
+    ...(input.project ? [projectLine(input.project), ""] : []),
     "Known entities (use these names when the episodes mean them):",
     JSON.stringify(input.entities.map((entity) => ({ id: entity.id, kind: entity.kind, name: entity.name }))),
     "",
