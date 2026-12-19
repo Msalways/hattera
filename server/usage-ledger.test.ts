@@ -86,6 +86,14 @@ describe("usage ledger files", () => {
     expect(rows[1]!.promptBytes).toEqual({ stable: 8_030, volatile: 0, turn: 0 });
   });
 
+  it("carries a direct turn's per-section fingerprint of the stable half, dropping malformed entries", async () => {
+    appendUsage(dataDir, row({ at: "2026-09-05T10:00:00.000Z", promptBytes: { stable: 40, volatile: 0, stableHash: "a6ef4bcdd1107bd3",
+      stableSections: { persona: "40:1a2b3c4d", "bad id!": "1:1a2b3c4d", coordination: "big", soul: "12:XYZ" } } }));
+    await flushUsageLedger(dataDir);
+    const rows = readUsage(dataDir, { from: new Date("2026-09-01T00:00:00Z"), to: new Date("2026-09-30T23:59:59Z") });
+    expect(rows[0]!.promptBytes).toEqual({ stable: 40, volatile: 0, stableHash: "a6ef4bcdd1107bd3", stableSections: { persona: "40:1a2b3c4d" } });
+  });
+
   it("stores an estimate as such, and drops a label that has no cost behind it", async () => {
     appendUsage(dataDir, row({ at: "2026-09-03T10:00:00.000Z", costUsd: 0.25, costSource: "estimated" }));
     appendUsage(dataDir, row({ at: "2026-09-03T11:00:00.000Z", costUsd: null, costSource: "estimated" }));
