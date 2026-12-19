@@ -3,7 +3,8 @@
 // sit side by side under the transcript. Both remount when the thread changes,
 // so they share one thread key; React must still see unique sibling keys, or
 // it logs "Encountered two children with the same key" on every running turn.
-// UI-15: each kept turn's "Changes in this turn" row goes after its last row.
+// UI-15: each kept turn's "Changes in this turn" row goes after its last row,
+// and the current ask's Commands row joins it in the same turn footer.
 import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -21,6 +22,10 @@ vi.mock("./MessagesList", async () => {
 vi.mock("../changes/TurnChanges", async () => {
   const { createElement: h } = await import("react");
   return { TurnChanges: ({ turn, mode }: { turn: { turnId: string }; mode: string }) => h("span", { "data-summary": turn.turnId, "data-mode": mode }) };
+});
+vi.mock("../TurnRun", async () => {
+  const { createElement: h } = await import("react");
+  return { TurnRun: ({ steps }: { steps: { id: string }[] }) => h("span", { "data-run": steps.map((step) => step.id).join(",") }) };
 });
 vi.mock("./TranscriptRows", () => ({ EmptyChat: () => null }));
 vi.mock("./FirstTasks", () => ({ useFirstTasksDone: () => {} }));
@@ -45,6 +50,11 @@ const controller = (threadId: string) => ({
   live: { reasoning: "thinking" },
   windowedMessages: [{ id: "m1" }],
   messages: [],
+  recordedRun: [],
+  canSaveRun: false,
+  showRunCard: true,
+  transcriptKey: threadId,
+  composerDockRef: { current: null },
   unreadDivider: { messageId: null, fading: false },
   focusAcrossRegroup: { onFocusCapture: () => {}, onBlurCapture: () => {} },
   scrollHandlers: {},
@@ -98,5 +108,34 @@ describe("chat transcript live slots", () => {
     expect(host.querySelectorAll("[data-after]")).toHaveLength(0);
     root.unmount();
     setWorkMode("personal");
+  });
+
+  it("puts the current ask's Commands row in the turn's footer, under its Changes row", () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const turn = { turnId: "turn-1", at: 1, files: [], undone: [] };
+    const changes = { reload: () => {}, state: { status: "ready" as const, changes: { tracked: true, folder: "/p", turns: [turn] } } };
+    const chip = (id: string, summary: string) => ({ id, at: 1, role: "bot", kind: "activity", turnId: "turn-1", tool: { name: "Bash", summary, ok: true } });
+    const messages = [{ id: "u", role: "user", kind: "text", at: 1, text: "test it" }, chip("c1", "npm test"), chip("c2", "npm run build")];
+    const steps = [{ id: "c1" }, { id: "c2" }];
+    const View = ({ shown, windowed }: { shown: boolean; windowed: typeof messages }) => createElement(
+      ThreadChangesContext.Provider,
+      { value: changes },
+      createElement(() => renderChatViewTranscript({ ...controller("t1"), messages, windowedMessages: windowed, recordedRun: steps, showRunCard: shown } as unknown as ChatViewController)),
+    );
+    const footer = () => [...host.querySelectorAll("[data-after]")].map((node) => [
+      node.getAttribute("data-after"),
+      [...node.querySelectorAll("[data-turn-footer] > *")].map((child) => child.getAttribute("data-summary") ?? `run:${child.getAttribute("data-run")}`),
+    ]);
+    flushSync(() => root.render(createElement(View, { shown: true, windowed: messages })));
+    expect(footer()).toEqual([["c2", ["turn-1", "run:c1,c2"]]]);
+    // switched off in Appearance: the Changes row stays, alone
+    flushSync(() => root.render(createElement(View, { shown: false, windowed: messages })));
+    expect(host.querySelector("[data-run]")).toBeNull();
+    expect(host.querySelector("[data-summary]")?.getAttribute("data-summary")).toBe("turn-1");
+    // the ask's last message is off screen: no row anywhere else
+    flushSync(() => root.render(createElement(View, { shown: true, windowed: messages.slice(0, 2) })));
+    expect(host.querySelector("[data-run]")).toBeNull();
+    root.unmount();
   });
 });

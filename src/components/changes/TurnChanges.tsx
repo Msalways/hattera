@@ -15,7 +15,8 @@ import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import { FileDiff } from "../right-panel/ChangesTab";
 
-const PILL = "flex min-h-7 items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] text-ink-secondary hover:bg-raised hover:text-ink focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50";
+/** The footer rows of a turn (Changes in this turn, Commands) share one pill. */
+export const TURN_PILL = "flex min-h-7 items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] text-ink-secondary hover:bg-raised hover:text-ink focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50";
 
 function Counts({ added, removed }: { added: number; removed: number }) {
   return (
@@ -71,17 +72,17 @@ export function TurnChanges({ turn, botId, threadId, mode, reload }: {
           <span>{t("turnChanges.none")}</span>
         )}
         <span className="flex flex-wrap items-center gap-1">
-          <button type="button" aria-expanded={mode === "code" ? undefined : reviewing} onClick={reviewAll} data-turn-review-all className={PILL}>
+          <button type="button" aria-expanded={mode === "code" ? undefined : reviewing} onClick={reviewAll} data-turn-review-all className={TURN_PILL}>
             {reviewing && mode !== "code" ? t("turnChanges.hideReview") : t("turnChanges.reviewAll")}
           </button>
           {kept.length > 0 && (
-            <button type="button" disabled={pending} onClick={() => void restore("undo")} data-turn-undo-all className={PILL}>
+            <button type="button" disabled={pending} onClick={() => void restore("undo")} data-turn-undo-all className={TURN_PILL}>
               <RotateCcw size={12} aria-hidden="true" />
               {t("turnChanges.undoAll")}
             </button>
           )}
           {undone.size > 0 && (
-            <button type="button" disabled={pending} onClick={() => void restore("redo")} data-turn-redo-all className={PILL}>
+            <button type="button" disabled={pending} onClick={() => void restore("redo")} data-turn-redo-all className={TURN_PILL}>
               <RotateCw size={12} aria-hidden="true" />
               {t("turnChanges.redoAll")}
             </button>
@@ -105,13 +106,13 @@ export function TurnChanges({ turn, botId, threadId, mode, reload }: {
                   <span className={cn("min-w-0 flex-1 truncate font-mono text-[12px]", isUndone ? "text-ink-tertiary line-through" : "text-ink")} title={file.path}>{file.path}</span>
                   {isUndone && <span className="shrink-0 text-[11px] text-ink-tertiary">{t("changes.undoneMark")}</span>}
                   {file.binary ? <span className="shrink-0 text-[11px] text-ink-tertiary">{t("changes.binaryShort")}</span> : <Counts added={file.added} removed={file.removed} />}
-                  <button type="button" aria-expanded={open} onClick={() => setViewing(open ? null : file.path)} className={PILL}>
+                  <button type="button" aria-expanded={open} onClick={() => setViewing(open ? null : file.path)} className={TURN_PILL}>
                     {open ? t("turnChanges.hideFile") : t("turnChanges.view")}
                   </button>
                   {file.undoable && (isUndone ? (
-                    <button type="button" disabled={pending} onClick={() => void restore("redo", file.path)} data-turn-file-redo className={PILL}>{t("turnChanges.redo")}</button>
+                    <button type="button" disabled={pending} onClick={() => void restore("redo", file.path)} data-turn-file-redo className={TURN_PILL}>{t("turnChanges.redo")}</button>
                   ) : (
-                    <button type="button" disabled={pending} onClick={() => void restore("undo", file.path)} data-turn-file-undo className={PILL}>{t("turnChanges.undo")}</button>
+                    <button type="button" disabled={pending} onClick={() => void restore("undo", file.path)} data-turn-file-undo className={TURN_PILL}>{t("turnChanges.undo")}</button>
                   ))}
                 </div>
                 {open && <div className="px-1"><FileDiff botId={botId} threadId={threadId} turnId={turn.turnId} file={file} /></div>}

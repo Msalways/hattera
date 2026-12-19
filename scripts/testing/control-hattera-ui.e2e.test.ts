@@ -263,7 +263,7 @@ describe("control-hattera ui drives the real renderer", () => {
     expect(dry).toMatchObject({ ok: true, dryRun: true, patch: { features: { showToolCalls: true } } });
     const flagged = await ui("flag", info.ui, "--set", "features.showToolCalls=true");
     expect(flagged).toMatchObject({ ok: true, features: { showToolCalls: true } });
-    // Skill authoring is on by default, so the run card's Save as skill
+    // Skill authoring is on by default, so the Commands row's Save as skill
     // needs no flag; the fixture's default config is what a fresh install has.
     expect(flagged.features).toMatchObject({ skillAuthoring: true });
 
@@ -332,29 +332,28 @@ describe("control-hattera ui drives the real renderer", () => {
     expect(transcript).toContain('button "Ran pnpm control:hattera doctor"');
     expect(tree).not.toContain("Not logged in");
     expect(tree).not.toContain("Execution timeline");
-    // The run card: the three scripted commands all go through the control
-    // CLI, so all three are verified; one failed and one was a dry run.
+    // The Commands row: the three scripted commands all go through the
+    // control CLI, so all three are verified; one failed and one was a dry run.
     expect(tree).toContain("3 steps · 3 verified · 1 failed · 1 dry run");
 
-    // Hit-test the actual layout, not just the Tailwind class strings: the
-    // blank band beside the floating card must reach the transcript while
-    // the card and composer remain interactive.
+    // Hit-test the actual layout, not just the class strings: the row is part
+    // of the turn in the transcript (it scrolls with it), not a card floating
+    // in the composer dock, and both it and the composer stay interactive.
     const hitTest = await ui("eval", info.ui, "--js", `(() => {
-      const card = document.querySelector('section[aria-label="This run"]');
-      const dock = card.parentElement.parentElement;
-      const rect = card.getBoundingClientRect();
-      const blank = document.elementFromPoint(dock.getBoundingClientRect().left + 8, rect.top + rect.height / 2);
-      const onCard = document.elementFromPoint(rect.left + 20, rect.top + 20);
-      const scroll = document.querySelector('[role="log"]').parentElement;
+      const row = document.querySelector('section[data-turn-run]');
+      const log = document.querySelector('[role="log"]');
+      const save = row.querySelector('[data-turn-run-save]');
+      save.scrollIntoView({ block: "center" });
+      const rect = save.getBoundingClientRect();
       const composer = ${COMPOSER};
       const input = composer.getBoundingClientRect();
       return {
-        blankReachesTranscript: scroll.contains(blank) && !dock.contains(blank) && getComputedStyle(scroll).overflowY === 'auto',
-        cardInteractive: card.contains(onCard),
+        inTurn: log.contains(row) && row.parentElement.hasAttribute('data-turn-footer'),
+        rowInteractive: document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)?.closest('[data-turn-run-save]') === save,
         composerInteractive: document.elementFromPoint(input.left + input.width / 2, input.top + input.height / 2) === composer,
       };
     })()`);
-    expect(hitTest).toMatchObject({ result: { blankReachesTranscript: true, cardInteractive: true, composerInteractive: true } });
+    expect(hitTest).toMatchObject({ result: { inTurn: true, rowInteractive: true, composerInteractive: true } });
 
     // These are real control operations: the fixture health check succeeds
     // and a deliberately missing UI target rejects instead of reporting green.
@@ -410,19 +409,11 @@ describe("control-hattera ui drives the real renderer", () => {
     const afterSave = await ui("snapshot", info.ui);
     const transcriptAfterSave = (afterSave.snapshot as string).slice((afterSave.snapshot as string).indexOf('log "Conversation with Pepper"'));
     expect(transcriptAfterSave.match(/StaticText "hello"/g)).toHaveLength(1);
-    // The draft grows the composer; the run card above it gives way instead
-    // of sliding its header under the chat header, where its buttons cannot
-    // be clicked (the CI window is only 577px tall).
-    const cardClear = await ui("eval", info.ui, "--js", `(() => {
-      const card = document.querySelector('section[aria-label="This run"]').getBoundingClientRect();
-      const head = document.querySelector('[data-chat-main] [data-glass-bar="top"]').getBoundingClientRect();
-      return card.top >= head.bottom;
-    })()`);
-    expect(cardClear).toMatchObject({ ok: true, result: true });
-
-    await ui("click", info.ui, "--name", "Collapse the run");
+    // A failed step opens the row's checklist; Hide steps folds it to one line.
+    expect(afterSave.snapshot).toContain('list "Run steps"');
+    await ui("click", info.ui, "--name", "Hide steps");
     const collapsed = await ui("snapshot", info.ui);
-    expect(collapsed.snapshot).toContain("Expand the run");
+    expect(collapsed.snapshot).toContain("Show steps");
     expect(collapsed.snapshot).not.toContain('list "Run steps"');
 
     await ui("click", info.ui, "--name", "More");
