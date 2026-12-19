@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { EngineCapability, ModelPrice, PoolEntry, PoolKey, RolePolicy } from "../../shared/routing.ts";
-import { candidateId, leadLabel, parsePreviewAsk, pastOutcomes, policyFor, previewRoute, previewText, refusalText, relatedRunOf, requesterVendorOf, resolvePick, selectionSourceOf, verifiedKeys } from "./lead-routing.ts";
+import { candidateId, leadLabel, parsePreviewAsk, pastOutcomes, policyFor, previewRoute, previewText, refusalText, relatedRunOf, requesterVendorOf, resolvePick, roleNeeded, selectionSourceOf, verifiedKeys } from "./lead-routing.ts";
 import { candidates, decide, UNKNOWN_HEADROOM, type ModelFacts, type RouterWorld } from "./router.ts";
 import type { Run } from "./runs.ts";
 
@@ -106,6 +106,12 @@ describe("which role an ask routes by (P1-14)", () => {
     expect(policyFor({ botId: "worker-1" }, roles)).toMatchObject({ ok: true, value: { roleId: "builder" } });
     expect(policyFor({ botId: "nobody" }, roles)).toEqual({ ok: true, value: null });
     expect(policyFor({ botId: "both" }, roles)).toEqual({ ok: true, value: null });
+  });
+
+  it("when no role is settled, says which: the teammate's own roles when it serves several, else every role", () => {
+    expect(roleNeeded({ botId: "both" }, roles)).toBe("This teammate serves several routing roles (builder, verifier): give role, the one this slice serves.");
+    expect(roleNeeded({ botId: "nobody" }, roles, "or pass a selection")).toBe("This teammate serves no routing role: give role, the one this slice serves (builder, verifier, mechanical), or pass a selection.");
+    expect(roleNeeded({}, roles)).toBe("Give role, the one this slice serves (builder, verifier, mechanical).");
   });
 });
 

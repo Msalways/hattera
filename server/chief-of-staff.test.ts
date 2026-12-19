@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { chiefOfStaffSystemPrompt } from "./chief-of-staff.ts";
+import { ROUTING_ROLE_RULE } from "./peer-roster.ts";
 
 describe("chiefOfStaffSystemPrompt roster caps", () => {
   it("clips oversized persona fields instead of interpolating them whole", () => {
@@ -133,5 +134,23 @@ describe("chiefOfStaffSystemPrompt and registered projects", () => {
   it("says nothing about projects when no teammate has one, or when the lead cannot delegate", () => {
     expect(chiefOfStaffSystemPrompt("chief", [team[0]!, { id: "plot", name: "Plotbook Dev" }], true)).not.toContain("Hand a project's work");
     expect(chiefOfStaffSystemPrompt("chief", team, false)).not.toContain("Hand a project's work");
+  });
+});
+
+describe("chiefOfStaffSystemPrompt and routing roles", () => {
+  const team = [
+    { id: "chief", name: "Luna" },
+    { id: "plot", name: "Plotbook Dev", routingRoles: ["builder", "mechanical"] },
+  ];
+
+  it("shows a teammate's routing roles and tells the lead to name one when it serves several", () => {
+    const prompt = chiefOfStaffSystemPrompt("chief", team, true);
+    expect(prompt).toContain(ROUTING_ROLE_RULE);
+    expect(prompt).toContain("- Plotbook Dev — General assistant (routing roles: builder, mechanical) [id: plot]");
+  });
+
+  it("says nothing about routing roles when no teammate serves one, or when the lead cannot delegate", () => {
+    expect(chiefOfStaffSystemPrompt("chief", [{ id: "chief", name: "Luna" }, { id: "plot", name: "Plotbook Dev" }], true)).not.toContain(ROUTING_ROLE_RULE);
+    expect(chiefOfStaffSystemPrompt("chief", team, false)).not.toContain(ROUTING_ROLE_RULE);
   });
 });

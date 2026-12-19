@@ -33,6 +33,10 @@ export interface RosterMember {
   /** The owner's registered project the bot's working folder belongs to
    * (withProjects). */
   project?: RosterProject;
+  /** The routing roles the owner bound the bot to (withRoutingRoles), the
+   * names route_preview and delegate take. Unlike `title`, which is free
+   * text, these decide which model pool tiers a run may use. */
+  routingRoles?: string[];
 }
 
 /** A registered project a bot works in: its name, and the folder of its
@@ -65,6 +69,22 @@ export function withProjects<T extends RosterMember & { cwd?: string }>(bots: re
     return root ? { ...bot, project: { name: root.name, path: root.path } } : bot;
   });
 }
+
+/** Each bot with the routing roles the owner bound it to. A lead that could
+ * not see them named only the teammate, and every route of a teammate
+ * serving two roles was refused until it guessed the role (benchmark
+ * 2026-12-19). Roles come from the owner's role policies, so this holds
+ * for any team, engine or provider. */
+export function withRoutingRoles<T extends RosterMember>(bots: readonly T[], roles: readonly { roleId: string; bots: readonly string[] }[]): (T & { routingRoles?: string[] })[] {
+  return bots.map((bot) => {
+    const served = roles.filter((role) => role.bots.includes(bot.id)).map((role) => role.roleId);
+    return served.length ? { ...bot, routingRoles: served } : bot;
+  });
+}
+
+/** What a lead is told when its roster names routing roles: which role a
+ * slice is routed by. */
+export const ROUTING_ROLE_RULE = "A teammate's roster line names the routing roles it serves. route_preview and delegate route a slice by the role it serves: when the teammate serves more than one, name that role.";
 
 /** What a bot is told when its roster names projects: who a project's work
  * belongs with, so it never goes looking on disk. */
@@ -306,7 +326,8 @@ export function renderRoster(team: readonly RosterMember[], opts: RosterOptions)
     // worktree of it, and a path here sent briefs (and the teammate) into the
     // shared main checkout instead.
     const project = bot.project ? ` (works in project "${clip(bot.project.name, ROSTER_NAME_MAX)}")` : "";
-    return `- ${name} — ${role}${bot.chiefOfStaff ? " [Chief of Staff]" : ""}${about ? `: ${about}` : ""}${project} [id: ${clip(bot.id, ROSTER_NAME_MAX)}]`;
+    const routing = bot.routingRoles?.length ? ` (routing roles: ${bot.routingRoles.map((roleId) => clip(roleId, ROSTER_NAME_MAX)).join(", ")})` : "";
+    return `- ${name} — ${role}${bot.chiefOfStaff ? " [Chief of Staff]" : ""}${about ? `: ${about}` : ""}${project}${routing} [id: ${clip(bot.id, ROSTER_NAME_MAX)}]`;
   });
   return (
     lines.join("\n") +

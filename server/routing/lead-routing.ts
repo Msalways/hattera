@@ -73,6 +73,18 @@ export function policyFor(ask: { role?: string; botId?: string }, roles: readonl
   return { ok: true, value: served.length === 1 ? served[0]! : null };
 }
 
+/** Why a route needs a role policyFor could not settle, in words the lead
+ * can act on in one call: the roles the named teammate serves when it
+ * serves several, else every role. `instead` adds what else would do. */
+export function roleNeeded(ask: { botId?: string }, roles: readonly RolePolicy[], instead = ""): string {
+  const served = ask.botId ? roles.filter((role) => role.bots.includes(ask.botId!)).map((role) => role.roleId) : [];
+  const or = instead ? `, ${instead}` : "";
+  if (served.length > 1) return `This teammate serves several routing roles (${served.join(", ")}): give role, the one this slice serves${or}.`;
+  const all = roles.map((role) => role.roleId).join(", ");
+  if (ask.botId) return `This teammate serves no routing role: give role, the one this slice serves (${all})${or}.`;
+  return `Give role, the one this slice serves (${all})${or}.`;
+}
+
 /** The run a lead names as related to the slice it routes (related_run):
  * another role's delegated run on the same slice, so the role's diversity
  * rules apply (for example a verifier on a different vendor from the
@@ -290,7 +302,7 @@ export function previewRoute(world: RouterWorld, roles: readonly RolePolicy[], a
   const policy = policyFor({ ...(ask.role ? { role: ask.role } : {}), ...(ask.toBotId ? { botId: ask.toBotId } : {}) }, roles);
   if (!policy.ok) return policy;
   if (!policy.value) {
-    return { ok: false, error: `Give the role the slice serves (role: ${roles.map((role) => role.roleId).join(", ")})${ask.toBotId ? "; this teammate serves no role, or more than one" : ""}.` };
+    return { ok: false, error: roleNeeded(ask.toBotId ? { botId: ask.toBotId } : {}, roles) };
   }
   const profile: RouteProfile = { ...(ask.highRisk ? { highRisk: true } : {}), ...(ask.complexity ? { complexity: ask.complexity } : {}), ...(ask.tier ? { tier: ask.tier } : {}) };
   const refused = tierRefusal(policy.value, profile, world.pool.tiers);
