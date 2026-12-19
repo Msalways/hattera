@@ -123,7 +123,8 @@ describe("chiefOfStaffSystemPrompt and registered projects", () => {
 
   it("hands a project's work to the teammate who works in it, with the tool the lead has", () => {
     const prompt = chiefOfStaffSystemPrompt("chief", team, true);
-    expect(prompt).toContain('Plotbook Dev — General assistant (works in project "plotbook-bench", folder /work/plotbook-bench)');
+    expect(prompt).toContain('Plotbook Dev — General assistant (works in project "plotbook-bench")');
+    expect(prompt).not.toContain("/work/plotbook-bench");
     expect(prompt).toContain("never search the disk for a project");
     expect(prompt).toContain("Hand a project's work to that teammate with a self-contained brief (delegate_bot)");
     expect(chiefOfStaffSystemPrompt("chief", team, true, true)).toContain("(coordinate_bots)");

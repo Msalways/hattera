@@ -557,9 +557,10 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
         : (b.busy ? "busy" : "");
       const team = typeof b.section === "string" ? `, team: ${peerName(b.section) || "General"}` : "";
       // The registered project the teammate works in, so a request about a
-      // project goes to the bot that works in it (and its folder is known).
-      const project = jsonRecord(b.project) && typeof b.project.name === "string" && typeof b.project.path === "string"
-        ? ` (works in project "${peerName(b.project.name)}", folder ${String(b.project.path).slice(0, 240)})` : "";
+      // project goes to the bot that works in it. Never its folder: the
+      // teammate works in its own worktree of it.
+      const project = jsonRecord(b.project) && typeof b.project.name === "string"
+        ? ` (works in project "${peerName(b.project.name)}")` : "";
       return `- ${b.name}${role}${about}${project} [id: ${b.id}, model: ${b.model}${team}${state ? `, ${state}` : ""}]`;
     });
     return {
