@@ -34,6 +34,10 @@ export interface PromptBytes {
   volatile: number;
   turn?: number;
   stableHash?: string;
+  /** Per stable section: "<bytes>:<8-hex hash>", so a turn whose stable half
+   * changed names the section that changed (system-prompt.ts
+   * stableFingerprint). */
+  stableSections?: Record<string, string>;
 }
 
 export interface UsageRow {
@@ -115,14 +119,25 @@ const STABLE_HASH = /^[0-9a-f]{16,64}$/;
 
 const promptBytesOf = (value: unknown): PromptBytes | null => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const record = value as { stable?: unknown; volatile?: unknown; turn?: unknown; stableHash?: unknown };
+  const record = value as { stable?: unknown; volatile?: unknown; turn?: unknown; stableHash?: unknown; stableSections?: unknown };
   if (typeof record.stable !== "number" || typeof record.volatile !== "number") return null;
   return {
     stable: clean(record.stable),
     volatile: clean(record.volatile),
     ...(typeof record.turn === "number" ? { turn: clean(record.turn) } : {}),
     ...(typeof record.stableHash === "string" && STABLE_HASH.test(record.stableHash) ? { stableHash: record.stableHash } : {}),
+    ...stableSectionsOf(record.stableSections),
   };
+};
+
+const SECTION_ID = /^[\w-]{1,40}$/;
+const SECTION_PRINT = /^\d{1,9}:[0-9a-f]{8}$/;
+const MAX_SECTIONS = 64;
+
+const stableSectionsOf = (value: unknown): { stableSections?: Record<string, string> } => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const entries = Object.entries(value).filter(([id, print]) => SECTION_ID.test(id) && typeof print === "string" && SECTION_PRINT.test(print)).slice(0, MAX_SECTIONS);
+  return entries.length ? { stableSections: Object.fromEntries(entries) as Record<string, string> } : {};
 };
 
 /** The UTC month a row belongs to, `YYYY-MM`: the name of its month file.

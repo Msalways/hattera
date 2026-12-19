@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 // One builder for the system prompt of every turn, so the prompt a bot
 // receives and the prompt the user is shown ("what the model sees") are
 // the same bytes. The builder is pure: the call site reads memory, syncs
@@ -23,7 +24,10 @@ export function userProfileSystemPrompt(profile?: { aboutMe?: string }): string 
  * teammate work, which settles while the person keeps talking, recent
  * work, whose relative time labels are recomputed every turn and whose
  * newest-first list changes as the bot works in other threads, and team
- * availability, which changes whenever a teammate starts or finishes work.
+ * availability, which changes whenever a teammate starts or finishes work,
+ * and the surface's per-turn place note (surface.ts surfaceSwitchPrompt):
+ * only a turn the person started may switch places itself, so a lead woken
+ * with a teammate's result had a different stable half and missed the cache.
  *
  * They are reported apart from the rest so a driver that keeps one CLI
  * process per thread can key that process on the stable half. Before this
@@ -32,7 +36,7 @@ export function userProfileSystemPrompt(profile?: { aboutMe?: string }): string 
  * entire conversation at the cache-write rate. Mentions did the same on any
  * turn that tagged a bot, and recent work did it on every turn of an active
  * bot, because its "2h ago" labels drift even when nothing else changed. */
-const VOLATILE_SECTIONS = new Set(["memory", "mentions", "outstanding", "recent", "availability"]);
+const VOLATILE_SECTIONS = new Set(["memory", "mentions", "outstanding", "recent", "availability", "plan-turn"]);
 
 /** The team availability section, defined once for the direct turn, the room
  * turn and the preview. Its id is what puts it in the volatile half: a call
@@ -41,6 +45,20 @@ const VOLATILE_SECTIONS = new Set(["memory", "mentions", "outstanding", "recent"
  * gives an empty section. */
 export function teamAvailabilityPart(team: readonly RosterMember[]): PromptPart {
   return { id: "availability", label: "Team availability", text: teammateAvailabilityPrompt(team) };
+}
+
+/** What a turn's stable half was made of, for the usage ledger: a short
+ * hash of the whole half, and per section its bytes and a short hash. Two
+ * turns of one conversation with different stable halves cannot share the
+ * provider's cached prefix; this says which section made them differ
+ * (delegation hand-back turns missed the cache, 2026-12-19). */
+export function stableFingerprint(built: { stable: string; sections: readonly PromptSection[] }): { stableHash: string; stableSections: Record<string, string> } {
+  const hash = (text: string, length: number) => createHash("sha256").update(text).digest("hex").slice(0, length);
+  return {
+    stableHash: hash(built.stable, 16),
+    stableSections: Object.fromEntries(built.sections.filter((section) => !VOLATILE_SECTIONS.has(section.id))
+      .map((section) => [section.id, `${section.bytes}:${hash(section.text, 8)}`])),
+  };
 }
 
 export function buildSystemPrompt(

@@ -187,12 +187,17 @@ const RESTATE_SENTENCE =
 /** Where a person moves a conversation: the Computer panel is the one place
  * control both interface modes show (Simple has no composer chip). */
 const PLACE_CONTROL = "the Computer panel";
-/** Without select_computer the person has to switch; with it, surfacePrompt
- * swaps exactly this phrase for the model's own switch. */
+/** Without select_computer the person has to switch (surfaceSwitchPrompt). */
 const ASK_TO_SWITCH = `explain the mismatch and ask the user to change where this conversation works in ${PLACE_CONTROL}`;
 
+/** What a mismatch calls for is said by surfaceSwitchPrompt, per turn: only a
+ * turn the person started can switch places itself (select_computer). The
+ * paragraph here stays the same on every turn of a conversation, so it can
+ * sit in the system prompt's stable half; when it named the switch, a lead
+ * woken with a teammate's result had a different stable half from the turn
+ * that asked, and never reused the provider's cached prefix (2026-12-19). */
 const SURFACE_AUTHORITY =
-  ` For browser and computer tasks, use Hattera's mounted browser/computer tools first: inspect the target, perform the action, and verify its result before claiming success. Discover deferred tools by their server/name when needed. Do not substitute the provider's own desktop, a shell-launched browser, or another automation path for the selected Hattera surface. Ordinary code and file tasks may still use their normal tools. Announcing an action is not performing it. A request naming another place does not move these tools: this computer is the user's host, Local VM is an isolated desktop, the cloud computer is remote, and the built-in browser is a separate browser. If the requested place differs from the mounted one, ${ASK_TO_SWITCH}; never act on a different computer or describe a host window as a VM.`;
+  ` For browser and computer tasks, use Hattera's mounted browser/computer tools first: inspect the target, perform the action, and verify its result before claiming success. Discover deferred tools by their server/name when needed. Do not substitute the provider's own desktop, a shell-launched browser, or another automation path for the selected Hattera surface. Ordinary code and file tasks may still use their normal tools. Announcing an action is not performing it. A request naming another place does not move these tools: this computer is the user's host, Local VM is an isolated desktop, the cloud computer is remote, and the built-in browser is a separate browser. If the requested place differs from the mounted one, change places only the way this turn's place note says; never act on a different computer or describe a host window as a VM.`;
 
 /** A Cloud home offers neither this computer nor a Local VM
  * (server/cloud-home.ts), so its bots are told only about the places it has.
@@ -210,7 +215,7 @@ const CLOUD_HOME_WORDING: ReadonlyArray<readonly [string, string]> = [
  * only ever told about tools it can call. */
 export function surfacePrompt(
   mounted: MountedSurfaces,
-  opts: { pinned?: Surface | null; note?: string; canSelect?: boolean; cloudHome?: boolean } = {},
+  opts: { pinned?: Surface | null; note?: string; cloudHome?: boolean } = {},
 ): string {
   const computer = mounted.computer ? surfaceLabel(mounted.computer) : null;
   let text = "";
@@ -224,19 +229,43 @@ export function surfacePrompt(
     text =
       " Everything you do on screen happens in the built-in browser tab; there is no desktop, file or shell computer this turn. If you need the user to sign in, tell them it is in the Browser tab of the Computer panel.";
   }
-  if (text) text += RESTATE_SENTENCE + (opts.canSelect
-    ? SURFACE_AUTHORITY.replace(ASK_TO_SWITCH, "inspect connected choices with select_computer and select the requested available place; on a pending result end this turn so Hattera can reconnect the correct tools and continue the original request")
-    : SURFACE_AUTHORITY);
-  else if (!opts.note && !opts.canSelect) {
-    text = " No computer or built-in browser tools are mounted this turn. You cannot open apps, click, or inspect a screen through Hattera. If asked for screen work, explain this and ask the user to choose and connect a computer in the Computer panel; do not claim to have opened or checked it.";
+  if (text) text += RESTATE_SENTENCE + SURFACE_AUTHORITY;
+  else if (!opts.note) {
+    text = " No computer or built-in browser tools are mounted this turn. You cannot open apps, click, or inspect a screen through Hattera. If asked for screen work, explain this and connect one only the way this turn's place note says; do not claim to have opened or checked it.";
   }
   if (opts.pinned) {
-    text += ` This conversation is pinned to ${surfaceLabel(opts.pinned)}; changing places requires ${opts.canSelect ? "select_computer or " : ""}the user's choice in ${PLACE_CONTROL}, not a different tool name.`;
+    text += ` This conversation is pinned to ${surfaceLabel(opts.pinned)}; changing places takes what this turn's place note says, not a different tool name.`;
   }
-  if (opts.canSelect) text += " For a screen task, use select_computer with no arguments when you need to inspect the actual available targets. Choose the requested place from its result; if the user left the place open, use a suitable available target or surface auto instead of asking them to operate the menu. Browser-only work can stay in Browser; when it needs desktop apps or capabilities the current Browser lacks, select an available Local VM without asking the user to switch it manually. Choose before taking actions, and do not repeat actions already completed if the task must continue elsewhere. Hattera can start an existing configured computer and highlight the selected target. If the right tools are already mounted, use them directly. On a pending switch, end this turn: the original request resumes automatically with the new tools, and then you must carry out the task. Only ask for input for a genuine blocker, such as missing setup, required sign-in or an approval. Never silently replace an explicitly requested VM with the host desktop.";
-  if (opts.canSelect) text += " If no suitable computer is running but its provider is configured, select_computer can provision one for this computer task; reuse existing resources first. Do not provision merely for ordinary chat or inspection.";
-  if (opts.canSelect && !computer && !mounted.browser) text += " No computer or browser tools are mounted yet; select_computer is the way to connect them before screen work, not a reason to claim you already performed it.";
   if (computer || mounted.browser) text += " For online research, use the selected Hattera browser when a search service is unavailable. A failed tool proves only that this attempt failed, not that every browser is unavailable. Inspect the current page after navigation; report a sign-in page, redirect or error as such. A completed model turn is not proof that the user's task succeeded.";
-  if (opts.cloudHome) for (const [desktop, cloudHome] of CLOUD_HOME_WORDING) text = text.replace(desktop, cloudHome);
-  return text + (opts.note ?? "");
+  return cloudHomeWording(text, opts.cloudHome) + (opts.note ?? "");
+}
+
+/** How this turn changes places: the part of the surface guidance that
+ * depends on the turn, not the conversation, so it rides the volatile half
+ * (system-prompt.ts, section "plan-turn"). A turn the person started can
+ * switch places itself with select_computer; any other turn (a teammate's
+ * result, a resumed card, a routine) asks the person. `note` carries this
+ * turn's own notes (a VPS that cannot be reached, a computer skipped). */
+export function surfaceSwitchPrompt(
+  mounted: MountedSurfaces,
+  opts: { canSelect?: boolean; pinned?: Surface | null; note?: string; cloudHome?: boolean } = {},
+): string {
+  const screen = Boolean(mounted.computer || mounted.browser);
+  let text: string;
+  if (!opts.canSelect) {
+    text = ` Place note for this turn: to change places, or to connect a computer for screen work, ${ASK_TO_SWITCH}${opts.pinned ? " (this conversation is pinned)" : ""}.`;
+  } else {
+    text = " Place note for this turn: to change places, inspect connected choices with select_computer and select the requested available place; on a pending result end this turn so Hattera can reconnect the correct tools and continue the original request.";
+    if (opts.pinned) text += ` The pin to ${surfaceLabel(opts.pinned)} changes through select_computer or the user's choice in ${PLACE_CONTROL}.`;
+    text += " For a screen task, use select_computer with no arguments when you need to inspect the actual available targets. Choose the requested place from its result; if the user left the place open, use a suitable available target or surface auto instead of asking them to operate the menu. Browser-only work can stay in Browser; when it needs desktop apps or capabilities the current Browser lacks, select an available Local VM without asking the user to switch it manually. Choose before taking actions, and do not repeat actions already completed if the task must continue elsewhere. Hattera can start an existing configured computer and highlight the selected target. If the right tools are already mounted, use them directly. On a pending switch, end this turn: the original request resumes automatically with the new tools, and then you must carry out the task. Only ask for input for a genuine blocker, such as missing setup, required sign-in or an approval. Never silently replace an explicitly requested VM with the host desktop.";
+    text += " If no suitable computer is running but its provider is configured, select_computer can provision one for this computer task; reuse existing resources first. Do not provision merely for ordinary chat or inspection.";
+    if (!screen) text += " No computer or browser tools are mounted yet; select_computer is the way to connect them before screen work, not a reason to claim you already performed it.";
+  }
+  return cloudHomeWording(text, opts.cloudHome) + (opts.note ?? "");
+}
+
+function cloudHomeWording(text: string, cloudHome?: boolean): string {
+  if (!cloudHome) return text;
+  for (const [desktop, home] of CLOUD_HOME_WORDING) text = text.replace(desktop, home);
+  return text;
 }

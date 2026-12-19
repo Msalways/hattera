@@ -12,8 +12,15 @@ import {
   placeUnavailable,
   resolveSurface,
   surfaceOfComputerKind,
-  surfacePrompt,
+  surfacePrompt, surfaceSwitchPrompt,
 } from "./surface.ts";
+
+
+/** What a turn is told about its place: the stable paragraph, then this
+ * turn's place note (volatile half). */
+type Mounted = Parameters<typeof surfacePrompt>[0];
+const placeText = (mounted: Mounted, opts: { canSelect?: boolean; pinned?: "cloud" | "local" | "vm" | "browser" | null; note?: string; cloudHome?: boolean } = {}) =>
+  surfacePrompt(mounted, { pinned: opts.pinned, note: opts.note, cloudHome: opts.cloudHome }) + surfaceSwitchPrompt(mounted, { canSelect: opts.canSelect, pinned: opts.pinned, cloudHome: opts.cloudHome });
 
 describe("browserIsThePlace", () => {
   it("is true only where the conversation works on the built-in browser", () => {
@@ -148,7 +155,7 @@ describe("surfacePrompt", () => {
   it("explains unavailable tools, and carries the pin line and the note", () => {
     expect(surfacePrompt({ computer: null, browser: false })).toContain("No computer or built-in browser tools are mounted");
     expect(surfacePrompt({ computer: "cloud", browser: false }, { pinned: "cloud" }))
-      .toContain("This conversation is pinned to the cloud computer; changing places requires");
+      .toContain("This conversation is pinned to the cloud computer; changing places takes what this turn's place note says");
     expect(surfacePrompt({ computer: null, browser: false }, { note: " NOTE." })).toBe(" NOTE.");
   });
 
@@ -162,7 +169,7 @@ describe("surfacePrompt", () => {
   });
 
   it("chooses and starts configured targets through chat instead of requiring menu nudges", () => {
-    const text = surfacePrompt({ computer: null, browser: false }, { canSelect: true });
+    const text = placeText({ computer: null, browser: false }, { canSelect: true });
     expect(text).toContain("use select_computer with no arguments");
     expect(text).toContain("surface auto instead of asking them to operate the menu");
     expect(text).toContain("highlight the selected target");
@@ -172,17 +179,17 @@ describe("surfacePrompt", () => {
   });
 
   it("keeps explicit destinations and uses a turn-bound switch when supported", () => {
-    const text = surfacePrompt({ computer: "local", browser: false }, { pinned: "local", canSelect: true });
+    const text = placeText({ computer: "local", browser: false }, { pinned: "local", canSelect: true });
     expect(text).toContain("select the requested available place");
-    expect(text).toContain("changing places requires select_computer");
+    expect(text).toContain("changes through select_computer or the user's choice in the Computer panel");
     expect(text).toContain("Never silently replace an explicitly requested VM with the host desktop");
     expect(text).not.toContain("ask the user to change where this conversation works");
   });
 
   it("sends the person to the Computer panel, the place control both interface modes show", () => {
-    const text = surfacePrompt({ computer: "cloud", browser: false }, { pinned: "cloud" });
+    const text = placeText({ computer: "cloud", browser: false }, { pinned: "cloud" });
     expect(text).toContain("explain the mismatch and ask the user to change where this conversation works in the Computer panel");
-    expect(text).toContain("changing places requires the user's choice in the Computer panel, not a different tool name");
+    expect(text).toContain("changing places takes what this turn's place note says, not a different tool name");
     // Simple mode has no composer chip, so no selector the person cannot see.
     expect(text).not.toContain("computer selector");
   });
@@ -197,7 +204,7 @@ describe("surfacePrompt", () => {
 
   it("tells a Cloud home's bots only about the places it has", () => {
     for (const { mounted, opts } of shapes) {
-      const text = surfacePrompt(mounted, { ...opts, cloudHome: true });
+      const text = placeText(mounted, { ...opts, cloudHome: true });
       expect(text, JSON.stringify({ mounted, opts })).not.toMatch(/Local VM|\bVM\b|host desktop|user's host|host window/);
       if (mounted.computer || mounted.browser) {
         expect(text).toContain("the cloud computer is remote, the built-in browser is a separate browser, and the user's own computer cannot be reached from here");
@@ -209,9 +216,9 @@ describe("surfacePrompt", () => {
 
   it("leaves every other server's paragraph exactly as it was", () => {
     for (const { mounted, opts } of shapes) {
-      expect(surfacePrompt(mounted, { ...opts, cloudHome: false })).toBe(surfacePrompt(mounted, opts));
+      expect(placeText(mounted, { ...opts, cloudHome: false })).toBe(placeText(mounted, opts));
     }
-    expect(surfacePrompt({ computer: "cloud", browser: true }, { canSelect: true }))
+    expect(placeText({ computer: "cloud", browser: true }, { canSelect: true }))
       .toContain("this computer is the user's host, Local VM is an isolated desktop, the cloud computer is remote");
   });
 });
@@ -236,7 +243,7 @@ describe("surface parsing", () => {
 
 
 it("does not instruct use of a selected browser when no surface is mounted", () => {
-  expect(surfacePrompt({ computer: null, browser: false }, { canSelect: true })).not.toContain("For online research");
+  expect(placeText({ computer: null, browser: false }, { canSelect: true })).not.toContain("For online research");
   expect(surfacePrompt({ computer: null, browser: true })).toContain("For online research");
 });
 
@@ -298,5 +305,35 @@ describe("placeUnavailable", () => {
     const long = `${"x".repeat(400)}.`;
     expect(placeUnavailable("vm", { state: "place-failed", params: { bot: "Scout", cause: long }, source: "works-on" }).message)
       .toBe(`${long} Check it in the Computer panel.`);
+  });
+});
+
+describe("the place paragraph and the turn's place note", () => {
+  const mounts: Mounted[] = [{ computer: null, browser: false }, { computer: null, browser: true }, { computer: "cloud", browser: false }, { computer: "local", browser: true }];
+
+  it("keeps the paragraph the same whether or not this turn may switch places, so the stable half is shared", () => {
+    for (const mounted of mounts) {
+      for (const pinned of [null, "cloud"] as const) {
+        // the paragraph takes no turn input at all; the note is what differs
+        const paragraph = surfacePrompt(mounted, { pinned });
+        expect(paragraph).not.toContain("select_computer");
+        expect(paragraph).not.toContain("ask the user to change where this conversation works");
+        expect(surfaceSwitchPrompt(mounted, { canSelect: true, pinned })).not.toBe(surfaceSwitchPrompt(mounted, { pinned }));
+      }
+    }
+  });
+
+  it("tells a turn that cannot switch to ask the person, and one that can to use select_computer, never both", () => {
+    const asks = placeText({ computer: "cloud", browser: false }, { pinned: "cloud" });
+    expect(asks).toContain("ask the user to change where this conversation works in the Computer panel (this conversation is pinned)");
+    expect(asks).not.toContain("select_computer");
+    const switches = placeText({ computer: "cloud", browser: false }, { pinned: "cloud", canSelect: true });
+    expect(switches).toContain("inspect connected choices with select_computer");
+    expect(switches).not.toContain("ask the user to change where this conversation works");
+  });
+
+  it("carries this turn's own note after the place note", () => {
+    const note = computerSkippedNote("The team's cloud computer is missing.");
+    expect(surfaceSwitchPrompt({ computer: null, browser: false }, { note }).endsWith(note)).toBe(true);
   });
 });
