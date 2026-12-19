@@ -88,8 +88,12 @@ function ToolCallRow({
       >
         <ChevronRight size={13} className="shrink-0 group-open/tool:rotate-90 rtl:rotate-180" aria-hidden="true" />
         {place && <PlaceIcon place={place} size={13} className="shrink-0 opacity-70" role="img" aria-label={t(placeLabelKey(place))} data-testid="tool-place" />}
-        <span className="min-w-0 max-w-[30rem] font-mono [overflow-wrap:anywhere]">{tool.name}</span>
-        {target && <span className="min-w-0 font-mono text-ink-tertiary [overflow-wrap:anywhere]" data-testid="tool-target">{target}</span>}
+        {/* One line. The name never gives way to its target: both used to
+            shrink and wrap anywhere, so a long command squeezed "Bash" to
+            one letter per line. The target is cut with an ellipsis instead;
+            the full text is its tooltip and the Input below. */}
+        <span className="max-w-[16rem] shrink-0 truncate font-mono" title={tool.name} data-testid="tool-name">{tool.name}</span>
+        {target && <span dir="ltr" className="min-w-0 truncate font-mono text-[12px] text-ink-tertiary" title={target} data-testid="tool-target">{target}</span>}
         {edit && (edit.added > 0 || edit.removed > 0) && (
           <span className="shrink-0 font-mono text-[12px]" data-testid="tool-diff-counts" aria-label={t("toolRow.diffCounts", { added: edit.added, removed: edit.removed })}>
             <span className="text-success">+{edit.added}</span> <span className="text-danger">-{edit.removed}</span>
