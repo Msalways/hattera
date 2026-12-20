@@ -29,7 +29,7 @@ import { leadLabel, policyFor, refusalText, requesterVendorOf, resolvePick, role
 import type { ModelChangeLedger } from "./model-changes.ts";
 import type { Headroom } from "./quota.ts";
 import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
-import { decide, isComplexity, type Complexity, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { allowedTiersFor, decide, isComplexity, type Complexity, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
 import type { InterruptReason, OnParentCancel, Requester, RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
 import { parseWorkspaceAsk, stampLine, type WorkspaceAsk, type WorkspaceStamp } from "../workspaces/delegated.ts";
@@ -291,9 +291,9 @@ function escalation(redo: Redo | undefined, world: RouterWorld, role: RolePolicy
     && entry.variant === (requested.variant ?? ""))?.tier ?? null;
   if (failedTier === null) return null;
   const tiers = world.pool.tiers;
-  const allowed = new Set([...role.allowedTiers, ...(profile.highRisk || profile.complexity === "high" ? role.highRiskTiers : [])]);
+  // The router's rule: only a high-risk brief opens the high-risk tiers.
   const next = tiers[tiers.indexOf(failedTier) + 1];
-  if (next === undefined || !allowed.has(next)) return null;
+  if (next === undefined || !allowedTiersFor(role, profile, tiers).includes(next)) return null;
   return { tier: next, ceiling: tiers.indexOf(next), reason: `escalation: run ${redo.run.id} failed (${redo.run.failureClass}) on tier ${failedTier}` };
 }
 

@@ -347,6 +347,24 @@ describe("delegated run failures (P1-16)", () => {
     expect(routeSelection(brief({ previousRun: mid.run.id, tier: "standard" }), world(spine), roles(spine), lead, facts, mid.redo)).toMatchObject({ ok: true, value: { decision: { chosen: { tier: "standard" } } } });
   });
 
+  it("the ladder opens the role's high-risk tiers only for a high-risk brief, as the router does: hard work alone stays below them", () => {
+    const spine = spineWithPool();
+    spine.roles.patchRoles([{ roleId: "builder", allowedTiers: ["economy", "standard"], defaultTier: "standard", highRiskTiers: ["premium"] }],
+      { tiers: spine.pool.list(engines).tiers, botExists: () => true });
+    const lead = { botId: "lead" };
+    const run = delegated(spine, "acct-a", "thread-1");
+    spine.delegations.submit("thread-1", "worker", { status: "failed", summary: "The types would not line up.", artifacts: [], openQuestions: [], proposedSplit: [] });
+    settleDelegatedRun("thread-1", { ok: true, reply: "", failure: "" });
+    const redo = checkRedo(run.id, spine.runs);
+    if (!redo.ok) throw new Error(redo.error);
+    // A hard slice that is not risky: no climb into premium, the high-risk tier.
+    expect(routeSelection(brief({ previousRun: run.id, complexity: "high" }), world(spine), roles(spine), lead, facts, redo.value))
+      .toMatchObject({ ok: true, value: { decision: { chosen: { tier: "standard" }, reason: null } } });
+    // The same slice marked high risk climbs to it, with the failure as its reason.
+    expect(routeSelection(brief({ previousRun: run.id, complexity: "high", highRisk: true }), world(spine), roles(spine), lead, facts, redo.value))
+      .toMatchObject({ ok: true, value: { selection: { instanceId: "acct-p" }, decision: { profile: { tier: "premium" }, reason: `escalation: run ${run.id} failed (worker_reported) on tier standard` } } });
+  });
+
   it("no candidate left: the run fails with no-candidate and the exclusion list, back to the lead", () => {
     const spine = spineWithPool();
     for (const instanceId of ["acct-b", "acct-c"]) spine.quota.recordLimitError(instanceId, { message: "usage limit reached", resetsAt: Date.now() + 3 * 3_600_000 });

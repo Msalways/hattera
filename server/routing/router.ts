@@ -302,8 +302,9 @@ const sameKey = (a: PoolKey, b: PoolKey) => a.instanceId === b.instanceId && a.m
 /** The tiers a role may run on for this brief, in the pool's order. Only a
  * high-risk brief opens the role's high-risk tiers: they are the owner's
  * reserve for work that is costly to get wrong, and hard work alone is not
- * that. Complexity then picks the tier ranked first among those opened. */
-function allowedTiersFor(role: RolePolicy, profile: RouteProfile, poolTiers: readonly string[]): string[] {
+ * that. Complexity then picks the tier ranked first among those opened.
+ * The escalation ladder reads the same rule (delegate.ts escalation). */
+export function allowedTiersFor(role: RolePolicy, profile: RouteProfile, poolTiers: readonly string[]): string[] {
   const allowed = new Set([...role.allowedTiers, ...(profile.highRisk ? role.highRiskTiers : [])]);
   return poolTiers.filter((tier) => allowed.has(tier));
 }
