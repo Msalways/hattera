@@ -407,6 +407,15 @@ describe("complexity to tier (S1 routing)", () => {
     expect(paidOnly({ complexity: "low" }, role("mechanical", { defaultTier: "economy" }))).toEqual(["acct-a/eco-paid"]);
   });
 
+  it("low takes a free model in a tier above the default, which costs nothing; paid entries there stay closed", () => {
+    // A mechanical role on economy: std-free sits above its default.
+    const mechanical = role("mechanical", { defaultTier: "economy" });
+    expect(order({ complexity: "low" }, mechanical)).toEqual(["acct-f/eco-free", "acct-f/std-free", "acct-a/eco-paid"]);
+    // Medium and high open no tier above the default, free or not.
+    expect(order({ complexity: "medium" }, mechanical)).toEqual(["acct-f/eco-free", "acct-a/eco-paid"]);
+    expect(order({ complexity: "high" }, mechanical)).toEqual(order({ complexity: "medium" }, mechanical));
+  });
+
   it("medium, and a brief that says nothing, rank the role's default tier first", () => {
     const medium = order({ complexity: "medium" });
     expect(medium).toEqual(order({}));

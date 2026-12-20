@@ -519,6 +519,15 @@ function build(world: RouterWorld, role: RolePolicy, profile: RouteProfile, cons
   const base = scoreTiers(world, role, constraints, open, engines);
   const scored = [...base.scored];
   const excluded = [...base.excluded];
+  // A low-complexity brief takes a free model wherever the role may run:
+  // it costs nothing, so it is the cheapest capable executor even in a tier
+  // above the default. Only free entries of closed tiers join; the tiers
+  // themselves stay closed (not for a reviewing role's high-risk brief,
+  // which aims at review strength).
+  if (profile.complexity === "low" && !riskTiersOf(role, profile).length) {
+    const free = scoreTiers(world, role, constraints, closed, engines).scored.filter((item) => item.priceBasis === "free");
+    scored.push(...free);
+  }
   // Availability: when no entry of the open tiers can serve, the nearest
   // closed tier above the default that has a candidate opens. The tiers
   // passed on the way are listed with their exclusions.
