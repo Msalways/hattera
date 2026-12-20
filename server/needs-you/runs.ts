@@ -8,6 +8,11 @@
 //   and no later run redoes it (its previous_run_id). A retry by the lead,
 //   the owner or recovery is the answer: the item leaves on its own.
 //
+// - A reviewed result (0082) carries where its review stands: while its
+//   review chain goes it reads "in review", not done; a run a rework
+//   replaced is left out once that rework is done (the rework's own item
+//   stands for the work).
+//
 // Only a run with no parent: a helper run's end goes to the run that asked
 // for it, which reports in turn. Both kinds inform (not blocking) and leave
 // once seen. Each links to the run's conversation, else the one that asked
@@ -32,7 +37,7 @@ const FAILED: readonly RunStatus[] = ["failed", "interrupted"];
 const IN_SIGHT: ReadonlySet<Run["kind"]> = new Set(["room_turn", "lead_turn"]);
 
 export interface RunReader {
-  endedRoots(statuses: readonly RunStatus[], since: number): Array<{ run: Run; redoneBy: string | null }>;
+  endedRoots(statuses: readonly RunStatus[], since: number): Array<{ run: Run; redoneBy: string | null; redoneByStatus?: RunStatus | null }>;
 }
 
 const summaryOf = (result: unknown): string | undefined => {
@@ -51,10 +56,13 @@ export function runItems(
   ended: ReturnType<RunReader["endedRoots"]>,
   endReason: (run: Run) => string | null = () => null,
 ): NeedsYouOpen[] {
-  return ended.flatMap(({ run, redoneBy }): NeedsYouOpen[] => {
+  return ended.flatMap(({ run, redoneBy, redoneByStatus }): NeedsYouOpen[] => {
     if (IN_SIGHT.has(run.kind) || !run.botId || !places.botExists(run.botId)) return [];
     const done = DONE.includes(run.status);
     if (done ? run.result === null : redoneBy !== null) return [];
+    // A reviewed result a rework replaced: the rework's own item stands for
+    // the work once it is done; until then this one reads "in review".
+    if (done && run.reviewState !== "none" && redoneByStatus !== undefined && redoneByStatus !== null && DONE.includes(redoneByStatus)) return [];
     const place = (run.threadId ? places.place(run.threadId) : undefined)
       ?? (run.requester?.threadId ? places.place(run.requester.threadId) : undefined);
     const words = done ? summaryOf(run.result) : failureOf(run, endReason(run));
@@ -68,7 +76,7 @@ export function runItems(
       mode: places.mode(run.botId, place?.where.roomId),
       blocking: false,
       durable: true,
-      run: { runId: run.id },
+      run: { runId: run.id, ...(done && run.reviewState !== "none" ? { review: run.reviewState } : {}) },
       ...(words?.trim() ? { text: boundText(words.trim(), NEEDS_YOU_TEXT_CHARS) } : {}),
     }];
   });

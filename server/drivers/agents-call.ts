@@ -866,6 +866,12 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
   if (name === "integrate") {
     const body: Record<string, unknown> = { runs: args.runs };
     if (typeof args.workspace_id === "string") body.workspaceId = args.workspace_id;
+    if (Array.isArray(args.accept_review)) {
+      body.acceptReview = args.accept_review.map((item) => {
+        const accept = (item && typeof item === "object" && !Array.isArray(item) ? item : {}) as Record<string, Json>;
+        return { runId: accept.run_id, reason: accept.reason };
+      });
+    }
     const { ok, body: r } = await apiResponse("/api/internal/integrate", { method: "POST", body: JSON.stringify(body) });
     if (!ok || r.error) return { text: `Couldn't integrate: ${String(r.error ?? "unknown reason")}`, isError: true };
     return { text: String(r.text) };
@@ -885,8 +891,23 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
   }
   if (name === "submit_result") {
     const split = Array.isArray(args.proposed_split) ? args.proposed_split : undefined;
+    // A review chain's step adds its own fields; the server refuses them
+    // from any other run.
+    const findings = Array.isArray(args.findings)
+      ? args.findings.map((item) => {
+        const finding = (item && typeof item === "object" && !Array.isArray(item) ? item : {}) as Record<string, Json>;
+        return { severity: finding.severity, text: finding.text, evidence: finding.evidence, repeats: finding.repeats };
+      })
+      : args.findings;
+    const responses = Array.isArray(args.finding_responses)
+      ? args.finding_responses.map((item) => {
+        const answer = (item && typeof item === "object" && !Array.isArray(item) ? item : {}) as Record<string, Json>;
+        return { findingId: answer.finding_id, response: answer.response, evidence: answer.evidence };
+      })
+      : args.finding_responses;
     const { ok, body: r } = await apiResponse("/api/internal/delegated-run/result", { method: "POST", body: JSON.stringify({
       status: args.status, summary: args.summary, artifacts: args.artifacts, openQuestions: args.open_questions, proposedSplit: split,
+      verdict: args.verdict, findings, findingResponses: responses,
     }) });
     if (!ok || r.error) return { text: `Couldn't submit the result: ${String(r.error ?? "unknown reason")}`, isError: true };
     const cut = r.truncated === true ? " The summary was longer than 1,500 characters and was cut." : "";

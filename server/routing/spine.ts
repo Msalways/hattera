@@ -16,6 +16,7 @@ import { createLeadTurns, LEAD_TURN_SCOPE_ID, LeadWaitError, type LeadTurn, type
 import { createTimerService, type Alarm, type TimerService } from "./timers.ts";
 import { createOutbox, type Outbox } from "./outbox.ts";
 import { createRunQueue, type RunQueue } from "./queue.ts";
+import { createReviewChains, type ReviewChains } from "./review-chain.ts";
 import { BACKUP_KINDS, BACKUP_PERIOD_MS, nextBackupDue, pruneBackups, takeScheduledBackup, type BackupKind } from "../hdb/backup.ts";
 import { endOrphanQueued, reconcile, reconcileAfterWake, wakeKey, type ReconcileReport } from "./reconcile.ts";
 import { cancelRequestedFrom, cancelRun, type CancelReport } from "./cancel.ts";
@@ -106,6 +107,10 @@ export interface RoutingSpine {
    * or a bot for a free slot, and room asks waiting on their bot. The
    * runtime drains it and registers the `capacity_recheck` handler. */
   readonly queue: RunQueue;
+  /** Review chains (assurance-routing slice 3a): started at an executor's
+   * settle, moved on by every review and rework run's end (the run store's
+   * `ended` hook). The runtime starts reviews (`start_review`, review-start.ts). */
+  readonly chains: ReviewChains;
   /** The lead's turns on its constant selection or its backups (P1-17). */
   readonly leadTurns: LeadTurns;
   /** Group turns on a per-run selection, and the owner's per-thread
@@ -220,10 +225,18 @@ export function startRoutingSpine(options: {
     // transaction (P2-18). `leases` is set just below; the boot pass that
     // runs before it is covered by the lease reconcile after it.
     let leases: RunLeases | null = null;
-    const runs = createRunStore(hdb, undefined, { written: noteRoutingFactsChanged, changed: noteRunChanged, ended: (run) => leases?.runEnded(run) });
+    // A review or rework run's end moves its review chain on, in the same
+    // transaction as the status (review-chain.ts), the boot pass included.
+    let chains: ReviewChains | null = null;
+    const runs = createRunStore(hdb, undefined, { written: noteRoutingFactsChanged, changed: noteRunChanged, ended: (run) => {
+      leases?.runEnded(run);
+      chains?.runEnded(run);
+    } });
     const processes = createProcessStore(hdb, options.now);
     const timers = createTimerService(hdb, { ...(options.now ? { now: options.now } : {}), ...(options.timerAlarm ? { alarm: options.timerAlarm } : {}) });
     const outbox = createOutbox(hdb, timers, options.now ? { now: options.now } : {});
+    const queue = createRunQueue(hdb, options.now);
+    chains = createReviewChains({ db: hdb.db, runs, outbox, timers, queue, ...(options.now ? { now: options.now } : {}) });
     timers.handle("outbox_retry", (timer) => void outbox.deliver(timer.ref));
     scheduleBackups(hdb, options.dataDir, timers, options.now ?? Date.now);
     const boot = bootPass(hdb, runs, processes, timers, outbox, options.orphanGraceMs, options.now ?? Date.now);
@@ -271,7 +284,7 @@ export function startRoutingSpine(options: {
     const workspaceLeases = { workspaces, projects, leases, gitKind, janitor, workspaceRoot: root, blobs, checks, onLeaseGranted: (start: ((runId: string) => void) | null) => { startOnGrant = start; } };
     const quota = createQuotaLedger(hdb);
     const modelChanges = createModelChangeLedger(hdb, options.now);
-    const roles = createRoleStore(hdb, modelChanges, options.now);
+    const roles = createRoleStore(hdb, modelChanges, options.now, { changed: noteRolesChanged });
     const pool = createPoolStore(hdb, options.now, { tiersNamedElsewhere: () => roles.tiersInUse(), written: noteRoutingFactsChanged });
     const routeDecisions = createRouteDecisionStore(hdb);
     // The failure table (P1-16) reads a worker's view of the account: the
@@ -287,7 +300,7 @@ export function startRoutingSpine(options: {
     const roomTurns = createRoomTurns({ db: hdb.db, runs, ledger: modelChanges, ...(options.now ? { now: options.now } : {}),
       askStarted: (askNodeId, runId) => roomAsks.noteStarted(askNodeId, runId) });
     const sessionModels = createSessionModels({ db: hdb.db, decisions: routeDecisions, ledger: modelChanges, ...(options.now ? { now: options.now } : {}) });
-    current = createSpine(hdb, runs, createRunQueue(hdb, options.now), processes, boot, pool, roles, routeDecisions, delegations, quota, modelChanges, timers, outbox, roomTurns, createRoomThreads(hdb.db, options.now), roomAsks,
+    current = createSpine(hdb, runs, queue, chains, processes, boot, pool, roles, routeDecisions, delegations, quota, modelChanges, timers, outbox, roomTurns, createRoomThreads(hdb.db, options.now), roomAsks,
       createRoomDiscussions(hdb.db, roomAsks, options.now), sessionModels,
       options.knowledge ? createKnowledgeStore(hdb.db, options.now ? { now: options.now } : {}) : null, workspaceLeases);
     if (options.v1Models) {
@@ -409,7 +422,8 @@ export function endQueuedWithoutHandoff(hasHandoff: (run: Run) => boolean): Run[
 /** The cancel cascade's stores, and the runtime's stop of a cancelled run's
  * live session and unstarted handoff (P2-13). */
 function cancelDeps(spine: RoutingSpine, stopLive: (run: Run) => void) {
-  return { runs: spine.runs, outbox: spine.outbox, timers: spine.timers, processes: spine.processes, stopLive };
+  return { runs: spine.runs, outbox: spine.outbox, timers: spine.timers, processes: spine.processes, stopLive,
+    reportedByChain: (run: Run) => spine.chains.stepOf(run.id) !== null };
 }
 
 /** The owner cancels a run (the run cancel route): it and the runs under it
@@ -652,6 +666,15 @@ export function workspaceAtFolder(folder: string): string | null {
   });
 }
 
+/** The review chain step a delegated run is (review-chain.ts), for its
+ * agents tools: its submit_result takes that step's fields. May: without
+ * it the worker is shown the plain submit_result; the result route reads the
+ * step itself and refuses a review's result without a verdict, with the
+ * words of what is missing, so the review cannot pass unseen. */
+export function chainStepOfRun(runId: string): "review" | "rework" | null {
+  return guarded("may", "chain-step", `could not read the review chain step of run ${runId}`, null, (spine) => spine.chains.stepOf(runId)?.step ?? null);
+}
+
 /** The tokens a turn used, for its delegated run's result. May: a count on
  * the run; the usage ledger books the same tokens on its own. */
 export function noteRunTokens(threadId: string, botId: string, input: number, output: number): void {
@@ -668,21 +691,49 @@ export function settleDelegatedRun(threadId: string, outcome: WorkerOutcome, wak
   try {
     return guarded("must", "run-settle", `could not finish the run of thread ${threadId}`, null, (spine) => spine.runs.atomic(() => {
       const settled = spine.delegations.settle(threadId, outcome);
-      if (!settled || settled.recovery || !wake) return settled;
+      if (!settled || settled.recovery) return settled;
+      const run = spine.delegations.owning(threadId);
+      // A succeeded executor whose frozen policy asks for review starts its
+      // chain here: the chain, its pending state and its start_review row
+      // land with the run's end (review-chain.ts). Its result card is still
+      // posted at once, labelled as awaiting review; the lead is woken at
+      // the chain's end, not now, whatever its wake setting.
+      const chain = run ? spine.chains.startFor(run, settled.wakeEach ? { wakeEach: true } : {}) : null;
+      const reply = chain ? `${settled.reply}\n${chain.line}` : settled.reply;
+      if (!wake) return chain ? { ...settled, reply } : settled;
       // The run's end and its requester's wake are written together, and the
       // wake is delivered after commit, once (P2-11).
-      const run = spine.delegations.owning(threadId);
       if (!run?.requester) return settled;
       const row = spine.outbox.enqueue({ key: wakeKey(run.id), kind: "wake_requester", target: run.requester.botId,
-        payload: { ...wake.payload, kind: "ended", runId: run.id, threadId, ok: settled.ok, reply: settled.reply, failure: settled.failure,
+        payload: { ...wake.payload, kind: "ended", runId: run.id, threadId, ok: settled.ok, reply, failure: settled.failure,
+          ...(chain ? { chain: "pending" } : {}),
           // In the row, not only in process: a restart before delivery
           // still wakes the lead for this run alone if it asked so.
-          ...(settled.wakeEach ? { wakeEach: true } : {}) } });
-      return { ...settled, wakeId: row.id };
+          ...(settled.wakeEach && !chain ? { wakeEach: true } : {}) } });
+      return { ...settled, reply, wakeId: row.id };
     }));
   } catch (error) {
     if (!(error instanceof SpineStoreError)) throw error;
     return { ok: false, reply: "", failure: `The delegated run's result could not be recorded, so it is not reported as done. ${error.message}` };
+  }
+}
+
+const rolesListeners = new Set<() => void>();
+
+/** An owner edit of the roles committed (a bot bound, a role changed): a
+ * review chain that waits for a reviewer tries again (review-start.ts). */
+export function onRolesChanged(listener: () => void): () => void {
+  rolesListeners.add(listener);
+  return () => rolesListeners.delete(listener);
+}
+
+function noteRolesChanged(): void {
+  for (const listener of rolesListeners) {
+    try {
+      listener();
+    } catch (error) {
+      console.error(`[routing-spine] a roles listener failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 }
 
@@ -911,7 +962,7 @@ export function stopRoutingSpine(): void {
   spine?.hdb.close();
 }
 
-function createSpine(hdb: Hdb, runs: RunStore, queue: RunQueue, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, timers: TimerService, outbox: Outbox, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null,
+function createSpine(hdb: Hdb, runs: RunStore, queue: RunQueue, chains: ReviewChains, processes: ProcessStore, boot: BootReport, pool: PoolStore, roles: RoleStore, routeDecisions: RouteDecisionStore, delegations: Delegations, quota: QuotaLedger, modelChanges: ModelChangeLedger, timers: TimerService, outbox: Outbox, roomTurns: RoomTurns, roomThreads: RoomThreads, roomAsks: RoomAsks, roomDiscussions: RoomDiscussions, sessionModels: SessionModels, knowledge: KnowledgeStore | null,
   workspaceLeases: Pick<RoutingSpine, "workspaces" | "projects" | "leases" | "gitKind" | "janitor" | "workspaceRoot" | "blobs" | "checks" | "onLeaseGranted">): RoutingSpine {
   // The latest session answer per bot and thread, so a turn with no run
   // (an owner's chat) still books the model it ran on. In memory only: a
@@ -923,6 +974,7 @@ function createSpine(hdb: Hdb, runs: RunStore, queue: RunQueue, processes: Proce
     hdb,
     runs,
     queue,
+    chains,
     processes,
     boot,
     pool,

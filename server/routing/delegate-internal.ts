@@ -42,6 +42,7 @@ import { wakeKey } from "./reconcile.ts";
 import type { Run } from "./runs.ts";
 import type { RoomThreadHost } from "./room-threads.ts";
 import type { RouterWorld } from "./router.ts";
+import { chainLines } from "./review-chain.ts";
 import type { RoutingSpine } from "./spine.ts";
 
 /** submit_result's route: with run_checks', the only ones a delegated run's
@@ -290,7 +291,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     // A run that starts now meets this check when its thread is opened.
     const refused = waitOn && target ? deps.handoffRefusal(from, target) : null;
     if (refused) return reply(403, { error: refused });
-    const redo = request.previousRun ? checkRedo(request.previousRun, spine.runs) : null;
+    const redo = request.previousRun ? checkRedo(request.previousRun, spine.runs, (runId) => spine.chains.reworked(runId)) : null;
     if (redo && !redo.ok) return reply(409, { error: redo.error });
     const world = await deps.world(spine);
     const related = request.relatedRun ? relatedRunOf(request.relatedRun, spine.runs.get(request.relatedRun), world.pool) : null;
@@ -453,12 +454,20 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
   async function submitResult(readBody: () => Promise<unknown>, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
     const spine = deps.spine();
     if (!spine || !caller.delegatedRunId) return reply(403, { error: "only a delegated run's worker can submit a result" });
-    const parsed = parseSubmittedResult(await readBody());
+    // A review chain's review takes a verdict and findings, its rework the
+    // answers to them; no other run sees those fields (review-chain.ts).
+    const step = spine.chains.stepOf(caller.delegatedRunId);
+    const parsed = parseSubmittedResult(await readBody(), step?.step);
     if (!parsed.ok) return reply(400, { error: parsed.error });
     if (spine.delegations.live(caller.threadId, from.id)?.id !== caller.delegatedRunId) {
       return reply(409, { error: "this run is no longer live" });
     }
     let result = parsed.value;
+    if (step?.step === "rework" && result.findingResponses?.length) {
+      const asked = new Set(spine.chains.findings(step.chainId).filter((finding) => finding.round === step.round).map((finding) => finding.id));
+      const unknown = result.findingResponses.find((response) => !asked.has(response.findingId));
+      if (unknown) return reply(400, { error: `finding ${unknown.findingId} is not one of the findings this rework was given (${[...asked].join(", ") || "none"})` });
+    }
     // Q53: a run in a workspace says "done" only when the project's tests
     // pass there; Hattera runs them itself and stamps what it found.
     const run = spine.runs.get(caller.delegatedRunId);
@@ -537,9 +546,20 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     if (caller.delegatedRunId) return reply(403, { error: "a delegated run does not integrate; its lead does" });
     const parsed = parseIntegrate(await readBody());
     if (!parsed.ok) return reply(400, { error: parsed.error });
+    const mine = spine.runs.askedBy(from.id, {});
+    // D5: the lead accepts a pending, blocked or unreviewed review only at
+    // normal risk, with a reason, run by run; the acceptance is recorded and
+    // the run's open findings become accepted-open. At high risk only the
+    // owner may (slice 3b), so it is refused here.
+    for (const accept of parsed.value.acceptReview ?? []) {
+      if (!parsed.value.runs.includes(accept.runId)) return reply(400, { error: `accept_review names run ${accept.runId}, which this call does not integrate` });
+      if (!mine.some((run) => run.id === accept.runId)) return reply(404, { error: `there is no run ${accept.runId} among the runs you asked for` });
+      const accepted = spine.chains.acceptReview(accept.runId, accept.reason, `lead ${from.id}`);
+      if (!accepted.ok) return reply(409, { error: accepted.error });
+    }
     try {
       const result = await integrate({ runs: spine.runs, workspaces: spine.workspaces, leases: spine.leases, gitKind: spine.gitKind, projects: spine.projects, checks: spine.checks,
-        notices: deliveredNotices(spine) }, parsed.value, spine.runs.askedBy(from.id, {}));
+        notices: deliveredNotices(spine), reviewRefusal: (run) => spine.chains.integrateRefusal(run) }, parsed.value, mine);
       return reply(200, {
         text: integrateText(result), workspaceId: result.workspaceId, branch: result.branch, head: result.head,
         merged: result.entries.filter((entry) => entry.outcome === "merged").length, entries: result.entries.length,
@@ -603,7 +623,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const run = spine.runs.get(runId);
     // A run the lead did not ask for reads as missing, not as forbidden.
     if (!run || !readableBy(run, from.id, (id) => spine.runs.get(id))) return reply(404, { error: `there is no run ${runId} among the runs you asked for` });
-    return reply(200, { text: getRunText(run, spine.runs.segments.list(run.id)) });
+    return reply(200, { text: getRunText(run, spine.runs.segments.list(run.id), chainLines(spine.chains, run)) });
   }
 
   const handle = async function handle(method: string, path: string, readBody: () => Promise<unknown>, caller: C, sender: BotRecord): Promise<DelegateInternalReply | null> {

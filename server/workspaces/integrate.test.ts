@@ -10,6 +10,8 @@ import type { Hdb } from "../hdb/open.ts";
 import { createDelegateInternal, INTEGRATE_PATH } from "../routing/delegate-internal.ts";
 import { createOutbox } from "../routing/outbox.ts";
 import { createTimerService } from "../routing/timers.ts";
+import { createRunQueue } from "../routing/queue.ts";
+import { createReviewChains } from "../routing/review-chain.ts";
 import type { BotRecord } from "../store.ts";
 import { mainGit, OWNER, temp, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
 import { createBlobStore } from "./blobs.ts";
@@ -211,7 +213,8 @@ describe("integrate (C8)", () => {
   it("the endpoint: a lead's call returns the compact text; a delegated run's worker cannot integrate", async () => {
     const fixture = await setUp();
     const one = await fixture.slice("p-endpoint", { "e.txt": "e\n" });
-    const spine = { runs: fixture.runs, workspaces: fixture.workspaces, leases: fixture.leases, gitKind: fixture.gitKind, projects: fixture.projects, checks: fixture.checks };
+    const spine = { runs: fixture.runs, workspaces: fixture.workspaces, leases: fixture.leases, gitKind: fixture.gitKind, projects: fixture.projects, checks: fixture.checks,
+      chains: createReviewChains({ db: fixture.hdb.db, runs: fixture.runs, outbox: createOutbox(fixture.hdb, createTimerService(fixture.hdb)), timers: createTimerService(fixture.hdb), queue: createRunQueue(fixture.hdb) }) };
     const handle = createDelegateInternal({ spine: () => spine } as never);
     const call = (body: unknown, delegatedRunId?: string) => handle("POST", INTEGRATE_PATH, async () => body,
       { threadId: "lead-thread", depth: 0, openedThreads: 0, ...(delegatedRunId ? { delegatedRunId } : {}) }, { id: "lead" } as BotRecord);
@@ -221,6 +224,38 @@ describe("integrate (C8)", () => {
     expect(await call({ runs: [] })).toMatchObject({ status: 400 });
     expect(await call({ runs: [one.run.id], command: "git merge" })).toMatchObject({ status: 400 });
     expect(parseIntegrate({ runs: ["a", "a"] })).toMatchObject({ ok: false, error: "runs names each run once" });
+  });
+
+  it("refuses a slice whose required review is pending, naming it; the lead's accept_review at normal risk lets it merge and is recorded (C13, D5)", async () => {
+    const fixture = await setUp();
+    const one = await fixture.slice("p-review", { "r.txt": "r\n" });
+    const outbox = createOutbox(fixture.hdb, createTimerService(fixture.hdb));
+    const chains = createReviewChains({ db: fixture.hdb.db, runs: fixture.runs, outbox, timers: createTimerService(fixture.hdb), queue: createRunQueue(fixture.hdb) });
+    // A builder's done in a slice with a change, at normal risk: reviewed (lasting).
+    expect(chains.startFor(one.run)).not.toBeNull();
+    const spine = { runs: fixture.runs, workspaces: fixture.workspaces, leases: fixture.leases, gitKind: fixture.gitKind, projects: fixture.projects, checks: fixture.checks, chains };
+    const handle = createDelegateInternal({ spine: () => spine } as never);
+    const call = (body: unknown) => handle("POST", INTEGRATE_PATH, async () => body, { threadId: "lead-thread", depth: 0, openedThreads: 0 }, { id: "lead" } as BotRecord);
+    const refused = await call({ runs: [one.run.id] });
+    expect(refused).toMatchObject({ status: 200, body: { merged: 0, text: expect.stringContaining(`run ${one.run.id}'s required review is pending (round 1, no review run yet)`) } });
+    expect(fixture.workspaces.get(one.workspace.id)?.state).toBe("ready");
+    expect(await call({ runs: [one.run.id], acceptReview: { runId: one.run.id, reason: "" } })).toMatchObject({ status: 400 });
+    expect(await call({ runs: [one.run.id], acceptReview: { runId: "other-run", reason: "r" } })).toMatchObject({ status: 400 });
+    const accepted = await call({ runs: [one.run.id], acceptReview: { runId: one.run.id, reason: "the owner reviewed it by hand" } });
+    expect(accepted).toMatchObject({ status: 200, body: { merged: 1 } });
+    expect(chains.get(one.run.id)!.accepted).toMatchObject({ reason: "the owner reviewed it by hand", by: "lead lead" });
+  });
+
+  it("refuses the lead's override at high risk: only the owner may accept it", async () => {
+    const fixture = await setUp();
+    const one = await fixture.slice("p-high", { "h.txt": "h\n" });
+    fixture.hdb.db.prepare("UPDATE runs SET risk = 'high', risk_source = 'lead', risk_reason = 'auth' WHERE id = ?").run(one.run.id);
+    const chains = createReviewChains({ db: fixture.hdb.db, runs: fixture.runs, outbox: createOutbox(fixture.hdb, createTimerService(fixture.hdb)), timers: createTimerService(fixture.hdb), queue: createRunQueue(fixture.hdb) });
+    expect(chains.startFor(fixture.runs.get(one.run.id)!)).not.toBeNull();
+    const spine = { runs: fixture.runs, workspaces: fixture.workspaces, leases: fixture.leases, gitKind: fixture.gitKind, projects: fixture.projects, checks: fixture.checks, chains };
+    const reply = await createDelegateInternal({ spine: () => spine } as never)("POST", INTEGRATE_PATH, async () => ({ runs: [one.run.id], acceptReview: { runId: one.run.id, reason: "ship it" } }),
+      { threadId: "lead-thread", depth: 0, openedThreads: 0 }, { id: "lead" } as BotRecord);
+    expect(reply).toMatchObject({ status: 409, body: { error: expect.stringContaining("only the owner can accept its review") } });
   });
 });
 

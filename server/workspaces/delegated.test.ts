@@ -186,6 +186,8 @@ describe("delegated runs in workspaces (P2-20)", () => {
     const spine = {
       // Slice 2: submit_result reads the component's risk areas from projects.
       runs: fixture.runs, workspaces: fixture.workspaces, gitKind: fixture.gitKind, checks: { commandsFor: () => [] }, projects: fixture.projects,
+      // Slice 3a: submit_result asks whether the run is a review chain's step; none is here.
+      chains: { stepOf: () => null },
       delegations: { live: () => fixture.runs.get(run.id), submit: (_thread: string, _bot: string, result: Run["result"]) => { submitted.push(result); return { ok: true, value: fixture.runs.get(run.id) }; } },
     };
     const handle = createDelegateInternal({ spine: () => spine } as never);
@@ -209,6 +211,8 @@ describe("delegated runs in workspaces (P2-20)", () => {
     fixture.runs.transition(created.id, "running");
     const spine = {
       runs: fixture.runs, workspaces: fixture.workspaces, gitKind: fixture.gitKind, checks: { commandsFor: () => [] }, projects: fixture.projects,
+      // Slice 3a: submit_result asks whether the run is a review chain's step; none is here.
+      chains: { stepOf: () => null },
       delegations: { live: () => fixture.runs.get(created.id), submit: (_thread: string, _bot: string, result: Run["result"]) => ({ ok: true, value: fixture.runs.recordResult(created.id, result) }) },
     };
     const reply = await createDelegateInternal({ spine: () => spine } as never)("POST", DELEGATED_RESULT_PATH, async () => ({ status, summary: "built" }),

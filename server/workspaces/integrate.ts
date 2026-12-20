@@ -12,6 +12,10 @@
 // - The verified SHA rule: the slice is committed (nothing uncommitted) and
 //   its head is the head its result was stamped with (P2-20); a slice that
 //   moved after its result is refused, never merged as it is now.
+// - The review gate (C13, review-chain.ts): a run whose required review is
+//   pending, blocked or unreviewed is refused, naming the review state and
+//   the review run, unless its review was accepted (`accept_review`, the
+//   lead's override at normal risk, D5, recorded before the merge).
 // - `merge --no-ff` of that exact commit with the component's identity. A
 //   conflict records the paths and aborts (the integration branch never
 //   holds a conflict marker). After a clean merge the component's checks
@@ -49,6 +53,8 @@ export interface IntegrateDeps {
   checks: Pick<Checks, "run" | "commandsFor">;
   /** The owner's workspace notices (notices.ts). */
   notices?: NoticeOwner;
+  /** Why the run's review keeps it out of a merge now, or null (C13). */
+  reviewRefusal?(run: Run): string | null;
 }
 
 export interface IntegrateAsk {
@@ -56,6 +62,9 @@ export interface IntegrateAsk {
   runs: string[];
   /** The integration workspace to merge into. */
   workspaceId?: string;
+  /** The lead's override of a run's required review (D5): per run, with a
+   * reason, at normal risk only. */
+  acceptReview?: { runId: string; reason: string }[];
 }
 
 export type EntryOutcome =
@@ -82,8 +91,8 @@ type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
 export function parseIntegrate(body: unknown): Parsed<IntegrateAsk> {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "send a JSON object" };
   const raw = body as Record<string, unknown>;
-  const unknown = Object.keys(raw).filter((key) => key !== "runs" && key !== "workspaceId");
-  if (unknown.length) return { ok: false, error: `integrate takes runs and workspace_id only (not ${unknown.join(", ")})` };
+  const unknown = Object.keys(raw).filter((key) => key !== "runs" && key !== "workspaceId" && key !== "acceptReview");
+  if (unknown.length) return { ok: false, error: `integrate takes runs, workspace_id and accept_review only (not ${unknown.join(", ")})` };
   const runs = raw.runs;
   if (!Array.isArray(runs) || runs.length === 0 || runs.length > MAX_INTEGRATE_RUNS || runs.some((id) => typeof id !== "string" || !RUN_ID.test(id.trim()))) {
     return { ok: false, error: `runs is a list of 1 to ${MAX_INTEGRATE_RUNS} run ids, in the order to merge` };
@@ -91,7 +100,19 @@ export function parseIntegrate(body: unknown): Parsed<IntegrateAsk> {
   const ids = runs.map((id: string) => id.trim());
   if (new Set(ids).size !== ids.length) return { ok: false, error: "runs names each run once" };
   if (raw.workspaceId !== undefined && (typeof raw.workspaceId !== "string" || !raw.workspaceId.trim())) return { ok: false, error: "workspace_id is a workspace id" };
-  return { ok: true, value: { runs: ids, ...(typeof raw.workspaceId === "string" ? { workspaceId: raw.workspaceId.trim() } : {}) } };
+  const accepts = raw.acceptReview === undefined ? [] : Array.isArray(raw.acceptReview) ? raw.acceptReview : [raw.acceptReview];
+  const acceptReview: { runId: string; reason: string }[] = [];
+  for (const item of accepts as unknown[]) {
+    const accept = (item && typeof item === "object" && !Array.isArray(item) ? item : {}) as Record<string, unknown>;
+    const runId = typeof accept.runId === "string" ? accept.runId.trim() : "";
+    const reason = typeof accept.reason === "string" ? accept.reason.trim() : "";
+    if (!RUN_ID.test(runId) || !reason || reason.length > 500 || /[\r\n]/.test(reason)) {
+      return { ok: false, error: "accept_review is {run_id, reason} (or a list of them): the run whose review you accept, and one line of at most 500 characters saying why" };
+    }
+    if (acceptReview.some((earlier) => earlier.runId === runId)) return { ok: false, error: `accept_review names run ${runId} twice` };
+    acceptReview.push({ runId, reason });
+  }
+  return { ok: true, value: { runs: ids, ...(typeof raw.workspaceId === "string" ? { workspaceId: raw.workspaceId.trim() } : {}), ...(acceptReview.length ? { acceptReview } : {}) } };
 }
 
 /** The branch Hattera makes for a task's slices when the component has no
@@ -206,7 +227,7 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
         if (run?.workspaceId && queued.has(runId)) putBack(run.workspaceId, `not merged into ${branch}: ${reason}`);
         stopped = true;
       };
-      const early = runRefusal(run, runId, mineIds);
+      const early = runRefusal(run, runId, mineIds) ?? (run ? deps.reviewRefusal?.(run) ?? null : null);
       if (early) {
         refuse(early);
         continue;

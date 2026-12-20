@@ -90,8 +90,11 @@ export type NeedsYouWorkspaceKind = (typeof NEEDS_YOU_WORKSPACE_KINDS)[number];
  * - `no_checks`: integrate merged into a component that has no check
  *   commands, so nothing was checked (once per component);
  * - `checks_proposed`: a teammate proposed check commands for a component,
- *   waiting for the owner in Settings, Projects. */
-export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor", "no_checks", "checks_proposed"] as const;
+ *   waiting for the owner in Settings, Projects;
+ * - `review_waiting`: delegated work waits for its review because no
+ *   teammate serves a reviewing role, or no model can review now (once per
+ *   reason; the review chain tries again on its own). */
+export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor", "no_checks", "checks_proposed", "review_waiting"] as const;
 export type WorkspaceNoticeTopic = (typeof WORKSPACE_NOTICE_TOPICS)[number];
 
 export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS, ...NEEDS_YOU_MEMORY_KINDS, ...NEEDS_YOU_HEALTH_KINDS, ...NEEDS_YOU_WORKSPACE_KINDS] as const;
@@ -168,9 +171,15 @@ export interface NeedsYouBotItem extends NeedsYouItemBase {
    * missed run that answers. */
   routine?: { routineId: string; runId: string };
   /** `result` and `run_failed`: the run (the runs list in Settings shows it
-   * as `settingsSpot.run`). */
-  run?: { runId: string };
+   * as `settingsSpot.run`). `review`: where the review of a `result`'s work
+   * stands, when it was reviewed (0082): `pending` reads "in review", not
+   * done. */
+  run?: { runId: string; review?: NeedsYouRunReview };
 }
+
+/** The review states a run item shows. */
+export const NEEDS_YOU_RUN_REVIEWS = ["pending", "passed", "blocked", "unreviewed"] as const;
+export type NeedsYouRunReview = (typeof NEEDS_YOU_RUN_REVIEWS)[number];
 
 /** The engine or model a setup item is about. */
 export interface NeedsYouSubject {
@@ -287,7 +296,7 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     requestId: z.string().optional(),
     edit: z.object({ turnId: z.string() }).optional(),
     routine: z.object({ routineId: z.string(), runId: z.string() }).optional(),
-    run: z.object({ runId: z.string() }).optional(),
+    run: z.object({ runId: z.string(), review: z.enum(NEEDS_YOU_RUN_REVIEWS).optional() }).optional(),
   }),
   z.object({
     ...itemBase,

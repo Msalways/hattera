@@ -16,7 +16,7 @@ import type { LocaleKey } from "@/locales";
 import type { WorkMode } from "../../../shared/shows-in";
 import {
   isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouSetupKind, isNeedsYouWorkspaceKind,
-  type NeedsYouHealthItem, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouSetupItem, type NeedsYouWorkspaceItem,
+  type NeedsYouHealthItem, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouRunReview, type NeedsYouSetupItem, type NeedsYouWorkspaceItem,
 } from "../../../shared/api/needs-you";
 
 export const isSetupItem = (item: NeedsYouItem): item is NeedsYouSetupItem => isNeedsYouSetupKind(item.kind);
@@ -105,6 +105,14 @@ export function setupNoticeText(item: NeedsYouSetupItem): string {
   }
 }
 
+/** A reviewed result's line: in review while its chain goes, not done. */
+const RESULT_REVIEW: Record<NeedsYouRunReview, LocaleKey> = {
+  pending: "needsYou.line.inReview",
+  passed: "needsYou.line.reviewPassed",
+  blocked: "needsYou.line.reviewBlocked",
+  unreviewed: "needsYou.line.unreviewed",
+};
+
 /** The item's first line, in words. A bot item's owner-only text (the
  * command, the question, the error) is its detail, shown under it. */
 export function itemLine(item: NeedsYouItem, botName: string): string {
@@ -121,7 +129,7 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
     case "discussion": return t("needsYou.line.discussion", { bot });
     case "routine_failed": return t("needsYou.line.routineFailed", { bot });
     case "closed_by_restart": return t("needsYou.line.closedByRestart", { bot });
-    case "result": return t("needsYou.line.result", { bot });
+    case "result": return t(item.run?.review ? RESULT_REVIEW[item.run.review] : "needsYou.line.result", { bot });
     case "run_failed": return t("needsYou.line.runFailed", { bot });
   }
 }

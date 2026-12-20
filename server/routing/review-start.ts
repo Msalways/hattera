@@ -1,0 +1,170 @@
+// Starting a review chain's review (review-chain.ts, step 2): the
+// `start_review` outbox delivery, the boot and role-change reconcile, and the
+// `review_recheck` timer all come here, and all do the same idempotent thing
+// for a pending chain whose round has no review yet:
+//
+// 1. Find the reviewing role: verifier, else any reader-class role with bots
+//    bound. None: the chain waits ("no reviewer"), the owner is told once
+//    which role to bind, and a role change or a restart tries again.
+// 2. Pick the model by the diversity order (reviewPick), keyed to the
+//    reviewed run's actual model, at the review tier the risk asks for.
+//    Nothing can serve now (quota, sign-in, an empty tier): the chain waits,
+//    the owner is told once, and the recheck timer tries again.
+// 3. Make the read-only review checkout at the head the reviewed result was
+//    stamped with (work in a workspace), and build the bundle.
+// 4. In one transaction, checking again that the round still has no review:
+//    record the decision, open the review run as a queued delegation (a
+//    child of the reviewed run, so the same root; its brief is the bundle),
+//    put it in the durable capacity queue on its role, and record it on the
+//    chain. The runtime's queue drain starts it through dispatchQueued,
+//    exactly as a delegated run that waited for a slot.
+//
+// Durability: the outbox row is claimed before its delivery acts, so a
+// restart in the middle leaves the chain pending with no review run. The
+// boot reconcile (reconcileReviews, after the outbox's own boot delivery)
+// finds it and starts it. A review run already queued survives a restart as
+// any queued delegation does, and is not started twice: step 4 checks the
+// chain's round again inside its transaction.
+import type { RolePolicy } from "../../shared/routing.ts";
+import { outboxNotices } from "../workspaces/notices.ts";
+import type { Workspace } from "../workspaces/workspaces.ts";
+import type { DelegateRequest } from "./delegate.ts";
+import type { QueuedRunPayload } from "./delegate-internal.ts";
+import { BUNDLE_DIFF_BYTES, reviewBundle, reviewedModelOf, reviewPick, reviewRoleOf, selectionOf, stampOfWork, type BundleDiff, type ReviewChain } from "./review-chain.ts";
+import type { RouterWorld } from "./router.ts";
+import type { Run } from "./runs.ts";
+import type { RoutingSpine } from "./spine.ts";
+
+/** What starting a review needs from the runtime. */
+export interface ReviewStartContext {
+  /** The router's world now (synchronous: the engines as last read). */
+  world(spine: RoutingSpine): RouterWorld;
+  roles(spine: RoutingSpine): readonly RolePolicy[];
+}
+
+export type ReviewStartOutcome =
+  | { kind: "queued"; runId: string }
+  | { kind: "waiting"; why: string }
+  | { kind: "nothing"; why: string };
+
+const UNFINISHED: readonly Run["status"][] = ["queued", "running", "waiting", "suspended", "paused_by_human"];
+const short = (sha: string) => sha.slice(0, 12);
+
+/** Why the chain's round needs no review start now, or null when it does. */
+function notDue(spine: Pick<RoutingSpine, "chains" | "runs">, chain: ReviewChain | null): string | null {
+  if (!chain || chain.state !== "pending") return "the chain is not pending";
+  const round = spine.chains.steps(chain.id).filter((step) => step.round === chain.round);
+  if (round.some((step) => step.step === "rework")) return `round ${chain.round} is being reworked`;
+  if (round.some((step) => step.step === "review" && step.verdict !== null)) return `round ${chain.round} has its verdict`;
+  const reviewing = round.find((step) => step.step === "review" && UNFINISHED.includes(spine.runs.get(step.runId)?.status ?? "failed"));
+  if (reviewing) return `review run ${reviewing.runId} is ${spine.runs.get(reviewing.runId)!.status}`;
+  return null;
+}
+
+/** The owner hears once per reason why reviews wait (P6). */
+function tellOwner(spine: RoutingSpine, reason: string, message: string): void {
+  const id = outboxNotices(spine.outbox)(`review_waiting:${reason}`, { topic: "review_waiting", workspaceId: null, message });
+  spine.outbox.deliver(id);
+}
+
+const inFlight = new Set<string>();
+
+/** Starts the review of the chain's current round if it has none: see the
+ * file comment. Safe to call any number of times, from any trigger. */
+export async function ensureReview(spine: RoutingSpine, context: ReviewStartContext, chainId: string): Promise<ReviewStartOutcome> {
+  if (inFlight.has(chainId)) return { kind: "nothing", why: "a start is already under way" };
+  inFlight.add(chainId);
+  try {
+    return await start(spine, context, chainId);
+  } finally {
+    inFlight.delete(chainId);
+  }
+}
+
+async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: string): Promise<ReviewStartOutcome> {
+  const chain = spine.chains.get(chainId);
+  const skip = notDue(spine, chain);
+  if (skip) return { kind: "nothing", why: skip };
+  const work = spine.runs.get(chain!.workRunId);
+  const executor = spine.runs.get(chain!.id);
+  if (!work || !executor?.requester) return { kind: "nothing", why: "the reviewed run or its requester is gone" };
+  const wait = (key: string, why: string, owner: string, recheck: boolean): ReviewStartOutcome => {
+    spine.chains.setWaiting(chainId, why, recheck);
+    tellOwner(spine, key, owner);
+    return { kind: "waiting", why };
+  };
+  const roles = context.roles(spine);
+  const role = reviewRoleOf(roles);
+  if (!role) {
+    return wait("no_reviewer", "no reviewer: no teammate serves a reviewing role (verifier)", "Delegated work is waiting for review, and no teammate serves a reviewing role. Bind a bot to the verifier role in Settings, AI, Model routing, Roles; the reviews start then.", false);
+  }
+  const world = context.world(spine);
+  const reviewed = reviewedModelOf(work, world);
+  const picked = reviewPick(world, role, {
+    risk: chain!.risk, diversity: chain!.diversity, reviewed,
+    ...(work.roleId ? { related: { roleId: work.roleId, instanceId: reviewed.instanceId, model: reviewed.model, vendor: reviewed.vendor } } : {}),
+  });
+  if (!picked.ok) {
+    return wait(`no_model:${role.roleId}`, `no model can review now for the ${role.roleId} role: ${picked.error}`,
+      `Delegated work is waiting for review: no model in the pool can serve the ${role.roleId} role now. Settings, AI, Model routing shows the pool; Hattera tries again on its own.`, true);
+  }
+  // The read-only checkout at the head the result was stamped with.
+  const stamp = stampOfWork(work);
+  let checkout: Workspace | null = null;
+  let diff: BundleDiff | null = null;
+  if (stamp && stamp.purpose !== "review") {
+    const slice = spine.workspaces.get(stamp.workspaceId);
+    if (!slice) return wait("workspace_gone", `the workspace of run ${work.id} is gone`, `A review cannot start: the workspace of run ${work.id} is gone.`, false);
+    try {
+      checkout = await spine.gitKind.createReview({ projectId: slice.projectId, componentId: slice.componentId, sha: stamp.headSha, ...(slice.sliceKey ? { sliceKey: `${slice.sliceKey}-review` } : {}) });
+      const found = await spine.gitKind.diff(checkout.id, { hunks: true, maxHunkBytes: BUNDLE_DIFF_BYTES });
+      diff = { mergeBase: found.mergeBase, totals: found.totals, text: found.hunks?.text ?? "", truncated: found.hunks?.truncated ?? false };
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      spine.chains.setWaiting(chainId, `the review checkout of ${short(stamp.headSha)} could not be made: ${why}`, true);
+      return { kind: "waiting", why };
+    }
+  }
+  const earlier = spine.chains.findings(chainId).filter((finding) => finding.round < chain!.round && finding.severity === "blocking");
+  const bundle = reviewBundle({ chain: chain!, work, diff, checkout: checkout ? { workspaceId: checkout.id, sha: stamp!.headSha } : null, earlier, reviewRole: role.roleId });
+  const title = `Review: ${work.brief?.title ?? `run ${work.id}`}`.slice(0, 80);
+  const request: DelegateRequest = {
+    title,
+    brief: { goal: `Review the work of run ${work.id} against its brief and report a verdict with findings.`, doneCheck: "a verdict (approve or changes) with each finding's evidence" },
+    chain: { step: "review", text: bundle },
+  };
+  const selection = selectionOf(picked.decision);
+  const roomThreadId = spine.roomThreadRuns.threadOf(work);
+  const queued = spine.runs.atomic(() => {
+    // Checked again inside the write: a second trigger that got here first
+    // already queued this round's review.
+    if (notDue(spine, spine.chains.get(chainId))) return null;
+    const decision = spine.routeDecisions.record(picked.decision);
+    const review = spine.delegations.openWaiting({
+      roleId: role.roleId, requested: selection, selectionSource: "router_top", routeDecisionId: decision.id,
+      reason: `review of run ${work.id}, round ${chain!.round}: ${picked.diversity.note}`,
+      request, requester: executor.requester!, parentRunId: work.id, risk: work.risk,
+      ...(checkout ? { workspaceId: checkout.id } : {}),
+    });
+    const payload: QueuedRunPayload = { title, request, depth: 0, origin: null, ...(roomThreadId ? { roomThreadId } : {}) };
+    spine.queue.enqueue({ kind: "run", ref: review.id, target: { kind: "role", id: role.roleId }, payload });
+    spine.chains.recordReview({ chainId, round: chain!.round, runId: review.id, reviewedRunId: work.id, diversity: picked.diversity });
+    return review;
+  });
+  if (!queued) return { kind: "nothing", why: "another start queued this round's review" };
+  return { kind: "queued", runId: queued.id };
+}
+
+/** Every pending chain whose round has no review yet: at boot (after the
+ * outbox's own delivery), on a role change, and from the recheck timer. */
+export async function reconcileReviews(spine: RoutingSpine, context: ReviewStartContext): Promise<ReviewStartOutcome[]> {
+  const outcomes: ReviewStartOutcome[] = [];
+  for (const chain of spine.chains.pending()) {
+    try {
+      outcomes.push(await ensureReview(spine, context, chain.id));
+    } catch (error) {
+      console.error(`[review-chain] could not start the review of chain ${chain.id}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return outcomes;
+}

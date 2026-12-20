@@ -22,8 +22,8 @@ import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import type { PoolEntry, PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import { isEffortLevel, type ModelSelection } from "../../shared/wire.ts";
 import {
-  avoidedBy, continuationNote, ENGINE_STARTUP_CLASS, failureAction, isCapabilityFailure, NO_CANDIDATE_CLASS, reportHint, rerouteDecision, resumeNote,
-  WORKER_FAILURE_CLASSES, type FailureAction, type ReportReason,
+  avoidedBy, continuationNote, ENGINE_STARTUP_CLASS, failureAction, isCapabilityFailure, NO_CANDIDATE_CLASS, outcomeClassOf, reportHint, rerouteDecision, resumeNote, REVIEW_BLOCKED_CLASS,
+  WORKER_FAILURE_CLASSES, WORKER_OUTCOME_CLASSES, type FailureAction, type ReportReason,
 } from "./failures.ts";
 import { leadLabel, policyFor, refusalText, requesterVendorOf, resolvePick, roleNeeded, selectionSourceOf, type PickInput } from "./lead-routing.ts";
 import type { ModelChangeLedger } from "./model-changes.ts";
@@ -32,7 +32,7 @@ import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
 import { allowedTiersFor, decide, isComplexity, type Complexity, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
 import { parseRiskAsk, riskLine, type Risk } from "./risk.ts";
-import type { InterruptReason, OnParentCancel, Requester, RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
+import type { InterruptReason, OnParentCancel, Requester, RequestedSelection, ReviewState, Run, RunStore, SelectionSource } from "./runs.ts";
 import { parseWorkspaceAsk, stampLine, type WorkspaceAsk, type WorkspaceStamp } from "../workspaces/delegated.ts";
 
 /** The harness enforces this; the model is told, not trusted. */
@@ -95,8 +95,43 @@ export interface DelegateRequest {
   onParentCancel?: "cancel" | "detach";
   /** `each`: the run's end wakes the lead even while its other runs are
    * still going. Left out (`all`, the default), a done result waits for the
-   * last of them (holdsLeadWake). */
+   * last of them (holdsLeadWake). A reviewed run wakes it at its review
+   * chain's end, not at its own (review-chain.ts). */
   wake?: "each";
+  /** Hattera's own, never the lead's: the run is a step of a review chain
+   * (review-chain.ts). `text` is the generated review bundle, or the
+   * findings a rework answers; the worker's submit_result takes the step's
+   * fields. */
+  chain?: ChainBriefing;
+}
+
+/** What a review chain's step adds to the brief. */
+export interface ChainBriefing {
+  step: ChainStep;
+  text: string;
+}
+export type ChainStep = "review" | "rework";
+
+export const FINDING_SEVERITIES = ["blocking", "minor"] as const;
+export type FindingSeverity = (typeof FINDING_SEVERITIES)[number];
+
+/** One finding of a review, as its worker submitted it. */
+export interface SubmittedFinding {
+  severity: FindingSeverity;
+  text: string;
+  /** What shows it: a path and line, a test, a trace, a quote. */
+  evidence: string;
+  /** An earlier finding (its id) this one says still holds. */
+  repeats?: string;
+}
+
+/** A rework's answer to one finding. */
+export interface FindingResponse {
+  findingId: string;
+  response: "fixed" | "disputed";
+  /** Required for a dispute: a test, a trace or a quote that shows the
+   * finding is wrong. */
+  evidence: string;
 }
 
 export interface DelegatedResult {
@@ -114,6 +149,10 @@ export interface DelegatedResult {
   /** Stamped by the harness, never the model (P2-20): the workspace, the
    * commit the run left and its change against the merge base. */
   workspace?: WorkspaceStamp;
+  /** A review run's verdict and findings (review-chain.ts). */
+  review?: { verdict: "approve" | "changes"; findings: SubmittedFinding[] };
+  /** A rework run's answers to the findings it was given. */
+  findingResponses?: FindingResponse[];
 }
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -207,12 +246,18 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
  * result, open questions, or `wake: each` wake at once. Only queued and
  * running runs hold it: a run parked on quota, or paused by the owner, may
  * not end for hours. */
-export function holdsLeadWake(run: Pick<Run, "status" | "result">, wake: "each" | "all", othersGoing: readonly Pick<Run, "status">[]): boolean {
+export function holdsLeadWake(run: Pick<Run, "status" | "result"> & { reviewState?: ReviewState }, wake: "each" | "all", othersGoing: readonly Pick<Run, "status">[]): boolean {
   if (wake === "each" || run.status !== "succeeded") return false;
   const result = run.result as DelegatedResult | null;
   if (result?.status !== "done" || result.openQuestions.length > 0) return false;
+  // A review that ended blocked or unreviewed asks for the lead's decision.
+  if (run.reviewState === "blocked" || run.reviewState === "unreviewed") return false;
   return othersGoing.some((other) => other.status === "queued" || other.status === "running");
 }
+
+/** The brief a run keeps (0082): the lead's title and brief, never a
+ * chain's generated text, which is rebuilt from records. */
+export const briefOf = (request: Pick<DelegateRequest, "title" | "brief">) => ({ title: request.title, brief: request.brief });
 
 /** What the selection check needs to know about the chosen engine. */
 export interface EngineFacts {
@@ -303,14 +348,23 @@ export interface Redo {
   workerFailures: number;
 }
 
-const WORKER_CLASSES: readonly string[] = Object.values(WORKER_FAILURE_CLASSES);
+const WORKER_CLASSES: readonly string[] = WORKER_OUTCOME_CLASSES;
 
-/** The run a re-delegation names: a delegated run that has ended. */
-export function checkRedo(previousRunId: string, runs: Pick<RunStore, "get" | "list">): Parsed<Redo> {
+/** The run a re-delegation names: a delegated run that has ended.
+ * `reworked`: the run's work was handed to a review chain's rework
+ * (review-chain.ts); a chain's runs share its end state, and its
+ * review_blocked counts once, on the run reviewed last. */
+export function checkRedo(previousRunId: string, runs: Pick<RunStore, "get" | "list">, reworked: (runId: string) => boolean = () => false): Parsed<Redo> {
   const run = runs.get(previousRunId);
   if (!run || run.kind !== "delegation") return { ok: false, error: `There is no delegated run ${previousRunId}; previous_run takes the run id from a delegated run's result.` };
   if (run.status === "queued" || run.status === "running" || run.status === "waiting") return { ok: false, error: `Run ${previousRunId} is still ${run.status}; delegate it again only after it ends.` };
-  const workerFailures = runs.list({ rootRunId: run.rootRunId }).filter((candidate) => candidate.failureClass !== null && WORKER_CLASSES.includes(candidate.failureClass)).length;
+  // A blocking review that survived its rework rounds counts as the
+  // worker's failure too (review_blocked, failures.ts).
+  const workerFailures = runs.list({ rootRunId: run.rootRunId }).filter((candidate) => {
+    const outcome = outcomeClassOf(candidate);
+    if (outcome === REVIEW_BLOCKED_CLASS && reworked(candidate.id)) return false;
+    return outcome !== null && WORKER_CLASSES.includes(outcome);
+  }).length;
   return { ok: true, value: { run, workerFailures } };
 }
 
@@ -321,7 +375,8 @@ export function checkRedo(previousRunId: string, runs: Pick<RunStore, "get" | "l
  * capability failure, its run had no pool tier, or the role has no higher
  * tier for this brief. */
 function escalation(redo: Redo | undefined, world: RouterWorld, role: RolePolicy, profile: RouteProfile): { tier: string; ceiling: number; reason: string } | null {
-  if (!redo || !isCapabilityFailure(redo.run.failureClass)) return null;
+  const outcome = redo ? outcomeClassOf(redo.run) : null;
+  if (!redo || !isCapabilityFailure(outcome)) return null;
   const { requested } = redo.run;
   const failedTier = world.pool.entries.find((entry) => entry.instanceId === requested.instanceId && entry.model === requested.model
     && entry.variant === (requested.variant ?? ""))?.tier ?? null;
@@ -331,11 +386,11 @@ function escalation(redo: Redo | undefined, world: RouterWorld, role: RolePolicy
   // high-risk tiers only for a high-risk brief.
   const next = tiers[tiers.indexOf(failedTier) + 1];
   if (next === undefined || !allowedTiersFor(role, profile, tiers).includes(next)) return null;
-  return { tier: next, ceiling: tiers.indexOf(next), reason: `escalation: run ${redo.run.id} failed (${redo.run.failureClass}) on tier ${failedTier}` };
+  return { tier: next, ceiling: tiers.indexOf(next), reason: `escalation: run ${redo.run.id} failed (${outcome}) on tier ${failedTier}` };
 }
 
 function firstFailureText(redo: Redo): string {
-  return `Run ${redo.run.id} failed once (${redo.run.failureClass ?? redo.run.status}). Re-split the task or sharpen the brief first: only a run that reported failed opens one tier above the one it ran on.`;
+  return `Run ${redo.run.id} failed once (${outcomeClassOf(redo.run) ?? redo.run.status}). Re-split the task or sharpen the brief first: only a run that reported failed, or whose blocking review survived its rework rounds, opens one tier above the one it ran on.`;
 }
 
 /** The selection a delegated run is frozen on. A role (named, or the one
@@ -422,23 +477,80 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
     // integrate merges into such a component unchecked; the worker that
     // ran a check is the one who knows the command (propose_checks needs
     // the agents tools, as submit_result does).
-    ...(noChecks && canSubmit
+    ...(noChecks && canSubmit && request.chain?.step !== "review"
       ? ["This project has no check commands; if you ran a command that checks your work and it passed, propose it with propose_checks for the owner to approve."]
       : []),
+    ...(request.chain ? ["", request.chain.text] : []),
     ...(knowledge ? ["", knowledge] : []),
     "",
     canSubmit
-      ? `When you finish, call submit_result once: status (done, partial, blocked, too_big or failed), a summary of at most ${RESULT_SUMMARY_LIMIT} characters, the artifacts you produced, open questions, and a proposed split if the task is too big. Only that result goes back; this thread keeps your full work.`
+      ? `When you finish, call submit_result once: status (done, partial, blocked, too_big or failed), a summary of at most ${RESULT_SUMMARY_LIMIT} characters, the artifacts you produced, open questions, and a proposed split if the task is too big.${chainSubmitText(request.chain?.step)} Only that result goes back; this thread keeps your full work.`
       : `End with a short summary of what you did, at most ${RESULT_SUMMARY_LIMIT} characters: only your last message goes back.`,
   ].join("\n");
+}
+
+/** What a chain step's worker adds to submit_result. */
+function chainSubmitText(step: ChainStep | undefined): string {
+  if (step === "review") return " As the reviewer, also give verdict (approve or changes) and findings: each with severity (blocking or minor), the text, and the evidence that shows it (a path and line, a test, a trace or a quote); repeats names an earlier finding's id that still holds. Changes with no blocking finding count as approve with notes.";
+  if (step === "rework") return " Also give finding_responses: for each finding above, its finding_id, response fixed or disputed, and evidence. A dispute needs evidence (a test, a trace or a quote) or it is refused.";
+  return "";
 }
 
 function cut(summary: string): Pick<DelegatedResult, "summary" | "truncated"> {
   return summary.length > RESULT_SUMMARY_LIMIT ? { summary: summary.slice(0, RESULT_SUMMARY_LIMIT), truncated: true } : { summary };
 }
 
-/** submit_result's internal body (camelCase). */
-export function parseSubmittedResult(body: unknown): Parsed<DelegatedResult> {
+const MAX_FINDINGS = 30;
+const MAX_FINDING_TEXT = 2_000;
+
+/** A review run's verdict and findings (camelCase). */
+function parseReview(raw: Record<string, unknown>): Parsed<NonNullable<DelegatedResult["review"]>> {
+  if (raw.verdict !== "approve" && raw.verdict !== "changes") return { ok: false, error: "verdict is approve or changes: a review says whether the work may go on as it is" };
+  const found = raw.findings ?? [];
+  if (!Array.isArray(found) || found.length > MAX_FINDINGS) return { ok: false, error: `findings is a list of at most ${MAX_FINDINGS} {severity, text, evidence}` };
+  const findings: SubmittedFinding[] = [];
+  for (const item of found as unknown[]) {
+    const finding = (item && typeof item === "object" && !Array.isArray(item) ? item : {}) as Record<string, unknown>;
+    const severity = finding.severity;
+    if (severity !== "blocking" && severity !== "minor") return { ok: false, error: "each finding's severity is blocking or minor" };
+    const words = text(finding.text);
+    const evidence = text(finding.evidence);
+    if (!words || !evidence) return { ok: false, error: "each finding needs its text and the evidence that shows it (a path and line, a test, a trace or a quote)" };
+    if (words.length > MAX_FINDING_TEXT || evidence.length > MAX_FINDING_TEXT) return { ok: false, error: `a finding's text and evidence are at most ${MAX_FINDING_TEXT} characters each` };
+    const repeats = text(finding.repeats);
+    findings.push({ severity, text: words, evidence, ...(repeats ? { repeats } : {}) });
+  }
+  if (raw.verdict === "approve" && findings.some((finding) => finding.severity === "blocking")) {
+    return { ok: false, error: "an approve verdict has no blocking finding: give verdict changes, or mark the finding minor" };
+  }
+  return { ok: true, value: { verdict: raw.verdict, findings } };
+}
+
+/** A rework run's answers to its findings (camelCase). A dispute needs
+ * evidence. */
+function parseResponses(value: unknown): Parsed<FindingResponse[]> {
+  if (value === undefined) return { ok: true, value: [] };
+  if (!Array.isArray(value) || value.length > MAX_FINDINGS) return { ok: false, error: `finding_responses is a list of at most ${MAX_FINDINGS} {finding_id, response, evidence}` };
+  const responses: FindingResponse[] = [];
+  for (const item of value as unknown[]) {
+    const answer = (item && typeof item === "object" && !Array.isArray(item) ? item : {}) as Record<string, unknown>;
+    const findingId = text(answer.findingId);
+    if (!findingId) return { ok: false, error: "each finding response names its finding_id" };
+    if (answer.response !== "fixed" && answer.response !== "disputed") return { ok: false, error: "each finding response is fixed or disputed" };
+    const evidence = text(answer.evidence);
+    if (answer.response === "disputed" && !evidence) {
+      return { ok: false, error: `the dispute of finding ${findingId} has no evidence: a dispute shows the finding is wrong with a test, a trace or a quote` };
+    }
+    if (evidence.length > MAX_FINDING_TEXT) return { ok: false, error: `a response's evidence is at most ${MAX_FINDING_TEXT} characters` };
+    if (responses.some((earlier) => earlier.findingId === findingId)) return { ok: false, error: `finding ${findingId} is answered twice` };
+    responses.push({ findingId, response: answer.response, evidence });
+  }
+  return { ok: true, value: responses };
+}
+
+/** submit_result's internal body (camelCase). `step`: the run is a review
+ * chain's review or rework, and only then takes that step's fields. */
+export function parseSubmittedResult(body: unknown, step?: ChainStep): Parsed<DelegatedResult> {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "send a JSON object" };
   const raw = body as Record<string, unknown>;
   const status = raw.status as SubmittedStatus;
@@ -453,6 +565,20 @@ export function parseSubmittedResult(body: unknown): Parsed<DelegatedResult> {
   if (split !== undefined && (!Array.isArray(split) || split.length > MAX_LIST || split.some((item) => !text(item?.title) || !text(item?.goal)))) {
     return { ok: false, error: `proposed_split is a list of at most ${MAX_LIST} {title, goal}` };
   }
+  // Only a chain's review takes a verdict and findings, and only its rework
+  // takes finding responses.
+  if (step !== "review" && (raw.verdict !== undefined || raw.findings !== undefined)) return { ok: false, error: "verdict and findings are a review run's only" };
+  if (step !== "rework" && raw.findingResponses !== undefined) return { ok: false, error: "finding_responses are a rework run's only" };
+  let review: DelegatedResult["review"];
+  if (step === "review" && status === "done") {
+    const parsed = parseReview(raw);
+    if (!parsed.ok) return parsed;
+    review = parsed.value;
+  } else if (step === "review" && (raw.verdict !== undefined || raw.findings !== undefined)) {
+    return { ok: false, error: "a review gives its verdict and findings with status done" };
+  }
+  const responses = step === "rework" ? parseResponses(raw.findingResponses) : null;
+  if (responses && !responses.ok) return responses;
   return {
     ok: true,
     value: {
@@ -461,6 +587,8 @@ export function parseSubmittedResult(body: unknown): Parsed<DelegatedResult> {
       artifacts: artifacts.value,
       openQuestions: openQuestions.value,
       proposedSplit: ((split ?? []) as { title: string; goal: string }[]).map((item) => ({ title: text(item.title).slice(0, MAX_LIST_ITEM), goal: text(item.goal).slice(0, MAX_BRIEF_FIELD) })),
+      ...(review ? { review } : {}),
+      ...(responses?.value.length ? { findingResponses: responses.value } : {}),
     },
   };
 }
@@ -588,10 +716,13 @@ export interface Delegations {
    * the run so a resume after a restart reports back there (P2-10). */
   /** `project` is the project the run works on, kept on the run (0072) so
    * its worker's knowledge session covers that project's memory. */
-  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester?: Requester; onParentCancel?: OnParentCancel; workspaceId?: string; project?: string }): Run;
+  /** `risk`: the run's effective task risk (risk.ts), stored with it. */
+  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester?: Requester; onParentCancel?: OnParentCancel; workspaceId?: string; project?: string; risk?: Run["risk"] }): Run;
   /** A queued run that waits in the capacity queue (P2-12) on its role, or
    * on a named bot, with no thread until a slot frees. */
-  openWaiting(input: { botId?: string; roleId?: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester: Requester; onParentCancel?: OnParentCancel; workspaceId?: string; project?: string }): Run;
+  /** `parentRunId`: a review chain's review is a child of the run it
+   * reviews (review-chain.ts); a lead's run has no parent. */
+  openWaiting(input: { botId?: string; roleId?: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience?: readonly string[]; requester: Requester; onParentCancel?: OnParentCancel; workspaceId?: string; project?: string; parentRunId?: string; risk?: Run["risk"] }): Run;
   /** A waiting run's slot freed: it gets the bot and the thread its turn
    * runs in (a fresh thread is a fresh session). */
   assign(runId: string, botId: string, threadId: string, request?: DelegateRequest): Run;
@@ -690,7 +821,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
   }
 
   return {
-    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId, project }) {
+    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId, project, risk }) {
       const run = runs.create({
         kind: "delegation",
         requested,
@@ -708,12 +839,14 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(workspaceId ? { workspaceId } : {}),
         ...(onParentCancel ? { onParentCancel } : {}),
         ...(project ? { project } : {}),
+        ...(risk ? { risk } : {}),
+        ...(request ? { brief: briefOf(request) } : {}),
         audience,
       });
       if (request) requests.set(run.id, request);
       return run;
     },
-    openWaiting({ botId, roleId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId, project }) {
+    openWaiting({ botId, roleId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId, project, parentRunId, risk }) {
       const run = runs.create({
         kind: "delegation",
         requested,
@@ -727,7 +860,10 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(onParentCancel ? { onParentCancel } : {}),
         ...(workspaceId ? { workspaceId } : {}),
         ...(project ? { project } : {}),
-        audience,
+        ...(parentRunId ? { parentRunId } : {}),
+        ...(risk ? { risk } : {}),
+        ...(request ? { brief: briefOf(request) } : {}),
+        ...(audience ? { audience } : {}),
       });
       if (request) requests.set(run.id, request);
       return run;

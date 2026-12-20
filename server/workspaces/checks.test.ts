@@ -148,6 +148,8 @@ describe("done is refused while the tests fail (P2-22, Q53)", () => {
     const spine = {
       // Slice 2: submit_result reads the component's risk areas from projects.
       runs: fixture.runs, checks: fixture.checks, workspaces: fixture.workspaces, gitKind: fixture.gitKind, projects: fixture.projects,
+      // Slice 3a: submit_result asks whether the run is a review chain's step; none is here.
+      chains: { stepOf: () => null },
       delegations: { live: () => fixture.runs.get(run.id), submit: (_thread: string, _bot: string, result: unknown) => { submitted.push(result); return { ok: true, value: fixture.runs.get(run.id) }; } },
     };
     const handle = createDelegateInternal({ spine: () => spine } as never);

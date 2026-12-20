@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MEMORY_MAX_LINES, readMemoryFile, readMemoryTopic, updateMemory, writeMemoryFile } from "../workspace.ts";
 import { callTool, type ToolCallContext } from "./agents-call.ts";
+import { availableTools, catalogProfileFromEnv } from "./agents-catalog.ts";
 
 function context(overrides: Partial<ToolCallContext> = {}): ToolCallContext {
   return {
@@ -80,6 +81,51 @@ describe("create_bot", () => {
     expect(calls).toEqual([
       { path: "/api/internal/create-bot", body: { fromBotId: "bot-voice", fromThreadId: "thread-voice", name: "Scout", role: "Ops", instructions: "Work.", cwd: "/tmp/ops" } },
     ]);
+  });
+});
+
+describe("a review chain's fields (slice 3a)", () => {
+  const recording = () => {
+    const calls: Array<{ path: string; body: any }> = [];
+    const client = {
+      api: async () => ({}),
+      apiResponse: async (path: string, init?: RequestInit) => {
+        calls.push({ path, body: JSON.parse(String(init?.body)) });
+        return { ok: true, status: 200, body: { runId: "r1", status: "done", text: "ok" } };
+      },
+    };
+    return { calls, client };
+  };
+
+  it("passes a review's verdict and findings, and a rework's finding responses, to the result route in its own shape", async () => {
+    const { calls, client } = recording();
+    await callTool("submit_result", { status: "done", summary: "s", verdict: "changes", findings: [{ severity: "blocking", text: "t", evidence: "e", repeats: "f1" }] }, context({ client }));
+    await callTool("submit_result", { status: "done", summary: "s", finding_responses: [{ finding_id: "f1", response: "disputed", evidence: "a test" }] }, context({ client }));
+    await callTool("submit_result", { status: "done", summary: "s" }, context({ client }));
+    expect(calls.map((call) => [call.body.verdict, call.body.findings, call.body.findingResponses])).toEqual([
+      ["changes", [{ severity: "blocking", text: "t", evidence: "e", repeats: "f1" }], undefined],
+      [undefined, undefined, [{ findingId: "f1", response: "disputed", evidence: "a test" }]],
+      [undefined, undefined, undefined],
+    ]);
+  });
+
+  it("passes integrate's accept_review through, run by run", async () => {
+    const { calls, client } = recording();
+    await callTool("integrate", { runs: ["r1"], accept_review: [{ run_id: "r1", reason: "tracked separately" }] }, context({ client }));
+    expect(calls[0]).toEqual({ path: "/api/internal/integrate", body: { runs: ["r1"], acceptReview: [{ runId: "r1", reason: "tracked separately" }] } });
+  });
+
+  it("shows those fields only to a review's or a rework's worker", () => {
+    const tools = (env: Record<string, string>) => availableTools(catalogProfileFromEnv({ OMB_BOT_ID: "b", OMB_DELEGATED_RUN: "1", ...env }));
+    const submit = (env: Record<string, string>) => Object.keys((tools(env).find((tool) => tool.name === "submit_result")!.inputSchema as { properties: object }).properties);
+    expect(submit({})).not.toContain("verdict");
+    expect(submit({})).not.toContain("finding_responses");
+    expect(submit({ OMB_CHAIN_STEP: "review" })).toEqual(expect.arrayContaining(["verdict", "findings"]));
+    expect(submit({ OMB_CHAIN_STEP: "review" })).not.toContain("finding_responses");
+    expect(submit({ OMB_CHAIN_STEP: "rework" })).toContain("finding_responses");
+    expect(submit({ OMB_CHAIN_STEP: "rework" })).not.toContain("verdict");
+    // Only a delegated run's worker: the step means nothing elsewhere.
+    expect(catalogProfileFromEnv({ OMB_CHAIN_STEP: "review" }).chainStep).toBeUndefined();
   });
 });
 

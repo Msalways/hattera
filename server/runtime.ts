@@ -586,8 +586,9 @@ import {
   currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine,
   endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
-  chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute,
+  chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun,
 } from "./routing/spine.ts";
+import { ensureReview, reconcileReviews, type ReviewStartContext } from "./routing/review-start.ts";
 import type { Timer } from "./routing/timers.ts";
 import type { OutboxRow } from "./routing/outbox.ts";
 import { isRerun, wakeKey } from "./routing/reconcile.ts";
@@ -2862,6 +2863,9 @@ function agentsIntegration(
 function delegatedRunIntegration(botId: string, threadId: string, generation: string) {
   const runId = delegatedRunFor(threadId, botId);
   if (!runId) return null;
+  // A review chain's review or rework: its submit_result takes that step's
+  // fields (review-chain.ts).
+  const chainStep = chainStepOfRun(runId);
   const token = mintInternalCapability({
     botId, threadId, generation, depth: MAX_COMMS_DEPTH, kind: "agents", skillAuthoring: false,
     createdBots: 0, openedThreads: 0, roomCoordination: false, ownThreadCreation: false, delegatedRunId: runId,
@@ -2877,6 +2881,7 @@ function delegatedRunIntegration(botId: string, threadId: string, generation: st
       OMB_COMMS_TOKEN: token,
       OMB_TURN_DEPTH: String(MAX_COMMS_DEPTH),
       OMB_DELEGATED_RUN: "1",
+      ...(chainStep ? { OMB_CHAIN_STEP: chainStep } : {}),
     },
   };
 }
@@ -11074,7 +11079,9 @@ function finalizeDelegationWatch(
  * finalizeDelegationWatch, or from the outbox for a spine run (P2-11).
  * `holdWake`: the result is posted, but a successful one does not wake the
  * lead, whose other runs are still going (holdsLeadWake). */
-function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok: boolean, reply: string, failureName: string, holdWake = false): boolean {
+/** `quiet`: post only, never wake the lead, success or failure: a review
+ * chain reports this run at its end (review-chain.ts). */
+function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok: boolean, reply: string, failureName: string, holdWake = false, quiet = false): boolean {
   const target = store.bot(watched.toBotId);
   const targetName = target?.name ?? watched.toBotName ?? watched.toBotId;
   const source = watched.sourceBotId
@@ -11141,7 +11148,7 @@ function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok:
         store.patchGroup(sourceGroup.id, { unread: true });
         // The lead resumes there with it, as in a one-to-one conversation,
         // or with the last of its runs.
-        if (!(ok && holdWake)) wakeRoomThreadLead(sourceGroup, terminalThreadId, targetName, ok ? null : failureName || "the delegated turn did not finish");
+        if (!quiet && !(ok && holdWake)) wakeRoomThreadLead(sourceGroup, terminalThreadId, targetName, ok ? null : failureName || "the delegated turn did not finish");
       } else if (terminalThreadId) {
         if (ok && reply.trim()) {
           const sourceReply: Omit<Message, "id" | "at"> = {
@@ -11201,7 +11208,7 @@ function announceDelegatedTurn(threadId: string, watched: DelegationWatched, ok:
       // not finish. Idle-checked and burst-capped so a busy source or a
       // re-delegating loop cannot spin up runs. An external runtime polls
       // for the receipt instead; waking would answer it a second time.
-      if (watched.completionOwner !== "external") {
+      if (watched.completionOwner !== "external" && !quiet) {
         if (ok) {
           // A done result while the lead's other runs go on: the last of
           // them wakes it, and it reads this one in the thread then.
@@ -11251,7 +11258,12 @@ const delegationWatchSchema = z.object({
  * ended in the capacity queue before it ever started (P2-12). */
 const requesterWakeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("ended"), runId: z.string(), threadId: z.string(), watch: delegationWatchSchema, ok: z.boolean(), reply: z.string(), failure: z.string(),
-    wakeEach: z.boolean().optional() }),
+    wakeEach: z.boolean().optional(), chain: z.literal("pending").optional() }),
+  // A review chain (review-chain.ts): a review or rework run's own end,
+  // posted without waking; and the chain's end, the lead's one wake.
+  z.object({ kind: z.literal("chain_step"), runId: z.string(), chainId: z.string(), step: z.enum(["review", "rework"]) }),
+  z.object({ kind: z.literal("chain_ended"), chainId: z.string(), runId: z.string(), executorRunId: z.string(), threadId: z.string().nullable(),
+    state: z.enum(["pending", "passed", "blocked", "unreviewed"]), report: z.string(), wakeEach: z.boolean().optional(), quiet: z.boolean().optional() }),
   z.object({ kind: z.literal("interrupted"), runId: z.string(), threadId: z.string().nullable(), reason: z.enum(["crash", "upgrade", "restored", "computer_lost", "place_changed", "workspace_missing"]) }),
   z.object({ kind: z.literal("not_started"), runId: z.string(), why: z.string() }),
   z.object({ kind: z.literal("cancelled"), runId: z.string().nullable(), threadId: z.string().nullable(), stopped: z.array(z.string()), by: z.string(), reason: z.string(), wake: z.boolean() }),
@@ -11276,7 +11288,11 @@ function watchOfRun(run: Run, extra: Partial<DelegationWatched> = {}): Delegatio
 function leadWakeHeld(spine: RoutingSpine, runId: string, wakeEach: boolean): boolean {
   const run = spine.runs.get(runId);
   if (!run?.requester?.threadId) return false;
-  const others = spine.runs.liveAskedFrom({ botId: run.requester.botId, threadId: run.requester.threadId }).filter((other) => other.id !== run.id);
+  // An ended run whose review chain still goes counts as going (0082):
+  // the lead wakes once, when the last chain ends.
+  const others = spine.runs.liveAskedFrom({ botId: run.requester.botId, threadId: run.requester.threadId })
+    .filter((other) => other.id !== run.id && other.rootRunId !== run.rootRunId)
+    .map((other) => ({ status: spine.chains.goingStatus(other) }));
   return holdsLeadWake(run, wakeEach ? "each" : "all", others);
 }
 
@@ -11285,7 +11301,31 @@ function leadWakeHeld(spine: RoutingSpine, runId: string, wakeEach: boolean): bo
 function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
   const wake = requesterWakeSchema.parse(row.payload);
   if (wake.kind === "ended") {
+    // A result whose review chain started is posted, awaiting review; the
+    // chain's end wakes the lead (review-chain.ts).
+    if (wake.chain === "pending") {
+      announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure, true, true);
+      return;
+    }
     announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure, leadWakeHeld(spine, wake.runId, wake.wakeEach === true));
+    return;
+  }
+  if (wake.kind === "chain_step") {
+    const run = spine.runs.get(wake.runId);
+    if (!run?.threadId) return;
+    const verdict = spine.chains.stepOf(run.id)?.verdict;
+    const line = `${wake.step === "review" ? "Review" : "Rework"} run ${run.id} of review chain ${wake.chainId} ended ${run.status}${verdict ? ` (verdict ${verdict})` : ""}; the chain's end reports it.`;
+    announceDelegatedTurn(run.threadId, watchOfRun(run), run.status === "succeeded", run.status === "succeeded" ? line : "", run.status === "succeeded" ? "" : line, true, true);
+    return;
+  }
+  if (wake.kind === "chain_ended") {
+    const executor = spine.runs.get(wake.executorRunId);
+    if (!executor?.threadId) return;
+    if (wake.quiet) {
+      announceDelegatedTurn(executor.threadId, watchOfRun(executor), true, wake.report, "", true, true);
+      return;
+    }
+    announceDelegatedTurn(executor.threadId, watchOfRun(executor), true, wake.report, "", leadWakeHeld(spine, wake.runId, wake.wakeEach === true));
     return;
   }
   if (wake.kind === "not_started") {
@@ -30458,6 +30498,17 @@ function startSpineTimerHandlers(): void {
   spine.timers.handle("run_resume", (timer) => resumeParkedRun(spine, timer));
   spine.timers.handle("lead_switch_back", () => void spine.leadTurns.switchBack(syncedSpinePool(spine)));
   spine.outbox.handle("wake_requester", (row) => deliverRequesterWake(spine, row));
+  // Review chains (assurance-routing slice 3a): a chain's next review is
+  // routed and queued; a waiting chain tries again on its timer, on a role
+  // change, and once the boot's own outbox delivery is done.
+  spine.outbox.handle("start_review", (row) => {
+    const chainId = (row.payload as { chainId?: unknown } | null)?.chainId;
+    if (typeof chainId !== "string") throw new Error(`start_review ${row.key} names no chain`);
+    startReviewOf(spine, chainId);
+  });
+  spine.timers.handle("review_recheck", (timer) => startReviewOf(spine, timer.ref));
+  spine.chains.onQueued(() => scheduleRunQueueDrain());
+  onRolesChanged(() => void reconcileReviews(spine, reviewStartContext).catch((error) => console.error(`[review-chain] could not start waiting reviews after a role change: ${error instanceof Error ? error.message : String(error)}`)));
   // Owner notices (P2-21 workspaces): delivered to Needs you, which reads
   // them back from the outbox.
   spine.outbox.handle("notify_owner", () => needsYou.workspaceNoticesChanged());
@@ -30488,7 +30539,20 @@ function startSpineTimerHandlers(): void {
   // boot left queued without a handoff there cannot start (P2-11).
   const ended = endQueuedWithoutHandoff((run) => pendingDelegationSnapshot().some((item) => item.targetThreadId === run.threadId));
   if (ended.length) console.log(`[routing-spine] ${ended.length} queued delegated run(s) lost their handoff in the restart; their leads are told`);
-  startSpineTimers().catch((error) => console.error(`[routing-spine] timers did not start: ${error instanceof Error ? error.message : String(error)}`));
+  startSpineTimers()
+    // After the outbox's own boot delivery: a chain whose start a restart
+    // cut short (its start_review row was claimed) gets its review now.
+    .then(() => reconcileReviews(spine, reviewStartContext))
+    .catch((error) => console.error(`[routing-spine] timers did not start: ${error instanceof Error ? error.message : String(error)}`));
+}
+
+/** What starting a review reads (review-start.ts): the engines as last
+ * read, so a start never waits on an engine's CLI, and the roles. */
+const reviewStartContext: ReviewStartContext = { world: (spine) => sessionRoute.world(spine), roles: (spine) => spineRoles(spine) };
+
+function startReviewOf(spine: RoutingSpine, chainId: string): void {
+  void ensureReview(spine, reviewStartContext, chainId).catch((error) =>
+    console.error(`[review-chain] could not start the review of chain ${chainId}: ${error instanceof Error ? error.message : String(error)}`));
 }
 
 // A second listener for `hattera serve --tunnel` (server/tunnel.ts): the
