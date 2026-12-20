@@ -551,7 +551,8 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     // D5: the lead accepts a pending, blocked or unreviewed review only at
     // normal risk, with a reason, run by run; the acceptance is recorded and
     // the run's open findings become accepted-open. At high risk only the
-    // owner may (slice 3b), so it is refused here.
+    // owner may (POST /api/routing/runs/:id/accept-review, Needs you's
+    // Accept), so it is refused here, saying where the owner does it.
     for (const accept of parsed.value.acceptReview ?? []) {
       if (!parsed.value.runs.includes(accept.runId)) return reply(400, { error: `accept_review names run ${accept.runId}, which this call does not integrate` });
       if (!mine.some((run) => run.id === accept.runId)) return reply(404, { error: `there is no run ${accept.runId} among the runs you asked for` });

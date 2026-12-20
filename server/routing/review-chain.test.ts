@@ -612,6 +612,82 @@ describe("the integrate gate (C13, D5)", () => {
   });
 });
 
+describe("the owner's acceptance (slice 3b, D5)", () => {
+  const places = { place: () => undefined, botExists: () => true, mode: () => "both" as const };
+  const items = (spine: RoutingSpine) => runItems(places, spine.runs.endedRoots(["succeeded", "completed_with_held", "failed", "interrupted"], 0), () => null,
+    (run) => spine.chains.ownerAcceptDue(run));
+
+  async function blockedHigh(spine: RoutingSpine) {
+    const { run } = executor(spine, result(), { risk: highRisk });
+    // Two rounds, all blocking: the chain ends blocked.
+    for (let round = 1; round <= 3; round += 1) {
+      runQueued(spine, (await queuedReview(spine, run.id)).id, "rev-bot", changes([{ ...BLOCKING, text: `round ${round}` }]));
+      if (round === 3) break;
+      const rework = spine.chains.steps(run.id).find((step) => step.step === "rework" && step.round === round)!;
+      runQueued(spine, rework.runId, "builder-bot", result({ summary: `round ${round} fixes` }));
+    }
+    const work = spine.runs.get(spine.chains.get(run.id)!.workRunId)!;
+    expect(work.reviewState).toBe("blocked");
+    return { run, work };
+  }
+
+  it("makes a high-risk chain that ended blocked a blocking Needs you item with Accept, linking to the run; the lead cannot accept it", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { work } = await blockedHigh(spine);
+    expect(spine.chains.ownerAcceptDue(work)).toBe(true);
+    expect(items(spine)).toEqual([expect.objectContaining({ kind: "result", blocking: true, link: `/?settings=routing#routing-run-${work.id}`,
+      run: { runId: work.id, review: "blocked", accept: true } })]);
+    expect(spine.chains.acceptReview(work.id, "ship it", "lead lead")).toMatchObject({ ok: false, error: expect.stringContaining("the owner can accept it in Needs you") });
+    expect(spine.chains.integrateRefusal(work)).toContain("at high risk only the owner can accept it, in Needs you");
+    const report = (JSON.parse(chainEnds(spine)[0]!.payload_json) as ChainEndWake).report;
+    expect(report.split("\n")[0]).toContain("(at high risk only the owner can accept it, in Needs you)");
+  });
+
+  it("records the owner's acceptance with its reason, marks the open findings accepted-open by the owner, and lets integrate through", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run, work } = await blockedHigh(spine);
+    expect(spine.chains.ownerAccept(work.id, "  ")).toMatchObject({ ok: false, status: 400 });
+    expect(spine.chains.ownerAccept(work.id, "the ledger was checked by hand")).toEqual({ ok: true, chainId: run.id });
+    expect(spine.chains.get(run.id)!.accepted).toMatchObject({ reason: "the ledger was checked by hand", by: "owner" });
+    const open_ = spine.chains.findings(run.id).filter((finding) => finding.fate === "accepted-open");
+    expect(open_.length).toBeGreaterThan(0);
+    for (const finding of open_) expect(finding.fateReason).toBe("accepted by the owner: the ledger was checked by hand");
+    expect(spine.chains.integrateRefusal(spine.runs.get(work.id)!)).toBeNull();
+    expect(spine.chains.ownerAcceptDue(spine.runs.get(work.id)!)).toBe(false);
+    // The item stays as a result, no longer waiting on the owner.
+    expect(items(spine)).toEqual([expect.objectContaining({ blocking: false, run: { runId: work.id, review: "blocked" } })]);
+  });
+
+  it("accepts a pending or unreviewed review too, and refuses a passed one, a run with no review and an unknown run", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const pending = executor(spine, result(), { risk: highRisk }).run;
+    expect(spine.chains.ownerAccept(pending.id, "urgent fix, reviewed in the call")).toMatchObject({ ok: true });
+    expect(spine.chains.integrateRefusal(spine.runs.get(pending.id)!)).toBeNull();
+    const unreviewed = executor(spine, result(), { risk: highRisk }).run;
+    cancelSpineRun((await queuedReview(spine, unreviewed.id)).id, "owner", "not now", () => undefined);
+    expect(spine.runs.get(unreviewed.id)!.reviewState).toBe("unreviewed");
+    expect(items(spine).find((item) => item.run?.runId === unreviewed.id)).toMatchObject({ blocking: true, run: { review: "unreviewed", accept: true } });
+    expect(spine.chains.ownerAccept(unreviewed.id, "looked at it myself")).toMatchObject({ ok: true });
+    const passed = executor(spine, result(), { risk: highRisk }).run;
+    runQueued(spine, (await queuedReview(spine, passed.id)).id, "rev-bot", approve());
+    expect(spine.chains.ownerAccept(passed.id, "r")).toMatchObject({ ok: false, status: 409, error: expect.stringContaining("passed") });
+    expect(spine.chains.ownerAccept(executor(spine, result(), { risk: lowRisk }).run.id, "r")).toMatchObject({ ok: false, status: 409 });
+    expect(spine.chains.ownerAccept("01NOSUCHRUN", "r")).toMatchObject({ ok: false, status: 404 });
+    // A normal-risk chain that ended blocked is the lead's to accept: no owner item.
+    const normal = executor(spine, result({ workspace: STAMP })).run;
+    spine.hdb.db.prepare("UPDATE review_chains SET rounds = 0 WHERE id = ?").run(normal.id);
+    // Its review is recorded directly: this test has no checkout to make.
+    const review = spine.delegations.openWaiting({ roleId: "verifier", requested: { instanceId: "acct-b", model: "b-mid" }, requester: { botId: "lead", threadId: "t-lead" }, parentRunId: normal.id });
+    spine.chains.recordReview({ chainId: normal.id, round: 1, runId: review.id, reviewedRunId: normal.id, diversity: { policy: "preferred", step: 1, met: true, note: "n" } });
+    runQueued(spine, review.id, "rev-bot", changes([BLOCKING]));
+    expect(spine.runs.get(normal.id)!.reviewState).toBe("blocked");
+    expect(spine.chains.ownerAcceptDue(spine.runs.get(normal.id)!)).toBe(false);
+  });
+});
+
 describe("restarts", () => {
   it("replays outbox rows without doubling a review or a wake", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "omb-review-chain-"));

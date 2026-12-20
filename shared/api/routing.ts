@@ -447,6 +447,7 @@ export const routingRoutes = {
   patchRoles: route<RolesPatch>()("PATCH", "/api/routing/roles", roles),
   roleVersions: route()("GET", "/api/routing/roles/:roleId/versions", roleVersions),
   runs: route<undefined, RunsQuery>()("GET", "/api/routing/runs", runs),
+  acceptReview: route<{ reason: string }>()("POST", "/api/routing/runs/:runId/accept-review", z.object({ runId: z.string(), chainId: z.string(), accepted: z.literal(true) })),
   report: route<undefined, ReportQuery>()("GET", "/api/routing/report", report),
   roomOverrides: route()("GET", "/api/routing/rooms/:threadId/overrides", overrides),
   setRoomOverride: route<{ selection: LeadSelection }>()("PUT", "/api/routing/rooms/:threadId/overrides/:botId", overrides),

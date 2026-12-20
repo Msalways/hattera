@@ -105,6 +105,12 @@ export function setupNoticeText(item: NeedsYouSetupItem): string {
   }
 }
 
+/** A high-risk review that waits on the owner's acceptance (D5). */
+const ACCEPT_REVIEW: Partial<Record<NeedsYouRunReview, LocaleKey>> = {
+  blocked: "needsYou.line.acceptBlocked",
+  unreviewed: "needsYou.line.acceptUnreviewed",
+};
+
 /** A reviewed result's line: in review while its chain goes, not done. */
 const RESULT_REVIEW: Record<NeedsYouRunReview, LocaleKey> = {
   pending: "needsYou.line.inReview",
@@ -129,7 +135,11 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
     case "discussion": return t("needsYou.line.discussion", { bot });
     case "routine_failed": return t("needsYou.line.routineFailed", { bot });
     case "closed_by_restart": return t("needsYou.line.closedByRestart", { bot });
-    case "result": return t(item.run?.review ? RESULT_REVIEW[item.run.review] : "needsYou.line.result", { bot });
+    case "result": {
+      const review = item.run?.review;
+      const accept = item.run?.accept && review ? ACCEPT_REVIEW[review] : undefined;
+      return t(accept ?? (review ? RESULT_REVIEW[review] : "needsYou.line.result"), { bot });
+    }
     case "run_failed": return t("needsYou.line.runFailed", { bot });
   }
 }
@@ -146,6 +156,7 @@ export type MainAction =
   | { kind: "answer" }
   | { kind: "settings" }
   | { kind: "openResult" }
+  | { kind: "acceptReview"; runId: string }
   | { kind: "open" };
 
 export function mainAction(item: NeedsYouItem): MainAction {
@@ -157,6 +168,8 @@ export function mainAction(item: NeedsYouItem): MainAction {
   if (item.kind === "question" || item.kind === "discussion") return { kind: "answer" };
   // A run's result (UI-07): its conversation, or the run in Model routing
   // when it has none; the plan's "Open result".
+  // A high-risk review only the owner may accept (D5): Accept, with a reason.
+  if (item.kind === "result" && item.run?.accept) return { kind: "acceptReview", runId: item.run.runId };
   if (item.kind === "result") return { kind: "openResult" };
   return { kind: "open" };
 }

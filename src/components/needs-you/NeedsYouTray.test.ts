@@ -321,6 +321,32 @@ describe("the tray", () => {
     expect(routes.at(-1)).toEqual({ view: { kind: "home" }, settings: "routing" });
   });
 
+  it("a high-risk review that ended blocked waits on the owner: Accept takes a reason and posts it to the run's accept route; the line opens the run", async () => {
+    const waiting = bot("run:result:r9", { kind: "result", blocking: true, durable: true, where: null, link: "/?settings=routing#routing-run-r9",
+      run: { runId: "r9", review: "blocked", accept: true }, text: "Moved the refunds to the new ledger" });
+    server.handle = () => ({ runId: "r9", chainId: "r9", accepted: true });
+    await render([waiting]);
+    await openTray();
+    const item = itemOf("result");
+    expect(item.textContent).toContain("Pepper finished a high-risk task, and its review found problems that are still open. Only you can accept it.");
+    expect(main(item).textContent).toBe("Accept");
+    // No reason, no acceptance.
+    expect(main(item).disabled).toBe(true);
+    const reason = item.querySelector<HTMLInputElement>("[data-needs-you-reason]")!;
+    await act(async () => {
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setValue.call(reason, "refund path checked by hand");
+      reason.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(main(item).disabled).toBe(false);
+    await click(main(item));
+    expect(server.calls.filter((call) => call.path.includes("accept-review"))).toEqual([
+      { path: "/api/routing/runs/r9/accept-review", method: "POST", body: { reason: "refund path checked by hand" } },
+    ]);
+    // The badge counts it: it waits on the owner.
+    expect(trayGroups([waiting]).count).toBe(1);
+  });
+
   it("a failed run keeps the plain Open", async () => {
     await render([bot("run:failed:r3", { kind: "run_failed", blocking: false, durable: true, run: { runId: "r3" } })]);
     await openTray();

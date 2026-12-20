@@ -9492,6 +9492,7 @@ const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.j
   memoryReviewCount: () => (knowledgeSpine?.knowledge ? reviewCounts(knowledgeSpine.hdb.db) : null),
   runs: () => currentRoutingSpine()?.runs ?? null,
   runEndReason: (run) => currentRoutingSpine()?.runs.transitions(run.id).at(-1)?.reason ?? null,
+  runOwnerAcceptDue: (run) => currentRoutingSpine()?.chains.ownerAcceptDue(run) ?? false,
   spineHealth: () => {
     const health = spineHealthIfOn();
     return health ? { health, failingSince: spineFailingSince() } : null;
@@ -20192,6 +20193,15 @@ ROUTES.push(createRoutingRunsRoutes({ spine: () => currentRoutingSpine(), usage:
     const report = cancelSpineRun(runId, "owner", "the owner cancelled it", stopCancelledRun);
     if (report?.noticeId) currentRoutingSpine()?.outbox.deliver(report.noticeId);
     return report;
+  },
+  // D5: the owner accepts a run's review at any risk; Needs you's item for
+  // it stops waiting (no run row changes, so it is told here).
+  acceptReview: (runId, reason) => {
+    const spine = currentRoutingSpine();
+    if (!spine) return null;
+    const accepted = spine.chains.ownerAccept(runId, reason);
+    if (accepted.ok) needsYou.runChanged();
+    return accepted;
   } }));
 // "Why this model" (SV-09): the run behind a conversation's model.
 ROUTES.push(createWhyModelRoutes({

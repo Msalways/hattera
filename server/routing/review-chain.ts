@@ -54,9 +54,12 @@
 //
 // Fates: a finding is `fixed` when the next review does not repeat it as
 // blocking; `disputed` when the rework disputed it with evidence and the
-// next review did not repeat it; `accepted-open` only through the lead's
-// override at integrate (normal risk, D5). At high risk only the owner may
-// accept, which slice 3b builds (acceptReview's refusal is the seam).
+// next review did not repeat it; `accepted-open` only through an
+// acceptance (D5): the lead's override at integrate, at normal risk only,
+// or the owner's (ownerAccept: the owner-only route and Needs you's Accept,
+// at any risk). Either is recorded on the chain, and integrate then lets
+// the run through. A high-risk chain that ended blocked or unreviewed is a
+// Needs you item until the owner accepts it or the work is redone.
 import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
@@ -89,6 +92,8 @@ export const REVIEW_RECHECK_MS = 10 * 60_000;
 export const BUNDLE_DIFF_BYTES = 40_000;
 /** The outbox target of a `start_review` row: Hattera itself. */
 export const REVIEW_TARGET = "hattera";
+/** Who an owner's acceptance is recorded as. */
+export const OWNER_ACCEPTS = "owner";
 
 export type ChainState = Exclude<ReviewState, "none">;
 export type FindingFate = "open" | "fixed" | "disputed" | "accepted-open";
@@ -329,6 +334,13 @@ export interface ReviewChains {
   integrateRefusal(run: Run): string | null;
   /** The lead's override at integrate (D5): at normal risk only. */
   acceptReview(runId: string, reason: string, by: string): { ok: true } | { ok: false; error: string };
+  /** The owner's acceptance (D5), at any risk: the run's pending, blocked
+   * or unreviewed review. Open findings become accepted-open with "accepted
+   * by the owner: <reason>"; the acceptance is recorded on the chain. */
+  ownerAccept(runId: string, reason: string): { ok: true; chainId: string } | { ok: false; status: number; error: string };
+  /** Whether the run's review waits on the owner: high risk, ended blocked
+   * or unreviewed, not accepted (Needs you's Accept item). */
+  ownerAcceptDue(run: Run): boolean;
   /** The status a run that asked-from list holds counts as, for the held
    * wake: an ended run whose chain still goes counts as going. */
   goingStatus(run: Run): Run["status"];
@@ -391,6 +403,14 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     };
     const row = outbox.enqueue({ key: `chain_end:${chain.id}`, kind: "wake_requester", target: executor.requester.botId, payload: wake });
     deliverAfterCommit(row.id);
+  }
+
+  /** Records an acceptance on the chain, and every open finding of it as
+   * accepted-open with who accepted it and why. */
+  function accept(chain: ReviewChain, reason: string, by: string, who: string): void {
+    const at = now();
+    touch(chain.id, { accepted_reason: reason.slice(0, 500), accepted_by: by, accepted_at: at });
+    db.prepare("UPDATE review_findings SET fate = 'accepted-open', fate_reason = ?, updated_at = ? WHERE chain_id = ? AND fate = 'open'").run(`accepted by ${who}: ${reason.slice(0, 400)}`, at, chain.id);
   }
 
   function startRework(chain: ReviewChain, review: Run, blocking: readonly Finding[]): void {
@@ -560,11 +580,11 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       const last = reviews.at(-1);
       const reviewRun = last ? `review run ${last.runId}` : "no review run yet";
       if (run.reviewState === "pending") {
-        return `run ${run.id}'s required review is pending (round ${chain.round}, ${reviewRun}${chain.waiting ? `; waiting: ${chain.waiting}` : ""}); integrate it once the review passes${chain.risk === "normal" ? ", or accept it with accept_review and a reason" : ""}`;
+        return `run ${run.id}'s required review is pending (round ${chain.round}, ${reviewRun}${chain.waiting ? `; waiting: ${chain.waiting}` : ""}); integrate it once the review passes${chain.risk === "normal" ? ", or accept it with accept_review and a reason" : "; at high risk only the owner can accept it, in Needs you"}`;
       }
       const open = openBlocking(findings(chain.id)).length;
       const state = run.reviewState === "blocked" ? `blocked with ${open} blocking finding(s) open` : `unreviewed (${chain.endReason ?? "the review did not finish"})`;
-      const how = chain.risk === "normal" ? "redo it with previous_run, or accept it with accept_review and a reason" : "redo it with previous_run; at high risk only the owner can accept it";
+      const how = chain.risk === "normal" ? "redo it with previous_run, or accept it with accept_review and a reason" : "redo it with previous_run; at high risk only the owner can accept it, in Needs you";
       return `run ${run.id}'s required review is ${state} (${reviewRun}); ${how}`;
     },
     acceptReview(runId, reason, by) {
@@ -573,17 +593,32 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         const chain = run ? chainOfWork(run.id) : null;
         if (!run || !chain) return { ok: false as const, error: `run ${runId} has no review to accept` };
         if (chain.risk === "high") {
-          // Slice 3b: the owner's override route and its UI.
-          return { ok: false as const, error: `run ${runId} is high risk: only the owner can accept its review, not the lead` };
+          return { ok: false as const, error: `run ${runId} is high risk: only the owner can accept its review, not the lead; the owner can accept it in Needs you` };
         }
         if (chain.risk !== "normal") return { ok: false as const, error: `run ${runId}'s review is accepted only at normal risk` };
         const text = reason.trim();
         if (!text) return { ok: false as const, error: "accept_review needs a reason" };
-        const at = now();
-        touch(chain.id, { accepted_reason: text.slice(0, 500), accepted_by: by, accepted_at: at });
-        db.prepare("UPDATE review_findings SET fate = 'accepted-open', fate_reason = ?, updated_at = ? WHERE chain_id = ? AND fate = 'open'").run(`accepted by ${by}: ${text.slice(0, 400)}`, at, chain.id);
+        accept(chain, text, by, by);
         return { ok: true as const };
       });
+    },
+    ownerAccept(runId, reason) {
+      return inTransaction(db, () => {
+        const run = runs.get(runId);
+        if (!run) return { ok: false as const, status: 404, error: `There is no run ${runId}.` };
+        const chain = chainOfWork(run.id);
+        if (!chain || run.reviewState === "none") return { ok: false as const, status: 409, error: `Run ${runId} has no review to accept.` };
+        if (run.reviewState === "passed") return { ok: false as const, status: 409, error: `Run ${runId}'s review passed; there is nothing to accept.` };
+        const text = reason.trim();
+        if (!text) return { ok: false as const, status: 400, error: "Say why you accept it: a reason is required." };
+        accept(chain, text, OWNER_ACCEPTS, "the owner");
+        return { ok: true as const, chainId: chain.id };
+      });
+    },
+    ownerAcceptDue(run) {
+      if (run.reviewState !== "blocked" && run.reviewState !== "unreviewed") return false;
+      const chain = chainOfWork(run.id);
+      return chain !== null && chain.risk === "high" && chain.accepted === null;
     },
     goingStatus(run) {
       if (live(run)) return run.status;
@@ -802,8 +837,8 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get">, ste
   const lead = chain.state === "passed"
     ? `Review passed: run ${chain.workRunId}'s work may be integrated${chain.workRunId !== chain.id ? ` (it reworks run ${chain.id}; integrate run ${chain.workRunId})` : ""}.`
     : chain.state === "blocked"
-      ? `Review blocked: ${blockingOpen.length} blocking finding(s) open on run ${chain.workRunId}. You decide: redo with previous_run ${chain.workRunId}${chain.risk === "normal" ? ", or accept it at integrate with accept_review and a reason" : " (at high risk only the owner can accept it)"}.`
-      : `Unreviewed: run ${chain.workRunId}'s review did not finish (${chain.endReason ?? "no verdict"}). Integrate refuses it${chain.risk === "normal" ? " unless you accept it with accept_review and a reason" : ""}; you may delegate the work again with previous_run ${chain.workRunId}.`;
+      ? `Review blocked: ${blockingOpen.length} blocking finding(s) open on run ${chain.workRunId}. You decide: redo with previous_run ${chain.workRunId}${chain.risk === "normal" ? ", or accept it at integrate with accept_review and a reason" : " (at high risk only the owner can accept it, in Needs you)"}.`
+      : `Unreviewed: run ${chain.workRunId}'s review did not finish (${chain.endReason ?? "no verdict"}). Integrate refuses it${chain.risk === "normal" ? " unless you accept it with accept_review and a reason" : " unless the owner accepts it in Needs you"}; you may delegate the work again with previous_run ${chain.workRunId}.`;
   const lines = [
     lead,
     `[review chain ${chain.id}] state ${chain.state} · risk ${chain.risk} · round ${chain.round}, ${reworks.length} rework(s) of at most ${chain.rounds} · ${chain.endReason ?? ""}`.trim(),
