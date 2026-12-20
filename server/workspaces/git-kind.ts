@@ -58,6 +58,10 @@ export interface NewGitWorkspace {
    * the integration workspace have their own calls (P2-20). */
   purpose: "slice" | "scratch";
   branch: string;
+  /** Take the first free name of `branch`, `branch-2`, `branch-3`, ...
+   * instead of refusing a branch that exists: for a name Hattera chose
+   * (a slice key), not one the lead named. */
+  freeBranch?: boolean;
   /** Where the branch starts; the component's default branch when left out. */
   baseRef?: string;
   sliceKey?: string;
@@ -219,6 +223,23 @@ export function setTreeWritable(path: string, writable: boolean): void {
   if (!writable) chmodSync(path, lstatSync(path).mode & ~0o222);
 }
 
+
+/** Most names `newBranchName` tries before it refuses. */
+const FREE_BRANCH_TRIES = 100;
+
+/** The branch a new workspace starts: `wanted`, refused when it exists; or
+ * with `free`, the first of `wanted`, `wanted-2`, `wanted-3`, ... that does
+ * not exist yet. */
+async function newBranchName(gitDir: string, wanted: string, free: boolean): Promise<string> {
+  if (!(await hasBranch(gitDir, wanted))) return wanted;
+  if (!free) throw new WorkspaceError(409, `branch ${wanted} already exists; a new workspace starts a new branch`);
+  for (let suffix = 2; suffix <= FREE_BRANCH_TRIES; suffix += 1) {
+    const candidate = `${wanted}-${suffix}`;
+    if (!(await hasBranch(gitDir, candidate))) return candidate;
+  }
+  throw new WorkspaceError(409, `branches ${wanted} to ${wanted}-${FREE_BRANCH_TRIES} all exist; name the slice's branch`);
+}
+
 export function createGitKind(deps: GitKindDeps): GitKind {
   const { projects, workspaces, root } = deps;
   const platform = deps.platform ?? process.platform;
@@ -257,6 +278,17 @@ export function createGitKind(deps: GitKindDeps): GitKind {
     const previous = pending.get(workspaceId) ?? Promise.resolve();
     const next = previous.catch(() => undefined).then(work);
     pending.set(workspaceId, next);
+    return next;
+  }
+
+  /** New branches of a component, made one at a time: a branch name is
+   * chosen free and the worktree added on it before the next is chosen, so
+   * two slices named alike at the same moment get two branches. */
+  const branchMaking = new Map<string, Promise<unknown>>();
+  function oneBranchAtATime<T>(componentKey: string, work: () => Promise<T>): Promise<T> {
+    const previous = branchMaking.get(componentKey) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(work);
+    branchMaking.set(componentKey, next);
     return next;
   }
 
@@ -319,19 +351,22 @@ export function createGitKind(deps: GitKindDeps): GitKind {
         }
         throw new WorkspaceError(400, `${baseRef} is not a commit in ${input.projectId}/${input.componentId}`);
       }
-      if (await hasBranch(where.gitDir, input.branch)) throw new WorkspaceError(409, `branch ${input.branch} already exists; a new workspace starts a new branch`);
-      const workspace = workspaces.create({
-        projectId: input.projectId, componentId: input.componentId, kind: GIT_WORKTREE_KIND, purpose: input.purpose,
-        pathRel: (id) => `${input.projectId}/${id}`, branch: input.branch, baseRef, baseSha, ...(input.sliceKey ? { sliceKey: input.sliceKey } : {}),
+      const { workspace, path } = await oneBranchAtATime(`${input.projectId}/${input.componentId}`, async () => {
+        const branch = await newBranchName(where.gitDir, input.branch, input.freeBranch === true);
+        const made = workspaces.create({
+          projectId: input.projectId, componentId: input.componentId, kind: GIT_WORKTREE_KIND, purpose: input.purpose,
+          pathRel: (id) => `${input.projectId}/${id}`, branch, baseRef, baseSha, ...(input.sliceKey ? { sliceKey: input.sliceKey } : {}),
+        });
+        const at = join(root, made.pathRel);
+        try {
+          mkdirSync(dirname(at), { recursive: true });
+          await runGit(where.gitDir, ["worktree", "add", "-b", branch, at, baseSha], quiet());
+        } catch (error) {
+          workspaces.setState(made.id, "failed", error instanceof Error ? error.message : String(error));
+          throw error;
+        }
+        return { workspace: made, path: at };
       });
-      const path = join(root, workspace.pathRel);
-      try {
-        mkdirSync(dirname(path), { recursive: true });
-        await runGit(where.gitDir, ["worktree", "add", "-b", input.branch, path, baseSha], quiet());
-      } catch (error) {
-        workspaces.setState(workspace.id, "failed", error instanceof Error ? error.message : String(error));
-        throw error;
-      }
       workspaces.setHead(workspace.id, baseSha);
       workspaces.setState(workspace.id, "setting-up");
       try {
