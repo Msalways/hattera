@@ -166,6 +166,22 @@ describe("delegate", () => {
   });
 });
 
+describe("delegate's manual QA note (slice 3b, D7)", () => {
+  it("adds the server's one line when Hattera already reviews the work, and nothing otherwise", async () => {
+    let note: string | undefined = "Hattera already reviews run r0's work: in review (review run r9). This manual check goes ahead; if it only repeats that review, you need not pay for it twice.";
+    const client: ToolCallContext["client"] = {
+      api: async () => ({}),
+      apiResponse: async () => ({ ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Checker", threadId: "t1", requested: { instanceId: "i", model: "m" }, ...(note ? { reviewNote: note } : {}) } }),
+    };
+    const args = { title: "T", role: "verifier", related_run: "r0", brief: { goal: "check r0", done_check: "a verdict" } };
+    const noted = await callTool("delegate", args, context({ client }));
+    expect(noted.isError).toBeFalsy();
+    expect(noted.text).toContain(` ${note}`);
+    note = undefined;
+    expect((await callTool("delegate", args, context({ client }))).text).not.toContain("already reviews");
+  });
+});
+
 describe("coordinate_bots", () => {
   it("passes a lead's ask risk and risk_reason to the internal route (slice 2)", async () => {
     const calls: Array<{ path: string; body: Record<string, unknown> }> = [];

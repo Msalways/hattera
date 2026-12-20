@@ -322,6 +322,9 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     }
     const projected = runProject(request.project, workspace);
     if (!projected.ok) return reply(409, { error: projected.error });
+    // D7: the lead's own manual QA goes ahead, and it hears when Hattera
+    // already reviews that work.
+    const reviewNote = manualQaNote(spine, deps.roles(spine), routed.value.roleId ?? request.role, from.id, request.relatedRun ? spine.runs.get(request.relatedRun) : null, workspace);
     const project = projected.value;
     // Discovery can yield: the turn must still be live before anything is written.
     if (!deps.live(caller)) return reply(401, { error: "the internal turn capability has expired" });
@@ -353,7 +356,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       caller.openedThreads += 1;
       deps.queueChanged();
       return reply(201, {
-        runId: run.id, title: request.title, requested: selection, state: "waiting", risk: riskBody(risk),
+        runId: run.id, title: request.title, requested: selection, state: "waiting", risk: riskBody(risk), ...(reviewNote ? { reviewNote } : {}),
         waitingOn: queueTarget.kind === "role" ? { role: queueTarget.id } : { botId: queueTarget.id, botName: target?.name ?? queueTarget.id },
         ...(target ? { botId: target.id, botName: target.name } : {}),
         position: spine.queue.position("run", run.id) ?? 1,
@@ -382,7 +385,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
     });
     if (opened.status === 201 && typeof opened.body.delegationId === "string") spine.delegations.bindHandoff(runId, opened.body.delegationId);
-    return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, risk: riskBody(risk), ...(roomThreadId ? { resultCard: true } : {}),
+    return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, risk: riskBody(risk), ...(roomThreadId ? { resultCard: true } : {}), ...(reviewNote ? { reviewNote } : {}),
       ...(workspace ? { workspace: { id: workspace.id, purpose: workspace.purpose, branch: workspace.branch, path: spine.gitKind.pathOf(workspace.id) } } : {}) } : opened.body);
   }
 
@@ -679,6 +682,27 @@ export function runRiskAtDispatch(spine: Pick<RoutingSpine, "workspaces" | "proj
     files: request.brief.files ?? [],
     root: component ? spine.projects.resolve(component.projectId, component.componentId) : null,
   });
+}
+
+/** Review states a manual check would repeat (D7). */
+const REVIEWED: ReadonlySet<Run["reviewState"]> = new Set(["pending", "passed", "blocked"]);
+
+/** When the lead hands a reviewing role (writer class reader) work that
+ * relates to a run Hattera already reviews (its related_run, or a review
+ * workspace at that run's stamped head), one line naming that review's
+ * state and run: the lead can stop before paying twice. The delegation
+ * still goes ahead (D7: manual QA stays). Null otherwise. */
+export function manualQaNote(spine: Pick<RoutingSpine, "runs" | "chains">, roles: readonly RolePolicy[], roleId: string | undefined, leadId: string,
+  related: Run | null, workspace: Pick<Workspace, "purpose" | "baseSha"> | null): string | null {
+  if (!roleId || roles.find((role) => role.roleId === roleId)?.writerClass !== "reader") return null;
+  const atHead = workspace?.purpose === "review" && workspace.baseSha
+    ? spine.runs.askedBy(leadId, {}).filter((run) => stampOf(run)?.headSha === workspace.baseSha) : [];
+  const reviewed = [...(related ? [related] : []), ...atHead].find((run) => REVIEWED.has(run.reviewState));
+  if (!reviewed) return null;
+  const chain = spine.chains.chainOfWork(reviewed.id);
+  const last = chain ? spine.chains.steps(chain.id).filter((step) => step.step === "review").at(-1) : undefined;
+  const state = reviewed.reviewState === "pending" ? "in review" : `review ${reviewed.reviewState}`;
+  return `Hattera already reviews run ${reviewed.id}'s work: ${state}${last ? ` (review run ${last.runId})` : ""}. This manual check goes ahead; if it only repeats that review, you need not pay for it twice.`;
 }
 
 /** The run's risk as the delegate reply carries it. */

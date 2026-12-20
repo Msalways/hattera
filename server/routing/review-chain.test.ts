@@ -18,6 +18,7 @@ import { checkRedo, holdsLeadWake, parseSubmittedResult, routeSelection, type De
 import { isCapabilityFailure, outcomeClassOf, REVIEW_BLOCKED_CLASS } from "./failures.ts";
 import { reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
 import { ensureReview, reconcileReviews, type ReviewStartContext } from "./review-start.ts";
+import { manualQaNote } from "./delegate-internal.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import { listRunsText } from "./run-tools.ts";
 import type { RunRisk } from "./risk.ts";
@@ -685,6 +686,31 @@ describe("the owner's acceptance (slice 3b, D5)", () => {
     runQueued(spine, review.id, "rev-bot", changes([BLOCKING]));
     expect(spine.runs.get(normal.id)!.reviewState).toBe("blocked");
     expect(spine.chains.ownerAcceptDue(spine.runs.get(normal.id)!)).toBe(false);
+  });
+});
+
+describe("the lead's manual QA after a review (slice 3b, D7)", () => {
+  it("names the review's state and run when a reviewing role is delegated work about a reviewed run, by related_run or a review workspace at its head", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const all = roles(spine);
+    const { run } = executor(spine, result(), { risk: highRisk });
+    const review = await queuedReview(spine, run.id);
+    const reviewed = spine.runs.get(run.id)!;
+    expect(manualQaNote(spine, all, "verifier", "lead", reviewed, null))
+      .toBe(`Hattera already reviews run ${run.id}'s work: in review (review run ${review.id}). This manual check goes ahead; if it only repeats that review, you need not pay for it twice.`);
+    // A review checkout at a reviewed run's stamped head, with no related_run.
+    const stamped = executor(spine, result({ workspace: STAMP })).run;
+    expect(manualQaNote(spine, all, "verifier", "lead", null, { purpose: "review", baseSha: STAMP.headSha }))
+      .toBe(`Hattera already reviews run ${stamped.id}'s work: in review. This manual check goes ahead; if it only repeats that review, you need not pay for it twice.`);
+    runQueued(spine, review.id, "rev-bot", approve());
+    expect(manualQaNote(spine, all, "verifier", "lead", spine.runs.get(run.id)!, null)).toContain(`review passed (review run ${review.id})`);
+    // Not a reviewing role, another lead's runs, another head, or a run never reviewed: no line.
+    expect(manualQaNote(spine, all, "builder", "lead", spine.runs.get(run.id)!, null)).toBeNull();
+    expect(manualQaNote(spine, all, "verifier", "other-lead", null, { purpose: "review", baseSha: STAMP.headSha })).toBeNull();
+    expect(manualQaNote(spine, all, "verifier", "lead", null, { purpose: "review", baseSha: "b".repeat(40) })).toBeNull();
+    expect(manualQaNote(spine, all, "verifier", "lead", executor(spine, result(), { risk: lowRisk }).run, null)).toBeNull();
+    expect(manualQaNote(spine, all, undefined, "lead", spine.runs.get(run.id)!, null)).toBeNull();
   });
 });
 
