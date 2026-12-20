@@ -290,7 +290,7 @@ describe("delegated run failures (P1-16)", () => {
     expect(spine.runs.list({ rootRunId: run.rootRunId })).toHaveLength(1);
   });
 
-  it("worker submits too_big: no new run; the lead gets the result with the split hint; premium on that first failure without a reason is refused", () => {
+  it("worker submits too_big: no new run; the lead gets the result with the split hint; premium on that first failure is refused, with a reason or without", () => {
     const spine = spineWithPool();
     const run = delegated(spine, "acct-a", "thread-1");
     spine.delegations.submit("thread-1", "worker", { status: "too_big", summary: "Three slices in one.", artifacts: [], openQuestions: [], proposedSplit: [{ title: "A", goal: "Do A." }] });
@@ -308,8 +308,11 @@ describe("delegated run failures (P1-16)", () => {
     const lead = { botId: "lead" };
     const premium = routeSelection(brief({ tier: "premium", previousRun: run.id }), world(spine), roles(spine), lead, facts, redo.value);
     expect(premium).toMatchObject({ ok: false, error: expect.stringContaining(`Run ${run.id} failed once (worker_too_big). Re-split the task or sharpen the brief first`) });
+    // Decision D1 (assurance routing, slice 1): too_big is no capability
+    // failure, so it is no evidence for a tier above the default, and a
+    // reason no longer stands in for evidence (it was accepted before).
     const reasoned = routeSelection(brief({ tier: "premium", previousRun: run.id, reason: "the split slices each need the whole schema in view" }), world(spine), roles(spine), lead, facts, redo.value);
-    expect(reasoned).toMatchObject({ ok: true, value: { selection: { instanceId: "acct-p" } } });
+    expect(reasoned).toMatchObject({ ok: false, error: expect.stringContaining("Work above the default tier needs evidence") });
     // A sharper brief on the default tier needs no reason; the new run is linked back.
     // too_big is no capability failure: the redo does not climb the ladder.
     expect(routeSelection(brief({ previousRun: run.id }), world(spine), roles(spine), lead, facts, redo.value))
@@ -336,8 +339,11 @@ describe("delegated run failures (P1-16)", () => {
     expect(routeSelection(brief({ previousRun: cheap.run.id }), world(spine), roles(spine), lead, facts, cheap.redo)).toMatchObject({ ok: true, value: {
       decision: { profile: { tier: "standard" }, chosen: { tier: "standard" }, chosenBy: "router-top", reason: `escalation: run ${cheap.run.id} failed (worker_reported) on tier economy` },
     } });
-    // Two steps up is the lead's own call, with its own reason.
+    // Two steps up has no evidence: the failure opens one step, and a reason
+    // does not open the next.
     expect(routeSelection(brief({ previousRun: cheap.run.id, tier: "premium" }), world(spine), roles(spine), lead, facts, cheap.redo)).toMatchObject({ ok: false });
+    expect(routeSelection(brief({ previousRun: cheap.run.id, tier: "premium", reason: "it is hard" }), world(spine), roles(spine), lead, facts, cheap.redo))
+      .toMatchObject({ ok: false, error: expect.stringContaining("Work above the default tier needs evidence") });
     // From the default tier: one step up is premium, with no reason from the lead.
     const mid = failOn("acct-a", "thread-2");
     expect(routeSelection(brief({ previousRun: mid.run.id }), world(spine), roles(spine), lead, facts, mid.redo)).toMatchObject({ ok: true, value: {
@@ -345,9 +351,15 @@ describe("delegated run failures (P1-16)", () => {
     } });
     // The lead may stay on the failed tier instead.
     expect(routeSelection(brief({ previousRun: mid.run.id, tier: "standard" }), world(spine), roles(spine), lead, facts, mid.redo)).toMatchObject({ ok: true, value: { decision: { chosen: { tier: "standard" } } } });
+    // The step is the evidence the decision records; a pick in the opened
+    // tier carries the failure as its reason too.
+    expect(routeSelection(brief({ previousRun: mid.run.id, tier: "premium" }), world(spine), roles(spine), lead, facts, mid.redo)).toMatchObject({ ok: true, value: {
+      decision: { constraints: { evidence: { runId: mid.run.id, tier: "premium" } }, concerns: ["above-default-tier"] } } });
+    // The same tier asked for with no failed run behind it is refused.
+    expect(routeSelection(brief({ tier: "premium", reason: "the types are hard" }), world(spine), roles(spine), lead, facts)).toMatchObject({ ok: false });
   });
 
-  it("the ladder opens the role's high-risk tiers only for a high-risk brief, as the router does: hard work alone stays below them", () => {
+  it("the ladder never climbs into a builder's high-risk tiers, hard or risky: risk buys review, not a stronger executor", () => {
     const spine = spineWithPool();
     spine.roles.patchRoles([{ roleId: "builder", allowedTiers: ["economy", "standard"], defaultTier: "standard", highRiskTiers: ["premium"] }],
       { tiers: spine.pool.list(engines).tiers, botExists: () => true });
@@ -357,12 +369,30 @@ describe("delegated run failures (P1-16)", () => {
     settleDelegatedRun("thread-1", { ok: true, reply: "", failure: "" });
     const redo = checkRedo(run.id, spine.runs);
     if (!redo.ok) throw new Error(redo.error);
-    // A hard slice that is not risky: no climb into premium, the high-risk tier.
+    // A hard slice: no climb into premium, the high-risk tier.
     expect(routeSelection(brief({ previousRun: run.id, complexity: "high" }), world(spine), roles(spine), lead, facts, redo.value))
       .toMatchObject({ ok: true, value: { decision: { chosen: { tier: "standard" }, reason: null } } });
-    // The same slice marked high risk climbs to it, with the failure as its reason.
+    // Decision (plan section 5.1): the same slice marked high risk climbed to
+    // premium before slice 1; the builder is a writer, so it stays.
     expect(routeSelection(brief({ previousRun: run.id, complexity: "high", highRisk: true }), world(spine), roles(spine), lead, facts, redo.value))
-      .toMatchObject({ ok: true, value: { selection: { instanceId: "acct-p" }, decision: { profile: { tier: "premium" }, reason: `escalation: run ${run.id} failed (worker_reported) on tier standard` } } });
+      .toMatchObject({ ok: true, value: { decision: { chosen: { tier: "standard" }, reason: null } } });
+    // A reviewing role's high-risk tiers are its own route on a high-risk
+    // brief: the ladder may step into them, as the router opens them.
+    spine.roles.patchRoles([{ roleId: "verifier", allowedTiers: ["economy", "standard"], defaultTier: "standard", highRiskTiers: ["premium"] }],
+      { tiers: spine.pool.list(engines).tiers, botExists: () => true });
+    expect(routeSelection(brief({ role: "verifier", previousRun: run.id, highRisk: true }), world(spine), roles(spine), lead, facts, redo.value))
+      .toMatchObject({ ok: true, value: { selection: { instanceId: "acct-p" }, decision: { roleId: "verifier", chosen: { tier: "premium" } } } });
+  });
+
+  it("recovery of an escalated run keeps to its tier or below and prefers the default; it never climbs", () => {
+    const spine = spineWithPool();
+    // The run got to premium on a failed run's evidence (the ladder).
+    const run = delegated(spine, "acct-p", "thread-1", brief(), { evidence: { runId: "earlier", tier: "premium" } });
+    noteTurnError({ instanceId: "acct-p", threadId: "thread-1", message: "You've hit your usage limit for this session.", resetsAt: Date.now() + 3 * 3_600_000 });
+    expect(settleDelegatedRun("thread-1", failed)?.recovery?.kind).toBe("reroute");
+    const planned = spine.delegations.planReroute(run.id, world(spine), roles(spine));
+    if (!planned.ok) throw new Error(planned.report);
+    expect(planned.plan.decision).toMatchObject({ chosen: { tier: "standard" }, constraints: { evidence: { runId: run.id, tier: "premium" } }, requestedBy: { kind: "system" } });
   });
 
   it("no candidate left: the run fails with no-candidate and the exclusion list, back to the lead", () => {
@@ -377,7 +407,9 @@ describe("delegated run failures (P1-16)", () => {
     expect(report).toContain("Delegated run failed (no-candidate)");
     expect(report).toContain("acct-b · model-x (quota-limited)");
     expect(report).toContain("acct-c · model-x (quota-limited)");
-    // The premium entry is left to the lead, never taken by recovery.
+    // The premium entry is left to the lead, never taken by recovery, though
+    // nothing at or below the default can serve (the router's availability
+    // rule opens it for the lead's own delegate, not for a recovery).
     expect(report).toContain("1 candidate(s) above that tier are left to you");
     expect(spine.runs.get(run.id)).toMatchObject({ status: "failed", failureClass: "no-candidate" });
     expect(spine.modelChanges.list()).toEqual([]);

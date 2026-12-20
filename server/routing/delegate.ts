@@ -68,7 +68,8 @@ export interface DelegateRequest {
   /** A candidate id from route_preview, or an instance and model. */
   selection?: PickInput;
   tier?: string;
-  /** The brief is marked high-risk: the role's high-risk tiers open up. */
+  /** The brief is marked high-risk: a reviewing role's high-risk tiers
+   * open up (router.ts); an executor's tiers stay as they are. */
   highRisk?: boolean;
   /** The lead's judgement of the work's difficulty (S1, router.ts). */
   complexity?: Complexity;
@@ -307,9 +308,11 @@ export function checkRedo(previousRunId: string, runs: Pick<RunStore, "get" | "l
 }
 
 /** The escalation ladder (S1): after a capability failure, the redo may run
- * one tier above the failed run's, with the failure as its reason. Null when
- * the redo's failure is no capability failure, its run had no pool tier, or
- * the role has no higher tier for this brief. */
+ * one tier above the failed run's, with the failure as its reason. That
+ * failure is the evidence that opens a tier above the role's default
+ * (router.ts RouteConstraints.evidence). Null when the redo's failure is no
+ * capability failure, its run had no pool tier, or the role has no higher
+ * tier for this brief. */
 function escalation(redo: Redo | undefined, world: RouterWorld, role: RolePolicy, profile: RouteProfile): { tier: string; ceiling: number; reason: string } | null {
   if (!redo || !isCapabilityFailure(redo.run.failureClass)) return null;
   const { requested } = redo.run;
@@ -317,22 +320,24 @@ function escalation(redo: Redo | undefined, world: RouterWorld, role: RolePolicy
     && entry.variant === (requested.variant ?? ""))?.tier ?? null;
   if (failedTier === null) return null;
   const tiers = world.pool.tiers;
-  // The router's rule: only a high-risk brief opens the high-risk tiers.
+  // The router's rule: the role's allowed tiers, and a reviewing role's
+  // high-risk tiers only for a high-risk brief.
   const next = tiers[tiers.indexOf(failedTier) + 1];
   if (next === undefined || !allowedTiersFor(role, profile, tiers).includes(next)) return null;
   return { tier: next, ceiling: tiers.indexOf(next), reason: `escalation: run ${redo.run.id} failed (${redo.run.failureClass}) on tier ${failedTier}` };
 }
 
-function firstFailureText(redo: Redo, role: RolePolicy): string {
-  return `Run ${redo.run.id} failed once (${redo.run.failureClass ?? redo.run.status}). Re-split the task or sharpen the brief first: a tier above the ${role.roleId} role's default (${role.defaultTier}) on a first failure needs a reason that says why a better brief is not enough.`;
+function firstFailureText(redo: Redo): string {
+  return `Run ${redo.run.id} failed once (${redo.run.failureClass ?? redo.run.status}). Re-split the task or sharpen the brief first: only a run that reported failed opens one tier above the one it ran on.`;
 }
 
 /** The selection a delegated run is frozen on. A role (named, or the one
  * role the bot serves) routes through the router; otherwise the lead's
  * explicit pick is checked against the pool. Refusals are written for the
- * lead: entries by candidate id, no brand. A re-delegation (`redo`) of work
- * that failed once on the worker's report may not go above the role's
- * default tier without a reason, whoever picked the tier. `related` is the
+ * lead: entries by candidate id, no brand. Above the role's default tier,
+ * a tier or pick needs evidence: a re-delegation (`redo`) whose escalation
+ * step applies opens tiers up to that step, and nothing else does (but the
+ * router's availability rule). `related` is the
  * run the request's related_run names (lead-routing relatedRunOf).
  * `approvalMode` is the level the run will ask for (P2-23): the router keeps
  * it on engines that have it. */
@@ -365,21 +370,21 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
   const decided = decide(world, {
     role: policy.value,
     profile: { ...asked, ...(tier ? { tier } : {}) },
-    constraints: { ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}) },
+    constraints: { ...(related ? { related: [related] } : {}), ...(approvalMode ? { approvalMode } : {}), ...(step ? { evidence: { runId: redo!.run.id, tier: step.tier } } : {}) },
     requestedBy: { kind: "lead", botId: requester.botId },
     requesterVendor: requesterVendorOf(world.pool, requester.selection),
     ...(pick ? { pick } : {}),
     ...(reason ? { reason } : {}),
     brandFree: leadLabel,
   });
+  // A first failure that opened nothing goes back to the lead to sharpen
+  // the brief or split the work. The router already refuses any tier above
+  // the default that no evidence opened, whatever the reason, so this only
+  // says why.
   const firstFailure = redo?.workerFailures === 1;
   if (!decided.ok) {
     const text = refusalText(world, decided, requesterVendorOf(world.pool, requester.selection), policy.value.roleId);
-    return { ok: false, error: firstFailure && decided.code === "reason-required" ? `${firstFailureText(redo!, policy.value)}\n${text}` : text };
-  }
-  const tiers = world.pool.tiers;
-  if (firstFailure && !reason && tiers.indexOf(decided.decision.chosen.tier) > tiers.indexOf(policy.value.defaultTier)) {
-    return { ok: false, error: firstFailureText(redo!, policy.value) };
+    return { ok: false, error: firstFailure && decided.code === "evidence-required" ? `${firstFailureText(redo!)}\n${text}` : text };
   }
   const frozen = freeze(decided.decision.chosen, request.effort, facts);
   if (!frozen.ok) return frozen;

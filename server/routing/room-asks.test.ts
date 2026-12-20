@@ -72,6 +72,15 @@ describe("routing a lead's ask (1b-04)", () => {
       .toMatchObject({ ok: true, value: [{ source: "lead", selection: { instanceId: "engine-a", model: "mid-a" } }] });
   });
 
+  it("a tier or pick above the role's default is refused, reason or not: an ask is never a failed run's redo (assurance routing, slice 1)", () => {
+    const top = { id: candidateId({ instanceId: "engine-a", model: "top-a", variant: "" }) };
+    for (const routing of [{ tier: "premium" }, { tier: "premium", reason: "a hard question" }, { selection: top, reason: "a hard question" }]) {
+      const refused = routeAsk([builder], routing, world, roles, lead, facts);
+      expect(refused).toMatchObject({ ok: false, error: expect.stringContaining("Work above the default tier needs evidence") });
+      expect(!refused.ok && refused.error).toMatch(/^Asking Builder: /);
+    }
+  });
+
   it("refuses the whole ask at the first bot that cannot be routed: no role, or more than one, without a selection", () => {
     const loner = { id: "loner", name: "Loner" };
     expect(routeAsk([builder, loner], null, world, roles, lead, facts))

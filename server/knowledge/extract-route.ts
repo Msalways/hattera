@@ -4,8 +4,10 @@
 // pool, chosen by the router, never the conversation's own engine unless the
 // router ranks it first. So:
 // - The router ranks the pool for the seeded `knowledge` role (hattera.db
-//   0050) with complexity `low`: free models first wherever they sit, then
-//   the cheapest tier, then price. A paid entry is a candidate when no free
+//   0050) with complexity `low`: free models first among the tiers open to
+//   the role (at or below its default, the pool's lowest by seed; a tier
+//   above opens only when nothing there can run, router.ts), then the
+//   cheapest tier, then price. A paid entry is a candidate when no free
 //   one is ready (owner default 10); the daily cap that turns extraction
 //   into a queue is the job queue's (K-03), and the workspace spend limit is
 //   checked before every call (`guard`).
