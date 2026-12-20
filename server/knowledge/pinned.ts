@@ -62,16 +62,21 @@ export const WORKER_ROLE = "worker";
 
 /** The role a bot's own conversation runs as, for its memory's default
  * (least privilege, 0077; the owner's grants replace it per bot):
- * - the lead, if the owner made it the lead (bot_roles, 0006);
+ * - the lead, if it is one of `leadBotIds`: the lead role's bots as routing
+ *   reads them (roles.ts), the ones the owner bound or, while the owner has
+ *   bound none, the Chief of Staff. Memory asks routing rather than reading
+ *   bot_roles itself: with its own copy of the rule, a Chief of Staff that
+ *   led every delegation still had its memory run as `general` (live
+ *   verification, 2026-12-20);
  * - else a working role the owner bound it to (builder, planner, ...);
  * - else `worker` when the conversation is in a project, as a coding bot's
  *   is: a "Coding partner" works in a project's folder, so it reads that
  *   project and not the owner's personal memory;
  * - else the general personal role (an assistant, inbox, ops bot).
  * A delegated run brings its own role (K-12). */
-export function conversationRole(db: DatabaseSync, botId: string, project?: string | null): string {
+export function conversationRole(db: DatabaseSync, botId: string, project: string | null | undefined, leadBotIds: readonly string[]): string {
+  if (leadBotIds.includes(botId)) return "lead";
   const bound = new Set((db.prepare("SELECT role_id FROM bot_roles WHERE bot_id = ?").all(botId) as { role_id: string }[]).map((row) => row.role_id));
-  if (bound.has("lead")) return "lead";
   const working = WORKING_ROLES.find((role) => bound.has(role));
   if (working) return working;
   return project ? WORKER_ROLE : "general";

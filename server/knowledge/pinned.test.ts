@@ -184,7 +184,7 @@ describe("pinned core (K-11)", () => {
     const { hdb, pinned, fact, store } = open();
     fact("The owner wants pnpm used, never npm or yarn.", { scope: "work_prefs:owner" });
     fact("The owner lives in Lisbon.");
-    const role = conversationRole(hdb.db, "coder", "tidepool");
+    const role = conversationRole(hdb.db, "coder", "tidepool", []);
     expect(role).toBe("worker");
     const session: PinSession = { key: "coder/thread-1/engine-1", botId: "coder", fresh: false, role, audience: ["owner"], project: "tidepool" };
     const core = pinned.sessionCore(session);
@@ -224,22 +224,26 @@ describe("pinned core (K-11)", () => {
     expect(() => hdb.db.prepare("DELETE FROM session_served").run()).toThrow(/append-only/);
   });
 
-  it("runs a bot's own conversation as the lead only when it holds the lead role", () => {
+  it("runs a bot's own conversation as the lead exactly when routing names it a lead bot, bound or by the Chief of Staff default", () => {
     const { hdb } = open();
-    expect(conversationRole(hdb.db, "bot-1")).toBe("general");
-    hdb.db.prepare("INSERT INTO bot_roles (role_id, bot_id, added_at) VALUES ('lead', 'bot-1', 1)").run();
-    expect(conversationRole(hdb.db, "bot-1")).toBe("lead");
-    expect(conversationRole(hdb.db, "bot-1", "tidepool")).toBe("lead");
+    expect(conversationRole(hdb.db, "bot-1", undefined, [])).toBe("general");
+    // The Chief of Staff, the lead while the owner has bound no lead: no
+    // bot_roles row, and still the lead (live verification, 2026-12-20).
+    expect(conversationRole(hdb.db, "bot-1", undefined, ["bot-1"])).toBe("lead");
+    expect(conversationRole(hdb.db, "bot-1", "tidepool", ["bot-1"])).toBe("lead");
+    // A lead row routing does not count (the owner bound other bots) is not.
+    hdb.db.prepare("INSERT INTO bot_roles (role_id, bot_id, added_at) VALUES ('lead', 'bot-2', 1)").run();
+    expect(conversationRole(hdb.db, "bot-2", undefined, ["bot-1"])).toBe("general");
   });
 
   it("runs a bot bound to a working role as that role, and a bot working in a project as a worker; the rest are personal", () => {
     const { hdb } = open();
     hdb.db.prepare("INSERT INTO bot_roles (role_id, bot_id, added_at) VALUES ('verifier', 'checker', 1), ('builder', 'checker', 1)").run();
-    expect(conversationRole(hdb.db, "checker")).toBe("builder");
-    expect(conversationRole(hdb.db, "checker", "tidepool")).toBe("builder");
+    expect(conversationRole(hdb.db, "checker", undefined, [])).toBe("builder");
+    expect(conversationRole(hdb.db, "checker", "tidepool", [])).toBe("builder");
     // A coding partner works in a project's folder: no personal memory there.
-    expect(conversationRole(hdb.db, "dev", "tidepool")).toBe("worker");
-    expect(conversationRole(hdb.db, "dev", null)).toBe("general");
+    expect(conversationRole(hdb.db, "dev", "tidepool", [])).toBe("worker");
+    expect(conversationRole(hdb.db, "dev", null, [])).toBe("general");
   });
 });
 
