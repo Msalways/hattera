@@ -18,10 +18,12 @@
 //   workspace) is not known to be lasting: v1 has no record of what such a
 //   run wrote (the write log is not built). So it is reviewed only where
 //   review is `always`, which the seeds set at high risk.
-// - A chain starts on a `done` result, or a `partial` one that left a
-//   change in its workspace (C10). Nothing is reviewed that delivered
-//   nothing (blocked, too_big, failed) or that the worker did not report in
-//   submit_result's shape (unstructured, slice 3b's `done_unverified`).
+// - A chain starts on a `done` result, a `done_unverified` one (a worker
+//   with no submit_result whose commits passed Hattera's checks, C12), or a
+//   `partial` one that left a change in its workspace (C10). Nothing is
+//   reviewed that delivered nothing (blocked, too_big, failed) or whose
+//   text alone came back (unstructured: no workspace, or no commits; the
+//   lead reads it).
 import { DOING_ASSURANCE, UNCHECKED_ASSURANCE, type AssurancePolicy, type AssuranceStep, type WriterClass } from "../../shared/routing.ts";
 import type { DelegatedResult } from "./delegate.ts";
 import type { Risk } from "./risk.ts";
@@ -61,10 +63,10 @@ export function isLasting(result: Pick<DelegatedResult, "workspace"> | null): bo
   return stamp !== undefined && stamp.purpose !== "review" && stamp.diff.files > 0;
 }
 
-/** Whether a result delivered work a review can judge: `done`, or a
- * `partial` that left a change (C10). */
+/** Whether a result delivered work a review can judge: `done`,
+ * `done_unverified` (C12), or a `partial` that left a change (C10). */
 export function deliveredWork(result: Pick<DelegatedResult, "status" | "workspace"> | null): boolean {
-  return result !== null && (result.status === "done" || (result.status === "partial" && isLasting(result)));
+  return result !== null && (result.status === "done" || result.status === "done_unverified" || (result.status === "partial" && isLasting(result)));
 }
 
 /** What a chain start reads of the ended run. */

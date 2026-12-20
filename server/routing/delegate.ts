@@ -22,7 +22,7 @@ import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import type { PoolEntry, PoolKey, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import { isEffortLevel, type ModelSelection } from "../../shared/wire.ts";
 import {
-  avoidedBy, continuationNote, ENGINE_STARTUP_CLASS, failureAction, isCapabilityFailure, NO_CANDIDATE_CLASS, outcomeClassOf, reportHint, rerouteDecision, resumeNote, REVIEW_BLOCKED_CLASS,
+  avoidedBy, CHECKS_FAILED_CLASS, continuationNote, ENGINE_STARTUP_CLASS, failureAction, isCapabilityFailure, NO_CANDIDATE_CLASS, outcomeClassOf, reportHint, rerouteDecision, resumeNote, REVIEW_BLOCKED_CLASS,
   WORKER_FAILURE_CLASSES, WORKER_OUTCOME_CLASSES, type FailureAction, type ReportReason,
 } from "./failures.ts";
 import { leadLabel, policyFor, refusalText, requesterVendorOf, resolvePick, roleNeeded, selectionSourceOf, type PickInput } from "./lead-routing.ts";
@@ -31,7 +31,7 @@ import type { Headroom } from "./quota.ts";
 import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
 import { allowedTiersFor, decide, isComplexity, type Complexity, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
-import { parseRiskAsk, riskLine, type Risk } from "./risk.ts";
+import { parseRiskAsk, riskLine, type Risk, type RunRisk } from "./risk.ts";
 import type { InterruptReason, OnParentCancel, Requester, RequestedSelection, ReviewState, Run, RunStore, SelectionSource } from "./runs.ts";
 import { parseWorkspaceAsk, stampLine, type WorkspaceAsk, type WorkspaceStamp } from "../workspaces/delegated.ts";
 
@@ -134,9 +134,18 @@ export interface FindingResponse {
   evidence: string;
 }
 
+/** What Hattera itself made of a worker that ended without submit_result
+ * but left commits in a writing workspace (unstructured.ts, C12): the
+ * component's checks passed on its committed head, or it has none. Never a
+ * worker's own status: submit_result refuses it. */
+export const DONE_UNVERIFIED = "done_unverified";
+
 export interface DelegatedResult {
-  /** `unstructured`: the worker ended without submit_result. */
-  status: SubmittedStatus | "unstructured";
+  /** `unstructured`: the worker ended without submit_result.
+   * `done_unverified`: such a worker left commits in a writing workspace and
+   * the component's checks passed there (or it has none): Hattera took it
+   * as done without the worker's word, and its review applies as for done. */
+  status: SubmittedStatus | "unstructured" | typeof DONE_UNVERIFIED;
   summary: string;
   /** The summary was longer than RESULT_SUMMARY_LIMIT and was cut. */
   truncated?: true;
@@ -146,6 +155,10 @@ export interface DelegatedResult {
   /** Stamped by the harness, never the model (P2-22): the project's tests
    * Hattera ran in the run's workspace before it took "done". */
   checks?: { kind: string; passed: boolean; evidenceId: string; sha: string | null }[];
+  /** Stamped by the harness: Hattera took a result without the worker's
+   * word (done_unverified) and the component has no check commands, so
+   * nothing was checked (C12). */
+  noChecks?: true;
   /** Stamped by the harness, never the model (P2-20): the workspace, the
    * commit the run left and its change against the merge base. */
   workspace?: WorkspaceStamp;
@@ -249,7 +262,7 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
 export function holdsLeadWake(run: Pick<Run, "status" | "result"> & { reviewState?: ReviewState }, wake: "each" | "all", othersGoing: readonly Pick<Run, "status">[]): boolean {
   if (wake === "each" || run.status !== "succeeded") return false;
   const result = run.result as DelegatedResult | null;
-  if (result?.status !== "done" || result.openQuestions.length > 0) return false;
+  if ((result?.status !== "done" && result?.status !== DONE_UNVERIFIED) || result.openQuestions.length > 0) return false;
   // A review that ended blocked or unreviewed asks for the lead's decision.
   if (run.reviewState === "blocked" || run.reviewState === "unreviewed") return false;
   return othersGoing.some((other) => other.status === "queued" || other.status === "running");
@@ -593,6 +606,16 @@ export function parseSubmittedResult(body: unknown, step?: ChainStep): Parsed<De
   };
 }
 
+/** What Hattera found on the committed head of a worker that ended without
+ * submit_result in a writing workspace (unstructured.ts, C12), computed
+ * before settle (the checks take time) and applied in settle's
+ * transaction, with the chain start that may follow. `verified`: the tests
+ * passed, or the component has none (`noChecks`); `refused`: a test did not
+ * pass, and `failure` is what the lead reads. */
+export type UnstructuredCheck =
+  | { runId: string; kind: "verified"; workspace: WorkspaceStamp; checks: NonNullable<DelegatedResult["checks"]>; noChecks: boolean; raise: RunRisk | null }
+  | { runId: string; kind: "refused"; workspace: WorkspaceStamp | null; checks: NonNullable<DelegatedResult["checks"]>; failure: string };
+
 /** A worker that ended without submit_result: its last message, cut. */
 export function unstructuredResult(reply: string): DelegatedResult {
   return { status: "unstructured", ...cut(reply.trim()), artifacts: [], openQuestions: [], proposedSplit: [] };
@@ -612,6 +635,15 @@ export interface RunFigures {
 const selectionText = (run: Run) => `${run.requested.instanceId} · ${run.requested.model}${run.requested.variant ? ` (${run.requested.variant})` : ""}${run.requested.effort ? `, effort ${run.requested.effort}` : ""}`;
 const actualText = (run: Run) => run.actualModel === null ? "unknown" : `${run.actualModel} (${run.actualSource === "engine_reported" ? "engine reported" : "switch acknowledged"})`;
 
+/** What a status means when the worker did not say it itself. */
+function statusNote(result: DelegatedResult): string {
+  if (result.status === "unstructured") return " (the worker ended without submit_result; its last message, cut)";
+  if (result.status !== DONE_UNVERIFIED) return "";
+  return result.noChecks
+    ? " (the worker ended without submit_result and left commits; the project has no check commands, so nothing was checked; the summary is its last message, cut)"
+    : " (the worker ended without submit_result and left commits; Hattera ran the project's tests on its committed head and they passed; the summary is its last message, cut)";
+}
+
 /** What the lead reads: short, structured, and stamped by the harness. */
 export function leadReport(run: Run, outcome: { result: DelegatedResult } | { failureClass: string; failure: string }, figures: RunFigures, hint?: string): string {
   const head = "result" in outcome
@@ -622,7 +654,7 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
   const lines = [head, ...(run.previousRunId ? [`replaces run ${run.previousRunId}`] : []), `requested: ${selectionText(run)} · actual: ${actualText(run)}`, `tokens: ${tokens} · duration: ${duration}`, riskLine(run.risk)];
   if ("result" in outcome) {
     const { result } = outcome;
-    lines.push(`status: ${result.status}${result.status === "unstructured" ? " (the worker ended without submit_result; its last message, cut)" : ""}`);
+    lines.push(`status: ${result.status}${statusNote(result)}`);
     lines.push(`summary: ${result.summary}${result.truncated ? " [cut]" : ""}`);
     if (result.artifacts.length) lines.push(`artifacts: ${result.artifacts.join(", ")}`);
     if (result.openQuestions.length) lines.push(`open questions: ${result.openQuestions.join(" | ")}`);
@@ -747,8 +779,10 @@ export interface Delegations {
   noteError(threadId: string, error: { message: string; setup: boolean }): void;
   /** The worker's turn ended: finish the run and say what the lead reads in
    * place of the raw reply, or keep it going (`recovery`). Null when the
-   * thread is no delegated run. */
-  settle(threadId: string, outcome: WorkerOutcome): Settled | null;
+   * thread is no delegated run. `checked`: what Hattera found on the
+   * committed head of a worker that gave no submit_result (C12); used only
+   * for that run, when it submitted nothing. */
+  settle(threadId: string, outcome: WorkerOutcome, checked?: UnstructuredCheck): Settled | null;
   /** A handoff ended without its turn running (dropped, expired, refused). */
   handoffEnded(handoffId: string, status: string, why: string | undefined): Run | null;
   /** The router's next candidate for a run settle sent to reroute, or the
@@ -921,7 +955,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       const run = owning(threadId);
       if (run && (run.status === "running" || run.status === "queued")) errors.set(run.id, { message: error.message, setup: error.setup });
     },
-    settle(threadId, outcome) {
+    settle(threadId, outcome, checked) {
       const run = owning(threadId);
       if (!run || (run.status !== "running" && run.status !== "queued")) return null;
       let keep = false;
@@ -962,7 +996,19 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
           if (failureClass === "unknown_model") recovery?.markUnavailable(keyOf(run), `the engine did not know ${run.requested.model} (run ${run.id})`);
           return { ok: false, reply: "", failure, recovery: { kind: "reroute", runId: run.id } };
         }
-        const result = submittedOf(run) ?? unstructuredResult(outcome.reply);
+        const submitted = submittedOf(run);
+        if (!submitted && checked?.runId === run.id) {
+          const base = { ...unstructuredResult(outcome.reply), ...(checked.workspace ? { workspace: checked.workspace } : {}), ...(checked.checks.length ? { checks: checked.checks } : {}) };
+          // A test failed on the committed head: what a refused "done" is
+          // for a worker that cannot call submit_result.
+          if (checked.kind === "refused") return { ok: false, reply: "", failure: failWith(run, CHECKS_FAILED_CLASS, checked.failure, "worker", base) };
+          if (checked.raise) runs.raiseRisk(run.id, checked.raise);
+          const result: DelegatedResult = { ...base, workspace: checked.workspace, status: DONE_UNVERIFIED, ...(checked.noChecks ? { noChecks: true as const } : {}) };
+          const finished = runs.transition(run.id, "succeeded", { result });
+          return { ok: true, reply: leadReport(finished, { result }, figuresOf(run)), failure: outcome.failure,
+            ...(requests.get(run.id)?.wake === "each" ? { wakeEach: true as const } : {}) };
+        }
+        const result = submitted ?? unstructuredResult(outcome.reply);
         const workerClass = result.status === "failed" || result.status === "too_big" || result.status === "blocked" ? WORKER_FAILURE_CLASSES[result.status] : null;
         if (workerClass) {
           const failed = runs.transition(run.id, "failed", { failureClass: workerClass, reason: `the worker reported ${result.status}`, result });

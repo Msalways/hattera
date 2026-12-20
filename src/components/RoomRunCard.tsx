@@ -18,6 +18,7 @@ const STATUS_KEYS: Record<NonNullable<RoomRunCardData["outcome"]> | RoomRunCardD
   too_big: "room.runCard.status.too_big",
   failed: "room.runCard.status.failed",
   unstructured: "room.runCard.status.unstructured",
+  done_unverified: "room.runCard.status.done_unverified",
   succeeded: "room.runCard.status.succeeded",
   cancelled: "room.runCard.status.cancelled",
   interrupted: "room.runCard.status.interrupted",
@@ -42,7 +43,7 @@ export function RoomRunCard({ message }: { message: Message }) {
   if (!card) return null;
   const worker = state.bots.find((bot) => bot.id === (ref?.botId ?? message.from?.botId));
   const name = worker?.name ?? message.from?.name ?? "";
-  const good = card.runStatus === "succeeded" && (card.outcome === "done" || card.outcome === "partial" || card.outcome === "unstructured");
+  const good = card.runStatus === "succeeded" && (card.outcome === "done" || card.outcome === "partial" || card.outcome === "unstructured" || card.outcome === "done_unverified");
   return (
     <section data-run-card={card.runId} aria-label={t("room.runCard.aria", { name })}
       className="max-w-[640px] overflow-hidden rounded-xl border border-hairline/40 bg-panel text-sm">

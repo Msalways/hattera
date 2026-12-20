@@ -8,7 +8,9 @@
 // Entries go in the lead's order, and the first one that does not merge
 // stops the rest (they are "not tried"):
 // - The run must be one the lead asked for, a finished delegation whose
-//   result is done, in a slice workspace of the same project and component.
+//   result is done (or done_unverified: a worker with no submit_result whose
+//   commits passed Hattera's checks, C12), in a slice workspace of the same
+//   project and component.
 // - The verified SHA rule: the slice is committed (nothing uncommitted) and
 //   its head is the head its result was stamped with (P2-20); a slice that
 //   moved after its result is refused, never merged as it is now.
@@ -133,7 +135,7 @@ function runRefusal(run: Run | null, runId: string, mine: ReadonlySet<string>): 
   if (run.kind !== "delegation") return `run ${runId} is a ${run.kind} run, not a delegated slice`;
   if (run.status !== "succeeded") return `run ${runId} is ${run.status}; only a finished run whose result is done is merged`;
   const result = run.result as DelegatedResult | null | undefined;
-  if (result?.status !== "done") return `run ${runId}'s result is ${result?.status ?? "missing"}, not done`;
+  if (result?.status !== "done" && result?.status !== "done_unverified") return `run ${runId}'s result is ${result?.status ?? "missing"}, not done`;
   if (!run.workspaceId) return `run ${runId} worked in no workspace (it was not isolated); delegate slices with a slice workspace`;
   if (!stampOf(run)) return `run ${runId}'s result carries no workspace head to verify`;
   return null;

@@ -490,10 +490,11 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       try {
         const stamped = await workspaceStamp(spine, run.workspaceId);
         result = { ...result, workspace: stamped.stamp };
-        // A writing run's done change that touches a declared risk area
-        // above the run's risk raises it, recorded with the result (slice
-        // 2). What a raise at done then asks for is the review chain's.
-        if (result.status === "done" && writes) raise = doneRaise(run.risk.level, componentAreas(spine, run.workspaceId), stamped.paths);
+        // A writing run's done or partial change that touches a declared
+        // risk area above the run's risk raises it, recorded with the
+        // result (slice 2), before the review chain decides: a lasting
+        // partial is reviewed too (C10).
+        if ((result.status === "done" || result.status === "partial") && writes) raise = doneRaise(run.risk.level, componentAreas(spine, run.workspaceId), stamped.paths);
       } catch (error) {
         return reply(error instanceof WorkspaceError ? error.status : 500, { error: `the workspace could not be read, so the result is not taken yet: ${error instanceof Error ? error.message : String(error)}` });
       }

@@ -71,8 +71,12 @@ const resultOf = (run: Run) => (run.result ?? null) as DelegatedResult | null;
  * review chain still goes reads "in review", not done (0082). */
 const reviewText = (run: Run) => (run.reviewState === "none" ? "" : run.reviewState === "pending" ? " · in review" : ` · review ${run.reviewState}`);
 
+/** A result Hattera took without the worker's word (C12): the lead sees
+ * it was checked by Hattera, not reported done. */
+const unverifiedText = (run: Run) => (resultOf(run)?.status === "done_unverified" ? " · done_unverified (no submit_result; Hattera checked its commits)" : "");
+
 function conciseLine(run: Run): string {
-  return `- ${run.id} · ${statusDetail(run)}${reviewText(run)} · ${who(run)} · risk ${run.risk.level} (${run.risk.source})`;
+  return `- ${run.id} · ${statusDetail(run)}${unverifiedText(run)}${reviewText(run)} · ${who(run)} · risk ${run.risk.level} (${run.risk.source})`;
 }
 
 function detailedBlock(run: Run, segments: readonly Segment[] | null, chain: readonly string[] = []): string {

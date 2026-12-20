@@ -1069,8 +1069,10 @@ export interface RoomRunCard {
   /** How the run ended. */
   runStatus: "succeeded" | "failed" | "cancelled" | "interrupted";
   /** What the worker reported with submit_result; `unstructured` when it
-   * ended without one; null when it never reported (an engine failure). */
-  outcome: "done" | "partial" | "blocked" | "too_big" | "failed" | "unstructured" | null;
+   * ended without one; `done_unverified` when it ended without one but
+   * left commits that passed Hattera's checks (C12); null when it never
+   * reported (an engine failure). */
+  outcome: "done" | "partial" | "blocked" | "too_big" | "failed" | "unstructured" | "done_unverified" | null;
   /** The failure class of a failed run, else null. */
   failureClass: string | null;
   /** At most 1,500 characters (the submit_result limit). */

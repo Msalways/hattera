@@ -10,7 +10,8 @@ import { openHdb, type Hdb } from "../hdb/open.ts";
 import { createKnowledgeStore, type KnowledgeStore } from "../knowledge/store.ts";
 import type { PlanUsageReport } from "../plan-usage.ts";
 import { actualModelOf, type ActualModel, type SessionStartedModel } from "./actual-model.ts";
-import { createDelegations, type Delegations, type EngineSignedOut, type Settled, type WorkerOutcome } from "./delegate.ts";
+import { createDelegations, type Delegations, type EngineSignedOut, type Settled, type UnstructuredCheck, type WorkerOutcome } from "./delegate.ts";
+import { checkUnstructured, unstructuredCheckDue } from "./unstructured.ts";
 import { createRoomDiscussions, type RoomDiscussions } from "./discussions.ts";
 import { createLeadTurns, LEAD_TURN_SCOPE_ID, LeadWaitError, type LeadTurn, type LeadTurns } from "./lead.ts";
 import { createTimerService, type Alarm, type TimerService } from "./timers.ts";
@@ -687,10 +688,12 @@ export function noteRunTokens(threadId: string, botId: string, input: number, ou
  * would read the raw reply as if no run were behind it. The turn has
  * already ended, so the failure reaches the lead as the run's failed result
  * instead of a throw at turn end. */
-export function settleDelegatedRun(threadId: string, outcome: WorkerOutcome, wake?: { payload: Record<string, unknown> }): (Settled & { wakeId?: string }) | null {
+/** `checked`: what checkUnstructuredRun found on the committed head of a
+ * worker that gave no submit_result (C12), applied in this transaction. */
+export function settleDelegatedRun(threadId: string, outcome: WorkerOutcome, wake?: { payload: Record<string, unknown> }, checked?: UnstructuredCheck): (Settled & { wakeId?: string }) | null {
   try {
     return guarded("must", "run-settle", `could not finish the run of thread ${threadId}`, null, (spine) => spine.runs.atomic(() => {
-      const settled = spine.delegations.settle(threadId, outcome);
+      const settled = spine.delegations.settle(threadId, outcome, checked);
       if (!settled || settled.recovery) return settled;
       const run = spine.delegations.owning(threadId);
       // A succeeded executor whose frozen policy asks for review starts its
@@ -716,6 +719,32 @@ export function settleDelegatedRun(threadId: string, outcome: WorkerOutcome, wak
     if (!(error instanceof SpineStoreError)) throw error;
     return { ok: false, reply: "", failure: `The delegated run's result could not be recorded, so it is not reported as done. ${error.message}` };
   }
+}
+
+/** Whether a worker's turn that ended well needs Hattera's own check of
+ * its committed head before it settles (C12, unstructured.ts): its run is
+ * running in a writing workspace and submitted nothing. */
+export function unstructuredCheckDueFor(threadId: string): boolean {
+  const spine = current;
+  if (!spine) return false;
+  try {
+    return unstructuredCheckDue(spine.delegations.owning(threadId), spine.workspaces);
+  } catch (error) {
+    console.error(`[routing-spine] could not read the run of thread ${threadId}: ${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
+}
+
+/** Hattera's check of the committed head of a worker that gave no
+ * submit_result (C12): what settleDelegatedRun applies, or null when the
+ * run left no commits. A workspace Hattera cannot read refuses the result
+ * (unstructured.ts); a store that cannot be read throws, and the settle
+ * that follows reports it as settle's own failure. */
+export async function checkUnstructuredRun(threadId: string): Promise<UnstructuredCheck | null> {
+  const spine = current;
+  if (!spine) return null;
+  const run = spine.delegations.owning(threadId);
+  return run ? checkUnstructured(spine, run) : null;
 }
 
 const rolesListeners = new Set<() => void>();

@@ -3875,6 +3875,7 @@
   "room.runCard.status.too_big": "Too big, needs a split",
   "room.runCard.status.failed": "Failed",
   "room.runCard.status.unstructured": "Ended without a result",
+  "room.runCard.status.done_unverified": "Done, checked by Hattera",
   "room.runCard.status.succeeded": "Finished",
   "room.runCard.status.cancelled": "Cancelled",
   "room.runCard.status.interrupted": "Interrupted",

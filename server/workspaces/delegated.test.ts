@@ -233,8 +233,14 @@ describe("delegated runs in workspaces (P2-20)", () => {
     const lead = { level: "high" as const, source: "lead" as const, reason: "auth", raisedAt: null, area: null };
     expect((await submitDone(fixture, "p2-risk-b", "notes.md", lead)).risk).toEqual(lead);
     expect((await submitDone(fixture, "p2-risk-c", "plain.ts")).risk).toEqual(DEFAULT_RISK);
-    // Only a done result: a partial one raises nothing yet.
-    expect((await submitDone(fixture, "p2-risk-d", "billing/refund.ts", undefined, "partial")).risk).toEqual(DEFAULT_RISK);
+    // Slice 3b: a partial result with workspace changes is raised the same
+    // way, before the review chain decides (a lasting partial is reviewed,
+    // C10); one that touches no area is not.
+    expect((await submitDone(fixture, "p2-risk-d", "billing/refund.ts", undefined, "partial")).risk)
+      .toEqual({ level: "high", source: "area", reason: "the change touches billing-refund.ts, in risk area billing-* (high)", raisedAt: "done", area: "billing-*" });
+    expect((await submitDone(fixture, "p2-risk-e", "plain-partial.ts", undefined, "partial")).risk).toEqual(DEFAULT_RISK);
+    // Nothing delivered: blocked raises nothing.
+    expect((await submitDone(fixture, "p2-risk-f", "billing/void.ts", undefined, "blocked")).risk).toEqual(DEFAULT_RISK);
   });
 
   it("at dispatch, a brief whose files match an area of the component the workspace names raises the run's risk; a redo keeps an area's floor", async () => {

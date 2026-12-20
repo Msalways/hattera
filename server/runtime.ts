@@ -586,7 +586,7 @@ import {
   currentRoutingSpine, delegatedRunFor, delegatedRunHandover, delegatedRunLeaseGate, workspaceAtFolder, noteDelegatedRunStarting, noteRunTokens, noteRunToolCall, noteSessionStarted, noteTurnError, settleDelegatedRun,
   spineOwnsThread, spineUsageFields, startRoutingSpine, startSpineTimers, stopRoutingSpine, endQueuedWithoutHandoff, cancelSpineRequest, cancelSpineRun, spineAfterWake, type RoutingSpine,
   endRoomRun, noteRoutingFactsChanged, onHandoffRunEnded, onRoutingFactsChanged, onRunChanged, planRoomTurn, roomRunSelection, roomRunUsageSelection, runningRunSessions, spineChoosesTurn, SpineStoreError, startRoomRun, chooseLeadTurn, turnModelFailedText, turnRouteRefusedTool,
-  chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun,
+  chooseSessionModel, releaseSessionModel, sessionModelsOf, setSessionModel, type SessionRoute, onRolesChanged, chainStepOfRun, checkUnstructuredRun, unstructuredCheckDueFor,
 } from "./routing/spine.ts";
 import { ensureReview, reconcileReviews, type ReviewStartContext } from "./routing/review-start.ts";
 import type { Timer } from "./routing/timers.ts";
@@ -597,7 +597,7 @@ import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routin
 import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
 import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
-import { holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery } from "./routing/delegate.ts";
+import { holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery, type UnstructuredCheck } from "./routing/delegate.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
 import { createEnforcementChecks, type EnforcementChecks } from "./routing/enforcement-checks.ts";
@@ -11058,10 +11058,29 @@ function finalizeDelegationWatch(
   // A delegated run (P1-08) reports its short structured result instead,
   // or the failure table keeps it going (P1-16) and the lead hears later.
   const lastText = ok ? undefined : store.activePath(threadId).findLast((m) => m.role === "bot" && m.kind === "text" && !m.from)?.text;
-  // The run's end and the wake of its requester are written together; the
-  // wake is then delivered from the outbox, once (P2-11), so a restart in
-  // between still delivers it. Without a spine run it is announced directly.
-  const settled = settleDelegatedRun(threadId, { ok, reply, failure: failureName, ...(lastText ? { lastText } : {}) }, { payload: { watch: watched } });
+  const outcome = { ok, reply, failure: failureName, ...(lastText ? { lastText } : {}) };
+  // C12: a worker that ended well without submit_result, in a writing
+  // workspace: Hattera runs the project's tests on what it committed first
+  // (unstructured.ts), and settles with what they found. The run stays
+  // running until then; a cancel in between ends it, and settle then
+  // finds nothing to settle.
+  if (ok && unstructuredCheckDueFor(threadId)) {
+    void checkUnstructuredRun(threadId)
+      .catch((error: unknown) => {
+        console.error(`delegated run of thread ${threadId}: its committed head could not be checked: ${error instanceof Error ? error.message : String(error)}`);
+        return null;
+      })
+      .then((checked) => settleDelegationWatch(threadId, watched, outcome, checked ?? undefined));
+    return true;
+  }
+  return settleDelegationWatch(threadId, watched, outcome);
+}
+
+/** The run's end and the wake of its requester are written together; the
+ * wake is then delivered from the outbox, once (P2-11), so a restart in
+ * between still delivers it. Without a spine run it is announced directly. */
+function settleDelegationWatch(threadId: string, watched: DelegationWatched, outcome: { ok: boolean; reply: string; failure: string; lastText?: string }, checked?: UnstructuredCheck): boolean {
+  const settled = settleDelegatedRun(threadId, outcome, { payload: { watch: watched } }, checked);
   if (settled?.recovery) {
     recoverDelegatedRun(threadId, watched, settled.recovery);
     return true;
@@ -11070,8 +11089,8 @@ function finalizeDelegationWatch(
     currentRoutingSpine()?.outbox.deliver(settled.wakeId);
     return true;
   }
-  if (settled) ({ ok, reply, failure: failureName } = settled);
-  return announceDelegatedTurn(threadId, watched, ok, reply, failureName);
+  const { ok, reply, failure } = settled ?? outcome;
+  return announceDelegatedTurn(threadId, watched, ok, reply, failure);
 }
 
 /** A delegated turn's end, told to whoever waits on it: the receipt, the
