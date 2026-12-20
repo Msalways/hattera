@@ -15,6 +15,7 @@ import { engineCapability } from "./capabilities.ts";
 import { requesterVendorOf } from "./lead-routing.ts";
 import { createPoolStore, type PoolStore } from "./pool.ts";
 import { candidates, catalogModelFacts, decide, UNKNOWN_HEADROOM, type RelatedRun, type RouterWorld } from "./router.ts";
+import { DOING_ASSURANCE } from "./assurance.ts";
 
 const opened: Hdb[] = [];
 afterEach(() => {
@@ -63,7 +64,7 @@ function worldOf(pool: PoolStore, engines: SelectableInstance[]): RouterWorld {
 }
 
 const role = (roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy => ({
-  roleId, defaultTier: "standard", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {},
+  roleId, defaultTier: "standard", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: ["economy", "standard", "premium"], highRiskTiers: [], diversity: [], required: {},
   bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...overrides,
 });
 

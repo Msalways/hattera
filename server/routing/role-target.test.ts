@@ -6,9 +6,10 @@ import { describe, expect, it } from "vitest";
 import type { RolePolicy } from "../../shared/routing.ts";
 import { pickRoleBot, runsTodayOf } from "./role-target.ts";
 import type { Run } from "./runs.ts";
+import { DOING_ASSURANCE } from "./assurance.ts";
 
 const role = (bots: string[]): RolePolicy => ({
-  roleId: "builder", defaultTier: "standard", writerClass: "writer", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: ["standard"], highRiskTiers: [], diversity: [], required: {}, bots,
+  roleId: "builder", defaultTier: "standard", writerClass: "writer", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: ["standard"], highRiskTiers: [], diversity: [], required: {}, bots,
   botsSource: bots.length ? "owner" : "none", source: "seed", updatedAt: 1,
 });
 

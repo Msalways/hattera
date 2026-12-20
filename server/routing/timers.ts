@@ -24,8 +24,9 @@ import { ulid } from "../hdb/ulid.ts";
 import { inTransaction } from "./transaction.ts";
 
 // workspace_janitor and evidence_prune: lane W (P2-21, P2-22), added to the
-// table's CHECK by migration 0070.
-export const TIMER_KINDS = ["run_resume", "lead_switch_back", "lease_expiry", "capacity_recheck", "outbox_retry", "backup", "workspace_janitor", "evidence_prune"] as const;
+// table's CHECK by migration 0070. review_recheck: a review chain that waits
+// tries to start its review again (review-chain.ts, 0082).
+export const TIMER_KINDS = ["run_resume", "lead_switch_back", "lease_expiry", "capacity_recheck", "outbox_retry", "backup", "workspace_janitor", "evidence_prune", "review_recheck"] as const;
 export type TimerKind = (typeof TIMER_KINDS)[number];
 export type TimerState = "pending" | "fired" | "cancelled";
 

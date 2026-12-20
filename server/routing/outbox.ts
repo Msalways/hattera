@@ -15,7 +15,9 @@ import type { DatabaseSync } from "node:sqlite";
 import { ulid } from "../hdb/ulid.ts";
 import type { TimerService } from "./timers.ts";
 
-export type OutboxKind = "wake_requester" | "notify_owner" | "post_thread";
+/** `start_review` (0082): a review chain's next review is due; its handler
+ * routes and queues the review run (review-chain.ts). */
+export type OutboxKind = "wake_requester" | "notify_owner" | "post_thread" | "start_review";
 
 export interface OutboxRow {
   id: string;

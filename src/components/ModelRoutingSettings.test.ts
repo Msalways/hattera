@@ -10,7 +10,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { serveFakeApi } from "@/testing/fake-api";
-import type { PoolEntry, PoolResponse, RolePolicy, RolesResponse, RoutingReportResponse, RunView, RunsResponse, SpineHealthResponse } from "../../shared/routing";
+import { DOING_ASSURANCE, type PoolEntry, type PoolResponse, type RolePolicy, type RolesResponse, type RoutingReportResponse, type RunView, type RunsResponse, type SpineHealthResponse } from "../../shared/routing";
 import * as stubbedStore from "@/state/store";
 import { createServerCache, ServerCacheContext } from "@/state/server-cache";
 /** Each render gets its own server cache, as each app window does. */
@@ -51,7 +51,7 @@ const entry = (overrides: Partial<PoolEntry> & Pick<PoolEntry, "instanceId" | "m
   addedAt: 1, addedReason: "seed", updatedAt: 1, available: true, unavailableReason: null, auth: null, admittedByRule: null, priceChange: null, modelChange: null, ...overrides,
 });
 const role = (overrides: Partial<RolePolicy> & Pick<RolePolicy, "roleId" | "defaultTier">): RolePolicy => ({
-  writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: [overrides.defaultTier], highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...overrides,
+  writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: [overrides.defaultTier], highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none", source: "seed", updatedAt: 1, ...overrides,
 });
 const runView = (overrides: Partial<RunView> & Pick<RunView, "id">): RunView => ({
   rootRunId: overrides.id, parentRunId: null, previousRunId: null, kind: "delegation", botId: "bot-a", roleId: "builder",

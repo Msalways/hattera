@@ -14,6 +14,7 @@ import type { EngineCapability, ModelAuth, ModelPrice, PoolEntry, PoolKey, RoleP
 import { UNKNOWN_AUTH, UNKNOWN_PRICE } from "../../shared/routing.ts";
 import { createRouteDecisionStore } from "./route-decisions.ts";
 import { candidates, catalogModelFacts, decide, decideAll, UNKNOWN_HEADROOM, type DecideRequest, type Headroom, type ModelFacts, type QuotaHeadroom, type RouterWorld } from "./router.ts";
+import { DOING_ASSURANCE } from "./assurance.ts";
 
 const NOW = 1_800_000_000_000;
 const TIERS = ["economy", "standard", "premium"];
@@ -35,7 +36,7 @@ function capability(instanceId: string, overrides: Partial<EngineCapability> = {
 
 function role(roleId: string, overrides: Partial<RolePolicy> = {}): RolePolicy {
   return {
-    roleId, defaultTier: "standard", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none",
+    roleId, defaultTier: "standard", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, bots: [], botsSource: "none",
     source: "seed", updatedAt: 1, ...overrides,
   };
 }

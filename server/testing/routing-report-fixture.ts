@@ -19,6 +19,7 @@ import { createRunStore, type Run, type SelectionSource } from "../routing/runs.
 import { createRoomThreads } from "../routing/room-threads.ts";
 import type { ReportRoomTurns, RoomThreadKind, RoutingReportResponse } from "../../shared/routing.ts";
 import { emptyDurability } from "./durability-report-fixture.ts";
+import { DOING_ASSURANCE } from "../routing/assurance.ts";
 
 export const TIERS = ["low", "mid", "top"];
 const POOL = {
@@ -211,7 +212,7 @@ export function buildReportFixture(dataDir: string): ReportFixture {
           requestedBy: { kind: "lead", botId: LEAD_BOT },
           profile: {},
           constraints: {},
-          policy: { roleId: spec.role, defaultTier: "mid", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, source: "seed", updatedAt: 1 },
+          policy: { roleId: spec.role, defaultTier: "mid", writerClass: "none", version: 1, mayDelegate: false, outputSchema: "submit_result", assurance: DOING_ASSURANCE, allowedTiers: TIERS, highRiskTiers: [], diversity: [], required: {}, source: "seed", updatedAt: 1 },
           poolVersion: 1,
           quotaSnapshotAt: null,
           candidates: spec.decision.override ? [candidate(spec.decision.top, 1), candidate(spec.key, 2)] : [candidate(spec.key, 1)],
