@@ -6,6 +6,9 @@
 //   GET    /api/projects/detect?folder=                     the repository a
 //          folder is in and whether it is registered, so Settings can offer
 //          to register a bot's or a chat's folder
+//   POST   /api/projects/check-proposals/:proposalId/approve   add a
+//          teammate's proposed check commands to the component
+//   POST   /api/projects/check-proposals/:proposalId/dismiss   close it
 // Every call is the owner's: the session must hold the admin scope (the
 // answers carry this machine's folder paths), and a request carrying a bot's
 // turn capability is refused whatever scope its loopback origin gives it.
@@ -18,8 +21,9 @@ import { z } from "zod";
 import { validateBotCwd } from "../bot-cwd.ts";
 import { componentContaining } from "../workspaces/chat-worktree.ts";
 import { detectRepository } from "../workspaces/git.ts";
-import { createProjectStore, ProjectError, type ProjectStore } from "../workspaces/projects.ts";
-import { COMMAND_TIMEOUT_MS, PROJECT_COMMAND_KINDS, type ComponentPatch, type NewProject, type ProjectFolderDetection, type ProjectsResponse } from "../../shared/projects.ts";
+import { createCheckProposals } from "../workspaces/check-proposals.ts";
+import { createProjectStore, ProjectError, projectCommandSchema as command, type ProjectStore } from "../workspaces/projects.ts";
+import type { ComponentPatch, NewProject, ProjectFolderDetection, ProjectsResponse } from "../../shared/projects.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface ProjectRoutesDeps {
@@ -30,6 +34,8 @@ export interface ProjectRoutesDeps {
   /** Where this machine's workspaces live (server/workspaces/root.ts),
    * while the routing spine runs. */
   workspaceRoot(): string | null;
+  /** A check proposal was approved or dismissed: its Needs you notice goes. */
+  proposalsChanged?(): void;
 }
 
 const SPINE_OFF = "Projects live in hattera.db, which opens with the routing spine. Turn on features.routingSpine in config.json and restart Hattera to use them.";
@@ -38,17 +44,12 @@ const ROOT = "/api/projects";
 const DETECT = "/api/projects/detect";
 const ONE = /^\/api\/projects\/([0-9A-Z]{26})$/;
 const COMPONENT = /^\/api\/projects\/([0-9A-Z]{26})\/components\/([a-z][a-z0-9_-]{0,39})$/;
+const PROPOSAL = /^\/api\/projects\/check-proposals\/([0-9A-Z]{26})\/(approve|dismiss)$/;
 
 const componentId = z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/, "lower-case letters, digits, - and _, starting with a letter");
 // A branch name as git takes it, without a leading dash (never an option).
 const branch = z.string().trim().min(1).max(200).regex(/^(?!-)(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9._/-]+(?<![./])$/, "a branch name");
 const gitDirName = z.string().regex(/^\.[A-Za-z0-9._-]+$/, "a folder name starting with a dot, such as .git or .pgit").refine((name) => name !== "..", "not ..");
-const command = z.strictObject({
-  kind: z.enum(PROJECT_COMMAND_KINDS),
-  cmd: z.array(z.string().min(1).max(500)).min(1).max(50),
-  cwdRel: z.string().max(500).default(""),
-  timeoutMs: z.number().int().min(COMMAND_TIMEOUT_MS.min).max(COMMAND_TIMEOUT_MS.max).optional(),
-});
 const identity = z.strictObject({ name: z.string().trim().min(1).max(200), email: z.string().trim().min(3).max(320).regex(/^[^\s@]+@[^\s@]+$/, "an email address") });
 const newProject = z.strictObject({
   name: z.string().trim().min(1).max(120),
@@ -77,13 +78,15 @@ export function createProjectRoutes(deps: ProjectRoutesDeps): RouteHandler {
   return async ({ req, res, url, path, method, auth, json, readBody }) => {
     const one = ONE.exec(path);
     const component = COMPONENT.exec(path);
-    if (path !== ROOT && path !== DETECT && !one && !component) return PASS;
+    const proposal = PROPOSAL.exec(path);
+    if (path !== ROOT && path !== DETECT && !one && !component && !proposal) return PASS;
     res.setHeader("cache-control", "no-store");
     if (deps.fromBot(req) || !auth.scopes.includes("admin")) return json(res, 403, { error: OWNER_ONLY });
     const hdb = deps.hdb();
     if (!hdb) return json(res, 409, { error: SPINE_OFF });
     const store: ProjectStore = createProjectStore(hdb);
-    const list = (): ProjectsResponse => ({ projects: store.list(), workspaceRoot: deps.workspaceRoot() });
+    const proposals = createCheckProposals({ db: hdb.db, projects: store });
+    const list = (): ProjectsResponse => ({ projects: store.list(), workspaceRoot: deps.workspaceRoot(), proposals: proposals.pending() });
     try {
       if (path === ROOT && method === "GET") return json(res, 200, list());
       if (path === DETECT && method === "GET") {
@@ -113,6 +116,12 @@ export function createProjectRoutes(deps: ProjectRoutesDeps): RouteHandler {
         const parsed = componentPatch.safeParse(await readBody(req, 64 * 1024).catch(() => undefined));
         if (!parsed.success) return json(res, 400, { error: `Send { path?, gitDirName?, defaultBranch?, integrationBranch?, commands?, commitIdentity? } (${issues(parsed.error)})` });
         await store.editComponent(component[1]!, component[2]!, parsed.data as ComponentPatch);
+        return json(res, 200, list());
+      }
+      if (proposal && method === "POST") {
+        if (proposal[2] === "approve") await proposals.approve(proposal[1]!);
+        else proposals.dismiss(proposal[1]!);
+        deps.proposalsChanged?.();
         return json(res, 200, list());
       }
       return json(res, 405, { error: `${method} is not supported on ${path}` });

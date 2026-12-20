@@ -6,7 +6,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-import type { ProjectView } from "../../shared/projects";
+import type { CheckProposalView, ProjectView } from "../../shared/projects";
 import { commandsWithTimeLimit, draftToProject, parseTimeLimit, ProjectRow, WorkspaceRootLine } from "./ProjectsSettings";
 
 const draft = { name: " hattera ", path: " /work/hattera ", gitDirName: ".pgit", defaultBranch: "main", integrationBranch: "", commitName: "", commitEmail: "" };
@@ -59,5 +59,29 @@ describe("run_checks time limits in Settings (P2-22)", () => {
   it("names the workspace root when the server gives one", () => {
     expect(renderToStaticMarkup(createElement(WorkspaceRootLine, { root: "/data/wt" }))).toContain("/data/wt");
     expect(renderToStaticMarkup(createElement(WorkspaceRootLine, { root: null }))).toBe("");
+  });
+});
+
+describe("check commands a teammate proposed", () => {
+  const bare: ProjectView = { ...project, components: [{ ...project.components[0]!, commands: [] }] };
+  const proposal: CheckProposalView = {
+    id: "01J00000000000000000000001", projectId: project.id, componentId: "app", runId: "run-1", botId: "bot-1",
+    commands: [{ kind: "test", cmd: ["pnpm", "test"], cwdRel: "", why: "The unit tests pass." }], createdAt: 1, status: "pending", decidedAt: null,
+  };
+
+  it("shows a component with no commands as merged unchecked, and its proposals with who proposed them and Approve and Dismiss", () => {
+    const html = renderToStaticMarkup(createElement(ProjectRow, { project: bare, busy: false, onRemove: vi.fn(), onCommands: vi.fn(), proposals: [proposal], botName: () => "Builder" }));
+    expect(html).toContain("No check commands: Hattera merges this project&#x27;s work without checking it.");
+    expect(html).toContain("Nothing runs until you approve them.");
+    expect(html).toContain("From Builder:");
+    expect(html).toContain("test: pnpm test");
+    expect(html).toContain("The unit tests pass.");
+    expect(html).toContain(">Approve</button>");
+    expect(html).toContain(">Dismiss</button>");
+  });
+
+  it("shows no proposal under another component", () => {
+    const html = renderToStaticMarkup(createElement(ProjectRow, { project: bare, busy: false, onRemove: vi.fn(), onCommands: vi.fn(), proposals: [{ ...proposal, componentId: "web" }] }));
+    expect(html).not.toContain("Approve");
   });
 });

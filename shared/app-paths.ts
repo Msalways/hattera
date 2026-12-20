@@ -42,4 +42,7 @@ export const settingsSpot = {
   poolSetup: "routing-pool-setup",
   /** Workspace cleanup, under Model routing (P2-21). */
   workspaces: "routing-workspaces",
+  /** Projects, under Model routing: a component's check commands and the
+   * commands teammates proposed for it. */
+  projects: "routing-projects",
 } as const;

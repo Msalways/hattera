@@ -48,11 +48,29 @@ export interface ProjectView {
   components: ProjectComponentView[];
 }
 
+/** Check commands a delegated teammate proposed for a component
+ * (propose_checks): stored only, never run, until the owner approves them. */
+export interface CheckProposalView {
+  id: string;
+  projectId: string;
+  componentId: string;
+  /** The delegated run that proposed them, and its bot. */
+  runId: string;
+  botId: string;
+  /** Each as the component would hold it, with why it checks the work. */
+  commands: Array<ProjectCommand & { why: string }>;
+  createdAt: number;
+  status: "pending" | "approved" | "dismissed";
+  decidedAt: number | null;
+}
+
 /** GET /api/projects */
 export interface ProjectsResponse {
   projects: ProjectView[];
   /** Where this machine's workspaces (worktrees) live; null when unknown. */
   workspaceRoot: string | null;
+  /** Check proposals waiting for the owner, oldest first. */
+  proposals: CheckProposalView[];
 }
 
 export interface NewComponent {

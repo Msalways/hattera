@@ -100,6 +100,25 @@ describe("delegate", () => {
   });
 });
 
+describe("propose_checks", () => {
+  it("sends the project and each command's kind, argv and why to the internal route, and nothing else", async () => {
+    const calls: Array<{ path: string; body: unknown }> = [];
+    const result = await callTool("propose_checks", {
+      project: "hattera", commands: [{ kind: "test", argv: ["pnpm", "test"], why: "Tests pass.", cwd: "/" }],
+    }, context({
+      client: {
+        api: async () => ({}),
+        apiResponse: async (path, init) => {
+          calls.push({ path, body: JSON.parse(String(init?.body)) });
+          return { ok: true, status: 201, body: { proposalId: "p1", commands: 1 } };
+        },
+      },
+    }));
+    expect(calls).toEqual([{ path: "/api/internal/propose-checks", body: { project: "hattera", commands: [{ kind: "test", argv: ["pnpm", "test"], why: "Tests pass." }] } }]);
+    expect(result.text).toContain("Nothing runs until the owner approves them");
+  });
+});
+
 describe("add_mcp_server", () => {
   it("posts the arguments and tells the model the server was saved off", async () => {
     const calls: Array<{ path: string; body: unknown }> = [];

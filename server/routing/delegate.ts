@@ -388,8 +388,9 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
 
 /** The worker's first message: the brief, the run's knowledge section when
  * it has one (knowledge K-12, frozen with this message), and how to report
- * back when the worker's engine can mount the tool. */
-export function briefText(request: DelegateRequest, runId: string, canSubmit: boolean, knowledge = ""): string {
+ * back when the worker's engine can mount the tool. `noChecks`: the run
+ * works in a project workspace whose component has no check commands. */
+export function briefText(request: DelegateRequest, runId: string, canSubmit: boolean, knowledge = "", noChecks = false): string {
   const { brief } = request;
   return [
     `[Delegated run ${runId}: ${request.title}]`,
@@ -403,6 +404,12 @@ export function briefText(request: DelegateRequest, runId: string, canSubmit: bo
     // slice refused. A review checkout is read-only: nothing to commit.
     ...(request.workspace && !("purpose" in request.workspace && request.workspace.purpose === "review")
       ? [`You work in your own worktree, on its own branch: commit every change there before you ${canSubmit ? "call submit_result" : "finish"}, since Hattera merges committed work only. Never commit to or switch to the default branch; merging is Hattera's.`]
+      : []),
+    // integrate merges into such a component unchecked; the worker that
+    // ran a check is the one who knows the command (propose_checks needs
+    // the agents tools, as submit_result does).
+    ...(noChecks && canSubmit
+      ? ["This project has no check commands; if you ran a command that checks your work and it passed, propose it with propose_checks for the owner to approve."]
       : []),
     ...(knowledge ? ["", knowledge] : []),
     "",
@@ -605,7 +612,8 @@ export interface Delegations {
   /** The rerouted run's thread exists: end the failed run, open the new one
    * in that thread, record the decision and one `recovery` ModelChange of
    * scope run. Returns the new run and its worker's first message. */
-  commitReroute(plan: ReroutePlan, threadId: string, canSubmit: boolean): { run: Run; message: string };
+  /** `noChecks` as in briefText: the run's component has no check commands. */
+  commitReroute(plan: ReroutePlan, threadId: string, canSubmit: boolean, noChecks?: boolean): { run: Run; message: string };
   /** A waiting run's account has reset: the line its worker reads. */
   resumeText(runId: string): string;
   /** A recovery could not be carried out: the run fails with its class and
@@ -870,7 +878,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         },
       };
     },
-    commitReroute(plan, threadId, canSubmit) {
+    commitReroute(plan, threadId, canSubmit, noChecks = false) {
       const run = runs.get(plan.runId);
       const failed = pending.get(plan.runId);
       if (!run || !failed) throw new Error(`Run ${plan.runId} has no recovery in progress.`);
@@ -890,7 +898,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
       const from = { ...was, ...(effort !== undefined && isEffortLevel(effort) ? { effort } : {}) };
       recovery?.modelChanges.append([{ scope: "run", scopeId: run.rootRunId, from, to: plan.selection, source: "recovery", actor: "failure-table", reason, runId: next.id }]);
       if (request) requests.set(next.id, request);
-      const brief = request ? briefText(request, next.id, canSubmit) : `[Delegated run ${next.id}: ${plan.title}] Carry on with the work of run ${run.id}; its thread holds the brief.`;
+      const brief = request ? briefText(request, next.id, canSubmit, "", noChecks) : `[Delegated run ${next.id}: ${plan.title}] Carry on with the work of run ${run.id}; its thread holds the brief.`;
       const message = failed.progress ? `${brief}\n\n${continuationNote(run, failed.failureClass, failed.lastText)}` : brief;
       forget(run.id);
       return { run: next, message };

@@ -541,6 +541,35 @@ const toolDefinitions = (externalRuntime: boolean) => [
     },
   },
   {
+    name: "propose_checks",
+    description:
+      "Propose check commands for the project you work in, when it has none: commands you ran that check your work (build, test, lint, typecheck) and that passed. The owner approves or dismisses them; nothing runs now. Each command is an argument list, never a shell string, run from the component's root.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        project: { type: "string", description: "The project's id or name." },
+        component: { type: "string", description: "The component, when the project has more than one." },
+        commands: {
+          type: "array",
+          minItems: 1,
+          maxItems: 10,
+          items: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              kind: { type: "string", enum: ["build", "test", "lint", "typecheck", "check"] },
+              argv: { type: "array", items: { type: "string" }, description: "The program and its arguments, one item each, such as [\"pnpm\", \"test\"]." },
+              why: { type: "string", description: "One line on what it checks." },
+            },
+            required: ["kind", "argv", "why"],
+          },
+        },
+      },
+      required: ["project", "commands"],
+    },
+  },
+  {
     name: "run_checks",
     description:
       "Run the project's own build, test, lint, typecheck or check commands in a workspace, at its current commit, with a time limit. You cannot give a command: the commands are the project's, set by the owner. Returns per command: passed or failed with the exit code, duration, failures with their first lines, the last lines, and an evidence id (the full output is kept as evidence). In a delegated run it checks your run's own workspace; a lead names the workspace of one of its runs. Before you submit done in a workspace, Hattera runs the tests itself and refuses done while they fail.",
@@ -1207,12 +1236,13 @@ export function availableTools(profile: CatalogProfile) {
 }
 
 // The routing spine's tools (P1-08, P1-14, P2-11): `delegate`, `route_preview`, `list_runs`, `get_run` and `integrate` (C8) only while the
-// spine is on, and `submit_result` only to a delegated run's worker, which gets nothing else but `run_checks` (P2-22).
+// spine is on, and `submit_result` and `propose_checks` only to a delegated run's worker, which gets nothing else but `run_checks` (P2-22).
 /** Tools that read or start spine runs: only while the spine is on. */
 const SPINE_TOOLS: ReadonlySet<string> = new Set(["delegate", "route_preview", "list_runs", "get_run", "run_checks", "integrate"]);
-const SUBMIT_RESULT_TOOL = "submit_result";
+/** Shown to a delegated run's worker only. */
+const WORKER_ONLY_TOOLS: ReadonlySet<string> = new Set(["submit_result", "propose_checks"]);
 /** A delegated run's worker's whole set. */
-const DELEGATED_RUN_TOOLS: ReadonlySet<string> = new Set([SUBMIT_RESULT_TOOL, "run_checks"]);
+const DELEGATED_RUN_TOOLS: ReadonlySet<string> = new Set([...WORKER_ONLY_TOOLS, "run_checks"]);
 
 // 1b-04: the lead's ask in a task thread routes each asked bot. Only a bot
 // shown the room thread tools (bound to the lead role, task threads on) is
@@ -1240,7 +1270,7 @@ function catalogTools(profile: CatalogProfile) {
     : v1;
   const ALL_TOOLS = [...(profile.taskThreads ? definitions.map(withLeadAsk) : definitions), ...roomThreadTools(profile)];
   if (profile.delegatedRun && !profile.externalRuntime) return ALL_TOOLS.filter((tool) => DELEGATED_RUN_TOOLS.has(tool.name));
-  const TOOLS = ALL_TOOLS.filter((tool) => tool.name !== SUBMIT_RESULT_TOOL && (!SPINE_TOOLS.has(tool.name) || profile.routingSpine === true));
+  const TOOLS = ALL_TOOLS.filter((tool) => !WORKER_ONLY_TOOLS.has(tool.name) && (!SPINE_TOOLS.has(tool.name) || profile.routingSpine === true));
   const BOT_SCOPED_TOOLS = TOOLS.filter((tool) =>
     (profile.botId === WATCHER_OPTIONS_CARD_BOT_ID || !WATCHER_TOOL_NAMES.has(tool.name)) &&
     (profile.memoryEnabled !== false || (tool.name !== "memory_update" && tool.name !== "memory_log")));

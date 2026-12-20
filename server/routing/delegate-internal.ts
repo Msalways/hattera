@@ -6,6 +6,7 @@
 //   POST /api/internal/runs/get                   get_run        (P2-11) one of them, in detail
 //   POST /api/internal/run-checks                 run_checks     (P2-22) the project's own commands in a workspace
 //   POST /api/internal/integrate                  integrate      (C8) Hattera merges finished slices into an integration workspace
+//   POST /api/internal/propose-checks             propose_checks a delegated run's worker proposes check commands for the owner
 //
 // delegate: a handoff into a fresh thread on a teammate, frozen on a model
 // the lead chose from the pool, recorded as a run. The checks are routing's
@@ -30,6 +31,9 @@ import { checksText, doneRefusal, parseRunChecks, passed } from "../workspaces/c
 import { WorkspaceError, type Workspace } from "../workspaces/workspaces.ts";
 import { resolveWorkspace, runProject, type WorkspaceStamp } from "../workspaces/delegated.ts";
 import { integrate, integrateText, parseIntegrate } from "../workspaces/integrate.ts";
+import { createCheckProposals, parseProposeChecks } from "../workspaces/check-proposals.ts";
+import { outboxNotices, type NoticeOwner } from "../workspaces/notices.ts";
+import { ProjectError } from "../workspaces/projects.ts";
 import type { DelegatedResult } from "./delegate.ts";
 import { checkDelegateSource, startLine } from "./room-thread-runs.ts";
 import type { QueueEntry, QueueTarget } from "./queue.ts";
@@ -46,8 +50,30 @@ export const DELEGATED_RESULT_PATH = "/api/internal/delegated-run/result";
 export const RUN_CHECKS_PATH = "/api/internal/run-checks";
 /** integrate (C8): a lead's call only. */
 export const INTEGRATE_PATH = "/api/internal/integrate";
+/** propose_checks: a delegated run's worker's call only. */
+export const PROPOSE_CHECKS_PATH = "/api/internal/propose-checks";
 /** The routes a delegated run's worker may call. */
-export const DELEGATED_RUN_PATHS: ReadonlySet<string> = new Set([DELEGATED_RESULT_PATH, RUN_CHECKS_PATH]);
+export const DELEGATED_RUN_PATHS: ReadonlySet<string> = new Set([DELEGATED_RESULT_PATH, RUN_CHECKS_PATH, PROPOSE_CHECKS_PATH]);
+
+/** The owner's workspace notices, each delivered as it is written: Needs
+ * you shows a delivered notice, and the same key twice is one notice. */
+function deliveredNotices(spine: RoutingSpine): NoticeOwner {
+  const notify = outboxNotices(spine.outbox);
+  return (key, notice) => {
+    const id = notify(key, notice);
+    spine.outbox.deliver(id);
+    return id;
+  };
+}
+
+/** Whether the run works in a project workspace whose component has no
+ * check commands: its brief then says it may propose some. */
+export function lacksChecks(spine: RoutingSpine, workspaceId: string | null | undefined): boolean {
+  const workspace = workspaceId ? spine.workspaces.get(workspaceId) : null;
+  if (!workspace) return false;
+  const component = spine.projects.get(workspace.projectId)?.components.find((found) => found.componentId === workspace.componentId);
+  return component !== undefined && component.commands.length === 0;
+}
 
 /** The calling turn's capability, as far as these routes read it. The object
  * is the turn's own and goes back to deps.openHandoff unchanged. */
@@ -345,7 +371,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);
       },
       message: () => briefText(request, runId, canSubmit,
-        deps.knowledgeEnvelope?.({ runId, botId: worker.id, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId }) ?? ""),
+        deps.knowledgeEnvelope?.({ runId, botId: worker.id, roleId: runRole, audience, request, fromBotId: from.id, fromThreadId }) ?? "", lacksChecks(spine, workspace?.id)),
       ...(roomThreadId ? { roomThreadStart: () => startLine(worker.name, runId) } : {}),
       onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
     });
@@ -405,7 +431,8 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
         if (run.workspaceId) deps.pinWorkingFolder?.(target.id, task.threadId, spine.gitKind.pathOf(run.workspaceId));
       },
       message: () => briefText(request, run.id, canSubmit,
-        deps.knowledgeEnvelope?.({ runId: run.id, botId: target.id, roleId: run.roleId ?? undefined, audience: spine.runs.audience(run.id) ?? [], request, fromBotId: lead.id, fromThreadId: leadThreadId }) ?? ""),
+        deps.knowledgeEnvelope?.({ runId: run.id, botId: target.id, roleId: run.roleId ?? undefined, audience: spine.runs.audience(run.id) ?? [], request, fromBotId: lead.id, fromThreadId: leadThreadId }) ?? "",
+        lacksChecks(spine, run.workspaceId)),
       ...(payload.roomThreadId ? { roomThreadStart: () => startLine(target.name, run.id) } : {}),
     });
     if (!opened.ok) {
@@ -495,14 +522,48 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const parsed = parseIntegrate(await readBody());
     if (!parsed.ok) return reply(400, { error: parsed.error });
     try {
-      const result = await integrate({ runs: spine.runs, workspaces: spine.workspaces, leases: spine.leases, gitKind: spine.gitKind, projects: spine.projects, checks: spine.checks },
-        parsed.value, spine.runs.askedBy(from.id, {}));
+      const result = await integrate({ runs: spine.runs, workspaces: spine.workspaces, leases: spine.leases, gitKind: spine.gitKind, projects: spine.projects, checks: spine.checks,
+        notices: deliveredNotices(spine) }, parsed.value, spine.runs.askedBy(from.id, {}));
       return reply(200, {
         text: integrateText(result), workspaceId: result.workspaceId, branch: result.branch, head: result.head,
         merged: result.entries.filter((entry) => entry.outcome === "merged").length, entries: result.entries.length,
       });
     } catch (error) {
       if (error instanceof WorkspaceError) return reply(error.status, { error: error.message });
+      throw error;
+    }
+  }
+
+  /** propose_checks: a worker proposes check commands for the component it
+   * works in, for the owner to approve. Stored only: nothing runs. */
+  async function proposeChecks(readBody: () => Promise<unknown>, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
+    const spine = deps.spine();
+    if (!spine || !caller.delegatedRunId) return reply(403, { error: "only a delegated run's worker proposes check commands" });
+    const parsed = parseProposeChecks(await readBody());
+    if (!parsed.ok) return reply(400, { error: parsed.error });
+    const run = spine.runs.get(caller.delegatedRunId);
+    const workspace = run?.workspaceId ? spine.workspaces.get(run.workspaceId) : null;
+    if (!run || !workspace) return reply(409, { error: "this run works in no project workspace, so it has no component to propose check commands for" });
+    // Only for the component the run works in: the one it ran commands in.
+    const project = spine.projects.get(workspace.projectId);
+    const asked = parsed.value;
+    if (!project || (asked.project !== project.id && asked.project !== project.name)) {
+      return reply(403, { error: `this run works in ${project?.name ?? workspace.projectId}; propose check commands for that project only` });
+    }
+    if (asked.component !== undefined && asked.component !== workspace.componentId) {
+      return reply(403, { error: `this run works in component ${workspace.componentId}; propose check commands for that component only` });
+    }
+    try {
+      const proposal = createCheckProposals({ db: spine.hdb.db, projects: spine.projects })
+        .propose({ projectId: project.id, componentId: workspace.componentId, runId: run.id, botId: from.id, commands: asked.commands });
+      const where = project.components.length > 1 ? `${project.name} (${workspace.componentId})` : project.name;
+      deliveredNotices(spine)(`checks_proposed:${proposal.id}`, {
+        topic: "checks_proposed", workspaceId: null, proposalId: proposal.id,
+        message: `${from.name} proposes check commands for ${where}: ${proposal.commands.map((command) => command.cmd.join(" ")).join("; ")}. Approve or dismiss them in Settings, Projects.`,
+      });
+      return reply(201, { proposalId: proposal.id, commands: proposal.commands.length });
+    } catch (error) {
+      if (error instanceof ProjectError) return reply(error.status, { error: error.message });
       throw error;
     }
   }
@@ -538,6 +599,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     if (path === "/api/internal/runs/get") return getRun(readBody, sender);
     if (path === RUN_CHECKS_PATH) return runChecks(readBody, caller, sender);
     if (path === INTEGRATE_PATH) return integrateRuns(readBody, caller, sender);
+    if (path === PROPOSE_CHECKS_PATH) return proposeChecks(readBody, caller, sender);
     return null;
   };
   return Object.assign(handle, { dispatchQueued });

@@ -20,11 +20,15 @@
 // Slice workspaces go queued-for-merge, merging, merged, or back to the
 // state they had with the reason. The integration workspace's head is kept
 // at the last checked head, which is what the boot recovery goes back to.
+// A merge into a component with no check commands is unchecked; the first
+// one tells the owner, once per component (`no_checks`), since the lead
+// would otherwise run the tests itself and have a verifier run them again.
 import { ulid } from "../hdb/ulid.ts";
 import type { DelegatedResult } from "../routing/delegate.ts";
 import type { Run, RunStore } from "../routing/runs.ts";
 import { CHECKS_TEXT_LIMIT, checksText, passed, type Checks } from "./checks.ts";
 import { GIT_WORKTREE_KIND, HATTERA_INTEGRATION_PREFIX, type GitKind } from "./git-kind.ts";
+import type { NoticeOwner } from "./notices.ts";
 import type { ProjectStore } from "./projects.ts";
 import type { RunLeases } from "./run-leases.ts";
 import { WorkspaceError, type Workspace, type WorkspaceState, type WorkspaceStore } from "./workspaces.ts";
@@ -43,6 +47,8 @@ export interface IntegrateDeps {
   gitKind: Pick<GitKind, "integration" | "head" | "status" | "contains" | "merge" | "moveBack" | "abortMerge">;
   projects: Pick<ProjectStore, "get">;
   checks: Pick<Checks, "run" | "commandsFor">;
+  /** The owner's workspace notices (notices.ts). */
+  notices?: NoticeOwner;
 }
 
 export interface IntegrateAsk {
@@ -289,7 +295,21 @@ export async function integrate(deps: IntegrateDeps, ask: IntegrateAsk, mine: re
   } finally {
     deps.leases.mergeRelease(target.id, jobId, `merged ${entries.filter((entry) => entry.outcome === "merged").length} of ${ask.runs.length}`);
   }
+  if (entries.some((entry) => entry.outcome === "merged" && !entry.checked && !entry.already)) noticeNoChecks(deps, target);
   return { jobId, workspaceId: target.id, branch, before, head: good, entries };
+}
+
+/** The key of a component's `no_checks` notice: one per component, so a
+ * second unchecked merge, or the next task's, tells the owner nothing new. */
+export const noChecksKey = (projectId: string, componentId: string) => `no_checks:${projectId}:${componentId}`;
+
+function noticeNoChecks(deps: IntegrateDeps, target: Workspace): void {
+  const name = deps.projects.get(target.projectId)?.name ?? target.projectId;
+  const project = (deps.projects.get(target.projectId)?.components.length ?? 1) > 1 ? `${name} (${target.componentId})` : name;
+  deps.notices?.(noChecksKey(target.projectId, target.componentId), {
+    topic: "no_checks", workspaceId: null,
+    message: `${project} has no check commands, so Hattera merged without checking. Add them in Settings, Projects.`,
+  });
 }
 
 /** What the lead reads: one line per entry and where the branch stands,

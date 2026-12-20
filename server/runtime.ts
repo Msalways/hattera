@@ -777,7 +777,7 @@ import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-override
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
 import { roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
 import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
-import { createDelegateInternal, DELEGATED_RUN_PATHS, failQueuedRun } from "./routing/delegate-internal.ts";
+import { createDelegateInternal, DELEGATED_RUN_PATHS, failQueuedRun, lacksChecks } from "./routing/delegate-internal.ts";
 import type { QueueEntry } from "./routing/queue.ts";
 import { createAwakeClock, type SleepGap } from "./routing/awake-clock.ts";
 import { createKeepAwake, keepAwakeHelperFor, shellHelper } from "./keep-awake.ts";
@@ -11404,7 +11404,7 @@ function continueDelegatedRun(threadId: string, watched: DelegationWatched, reco
     threadStarters.set(task.threadId, openerFrom(leadThreadId));
     applyDelegatedLevel(lead, leadThreadId, worker, task.threadId);
     const canSubmit = registry.get(plan.selection.instanceId)?.adapter.capabilities.agentsMcp === true;
-    const next = spine.delegations.commitReroute(plan, task.threadId, canSubmit);
+    const next = spine.delegations.commitReroute(plan, task.threadId, canSubmit, lacksChecks(spine, spine.runs.get(recovery.runId)?.workspaceId));
     const handoff = handOff(worker, task.threadId, next.message, next.run.id);
     if (!handoff) {
       store.deleteTask(worker.id, task.threadId);
@@ -19927,7 +19927,8 @@ ROUTES.push(createRoutingRolesRoutes({ spine: () => currentRoutingSpine(),
 ROUTES.push(createCommandAllowlistRoutes({ all: () => commandAllowlist.all(), readable: () => commandAllowlist.readable(), canManage: canManageCommandAllowlist }));
 ROUTES.push(createProjectRoutes({ hdb: () => currentRoutingSpine()?.hdb ?? null,
   fromBot: (req) => authorizedInternalCapability(req.headers.authorization) !== null,
-  workspaceRoot: () => currentRoutingSpine()?.workspaceRoot ?? null }));
+  workspaceRoot: () => currentRoutingSpine()?.workspaceRoot ?? null,
+  proposalsChanged: () => needsYou.workspaceNoticesChanged() }));
 /** A chat's own worktree, made at its first turn (ui-plan 8.2 Q2). */
 async function pinChatWorktree(bot: BotRecord, threadId: string): Promise<void> {
   const spine = currentRoutingSpine();

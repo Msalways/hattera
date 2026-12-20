@@ -859,6 +859,19 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     if (!ok || r.error) return { text: `Couldn't integrate: ${String(r.error ?? "unknown reason")}`, isError: true };
     return { text: String(r.text) };
   }
+  if (name === "propose_checks") {
+    const commands = Array.isArray(args.commands)
+      ? args.commands.map((item) => {
+        const command = (item && typeof item === "object" && !Array.isArray(item) ? item : {}) as Record<string, Json>;
+        return { kind: command.kind, argv: command.argv, why: command.why };
+      })
+      : args.commands;
+    const { ok, body: r } = await apiResponse("/api/internal/propose-checks", { method: "POST", body: JSON.stringify({
+      project: args.project, ...(typeof args.component === "string" ? { component: args.component } : {}), commands,
+    }) });
+    if (!ok || r.error) return { text: `Couldn't propose those checks: ${String(r.error ?? "unknown reason")}`, isError: true };
+    return { text: `Proposed ${String(r.commands)} check command(s) to the owner [proposal ${String(r.proposalId)}]. Nothing runs until the owner approves them; carry on with your work.` };
+  }
   if (name === "submit_result") {
     const split = Array.isArray(args.proposed_split) ? args.proposed_split : undefined;
     const { ok, body: r } = await apiResponse("/api/internal/delegated-run/result", { method: "POST", body: JSON.stringify({
