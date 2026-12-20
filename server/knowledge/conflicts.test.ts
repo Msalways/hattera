@@ -262,7 +262,9 @@ describe("changes of a many-valued predicate (memory eval fix M2)", () => {
   async function say(hdb: Hdb, store: KnowledgeStore, subject: { kind: string; name: string }, predicate: string, statement: string, saidOn: string,
     decisions?: string[], validFrom: string | null = null) {
     const quote = statement.replace(/\.$/, "");
-    const episode = store.addEpisode({ kind: "message", principal: "owner", trust: "owner", scope: "project:tidepool", audience: ["owner"], occurredAt: day(saidOn), text: statement }, "system:test");
+    // A day, or a local time such as 2026-11-17T11:05.
+    const occurredAt = saidOn.includes("T") ? new Date(saidOn).getTime() : day(saidOn);
+    const episode = store.addEpisode({ kind: "message", principal: "owner", trust: "owner", scope: "project:tidepool", audience: ["owner"], occurredAt, text: statement }, "system:test");
     const answers: unknown[] = [{ facts: [{ subject, predicate, object: { literal: quote }, statement, quote: { episode, text: quote }, valid_from: validFrom, confidence: 0.9 }] }];
     if (decisions) answers.push({ decisions: decisions.map((decision, index) => ({ pair: index + 1, decision })) });
     const scripted = model(...answers);
@@ -291,6 +293,15 @@ describe("changes of a many-valued predicate (memory eval fix M2)", () => {
     const served = retrieve(hdb.db, run, "Which ORM does Tidepool use?", "tool", { maxFacts: 8, maxTokens: 1000 }).served;
     expect(served).toContain(`f:${drizzle.id}`);
     expect(served).not.toContain(`f:${prisma.id}`);
+  });
+
+  it("a change dated today, said after an undated fact said this morning, replaces it (live verification, 2026-12-20)", async () => {
+    const { hdb, store } = setup();
+    const prisma = await say(hdb, store, TIDEPOOL, "uses", "Tidepool uses Prisma as its ORM.", "2026-11-17T11:05");
+    const drizzle = await say(hdb, store, TIDEPOOL, "uses", "Tidepool switched its ORM from Prisma to Drizzle.", "2026-11-17T11:10", ["supersede"], "2026-11-17");
+    expect(drizzle.report.conflicts).toMatchObject({ pairs: 1, superseded: 1 });
+    expect(status(hdb, prisma.id)).toEqual({ status: "superseded", superseded_by: drizzle.id });
+    expect(status(hdb, drizzle.id)).toEqual({ status: "active", superseded_by: null });
   });
 
   it("a moved meeting and a moved deadline replace the old ones", async () => {

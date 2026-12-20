@@ -96,9 +96,22 @@ const factRow = (db: DatabaseSync, id: number) => {
 
 /** The pair as [earlier, later]: by start, then when first said, then
  * recorded, then id. Never a tie, so a decision always has a direction. */
+/** The start of the local day `at` falls in: the day a valid_from names is
+ * stored as that day's start (extract.ts localDate), so two starts are
+ * compared as days, not as an instant against midnight. */
+function startDay(at: number): number {
+  const date = new Date(at);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
 function ordered(db: DatabaseSync, pair: ConflictPair): [FactRow, FactRow] {
   const a = factRow(db, pair.oldId), b = factRow(db, pair.newId);
-  const first = a.start - b.start || a.said - b.said || a.recorded_at - b.recorded_at || a.id - b.id;
+  // By the day each starts, then when each was said: a change dated today
+  // (valid_from today, so its start is midnight) said after a fact with no
+  // date said this morning is the later one. Compared as instants, midnight
+  // came first and the old value closed the new one (live verification,
+  // 2026-12-20: "switched the ORM from Prisma to Drizzle" kept Prisma).
+  const first = startDay(a.start) - startDay(b.start) || a.said - b.said || a.recorded_at - b.recorded_at || a.id - b.id;
   return first <= 0 ? [a, b] : [b, a];
 }
 
