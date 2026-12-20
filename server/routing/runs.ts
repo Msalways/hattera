@@ -22,6 +22,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
 import type { ActualModel } from "./actual-model.ts";
+import { DEFAULT_RISK, riskAbove, type RunRisk } from "./risk.ts";
 import { createSegmentStore, type SegmentStore } from "./segments.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
 
@@ -89,6 +90,9 @@ export interface NewRun {
   /** What the run does when its parent, or its requester's request, is
    * cancelled (P2-13); `cancel` when not given. */
   onParentCancel?: OnParentCancel;
+  /** The run's task risk (risk.ts, 0081); `normal` from `default` when not
+   * given. A redo (retryWith) keeps the risk of the run it redoes. */
+  risk?: RunRisk;
 }
 
 /** The bot that asked for a run and the thread it asked from. */
@@ -143,6 +147,9 @@ export interface Run {
   workspaceId: string | null;
   /** Who asked for the run (P2-10), when it was recorded. */
   requester: Requester | null;
+  /** The run's task risk (risk.ts): what decides how strongly its work is
+   * checked, never which model does it. */
+  risk: RunRisk;
 }
 
 export interface RunTransition {
@@ -243,6 +250,10 @@ export interface RunStore {
   audience(id: string): string[] | null;
   /** The project the run works on, or null when it has none. */
   project(id: string): string | null;
+  /** A declared risk area raised the run's risk (risk.ts doneRaise): stored
+   * when it is above the run's level, ignored otherwise; Hattera never
+   * lowers a run's risk. */
+  raiseRisk(id: string, risk: RunRisk): Run;
 }
 
 /** Phase 1 has one principal and one place (phase-1-slices section 2). */
@@ -317,6 +328,11 @@ export interface RunRow {
   workspace_id: string | null;
   requester_bot_id: string | null;
   requester_thread_id: string | null;
+  risk: RunRisk["level"];
+  risk_source: RunRisk["source"];
+  risk_reason: string | null;
+  risk_raised_at: RunRisk["raisedAt"];
+  risk_area: string | null;
 }
 
 interface TransitionRow {
@@ -361,7 +377,18 @@ export function toRun(row: RunRow): Run {
     cancelRequestedBy: row.cancel_requested_by,
     workspaceId: row.workspace_id,
     requester: row.requester_bot_id ? { botId: row.requester_bot_id, threadId: row.requester_thread_id ?? null } : null,
+    risk: { level: row.risk, source: row.risk_source, reason: row.risk_reason, raisedAt: row.risk_raised_at, area: row.risk_area },
   };
+}
+
+/** A risk as a run stores it: an area raise names its area, and nothing
+ * else records one. */
+function checkRisk(risk: RunRisk): RunRisk {
+  if ((risk.raisedAt !== null) !== (risk.source === "area") || (risk.raisedAt !== null) !== (risk.area !== null)) {
+    throw new Error("A run's risk is raised (with its area) only by a risk area.");
+  }
+  if (risk.source === "lead" && risk.level !== "normal" && !risk.reason) throw new Error(`A lead's ${risk.level} risk needs a reason.`);
+  return risk;
 }
 
 /** Only the selection fields, in a fixed order, so the stored JSON is the
@@ -468,15 +495,18 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       if (project !== null && (!project || /[\s:*]/.test(project))) throw new Error("A run's project is one project id, without spaces, colons or stars.");
       const roleId = input.roleId ?? null;
       const roleVersion = roleId === null ? null : keptRoleVersion !== undefined ? keptRoleVersion : currentRoleVersion(roleId);
+      const risk = checkRisk(input.risk ?? DEFAULT_RISK);
       db.prepare(`INSERT INTO runs (
         id, parent_run_id, root_run_id, previous_run_id, kind, bot_id, role_id, role_version, thread_id, session_key,
         principal_id, place_id, requested_json, route_decision_id, selection_source, actual_source,
-        status, boot_id, created_at, updated_at, workspace_id, requester_bot_id, requester_thread_id, on_parent_cancel
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?, ?, ?, ?, ?)`).run(
+        status, boot_id, created_at, updated_at, workspace_id, requester_bot_id, requester_thread_id, on_parent_cancel,
+        risk, risk_source, risk_reason, risk_raised_at, risk_area
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         id, parent?.id ?? null, rootRunId, previousRunId, input.kind, input.botId ?? null, roleId, roleVersion,
         input.threadId ?? null, sessionKey, OWNER_PRINCIPAL, HOST_PLACE, JSON.stringify(requested),
         input.routeDecisionId ?? null, input.selectionSource, bootId, at, at, input.workspaceId ?? null,
         input.requester?.botId ?? null, input.requester ? input.requester.threadId : null, input.onParentCancel ?? "cancel",
+        risk.level, risk.source, risk.reason, risk.raisedAt, risk.area,
       );
       writeTransition(id, null, "queued", input.reason ?? null, at);
       if (audience) {
@@ -612,11 +642,24 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
           ...(previous.workspaceId ? { workspaceId: previous.workspaceId } : {}),
           // The new run answers the same requester.
           ...(previous.requester ? { requester: previous.requester } : {}),
+          // The same work carries the same risk.
+          risk: previous.risk,
         }, previous.id, previous.rootRunId, previous.roleVersion);
       });
     },
     audience: audienceOf,
     project: projectOf,
+    raiseRisk(id, risk) {
+      checkRisk(risk);
+      if (risk.source !== "area") throw new Error("Only a risk area raises a run's risk after it was created.");
+      return inTransaction(db, () => {
+        const run = mustGet(id);
+        if (!riskAbove(risk.level, run.risk.level)) return run;
+        db.prepare("UPDATE runs SET risk = ?, risk_source = ?, risk_reason = ?, risk_raised_at = ?, risk_area = ?, updated_at = ? WHERE id = ?")
+          .run(risk.level, risk.source, risk.reason, risk.raisedAt, risk.area, now(), id);
+        return announce(id);
+      });
+    },
     atomic: (work) => inTransaction(db, work),
     markCancel(id, by) {
       return inTransaction(db, () => {

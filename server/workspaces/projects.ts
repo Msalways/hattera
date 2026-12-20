@@ -20,7 +20,8 @@ import { z } from "zod";
 
 import { ulid } from "../hdb/ulid.ts";
 import { inTransaction } from "../routing/transaction.ts";
-import { COMMAND_TIMEOUT_MS, PROJECT_COMMAND_KINDS, type CommitIdentity, type ComponentPatch, type NewComponent, type NewProject, type ProjectCommand, type ProjectComponentView, type ProjectView } from "../../shared/projects.ts";
+import { areaPatternProblem, normalizeAreaPattern } from "../routing/risk.ts";
+import { AREA_RISKS, COMMAND_TIMEOUT_MS, PROJECT_COMMAND_KINDS, RISK_AREA_LIMITS, type CommitIdentity, type RiskArea, type ComponentPatch, type NewComponent, type NewProject, type ProjectCommand, type ProjectComponentView, type ProjectView } from "../../shared/projects.ts";
 import { hasBranch, headBranch, isGitDir } from "./git.ts";
 import { relativeFolder } from "./paths.ts";
 
@@ -65,6 +66,7 @@ interface ComponentRow {
   default_branch: string;
   integration_branch: string | null;
   commands_json: string;
+  risk_areas_json: string;
   commit_name: string | null;
   commit_email: string | null;
   created_at: number;
@@ -128,6 +130,32 @@ export function checkCommands(commands: readonly ProjectCommand[] | undefined, c
     ...(command.timeoutMs !== undefined ? { timeoutMs: command.timeoutMs } : {}) }));
 }
 
+/** One risk area as the owner's routes take it (shared/projects.ts
+ * RiskArea); checkRiskAreas checks the pattern itself. */
+export const riskAreaSchema = z.strictObject({
+  pattern: z.string().min(1).max(RISK_AREA_LIMITS.patternLength),
+  risk: z.enum(AREA_RISKS),
+});
+
+/** The risk areas as they are stored: each pattern relative to the
+ * component's root without `..`, in the matcher's syntax (server/routing/
+ * risk.ts), normalized, each at most once, and at most
+ * RISK_AREA_LIMITS.count of them. Throws ProjectError otherwise. */
+export function checkRiskAreas(areas: readonly RiskArea[] | undefined, componentId: string): RiskArea[] {
+  const list = areas ?? [];
+  if (list.length > RISK_AREA_LIMITS.count) throw new ProjectError(400, `component ${componentId}: at most ${RISK_AREA_LIMITS.count} risk areas`);
+  const seen = new Set<string>();
+  return list.map((area) => {
+    const problem = areaPatternProblem(area.pattern);
+    if (problem) throw new ProjectError(400, `component ${componentId}: ${problem}`);
+    if (!AREA_RISKS.includes(area.risk)) throw new ProjectError(400, `component ${componentId}: a risk area's risk is ${AREA_RISKS.join(" or ")}`);
+    const pattern = normalizeAreaPattern(area.pattern);
+    if (seen.has(pattern)) throw new ProjectError(400, `component ${componentId}: risk area ${pattern} is listed twice`);
+    seen.add(pattern);
+    return { pattern, risk: area.risk };
+  });
+}
+
 export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number = Date.now): ProjectStore {
   const { db } = hdb;
 
@@ -143,6 +171,7 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
       defaultBranch: row.default_branch,
       integrationBranch: row.integration_branch,
       commands: JSON.parse(row.commands_json) as ProjectCommand[],
+      riskAreas: JSON.parse(row.risk_areas_json) as RiskArea[],
       commitIdentity: identity,
       path: row.abs_path,
       createdAt: Number(row.created_at),
@@ -166,9 +195,9 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
 
   function insertComponent(projectId: string, component: NewComponent, root: string, at: number): void {
     db.prepare(`INSERT INTO project_components (project_id, component_id, git_dir_name, default_branch, integration_branch, commands_json,
-      commit_name, commit_email, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      risk_areas_json, commit_name, commit_email, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       projectId, component.componentId, component.gitDirName, component.defaultBranch, component.integrationBranch ?? null,
-      JSON.stringify(checkCommands(component.commands, component.componentId)),
+      JSON.stringify(checkCommands(component.commands, component.componentId)), JSON.stringify(checkRiskAreas(component.riskAreas, component.componentId)),
       component.commitIdentity?.name ?? null, component.commitIdentity?.email ?? null, at, at,
     );
     db.prepare("INSERT INTO path_registry (place_id, project_id, component_id, abs_path, registered_at) VALUES (?, ?, ?, ?, ?)")
@@ -187,7 +216,10 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
       const ids = input.components.map((component) => component.componentId);
       const twice = ids.find((id, index) => ids.indexOf(id) !== index);
       if (twice !== undefined) throw new ProjectError(400, `component ${twice} is listed twice`);
-      for (const component of input.components) checkCommands(component.commands, component.componentId);
+      for (const component of input.components) {
+        checkCommands(component.commands, component.componentId);
+        checkRiskAreas(component.riskAreas, component.componentId);
+      }
       const roots: string[] = [];
       for (const component of input.components) roots.push(await checkRepository(component));
       const sameRoot = roots.find((root, index) => roots.indexOf(root) !== index);
@@ -217,15 +249,16 @@ export function createProjectStore(hdb: { db: DatabaseSync }, now: () => number 
         integrationBranch: patch.integrationBranch === undefined ? current.integrationBranch : patch.integrationBranch,
       };
       const commands = patch.commands === undefined ? current.commands : checkCommands(patch.commands, componentId);
+      const riskAreas = patch.riskAreas === undefined ? current.riskAreas : checkRiskAreas(patch.riskAreas, componentId);
       const identity = patch.commitIdentity === undefined ? current.commitIdentity : patch.commitIdentity;
       const repositoryChanged = patch.path !== undefined || patch.gitDirName !== undefined || patch.defaultBranch !== undefined || patch.integrationBranch !== undefined;
       if (repositoryChanged && next.path === null) throw new ProjectError(409, `component ${componentId} has no path on this machine; send one with the change`);
       const root = repositoryChanged ? await checkRepository({ ...next, path: next.path! }) : null;
       return inTransaction(db, () => {
         const at = now();
-        db.prepare(`UPDATE project_components SET git_dir_name = ?, default_branch = ?, integration_branch = ?, commands_json = ?, commit_name = ?, commit_email = ?,
-          updated_at = ? WHERE project_id = ? AND component_id = ?`).run(next.gitDirName, next.defaultBranch, next.integrationBranch, JSON.stringify(commands),
-          identity?.name ?? null, identity?.email ?? null, at, projectId, componentId);
+        db.prepare(`UPDATE project_components SET git_dir_name = ?, default_branch = ?, integration_branch = ?, commands_json = ?, risk_areas_json = ?,
+          commit_name = ?, commit_email = ?, updated_at = ? WHERE project_id = ? AND component_id = ?`).run(next.gitDirName, next.defaultBranch, next.integrationBranch,
+          JSON.stringify(commands), JSON.stringify(riskAreas), identity?.name ?? null, identity?.email ?? null, at, projectId, componentId);
         if (root !== null && root !== current.path) {
           const owner = pathOwner(root, HOST_PLACE);
           if (owner) throw new ProjectError(409, `${root} is already registered for project ${owner.project_id}, component ${owner.component_id}`);

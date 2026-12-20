@@ -86,9 +86,10 @@ describe("routing a lead's ask (1b-04)", () => {
     expect(routeAsk([builder, loner], null, world, roles, lead, facts))
       .toEqual({ ok: false, error: "Loner serves no role (or more than one), so Hattera cannot route the ask: pass a selection, or ask the owner to bind Loner to one role." });
     expect(routeAsk([{ id: "second", name: "Second" }], null, world, roles, lead, facts)).toMatchObject({ ok: false, error: expect.stringContaining("Second serves no role (or more than one)") });
-    // An explicit in-pool pick routes a bot with no role.
+    // An explicit in-pool pick routes a bot with no role. Slice 2: each
+    // routed ask carries its risk, normal when the lead set none.
     expect(routeAsk([loner], { selection: { instanceId: "engine-c", model: "free-c" } }, world, roles, lead, facts))
-      .toEqual({ ok: true, value: [{ botId: "loner", source: "lead", selection: { instanceId: "engine-c", model: "free-c" }, decision: null }] });
+      .toEqual({ ok: true, value: [{ botId: "loner", source: "lead", selection: { instanceId: "engine-c", model: "free-c" }, decision: null, risk: { risk: "normal" } }] });
   });
 
   it("only the lead asks in a thread that is not an overview", () => {

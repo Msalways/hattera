@@ -5,6 +5,7 @@
 // for, and every run in the trees of those runs (reruns and recoveries keep
 // the requester; a worker's own delegations are in its root's tree).
 import { RESULT_SUMMARY_LIMIT, type DelegatedResult } from "./delegate.ts";
+import { riskLine } from "./risk.ts";
 import type { Run, RunStatus } from "./runs.ts";
 import type { Segment } from "./segments.ts";
 
@@ -67,7 +68,7 @@ const who = (run: Run) => run.roleId ?? (run.botId ? `bot ${run.botId}` : run.ki
 const resultOf = (run: Run) => (run.result ?? null) as DelegatedResult | null;
 
 function conciseLine(run: Run): string {
-  return `- ${run.id} · ${statusDetail(run)} · ${who(run)}`;
+  return `- ${run.id} · ${statusDetail(run)} · ${who(run)} · risk ${run.risk.level} (${run.risk.source})`;
 }
 
 function detailedBlock(run: Run, segments: readonly Segment[] | null): string {
@@ -78,6 +79,7 @@ function detailedBlock(run: Run, segments: readonly Segment[] | null): string {
     `thread: ${run.threadId ?? "none"} · created ${new Date(run.createdAt).toISOString()} · updated ${new Date(run.updatedAt).toISOString()}`,
     ...(run.previousRunId ? [`replaces run ${run.previousRunId}`] : []),
     ...(run.rootRunId !== run.id ? [`root run ${run.rootRunId}`] : []),
+    riskLine(run.risk),
     ...(result ? [`result: ${result.status} · ${oneLine(result.summary, segments ? RESULT_SUMMARY_LIMIT : 300)}`] : []),
     ...(segments ? [`turns: ${segments.length}${segments.length ? ` (${segments.map((segment) => `${segment.seq} ${segment.reason}, ${segment.status}${segment.toolCalls ? `, ${segment.toolCalls} tool call(s)` : ""}`).join("; ")})` : ""}`] : []),
   ];

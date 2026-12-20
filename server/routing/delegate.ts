@@ -31,6 +31,7 @@ import type { Headroom } from "./quota.ts";
 import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
 import { allowedTiersFor, decide, isComplexity, type Complexity, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
+import { parseRiskAsk, riskLine, type Risk } from "./risk.ts";
 import type { InterruptReason, OnParentCancel, Requester, RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
 import { parseWorkspaceAsk, stampLine, type WorkspaceAsk, type WorkspaceStamp } from "../workspaces/delegated.ts";
 
@@ -68,9 +69,14 @@ export interface DelegateRequest {
   /** A candidate id from route_preview, or an instance and model. */
   selection?: PickInput;
   tier?: string;
-  /** The brief is marked high-risk: a reviewing role's high-risk tiers
-   * open up (router.ts); an executor's tiers stay as they are. */
-  highRisk?: boolean;
+  /** How costly a mistake in the work would be (risk.ts): the lead's own
+   * level, with `riskReason` for low and high. The run's effective risk
+   * may be higher (a declared area, a redo's floor). It decides how
+   * strongly the work is checked: the router opens only a reviewing role's
+   * high-risk tiers for it, never a stronger executor. The old
+   * `high_risk: true` arrives here as `high`. */
+  risk?: Risk;
+  riskReason?: string;
   /** The lead's judgement of the work's difficulty (S1, router.ts). */
   complexity?: Complexity;
   effort?: string;
@@ -154,7 +160,8 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
     const variant = text(sel.variant);
     selection = id ? { id } : { instanceId, model, ...(variant ? { variant } : {}) };
   }
-  if (raw.highRisk !== undefined && typeof raw.highRisk !== "boolean") return { ok: false, error: "high_risk is true or false" };
+  const risk = parseRiskAsk(raw);
+  if (!risk.ok) return risk;
   const workspace = parseWorkspaceAsk(raw.workspace);
   if (!workspace.ok) return workspace;
   if (raw.complexity !== undefined && !isComplexity(raw.complexity)) return { ok: false, error: "complexity is low, medium or high" };
@@ -176,7 +183,7 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
       ...(text(raw.toBotId) ? { toBotId: text(raw.toBotId) } : {}),
       ...optional("role"),
       ...optional("tier"),
-      ...(raw.highRisk === true ? { highRisk: true } : {}),
+      ...(risk.value ? { risk: risk.value.risk, ...(risk.value.reason ? { riskReason: risk.value.reason } : {}) } : {}),
       ...(isComplexity(raw.complexity) ? { complexity: raw.complexity } : {}),
       ...optional("effort"),
       ...optional("reason"),
@@ -271,7 +278,7 @@ function freeze(chosen: { instanceId: string; model: string; variant?: string },
 
 /** What routing reads of a request: a delegate's, or a lead's room ask
  * (room-asks.ts), which has no title or brief. */
-export type RouteRequest = Pick<DelegateRequest, "toBotId" | "role" | "selection" | "tier" | "highRisk" | "complexity" | "effort" | "reason">;
+export type RouteRequest = Pick<DelegateRequest, "toBotId" | "role" | "selection" | "tier" | "risk" | "complexity" | "effort" | "reason">;
 
 /** How a run's selection was made: the router's decision when a role
  * routed it, null for a bot's explicit pick outside any role. */
@@ -359,7 +366,9 @@ export function routeSelection(request: RouteRequest, world: RouterWorld, roles:
     const checked = checkSelection(pick, request.effort, world.pool, facts);
     return checked.ok ? { ok: true, value: { selection: checked.value, source: "lead", roleId: null, decision: null } } : checked;
   }
-  const asked: RouteProfile = { ...(request.highRisk ? { highRisk: true } : {}), ...(request.complexity ? { complexity: request.complexity } : {}) };
+  // The router reads risk only as `highRisk`: a reviewing role's high-risk
+  // tiers open for it (slice 1). `request.risk` is the run's effective risk.
+  const asked: RouteProfile = { ...(request.risk === "high" ? { highRisk: true } : {}), ...(request.complexity ? { complexity: request.complexity } : {}) };
   // The ladder: with no tier or pick of its own, the redo runs one tier up;
   // a tier or pick at or below that step carries the failure as its reason.
   const step = escalation(redo, world, policy.value, asked);
@@ -482,7 +491,7 @@ export function leadReport(run: Run, outcome: { result: DelegatedResult } | { fa
     : `Delegated run failed (${outcome.failureClass}) [run id: ${run.id}] [thread id: ${run.threadId ?? "none"}]`;
   const tokens = figures.tokens ? `${figures.tokens.input} in, ${figures.tokens.output} out` : "not reported";
   const duration = figures.durationMs === null ? "not started" : `${Math.round(figures.durationMs / 1000)}s`;
-  const lines = [head, ...(run.previousRunId ? [`replaces run ${run.previousRunId}`] : []), `requested: ${selectionText(run)} · actual: ${actualText(run)}`, `tokens: ${tokens} · duration: ${duration}`];
+  const lines = [head, ...(run.previousRunId ? [`replaces run ${run.previousRunId}`] : []), `requested: ${selectionText(run)} · actual: ${actualText(run)}`, `tokens: ${tokens} · duration: ${duration}`, riskLine(run.risk)];
   if ("result" in outcome) {
     const { result } = outcome;
     lines.push(`status: ${result.status}${result.status === "unstructured" ? " (the worker ended without submit_result; its last message, cut)" : ""}`);

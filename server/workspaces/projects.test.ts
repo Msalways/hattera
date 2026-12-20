@@ -115,6 +115,29 @@ describe("projects and the path registry (P2-17)", () => {
     expect(hdb.db.prepare("SELECT count(*) AS n FROM project_components").get()).toEqual(expect.objectContaining({ n: 0 }));
   });
 
+  it("keeps a component's risk areas normalized, edits them as a whole list, and refuses absolute, escaping, malformed, repeated or too many patterns (slice 2)", async () => {
+    const { hdb, projects } = openStore();
+    const root = fixtureRepo();
+    const project = await projects.register({ name: "hattera", components: [component(root, { riskAreas: [{ pattern: "./server/billing/", risk: "high" }, { pattern: "docs/*.md", risk: "normal" }] })] });
+    expect(project.components[0]!.riskAreas).toEqual([{ pattern: "server/billing/**", risk: "high" }, { pattern: "docs/*.md", risk: "normal" }]);
+    expect(projects.get(project.id)!.components[0]!.riskAreas).toEqual(project.components[0]!.riskAreas);
+    // Left out of an edit, they stay; sent, they replace the list.
+    expect((await projects.editComponent(project.id, "app", { commands: [] })).components[0]!.riskAreas).toHaveLength(2);
+    expect((await projects.editComponent(project.id, "app", { riskAreas: [{ pattern: "migrations/**", risk: "high" }] })).components[0]!.riskAreas)
+      .toEqual([{ pattern: "migrations/**", risk: "high" }]);
+    for (const [pattern, why] of [["/etc/**", "absolute"], ["../up/**", ".."], ["src/**.ts", "** stands alone"], ["src/[ab].ts", "plain names only"], ["  ", "needs a pattern"]] as const) {
+      const refused = await refusal(projects.editComponent(project.id, "app", { riskAreas: [{ pattern, risk: "high" }] }));
+      expect(refused.status).toBe(400);
+      expect(refused.message).toContain(why);
+    }
+    expect((await refusal(projects.editComponent(project.id, "app", { riskAreas: [{ pattern: "a/**", risk: "high" }, { pattern: "./a/", risk: "normal" }] }))).message).toContain("listed twice");
+    expect((await refusal(projects.editComponent(project.id, "app", { riskAreas: Array.from({ length: 51 }, (_unused, index) => ({ pattern: `p${index}`, risk: "high" as const })) }))).message)
+      .toContain("at most 50");
+    expect((await refusal(projects.register({ name: "other", components: [component(fixtureRepo(), { riskAreas: [{ pattern: "/abs", risk: "high" }] })] }))).message).toContain("absolute");
+    // Nothing refused was written.
+    expect(hdb.db.prepare("SELECT risk_areas_json FROM project_components").all()).toEqual([{ risk_areas_json: '[{"pattern":"migrations/**","risk":"high"}]' }]);
+  });
+
   it("registers a repository with no commits yet on its HEAD branch, and still refuses another branch there", async () => {
     const { projects } = openStore();
     const root = unbornRepo({ branch: "master" });
@@ -219,6 +242,11 @@ describe("project routes (P2-17)", () => {
     expect((await call(base, "PATCH", `/api/projects/${project.id}/components/app`, { commands: [{ kind: "typecheck", cmd: ["tsc"], timeoutMs: 3 * 60 * 60 * 1000 }] })).status).toBe(400);
     const cleared = await call(base, "PATCH", `/api/projects/${project.id}/components/app`, { commands: [{ kind: "typecheck", cmd: ["pnpm", "exec", "tsc", "-b"], cwdRel: "" }] });
     expect(((await cleared.json()) as { projects: { components: { commands: unknown[] }[] }[] }).projects[0]!.components[0]!.commands).toEqual([{ kind: "typecheck", cmd: ["pnpm", "exec", "tsc", "-b"], cwdRel: "" }]);
+    // Slice 2: risk areas through the owner's route, checked by the store.
+    const areas = await call(base, "PATCH", `/api/projects/${project.id}/components/app`, { riskAreas: [{ pattern: "server/billing/**", risk: "high" }] });
+    expect(((await areas.json()) as { projects: { components: { riskAreas: unknown[] }[] }[] }).projects[0]!.components[0]!.riskAreas).toEqual([{ pattern: "server/billing/**", risk: "high" }]);
+    expect((await call(base, "PATCH", `/api/projects/${project.id}/components/app`, { riskAreas: [{ pattern: "../x", risk: "high" }] })).status).toBe(400);
+    expect((await call(base, "PATCH", `/api/projects/${project.id}/components/app`, { riskAreas: [{ pattern: "x/**", risk: "low" }] })).status).toBe(400);
     expect((await call(base, "POST", "/api/projects", { name: "x", components: [component(root, { defaultBranch: "--orphan" })] })).status).toBe(400);
     expect((await call(base, "POST", "/api/projects", { name: "x", components: [component(root)], extra: true })).status).toBe(400);
     expect((await call(base, "GET", "/api/projects", undefined, { authorization: BOT })).status).toBe(403);

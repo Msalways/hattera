@@ -29,7 +29,8 @@ import { pickRoleBot, runsTodayOf } from "./role-target.ts";
 import { getRunText, listRunsText, parseListRuns, readableBy } from "./run-tools.ts";
 import { checksText, doneRefusal, parseRunChecks, passed } from "../workspaces/checks.ts";
 import { WorkspaceError, type Workspace } from "../workspaces/workspaces.ts";
-import { resolveWorkspace, runProject, type WorkspaceStamp } from "../workspaces/delegated.ts";
+import { askedComponent, resolveWorkspace, runProject, type WorkspaceStamp } from "../workspaces/delegated.ts";
+import { dispatchRisk, doneRaise, type RunRisk } from "./risk.ts";
 import { integrate, integrateText, parseIntegrate } from "../workspaces/integrate.ts";
 import { createCheckProposals, parseProposeChecks } from "../workspaces/check-proposals.ts";
 import { outboxNotices, type NoticeOwner } from "../workspaces/notices.ts";
@@ -294,9 +295,12 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const world = await deps.world(spine);
     const related = request.relatedRun ? relatedRunOf(request.relatedRun, spine.runs.get(request.relatedRun), world.pool) : null;
     if (related && !related.ok) return reply(409, { error: related.error });
+    // The run's task risk before it is routed: the lead's, a redo's floor,
+    // and the areas of its component the brief's files match.
+    const risk = runRiskAtDispatch(spine, request, redo?.value.run ?? null);
     // A run that waits on a role has no bot yet: its approval level is what
     // the lead's own level guarantees (as route_preview by role).
-    const routed = routeSelection(request, world, deps.roles(spine), { botId: from.id, selection: deps.leadSelection(from, fromThreadId) }, deps.engineFacts, redo?.value, related?.value,
+    const routed = routeSelection({ ...request, risk: risk.level }, world, deps.roles(spine), { botId: from.id, selection: deps.leadSelection(from, fromThreadId) }, deps.engineFacts, redo?.value, related?.value,
       deps.runApprovalMode(from, fromThreadId, target));
     if (!routed.ok) return reply(409, { error: routed.error });
     const selection = routed.value.selection;
@@ -331,6 +335,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       ...(request.onParentCancel ? { onParentCancel: request.onParentCancel } : {}),
       ...(workspace ? { workspaceId: workspace.id } : {}),
       ...(project ? { project } : {}),
+      risk,
     };
     if (waitOn) {
       const queueTarget = waitOn;
@@ -347,7 +352,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       caller.openedThreads += 1;
       deps.queueChanged();
       return reply(201, {
-        runId: run.id, title: request.title, requested: selection, state: "waiting",
+        runId: run.id, title: request.title, requested: selection, state: "waiting", risk: riskBody(risk),
         waitingOn: queueTarget.kind === "role" ? { role: queueTarget.id } : { botId: queueTarget.id, botName: target?.name ?? queueTarget.id },
         ...(target ? { botId: target.id, botName: target.name } : {}),
         position: spine.queue.position("run", run.id) ?? 1,
@@ -376,7 +381,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
     });
     if (opened.status === 201 && typeof opened.body.delegationId === "string") spine.delegations.bindHandoff(runId, opened.body.delegationId);
-    return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, ...(roomThreadId ? { resultCard: true } : {}),
+    return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, risk: riskBody(risk), ...(roomThreadId ? { resultCard: true } : {}),
       ...(workspace ? { workspace: { id: workspace.id, purpose: workspace.purpose, branch: workspace.branch, path: spine.gitKind.pathOf(workspace.id) } } : {}) } : opened.body);
   }
 
@@ -470,15 +475,26 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       if (refused) return reply(409, { error: refused });
       result = { ...result, checks: checked.map((found) => ({ kind: found.kind, passed: passed(found), evidenceId: found.evidenceId, sha: found.sha })) };
     }
+    let raise: RunRisk | null = null;
     if (run?.workspaceId) {
       // Stamped by the harness from git, whatever the model said (P2-20).
       try {
-        result = { ...result, workspace: await workspaceStamp(spine, run.workspaceId) };
+        const stamped = await workspaceStamp(spine, run.workspaceId);
+        result = { ...result, workspace: stamped.stamp };
+        // A writing run's done change that touches a declared risk area
+        // above the run's risk raises it, recorded with the result (slice
+        // 2). What a raise at done then asks for is the review chain's.
+        if (result.status === "done" && writes) raise = doneRaise(run.risk.level, componentAreas(spine, run.workspaceId), stamped.paths);
       } catch (error) {
         return reply(error instanceof WorkspaceError ? error.status : 500, { error: `the workspace could not be read, so the result is not taken yet: ${error instanceof Error ? error.message : String(error)}` });
       }
     }
-    const accepted = spine.delegations.submit(caller.threadId, from.id, result);
+    // The result and the raise land together, or neither does.
+    const accepted = spine.runs.atomic(() => {
+      const taken = spine.delegations.submit(caller.threadId, from.id, result);
+      if (taken.ok && raise) spine.runs.raiseRisk(taken.value.id, raise);
+      return taken;
+    });
     if (!accepted.ok) return reply(409, { error: accepted.error });
     return reply(200, { runId: accepted.value.id, status: result.status, ...(result.truncated ? { truncated: true } : {}), ...(result.checks ? { checked: result.checks.length } : {}) });
   }
@@ -610,15 +626,41 @@ function stampOf(run: Run | null): WorkspaceStamp | null {
   return (run?.result as DelegatedResult | null | undefined)?.workspace ?? null;
 }
 
-/** Where a workspace run's work stands: its head and its change. */
-async function workspaceStamp(spine: RoutingSpine, workspaceId: string): Promise<WorkspaceStamp> {
+/** Where a workspace run's work stands: its head and its change, and the
+ * paths that change touches (relative to the component's root). */
+async function workspaceStamp(spine: RoutingSpine, workspaceId: string): Promise<{ stamp: WorkspaceStamp; paths: string[] }> {
   const workspace = spine.workspaces.get(workspaceId);
   if (!workspace) throw new WorkspaceError(404, `there is no workspace ${workspaceId}`);
   const headSha = await spine.gitKind.head(workspaceId);
   const diff = await spine.gitKind.diff(workspaceId);
   spine.workspaces.setHead(workspaceId, headSha);
-  return { workspaceId, purpose: workspace.purpose, branch: workspace.branch, headSha, diff: diff.totals };
+  return { stamp: { workspaceId, purpose: workspace.purpose, branch: workspace.branch, headSha, diff: diff.totals }, paths: diff.files.map((file) => file.path) };
 }
+
+/** The declared risk areas of the component a workspace belongs to. */
+function componentAreas(spine: Pick<RoutingSpine, "workspaces" | "projects">, workspaceId: string) {
+  const workspace = spine.workspaces.get(workspaceId);
+  if (!workspace) return [];
+  return spine.projects.get(workspace.projectId)?.components.find((found) => found.componentId === workspace.componentId)?.riskAreas ?? [];
+}
+
+/** A new delegated run's task risk (risk.ts dispatchRisk): the lead's ask,
+ * the floor of the run it redoes, and the declared areas of the component
+ * its workspace argument names, matched against the brief's files. */
+export function runRiskAtDispatch(spine: Pick<RoutingSpine, "workspaces" | "projects">, request: DelegateRequest, previous: Run | null): RunRisk {
+  const component = request.workspace ? askedComponent(spine, request.workspace) : null;
+  const areas = component ? spine.projects.get(component.projectId)?.components.find((found) => found.componentId === component.componentId)?.riskAreas ?? [] : [];
+  return dispatchRisk({
+    ...(request.risk ? { ask: { risk: request.risk, ...(request.riskReason ? { reason: request.riskReason } : {}) } } : {}),
+    previous: previous?.risk ?? null,
+    areas,
+    files: request.brief.files ?? [],
+    root: component ? spine.projects.resolve(component.projectId, component.componentId) : null,
+  });
+}
+
+/** The run's risk as the delegate reply carries it. */
+const riskBody = (risk: RunRisk) => ({ level: risk.level, source: risk.source, ...(risk.reason ? { reason: risk.reason } : {}) });
 
 /** Whether `from` may delegate (P2-16's may_delegate): the role of the run
  * the delegating turn belongs to decides, at the version that run started

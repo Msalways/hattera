@@ -374,13 +374,15 @@ describe("delegated run failures (P1-16)", () => {
       .toMatchObject({ ok: true, value: { decision: { chosen: { tier: "standard" }, reason: null } } });
     // Decision (plan section 5.1): the same slice marked high risk climbed to
     // premium before slice 1; the builder is a writer, so it stays.
-    expect(routeSelection(brief({ previousRun: run.id, complexity: "high", highRisk: true }), world(spine), roles(spine), lead, facts, redo.value))
+    // Slice 2: the request carries the run's risk level; high is what highRisk was.
+    expect(routeSelection(brief({ previousRun: run.id, complexity: "high", risk: "high" }), world(spine), roles(spine), lead, facts, redo.value))
       .toMatchObject({ ok: true, value: { decision: { chosen: { tier: "standard" }, reason: null } } });
     // A reviewing role's high-risk tiers are its own route on a high-risk
     // brief: the ladder may step into them, as the router opens them.
     spine.roles.patchRoles([{ roleId: "verifier", allowedTiers: ["economy", "standard"], defaultTier: "standard", highRiskTiers: ["premium"] }],
       { tiers: spine.pool.list(engines).tiers, botExists: () => true });
-    expect(routeSelection(brief({ role: "verifier", previousRun: run.id, highRisk: true }), world(spine), roles(spine), lead, facts, redo.value))
+    // Slice 2: risk "high" replaces highRisk: true on the request.
+    expect(routeSelection(brief({ role: "verifier", previousRun: run.id, risk: "high" }), world(spine), roles(spine), lead, facts, redo.value))
       .toMatchObject({ ok: true, value: { selection: { instanceId: "acct-p" }, decision: { roleId: "verifier", chosen: { tier: "premium" } } } });
   });
 

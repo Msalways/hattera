@@ -155,8 +155,8 @@ export const isComplexity = (value: unknown): value is Complexity => COMPLEXITIE
 export interface RouteProfile {
   /** The lead's judgement of the work's difficulty; absent is medium. */
   complexity?: Complexity;
-  /** The brief is marked high-risk (auth, money, migrations, concurrency).
-   * Risk buys review strength: a reviewing role (writer class `reader`)
+  /** The run's effective task risk is high (risk.ts: the lead's level, a
+   * declared risk area, or a redo's floor). Risk buys review strength: a reviewing role (writer class `reader`)
    * runs on its high-risk tiers, the highest first. It changes nothing for
    * any other role. */
   highRisk?: boolean;

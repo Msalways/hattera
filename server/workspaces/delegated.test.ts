@@ -11,8 +11,9 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { Hdb } from "../hdb/open.ts";
 import { setCliWorkspaceEnv, spawnCli } from "../procs.ts";
-import { delegationRight, createDelegateInternal, DELEGATED_RESULT_PATH } from "../routing/delegate-internal.ts";
-import { leadReport, parseDelegateRequest } from "../routing/delegate.ts";
+import { delegationRight, createDelegateInternal, DELEGATED_RESULT_PATH, runRiskAtDispatch } from "../routing/delegate-internal.ts";
+import { leadReport, parseDelegateRequest, type DelegateRequest } from "../routing/delegate.ts";
+import { DEFAULT_RISK } from "../routing/risk.ts";
 import type { Run } from "../routing/runs.ts";
 import type { BotRecord } from "../store.ts";
 import { mainGit, OWNER, workspaceFixture, worktreeGit } from "../testing/workspace-fixture.ts";
@@ -183,7 +184,8 @@ describe("delegated runs in workspaces (P2-20)", () => {
     fixture.runs.transition(run.id, "running");
     const submitted: Run["result"][] = [];
     const spine = {
-      runs: fixture.runs, workspaces: fixture.workspaces, gitKind: fixture.gitKind, checks: { commandsFor: () => [] },
+      // Slice 2: submit_result reads the component's risk areas from projects.
+      runs: fixture.runs, workspaces: fixture.workspaces, gitKind: fixture.gitKind, checks: { commandsFor: () => [] }, projects: fixture.projects,
       delegations: { live: () => fixture.runs.get(run.id), submit: (_thread: string, _bot: string, result: Run["result"]) => { submitted.push(result); return { ok: true, value: fixture.runs.get(run.id) }; } },
     };
     const handle = createDelegateInternal({ spine: () => spine } as never);
@@ -195,6 +197,62 @@ describe("delegated runs in workspaces (P2-20)", () => {
     expect(report).toContain(`workspace: hattera/p2-stamp [${slice.id}] head ${head.slice(0, 12)} · 2 file(s) +2 -0`);
   });
 
+  // Slice 2: a run's task risk and the component's declared risk areas.
+  async function submitDone(fixture: Awaited<ReturnType<typeof setUp>>, sliceKey: string, file: string, risk?: Run["risk"], status = "done") {
+    const slice = await resolveWorkspace(fixture.deps, { project: "fixture", purpose: "slice", sliceKey }, { writerClass: "writer", relatedHeadSha: null });
+    const path = fixture.gitKind.pathOf(slice.id);
+    writeFileSync(join(path, file.replaceAll("/", "-")), "x\n");
+    worktreeGit(path, "add", "-A");
+    worktreeGit(path, "commit", "-q", "-m", "work");
+    const created = fixture.runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" }, selectionSource: "lead", roleId: "builder",
+      botId: "worker", threadId: `t-${sliceKey}`, sessionKey: `t-${sliceKey}`, workspaceId: slice.id, ...(risk ? { risk } : {}) });
+    fixture.runs.transition(created.id, "running");
+    const spine = {
+      runs: fixture.runs, workspaces: fixture.workspaces, gitKind: fixture.gitKind, checks: { commandsFor: () => [] }, projects: fixture.projects,
+      delegations: { live: () => fixture.runs.get(created.id), submit: (_thread: string, _bot: string, result: Run["result"]) => ({ ok: true, value: fixture.runs.recordResult(created.id, result) }) },
+    };
+    const reply = await createDelegateInternal({ spine: () => spine } as never)("POST", DELEGATED_RESULT_PATH, async () => ({ status, summary: "built" }),
+      { threadId: `t-${sliceKey}`, depth: 9, openedThreads: 0, delegatedRunId: created.id }, { id: "worker" } as BotRecord);
+    expect(reply?.status).toBe(200);
+    return fixture.runs.get(created.id)!;
+  }
+
+  it("a done whose change touches a declared risk area above the run's risk raises it, and the lead's report says so; a lower area, or none, raises nothing", async () => {
+    const fixture = await setUp();
+    // The change lands at the root (the file name flattens the folders), so
+    // the areas name root-level names.
+    await fixture.projects.editComponent(fixture.projectId, "app", { riskAreas: [{ pattern: "billing-*", risk: "high" }, { pattern: "*.md", risk: "normal" }] });
+    const raised = await submitDone(fixture, "p2-risk-a", "billing/charge.ts");
+    expect(raised.risk).toEqual({ level: "high", source: "area", reason: "the change touches billing-charge.ts, in risk area billing-* (high)", raisedAt: "done", area: "billing-*" });
+    expect(leadReport(raised, { result: raised.result as never }, { tokens: null, durationMs: null }))
+      .toContain("risk: high (area, raised by a risk area at done: the change touches billing-charge.ts, in risk area billing-* (high))");
+    const lead = { level: "high" as const, source: "lead" as const, reason: "auth", raisedAt: null, area: null };
+    expect((await submitDone(fixture, "p2-risk-b", "notes.md", lead)).risk).toEqual(lead);
+    expect((await submitDone(fixture, "p2-risk-c", "plain.ts")).risk).toEqual(DEFAULT_RISK);
+    // Only a done result: a partial one raises nothing yet.
+    expect((await submitDone(fixture, "p2-risk-d", "billing/refund.ts", undefined, "partial")).risk).toEqual(DEFAULT_RISK);
+  });
+
+  it("at dispatch, a brief whose files match an area of the component the workspace names raises the run's risk; a redo keeps an area's floor", async () => {
+    const fixture = await setUp();
+    await fixture.projects.editComponent(fixture.projectId, "app", { riskAreas: [{ pattern: "server/billing/**", risk: "high" }] });
+    const ask = (files: string[], workspace: DelegateRequest["workspace"] | null = { project: "fixture", purpose: "slice", sliceKey: "k" }, extra: Partial<DelegateRequest> = {}): DelegateRequest =>
+      ({ title: "T", role: "builder", brief: { goal: "g", doneCheck: "d", files }, ...(workspace ? { workspace } : {}), ...extra });
+    const raised = runRiskAtDispatch(fixture, ask(["server/billing/charge.ts"], undefined, { risk: "low", riskReason: "small" }), null);
+    expect(raised).toEqual({ level: "high", source: "area", reason: "the brief names server/billing/charge.ts, in risk area server/billing/** (high)", raisedAt: "dispatch", area: "server/billing/**" });
+    // An absolute path inside the component's folder counts.
+    expect(runRiskAtDispatch(fixture, ask([join(fixture.repo, "server/billing/charge.ts")]), null).level).toBe("high");
+    // No workspace, or a file outside every area: no area applies.
+    expect(runRiskAtDispatch(fixture, ask(["server/billing/charge.ts"], null), null)).toEqual(DEFAULT_RISK);
+    expect(runRiskAtDispatch(fixture, ask(["server/other.ts"], undefined, { risk: "low", riskReason: "small" }), null)).toMatchObject({ level: "low", source: "lead" });
+    // An existing workspace names its component too.
+    const slice = await resolveWorkspace(fixture.deps, { project: "fixture", purpose: "slice", sliceKey: "p2-risk-ws" }, { writerClass: "writer", relatedHeadSha: null });
+    expect(runRiskAtDispatch(fixture, ask(["server/billing/a.ts"], { workspaceId: slice.id }), null).level).toBe("high");
+    // A redo of a run an area raised keeps that floor against a lower ask.
+    const previous = fixture.runs.create({ kind: "delegation", requested: { instanceId: "instance-a", model: "model-y" }, selectionSource: "lead", risk: raised });
+    expect(runRiskAtDispatch(fixture, ask(["server/other.ts"], undefined, { risk: "low", riskReason: "only a rename now" }), previous)).toEqual(raised);
+  });
+
   it("a run's project is the lead's, or its workspace's, and the two must agree (memory eval fix M1)", () => {
     expect(runProject("tidepool", null)).toEqual({ ok: true, value: "tidepool" });
     expect(runProject(undefined, { projectId: "fixture" })).toEqual({ ok: true, value: "fixture" });
@@ -204,7 +262,9 @@ describe("delegated runs in workspaces (P2-20)", () => {
   });
 
   it("a run without a workspace says it was not isolated", () => {
-    const run = { id: "r1", threadId: "t", previousRunId: null, workspaceId: null, requested: { instanceId: "i", model: "m" }, actualModel: null, actualSource: "unknown" } as unknown as Run;
+    // Slice 2: every run has a risk, which the report names.
+    const run = { id: "r1", threadId: "t", previousRunId: null, workspaceId: null, requested: { instanceId: "i", model: "m" }, actualModel: null, actualSource: "unknown",
+      risk: DEFAULT_RISK } as unknown as Run;
     expect(leadReport(run, { result: { status: "done", summary: "s", artifacts: [], openQuestions: [], proposedSplit: [] } }, { tokens: null, durationMs: null }))
       .toContain("workspace: none (not isolated)");
   });

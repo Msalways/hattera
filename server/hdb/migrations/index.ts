@@ -58,6 +58,7 @@ import { migration0077LeastPrivilegeRecipes } from "./0077_least_privilege_recip
 import { migration0078PeerDefaultsAndWorkPrefs } from "./0078_peer_defaults_and_work_prefs.ts";
 import { migration0079MergeLeaseHolder } from "./0079_merge_lease_holder.ts";
 import { migration0080CheckProposals } from "./0080_check_proposals.ts";
+import { migration0081RunRisk } from "./0081_run_risk.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -116,4 +117,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0078PeerDefaultsAndWorkPrefs,
   migration0079MergeLeaseHolder,
   migration0080CheckProposals,
+  migration0081RunRisk,
 ];

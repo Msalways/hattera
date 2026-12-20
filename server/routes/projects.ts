@@ -22,8 +22,8 @@ import { validateBotCwd } from "../bot-cwd.ts";
 import { componentContaining } from "../workspaces/chat-worktree.ts";
 import { detectRepository } from "../workspaces/git.ts";
 import { createCheckProposals } from "../workspaces/check-proposals.ts";
-import { createProjectStore, ProjectError, projectCommandSchema as command, type ProjectStore } from "../workspaces/projects.ts";
-import type { ComponentPatch, NewProject, ProjectFolderDetection, ProjectsResponse } from "../../shared/projects.ts";
+import { createProjectStore, ProjectError, projectCommandSchema as command, riskAreaSchema as riskArea, type ProjectStore } from "../workspaces/projects.ts";
+import { RISK_AREA_LIMITS, type ComponentPatch, type NewProject, type ProjectFolderDetection, type ProjectsResponse } from "../../shared/projects.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface ProjectRoutesDeps {
@@ -60,6 +60,7 @@ const newProject = z.strictObject({
     defaultBranch: branch,
     integrationBranch: branch.nullable().optional(),
     commands: z.array(command).max(20).optional(),
+    riskAreas: z.array(riskArea).max(RISK_AREA_LIMITS.count).optional(),
     commitIdentity: identity.nullable().optional(),
   })).min(1).max(20),
 });
@@ -69,6 +70,7 @@ const componentPatch = z.strictObject({
   defaultBranch: branch.optional(),
   integrationBranch: branch.nullable().optional(),
   commands: z.array(command).max(20).optional(),
+  riskAreas: z.array(riskArea).max(RISK_AREA_LIMITS.count).optional(),
   commitIdentity: identity.nullable().optional(),
 });
 
@@ -104,7 +106,7 @@ export function createProjectRoutes(deps: ProjectRoutesDeps): RouteHandler {
       }
       if (path === ROOT && method === "POST") {
         const parsed = newProject.safeParse(await readBody(req, 64 * 1024).catch(() => undefined));
-        if (!parsed.success) return json(res, 400, { error: `Send { name, components: [{ componentId, path, gitDirName, defaultBranch, integrationBranch?, commands?, commitIdentity? }] } (${issues(parsed.error)})` });
+        if (!parsed.success) return json(res, 400, { error: `Send { name, components: [{ componentId, path, gitDirName, defaultBranch, integrationBranch?, commands?, riskAreas?, commitIdentity? }] } (${issues(parsed.error)})` });
         const project = await store.register(parsed.data as NewProject);
         return json(res, 201, { project, ...list() });
       }
@@ -114,7 +116,7 @@ export function createProjectRoutes(deps: ProjectRoutesDeps): RouteHandler {
       }
       if (component && method === "PATCH") {
         const parsed = componentPatch.safeParse(await readBody(req, 64 * 1024).catch(() => undefined));
-        if (!parsed.success) return json(res, 400, { error: `Send { path?, gitDirName?, defaultBranch?, integrationBranch?, commands?, commitIdentity? } (${issues(parsed.error)})` });
+        if (!parsed.success) return json(res, 400, { error: `Send { path?, gitDirName?, defaultBranch?, integrationBranch?, commands?, riskAreas?, commitIdentity? } (${issues(parsed.error)})` });
         await store.editComponent(component[1]!, component[2]!, parsed.data as ComponentPatch);
         return json(res, 200, list());
       }

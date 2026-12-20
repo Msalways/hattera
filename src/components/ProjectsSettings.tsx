@@ -7,12 +7,18 @@
 // card names this machine's workspace root, where the worktrees live. Check
 // commands a teammate proposed (propose_checks) show under the component
 // they are for, with Approve and Dismiss; nothing in them runs before that.
+// Each component's declared risk areas (path globs with a minimum task risk,
+// server/routing/risk.ts) are listed next to its commands, with add, level
+// and remove; each change sends the whole list, and the server checks it.
 import { useState } from "react";
 import { request } from "@/lib/api";
 import { t } from "@/lib/i18n";
 import { projectRoutes } from "../../shared/api/projects";
 import { settingsSpot } from "../../shared/app-paths";
-import { COMMAND_TIMEOUT_MS, type CheckProposalView, type NewProject, type ProjectCommand, type ProjectsResponse, type ProjectView } from "../../shared/projects";
+import {
+  AREA_RISKS, COMMAND_TIMEOUT_MS, RISK_AREA_LIMITS, type AreaRisk, type CheckProposalView, type NewProject, type ProjectCommand, type ProjectsResponse, type ProjectView,
+  type RiskArea,
+} from "../../shared/projects";
 import { useBots } from "@/state/resources";
 import { useServerResource } from "@/state/server-cache";
 import { errorText } from "./ModelPoolSettings";
@@ -101,6 +107,75 @@ function CommandLimit({ command, busy, onSave }: { command: ProjectCommand; busy
   );
 }
 
+/** The component's risk areas with one more at the end, or null when the
+ * pattern is empty or already listed: the PATCH replaces the whole list. */
+export function riskAreasWith(areas: readonly RiskArea[], pattern: string, risk: AreaRisk): RiskArea[] | null {
+  const trimmed = pattern.trim();
+  if (!trimmed || areas.some((area) => area.pattern === trimmed)) return null;
+  return [...areas, { pattern: trimmed, risk }];
+}
+
+/** The component's risk areas with one area's level changed. */
+export const riskAreasWithLevel = (areas: readonly RiskArea[], index: number, risk: AreaRisk): RiskArea[] =>
+  areas.map((area, at) => (at === index ? { ...area, risk } : area));
+
+/** The component's risk areas without one of them. */
+export const riskAreasWithout = (areas: readonly RiskArea[], index: number): RiskArea[] => areas.filter((_area, at) => at !== index);
+
+const SELECT = "rounded-lg border border-hairline/40 bg-inset px-2 py-0.5 text-[12px] text-ink disabled:opacity-50";
+
+function RiskLevel({ value, label, busy, onChange }: { value: AreaRisk; label: string; busy: boolean; onChange: (risk: AreaRisk) => void }) {
+  return (
+    <select value={value} disabled={busy} aria-label={label} className={SELECT} onChange={(event) => onChange(event.target.value as AreaRisk)}>
+      {AREA_RISKS.map((risk) => <option key={risk} value={risk}>{t(`settings.projects.riskAreas.level.${risk}`)}</option>)}
+    </select>
+  );
+}
+
+/** A component's declared risk areas: work whose files match one carries at
+ * least that task risk, so Hattera checks it at least that strongly. */
+export function RiskAreasEditor({ areas, busy, onSave }: { areas: readonly RiskArea[]; busy: boolean; onSave: (areas: RiskArea[]) => void }) {
+  const [pattern, setPattern] = useState("");
+  const [risk, setRisk] = useState<AreaRisk>("high");
+  const added = riskAreasWith(areas, pattern, risk);
+  const full = areas.length >= RISK_AREA_LIMITS.count;
+  return (
+    <div data-risk-areas className="mt-1">
+      <div>{t("settings.projects.riskAreas.hint")}</div>
+      {areas.length === 0 && <div className="mt-1">{t("settings.projects.riskAreas.none")}</div>}
+      {areas.length > 0 && (
+        <ul className="mt-1 space-y-1">
+          {areas.map((area, index) => (
+            <li key={area.pattern} data-risk-area={area.pattern} className="flex flex-wrap items-center gap-2">
+              <span className="min-w-0 flex-1 truncate font-mono">{area.pattern}</span>
+              <RiskLevel value={area.risk} busy={busy} label={t("settings.projects.riskAreas.levelOf", { pattern: area.pattern })}
+                onChange={(next) => onSave(riskAreasWithLevel(areas, index, next))} />
+              <button type="button" className="ui-button ui-button-sm rounded-lg" disabled={busy} aria-label={t("settings.projects.riskAreas.removeOf", { pattern: area.pattern })}
+                onClick={() => onSave(riskAreasWithout(areas, index))}>
+                {t("settings.projects.riskAreas.remove")}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="mt-1 flex flex-wrap items-center gap-2">
+        <input value={pattern} disabled={busy || full} aria-label={t("settings.projects.riskAreas.pattern")} placeholder={t("settings.projects.riskAreas.patternPlaceholder")}
+          className="min-w-0 flex-1 rounded-lg border border-hairline/40 bg-inset px-2 py-0.5 font-mono text-[12px] text-ink disabled:opacity-50"
+          onChange={(event) => setPattern(event.target.value)} />
+        <RiskLevel value={risk} busy={busy || full} label={t("settings.projects.riskAreas.newLevel")} onChange={setRisk} />
+        <button type="button" className="ui-button ui-button-sm rounded-lg" disabled={busy || full || added === null}
+          onClick={() => {
+            if (!added) return;
+            onSave(added);
+            setPattern("");
+          }}>
+          {t("settings.projects.riskAreas.add")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** One teammate's proposed check commands, for the owner to decide. */
 export function CheckProposal({ proposal, botName, busy, onApprove, onDismiss }: {
   proposal: CheckProposalView;
@@ -128,11 +203,14 @@ export function CheckProposal({ proposal, botName, busy, onApprove, onDismiss }:
   );
 }
 
-export function ProjectRow({ project, busy, onRemove, onCommands, proposals = [], botName = (botId) => botId, onApprove, onDismiss }: {
+export function ProjectRow({ project, busy, onRemove, onCommands, onRiskAreas, proposals = [], botName = (botId) => botId, onApprove, onDismiss }: {
   project: ProjectView;
   busy: boolean;
   onRemove: () => void;
   onCommands: (componentId: string, commands: ProjectCommand[]) => void;
+  /** The component's whole new risk area list. Without it the areas are
+   * not shown. */
+  onRiskAreas?: (componentId: string, riskAreas: RiskArea[]) => void;
   /** Pending check proposals; the row shows those for its components. */
   proposals?: readonly CheckProposalView[];
   botName?: (botId: string) => string;
@@ -170,6 +248,7 @@ export function ProjectRow({ project, busy, onRemove, onCommands, proposals = []
               </div>
             )}
             {component.commands.length === 0 && <div className="mt-1">{t("settings.projects.noCommands")}</div>}
+            {onRiskAreas && <RiskAreasEditor areas={component.riskAreas} busy={busy} onSave={(areas) => onRiskAreas(component.componentId, areas)} />}
             {proposals.some((proposal) => proposal.projectId === project.id && proposal.componentId === component.componentId) && (
               <div className="mt-1">
                 <div>{t("settings.projects.proposal.title")}</div>
@@ -241,6 +320,7 @@ export function ProjectsSettings() {
               <ProjectRow key={project.id} project={project} busy={busy}
                 onRemove={() => void run(() => request(projectRoutes.remove, { params: { projectId: project.id } }))}
                 onCommands={(componentId, commands) => void run(() => request(projectRoutes.editComponent, { params: { projectId: project.id, componentId }, body: { commands } }))}
+                onRiskAreas={(componentId, riskAreas) => void run(() => request(projectRoutes.editComponent, { params: { projectId: project.id, componentId }, body: { riskAreas } }))}
                 proposals={read.data?.proposals ?? []}
                 botName={(botId) => bots.find((bot) => bot.id === botId)?.name ?? t("settings.projects.proposal.someone")}
                 onApprove={(proposalId) => void run(() => request(projectRoutes.approveChecks, { params: { proposalId } }))}

@@ -98,6 +98,41 @@ describe("delegate", () => {
     await callTool("delegate", args, context({ client }));
     expect(calls.map((call) => [call.path, call.body.wake])).toEqual([["/api/internal/delegate", "each"], ["/api/internal/delegate", undefined]]);
   });
+
+  it("passes risk, risk_reason and the old high_risk through for the server to check, and says when an area raised the risk (slice 2)", async () => {
+    const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    let risk: Record<string, unknown> = { level: "low", source: "lead", reason: "a typo" };
+    const client: ToolCallContext["client"] = {
+      api: async () => ({}),
+      apiResponse: async (path, init) => {
+        calls.push({ path, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+        return { ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Worker", threadId: "t1", requested: { instanceId: "i", model: "m" }, risk } };
+      },
+    };
+    const args = { title: "T", bot_id: "w", brief: { goal: "g", done_check: "d", files: ["server/billing/a.ts"] } };
+    const plain = await callTool("delegate", { ...args, risk: "low", risk_reason: "a typo" }, context({ client }));
+    expect(plain.text).not.toContain("Its risk is");
+    risk = { level: "high", source: "area", reason: "the brief names server/billing/a.ts, in risk area server/billing/** (high)" };
+    const raised = await callTool("delegate", { ...args, high_risk: "yes" }, context({ client }));
+    expect(raised.text).toContain("Its risk is high: the brief names server/billing/a.ts, in risk area server/billing/** (high).");
+    await callTool("route_preview", { role: "verifier", profile: { risk: "high", risk_reason: "auth", high_risk: true } }, context({ client }));
+    expect(calls.map((call) => [call.body.risk, call.body.riskReason, call.body.highRisk])).toEqual([["low", "a typo", undefined], [undefined, undefined, "yes"], ["high", "auth", true]]);
+  });
+});
+
+describe("coordinate_bots", () => {
+  it("passes a lead's ask risk and risk_reason to the internal route (slice 2)", async () => {
+    const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const client: ToolCallContext["client"] = {
+      api: async (path, init) => {
+        calls.push({ path, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+        return { receipts: [] };
+      },
+      apiResponse: async () => ({ ok: true, status: 200, body: {} }),
+    };
+    await callTool("coordinate_bots", { bot_ids: ["b"], message: "Check the refund path.", risk: "high", risk_reason: "refunds" }, context({ client }));
+    expect(calls).toEqual([expect.objectContaining({ path: "/api/internal/coordinate-bots", body: expect.objectContaining({ risk: "high", riskReason: "refunds" }) })]);
+  });
 });
 
 describe("propose_checks", () => {
