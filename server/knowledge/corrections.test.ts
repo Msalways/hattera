@@ -78,6 +78,14 @@ describe("corrections on active knowledge (K-15)", () => {
     expect(replay.report.rejected.never_infer).toBe(1);
   });
 
+  it("an owner's edit is held to the never-saved list too, and the fact it would replace stays", async () => {
+    const { hdb, store, corrections } = setup();
+    const episode = said(store, "My accountant is Sam Okafor.");
+    const id = await learned(hdb, store, episode, "My accountant is Sam Okafor", "Sam Okafor", "Sam Okafor is the owner's accountant.");
+    expect(() => corrections.edit(id, { statement: "Sam Okafor's portal password: hunter2-Xq9!" })).toThrow(/never keeps a password/);
+    expect((hdb.db.prepare("SELECT status FROM fact WHERE id = ?").get(id) as { status: string }).status).toBe("active");
+  });
+
   it("why: every active fact of a seeded set names an episode and its exact words, or is the owner's own", async () => {
     const { hdb, store, corrections } = setup();
     const facts = [];

@@ -18,6 +18,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { isOwnerOnly, isPeer } from "./audience.ts";
+import { hasNeverSave } from "./never-save.ts";
 import { estimateTokens, renderFact } from "./pack.ts";
 import { createPinnedMemory, GONE_LABELS, latestSession, serveFacts, servedShortIds, withShortIds, type SessionContext } from "./pinned.ts";
 import { knowledgeGet, retrieve, type QueryVector, type RetrievalBudget, type RetrievalRun } from "./retrieve.ts";
@@ -137,6 +138,10 @@ export function createKnowledgeTools(db: DatabaseSync, store: KnowledgeStore, op
       if (typeof text !== "string" || !text.trim()) return { ok: false, status: 400, error: "text is the note, one or two plain sentences" };
       const note = text.replace(/\s+/g, " ").trim();
       if (note.length > NOTE_MAX_CHARS) return { ok: false, status: 400, error: `a note is at most ${NOTE_MAX_CHARS} characters` };
+      // Said before anything is written: the episode would be redacted and
+      // its span would no longer be the note, so the whole note failed with
+      // a span error and its other facts were lost (live verification).
+      if (hasNeverSave(note)) return { ok: false, status: 400, error: "This note holds something memory never keeps (a password, key, code, card, bank or id number): note the rest without it." };
       if (keep !== undefined && typeof keep !== "boolean") return { ok: false, status: 400, error: "keep is true or false" };
       const session = latestSession(db, botId, threadId);
       if (!session) return NO_SESSION;

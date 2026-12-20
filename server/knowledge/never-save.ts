@@ -32,7 +32,13 @@ const MARK = /«redacted \d+ chars»/;
 const KEY_FORMATS = [/\b[rs]k_(?:test|live)_[A-Za-z0-9_]{10,}/g];
 /** A long run of key characters; random() decides. */
 const LONG_TOKEN = /(?<![A-Za-z0-9_+=-])[A-Za-z0-9_+=-]{24,}(?![A-Za-z0-9_+=-])/g;
-const PASSWORD = /\b(?:password|passphrase|passwd|pwd)\b[^\n.]{0,40}?(?:\bis\b|[:=])\s*["']?([^\s"']+)/gi;
+/** "password is X", "password: X", "password for the bank is X". A word
+ * right after "password" makes it part of a compound ("password hint",
+ * "password manager", "password policy"), whose value is not a password:
+ * only a phrase that starts with a preposition may come between. Before,
+ * "the deploy password hint is the dog's name" lost the fact as holding the
+ * password "the" (live verification, 2026-12-20). */
+const PASSWORD = /\b(?:password|passphrase|passwd|pwd)\b(?:\s+(?:for|to|of|on|at|in|with)\b[^\n.]{0,36}?)?\s*(?:\bis\b|[:=])\s*["']?([^\s"']+)/gi;
 const CODE = /(?:\b(?:door|gate|entry|entrance|building|alarm|lock|lockbox|key ?safe|safe|garage|access|security|parking)\s+code|\bpin(?:\s+(?:code|number))?|\bpasscode)\b[^\n.\d]{0,20}?(\d(?:[\d#*]|[ -](?=\d)){2,15}#?)/gi;
 const CARD = /(?<![\d-])\d(?:[ -]?\d){12,18}(?![\d-])/g;
 const IBAN = /\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,32}/g;

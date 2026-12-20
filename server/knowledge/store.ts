@@ -21,7 +21,7 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { FACT_STATUSES, isKnowledgeScope, KNOWLEDGE_TRUST, type FactStatus, type KnowledgeScopeCounts, type KnowledgeTrust } from "../../shared/knowledge.ts";
 import { DELETED_TEXT } from "../hdb/migrations/0057_privacy_delete.ts";
 import { inTransaction } from "../routing/transaction.ts";
-import { redactNeverSave, type NeverSaveKind } from "./never-save.ts";
+import { hasNeverSave, redactNeverSave, type NeverSaveKind } from "./never-save.ts";
 
 /** Who made a change: the owner, a part of Hattera, a bot or a peer. */
 export type KnowledgeActor = "owner" | `system:${string}` | `bot:${string}` | `peer:${string}`;
@@ -118,7 +118,7 @@ export interface PrivacyDeleteReport {
   sessions: number;
 }
 
-export type KnowledgeStoreErrorCode = "invalid" | "no_source" | "span_mismatch" | "not_found";
+export type KnowledgeStoreErrorCode = "invalid" | "no_source" | "span_mismatch" | "not_found" | "never_save";
 
 export class KnowledgeStoreError extends Error {
   readonly code: KnowledgeStoreErrorCode;
@@ -300,6 +300,14 @@ export function createKnowledgeStore(db: DatabaseSync, options: { now?: () => nu
       }
       checkScope(fact.scope);
       checkTrust(fact.trust);
+      // Never saved (M3), whichever path writes the fact: extraction checks
+      // this before it gets here, and a bot's note or an owner's edit is
+      // held to the same list. The episode under a fact is redacted, its
+      // sentence is not, so without this a note's statement kept a door
+      // code (live verification, 2026-12-20).
+      if ([fact.statement, "literal" in fact.object ? fact.object.literal : ""].some(hasNeverSave)) {
+        throw new KnowledgeStoreError("never_save", "Memory never keeps a password, key, code, card, bank or id number: leave it out of the fact.");
+      }
       const audience = checkAudience(fact.audience);
       const status = fact.status ?? "proposed";
       if (status !== "proposed" && status !== "active") throw new KnowledgeStoreError("invalid", `A new fact is proposed or active, not ${status}.`);

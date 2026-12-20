@@ -108,6 +108,19 @@ describe("knowledge tools (K-13)", () => {
     expect(text(tools.search("bot-1", "thread-1", "previous rules"))).toBe("already in context: f1");
   });
 
+  it("refuses a note that holds something never saved, before anything is written, and keeps the same note without it", () => {
+    const { tools, hdb, begin } = open();
+    begin();
+    const count = () => hdb.db.prepare("SELECT (SELECT count(*) FROM episode) AS episodes, (SELECT count(*) FROM fact WHERE trust = 'bot') AS facts").get();
+    const before = count();
+    // Live verification, 2026-12-20: the note failed with a span error and
+    // lost its other facts, and its statement would have kept the code.
+    const refused = tools.note("bot-1", "thread-1", "plotbook-bench uses Prisma and Vitest. Office door code: 4471#.", true);
+    expect(refused).toMatchObject({ ok: false, status: 400, error: expect.stringContaining("note the rest without it") });
+    expect(count()).toEqual(before);
+    expect(text(tools.note("bot-1", "thread-1", "plotbook-bench uses Prisma and Vitest.", true))).toBe("proposed for the owner's review as f1");
+  });
+
   it("keeps no note from a conversation that holds other people, and refuses a session that never started", () => {
     const { tools, begin } = open(["owner", "person:sam"]);
     expect(tools.note("bot-1", "thread-1", "anything", false)).toMatchObject({ ok: false, status: 409 });
