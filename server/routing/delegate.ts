@@ -31,7 +31,7 @@ import type { Headroom } from "./quota.ts";
 import type { RouteDecision, RouteDecisionStore } from "./route-decisions.ts";
 import { allowedTiersFor, decide, isComplexity, type Complexity, type RelatedRun, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
-import { parseRiskAsk, riskLine, type Risk } from "./risk.ts";
+import { parseRiskAsk, riskLine, type Risk, type RunRisk } from "./risk.ts";
 import type { InterruptReason, OnParentCancel, Requester, RequestedSelection, Run, RunStore, SelectionSource } from "./runs.ts";
 import { parseWorkspaceAsk, stampLine, type WorkspaceAsk, type WorkspaceStamp } from "../workspaces/delegated.ts";
 
@@ -588,10 +588,10 @@ export interface Delegations {
    * the run so a resume after a restart reports back there (P2-10). */
   /** `project` is the project the run works on, kept on the run (0072) so
    * its worker's knowledge session covers that project's memory. */
-  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester?: Requester; onParentCancel?: OnParentCancel; workspaceId?: string; project?: string }): Run;
+  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester?: Requester; onParentCancel?: OnParentCancel; workspaceId?: string; project?: string; risk?: RunRisk }): Run;
   /** A queued run that waits in the capacity queue (P2-12) on its role, or
    * on a named bot, with no thread until a slot frees. */
-  openWaiting(input: { botId?: string; roleId?: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester: Requester; onParentCancel?: OnParentCancel; workspaceId?: string; project?: string }): Run;
+  openWaiting(input: { botId?: string; roleId?: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester: Requester; onParentCancel?: OnParentCancel; workspaceId?: string; project?: string; risk?: RunRisk }): Run;
   /** A waiting run's slot freed: it gets the bot and the thread its turn
    * runs in (a fresh thread is a fresh session). */
   assign(runId: string, botId: string, threadId: string, request?: DelegateRequest): Run;
@@ -690,7 +690,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
   }
 
   return {
-    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId, project }) {
+    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId, project, risk }) {
       const run = runs.create({
         kind: "delegation",
         requested,
@@ -708,12 +708,13 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(workspaceId ? { workspaceId } : {}),
         ...(onParentCancel ? { onParentCancel } : {}),
         ...(project ? { project } : {}),
+        ...(risk ? { risk } : {}),
         audience,
       });
       if (request) requests.set(run.id, request);
       return run;
     },
-    openWaiting({ botId, roleId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId, project }) {
+    openWaiting({ botId, roleId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId, project, risk }) {
       const run = runs.create({
         kind: "delegation",
         requested,
@@ -727,6 +728,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(onParentCancel ? { onParentCancel } : {}),
         ...(workspaceId ? { workspaceId } : {}),
         ...(project ? { project } : {}),
+        ...(risk ? { risk } : {}),
         audience,
       });
       if (request) requests.set(run.id, request);
