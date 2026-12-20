@@ -44,6 +44,23 @@
 //    the reviewed result, the verdict, the findings with their fates, the
 //    review run ids, and one line to read first.
 //
+// Review groups (0083; plan section 5.4 "Split work", C3). The lead may put
+// slices in a review group at delegate time (`review_group`, a label of its
+// own). Such a slice's own chain does not start at its end: startFor
+// records that it was deferred to the group (the run reads review state
+// `grouped`), unless its risk is high, which is reviewed at its own end
+// anyway, before integrate. integrate merges grouped slices without
+// waiting. request_review (review-groups.ts) starts one chain of the
+// integration workspace's current head, per component: the chain covers
+// every slice of the group in that component, its review reads a bundle of
+// the group's briefs and the integration's diff, its rework runs in the
+// integration workspace on the role and selection of the group's slice
+// that ended last (the anchor, whose root holds the chain's runs), and its
+// end writes its outcome on every slice it covers and wakes the lead once.
+// When a group's last slice ends and some slice still awaits its review,
+// the lead's wake says so (groupAwaits), and Needs you shows that work
+// unreviewed until a review covers it.
+//
 // Bounds (P6): nothing is skipped. No reviewer bound, or no model that can
 // review now: the chain stays pending with the reason (`waiting`), the owner
 // is told once per reason (a workspace notice), and the chain is tried again
@@ -74,7 +91,7 @@ import { wakeKey } from "./reconcile.ts";
 import { riskLine, type Risk } from "./risk.ts";
 import { candidates, decide, type Candidate, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { createRoomThreadRuns } from "./room-thread-runs.ts";
-import type { ReviewState, Run, RunBrief, RunStore } from "./runs.ts";
+import type { Run, RunBrief, RunStore, StoredReviewState } from "./runs.ts";
 import type { TimerService } from "./timers.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
 import { stampLine, type WorkspaceStamp } from "../workspaces/delegated.ts";
@@ -95,7 +112,7 @@ export const REVIEW_TARGET = "hattera";
 /** Who an owner's acceptance is recorded as. */
 export const OWNER_ACCEPTS = "owner";
 
-export type ChainState = Exclude<ReviewState, "none">;
+export type ChainState = Exclude<StoredReviewState, "none">;
 export type FindingFate = "open" | "fixed" | "disputed" | "accepted-open";
 
 export interface ReviewChain {
@@ -119,6 +136,21 @@ export interface ReviewChain {
   accepted: { reason: string; by: string; at: number } | null;
   createdAt: number;
   endedAt: number | null;
+  /** A review group's chain (0083): the group, the integration workspace
+   * and the head it reviews, and the run whose root holds its runs. Null
+   * on a run's own chain, which is keyed by that run. */
+  groupId: string | null;
+  workspaceId: string | null;
+  headSha: string | null;
+  anchorRunId: string | null;
+}
+
+/** A review group: the lead's label for slices reviewed together (0083). */
+export interface ReviewGroup {
+  id: string;
+  label: string;
+  requester: { botId: string; threadId: string };
+  createdAt: number;
 }
 
 export interface ChainStepRow {
@@ -191,6 +223,8 @@ export interface ChainEndWake {
   report: string;
   wakeEach?: true;
   quiet?: true;
+  /** A review group's chain: the group's label. */
+  group?: string;
 }
 
 interface ChainRow {
@@ -211,6 +245,10 @@ interface ChainRow {
   accepted_at: number | null;
   created_at: number;
   ended_at: number | null;
+  group_id?: string | null;
+  workspace_id?: string | null;
+  head_sha?: string | null;
+  anchor_run_id?: string | null;
 }
 
 interface StepRow {
@@ -256,6 +294,10 @@ const toChain = (row: ChainRow): ReviewChain => ({
   accepted: row.accepted_at === null ? null : { reason: row.accepted_reason ?? "", by: row.accepted_by ?? "", at: Number(row.accepted_at) },
   createdAt: Number(row.created_at),
   endedAt: row.ended_at === null ? null : Number(row.ended_at),
+  groupId: row.group_id ?? null,
+  workspaceId: row.workspace_id ?? null,
+  headSha: row.head_sha ?? null,
+  anchorRunId: row.anchor_run_id ?? null,
 });
 
 const toStep = (row: StepRow): ChainStepRow => ({
@@ -299,23 +341,60 @@ export interface ReviewChainDeps {
   now?: () => number;
 }
 
-/** What the start of a chain says. */
-export interface ChainStart {
-  chain: ReviewChain;
-  /** The line the executor's card carries. */
-  line: string;
+/** What a run's end did about its review: its chain started, or it was
+ * deferred to its review group (0083). `line`: what its card carries. */
+export type ChainStart =
+  | { kind: "started"; chain: ReviewChain; line: string }
+  | { kind: "deferred"; group: ReviewGroup; line: string };
+
+/** What request_review asks a group chain to cover (review-groups.ts). */
+export interface GroupChainInput {
+  group: ReviewGroup;
+  workspaceId: string;
+  headSha: string;
+  /** Every run whose review state the chain's end writes. */
+  covered: readonly string[];
+  /** The run whose root holds the chain's runs: the covered slice that
+   * ended last. Its role and selection do the rework. */
+  anchor: Run;
+  risk: Risk;
+  rounds: number;
+  diversity: AssuranceDiversity;
 }
 
 export interface ReviewChains {
   /** An executor run succeeded (settle): start its chain when its policy
-   * asks for review. Null when nothing is reviewed. Call inside settle's
-   * transaction. */
+   * asks for review, or defer it to its review group. Null when nothing is
+   * reviewed. Call inside settle's transaction. */
   startFor(run: Run, options?: { wakeEach?: boolean }): ChainStart | null;
+  /** The run whose root holds the chain's runs and whose thread its end is
+   * posted in: the executor, or a group chain's anchor. */
+  anchorOf(chain: Pick<ReviewChain, "id" | "anchorRunId">): string;
+  /** The lead's review group by its label, made on first use (0083). */
+  ensureGroup(requester: { botId: string; threadId: string }, label: string): ReviewGroup;
+  group(groupId: string): ReviewGroup | null;
+  groupByLabel(requester: { botId: string; threadId: string }, label: string): ReviewGroup | null;
+  /** The group's slices: per root, its latest run that is no chain step. */
+  groupMembers(groupId: string): Run[];
+  /** The runs a group chain covers. */
+  covered(chainId: string): string[];
+  /** The group chain of this workspace and head, else the pending one of
+   * this workspace (a replayed request_review), else null. */
+  groupChainAt(groupId: string, workspaceId: string, headSha: string): ReviewChain | null;
+  /** request_review: one chain of the integration head, its covered runs
+   * pending, its start_review row, in one transaction. A replay finds the
+   * chain it started (`created` false). */
+  startGroup(input: GroupChainInput): { chain: ReviewChain; created: boolean };
+  /** The guard (C3): the line the lead reads when the run's group has no
+   * slice left going and some of its slices still await their review; else
+   * null. */
+  groupAwaits(run: Run): string | null;
   /** The run store's `ended` hook: a review or rework run ended. */
   runEnded(run: Run): void;
   get(chainId: string): ReviewChain | null;
-  /** The chain the run's work is reviewed in: as its executor or one of its
-   * reworks. */
+  /** The chain the run's work is reviewed in: as its executor, one of its
+   * reworks, or a run a group chain covers; the newest when there are
+   * several (a high-risk slice's own chain, then its group's). */
   chainOfWork(runId: string): ReviewChain | null;
   /** The chain step the run is, if any. */
   stepOf(runId: string): ChainStepRow | null;
@@ -366,23 +445,60 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     (db.prepare("SELECT * FROM review_runs WHERE chain_id = ? ORDER BY round, rowid").all(chainId) as unknown as StepRow[]).map(toStep);
   const findings = (chainId: string): Finding[] =>
     (db.prepare("SELECT * FROM review_findings WHERE chain_id = ? ORDER BY round, rowid").all(chainId) as unknown as FindingRow[]).map(toFinding);
+  const coveredBy = (chainId: string): string[] =>
+    (db.prepare("SELECT run_id FROM review_group_runs WHERE chain_id = ? ORDER BY rowid").all(chainId) as { run_id: string }[]).map((row) => row.run_id);
   const chainOfWork = (runId: string): ReviewChain | null => {
-    const own = get(runId);
-    if (own) return own;
     const step = stepOf(runId);
-    return step?.step === "rework" ? get(step.chainId) : null;
+    const found = [
+      get(runId),
+      step?.step === "rework" ? get(step.chainId) : null,
+      ...(db.prepare("SELECT chain_id FROM review_group_runs WHERE run_id = ?").all(runId) as { chain_id: string }[]).map((row) => get(row.chain_id)),
+    ].filter((chain): chain is ReviewChain => chain !== null);
+    return found.sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : -1))[0] ?? null;
   };
-  /** Every run whose work the chain reviewed: the executor and its reworks. */
-  const workRuns = (chain: ReviewChain): string[] => [chain.id, ...steps(chain.id).filter((step) => step.step === "rework").map((step) => step.runId)];
+  const anchorOf = (chain: Pick<ReviewChain, "id" | "anchorRunId">) => chain.anchorRunId ?? chain.id;
+  /** Every run whose work the chain reviewed: the executor, or the runs a
+   * group chain covers, and the reworks. */
+  const workRuns = (chain: ReviewChain): string[] =>
+    [...new Set([...(chain.groupId ? coveredBy(chain.id) : [chain.id]), ...steps(chain.id).filter((step) => step.step === "rework").map((step) => step.runId)])];
+  const toGroup = (row: { id: string; label: string; requester_bot_id: string; requester_thread_id: string; created_at: number }): ReviewGroup =>
+    ({ id: row.id, label: row.label, requester: { botId: row.requester_bot_id, threadId: row.requester_thread_id }, createdAt: Number(row.created_at) });
+  const group = (groupId: string): ReviewGroup | null => {
+    const row = db.prepare("SELECT * FROM review_groups WHERE id = ?").get(groupId) as Parameters<typeof toGroup>[0] | undefined;
+    return row ? toGroup(row) : null;
+  };
+  const groupByLabel = (requester: { botId: string; threadId: string }, label: string): ReviewGroup | null => {
+    const row = db.prepare("SELECT * FROM review_groups WHERE requester_bot_id = ? AND requester_thread_id = ? AND label = ?").get(requester.botId, requester.threadId, label) as Parameters<typeof toGroup>[0] | undefined;
+    return row ? toGroup(row) : null;
+  };
+  const groupChainAt = (groupId: string, workspaceId: string, headSha: string): ReviewChain | null => {
+    const row = (db.prepare("SELECT * FROM review_chains WHERE group_id = ? AND workspace_id = ? AND head_sha = ? ORDER BY created_at DESC, id DESC LIMIT 1").get(groupId, workspaceId, headSha)
+      ?? db.prepare("SELECT * FROM review_chains WHERE group_id = ? AND workspace_id = ? AND state = 'pending'").get(groupId, workspaceId)) as ChainRow | undefined;
+    return row ? toChain(row) : null;
+  };
+  /** The risk a group chain's rework carries: that of the covered run the
+   * chain's level came from. */
+  const groupRisk = (chain: ReviewChain, work: Run): Run["risk"] =>
+    work.risk.level === chain.risk ? work.risk : coveredBy(chain.id).map((id) => runs.get(id)).find((run) => run?.risk.level === chain.risk)?.risk ?? work.risk;
+  /** Per root, the latest run of the group that is no chain step: a redo
+   * stands for the work it redoes. */
+  const groupMembers = (groupId: string): Run[] => {
+    const all = runs.list({ reviewGroupId: groupId }).filter((run) => stepOf(run.id) === null);
+    const latest = new Map<string, Run>();
+    for (const run of all) latest.set(run.rootRunId, run);
+    return [...latest.values()];
+  };
   const touch = (chainId: string, fields: Record<string, string | number | null>) => {
     const keys = Object.keys(fields);
     db.prepare(`UPDATE review_chains SET ${keys.map((key) => `${key} = ?`).join(", ")}, updated_at = ? WHERE id = ?`).run(...keys.map((key) => fields[key]!), now(), chainId);
   };
   const deliverAfterCommit = (id: string) => afterCommit(db, () => void outbox.deliver(id));
 
-  function enqueueStart(chain: Pick<ReviewChain, "id">, reviewedRunId: string, round: number): void {
+  function enqueueStart(chain: Pick<ReviewChain, "id" | "groupId">, reviewedRunId: string, round: number): void {
     const payload: StartReviewPayload = { chainId: chain.id, reviewedRunId, round };
-    const row = outbox.enqueue({ key: `start_review:${reviewedRunId}:${round}`, kind: "start_review", target: REVIEW_TARGET, payload });
+    // A group chain's first round reviews its anchor's root, which may hold
+    // that run's own chain too: keyed by the chain.
+    const row = outbox.enqueue({ key: `start_review:${chain.groupId ? chain.id : reviewedRunId}:${round}`, kind: "start_review", target: REVIEW_TARGET, payload });
     deliverAfterCommit(row.id);
   }
 
@@ -394,15 +510,29 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     runs.setReviewState(workRuns(chain), state);
     deps.timers.cancel("review_recheck", chain.id);
     const ended = get(chain.id)!;
-    const executor = runs.get(chain.id);
+    const executor = runs.get(anchorOf(chain));
     if (!executor?.requester) return;
+    const label = chain.groupId ? group(chain.groupId)?.label ?? chain.groupId : null;
+    // The lead's one wake for this chain also says what its group still
+    // awaits, if anything.
+    const awaits = executor.reviewGroupId ? groupAwaits(executor) : null;
     const wake: ChainEndWake = {
-      kind: "chain_ended", chainId: chain.id, runId: ended.workRunId, executorRunId: chain.id, threadId: executor.threadId, state,
-      report: chainReport(ended, runs, steps(chain.id), findings(chain.id)),
-      ...(ended.wakeEach ? { wakeEach: true as const } : {}), ...(options.quiet ? { quiet: true as const } : {}),
+      kind: "chain_ended", chainId: chain.id, runId: ended.workRunId, executorRunId: executor.id, threadId: executor.threadId, state,
+      report: `${chainReport(ended, runs, steps(chain.id), findings(chain.id), label === null ? null : { label, covered: coveredBy(chain.id) })}${awaits ? `\n${awaits}` : ""}`,
+      ...(ended.wakeEach ? { wakeEach: true as const } : {}), ...(options.quiet ? { quiet: true as const } : {}), ...(label !== null ? { group: label } : {}),
     };
     const row = outbox.enqueue({ key: `chain_end:${chain.id}`, kind: "wake_requester", target: executor.requester.botId, payload: wake });
     deliverAfterCommit(row.id);
+  }
+
+  function groupAwaits(run: Run): string | null {
+    const found = run.reviewGroupId ? group(run.reviewGroupId) : null;
+    if (!found) return null;
+    const members = groupMembers(found.id);
+    if (members.some((member) => live(member))) return null;
+    const waiting = members.filter((member) => member.reviewState === "grouped");
+    if (!waiting.length) return null;
+    return `review group "${found.label}": every slice has ended, and ${waiting.length} await the group's review (run ${waiting.map((member) => member.id).join(", ")}). Integrate them, then call request_review with group "${found.label}" and the integration workspace_id (or project and component), once per component; until then their work is unreviewed.`;
   }
 
   /** Records an acceptance on the chain, and every open finding of it as
@@ -416,18 +546,35 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
   function startRework(chain: ReviewChain, review: Run, blocking: readonly Finding[]): void {
     const work = runs.get(chain.workRunId)!;
     const { frozen: _frozen, ...requested } = work.requested;
-    const rework = runs.retryWith(work.id, {
-      requested, selectionSource: work.selectionSource, unassigned: true,
-      ...(work.routeDecisionId ? { routeDecisionId: work.routeDecisionId } : {}),
-      reason: `rework, round ${chain.round}: review run ${review.id} found ${blocking.length} blocking finding(s)`,
-    });
+    const reason = `rework, round ${chain.round}: review run ${review.id} found ${blocking.length} blocking finding(s)`;
+    // A group chain's first rework: a redo of its anchor, in the
+    // integration workspace (the anchor worked in its own slice), on the
+    // anchor's role and selection, briefed with the group's briefs; it is
+    // a chain step, never a slice of the group. A later round redoes that
+    // rework, in the same workspace, as a run's own chain does.
+    const rework = chain.groupId && chain.workspaceId && work.workspaceId !== chain.workspaceId
+      ? runs.create({
+        kind: "delegation", requested, selectionSource: work.selectionSource, previousRunId: work.id,
+        ...(work.roleId ? { roleId: work.roleId } : {}),
+        ...(work.routeDecisionId ? { routeDecisionId: work.routeDecisionId } : {}),
+        workspaceId: chain.workspaceId,
+        ...(work.requester ? { requester: work.requester } : {}),
+        risk: groupRisk(chain, work),
+        brief: groupBrief(group(chain.groupId)?.label ?? chain.groupId, coveredBy(chain.id).map((id) => runs.get(id)).filter((run): run is Run => run !== null && stepOf(run.id) === null)),
+        reviewGroupId: null, reason,
+      })
+      : runs.retryWith(work.id, {
+        requested, selectionSource: work.selectionSource, unassigned: true,
+        ...(work.routeDecisionId ? { routeDecisionId: work.routeDecisionId } : {}),
+        reason,
+      });
     db.prepare("INSERT INTO review_runs (run_id, chain_id, step, round, reviewed_run_id, created_at) VALUES (?, ?, 'rework', ?, ?, ?)")
       .run(rework.id, chain.id, chain.round, work.id, now());
     touch(chain.id, { waiting: null });
-    const brief: RunBrief = work.brief ?? { title: `Run ${work.id}`, brief: { goal: `Carry on with the work of run ${work.id}; its thread holds the brief.`, doneCheck: "as that brief says" } };
+    const brief: RunBrief = rework.brief ?? work.brief ?? { title: `Run ${work.id}`, brief: { goal: `Carry on with the work of run ${work.id}; its thread holds the brief.`, doneCheck: "as that brief says" } };
     const request: DelegateRequest = {
       title: `Rework: ${brief.title}`.slice(0, 80), brief: brief.brief,
-      ...(work.workspaceId ? { workspace: { workspaceId: work.workspaceId } } : {}),
+      ...(rework.workspaceId ? { workspace: { workspaceId: rework.workspaceId } } : {}),
       chain: { step: "rework", text: reworkText(chain, work, review, findings(chain.id).filter((finding) => finding.round === chain.round)) },
     };
     const roomThreadId = roomThreadRuns.threadOf(work);
@@ -518,10 +665,17 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       return inTransaction(db, () => {
         if (run.kind !== "delegation" || run.parentRunId !== null || run.status !== "succeeded" || stepOf(run.id)) return null;
         const existing = get(run.id);
-        if (existing) return { chain: existing, line: pendingLine(existing) };
+        if (existing) return { kind: "started" as const, chain: existing, line: pendingLine(existing) };
         const root = run.rootRunId === run.id ? run : runs.get(run.rootRunId);
         const due = reviewDue({ policy: root?.assurance ?? null, risk: run.risk.level, result: resultOf(run) });
         if (!due) return null;
+        // A grouped slice's review waits for its group's request_review;
+        // a high-risk slice is reviewed at its own end anyway (C3).
+        const grouped = run.reviewGroupId ? group(run.reviewGroupId) : null;
+        if (grouped && run.risk.level !== "high") {
+          runs.deferReview(run.id);
+          return { kind: "deferred" as const, group: grouped, line: deferredLine(grouped.label) };
+        }
         const at = now();
         db.prepare(`INSERT INTO review_chains (id, root_run_id, risk, rounds, diversity, lasting, state, round, work_run_id, wake_each, created_at, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, 'pending', 1, ?, ?, ?, ?)`).run(run.id, run.rootRunId, run.risk.level, due.step.rounds, due.step.diversity, due.lasting ? 1 : 0,
@@ -529,7 +683,7 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         runs.setReviewState([run.id], "pending");
         const chain = get(run.id)!;
         enqueueStart(chain, run.id, 1);
-        return { chain, line: pendingLine(chain, due.why) };
+        return { kind: "started" as const, chain, line: pendingLine(chain, due.why) };
       });
     },
     runEnded(run) {
@@ -547,6 +701,39 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     },
     get,
     chainOfWork,
+    anchorOf,
+    ensureGroup(requester, label) {
+      return inTransaction(db, () => {
+        const found = groupByLabel(requester, label);
+        if (found) return found;
+        const id = ulid(now());
+        db.prepare("INSERT INTO review_groups (id, label, requester_bot_id, requester_thread_id, created_at) VALUES (?, ?, ?, ?, ?)").run(id, label, requester.botId, requester.threadId, now());
+        return group(id)!;
+      });
+    },
+    group,
+    groupByLabel,
+    groupMembers,
+    covered: coveredBy,
+    groupChainAt,
+    startGroup(input) {
+      return inTransaction(db, () => {
+        const existing = groupChainAt(input.group.id, input.workspaceId, input.headSha);
+        if (existing) return { chain: existing, created: false };
+        const at = now();
+        const id = ulid(at);
+        db.prepare(`INSERT INTO review_chains (id, root_run_id, risk, rounds, diversity, lasting, state, round, work_run_id, wake_each, created_at, updated_at, group_id, workspace_id, head_sha, anchor_run_id)
+          VALUES (?, ?, ?, ?, ?, 1, 'pending', 1, ?, 0, ?, ?, ?, ?, ?, ?)`).run(id, input.anchor.rootRunId, input.risk, input.rounds, input.diversity, input.anchor.id, at, at,
+          input.group.id, input.workspaceId, input.headSha, input.anchor.id);
+        const cover = db.prepare("INSERT INTO review_group_runs (chain_id, run_id) VALUES (?, ?)");
+        for (const runId of new Set(input.covered)) cover.run(id, runId);
+        runs.setReviewState([...new Set(input.covered)], "pending");
+        const chain = get(id)!;
+        enqueueStart(chain, input.anchor.id, 1);
+        return { chain, created: true };
+      });
+    },
+    groupAwaits,
     stepOf,
     reworked: (runId) => db.prepare("SELECT 1 FROM review_runs WHERE step = 'rework' AND reviewed_run_id = ? LIMIT 1").get(runId) !== undefined,
     steps,
@@ -572,10 +759,13 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       });
     },
     integrateRefusal(run) {
-      if (run.reviewState === "none" || run.reviewState === "passed") return null;
+      if (run.reviewState === "none" || run.reviewState === "passed" || run.reviewState === "grouped") return null;
       const chain = chainOfWork(run.id);
       if (!chain) return null;
       if (chain.accepted) return null;
+      // integrate merges a group's slices without waiting: their review is
+      // the one of the integration they are merged into (C3).
+      if (chain.groupId) return null;
       const reviews = steps(chain.id).filter((step) => step.step === "review");
       const last = reviews.at(-1);
       const reviewRun = last ? `review run ${last.runId}` : "no review run yet";
@@ -634,6 +824,25 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     },
     onQueued(listener) {
       queued = listener;
+    },
+  };
+}
+
+function deferredLine(label: string): string {
+  return `review: deferred to review group "${label}". Hattera reviews the group's integration when you call request_review; integrate merges this slice without waiting.`;
+}
+
+const BRIEF_FIELD = 8_000;
+const bounded = (text: string) => (text.length > BRIEF_FIELD ? `${text.slice(0, BRIEF_FIELD - 1)}…` : text);
+
+/** A group chain's rework brief: the group's slices, each with its title,
+ * goal and done check, bounded like a delegate brief. */
+export function groupBrief(label: string, members: readonly Pick<Run, "id" | "brief">[]): RunBrief {
+  return {
+    title: `Review group ${label}`.slice(0, 80),
+    brief: {
+      goal: bounded(`The integrated work of review group "${label}", ${members.length} slice(s): ${members.map((member) => `run ${member.id}: ${member.brief?.title ?? "untitled"}: ${member.brief?.brief.goal ?? "(brief not kept)"}`).join(" | ")}`),
+      doneCheck: bounded(members.map((member) => member.brief?.brief.doneCheck).filter(Boolean).join(" | ") || "the group's slices do what their briefs asked, together"),
     },
   };
 }
@@ -782,18 +991,32 @@ export interface BundleDiff {
  * so) and the checks Hattera ran, the risk and its reason, the earlier
  * rounds' findings with the rework's answers, and how to report. For work
  * with no workspace, the result text and artifacts are the bundle. */
-export function reviewBundle(input: { chain: ReviewChain; work: Run; diff: BundleDiff | null; checkout: { workspaceId: string; sha: string } | null; earlier: readonly Finding[]; reviewRole: string }): string {
-  const { chain, work, diff, checkout } = input;
-  const lines = [
-    `You review the work of run ${work.id}, round ${chain.round} of at most ${chain.rounds + 1}. You judge it; you do not change it.`,
-    riskLine(work.risk),
-    "",
-    "The brief the work was given:",
-    ...briefLines(work.brief),
-    "",
-    ...resultLines(work),
-  ];
-  if (checkout) {
+/** `group`: a review group's first round (0083), which reviews the
+ * integration workspace's head, not one run's result: its slices' briefs
+ * and results are the bundle's brief, and the checkout is that head. */
+export function reviewBundle(input: { chain: ReviewChain; work: Run; diff: BundleDiff | null; checkout: { workspaceId: string; sha: string } | null; earlier: readonly Finding[]; reviewRole: string;
+  group?: { label: string; members: readonly Run[] } }): string {
+  const { chain, work, diff, checkout, group } = input;
+  const lines = group
+    ? [
+      `You review the integration of review group "${group.label}": ${group.members.length} slice(s) merged into workspace ${chain.workspaceId} at ${short(chain.headSha ?? "")}, round ${chain.round} of at most ${chain.rounds + 1}. You judge the combined work; you do not change it.`,
+      `risk: ${chain.risk} (the highest of the group's slices)`,
+      "",
+      "The slices, each with the brief it was given and its result:",
+      ...group.members.flatMap((member) => ["", `Slice run ${member.id}:`, ...briefLines(member.brief), ...resultLines(member)]),
+    ]
+    : [
+      `You review the work of run ${work.id}, round ${chain.round} of at most ${chain.rounds + 1}. You judge it; you do not change it.`,
+      riskLine(work.risk),
+      "",
+      "The brief the work was given:",
+      ...briefLines(work.brief),
+      "",
+      ...resultLines(work),
+    ];
+  if (checkout && group) {
+    lines.push("", `Your working folder is a read-only checkout of ${short(checkout.sha)}, the integration's head (workspace ${chain.workspaceId}); judge the slices together there.`);
+  } else if (checkout) {
     lines.push("", `Your working folder is a read-only checkout of ${short(checkout.sha)}, the head the result was stamped with (workspace ${checkout.workspaceId}).`);
   } else {
     lines.push("", "This work left no workspace change to check out: the result text and its artifacts above are what you review.");
@@ -815,10 +1038,13 @@ export function reviewBundle(input: { chain: ReviewChain; work: Run; diff: Bundl
 }
 
 /** What a rework is told: the findings to answer, and how. */
-export function reworkText(chain: Pick<ReviewChain, "round" | "rounds">, work: Run, review: Pick<Run, "id">, found: readonly Finding[]): string {
+export function reworkText(chain: Pick<ReviewChain, "round" | "rounds"> & Partial<Pick<ReviewChain, "groupId" | "workspaceId" | "headSha">>, work: Run, review: Pick<Run, "id">, found: readonly Finding[]): string {
   const result = resultOf(work);
+  const integration = chain.groupId && chain.workspaceId && work.workspaceId !== chain.workspaceId;
   return [
-    `Rework, round ${chain.round} of ${chain.rounds}: review run ${review.id} found blocking problems in the work of run ${work.id}${work.workspaceId ? ", in this same workspace" : ""}.`,
+    integration
+      ? `Rework, round ${chain.round} of ${chain.rounds}: review run ${review.id} found blocking problems in the integration of a review group at ${short(chain.headSha ?? "")}, in this workspace (${chain.workspaceId}). The slices' briefs are above; run ${work.id} is the slice that ended last.`
+      : `Rework, round ${chain.round} of ${chain.rounds}: review run ${review.id} found blocking problems in the work of run ${work.id}${work.workspaceId ? ", in this same workspace" : ""}.`,
     ...(result ? [`That run's result: ${result.status}. ${result.summary.slice(0, 600)}`] : []),
     "Findings:",
     ...found.map(findingLine),
@@ -829,12 +1055,13 @@ export function reworkText(chain: Pick<ReviewChain, "round" | "rounds">, work: R
 /** What the lead reads at the chain's end: one line first, then the
  * reviewed result, the verdict, the findings with their fates and the
  * review run ids. */
-export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get">, steps: readonly ChainStepRow[], found: readonly Finding[]): string {
+/** `group`: a review group's chain, its label and the runs it covers. */
+export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get">, steps: readonly ChainStepRow[], found: readonly Finding[], group: { label: string; covered: readonly string[] } | null = null): string {
   const work = runs.get(chain.workRunId);
   const reviews = steps.filter((step) => step.step === "review");
   const reworks = steps.filter((step) => step.step === "rework");
   const blockingOpen = openBlocking(found);
-  const lead = chain.state === "passed"
+  const lead = group ? groupLead(chain, group, blockingOpen.length) : chain.state === "passed"
     ? `Review passed: run ${chain.workRunId}'s work may be integrated${chain.workRunId !== chain.id ? ` (it reworks run ${chain.id}; integrate run ${chain.workRunId})` : ""}.`
     : chain.state === "blocked"
       ? `Review blocked: ${blockingOpen.length} blocking finding(s) open on run ${chain.workRunId}. You decide: redo with previous_run ${chain.workRunId}${chain.risk === "normal" ? ", or accept it at integrate with accept_review and a reason" : " (at high risk only the owner can accept it, in Needs you)"}.`
@@ -858,6 +1085,22 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get">, ste
   return text.length > RESULT_SUMMARY_LIMIT * 4 ? `${text.slice(0, RESULT_SUMMARY_LIMIT * 4 - 1)}…` : text;
 }
 
+/** The first line of a group chain's report: what its end means for the
+ * group's slices and the integration. */
+function groupLead(chain: ReviewChain, group: { label: string; covered: readonly string[] }, open: number): string {
+  const where = `the integration at ${short(chain.headSha ?? "")} in workspace ${chain.workspaceId}`;
+  const slices = `runs ${group.covered.join(", ")}`;
+  const reworked = chain.workRunId !== chain.anchorRunId ? `; its last rework is run ${chain.workRunId}, in that workspace` : "";
+  if (chain.state === "passed") return `Review of group "${group.label}" passed: ${where} (${slices}) may go on${reworked}.`;
+  const decide = chain.risk === "high"
+    ? "at high risk only the owner can accept it, in Needs you"
+    : "or go on with it as it is: integrate does not wait for a group's review";
+  if (chain.state === "blocked") {
+    return `Review of group "${group.label}" blocked: ${open} blocking finding(s) open on ${where} (${slices})${reworked}. You decide: delegate a fix in workspace_id ${chain.workspaceId} and call request_review again, ${decide}.`;
+  }
+  return `Review of group "${group.label}" did not finish (${chain.endReason ?? "no verdict"}): ${where} (${slices}) is unreviewed. Call request_review again, ${decide}.`;
+}
+
 /** What get_run adds about a run's review chain: the chain its work is in,
  * or the chain step it is. */
 export function chainLines(chains: Pick<ReviewChains, "chainOfWork" | "stepOf" | "get" | "steps" | "findings">, run: Pick<Run, "id">): string[] {
@@ -865,6 +1108,7 @@ export function chainLines(chains: Pick<ReviewChains, "chainOfWork" | "stepOf" |
   const chain = chains.chainOfWork(run.id) ?? (step ? chains.get(step.chainId) : null);
   if (!chain) return [];
   const lines = [`review chain ${chain.id}: ${chain.state} · risk ${chain.risk} · round ${chain.round} · up to ${chain.rounds} rework round(s)${chain.waiting ? ` · waiting: ${chain.waiting}` : ""}${chain.endReason ? ` · ${chain.endReason}` : ""}`];
+  if (chain.groupId) lines.push(`a review group's chain: the integration at ${short(chain.headSha ?? "")} in workspace ${chain.workspaceId}`);
   if (step) lines.push(`this run is the chain's ${step.step} of round ${step.round} (of run ${step.reviewedRunId})${step.verdict ? `, verdict ${step.verdict}` : ""}${step.diversity ? `; ${step.diversity.note}` : ""}`);
   const all = chains.steps(chain.id);
   if (all.length) lines.push(`chain runs: ${all.map((item) => `${item.step} ${item.runId} (round ${item.round}${item.verdict ? `, ${item.verdict}` : ""})`).join(", ")}`);

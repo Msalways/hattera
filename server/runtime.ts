@@ -11278,12 +11278,12 @@ const delegationWatchSchema = z.object({
  * ended in the capacity queue before it ever started (P2-12). */
 const requesterWakeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("ended"), runId: z.string(), threadId: z.string(), watch: delegationWatchSchema, ok: z.boolean(), reply: z.string(), failure: z.string(),
-    wakeEach: z.boolean().optional(), chain: z.literal("pending").optional() }),
+    wakeEach: z.boolean().optional(), chain: z.literal("pending").optional(), groupAwaits: z.boolean().optional() }),
   // A review chain (review-chain.ts): a review or rework run's own end,
   // posted without waking; and the chain's end, the lead's one wake.
   z.object({ kind: z.literal("chain_step"), runId: z.string(), chainId: z.string(), step: z.enum(["review", "rework"]) }),
   z.object({ kind: z.literal("chain_ended"), chainId: z.string(), runId: z.string(), executorRunId: z.string(), threadId: z.string().nullable(),
-    state: z.enum(["pending", "passed", "blocked", "unreviewed"]), report: z.string(), wakeEach: z.boolean().optional(), quiet: z.boolean().optional() }),
+    state: z.enum(["pending", "passed", "blocked", "unreviewed"]), report: z.string(), wakeEach: z.boolean().optional(), quiet: z.boolean().optional(), group: z.string().optional() }),
   z.object({ kind: z.literal("interrupted"), runId: z.string(), threadId: z.string().nullable(), reason: z.enum(["crash", "upgrade", "restored", "computer_lost", "place_changed", "workspace_missing"]) }),
   z.object({ kind: z.literal("not_started"), runId: z.string(), why: z.string() }),
   z.object({ kind: z.literal("cancelled"), runId: z.string().nullable(), threadId: z.string().nullable(), stopped: z.array(z.string()), by: z.string(), reason: z.string(), wake: z.boolean() }),
@@ -11327,7 +11327,9 @@ function deliverRequesterWake(spine: RoutingSpine, row: OutboxRow): void {
       announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure, true, true);
       return;
     }
-    announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure, leadWakeHeld(spine, wake.runId, wake.wakeEach === true));
+    // A review group's last slice, with slices awaiting the group's review:
+    // the lead must call request_review, so this wake is never held.
+    announceDelegatedTurn(wake.threadId, wake.watch, wake.ok, wake.reply, wake.failure, wake.groupAwaits !== true && leadWakeHeld(spine, wake.runId, wake.wakeEach === true));
     return;
   }
   if (wake.kind === "chain_step") {

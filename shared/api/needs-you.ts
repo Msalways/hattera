@@ -179,8 +179,10 @@ export interface NeedsYouBotItem extends NeedsYouItemBase {
   run?: { runId: string; review?: NeedsYouRunReview; accept?: true };
 }
 
-/** The review states a run item shows. */
-export const NEEDS_YOU_RUN_REVIEWS = ["pending", "passed", "blocked", "unreviewed"] as const;
+/** The review states a run item shows. `grouped`: its review was deferred
+ * to its review group and no group review covers it yet (0083): its work
+ * reads unreviewed until the lead requests that review. */
+export const NEEDS_YOU_RUN_REVIEWS = ["pending", "passed", "blocked", "unreviewed", "grouped"] as const;
 export type NeedsYouRunReview = (typeof NEEDS_YOU_RUN_REVIEWS)[number];
 
 /** The engine or model a setup item is about. */

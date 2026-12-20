@@ -502,6 +502,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         previous_run: { type: "string", description: "The run id of a failed run this one redoes, after you re-split or sharpened its brief. With a slice workspace, the redo goes on in that run's worktree when it had one in the same component. When the worker reported failed, the redo runs one tier above the failed run's, with that failure as its reason: the only way above the role's default tier. too_big or blocked opens no tier." },
         on_parent_cancel: { type: "string", enum: ["cancel", "detach"], description: "What happens to the run when your request is stopped: cancel (the default) stops it too; detach keeps it running on its own. Use detach only for work that must finish either way." },
         wake: { type: "string", enum: ["all", "each"], description: "When this run's end wakes you: all (the default) holds a done result until your other runs from this conversation end, then wakes you once to read them all; each wakes you as soon as this run ends. A failure or a question wakes you at once either way." },
+        review_group: { type: "string", description: "Optional, for split work: a short label of your own (letters, digits, . - _) for slices reviewed together. A grouped slice is not reviewed at its own end (unless it is high risk); integrate merges it without waiting; once the group's slices have ended and are integrated, call request_review for the group, once per component. Leave it out to have each slice reviewed at its own end." },
       },
       required: ["title", "brief"],
     },
@@ -604,7 +605,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
   {
     name: "integrate",
     description:
-      "Combine finished slices: Hattera itself merges the slice workspaces of your delegated runs, in the order given, into an integration workspace, and runs the project's checks after each merge. No model does the merge, and nothing is merged in your folder. Each run must be one you asked for, finished with a done result, with its work committed in its slice: a slice that has uncommitted changes or moved since its result is refused. A conflict is aborted and names the files; a merge whose checks fail is taken back. The first entry that does not merge stops the rest. A run whose review Hattera requires is refused until the review passes. Returns per run merged, conflict (paths), failed-integration (the failing checks), refused (why) or not tried, and the integration branch, its head and its workspace_id. Send a conflict or a failing check back as a delegated fix, then integrate again; delegate a review of the head, or more work there with workspace_id. The integration branch is the component's, or one Hattera makes under hattera/integration/ for this task; the default branch is never touched.",
+      "Combine finished slices: Hattera itself merges the slice workspaces of your delegated runs, in the order given, into an integration workspace, and runs the project's checks after each merge. No model does the merge, and nothing is merged in your folder. Each run must be one you asked for, finished with a done result, with its work committed in its slice: a slice that has uncommitted changes or moved since its result is refused. A conflict is aborted and names the files; a merge whose checks fail is taken back. The first entry that does not merge stops the rest. A run whose review Hattera requires is refused until the review passes; a slice of a review group is merged without waiting (request_review reviews the group's integration). Returns per run merged, conflict (paths), failed-integration (the failing checks), refused (why) or not tried, and the integration branch, its head and its workspace_id. Send a conflict or a failing check back as a delegated fix, then integrate again; delegate a review of the head, or more work there with workspace_id. The integration branch is the component's, or one Hattera makes under hattera/integration/ for this task; the default branch is never touched.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -613,11 +614,27 @@ const toolDefinitions = (externalRuntime: boolean) => [
         workspace_id: { type: "string", description: "Optional: the integration workspace to merge into, from an earlier integrate result. Left out, the component's integration branch, else this task's own." },
         accept_review: {
           type: "array",
-          description: "Optional: merge a run whose required review is pending, blocked or unreviewed anyway, run by run, each with a one-line reason. Normal risk only; a high-risk run's review only the owner can accept. Its open findings are recorded as accepted.",
+          description: "Optional: merge a run whose required review is pending, blocked or unreviewed anyway, run by run, each with a one-line reason. Normal risk only; a high-risk run's review only the owner can accept, in Needs you. Its open findings are recorded as accepted.",
           items: { type: "object", additionalProperties: false, properties: { run_id: { type: "string" }, reason: { type: "string" } }, required: ["run_id", "reason"] },
         },
       },
       required: ["runs"],
+    },
+  },
+  {
+    name: "request_review",
+    description:
+      "Ask Hattera for one review of a review group's integration: the slices you delegated with that review_group, once they have all ended and you integrated them. Hattera reviews the integration workspace's current head against the slices' briefs, reworks it there on the slices' role and model when the review finds blocking problems, and wakes you once when the review ends; every slice of the group in that component then reads the review's outcome. Name the integration with workspace_id (from your integrate result), or project and component. A group that spans components needs one call per component's integration workspace. Calling it again for the same head returns the review already under way or done.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        group: { type: "string", description: "The review_group label you gave the slices." },
+        workspace_id: { type: "string", description: "The integration workspace whose head is reviewed, from your integrate result." },
+        project: { type: "string", description: "Instead of workspace_id: the project's id or name; Hattera finds your integration workspace that holds the group's slices." },
+        component: { type: "string", description: "With project, when it has more than one component." },
+      },
+      required: ["group"],
     },
   },
   {
@@ -1261,7 +1278,7 @@ export function availableTools(profile: CatalogProfile) {
 // The routing spine's tools (P1-08, P1-14, P2-11): `delegate`, `route_preview`, `list_runs`, `get_run` and `integrate` (C8) only while the
 // spine is on, and `submit_result` and `propose_checks` only to a delegated run's worker, which gets nothing else but `run_checks` (P2-22).
 /** Tools that read or start spine runs: only while the spine is on. */
-const SPINE_TOOLS: ReadonlySet<string> = new Set(["delegate", "route_preview", "list_runs", "get_run", "run_checks", "integrate"]);
+const SPINE_TOOLS: ReadonlySet<string> = new Set(["delegate", "route_preview", "list_runs", "get_run", "run_checks", "integrate", "request_review"]);
 /** Shown to a delegated run's worker only. */
 const WORKER_ONLY_TOOLS: ReadonlySet<string> = new Set(["submit_result", "propose_checks"]);
 /** A delegated run's worker's whole set. */

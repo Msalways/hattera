@@ -69,7 +69,10 @@ const resultOf = (run: Run) => (run.result ?? null) as DelegatedResult | null;
 
 /** Where a run's review stands: a run whose own status ended but whose
  * review chain still goes reads "in review", not done (0082). */
-const reviewText = (run: Run) => (run.reviewState === "none" ? "" : run.reviewState === "pending" ? " · in review" : ` · review ${run.reviewState}`);
+const reviewText = (run: Run) => (run.reviewState === "none" ? ""
+  : run.reviewState === "pending" ? " · in review"
+    : run.reviewState === "grouped" ? " · unreviewed: deferred to its review group (awaits request_review)"
+      : ` · review ${run.reviewState}`);
 
 /** A result Hattera took without the worker's word (C12): the lead sees
  * it was checked by Hattera, not reported done. */

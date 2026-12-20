@@ -7,6 +7,7 @@
 //   POST /api/internal/run-checks                 run_checks     (P2-22) the project's own commands in a workspace
 //   POST /api/internal/integrate                  integrate      (C8) Hattera merges finished slices into an integration workspace
 //   POST /api/internal/propose-checks             propose_checks a delegated run's worker proposes check commands for the owner
+//   POST /api/internal/request-review             request_review one review of a review group's integration head (0083)
 //
 // delegate: a handoff into a fresh thread on a teammate, frozen on a model
 // the lead chose from the pool, recorded as a run. The checks are routing's
@@ -43,6 +44,7 @@ import type { Run } from "./runs.ts";
 import type { RoomThreadHost } from "./room-threads.ts";
 import type { RouterWorld } from "./router.ts";
 import { chainLines } from "./review-chain.ts";
+import { parseRequestReview, requestReview, requestReviewText } from "./review-groups.ts";
 import type { RoutingSpine } from "./spine.ts";
 
 /** submit_result's route: with run_checks', the only ones a delegated run's
@@ -54,6 +56,8 @@ export const RUN_CHECKS_PATH = "/api/internal/run-checks";
 export const INTEGRATE_PATH = "/api/internal/integrate";
 /** propose_checks: a delegated run's worker's call only. */
 export const PROPOSE_CHECKS_PATH = "/api/internal/propose-checks";
+/** request_review (0083): a lead's call only. */
+export const REQUEST_REVIEW_PATH = "/api/internal/request-review";
 /** The routes a delegated run's worker may call. */
 export const DELEGATED_RUN_PATHS: ReadonlySet<string> = new Set([DELEGATED_RESULT_PATH, RUN_CHECKS_PATH, PROPOSE_CHECKS_PATH]);
 
@@ -341,13 +345,17 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       ...(project ? { project } : {}),
       risk,
     };
+    // The review group the lead names (0083), per its conversation; made
+    // with the run that first names it.
+    const groupOf = () => (request.reviewGroup ? { reviewGroupId: spine.chains.ensureGroup({ botId: from.id, threadId: fromThreadId }, request.reviewGroup).id } : {});
+    const groupBody = request.reviewGroup ? { reviewGroup: request.reviewGroup } : {};
     if (waitOn) {
       const queueTarget = waitOn;
       // The run, its decision, its room thread link and its place in line
       // land together: a restart finds it waiting, or finds nothing.
       const run = spine.runs.atomic(() => {
         const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
-        const waiting = spine.delegations.openWaiting({ ...runFields, ...(target ? { botId: target.id } : {}), ...(decision ? { routeDecisionId: decision.id } : {}) });
+        const waiting = spine.delegations.openWaiting({ ...runFields, ...(target ? { botId: target.id } : {}), ...(decision ? { routeDecisionId: decision.id } : {}), ...groupOf() });
         if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, waiting.id);
         const payload: QueuedRunPayload = { title: request.title, request, depth: caller.depth, origin: deps.origin(caller), ...(roomThreadId ? { roomThreadId } : {}) };
         spine.queue.enqueue({ kind: "run", ref: waiting.id, target: queueTarget, payload });
@@ -356,7 +364,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       caller.openedThreads += 1;
       deps.queueChanged();
       return reply(201, {
-        runId: run.id, title: request.title, requested: selection, state: "waiting", risk: riskBody(risk), ...(reviewNote ? { reviewNote } : {}),
+        runId: run.id, title: request.title, requested: selection, state: "waiting", risk: riskBody(risk), ...(reviewNote ? { reviewNote } : {}), ...groupBody,
         waitingOn: queueTarget.kind === "role" ? { role: queueTarget.id } : { botId: queueTarget.id, botName: target?.name ?? queueTarget.id },
         ...(target ? { botId: target.id, botName: target.name } : {}),
         position: spine.queue.position("run", run.id) ?? 1,
@@ -374,7 +382,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       onThreadCreated: (task) => {
         const decision = routed.value.decision ? spine.routeDecisions.record(routed.value.decision) : null;
         runRole = roleId;
-        runId = spine.delegations.open({ ...runFields, botId: worker.id, threadId: task.threadId, ...(decision ? { routeDecisionId: decision.id } : {}) }).id;
+        runId = spine.delegations.open({ ...runFields, botId: worker.id, threadId: task.threadId, ...(decision ? { routeDecisionId: decision.id } : {}), ...groupOf() }).id;
         // The worker's engine starts in the workspace, never its bot's folder.
         if (workspace) deps.pinWorkingFolder?.(worker.id, task.threadId, spine.gitKind.pathOf(workspace.id));
         if (roomThreadId) spine.roomThreadRuns.link(roomThreadId, runId);
@@ -385,7 +393,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
     });
     if (opened.status === 201 && typeof opened.body.delegationId === "string") spine.delegations.bindHandoff(runId, opened.body.delegationId);
-    return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, risk: riskBody(risk), ...(roomThreadId ? { resultCard: true } : {}), ...(reviewNote ? { reviewNote } : {}),
+    return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, risk: riskBody(risk), ...(roomThreadId ? { resultCard: true } : {}), ...(reviewNote ? { reviewNote } : {}), ...groupBody,
       ...(workspace ? { workspace: { id: workspace.id, purpose: workspace.purpose, branch: workspace.branch, path: spine.gitKind.pathOf(workspace.id) } } : {}) } : opened.body);
   }
 
@@ -575,6 +583,26 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     }
   }
 
+  /** request_review (0083): one review of a review group's integration
+   * head, per component. A lead's tool: a delegated run's worker asks for
+   * no review. */
+  async function requestGroupReview(readBody: () => Promise<unknown>, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
+    const spine = deps.spine();
+    if (!spine) return reply(409, { error: "request_review needs the routing spine, which is off" });
+    if (caller.delegatedRunId) return reply(403, { error: "a delegated run does not request reviews; its lead does" });
+    const parsed = parseRequestReview(await readBody());
+    if (!parsed.ok) return reply(400, { error: parsed.error });
+    try {
+      const outcome = await requestReview({ runs: spine.runs, chains: spine.chains, workspaces: spine.workspaces, gitKind: spine.gitKind, projects: spine.projects },
+        { botId: from.id, threadId: caller.threadId }, parsed.value);
+      if (!outcome.ok) return reply(outcome.status, { error: outcome.error });
+      return reply(outcome.created ? 201 : 200, { text: requestReviewText(outcome), chainId: outcome.chain.id, state: outcome.chain.state, created: outcome.created });
+    } catch (error) {
+      if (error instanceof WorkspaceError) return reply(error.status, { error: error.message });
+      throw error;
+    }
+  }
+
   /** propose_checks: a worker proposes check commands for the component it
    * works in, for the owner to approve. Stored only: nothing runs. */
   async function proposeChecks(readBody: () => Promise<unknown>, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
@@ -641,6 +669,7 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     if (path === RUN_CHECKS_PATH) return runChecks(readBody, caller, sender);
     if (path === INTEGRATE_PATH) return integrateRuns(readBody, caller, sender);
     if (path === PROPOSE_CHECKS_PATH) return proposeChecks(readBody, caller, sender);
+    if (path === REQUEST_REVIEW_PATH) return requestGroupReview(readBody, caller, sender);
     return null;
   };
   return Object.assign(handle, { dispatchQueued });

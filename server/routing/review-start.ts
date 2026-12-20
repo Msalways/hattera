@@ -11,7 +11,10 @@
 //    Nothing can serve now (quota, sign-in, an empty tier): the chain waits,
 //    the owner is told once, and the recheck timer tries again.
 // 3. Make the read-only review checkout at the head the reviewed result was
-//    stamped with (work in a workspace), and build the bundle.
+//    stamped with (work in a workspace), and build the bundle. A review
+//    group's first round (0083) reviews the integration workspace's head
+//    request_review named instead, and its bundle holds every covered
+//    slice's brief and result.
 // 4. In one transaction, checking again that the round still has no review:
 //    record the decision, open the review run as a queued delegation (a
 //    child of the reviewed run, so the same root; its brief is the bundle),
@@ -86,7 +89,7 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
   const skip = notDue(spine, chain);
   if (skip) return { kind: "nothing", why: skip };
   const work = spine.runs.get(chain!.workRunId);
-  const executor = spine.runs.get(chain!.id);
+  const executor = spine.runs.get(spine.chains.anchorOf(chain!));
   if (!work || !executor?.requester) return { kind: "nothing", why: "the reviewed run or its requester is gone" };
   const wait = (key: string, why: string, owner: string, recheck: boolean): ReviewStartOutcome => {
     spine.chains.setWaiting(chainId, why, recheck);
@@ -108,8 +111,11 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
     return wait(`no_model:${role.roleId}`, `no model can review now for the ${role.roleId} role: ${picked.error}`,
       `Delegated work is waiting for review: no model in the pool can serve the ${role.roleId} role now. Settings, AI, Model routing shows the pool; Hattera tries again on its own.`, true);
   }
-  // The read-only checkout at the head the result was stamped with.
-  const stamp = stampOfWork(work);
+  // The read-only checkout at the head the result was stamped with; for a
+  // group's first round, the integration head it was asked for.
+  const integration = chain!.groupId !== null && chain!.workspaceId !== null && chain!.headSha !== null && work.workspaceId !== chain!.workspaceId
+    ? { workspaceId: chain!.workspaceId, headSha: chain!.headSha } : null;
+  const stamp = integration ? { ...integration, purpose: "integration" as const } : stampOfWork(work);
   let checkout: Workspace | null = null;
   let diff: BundleDiff | null = null;
   if (stamp && stamp.purpose !== "review") {
@@ -126,11 +132,16 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
     }
   }
   const earlier = spine.chains.findings(chainId).filter((finding) => finding.round < chain!.round && finding.severity === "blocking");
-  const bundle = reviewBundle({ chain: chain!, work, diff, checkout: checkout ? { workspaceId: checkout.id, sha: stamp!.headSha } : null, earlier, reviewRole: role.roleId });
-  const title = `Review: ${work.brief?.title ?? `run ${work.id}`}`.slice(0, 80);
+  const label = chain!.groupId ? spine.chains.group(chain!.groupId)?.label ?? chain!.groupId : null;
+  const group = integration && label !== null
+    ? { label, members: spine.chains.covered(chainId).map((id) => spine.runs.get(id)).filter((run): run is Run => run !== null && spine.chains.stepOf(run.id) === null) }
+    : undefined;
+  const bundle = reviewBundle({ chain: chain!, work, diff, checkout: checkout ? { workspaceId: checkout.id, sha: stamp!.headSha } : null, earlier, reviewRole: role.roleId, ...(group ? { group } : {}) });
+  const title = (group ? `Review: group ${group.label}` : `Review: ${work.brief?.title ?? `run ${work.id}`}`).slice(0, 80);
   const request: DelegateRequest = {
     title,
-    brief: { goal: `Review the work of run ${work.id} against its brief and report a verdict with findings.`, doneCheck: "a verdict (approve or changes) with each finding's evidence" },
+    brief: { goal: group ? `Review the integration of review group "${group.label}" against its slices' briefs and report a verdict with findings.`
+      : `Review the work of run ${work.id} against its brief and report a verdict with findings.`, doneCheck: "a verdict (approve or changes) with each finding's evidence" },
     chain: { step: "review", text: bundle },
   };
   const selection = selectionOf(picked.decision);

@@ -701,19 +701,29 @@ export function settleDelegatedRun(threadId: string, outcome: WorkerOutcome, wak
       // land with the run's end (review-chain.ts). Its result card is still
       // posted at once, labelled as awaiting review; the lead is woken at
       // the chain's end, not now, whatever its wake setting.
-      const chain = run ? spine.chains.startFor(run, settled.wakeEach ? { wakeEach: true } : {}) : null;
-      const reply = chain ? `${settled.reply}\n${chain.line}` : settled.reply;
-      if (!wake) return chain ? { ...settled, reply } : settled;
+      const start = run ? spine.chains.startFor(run, settled.wakeEach ? { wakeEach: true } : {}) : null;
+      const chain = start?.kind === "started" ? start.chain : null;
+      // A grouped slice (0083): when it was its group's last slice going and
+      // some slice still awaits the group's review, the lead is told to
+      // request it, and this wake is not held behind other runs.
+      const ended = run ? spine.runs.get(run.id) : null;
+      const awaits = ended ? spine.chains.groupAwaits(ended) : null;
+      const lines = [...(start ? [start.line] : []), ...(awaits ? [awaits] : [])].join("\n");
+      const reply = lines && settled.ok ? `${settled.reply}\n${lines}` : settled.reply;
+      const failure = lines && !settled.ok ? `${settled.failure}\n${lines}` : settled.failure;
+      const told = lines ? { ...settled, reply, failure } : settled;
+      if (!wake) return told;
       // The run's end and its requester's wake are written together, and the
       // wake is delivered after commit, once (P2-11).
       if (!run?.requester) return settled;
       const row = spine.outbox.enqueue({ key: wakeKey(run.id), kind: "wake_requester", target: run.requester.botId,
-        payload: { ...wake.payload, kind: "ended", runId: run.id, threadId, ok: settled.ok, reply, failure: settled.failure,
+        payload: { ...wake.payload, kind: "ended", runId: run.id, threadId, ok: settled.ok, reply, failure,
           ...(chain ? { chain: "pending" } : {}),
+          ...(awaits ? { groupAwaits: true } : {}),
           // In the row, not only in process: a restart before delivery
           // still wakes the lead for this run alone if it asked so.
           ...(settled.wakeEach && !chain ? { wakeEach: true } : {}) } });
-      return { ...settled, reply, wakeId: row.id };
+      return { ...told, wakeId: row.id };
     }));
   } catch (error) {
     if (!(error instanceof SpineStoreError)) throw error;

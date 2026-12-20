@@ -45,9 +45,13 @@ export type OnParentCancel = "cancel" | "finish" | "detach";
 /** Where the independent review of a run's work stands (0082,
  * review-chain.ts): none asked, pending (a chain is live), passed, blocked
  * (blocking findings survived the rounds), or unreviewed (the review was
- * cancelled, interrupted or gave no verdict). */
-export type ReviewState = "none" | "pending" | "passed" | "blocked" | "unreviewed";
-export const REVIEW_STATES: readonly ReviewState[] = ["none", "pending", "passed", "blocked", "unreviewed"];
+ * cancelled, interrupted or gave no verdict). Stored on the run. */
+export type StoredReviewState = "none" | "pending" | "passed" | "blocked" | "unreviewed";
+export const REVIEW_STATES: readonly StoredReviewState[] = ["none", "pending", "passed", "blocked", "unreviewed"];
+/** What a run reads as: a stored state, or `grouped` (0083): its own
+ * review was deferred to its review group, and no group review has
+ * covered it yet (stored `none` with review_deferred_at set). */
+export type ReviewState = StoredReviewState | "grouped";
 
 /** The delegate brief a run was given, kept with it (0082) for its review
  * bundle and a rework's brief. */
@@ -111,6 +115,10 @@ export interface NewRun {
   risk?: RunRisk;
   /** The delegate brief (0082). A redo (retryWith) keeps it. */
   brief?: RunBrief;
+  /** The review group the lead put the run in (0083). Without one, a run
+   * that redoes another keeps that run's group (the same work); null says
+   * none. */
+  reviewGroupId?: string | null;
 }
 
 /** The bot that asked for a run and the thread it asked from. */
@@ -172,8 +180,10 @@ export interface Run {
   /** The run's task risk (risk.ts): what decides how strongly its work is
    * checked, never which model does it. */
   risk: RunRisk;
-  /** Where the review of the run's work stands (0082). */
+  /** Where the review of the run's work stands (0082; `grouped`, 0083). */
   reviewState: ReviewState;
+  /** The review group the lead put the run in (0083), or null. */
+  reviewGroupId: string | null;
   /** The executor role's assurance, frozen on a delegated root run at
    * creation (0082); null on any other run, and on a root with no role. */
   assurance: AssurancePolicy | null;
@@ -213,6 +223,7 @@ export interface RunFilter {
   threadId?: string;
   kind?: RunKind;
   workspaceId?: string;
+  reviewGroupId?: string;
 }
 
 export interface RunStore {
@@ -275,7 +286,10 @@ export interface RunStore {
   endedRoots(statuses: readonly RunStatus[], since: number): Array<{ run: Run; redoneBy: string | null; redoneByStatus?: RunStatus | null }>;
   /** Where the review of these runs' work stands now (review-chain.ts):
    * written for every run of a chain's work at once. */
-  setReviewState(ids: readonly string[], state: ReviewState): void;
+  setReviewState(ids: readonly string[], state: StoredReviewState): void;
+  /** The run's own review was deferred to its review group (0083): it
+   * reads `grouped` until a group review covers it. Written once. */
+  deferReview(id: string): Run;
   /** Runs `work` in one write transaction with the run writes it makes, or
    * inside the caller's: a status change and the timer or record that goes
    * with it land together. */
@@ -367,7 +381,9 @@ export interface RunRow {
   risk_reason: string | null;
   risk_raised_at: RunRisk["raisedAt"];
   risk_area: string | null;
-  review_state: ReviewState;
+  review_state: StoredReviewState;
+  review_group_id?: string | null;
+  review_deferred_at?: number | null;
   assurance_json: string | null;
   brief_json: string | null;
 }
@@ -417,7 +433,8 @@ export function toRun(row: RunRow): Run {
     risk: { level: row.risk, source: row.risk_source, reason: row.risk_reason, raisedAt: row.risk_raised_at, area: row.risk_area },
     // Read on a database before 0082 too (the migration tests): absent
     // columns read as none.
-    reviewState: row.review_state ?? "none",
+    reviewState: (row.review_state ?? "none") === "none" && row.review_deferred_at != null ? "grouped" : row.review_state ?? "none",
+    reviewGroupId: row.review_group_id ?? null,
     assurance: row.assurance_json == null ? null : parseAssurance(JSON.parse(row.assurance_json)),
     brief: row.brief_json == null ? null : JSON.parse(row.brief_json) as RunBrief,
   };
@@ -547,17 +564,21 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       // A delegated root run freezes its role's checking (0082): an owner
       // edit of the role never changes a live chain.
       const assurance = rootRunId === id && input.kind === "delegation" && roleId !== null && roleVersion !== null ? assuranceJsonOf(roleId, roleVersion) : null;
+      // A redo is the same work: it stays in the review group of the run it
+      // redoes unless it names one (0083).
+      const reviewGroupId = input.reviewGroupId !== undefined ? input.reviewGroupId
+        : previousRunId ? (db.prepare("SELECT review_group_id FROM runs WHERE id = ?").get(previousRunId) as { review_group_id: string | null } | undefined)?.review_group_id ?? null : null;
       db.prepare(`INSERT INTO runs (
         id, parent_run_id, root_run_id, previous_run_id, kind, bot_id, role_id, role_version, thread_id, session_key,
         principal_id, place_id, requested_json, route_decision_id, selection_source, actual_source,
         status, boot_id, created_at, updated_at, workspace_id, requester_bot_id, requester_thread_id, on_parent_cancel,
-        risk, risk_source, risk_reason, risk_raised_at, risk_area, assurance_json, brief_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        risk, risk_source, risk_reason, risk_raised_at, risk_area, assurance_json, brief_json, review_group_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
         id, parent?.id ?? null, rootRunId, previousRunId, input.kind, input.botId ?? null, roleId, roleVersion,
         input.threadId ?? null, sessionKey, OWNER_PRINCIPAL, HOST_PLACE, JSON.stringify(requested),
         input.routeDecisionId ?? null, input.selectionSource, bootId, at, at, input.workspaceId ?? null,
         input.requester?.botId ?? null, input.requester ? input.requester.threadId : null, input.onParentCancel ?? "cancel",
-        risk.level, risk.source, risk.reason, risk.raisedAt, risk.area, assurance, input.brief ? JSON.stringify(input.brief) : null,
+        risk.level, risk.source, risk.reason, risk.raisedAt, risk.area, assurance, input.brief ? JSON.stringify(input.brief) : null, reviewGroupId,
       );
       writeTransition(id, null, "queued", input.reason ?? null, at);
       if (audience) {
@@ -624,7 +645,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     list(filter) {
       const clauses: string[] = [];
       const values: string[] = [];
-      const columns: Record<keyof RunFilter, string> = { rootRunId: "root_run_id", parentRunId: "parent_run_id", botId: "bot_id", roleId: "role_id", status: "status", threadId: "thread_id", kind: "kind", workspaceId: "workspace_id" };
+      const columns: Record<keyof RunFilter, string> = { rootRunId: "root_run_id", parentRunId: "parent_run_id", botId: "bot_id", roleId: "role_id", status: "status", threadId: "thread_id", kind: "kind", workspaceId: "workspace_id", reviewGroupId: "review_group_id" };
       for (const [key, column] of Object.entries(columns) as [keyof RunFilter, string][]) {
         const value = filter[key];
         if (value === undefined) continue;
@@ -724,6 +745,14 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
           update.run(state, now(), id);
           announce(id);
         }
+      });
+    },
+    deferReview(id) {
+      return inTransaction(db, () => {
+        const run = mustGet(id);
+        if (run.reviewGroupId === null) throw new Error(`Run ${id} is in no review group; only a grouped run's review is deferred.`);
+        db.prepare("UPDATE runs SET review_deferred_at = coalesce(review_deferred_at, ?), updated_at = ? WHERE id = ?").run(now(), now(), id);
+        return announce(id);
       });
     },
     markCancel(id, by) {

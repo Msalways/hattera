@@ -42,6 +42,8 @@ const MAX_TITLE = 80;
 const MAX_BRIEF_FIELD = 8_000;
 const MAX_LIST = 20;
 const MAX_LIST_ITEM = 300;
+/** A review group's label (0083). */
+export const REVIEW_GROUP = /^[A-Za-z0-9][\w.-]{0,39}$/;
 
 export const RESULT_STATUSES = ["done", "partial", "blocked", "too_big", "failed"] as const;
 export type SubmittedStatus = (typeof RESULT_STATUSES)[number];
@@ -98,6 +100,10 @@ export interface DelegateRequest {
    * last of them (holdsLeadWake). A reviewed run wakes it at its review
    * chain's end, not at its own (review-chain.ts). */
   wake?: "each";
+  /** A review group (0083): a short label the lead chooses for slices whose
+   * reviews wait for one review of their integration (request_review). A
+   * high-risk slice is still reviewed at its own end. */
+  reviewGroup?: string;
   /** Hattera's own, never the lead's: the run is a step of a review chain
    * (review-chain.ts). `text` is the generated review bundle, or the
    * findings a rework answers; the worker's submit_result takes the step's
@@ -223,6 +229,10 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
   if (raw.wake !== undefined && raw.wake !== "each" && raw.wake !== "all") {
     return { ok: false, error: "wake is all (the default: a done result waits until your other runs end) or each (this run's end wakes you at once)" };
   }
+  const reviewGroup = text(raw.reviewGroup);
+  if (raw.reviewGroup !== undefined && !REVIEW_GROUP.test(reviewGroup)) {
+    return { ok: false, error: "review_group is a short label of your own: 1 to 40 letters, digits, dots, dashes or underscores, starting with a letter or digit" };
+  }
   const optional = (key: string) => (text(raw[key]) ? { [key]: text(raw[key]) } : {});
   return {
     ok: true,
@@ -244,6 +254,7 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
       ...(workspace.value ? { workspace: workspace.value } : {}),
       ...(raw.onParentCancel === "detach" ? { onParentCancel: "detach" as const } : {}),
       ...(raw.wake === "each" ? { wake: "each" as const } : {}),
+      ...(reviewGroup ? { reviewGroup } : {}),
     },
   };
 }
@@ -749,12 +760,13 @@ export interface Delegations {
   /** `project` is the project the run works on, kept on the run (0072) so
    * its worker's knowledge session covers that project's memory. */
   /** `risk`: the run's effective task risk (risk.ts), stored with it. */
-  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester?: Requester; onParentCancel?: OnParentCancel; workspaceId?: string; project?: string; risk?: Run["risk"] }): Run;
+  /** `reviewGroupId`: the review group the lead put it in (0083). */
+  open(input: { botId: string; roleId?: string; threadId: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience: readonly string[]; requester?: Requester; onParentCancel?: OnParentCancel; workspaceId?: string; project?: string; risk?: Run["risk"]; reviewGroupId?: string }): Run;
   /** A queued run that waits in the capacity queue (P2-12) on its role, or
    * on a named bot, with no thread until a slot frees. */
   /** `parentRunId`: a review chain's review is a child of the run it
    * reviews (review-chain.ts); a lead's run has no parent. */
-  openWaiting(input: { botId?: string; roleId?: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience?: readonly string[]; requester: Requester; onParentCancel?: OnParentCancel; workspaceId?: string; project?: string; parentRunId?: string; risk?: Run["risk"] }): Run;
+  openWaiting(input: { botId?: string; roleId?: string; requested: RequestedSelection; selectionSource?: SelectionSource; routeDecisionId?: string; reason?: string; request?: DelegateRequest; previousRunId?: string; audience?: readonly string[]; requester: Requester; onParentCancel?: OnParentCancel; workspaceId?: string; project?: string; parentRunId?: string; risk?: Run["risk"]; reviewGroupId?: string }): Run;
   /** A waiting run's slot freed: it gets the bot and the thread its turn
    * runs in (a fresh thread is a fresh session). */
   assign(runId: string, botId: string, threadId: string, request?: DelegateRequest): Run;
@@ -855,7 +867,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
   }
 
   return {
-    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId, project, risk }) {
+    open({ botId, roleId, threadId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId, project, risk, reviewGroupId }) {
       const run = runs.create({
         kind: "delegation",
         requested,
@@ -875,12 +887,13 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(project ? { project } : {}),
         ...(risk ? { risk } : {}),
         ...(request ? { brief: briefOf(request) } : {}),
+        ...(reviewGroupId ? { reviewGroupId } : {}),
         audience,
       });
       if (request) requests.set(run.id, request);
       return run;
     },
-    openWaiting({ botId, roleId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId, project, parentRunId, risk }) {
+    openWaiting({ botId, roleId, requested, selectionSource, routeDecisionId, reason, request, previousRunId, audience, requester, onParentCancel, workspaceId, project, parentRunId, risk, reviewGroupId }) {
       const run = runs.create({
         kind: "delegation",
         requested,
@@ -897,6 +910,7 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
         ...(parentRunId ? { parentRunId } : {}),
         ...(risk ? { risk } : {}),
         ...(request ? { brief: briefOf(request) } : {}),
+        ...(reviewGroupId ? { reviewGroupId } : {}),
         ...(audience ? { audience } : {}),
       });
       if (request) requests.set(run.id, request);

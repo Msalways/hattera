@@ -11,7 +11,8 @@
 // - A reviewed result (0082) carries where its review stands: while its
 //   review chain goes it reads "in review", not done; a run a rework
 //   replaced is left out once that rework is done (the rework's own item
-//   stands for the work).
+//   stands for the work). A slice whose review was deferred to its review
+//   group (0083) reads unreviewed until a group review covers it.
 // - A high-risk review that ended blocked or unreviewed waits on the owner
 //   (assurance routing D5): the item is blocking, links to the run in
 //   Settings, Model routing, Runs, and offers Accept with a reason. It stops

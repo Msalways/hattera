@@ -2425,6 +2425,7 @@
   "needsYou.line.reviewPassed": "{bot} finished a task, and its review passed.",
   "needsYou.line.reviewBlocked": "{bot} finished a task, and its review found problems that are still open.",
   "needsYou.line.unreviewed": "{bot} finished a task, but its review did not finish.",
+  "needsYou.line.reviewGrouped": "{bot} finished a task. It is unreviewed until the lead asks for its group's review.",
   "needsYou.line.acceptBlocked": "{bot} finished a high-risk task, and its review found problems that are still open. Only you can accept it.",
   "needsYou.line.acceptUnreviewed": "{bot} finished a high-risk task, but its review did not finish. Only you can accept it.",
   "needsYou.accept.reason": "Why you accept it",

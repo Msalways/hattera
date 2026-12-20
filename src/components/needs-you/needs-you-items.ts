@@ -117,6 +117,7 @@ const RESULT_REVIEW: Record<NeedsYouRunReview, LocaleKey> = {
   passed: "needsYou.line.reviewPassed",
   blocked: "needsYou.line.reviewBlocked",
   unreviewed: "needsYou.line.unreviewed",
+  grouped: "needsYou.line.reviewGrouped",
 };
 
 /** The item's first line, in words. A bot item's owner-only text (the

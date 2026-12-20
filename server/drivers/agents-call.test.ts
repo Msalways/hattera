@@ -182,6 +182,45 @@ describe("delegate's manual QA note (slice 3b, D7)", () => {
   });
 });
 
+describe("review groups (slice 3b, C3)", () => {
+  const recording = (body: Record<string, unknown>) => {
+    const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const client: ToolCallContext["client"] = {
+      api: async () => ({}),
+      apiResponse: async (path, init) => {
+        calls.push({ path, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+        return { ok: true, status: 201, body };
+      },
+    };
+    return { calls, client };
+  };
+
+  it("passes delegate's review_group through and says the slice's review waits for request_review", async () => {
+    const { calls, client } = recording({ runId: "r1", title: "T", botName: "Worker", threadId: "t1", requested: { instanceId: "i", model: "m" }, reviewGroup: "checkout" });
+    const done = await callTool("delegate", { title: "T", bot_id: "w", brief: { goal: "g", done_check: "d" }, review_group: "checkout" }, context({ client }));
+    expect(calls[0]!.body.reviewGroup).toBe("checkout");
+    expect(done.text).toContain('It is in review group "checkout": its review waits for request_review');
+  });
+
+  it("sends request_review's group and integration to its internal route, and shows the server's text", async () => {
+    const { calls, client } = recording({ text: "Review group \"checkout\": Hattera reviews the integration" });
+    const done = await callTool("request_review", { group: "checkout", workspace_id: "w1" }, context({ client }));
+    await callTool("request_review", { group: "checkout", project: "shop", component: "web" }, context({ client }));
+    expect(calls).toEqual([
+      { path: "/api/internal/request-review", body: { group: "checkout", workspaceId: "w1" } },
+      { path: "/api/internal/request-review", body: { group: "checkout", project: "shop", component: "web" } },
+    ]);
+    expect(done.text).toContain("Hattera reviews the integration");
+  });
+
+  it("shows request_review to a lead with the routing spine on, never to a delegated run's worker", () => {
+    const names = (env: Record<string, string>) => availableTools(catalogProfileFromEnv({ OMB_BOT_ID: "b", ...env })).map((tool) => tool.name);
+    expect(names({ OMB_ROUTING_SPINE: "1" })).toContain("request_review");
+    expect(names({})).not.toContain("request_review");
+    expect(names({ OMB_ROUTING_SPINE: "1", OMB_DELEGATED_RUN: "1" })).not.toContain("request_review");
+  });
+});
+
 describe("coordinate_bots", () => {
   it("passes a lead's ask risk and risk_reason to the internal route (slice 2)", async () => {
     const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
