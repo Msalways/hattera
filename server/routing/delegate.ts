@@ -86,6 +86,10 @@ export interface DelegateRequest {
   /** What the run does when the lead's request is stopped (P2-13): it is
    * cancelled (the default), or `detach` keeps it running. */
   onParentCancel?: "cancel" | "detach";
+  /** `each`: the run's end wakes the lead even while its other runs are
+   * still going. Left out (`all`, the default), a done result waits for the
+   * last of them (holdsLeadWake). */
+  wake?: "each";
 }
 
 export interface DelegatedResult {
@@ -156,6 +160,9 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
   if (raw.onParentCancel !== undefined && raw.onParentCancel !== "cancel" && raw.onParentCancel !== "detach") {
     return { ok: false, error: "on_parent_cancel is cancel (the default: the run stops when your request is stopped) or detach (it keeps running)" };
   }
+  if (raw.wake !== undefined && raw.wake !== "each" && raw.wake !== "all") {
+    return { ok: false, error: "wake is all (the default: a done result waits until your other runs end) or each (this run's end wakes you at once)" };
+  }
   const optional = (key: string) => (text(raw[key]) ? { [key]: text(raw[key]) } : {});
   return {
     ok: true,
@@ -176,8 +183,27 @@ export function parseDelegateRequest(body: unknown): Parsed<DelegateRequest> {
       ...optional("relatedRun"),
       ...(workspace.value ? { workspace: workspace.value } : {}),
       ...(raw.onParentCancel === "detach" ? { onParentCancel: "detach" as const } : {}),
+      ...(raw.wake === "each" ? { wake: "each" as const } : {}),
     },
   };
+}
+
+/** Whether a delegated run's end leaves its lead asleep. The lead is woken
+ * for each ended run, and a split task ended its slices seconds apart: the
+ * lead woke to say "the first part is done" and slept again, on its own
+ * expensive model. So a result that needs no decision (the run succeeded,
+ * its worker said done, and it asks nothing) is held while the lead's
+ * thread has another run queued or running; that run's end wakes the lead
+ * once, and it reads every result in its thread then. The result itself is
+ * posted at once either way. A failure, a partial, blocked or too_big
+ * result, open questions, or `wake: each` wake at once. Only queued and
+ * running runs hold it: a run parked on quota, or paused by the owner, may
+ * not end for hours. */
+export function holdsLeadWake(run: Pick<Run, "status" | "result">, wake: "each" | "all", othersGoing: readonly Pick<Run, "status">[]): boolean {
+  if (wake === "each" || run.status !== "succeeded") return false;
+  const result = run.result as DelegatedResult | null;
+  if (result?.status !== "done" || result.openQuestions.length > 0) return false;
+  return othersGoing.some((other) => other.status === "queued" || other.status === "running");
 }
 
 /** What the selection check needs to know about the chosen engine. */
@@ -502,7 +528,12 @@ export type Recovery = { kind: "wait"; runId: string; until: number } | { kind: 
 
 /** What settle returns: the lead's report, or a recovery for the runtime to
  * carry out (and nothing for the lead yet). */
-export type Settled = WorkerOutcome & { recovery?: Recovery };
+export type Settled = WorkerOutcome & {
+  recovery?: Recovery;
+  /** The lead asked to be woken by this run's end alone (`wake: each`),
+   * kept with the requester's wake (P2-11). */
+  wakeEach?: true;
+};
 
 /** The router's next candidate for a failed run, before its thread exists. */
 export interface ReroutePlan {
@@ -780,7 +811,8 @@ export function createDelegations(runs: RunStore, engineSignedOut: EngineSignedO
           return { ok: true, reply: leadReport(failed, { result }, figuresOf(run), reportHint("worker", failed)), failure: outcome.failure };
         }
         const finished = runs.transition(run.id, "succeeded", { result });
-        return { ok: true, reply: leadReport(finished, { result }, figuresOf(run)), failure: outcome.failure };
+        return { ok: true, reply: leadReport(finished, { result }, figuresOf(run)), failure: outcome.failure,
+          ...(requests.get(run.id)?.wake === "each" ? { wakeEach: true as const } : {}) };
       } finally {
         if (!keep) forget(run.id);
       }

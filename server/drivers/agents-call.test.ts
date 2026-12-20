@@ -83,6 +83,23 @@ describe("create_bot", () => {
   });
 });
 
+describe("delegate", () => {
+  it("passes wake through to the internal delegate route", async () => {
+    const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const client: ToolCallContext["client"] = {
+      api: async () => ({}),
+      apiResponse: async (path, init) => {
+        calls.push({ path, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+        return { ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Worker", threadId: "t1", requested: { instanceId: "i", model: "m" } } };
+      },
+    };
+    const args = { title: "T", bot_id: "w", brief: { goal: "g", done_check: "d" } };
+    expect((await callTool("delegate", { ...args, wake: "each" }, context({ client }))).isError).toBeFalsy();
+    await callTool("delegate", args, context({ client }));
+    expect(calls.map((call) => [call.path, call.body.wake])).toEqual([["/api/internal/delegate", "each"], ["/api/internal/delegate", undefined]]);
+  });
+});
+
 describe("add_mcp_server", () => {
   it("posts the arguments and tells the model the server was saved off", async () => {
     const calls: Array<{ path: string; body: unknown }> = [];

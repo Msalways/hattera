@@ -483,6 +483,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         },
         previous_run: { type: "string", description: "The run id of a failed run this one redoes, after you re-split or sharpened its brief. With a slice workspace, the redo goes on in that run's worktree when it had one in the same component. When the worker reported failed, the redo runs one tier above the failed run's, with that failure as its reason. Otherwise a tier above the role's default on its first failure needs a reason saying why a better brief is not enough." },
         on_parent_cancel: { type: "string", enum: ["cancel", "detach"], description: "What happens to the run when your request is stopped: cancel (the default) stops it too; detach keeps it running on its own. Use detach only for work that must finish either way." },
+        wake: { type: "string", enum: ["all", "each"], description: "When this run's end wakes you: all (the default) holds a done result until your other runs from this conversation end, then wakes you once to read them all; each wakes you as soon as this run ends. A failure or a question wakes you at once either way." },
       },
       required: ["title", "brief"],
     },

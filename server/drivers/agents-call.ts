@@ -804,6 +804,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
         sliceKey: workspace.slice_key, branch: workspace.branch, sha: workspace.sha };
     }
     if (typeof args.on_parent_cancel === "string") body.onParentCancel = args.on_parent_cancel;
+    if (typeof args.wake === "string") body.wake = args.wake;
     const { ok, body: r } = await apiResponse("/api/internal/delegate", { method: "POST", body: JSON.stringify(body) });
     if (!ok || r.error) return { text: `Couldn't delegate that: ${String(r.error ?? "unknown reason")}`, isError: true };
     const requested = (r.requested ?? {}) as Record<string, Json>;
