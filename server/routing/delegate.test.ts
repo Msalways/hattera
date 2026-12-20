@@ -298,6 +298,17 @@ describe("a delegated run's lifecycle (P1-08)", () => {
     expect(delegations.handoffEnded("handoff-1", "dropped", undefined)).toBeNull();
   });
 
+  it("stores the run's task risk, opened now or to wait in line", () => {
+    const { runs, delegations } = stores();
+    const risk = { level: "high" as const, source: "lead" as const, reason: "moves money", raisedAt: null, area: null };
+    const now = delegations.open({ botId: "worker", audience: ["owner"], threadId: "t1", requested, risk });
+    const later = delegations.openWaiting({ roleId: "builder", audience: ["owner"], requested, requester: { botId: "lead", threadId: "lead-thread" }, risk });
+    expect(runs.get(now.id)?.risk).toMatchObject(risk);
+    expect(runs.get(later.id)?.risk).toMatchObject(risk);
+    // Without one, a run is normal by default.
+    expect(runs.get(delegations.open({ botId: "worker", audience: ["owner"], threadId: "t2", requested }).id)?.risk).toMatchObject({ level: "normal", source: "default" });
+  });
+
   it("keeps wake each with the run's end, so the requester's wake carries it", () => {
     const { delegations } = stores();
     const done = { status: "done" as const, summary: "built", artifacts: [], openQuestions: [], proposedSplit: [] };
