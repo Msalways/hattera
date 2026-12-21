@@ -24,7 +24,7 @@ import type { RolePolicy } from "../../shared/routing.ts";
 import type { ModelSelection } from "../../shared/wire.ts";
 import { turnAudience } from "../knowledge/audience.ts";
 import type { BotRecord, TaskRecord } from "../store.ts";
-import { briefText, checkRedo, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type DelegateRequest, type EngineFacts } from "./delegate.ts";
+import { briefText, checkRedo, checkTarget, fixTargetRefusal, parseDelegateRequest, parseSubmittedResult, routeSelection, type DelegateRequest, type EngineFacts } from "./delegate.ts";
 import { parsePreviewAsk, previewRoute, relatedRunOf } from "./lead-routing.ts";
 import { pickRoleBot, runsTodayOf } from "./role-target.ts";
 import { getRunText, listRunsText, parseListRuns, readableBy } from "./run-tools.ts";
@@ -300,6 +300,10 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const world = await deps.world(spine);
     const related = request.relatedRun ? relatedRunOf(request.relatedRun, spine.runs.get(request.relatedRun), world.pool) : null;
     if (related && !related.ok) return reply(409, { error: related.error });
+    // A fix mark (0084) names a run that delivered work: the report counts
+    // that run's result as escaped.
+    const fixRefused = request.fixesRelated && request.relatedRun ? fixTargetRefusal(request.relatedRun, spine.runs.get(request.relatedRun)) : null;
+    if (fixRefused) return reply(409, { error: fixRefused });
     // The run's task risk before it is routed: the lead's, a redo's floor,
     // and the areas of its component the brief's files match.
     const risk = runRiskAtDispatch(spine, request, redo?.value.run ?? null);

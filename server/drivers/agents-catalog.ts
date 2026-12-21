@@ -34,6 +34,10 @@ const RISK_PROPERTY = {
   description: "How costly a mistake in this work would be. It decides how strongly Hattera checks the work, not which model does it: high for money, auth, data loss, migrations or concurrency; low for work that is cheap to see and undo; normal (the default) otherwise. low and high need risk_reason. A declared risk area of the project can raise it; nothing lowers it.",
 } as const;
 const RISK_REASON_PROPERTY = { type: "string", description: "One line on why the work is low or high risk; required with those." } as const;
+const FIXES_RELATED_PROPERTY = {
+  type: "boolean",
+  description: "true when this work fixes a defect found in a run that already delivered: name that run in related_run (refused without it). Hattera counts the delivered run's result as having escaped its checks.",
+} as const;
 const HIGH_RISK_ALIAS_PROPERTY = { type: "boolean", description: "Old form of risk: \"high\", accepted for one release; use risk and risk_reason." } as const;
 export interface CatalogProfile {
   /** A standing process outside any turn: peer tools and polling only. */
@@ -485,6 +489,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         effort: { type: "string", description: "Optional reasoning effort the engine supports." },
         reason: { type: "string", description: "One line on why, when you pick other than the top candidate or a tier above the default that a failed run opened; stored with the route." },
         related_run: { type: "string", description: "The run id of another role's run on the same slice (for a verifier, the builder's run), so the role's diversity rule applies." },
+        fixes_related: FIXES_RELATED_PROPERTY,
         workspace: {
           type: "object",
           additionalProperties: false,
@@ -1343,6 +1348,8 @@ const LEAD_ASK_FIELDS = {
   reason: { type: "string", description: "Task threads only: why, when the pick is not the top candidate." },
   risk: { ...RISK_PROPERTY, description: `Task threads only. ${RISK_PROPERTY.description}` },
   risk_reason: { ...RISK_REASON_PROPERTY, description: `Task threads only. ${RISK_REASON_PROPERTY.description}` },
+  related_run: { type: "string", description: "Task threads only, with fixes_related: the delegated run whose delivered result this ask fixes." },
+  fixes_related: { ...FIXES_RELATED_PROPERTY, description: `Task threads only. ${FIXES_RELATED_PROPERTY.description}` },
 } as const;
 
 function withLeadAsk<T extends { name: string; inputSchema: { properties: object } }>(tool: T): T {

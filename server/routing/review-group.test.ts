@@ -24,6 +24,7 @@ import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import type { RunRisk } from "./risk.ts";
 import { listRunsText } from "./run-tools.ts";
 import type { Run } from "./runs.ts";
+import { writeSampleRate } from "./sampling.ts";
 import { settleDelegatedRun, startRoutingSpine, stopRoutingSpine, type RoutingSpine } from "./spine.ts";
 
 afterEach(() => stopRoutingSpine());
@@ -377,5 +378,57 @@ describe("migration 0083", () => {
     // A second pending chain for the same group and workspace is refused by the store itself.
     expect(() => spine.hdb.db.prepare(`INSERT INTO review_chains (id, root_run_id, risk, rounds, diversity, lasting, state, round, work_run_id, created_at, updated_at, group_id, workspace_id, head_sha, anchor_run_id)
       SELECT 'twin', root_run_id, risk, rounds, diversity, lasting, state, round, work_run_id, created_at, updated_at, group_id, workspace_id, 'other', anchor_run_id FROM review_chains WHERE id = ?`).run(asked.chain.id)).toThrow(/UNIQUE/);
+  });
+});
+
+describe("a sampled review of low-risk work (D6, 0084) is an ordinary chain", () => {
+  const lowRisk: RunRisk = { level: "low", source: "lead", reason: "a rename", raisedAt: null, area: null };
+
+  it("reviews on the reviewing role's default tier, reworks one round on the same selection, ends blocked, and the lead may accept it", async () => {
+    const spine = openSpine();
+    bindReviewer(spine);
+    writeSampleRate(spine.hdb.db, 1);
+    const project = await spineProject(spine);
+    const part = await slice(spine, project, "a", { risk: lowRisk });
+    const { run, settled } = finish(spine, project, part);
+    expect(run).toMatchObject({ reviewState: "pending", sample: { rate: 1, sampled: true } });
+    expect(settled?.reply).toContain("sampled for review");
+    expect(spine.chains.get(run.id)).toMatchObject({ sampled: true, risk: "low", rounds: DOING_ASSURANCE.normal.rounds, diversity: "preferred" });
+    const first = await ensureReview(spine, context, run.id);
+    expect(first.kind).toBe("queued");
+    const review = spine.runs.get((first as { runId: string }).runId)!;
+    // The default tier, another vendor first; the work's own low risk.
+    expect(review).toMatchObject({ roleId: "verifier", parentRunId: run.id, requested: { instanceId: "acct-b", model: "b-mid" }, risk: lowRisk });
+    runQueued(spine, review.id, "rev-bot", result({ review: { verdict: "changes", findings: [BLOCKING] } }));
+    const rework = spine.chains.steps(run.id).find((step) => step.step === "rework")!;
+    expect(spine.runs.get(rework.runId)).toMatchObject({ previousRunId: run.id, requested: run.requested, workspaceId: part.workspace.id });
+    const head = project.commit(part.path, { "a.txt": "a, fixed\n" }, "fix a");
+    runQueued(spine, rework.runId, "builder-bot", result({ summary: "fixed", workspace: { workspaceId: part.workspace.id, purpose: "slice", branch: part.workspace.branch, headSha: head, diff: { files: 1, added: 1, removed: 0 } } }));
+    const second = await ensureReview(spine, context, run.id);
+    expect(second.kind).toBe("queued");
+    runQueued(spine, (second as { runId: string }).runId, "rev-bot", result({ review: { verdict: "changes", findings: [{ ...BLOCKING, repeats: spine.chains.findings(run.id)[0]!.id }] } }));
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "blocked", sampled: true });
+    const ends = chainEnds(spine);
+    expect(ends).toHaveLength(1);
+    const wake = JSON.parse(ends[0]!.payload_json) as ChainEndWake;
+    expect(wake.report).toContain("a sampled review of low-risk work");
+    expect(wake.report.split("\n")[0]).toContain("accept it at integrate with accept_review and a reason");
+    const blocked = spine.runs.get(rework.runId)!;
+    expect(spine.chains.integrateRefusal(blocked)).toMatch(/blocked with 1 blocking finding\(s\) open.*accept it with accept_review/);
+    expect(spine.chains.acceptReview(blocked.id, "the owner asked for it as it is", "lead")).toEqual({ ok: true });
+    expect(spine.chains.integrateRefusal(spine.runs.get(blocked.id)!)).toBeNull();
+  });
+
+  it("reviews a sampled grouped slice at its own end: a group of low-risk slices gets no review that would cover it", async () => {
+    const spine = openSpine();
+    writeSampleRate(spine.hdb.db, 1);
+    const project = await spineProject(spine);
+    const { run } = finish(spine, project, await slice(spine, project, "a", { group: "feature", risk: lowRisk }));
+    expect(run.reviewState).toBe("pending");
+    expect(spine.chains.get(run.id)).toMatchObject({ sampled: true, groupId: null });
+    // Not sampled: deferred to the group as before, and then nothing reviews it.
+    writeSampleRate(spine.hdb.db, 0);
+    const other = finish(spine, project, await slice(spine, project, "b", { group: "feature", risk: lowRisk })).run;
+    expect(other).toMatchObject({ reviewState: "none", sample: { rate: 0, sampled: false } });
   });
 });

@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openHdb, type Hdb } from "../hdb/open.ts";
 import type { EngineCapability, PoolEntry, PoolResponse, RolePolicy } from "../../shared/routing.ts";
 import {
-  briefText, checkSelection, checkTarget, createDelegations, holdsLeadWake, leadReport, parseDelegateRequest, parseSubmittedResult,
+  briefText, checkSelection, checkTarget, createDelegations, fixTargetRefusal, holdsLeadWake, leadReport, parseDelegateRequest, parseSubmittedResult,
   RESULT_SUMMARY_LIMIT, routeSelection, unstructuredResult, type DelegateRequest,
 } from "./delegate.ts";
 import { candidateId } from "./lead-routing.ts";
@@ -353,5 +353,35 @@ describe("holding the lead's wake while its other runs go on", () => {
     expect(holdsLeadWake(succeeded({ ...done, openQuestions: ["Should A log?"] }), "all", running)).toBe(false);
     expect(holdsLeadWake(succeeded(null), "all", running)).toBe(false);
     expect(holdsLeadWake(succeeded(), "each", running)).toBe(false);
+  });
+});
+
+describe("a fix of a delivered run's defect (0084)", () => {
+  const base = { title: "Fix it", brief: { goal: "g", doneCheck: "d" } };
+
+  it("takes fixes_related with related_run, and refuses it without one", () => {
+    expect(parseDelegateRequest({ ...base, relatedRun: "run-1", fixesRelated: true })).toMatchObject({ ok: true, value: { relatedRun: "run-1", fixesRelated: true } });
+    expect(parseDelegateRequest({ ...base, fixesRelated: true })).toMatchObject({ ok: false, error: expect.stringContaining("name that run in related_run") });
+    expect(parseDelegateRequest({ ...base, relatedRun: "run-1", fixesRelated: "yes" })).toMatchObject({ ok: false, error: "fixes_related is true or false" });
+    const plain = parseDelegateRequest({ ...base, relatedRun: "run-1", fixesRelated: false });
+    expect(plain.ok && plain.value.fixesRelated).toBeFalsy();
+  });
+
+  it("names only a delegated run that delivered work", () => {
+    const delivered = { kind: "delegation" as const, status: "succeeded" as const, result: { status: "done", summary: "s", artifacts: [], openQuestions: [], proposedSplit: [] } };
+    expect(fixTargetRefusal("run-1", delivered)).toBeNull();
+    expect(fixTargetRefusal("run-1", null)).toContain("There is no delegated run run-1");
+    expect(fixTargetRefusal("run-1", { ...delivered, kind: "room_turn" })).toContain("There is no delegated run run-1");
+    expect(fixTargetRefusal("run-1", { ...delivered, status: "failed" })).toContain("delivered no work (failed)");
+    expect(fixTargetRefusal("run-1", { ...delivered, result: { ...delivered.result, status: "blocked" } })).toContain("delivered no work");
+  });
+
+  it("keeps the fixed run on the run delegate opens, waiting or not", () => {
+    const { runs, delegations } = stores();
+    const request: DelegateRequest = { ...base, relatedRun: "run-delivered", fixesRelated: true };
+    const open = delegations.open({ botId: "b", threadId: "t-fix", requested: { instanceId: "i", model: "m" }, audience: ["owner"], request });
+    const waiting = delegations.openWaiting({ requested: { instanceId: "i", model: "m" }, requester: { botId: "lead", threadId: "t" }, request });
+    const unmarked = delegations.open({ botId: "b", threadId: "t-plain", requested: { instanceId: "i", model: "m" }, audience: ["owner"], request: { ...base, relatedRun: "run-delivered" } });
+    expect([open, waiting, unmarked].map((run) => runs.get(run.id)!.fixesRunId)).toEqual(["run-delivered", "run-delivered", null]);
   });
 });

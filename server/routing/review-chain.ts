@@ -61,6 +61,14 @@
 // the lead's wake says so (groupAwaits), and Needs you shows that work
 // unreviewed until a review covers it.
 //
+// Sampling (0084, D6; sampling.ts). A low-risk run whose policy reviews
+// nothing at low risk is sampled when its result left a lasting change: the
+// decision is taken once in startFor (settle's transaction), kept on the run
+// with the rate used, and a sampled run gets an ordinary chain on the
+// normal-risk policy's rounds and diversity, marked `sampled`. It holds the
+// lead's wake and integrate like any chain; the lead may accept it as at
+// normal risk.
+//
 // Bounds (P6): nothing is skipped. No reviewer bound, or no model that can
 // review now: the chain stays pending with the reason (`waiting`), the owner
 // is told once per reason (a workspace notice), and the chain is tried again
@@ -72,7 +80,8 @@
 // Fates: a finding is `fixed` when the next review does not repeat it as
 // blocking; `disputed` when the rework disputed it with evidence and the
 // next review did not repeat it; `accepted-open` only through an
-// acceptance (D5): the lead's override at integrate, at normal risk only,
+// acceptance (D5): the lead's override at integrate, below high risk (a
+// sampled low-risk review included),
 // or the owner's (ownerAccept: the owner-only route and Needs you's Accept,
 // at any risk). Either is recorded on the chain, and integrate then lets
 // the run through. A high-risk chain that ended blocked or unreviewed is a
@@ -81,7 +90,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { ulid } from "../hdb/ulid.ts";
 import type { AssuranceDiversity, PoolKey, RolePolicy } from "../../shared/routing.ts";
-import { deliveredWork, reviewDue } from "./assurance.ts";
+import { deliveredWork, isLasting, reviewDue } from "./assurance.ts";
 import { PARENT_CANCELLED } from "./cancel.ts";
 import { RESULT_SUMMARY_LIMIT, type ChainStep, type DelegatedResult, type DelegateRequest, type FindingSeverity } from "./delegate.ts";
 import type { QueuedRunPayload } from "./delegate-internal.ts";
@@ -91,6 +100,7 @@ import { wakeKey } from "./reconcile.ts";
 import { riskLine, type Risk } from "./risk.ts";
 import { candidates, decide, type Candidate, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { createRoomThreadRuns } from "./room-thread-runs.ts";
+import { rateText, readSampleRate, sampledAt } from "./sampling.ts";
 import type { Run, RunBrief, RunStore, StoredReviewState } from "./runs.ts";
 import type { TimerService } from "./timers.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
@@ -143,6 +153,9 @@ export interface ReviewChain {
   workspaceId: string | null;
   headSha: string | null;
   anchorRunId: string | null;
+  /** Started by the low-risk sample (D6, 0084): a low-risk run's review on
+   * the normal-risk policy. */
+  sampled: boolean;
 }
 
 /** A review group: the lead's label for slices reviewed together (0083). */
@@ -249,6 +262,7 @@ interface ChainRow {
   workspace_id?: string | null;
   head_sha?: string | null;
   anchor_run_id?: string | null;
+  sampled?: number;
 }
 
 interface StepRow {
@@ -298,6 +312,7 @@ const toChain = (row: ChainRow): ReviewChain => ({
   workspaceId: row.workspace_id ?? null,
   headSha: row.head_sha ?? null,
   anchorRunId: row.anchor_run_id ?? null,
+  sampled: Number(row.sampled ?? 0) === 1,
 });
 
 const toStep = (row: StepRow): ChainStepRow => ({
@@ -411,7 +426,8 @@ export interface ReviewChains {
   recordReview(input: { chainId: string; round: number; runId: string; reviewedRunId: string; diversity: DiversityOutcome }): void;
   /** Why integrate must not merge this run now, or null (C13). */
   integrateRefusal(run: Run): string | null;
-  /** The lead's override at integrate (D5): at normal risk only. */
+  /** The lead's override at integrate (D5): below high risk only (normal,
+   * and a sampled low-risk review). */
   acceptReview(runId: string, reason: string, by: string): { ok: true } | { ok: false; error: string };
   /** The owner's acceptance (D5), at any risk: the run's pending, blocked
    * or unreviewed review. Open findings become accepted-open with "accepted
@@ -493,6 +509,21 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     db.prepare(`UPDATE review_chains SET ${keys.map((key) => `${key} = ?`).join(", ")}, updated_at = ? WHERE id = ?`).run(...keys.map((key) => fields[key]!), now(), chainId);
   };
   const deliverAfterCommit = (id: string) => afterCommit(db, () => void outbox.deliver(id));
+
+  /** D6: a low-risk run that left a lasting change, under a policy that
+   * reviews nothing at low risk but reviews normal-risk work, is sampled.
+   * The decision is taken once and kept on the run with the rate in force
+   * (sampling.ts); a second settle reads it back, never draws again. A
+   * sampled review runs on the normal-risk policy's rounds and diversity. */
+  function sampleDue(run: Run, policy: Run["assurance"]): { step: NonNullable<Run["assurance"]>["normal"]; lasting: true; why: string; sampled: true } | null {
+    if (!policy || run.risk.level !== "low" || policy.low.review !== "off" || policy.normal.review === "off") return null;
+    const result = resultOf(run);
+    if (!deliveredWork(result) || !isLasting(result)) return null;
+    const rate = run.sample?.rate ?? readSampleRate(db);
+    const decision = runs.recordSample(run.id, { rate, sampled: sampledAt(run.id, rate) });
+    if (!decision.sampled) return null;
+    return { step: policy.normal, lasting: true, sampled: true, why: `risk low: sampled for review, as ${rateText(decision.rate)} low-risk results that left a change are` };
+  }
 
   function enqueueStart(chain: Pick<ReviewChain, "id" | "groupId">, reviewedRunId: string, round: number): void {
     const payload: StartReviewPayload = { chainId: chain.id, reviewedRunId, round };
@@ -667,19 +698,22 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         const existing = get(run.id);
         if (existing) return { kind: "started" as const, chain: existing, line: pendingLine(existing) };
         const root = run.rootRunId === run.id ? run : runs.get(run.rootRunId);
-        const due = reviewDue({ policy: root?.assurance ?? null, risk: run.risk.level, result: resultOf(run) });
+        const due = reviewDue({ policy: root?.assurance ?? null, risk: run.risk.level, result: resultOf(run) }) ?? sampleDue(run, root?.assurance ?? null);
         if (!due) return null;
+        const sampled = "sampled" in due;
         // A grouped slice's review waits for its group's request_review;
-        // a high-risk slice is reviewed at its own end anyway (C3).
+        // a high-risk slice is reviewed at its own end anyway (C3), and so
+        // is a sampled one: a group of low-risk slices gets no review of
+        // its own, and the sample must not vanish with it.
         const grouped = run.reviewGroupId ? group(run.reviewGroupId) : null;
-        if (grouped && run.risk.level !== "high") {
+        if (grouped && run.risk.level !== "high" && !sampled) {
           runs.deferReview(run.id);
           return { kind: "deferred" as const, group: grouped, line: deferredLine(grouped.label) };
         }
         const at = now();
-        db.prepare(`INSERT INTO review_chains (id, root_run_id, risk, rounds, diversity, lasting, state, round, work_run_id, wake_each, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, 'pending', 1, ?, ?, ?, ?)`).run(run.id, run.rootRunId, run.risk.level, due.step.rounds, due.step.diversity, due.lasting ? 1 : 0,
-          run.id, options.wakeEach ? 1 : 0, at, at);
+        db.prepare(`INSERT INTO review_chains (id, root_run_id, risk, rounds, diversity, lasting, state, round, work_run_id, wake_each, created_at, updated_at, sampled)
+          VALUES (?, ?, ?, ?, ?, ?, 'pending', 1, ?, ?, ?, ?, ?)`).run(run.id, run.rootRunId, run.risk.level, due.step.rounds, due.step.diversity, due.lasting ? 1 : 0,
+          run.id, options.wakeEach ? 1 : 0, at, at, sampled ? 1 : 0);
         runs.setReviewState([run.id], "pending");
         const chain = get(run.id)!;
         enqueueStart(chain, run.id, 1);
@@ -770,11 +804,11 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
       const last = reviews.at(-1);
       const reviewRun = last ? `review run ${last.runId}` : "no review run yet";
       if (run.reviewState === "pending") {
-        return `run ${run.id}'s required review is pending (round ${chain.round}, ${reviewRun}${chain.waiting ? `; waiting: ${chain.waiting}` : ""}); integrate it once the review passes${chain.risk === "normal" ? ", or accept it with accept_review and a reason" : "; at high risk only the owner can accept it, in Needs you"}`;
+        return `run ${run.id}'s required review is pending (round ${chain.round}, ${reviewRun}${chain.waiting ? `; waiting: ${chain.waiting}` : ""}); integrate it once the review passes${chain.risk !== "high" ? ", or accept it with accept_review and a reason" : "; at high risk only the owner can accept it, in Needs you"}`;
       }
       const open = openBlocking(findings(chain.id)).length;
       const state = run.reviewState === "blocked" ? `blocked with ${open} blocking finding(s) open` : `unreviewed (${chain.endReason ?? "the review did not finish"})`;
-      const how = chain.risk === "normal" ? "redo it with previous_run, or accept it with accept_review and a reason" : "redo it with previous_run; at high risk only the owner can accept it, in Needs you";
+      const how = chain.risk !== "high" ? "redo it with previous_run, or accept it with accept_review and a reason" : "redo it with previous_run; at high risk only the owner can accept it, in Needs you";
       return `run ${run.id}'s required review is ${state} (${reviewRun}); ${how}`;
     },
     acceptReview(runId, reason, by) {
@@ -785,7 +819,6 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         if (chain.risk === "high") {
           return { ok: false as const, error: `run ${runId} is high risk: only the owner can accept its review, not the lead; the owner can accept it in Needs you` };
         }
-        if (chain.risk !== "normal") return { ok: false as const, error: `run ${runId}'s review is accepted only at normal risk` };
         const text = reason.trim();
         if (!text) return { ok: false as const, error: "accept_review needs a reason" };
         accept(chain, text, by, by);
@@ -1064,11 +1097,11 @@ export function chainReport(chain: ReviewChain, runs: Pick<RunStore, "get">, ste
   const lead = group ? groupLead(chain, group, blockingOpen.length) : chain.state === "passed"
     ? `Review passed: run ${chain.workRunId}'s work may be integrated${chain.workRunId !== chain.id ? ` (it reworks run ${chain.id}; integrate run ${chain.workRunId})` : ""}.`
     : chain.state === "blocked"
-      ? `Review blocked: ${blockingOpen.length} blocking finding(s) open on run ${chain.workRunId}. You decide: redo with previous_run ${chain.workRunId}${chain.risk === "normal" ? ", or accept it at integrate with accept_review and a reason" : " (at high risk only the owner can accept it, in Needs you)"}.`
-      : `Unreviewed: run ${chain.workRunId}'s review did not finish (${chain.endReason ?? "no verdict"}). Integrate refuses it${chain.risk === "normal" ? " unless you accept it with accept_review and a reason" : " unless the owner accepts it in Needs you"}; you may delegate the work again with previous_run ${chain.workRunId}.`;
+      ? `Review blocked: ${blockingOpen.length} blocking finding(s) open on run ${chain.workRunId}. You decide: redo with previous_run ${chain.workRunId}${chain.risk !== "high" ? ", or accept it at integrate with accept_review and a reason" : " (at high risk only the owner can accept it, in Needs you)"}.`
+      : `Unreviewed: run ${chain.workRunId}'s review did not finish (${chain.endReason ?? "no verdict"}). Integrate refuses it${chain.risk !== "high" ? " unless you accept it with accept_review and a reason" : " unless the owner accepts it in Needs you"}; you may delegate the work again with previous_run ${chain.workRunId}.`;
   const lines = [
     lead,
-    `[review chain ${chain.id}] state ${chain.state} · risk ${chain.risk} · round ${chain.round}, ${reworks.length} rework(s) of at most ${chain.rounds} · ${chain.endReason ?? ""}`.trim(),
+    `[review chain ${chain.id}] state ${chain.state} · risk ${chain.risk}${chain.sampled ? " (a sampled review of low-risk work)" : ""} · round ${chain.round}, ${reworks.length} rework(s) of at most ${chain.rounds} · ${chain.endReason ?? ""}`.trim(),
     `review runs: ${reviews.map((step) => `${step.runId} (round ${step.round}${step.verdict ? `, ${step.verdict}` : ""}${step.diversity ? `, ${step.diversity.met ? "diversity met" : "diversity not met"}` : ""})`).join(", ") || "none ran"}`,
     ...(reworks.length ? [`rework runs: ${reworks.map((step) => `${step.runId} (round ${step.round})`).join(", ")}`] : []),
     ...(work ? resultLines(work) : []),

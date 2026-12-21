@@ -597,7 +597,7 @@ import { closeRoomRunSession, closeWhenStopped, type StopSignal } from "./routin
 import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine } from "./routing/room-thread-runs.ts";
 import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
-import { holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery, type UnstructuredCheck } from "./routing/delegate.ts";
+import { fixTargetRefusal, holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery, type UnstructuredCheck } from "./routing/delegate.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
 import { createEnforcementChecks, type EnforcementChecks } from "./routing/enforcement-checks.ts";
@@ -22765,6 +22765,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             }
             if (leads) {
               const spine = currentRoutingSpine()!;
+              // A fix mark (0084) names a run that delivered work.
+              const fixOf = askRouting.value?.fixesRunId;
+              const fixRefused = fixOf ? fixTargetRefusal(fixOf, spine.runs.get(fixOf)) : null;
+              if (fixRefused) return json(res, 409, { error: fixRefused });
               let admitted: Awaited<ReturnType<typeof admitLeadAsk>>;
               try {
                 admitted = await admitLeadAsk({ threadId: destinationThread, senderId: internalSender.id, leadBots: leads,
@@ -22840,7 +22844,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
                 // node, so it never runs on anything else.
                 try {
                   currentRoutingSpine()!.roomAsks.record({ nodeId: node.id, askId: requestBatchKey!, groupId: destination!.id, threadId: node.threadId, botId: node.botId,
-                    askedBy: internalSender.id, selection: route.selection, selectionSource: route.source, reason: askRouting.value?.reason ?? null, risk: route.risk }, route.decision);
+                    askedBy: internalSender.id, selection: route.selection, selectionSource: route.source, reason: askRouting.value?.reason ?? null, risk: route.risk,
+                    ...(askRouting.value?.fixesRunId ? { fixesRunId: askRouting.value.fixesRunId } : {}) }, route.decision);
                 } catch (error) {
                   const said = `The ask could not be recorded: ${error instanceof Error ? error.message : String(error)}`;
                   roomHandoffs.cancelTree(node, said, "failed");
