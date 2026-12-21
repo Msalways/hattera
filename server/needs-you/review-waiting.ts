@@ -2,7 +2,12 @@
 // one blocking item per waiting reason only the owner can end
 // (review-chain.ts OWNER_WAITS), while any review chain waits for it. Today
 // that is `no_reviewer`: no bot of the verifier role can review for the
-// chain's lead.
+// chain's lead. Ahead of need (4.4, S2) the same item is there while a
+// live delegated root run's frozen policy can require a review at its risk
+// (assurance.ts reviewPossible) and its lead has no usable verifier bot:
+// "reviews will wait", not yet "runs are held". It leaves when a bot
+// becomes usable, or no such chain or run is left. With no reviewing role
+// at all (missing, or not a reader) the item is still built, and says so.
 //
 // The item is derived from the stored chains (their `waiting_reason`,
 // 0085), never written: it cannot be spent, expire or be missed after a
@@ -31,13 +36,17 @@ import type { RolePolicy } from "../../shared/routing.ts";
 import { policyFor } from "../routing/lead-routing.ts";
 import { usableRoleBots, type RoleBotRefusal } from "../routing/role-target.ts";
 import { reviewRoleOf } from "../routing/review-chain.ts";
-import { servedRolesDelegationRefusal } from "../routing/roles.ts";
-import type { Run } from "../routing/runs.ts";
+import { REVIEW_ROLE, servedRolesDelegationRefusal } from "../routing/roles.ts";
+import type { Run, RunStatus } from "../routing/runs.ts";
+import { reviewPossible } from "../routing/assurance.ts";
 import { sessionRoleFor } from "../routing/session-models.ts";
 import type { RoutingSpine } from "../routing/spine.ts";
 import type { NeedsYouOpen, NeedsYouSource } from "./index.ts";
 
 export const REVIEWS_SOURCE = "reviews";
+
+/** A run in one of these may still end with work to review. */
+const LIVE: readonly RunStatus[] = ["queued", "running", "waiting", "suspended", "paused_by_human"];
 
 /** One chain that waits, as the item needs it. */
 export interface WaitingChainFacts {
@@ -52,13 +61,28 @@ export interface WaitingChainFacts {
   heldWorkBots: readonly string[];
 }
 
+/** A live delegated run whose review will wait if it needs one when it
+ * ends (ahead of need, plan 4.4 and S2). */
+export interface AheadRunFacts {
+  runId: string;
+  createdAt: number;
+  requesterBotId: string;
+  /** The bot doing the work, if it has one yet. */
+  botId: string | null;
+}
+
 /** Everything one reason's item is built from. */
 export interface ReviewWaitingFacts {
   reason: NeedsYouReviewWait;
   /** Oldest first. */
   chains: readonly WaitingChainFacts[];
-  /** The role binding would add a bot to (verifier). */
-  role: RolePolicy;
+  /** Live runs whose review would wait for this reason (assurance.ts
+   * reviewPossible, and no usable bot of the role for their lead). */
+  ahead: readonly AheadRunFacts[];
+  /** The role binding would add a bot to (verifier); null when there is no
+   * reviewing role (missing, or it does not read): no bot can be offered,
+   * and the item says so. */
+  role: RolePolicy | null;
   roles: readonly RolePolicy[];
   /** The pool's tiers, cheapest first. */
   tiers: readonly string[];
@@ -87,23 +111,24 @@ export function bindingEffects(role: RolePolicy, roles: readonly RolePolicy[], t
   return binding;
 }
 
-/** The item for one reason, or null when no chain waits for it. */
+/** The item for one reason, or null when no chain waits for it and no
+ * live run would. */
 export function reviewWaitingItem(facts: ReviewWaitingFacts): NeedsYouOpen | null {
-  const { chains, role } = facts;
-  if (!chains.length) return null;
-  const leads = [...new Set(chains.map((chain) => chain.requesterBotId))];
-  // Would be usable if bound: not bound yet, and usable for some waiting
-  // chain's lead by the same rule a review start applies.
-  const bound = new Set(role.bots);
-  const unbound = facts.bots.filter((botId) => !bound.has(botId));
+  const { chains, ahead, role } = facts;
+  if (!chains.length && !ahead.length) return null;
+  const leads = [...new Set([...chains.map((chain) => chain.requesterBotId), ...ahead.map((run) => run.requesterBotId)])];
+  // Would be usable if bound: not bound yet, and usable for some lead by
+  // the same rule a review start applies.
+  const bound = new Set(role?.bots ?? []);
+  const unbound = role ? facts.bots.filter((botId) => !bound.has(botId)) : [];
   const usable = new Set(leads.flatMap((lead) => usableRoleBots({ bots: unbound }, lead, facts.refusal(lead)).usable));
-  const heldBy = new Set(chains.flatMap((chain) => chain.heldWorkBots));
-  const bots: NeedsYouReviewer[] = unbound.filter((botId) => usable.has(botId)).map((botId) => ({
+  const heldBy = new Set([...chains.flatMap((chain) => chain.heldWorkBots), ...ahead.flatMap((run) => (run.botId ? [run.botId] : []))]);
+  const bots: NeedsYouReviewer[] = role ? unbound.filter((botId) => usable.has(botId)).map((botId) => ({
     botId,
     delegations: leads.reduce((sum, lead) => sum + facts.delegations(lead, botId), 0),
     didHeldWork: heldBy.has(botId),
     binding: bindingEffects(role, facts.roles, facts.tiers, botId),
-  }));
+  })) : [];
   // No bot preselected; one that did the held work goes last (a stable sort
   // keeps the owner's order otherwise).
   bots.sort((a, b) => Number(a.didHeldWork) - Number(b.didHeldWork));
@@ -111,9 +136,13 @@ export function reviewWaitingItem(facts: ReviewWaitingFacts): NeedsYouOpen | nul
     id: `${REVIEWS_SOURCE}:${facts.reason}`,
     kind: "review_waiting",
     where: null,
-    review: { reason: facts.reason, roleId: role.roleId, tier: role.defaultTier, held: chains.reduce((sum, chain) => sum + chain.held, 0), chains: chains.length, bots },
+    review: {
+      reason: facts.reason, roleId: role?.roleId ?? REVIEW_ROLE, tier: role?.defaultTier ?? "",
+      held: chains.reduce((sum, chain) => sum + chain.held, 0), chains: chains.length, ahead: ahead.length,
+      ...(role ? {} : { roleMissing: true as const }), bots,
+    },
     link: settingsPath("routing"),
-    createdAt: chains[0]!.createdAt,
+    createdAt: Math.min(...chains.map((chain) => chain.createdAt), ...ahead.map((run) => run.createdAt)),
     mode: "both",
     blocking: true,
     durable: true,
@@ -130,8 +159,15 @@ export function spineReviewWaitingFacts(spine: Pick<RoutingSpine, "chains" | "ru
   bots: readonly string[];
   refusal(requesterBotId: string): RoleBotRefusal;
 }): ReviewWaitingFacts[] {
+  // No reviewing role (missing, or it does not read): the item is still
+  // built from the waiting chains, and says no bot can be offered.
   const role = reviewRoleOf(input.roles);
-  if (!role) return [];
+  const unusable = (lead: string) => !role || usableRoleBots(role, lead, input.refusal(lead)).usable.length === 0;
+  // Ahead of need: live root runs whose frozen policy can require a review
+  // at their risk, no chain yet, and no usable reviewer for their lead.
+  const live = LIVE.flatMap((status) => spine.runs.list({ kind: "delegation", status }))
+    .filter((run) => run.requester && reviewPossible(run) && run.reviewState === "none" && spine.chains.stepOf(run.id) === null && unusable(run.requester.botId))
+    .sort((a, b) => a.createdAt - b.createdAt);
   return NEEDS_YOU_REVIEW_WAITS.map((reason) => ({
     reason,
     chains: spine.chains.waitingFor(reason).flatMap((chain) => {
@@ -144,8 +180,10 @@ export function spineReviewWaitingFacts(spine: Pick<RoutingSpine, "chains" | "ru
         heldWorkBots: [...new Set(held.map((run) => run.botId).filter((botId): botId is string => botId !== null))],
       }];
     }),
+    // Only a missing reviewer can be foreseen before a chain exists.
+    ahead: reason === "no_reviewer" ? live.map((run) => ({ runId: run.id, createdAt: run.createdAt, requesterBotId: run.requester!.botId, botId: run.botId })) : [],
     role, roles: input.roles, tiers: spine.pool.tiers(), bots: input.bots, refusal: input.refusal,
-    delegations: (leadBotId, botId) => spine.runs.list({ kind: "delegation", roleId: role.roleId, botId })
+    delegations: (leadBotId, botId) => spine.runs.list({ kind: "delegation", roleId: REVIEW_ROLE, botId })
       .filter((run) => run.requester?.botId === leadBotId && spine.chains.stepOf(run.id) === null).length,
   }));
 }

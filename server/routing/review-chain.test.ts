@@ -18,7 +18,8 @@ import { checkRedo, holdsLeadWake, parseSubmittedResult, routeSelection, type De
 import { isCapabilityFailure, outcomeClassOf, REVIEW_BLOCKED_CLASS } from "./failures.ts";
 import { REVIEWER_UNUSABLE, reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
 import { bindingEffects, reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
-import { noReviewerNote } from "./delegate-internal.ts";
+import { createDelegateInternal, noReviewerNote, queuedRunCandidates, settleUnservable } from "./delegate-internal.ts";
+import { migration0085ReviewWaitingReason } from "../hdb/migrations/0085_review_waiting_reason.ts";
 import { usableRoleBots } from "./role-target.ts";
 import { RoleEditError } from "./roles.ts";
 import { ensureReview, reconcileReviews, type ReviewStartContext } from "./review-start.ts";
@@ -78,8 +79,8 @@ function bindReviewer(spine: RoutingSpine, roleId = "verifier", bots = ["rev-bot
 }
 /** `refused`: bots the requester may not reach (gone, hidden, another
  * section), by bot id, as the runtime's peerHandoffRefusal says. */
-const context = (entries = FULL_POOL, refused: Record<string, string> = {}): ReviewStartContext => ({ world: () => world(entries), roles,
-  refusal: () => (botId) => refused[botId] ?? null });
+const context = (entries = FULL_POOL, refused: Record<string, string> = {}, gone: readonly string[] = []): ReviewStartContext => ({ world: () => world(entries), roles,
+  refusal: () => (botId) => refused[botId] ?? null, botExists: (botId) => !gone.includes(botId) });
 
 const STAMP = { workspaceId: "ws-1", purpose: "slice" as const, branch: "hattera/parser", headSha: "a".repeat(40), diff: { files: 2, added: 10, removed: 1 } };
 function result(overrides: Partial<DelegatedResult> = {}): DelegatedResult {
@@ -807,19 +808,14 @@ describe("a review with no reviewer waits visibly, never fails (reviewer lookup 
     return spine.delegations.open({ botId, roleId: "verifier", threadId: `t-qa-${++threads}`, requested: { instanceId: "acct-b", model: "b-mid" }, audience: ["owner"],
       requester: { botId: lead, threadId: "t-lead" }, request: REQUEST });
   }
-  /** The capacity queue's drain, as the runtime runs it: candidates by
-   * usableRoleBots; an unservable review leaves the line, any other run fails. */
-  function drain(spine: RoutingSpine, refused: Record<string, string>) {
-    const plan = spine.queue.plan({
-      candidates: (entry) => {
-        const run = spine.runs.get(entry.ref)!;
-        const role = roles(spine).find((found) => found.roleId === entry.target.id)!;
-        const bots = usableRoleBots(role, run.requester!.botId, (botId) => refused[botId] ?? null).usable;
-        return bots.length ? { bots } : { bots: [], why: `no bot that serves the role ${role.roleId} can take it any more` };
-      },
-      free: () => 1, runsToday: () => 0,
-    });
-    return plan.unservable.map(({ entry }) => spine.chains.reviewLeavesLine(entry.ref));
+  /** The capacity queue's drain over the runtime's own functions
+   * (queuedRunCandidates, settleUnservable): `refused` bots the leads may
+   * not reach, `gone` bots that no longer exist. What it found unservable. */
+  function drain(spine: RoutingSpine, refused: Record<string, string>, gone: readonly string[] = []) {
+    const access = { bot: (botId: string) => (gone.includes(botId) ? null : { id: botId }), refusal: () => (botId: string) => refused[botId] ?? null };
+    const plan = spine.queue.plan({ candidates: (entry) => queuedRunCandidates(spine, entry, roles(spine), access), free: () => 0, runsToday: () => 0 });
+    settleUnservable(spine, plan.unservable);
+    return plan.unservable.map(({ entry, cause }) => [entry.ref, cause]);
   }
 
   it("S1: a default install waits, the owner gets one blocking item listing usable bots, binding one starts the review, the lead heard once", async () => {
@@ -874,7 +870,7 @@ describe("a review with no reviewer waits visibly, never fails (reviewer lookup 
     bindReviewer(spine);
     const { run } = executor(spine, result(), { risk: highRisk });
     const review = await queuedReview(spine, run.id);
-    expect(drain(spine, { "rev-bot": "that bot belongs to a different section or is unavailable" })).toEqual([true]);
+    expect(drain(spine, { "rev-bot": "that bot belongs to a different section or is unavailable" })).toEqual([[review.id, "no_usable_bot"]]);
     expect(spine.runs.get(review.id)).toMatchObject({ status: "cancelled" });
     expect(spine.runs.transitions(review.id).at(-1)?.reason).toBe(REVIEWER_UNUSABLE);
     expect(spine.queue.get("run", review.id)).toBeNull();
@@ -892,8 +888,96 @@ describe("a review with no reviewer waits visibly, never fails (reviewer lookup 
       spine.queue.enqueue({ kind: "run", ref: waiting.id, target: { kind: "role", id: "builder" } });
       return waiting;
     });
-    expect(spine.chains.reviewLeavesLine(other.id)).toBe(false);
-    expect(spine.runs.get(other.id)!.status).toBe("queued");
+    expect(drain(spine, {})).toEqual([[other.id, "no_usable_bot"]]);
+    expect(spine.runs.get(other.id)).toMatchObject({ status: "failed", failureClass: "not_started" });
+  });
+
+  it("only a missing usable bot sends a queued review back to waiting: a gone lead fails it, as any queued run, and never waits no_reviewer", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk });
+    const review = await queuedReview(spine, run.id);
+    expect(drain(spine, {}, ["lead"])).toEqual([[review.id, "lead_gone"]]);
+    expect(spine.runs.get(review.id)).toMatchObject({ status: "failed" });
+    expect(spine.chains.get(run.id)!.waitingReason).toBe("review_failed");
+    expect(leadNotices(spine)).toEqual([]);
+  });
+
+  it("a review whose bot became unusable between the plan and its dispatch leaves the line too; another run fails there", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk });
+    const review = await queuedReview(spine, run.id);
+    const internal = createDelegateInternal({ spine: () => spine, bot: (botId: string) => (botId === "lead" ? { id: "lead" } : null), owner: () => ({}),
+      handoffRefusal: () => null } as never);
+    expect(internal.dispatchQueued(spine.queue.get("run", review.id)!, "rev-bot")).toBeNull();
+    expect(spine.runs.get(review.id)).toMatchObject({ status: "cancelled" });
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "pending", waitingReason: "no_reviewer" });
+    const other = spine.runs.atomic(() => {
+      const waiting = spine.delegations.openWaiting({ roleId: "builder", requested: { instanceId: "acct-a", model: "a-mid" }, selectionSource: "router_top", request: REQUEST,
+        requester: { botId: "lead", threadId: "t-lead" }, audience: ["owner"] });
+      spine.queue.enqueue({ kind: "run", ref: waiting.id, target: { kind: "role", id: "builder" }, payload: { title: "T", request: REQUEST, depth: 0, origin: null } });
+      return waiting;
+    });
+    internal.dispatchQueued(spine.queue.get("run", other.id)!, "builder-bot");
+    expect(spine.runs.get(other.id)).toMatchObject({ status: "failed", failureClass: "not_started" });
+  });
+
+  it("a review that can never start does not wait: a gone lead, or a gone workspace, ends the chain unreviewed and wakes the lead; no once-per-install notice", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const gone = executor(spine, result(), { risk: highRisk }).run;
+    expect(await ensureReview(spine, context(FULL_POOL, {}, ["lead"]), gone.id)).toMatchObject({ kind: "ended", why: expect.stringContaining("is gone") });
+    expect(spine.chains.get(gone.id)).toMatchObject({ state: "unreviewed", waitingReason: null, endReason: expect.stringContaining("the lead that asked for the work (lead) is gone") });
+    const stamped = executor(spine, result({ workspace: STAMP }), { risk: highRisk }).run;
+    expect(await ensureReview(spine, context(), stamped.id)).toMatchObject({ kind: "ended" });
+    expect(spine.chains.get(stamped.id)).toMatchObject({ state: "unreviewed", endReason: expect.stringContaining("workspace of run") });
+    expect(chainEnds(spine).map((row) => row.key)).toEqual([`chain_end:${gone.id}`, `chain_end:${stamped.id}`]);
+    expect(outbox(spine).filter((row) => row.kind === "notify_owner")).toEqual([]);
+    expect(leadNotices(spine)).toEqual([]);
+  });
+
+  it("0085 puts the verifier's stored writer class back to reader, as a new version, and leaves a reading verifier alone", () => {
+    const spine = open();
+    const db = spine.hdb.db;
+    const latest = () => db.prepare("SELECT version, writer_class, created_by FROM role_definitions WHERE role_id = 'verifier' ORDER BY version DESC LIMIT 1").get() as { version: number; writer_class: string; created_by: string };
+    const before = latest().version;
+    migration0085ReviewWaitingReason.data!(db);
+    expect(latest().version).toBe(before);
+    // An install whose verifier an earlier edit made write.
+    db.prepare(`INSERT INTO role_definitions (role_id, version, writer_class, may_delegate, output_schema, assurance_json, created_at, created_by)
+      SELECT role_id, version + 1, 'writer', may_delegate, output_schema, assurance_json, created_at, 'owner' FROM role_definitions WHERE role_id = 'verifier' AND version = ?`).run(before);
+    migration0085ReviewWaitingReason.data!(db);
+    expect(latest()).toEqual({ version: before + 2, writer_class: "reader", created_by: "seed" });
+    expect(reviewRoleOf(roles(spine))?.roleId).toBe("verifier");
+  });
+
+  it("S2: ahead of need, the owner's item is there while a live run's review would wait, says reviews will wait, and leaves once a bot is usable", () => {
+    const spine = open();
+    const live = spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId: `t-live-${++threads}`, requested: { instanceId: "acct-a", model: "a-mid" }, audience: ["owner"],
+      requester: { botId: "lead", threadId: "t-lead" }, request: REQUEST, risk: highRisk });
+    // A low-risk run never needs a review (doing roles are off at low).
+    spine.delegations.open({ botId: "builder-bot", roleId: "builder", threadId: `t-low-${++threads}`, requested: { instanceId: "acct-a", model: "a-mid" }, audience: ["owner"],
+      requester: { botId: "lead", threadId: "t-lead" }, request: REQUEST, risk: lowRisk });
+    const item = waitingItem(spine, ["lead", "qa-bot", "builder-bot"])!;
+    expect(item).toMatchObject({ blocking: true, review: { held: 0, chains: 0, ahead: 1 } });
+    expect(item.review.bots.map((bot) => [bot.botId, bot.didHeldWork])).toEqual([["qa-bot", false], ["builder-bot", true]]);
+    // Bound but hidden for this lead: still there. Usable: gone.
+    spine.roles.bindBot("verifier", "qa-bot", { botExists: () => true });
+    expect(waitingItem(spine, ["lead", "qa-bot"], { "qa-bot": "hidden" })).toMatchObject({ review: { ahead: 1 } });
+    expect(waitingItem(spine, ["lead", "qa-bot"])).toBeNull();
+    // Unbound again, and the run ends with nothing to review: no live run
+    // and no chain, so no item.
+    spine.roles.forgetBots((botId) => botId === "qa-bot");
+    expect(waitingItem(spine, ["lead"])).not.toBeNull();
+    spine.runs.transition(live.id, "cancelled", { reason: "the owner cancelled it" });
+    expect(waitingItem(spine, ["lead"])).toBeNull();
+  });
+
+  it("is built from the waiting chains even with no reviewing role, and says so", () => {
+    const facts = { reason: "no_reviewer" as const, chains: [{ chainId: "c", createdAt: 5, requesterBotId: "lead", held: 1, heldWorkBots: [] }], ahead: [], role: null, roles: [], tiers: TIERS,
+      bots: ["lead", "qa-bot"], refusal: () => () => null, delegations: () => 0 };
+    expect(reviewWaitingItem(facts)).toMatchObject({ blocking: true, review: { roleId: "verifier", roleMissing: true, held: 1, bots: [] } });
   });
 
   it("S8: a reviewer hidden at the start is picked up by the recheck once it is shown again", async () => {

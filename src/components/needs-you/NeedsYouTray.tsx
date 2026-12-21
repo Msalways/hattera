@@ -344,7 +344,7 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
         )}
         {isReviewItem(item) && (
           <div data-needs-you-reviewers="" className="mt-1 text-[12px] text-ink-secondary">
-            <p>{t(item.review.bots.length ? "needsYou.review.pick" : "needsYou.review.none", { role: item.review.roleId })}</p>
+            {!item.review.roleMissing && <p>{t(item.review.bots.length ? "needsYou.review.pick" : "needsYou.review.none", { role: item.review.roleId })}</p>}
             <ul className="mt-1.5 flex flex-col gap-1.5">
               {item.review.bots.map((reviewer) => (
                 <li key={reviewer.botId} data-needs-you-reviewer={reviewer.botId} className="flex items-start gap-2 rounded-md bg-inset/60 px-2 py-1.5">

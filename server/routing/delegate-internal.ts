@@ -39,7 +39,8 @@ import { outboxNotices, type NoticeOwner } from "../workspaces/notices.ts";
 import { ProjectError } from "../workspaces/projects.ts";
 import type { DelegatedResult } from "./delegate.ts";
 import { checkDelegateSource, startLine } from "./room-thread-runs.ts";
-import type { QueueEntry, QueueTarget } from "./queue.ts";
+import type { Candidates, QueueEntry, QueuePlan, QueueTarget } from "./queue.ts";
+import { reviewPossible } from "./assurance.ts";
 import { wakeKey } from "./reconcile.ts";
 import type { Run } from "./runs.ts";
 import type { RoomThreadHost } from "./room-threads.ts";
@@ -146,6 +147,53 @@ export function failQueuedRun(spine: RoutingSpine, run: Run, why: string): Run |
   });
 }
 
+/** How the capacity queue reaches bots for a run's requester: the bot
+ * record, or null when it is gone; and usableRoleBots' refusal for that
+ * requester (the runtime's peerHandoffRefusal). */
+export interface QueueAccess {
+  bot(botId: string): { id: string } | null;
+  refusal(requesterBotId: string): RoleBotRefusal;
+}
+
+/** The bots a run waiting in the capacity queue may start on now, or why
+ * none ever can, with the kind of cause (queue.ts UnservableCause). A run
+ * waiting on a role may start on the role's usable bots for its requester
+ * (usableRoleBots), the rule every pick of a role's bot follows. */
+export function queuedRunCandidates(spine: Pick<RoutingSpine, "runs">, entry: QueueEntry, roles: readonly RolePolicy[], access: QueueAccess): Candidates {
+  const run = spine.runs.get(entry.ref);
+  if (run?.status !== "queued") return { bots: [], why: "the run is no longer queued", cause: "not_queued" };
+  const lead = run.requester ? access.bot(run.requester.botId) : null;
+  if (!lead) return { bots: [], why: "the delegating lead is gone", cause: "lead_gone" };
+  const refusal = access.refusal(lead.id);
+  if (entry.target.kind === "bot") {
+    const refused = refusal(entry.target.id);
+    return refused ? { bots: [], why: `the teammate it waits for cannot take it: ${refused}`, cause: "no_usable_bot" } : { bots: [entry.target.id] };
+  }
+  const roleId = entry.target.id;
+  const role = roles.find((candidate) => candidate.roleId === roleId);
+  if (!role) return { bots: [], why: `there is no role ${roleId} any more`, cause: "role_gone" };
+  const bots = usableRoleBots(role, lead.id, refusal).usable;
+  return bots.length ? { bots } : { bots: [], why: `no bot that serves the role ${roleId} can take it any more`, cause: "no_usable_bot" };
+}
+
+/** What the capacity queue's drain does with entries nothing can serve any
+ * more. A review chain's review that no usable bot can take leaves the
+ * line and its chain waits for a reviewer, using no attempt (review-chain.ts
+ * reviewLeavesLine; reviewer lookup plan 4.2). Any other cause (the lead
+ * gone, the role gone), and any other run, fails and its lead hears why.
+ * An entry whose run is no longer queued just leaves the line. */
+export function settleUnservable(spine: RoutingSpine, unservable: QueuePlan["unservable"]): void {
+  for (const { entry, why, cause } of unservable) {
+    const run = entry.kind === "run" ? spine.runs.get(entry.ref) : null;
+    if (run?.status !== "queued") {
+      spine.queue.remove(entry.kind, entry.ref);
+      continue;
+    }
+    if (cause === "no_usable_bot" && spine.chains.reviewLeavesLine(run.id)) continue;
+    failQueuedRun(spine, run, why);
+  }
+}
+
 function queuedPayloadOf(payload: unknown): QueuedRunPayload | null {
   if (!payload || typeof payload !== "object") return null;
   const value = payload as Partial<QueuedRunPayload>;
@@ -232,6 +280,13 @@ const reply = (status: number, body: Record<string, unknown>): DelegateInternalR
 /** The handler, or null for a request that is not its own. `readBody` is the
  * internal route's reader, which checks the capability is still live. */
 export function createDelegateInternal<C extends DelegateCaller, O extends DelegateOwner>(deps: DelegateInternalDeps<C, O>) {
+  const queueAccess: QueueAccess = {
+    bot: (botId) => deps.bot(botId),
+    refusal: (requesterBotId) => {
+      const requester = deps.bot(requesterBotId);
+      return (botId) => (requester ? deps.handoffRefusal(requester, deps.bot(botId)) : "the requesting bot is gone");
+    },
+  };
   async function routePreview(readBody: () => Promise<unknown>, caller: C, from: BotRecord): Promise<DelegateInternalReply> {
     const spine = deps.spine();
     if (!spine) return reply(409, { error: "route_preview needs the routing spine, which is off (features.routingSpine)" });
@@ -407,8 +462,10 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
    * serves. */
   function waitingAhead(spine: RoutingSpine, target: QueueTarget): boolean {
     const roles = deps.roles(spine);
+    // A run waiting on a role is ahead of this bot only when the bot is one
+    // of that role's usable bots for its requester (queuedRunCandidates).
     return spine.queue.entries().some((entry) => entry.target.kind === target.kind && entry.target.id === target.id
-      || (target.kind === "bot" && entry.target.kind === "role" && (roles.find((role) => role.roleId === entry.target.id)?.bots.includes(target.id) ?? false)));
+      || (target.kind === "bot" && entry.target.kind === "role" && entry.kind === "run" && queuedRunCandidates(spine, entry, roles, queueAccess).bots.includes(target.id)));
   }
 
   /** A run waiting in the capacity queue starts on `botId`, which has a
@@ -729,7 +786,7 @@ export function runRiskAtDispatch(spine: Pick<RoutingSpine, "workspaces" | "proj
  * reply. Null otherwise. The lead cannot name a reviewer (R2): the owner
  * binds one. */
 export function noReviewerNote(run: Pick<Run, "parentRunId" | "assurance" | "risk"> | null, roles: readonly RolePolicy[], leadId: string, refusal: RoleBotRefusal): string | null {
-  if (!run || run.parentRunId !== null || !run.assurance || run.assurance[run.risk.level].review === "off") return null;
+  if (!run || !reviewPossible(run)) return null;
   const role = reviewRoleOf(roles);
   if (role && usableRoleBots(role, leadId, refusal).usable.length) return null;
   return `No bot can review this work for you now (the ${REVIEW_ROLE} role has no bot Hattera may use for you), so if its result needs review at risk ${run.risk.level}, the review waits until the owner binds one, and Hattera asks the owner in Needs you then.`;

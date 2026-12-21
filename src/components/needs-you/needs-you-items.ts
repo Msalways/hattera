@@ -131,7 +131,7 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
   if (isHealthItem(item)) return t(item.health.status === "not_started" ? "needsYou.health.notStarted" : "needsYou.health.failing");
   // Written by the server in English, like a setup item's engine names.
   if (isWorkspaceItem(item)) return item.workspace.message;
-  if (isReviewItem(item)) return t("needsYou.review.noReviewer", { role: item.review.roleId, held: item.review.held });
+  if (isReviewItem(item)) return reviewWaitingLine(item);
   const bot = botName || t("needsYou.unknownBot");
   switch (item.kind) {
     case "approval": return t("needsYou.line.approval", { bot });
@@ -147,6 +147,18 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
     }
     case "run_failed": return t("needsYou.line.runFailed", { bot });
   }
+}
+
+/** A review item's line: reviews already held, or (ahead of need) reviews
+ * that will wait; with no reviewing role at all, that. */
+export function reviewWaitingLine(item: NeedsYouReviewItem): string {
+  const { roleId: role, held, ahead, roleMissing } = item.review;
+  const lines = [
+    held > 0 ? t("needsYou.review.noReviewer", { role, held }) : t("needsYou.review.willWait", { role, ahead }),
+    ...(held > 0 && ahead > 0 ? [t("needsYou.review.alsoAhead", { ahead })] : []),
+    ...(roleMissing ? [t("needsYou.review.roleMissing", { role })] : []),
+  ];
+  return lines.join(" ");
 }
 
 /** What a reviewer the owner may bind is told by, as information: the

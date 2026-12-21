@@ -350,7 +350,7 @@ describe("the tray", () => {
   it("reviews waiting for a reviewer: one blocking item listing the bots with what binding each changes, none chosen; Bind posts the add-only bind", async () => {
     const waiting: NeedsYouReviewItem = {
       id: "reviews:no_reviewer", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",
-      review: { reason: "no_reviewer", roleId: "verifier", tier: "standard", held: 2, chains: 2, bots: [
+      review: { reason: "no_reviewer", roleId: "verifier", tier: "standard", held: 2, chains: 2, ahead: 0, bots: [
         { botId: "scout", delegations: 3, didHeldWork: false, binding: { sessionRole: { from: "general", tier: "standard" }, stopsDelegating: true, botIdOnly: "as_role" } },
         { botId: "pepper", delegations: 0, didHeldWork: true, binding: { botIdOnly: "needs_role" } },
       ] },
@@ -375,6 +375,20 @@ describe("the tray", () => {
     // The main action opens the roles in Model routing; the badge counts it.
     expect(main(item).textContent).toBe("Open in Settings");
     expect(trayGroups([waiting]).count).toBe(1);
+  });
+
+  it("ahead of need it says reviews will wait, not that runs are held; with no reviewing role it says that", async () => {
+    const ahead: NeedsYouReviewItem = {
+      id: "reviews:no_reviewer", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",
+      review: { reason: "no_reviewer", roleId: "verifier", tier: "", held: 0, chains: 0, ahead: 2, roleMissing: true, bots: [] },
+    };
+    await render([ahead]);
+    await openTray();
+    const item = itemOf("review_waiting");
+    expect(item.textContent).toContain("Reviews will wait: no bot can review (the verifier role). Runs going that may need one: 2.");
+    expect(item.textContent).not.toContain("Runs held");
+    expect(item.textContent).toContain("The verifier role is missing or does not read");
+    expect(item.querySelectorAll("[data-needs-you-reviewer]")).toHaveLength(0);
   });
 
   it("a failed run keeps the plain Open", async () => {

@@ -779,11 +779,11 @@ import { createRoutingRoomOverridesRoutes } from "./routes/routing-room-override
 import { createRoutingRoomThreadsRoutes } from "./routes/routing-room-threads.ts";
 import { roomThreadWritable, wireFieldsOf, withRoomThreadFields, type RoomThreadHost, type ThreadWritable, type ThreadWriter } from "./routing/room-threads.ts";
 import { createRoomThreadInternal } from "./routing/room-thread-internal.ts";
-import { createDelegateInternal, DELEGATED_RUN_PATHS, failQueuedRun, lacksChecks } from "./routing/delegate-internal.ts";
-import type { QueueEntry } from "./routing/queue.ts";
+import { createDelegateInternal, DELEGATED_RUN_PATHS, failQueuedRun, lacksChecks, queuedRunCandidates, settleUnservable, type QueueAccess } from "./routing/delegate-internal.ts";
+import type { Candidates, QueueEntry } from "./routing/queue.ts";
 import { createAwakeClock, type SleepGap } from "./routing/awake-clock.ts";
 import { createKeepAwake, keepAwakeHelperFor, shellHelper } from "./keep-awake.ts";
-import { runsTodayOf, usableRoleBots } from "./routing/role-target.ts";
+import { runsTodayOf } from "./routing/role-target.ts";
 import { BUDGET_SPENT_LINE, discussionState, threadDecisionsFrom, type DiscussionHost } from "./routing/discussions.ts";
 import { LEAD_ROLE } from "./routing/roles.ts";
 import {
@@ -9503,7 +9503,11 @@ const needsYou = createServerNeedsYou({ store, file: join(DATA_DIR, "needs-you.j
     const spine = currentRoutingSpine();
     return spine ? spineReviewWaitingFacts(spine, { roles: spineRoles(spine), bots: store.bots.map((bot) => bot.id), refusal: (requesterBotId) => roleBotRefusal(store.bot(requesterBotId)) }) : null;
   } });
-onRunChanged(() => needsYou.runChanged());
+onRunChanged(() => {
+  needsYou.runChanged();
+  // A run started or ended may be one whose review would wait (ahead of need).
+  needsYou.reviewsChanged();
+});
 onReviewChainsChanged(() => needsYou.reviewsChanged());
 // A deleted bot's role bindings go with it (reviewer lookup plan 4.1), as
 // its rooms and memory do; the boot removes any a restart left.
@@ -11863,28 +11867,22 @@ function scheduleRunQueueDrain(): void {
 }
 
 /** The bots a queue entry may start on now, or why none ever can. */
-function queueCandidates(spine: RoutingSpine, entry: QueueEntry, roles: readonly RolePolicy[]): { bots: string[]; why?: string } {
+function queueCandidates(spine: RoutingSpine, entry: QueueEntry, roles: readonly RolePolicy[]): Candidates {
   if (entry.kind === "room_ask") {
     const node = roomHandoffs.nodes.get(entry.ref);
-    if (!node || node.status !== "queued") return { bots: [], why: "the ask is no longer waiting" };
+    if (!node || node.status !== "queued") return { bots: [], why: "the ask is no longer waiting", cause: "not_queued" };
     return { bots: [node.botId] };
   }
-  const run = spine.runs.get(entry.ref);
-  if (run?.status !== "queued") return { bots: [], why: "the run is no longer queued" };
-  const lead = run.requester ? store.bot(run.requester.botId) : undefined;
-  if (!lead) return { bots: [], why: "the delegating lead is gone" };
-  if (entry.target.kind === "bot") {
-    const refused = peerHandoffRefusal(lead, store.bot(entry.target.id));
-    return refused ? { bots: [], why: `the teammate it waits for cannot take it: ${refused}` } : { bots: [entry.target.id] };
-  }
-  const roleId = entry.target.id;
-  const role = roles.find((candidate) => candidate.roleId === roleId);
-  if (!role) return { bots: [], why: `there is no role ${roleId} any more` };
-  // The one rule for a role's bots (role-target.ts), as a role-addressed
-  // delegation and a review start apply it.
-  const bots = usableRoleBots(role, lead.id, roleBotRefusal(lead)).usable;
-  return bots.length ? { bots } : { bots: [], why: `no bot that serves the role ${roleId} can take it any more` };
+  // A run: the one rule for a role's bots (role-target.ts usableRoleBots),
+  // as a role-addressed delegation and a review start apply it.
+  return queuedRunCandidates(spine, entry, roles, runtimeQueueAccess);
 }
+
+/** How the capacity queue reaches bots (delegate-internal.ts QueueAccess). */
+const runtimeQueueAccess: QueueAccess = {
+  bot: (botId) => store.bot(botId) ?? null,
+  refusal: (requesterBotId) => roleBotRefusal(store.bot(requesterBotId)),
+};
 
 /** Why `requester` may not hand a role's bot work, or null when it may: a
  * bot gone, hidden, in another section or not an allowed peer. The refusal
@@ -11908,17 +11906,9 @@ function drainRunQueue(): void {
       },
       runsToday: runsTodayOf(spine.runs.list({ kind: "delegation" }), Date.now()),
     });
-    for (const { entry, why } of plan.unservable) {
-      const run = entry.kind === "run" ? spine.runs.get(entry.ref) : null;
-      // A review chain's review is never failed for want of a reviewer
-      // (reviewer lookup plan 4.2): it leaves the line and its chain waits
-      // for one, using no attempt, in one transaction (reviewLeavesLine).
-      // Any other run that can never start fails and its lead hears why;
-      // the transition takes it out of the line.
-      if (run?.status === "queued") {
-        if (!spine.chains.reviewLeavesLine(run.id)) failQueuedRun(spine, run, why);
-      } else spine.queue.remove(entry.kind, entry.ref);
-    }
+    // A review that no usable bot can take waits for a reviewer; any other
+    // cause, or any other run, fails (delegate-internal.ts).
+    settleUnservable(spine, plan.unservable);
     let asks = false;
     for (const { entry, botId } of plan.start) {
       if (entry.kind === "room_ask") {
@@ -11954,8 +11944,10 @@ function askHeldByQueue(node: RoomHandoff, bot: BotRecord): boolean {
     if (admittedAsks.has(node.id)) return roomMemberBusy(bot);
     if (spine.queue.get("room_ask", node.id)) return true;
     const roles = spineRoles(spine);
+    // A run waiting on a role is ahead only when this bot is one of that
+    // role's usable bots for its requester (queuedRunCandidates).
     const ahead = spine.queue.entries().some((entry) => entry.target.kind === "bot" ? entry.target.id === bot.id
-      : roles.find((role) => role.roleId === entry.target.id)?.bots.includes(bot.id) ?? false);
+      : entry.kind === "run" && queuedRunCandidates(spine, entry, roles, runtimeQueueAccess).bots.includes(bot.id));
     if (!ahead && !roomMemberBusy(bot)) return false;
     spine.queue.enqueue({ kind: "room_ask", ref: node.id, target: { kind: "bot", id: bot.id } });
     scheduleRunQueueDrain();
@@ -30648,7 +30640,7 @@ function startSpineTimerHandlers(): void {
 /** What starting a review reads (review-start.ts): the engines as last
  * read, so a start never waits on an engine's CLI, and the roles. */
 const reviewStartContext: ReviewStartContext = { world: (spine) => sessionRoute.world(spine), roles: (spine) => spineRoles(spine),
-  refusal: (requesterBotId) => roleBotRefusal(store.bot(requesterBotId)) };
+  refusal: (requesterBotId) => roleBotRefusal(store.bot(requesterBotId)), botExists: (botId) => Boolean(store.bot(botId)) };
 
 function startReviewOf(spine: RoutingSpine, chainId: string): void {
   void ensureReview(spine, reviewStartContext, chainId).catch((error) =>

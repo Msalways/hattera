@@ -39,7 +39,8 @@
 // 4. End. Approve: `passed`. Rounds out with blocking findings open, or a
 //    rework that did not finish: `blocked` (outcome class review_blocked,
 //    failures.ts). A review cancelled or interrupted, or one that gave no
-//    verdict: `unreviewed`. A review run that failed is tried again later
+//    verdict, or a review that can never start (its lead, the reviewed run
+//    or its workspace gone): `unreviewed`. A review run that failed is tried again later
 //    (review_recheck timer) up to MAX_REVIEW_ATTEMPTS per round; only
 //    reviews that failed count. A queued review no bot can take any more
 //    is no attempt: it leaves the line (reviewLeavesLine, cancelled with
@@ -109,10 +110,12 @@ import { stampLine, type WorkspaceStamp } from "../workspaces/delegated.ts";
 export { REVIEW_ROLE };
 /** Why a chain waits (0085). `no_reviewer`: no bot of the reviewing role
  * the requester may use; `no_model`: nothing in the pool can review now;
- * `workspace_gone`: the reviewed workspace is gone; `checkout`: the
- * review checkout could not be made; `review_failed`: a review run failed
- * and is tried again. */
-export type WaitingReason = "no_reviewer" | "no_model" | "workspace_gone" | "checkout" | "review_failed";
+ * `checkout`: the review checkout could not be made; `review_failed`: a
+ * review run failed and is tried again. Every wait has an end: the
+ * recheck timer, a role change or the owner's Bind. A review that can
+ * never start (its lead, reviewed run or workspace gone) does not wait:
+ * the chain ends unreviewed (endUnreviewed). */
+export type WaitingReason = "no_reviewer" | "no_model" | "checkout" | "review_failed";
 /** Waits that only the owner can end: nothing Hattera retries on its own
  * changes them. Needs you shows one blocking item per such reason, and the
  * lead hears once per chain when its chain enters one. */
@@ -456,6 +459,10 @@ export interface ReviewChains {
    * recheck is set when `recheck`. A reason only the owner can end
    * (OWNER_WAITS) also writes the lead's notice for this chain, once. */
   setWaiting(chainId: string, why: string, recheck: boolean, reason: WaitingReason): void;
+  /** The chain's review can never start (its lead, reviewed run or
+   * workspace is gone): it ends unreviewed with why, its end waking the
+   * lead. False when the chain is not pending. */
+  endUnreviewed(chainId: string, why: string): boolean;
   /** A queued review run that no bot can take any more (the capacity
    * queue found it unservable) leaves the line: cancelled with
    * REVIEWER_UNUSABLE, and its chain waits for a reviewer again, in the
@@ -831,6 +838,14 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         const chain = get(chainId);
         if (!chain || chain.state !== "pending") return;
         waitFor(chain, why, recheck, reason);
+      });
+    },
+    endUnreviewed(chainId, why) {
+      return inTransaction(db, () => {
+        const chain = get(chainId);
+        if (!chain || chain.state !== "pending") return false;
+        end(chain, "unreviewed", why);
+        return true;
       });
     },
     reviewLeavesLine(runId) {

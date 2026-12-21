@@ -91,3 +91,11 @@ export function reviewDue(input: ChainStartInput): { step: AssuranceStep; lastin
   const why = step.review === "always" ? `risk ${input.risk}: always reviewed` : `risk ${input.risk}: the result left a lasting change`;
   return { step, lasting, why };
 }
+
+/** Whether a run's work can require a review when it ends: a root run
+ * whose frozen policy does not turn review off at its risk. Ahead of need
+ * (reviewer lookup plan 4.4): the delegate reply's note and Needs you's
+ * item read it, before any chain exists. */
+export function reviewPossible(run: { parentRunId: string | null; assurance: AssurancePolicy | null; risk: { level: Risk } }): boolean {
+  return run.parentRunId === null && run.assurance !== null && run.assurance[run.risk.level].review !== "off";
+}

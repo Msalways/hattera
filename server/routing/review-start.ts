@@ -14,6 +14,9 @@
 //    reviewed run's actual model, at the review tier the risk asks for.
 //    Nothing can serve now (quota, sign-in, an empty tier): the chain waits,
 //    the owner is told once, and the recheck timer tries again.
+// 0. A review that can never start (the reviewed run, its lead or its
+//    workspace gone) does not wait: the chain ends unreviewed with why,
+//    and its end wakes the lead (D5 decides).
 // 3. Make the read-only review checkout at the head the reviewed result was
 //    stamped with (work in a workspace), and build the bundle. A review
 //    group's first round (0083) reviews the integration workspace's head
@@ -52,11 +55,14 @@ export interface ReviewStartContext {
    * section, not an allowed peer), or null when it may: the same check a
    * role-addressed delegation and the capacity queue make. */
   refusal(requesterBotId: string): RoleBotRefusal;
+  /** Whether the bot still exists. */
+  botExists(botId: string): boolean;
 }
 
 export type ReviewStartOutcome =
   | { kind: "queued"; runId: string }
   | { kind: "waiting"; why: string }
+  | { kind: "ended"; why: string }
   | { kind: "nothing"; why: string };
 
 const UNFINISHED: readonly Run["status"][] = ["queued", "running", "waiting", "suspended", "paused_by_human"];
@@ -81,6 +87,12 @@ function tellOwner(spine: RoutingSpine, reason: string, message: string): void {
   spine.outbox.deliver(id);
 }
 
+/** The chain's review can never start: it ends unreviewed with why, and the
+ * lead is woken by its end (review-chain.ts endUnreviewed). */
+function end(spine: RoutingSpine, chainId: string, why: string): ReviewStartOutcome {
+  return spine.chains.endUnreviewed(chainId, why) ? { kind: "ended", why } : { kind: "nothing", why: "the chain is not pending" };
+}
+
 const inFlight = new Set<string>();
 
 /** Starts the review of the chain's current round if it has none: see the
@@ -101,7 +113,14 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
   if (skip) return { kind: "nothing", why: skip };
   const work = spine.runs.get(chain!.workRunId);
   const executor = spine.runs.get(spine.chains.anchorOf(chain!));
-  if (!work || !executor?.requester) return { kind: "nothing", why: "the reviewed run or its requester is gone" };
+  // A review that can never start does not wait: the chain ends
+  // unreviewed with why, as a run whose lead is gone fails in the capacity
+  // queue, and D5 decides what happens to the work.
+  const never = !work ? `the reviewed run ${chain!.workRunId} is gone`
+    : !executor?.requester ? `run ${spine.chains.anchorOf(chain!)} has no lead to review it for`
+      : !context.botExists(executor.requester.botId) ? `the lead that asked for the work (${executor.requester.botId}) is gone`
+        : null;
+  if (never || !work || !executor?.requester) return end(spine, chainId, never ?? "the reviewed run or its lead is gone");
   const wait = (reason: WaitingReason, why: string, owner: { key: string; message: string } | null, recheck: boolean): ReviewStartOutcome => {
     spine.chains.setWaiting(chainId, why, recheck, reason);
     if (owner) tellOwner(spine, owner.key, owner.message);
@@ -133,7 +152,8 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
   let diff: BundleDiff | null = null;
   if (stamp && stamp.purpose !== "review") {
     const slice = spine.workspaces.get(stamp.workspaceId);
-    if (!slice) return wait("workspace_gone", `the workspace of run ${work.id} is gone`, { key: "workspace_gone", message: `A review cannot start: the workspace of run ${work.id} is gone.` }, false);
+    // Nothing brings a workspace back: the work can never be reviewed.
+    if (!slice) return end(spine, chainId, `the workspace of run ${work.id} (${stamp.workspaceId}) is gone, so its work cannot be reviewed`);
     try {
       checkout = await spine.gitKind.createReview({ projectId: slice.projectId, componentId: slice.componentId, sha: stamp.headSha, ...(slice.sliceKey ? { sliceKey: `${slice.sliceKey}-review` } : {}) });
       const found = await spine.gitKind.diff(checkout.id, { hunks: true, maxHunkBytes: BUNDLE_DIFF_BYTES });

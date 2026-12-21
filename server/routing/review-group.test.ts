@@ -49,7 +49,7 @@ const world = (): RouterWorld => ({
   pool: { version: 1, tiers: TIERS, entries: POOL }, engines: ["acct-a", "acct-b"].map(capability),
   models: () => ({ price: { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false, auth: UNKNOWN_AUTH }), quota: UNKNOWN_HEADROOM, now: 1,
 });
-const context: ReviewStartContext = { world, roles: (spine) => spine.roles.list({ chiefBotIds: [] }), refusal: () => () => null };
+const context: ReviewStartContext = { world, roles: (spine) => spine.roles.list({ chiefBotIds: [] }), refusal: () => () => null, botExists: () => true };
 
 const openSpine = (dataDir = mkdtempSync(join(tmpdir(), "omb-review-group-"))) => startRoutingSpine({ dataDir, appVersion: "9.9.9" });
 function bindReviewer(spine: RoutingSpine): void {

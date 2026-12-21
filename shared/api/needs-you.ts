@@ -323,6 +323,12 @@ export interface NeedsYouReviewWaiting {
   /** Runs whose work is held for review for this reason, and the chains. */
   held: number;
   chains: number;
+  /** Live runs whose review will wait for this reason if they need one
+   * (ahead of need): no chain yet. */
+  ahead: number;
+  /** There is no reviewing role (missing, or it does not read): no bot can
+   * be offered; the owner fixes the role in Settings. */
+  roleMissing?: true;
   /** Bots that would be usable if bound (not a waiting chain's lead), the
    * one that did held work last. Bind: POST /api/routing/roles/:roleId/bots. */
   bots: NeedsYouReviewer[];
@@ -414,6 +420,8 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
       tier: z.string(),
       held: z.number(),
       chains: z.number(),
+      ahead: z.number(),
+      roleMissing: z.literal(true).optional(),
       bots: z.array(z.object({
         botId: z.string(),
         delegations: z.number(),
