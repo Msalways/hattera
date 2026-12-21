@@ -18,6 +18,7 @@ import { createTimerService, type Alarm, type TimerService } from "./timers.ts";
 import { createOutbox, type Outbox } from "./outbox.ts";
 import { createRunQueue, type RunQueue } from "./queue.ts";
 import { createReviewChains, type ReviewChains } from "./review-chain.ts";
+import { requesterProjectLine } from "./run-project.ts";
 import { BACKUP_KINDS, BACKUP_PERIOD_MS, nextBackupDue, pruneBackups, takeScheduledBackup, type BackupKind } from "../hdb/backup.ts";
 import { endOrphanQueued, reconcile, reconcileAfterWake, wakeKey, type ReconcileReport } from "./reconcile.ts";
 import { cancelRequestedFrom, cancelRun, type CancelReport } from "./cancel.ts";
@@ -237,7 +238,12 @@ export function startRoutingSpine(options: {
     const timers = createTimerService(hdb, { ...(options.now ? { now: options.now } : {}), ...(options.timerAlarm ? { alarm: options.timerAlarm } : {}) });
     const outbox = createOutbox(hdb, timers, options.now ? { now: options.now } : {});
     const queue = createRunQueue(hdb, options.now);
-    chains = createReviewChains({ db: hdb.db, runs, outbox, timers, queue, changed: noteChainsChanged, ...(options.now ? { now: options.now } : {}) });
+    // Every view of a run names its project as its lead reads it
+    // (run-project.ts), so the registry is opened before the stores that
+    // write those views.
+    const projects = createProjectStore(hdb, options.now);
+    const projectLine = requesterProjectLine(runs, projects);
+    chains = createReviewChains({ db: hdb.db, runs, outbox, timers, queue, changed: noteChainsChanged, projectLine, ...(options.now ? { now: options.now } : {}) });
     timers.handle("outbox_retry", (timer) => void outbox.deliver(timer.ref));
     // R5: a sampled chain's wait for the owner reached its deadline; the
     // chain store decides, so it needs nothing the runtime holds.
@@ -252,7 +258,6 @@ export function startRoutingSpine(options: {
     if (freed.length) console.log(`[routing-spine] ${freed.length} workspace lease(s) of ended runs released`);
     let startOnGrant: ((runId: string) => void) | null = null;
     const root = workspaceRoot(options.dataDir, options.workspaceRoot);
-    const projects = createProjectStore(hdb, options.now);
     const gitKind = createGitKind({ projects, workspaces, root });
     leases = createRunLeases({ db: hdb.db, runs, workspaces, timers, granted: (runId) => startOnGrant?.(runId), observer: gitRunRefs(workspaces, gitKind) });
     // P2-18 with P2-10: the one lease_expiry timer releases run leases past
@@ -300,7 +305,7 @@ export function startRoutingSpine(options: {
       modelChanges,
       markUnavailable: (key, reason) => pool.markUnavailableForAccount(key, reason),
       resumeAt: (runId, until) => void timers.schedule("run_resume", runId, until),
-    });
+    }, projectLine);
     const roomAsks = createRoomAsks(hdb.db, routeDecisions, options.now);
     const roomTurns = createRoomTurns({ db: hdb.db, runs, ledger: modelChanges, ...(options.now ? { now: options.now } : {}),
       askStarted: (askNodeId, runId) => roomAsks.noteStarted(askNodeId, runId) });

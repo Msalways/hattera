@@ -101,6 +101,14 @@ export function askedComponent(deps: Pick<ResolveDeps, "projects" | "workspaces"
   return component ? { projectId: project.id, componentId: component.componentId } : null;
 }
 
+/** The registered project a `workspace` argument names, by id, read before
+ * the workspace is found or made; null when it names none, which
+ * resolveWorkspace then refuses. */
+export function askedProject(deps: Pick<ResolveDeps, "projects" | "workspaces">, ask: WorkspaceAsk): string | null {
+  if ("workspaceId" in ask) return deps.workspaces.get(ask.workspaceId)?.projectId ?? null;
+  return (deps.projects.get(ask.project) ?? deps.projects.list().find((found) => found.name === ask.project) ?? null)?.id ?? null;
+}
+
 /** The workspace the run works in: found, or made. */
 export async function resolveWorkspace(deps: ResolveDeps, ask: WorkspaceAsk, run: RunFacts): Promise<Workspace> {
   if ("workspaceId" in ask) {
@@ -197,11 +205,11 @@ export async function handoverText(gitKind: Pick<GitKind, "status" | "head">, wo
   return lines.join(" ");
 }
 
-/** What the harness stamps on a workspace run's result: where it worked,
- * the commit it left, and the change against the merge base. */
 /** The project a delegated run works on, kept with the run (0072) for its
- * knowledge: the lead's `project`, which must be the workspace's when the
- * run has one, else the workspace's; none when neither names one. */
+ * knowledge and for every view of it: the lead's `project`, resolved to a
+ * registered project's id (run-project.ts resolveProject), which must be
+ * the workspace's when the run has one, else the workspace's; none when
+ * neither names one. */
 export function runProject(asked: string | undefined, workspace: Pick<Workspace, "projectId"> | null): Parsed<string | undefined> {
   if (asked && workspace && workspace.projectId !== asked) {
     return { ok: false, error: `project ${asked} is not the project of the workspace the run works in (${workspace.projectId})` };
@@ -209,6 +217,8 @@ export function runProject(asked: string | undefined, workspace: Pick<Workspace,
   return { ok: true, value: asked ?? workspace?.projectId };
 }
 
+/** What the harness stamps on a workspace run's result: where it worked,
+ * the commit it left, and the change against the merge base. */
 export interface WorkspaceStamp {
   workspaceId: string;
   purpose: WorkspacePurpose;

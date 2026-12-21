@@ -26,6 +26,7 @@ import type { ActualModel } from "./actual-model.ts";
 import { parseAssurance } from "./assurance.ts";
 import type { DelegateBrief } from "./delegate.ts";
 import { DEFAULT_RISK, riskAbove, type RunRisk } from "./risk.ts";
+import type { ThreadRunProject } from "./run-project.ts";
 import { createSegmentStore, type SegmentStore } from "./segments.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
 
@@ -295,7 +296,10 @@ export interface RunStore {
   leftByEarlierBoots(): Run[];
   /** Runs `botId` asked for, and the runs in their trees (list_runs,
    * P2-11), oldest first. */
-  askedBy(botId: string, filter?: { rootRunId?: string; status?: RunStatus; since?: number }): Run[];
+  askedBy(botId: string, filter?: { rootRunId?: string; status?: RunStatus; since?: number; project?: string }): Run[];
+  /** How many of the runs `botId` may read (askedBy, unfiltered) are in
+   * each project; the key null counts runs with no project. */
+  askedByProjects(botId: string): Map<string | null, number>;
   /** Runs with no parent that ended in one of `statuses` at or after
    * `since`, newest first, each with the first run that redoes it (its
    * previous_run_id), if any: what Needs you lists as results and failures
@@ -315,6 +319,16 @@ export interface RunStore {
   audience(id: string): string[] | null;
   /** The project the run works on, or null when it has none. */
   project(id: string): string | null;
+  /** The projects of these runs, in one query; a run with none is absent. */
+  projectsOf(ids: readonly string[]): Map<string, string>;
+  /** The runs asked for from `threadId`, each with its project, its status
+   * and whether it ever ran: what the thread's project is derived from
+   * (run-project.ts). */
+  threadRunProjects(threadId: string): ThreadRunProject[];
+  /** The delegated run that owns each of these threads (its newest), with
+   * its project or null, in one query; a thread no delegated run owns is
+   * absent. */
+  threadDelegations(threadIds: readonly string[]): Map<string, { runId: string; project: string | null }>;
   /** A declared risk area raised the run's risk (risk.ts doneRaise): stored
    * when it is above the run's level, ignored otherwise; Hattera never
    * lowers a run's risk. */
@@ -360,6 +374,9 @@ export function runHasEnded(runs: Pick<RunStore, "get">): (runId: string) => boo
     return !run || !UNFINISHED.includes(run.status);
   };
 }
+/** The runs a bot may read (list_runs, P2-11): it asked for them, or for
+ * their root. Takes the bot id twice. */
+const ASKED_BY_SQL = "(r.requester_bot_id = ? OR EXISTS (SELECT 1 FROM runs root WHERE root.id = r.root_run_id AND root.requester_bot_id = ?))";
 const UNFINISHED_SQL = UNFINISHED.map((status) => `'${status}'`).join(", ");
 /** What the boot reconciler looks at (P2-11). A suspended or paused run is
  * meant to outlast a restart. */
@@ -757,6 +774,25 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     },
     audience: audienceOf,
     project: projectOf,
+    projectsOf(ids) {
+      if (!ids.length) return new Map();
+      const rows = db.prepare("SELECT run_id, project FROM run_project WHERE run_id IN (SELECT value FROM json_each(?))").all(JSON.stringify(ids)) as Array<{ run_id: string; project: string }>;
+      return new Map(rows.map((row) => [row.run_id, row.project]));
+    },
+    threadDelegations(threadIds) {
+      if (!threadIds.length) return new Map();
+      const rows = db.prepare(`SELECT r.thread_id AS thread_id, r.id AS id, p.project AS project FROM runs r LEFT JOIN run_project p ON p.run_id = r.id
+        WHERE r.kind = 'delegation' AND r.thread_id IN (SELECT value FROM json_each(?)) ORDER BY r.created_at, r.id`)
+        .all(JSON.stringify(threadIds)) as Array<{ thread_id: string; id: string; project: string | null }>;
+      return new Map(rows.map((row) => [row.thread_id, { runId: row.id, project: row.project }]));
+    },
+    threadRunProjects(threadId) {
+      const rows = db.prepare(`SELECT p.project AS project, r.status AS status,
+        EXISTS (SELECT 1 FROM run_transitions t WHERE t.run_id = r.id AND t.to_status = 'running') AS started
+        FROM runs r LEFT JOIN run_project p ON p.run_id = r.id WHERE r.requester_thread_id = ? ORDER BY r.created_at, r.id`)
+        .all(threadId) as Array<{ project: string | null; status: RunStatus; started: number }>;
+      return rows.map((row) => ({ project: row.project, status: row.status, started: Number(row.started) === 1 }));
+    },
     raiseRisk(id, risk) {
       checkRisk(risk);
       if (risk.source !== "area") throw new Error("Only a risk area raises a run's risk after it was created.");
@@ -856,8 +892,12 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       });
     },
     askedBy(botId, filter = {}) {
-      const clauses = ["(r.requester_bot_id = ? OR EXISTS (SELECT 1 FROM runs root WHERE root.id = r.root_run_id AND root.requester_bot_id = ?))"];
+      const clauses = [ASKED_BY_SQL];
       const values: (string | number)[] = [botId, botId];
+      if (filter.project) {
+        clauses.push("EXISTS (SELECT 1 FROM run_project p WHERE p.run_id = r.id AND p.project = ?)");
+        values.push(filter.project);
+      }
       if (filter.rootRunId) {
         clauses.push("r.root_run_id = ?");
         values.push(filter.rootRunId);
@@ -871,6 +911,11 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
         values.push(filter.since);
       }
       return (db.prepare(`SELECT r.* FROM runs r WHERE ${clauses.join(" AND ")} ORDER BY r.created_at, r.id`).all(...values) as unknown as RunRow[]).map(toRun);
+    },
+    askedByProjects(botId) {
+      const rows = db.prepare(`SELECT p.project AS project, count(*) AS runs FROM runs r LEFT JOIN run_project p ON p.run_id = r.id WHERE ${ASKED_BY_SQL} GROUP BY p.project`)
+        .all(botId, botId) as Array<{ project: string | null; runs: number }>;
+      return new Map(rows.map((row) => [row.project, Number(row.runs)]));
     },
     endedRoots(statuses, since) {
       if (!statuses.length) return [];

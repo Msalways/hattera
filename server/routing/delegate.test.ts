@@ -70,12 +70,15 @@ describe("delegate input (P1-08)", () => {
     expect(parseDelegateRequest({ ...base, highRisk: "yes" })).toMatchObject({ ok: false });
   });
 
-  it("takes the brief's facts by id only, and one project id (knowledge K-12)", () => {
+  it("takes the brief's facts by id only, and one project id or name (knowledge K-12; resolved at delegate, run-project.ts)", () => {
     expect(parseDelegateRequest({ title: "T", role: "builder", project: "harbor", brief: { goal: "g", doneCheck: "d", facts: ["f:12", "f3", "f:12"] } }))
       .toEqual({ ok: true, value: { title: "T", role: "builder", project: "harbor", brief: { goal: "g", doneCheck: "d", facts: ["f:12", "f3"] } } });
     expect(parseDelegateRequest({ title: "T", brief: { goal: "g", doneCheck: "d", facts: ["The owner's accountant is Sam."] } }))
       .toEqual({ ok: false, error: "brief.facts names facts by id only, such as f:12 or f3" });
-    expect(parseDelegateRequest({ title: "T", project: "personal:*", brief: { goal: "g", doneCheck: "d" } })).toMatchObject({ ok: false });
+    // A registered project's name may hold spaces; delegate resolves it, and
+    // refuses one the registry does not hold (personal:* included).
+    expect(parseDelegateRequest({ title: "T", project: "My shop", brief: { goal: "g", doneCheck: "d" } })).toMatchObject({ ok: true, value: { project: "My shop" } });
+    expect(parseDelegateRequest({ title: "T", project: "two\nlines", brief: { goal: "g", doneCheck: "d" } })).toMatchObject({ ok: false });
   });
 
   it("takes wake each, keeps all as the default, and refuses anything else", () => {
