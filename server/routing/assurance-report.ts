@@ -1,7 +1,8 @@
 // The routing report's assurance part (assurance-routing plan, section 7;
 // L6, L7, L8; D6): is checking paying for itself, judged from normal use,
 // with no benchmark loop. Read from hattera.db and the usage ledger only:
-// - spend per step (the executor's own work, reviews, reworks), in dollars
+// - spend per step (the executor's own work, reviews, reworks, and the
+//   reviews the lead asked for itself outside a chain), in dollars
 //   and tokens, from the same usage rows and costs the rest of the report
 //   reads (UsageRow.costUsd: reported, or estimated from list prices; a
 //   row with none is counted as unpriced, never as $0);
@@ -10,7 +11,8 @@
 // - the share of delegated runs at each risk level per project, who set
 //   it, and the lead's reasons for low risk, bounded (L7);
 // - escapes: delivered runs a later fix or the owner marked wrong
-//   (escapes.ts), each counted once, per risk level;
+//   (escapes.ts), each counted once, per risk level; a review the lead
+//   asked for is delivered only when it left a lasting change;
 // - the low-risk sample (D6): the rate, the decisions taken, and what the
 //   sampled reviews found, kept apart from every other review.
 // report.ts calls it; GET /api/routing/report and scripts/measure-routing.ts
@@ -26,7 +28,7 @@ import {
   REPORT_RISKS, REPORT_STEPS, type ReportAssurance, type ReportChainEnds, type ReportFindings, type ReportRisk, type ReportRiskShare, type ReportSpend,
   type ReportStep, type ReportWindow,
 } from "../../shared/routing.ts";
-import { deliveredByRun } from "./escapes.ts";
+import { deliveredByRun, leadAskedReview } from "./escapes.ts";
 import { OWNER_ACCEPTS } from "./review-chain.ts";
 import type { Run } from "./runs.ts";
 import { DEFAULT_SAMPLE_RATE, readSampleRate } from "./sampling.ts";
@@ -145,7 +147,8 @@ export function computeAssurance(records: AssuranceRecords, allRuns: readonly Ru
   const chainsById = new Map(records.chains.map((chain) => [chain.id, chain]));
   const stepOf = (runId: string) => records.steps.get(runId) ?? null;
 
-  // Spend: each usage row of a delegated run, by its place in a chain.
+  // Spend: each usage row of a delegated run, by its place in a chain; a
+  // review the lead asked for outside one is its own step.
   const placed: Array<{ row: UsageRow; step: ReportStep; risk: ReportRisk; sampled: boolean }> = [];
   for (const row of rows) {
     const run = row.runId ? runsById.get(row.runId) : undefined;
@@ -153,7 +156,7 @@ export function computeAssurance(records: AssuranceRecords, allRuns: readonly Ru
     const step = stepOf(run.id);
     const chain = step ? chainsById.get(step.chainId) : undefined;
     if (step && chain) placed.push({ row, step: step.step, risk: chain.risk, sampled: chain.sampled });
-    else placed.push({ row, step: "executor", risk: run.risk.level, sampled: false });
+    else placed.push({ row, step: leadAskedReview(run, null) ? "lead-asked review" : "executor", risk: run.risk.level, sampled: false });
   }
   const spend: ReportAssurance["spend"] = {
     byStep: REPORT_STEPS.map((step) => ({ step, ...spendOf(placed.filter((item) => item.step === step).map((item) => item.row)) })),
@@ -170,8 +173,8 @@ export function computeAssurance(records: AssuranceRecords, allRuns: readonly Ru
     return { risk, ends: endsOf(level), ...findingsOf(level, records) };
   });
 
-  // The lead's delegated work: every delegated run that is no review or
-  // rework, created in the window.
+  // The lead's delegated work: every delegated run that is no chain step,
+  // created in the window (a review the lead asked for included).
   const work = allRuns.filter((run) => run.kind === "delegation" && stepOf(run.id) === null && inWindow(run.createdAt, window));
 
   // Escapes: a fix or a mark names a run; one that names a rework counts
@@ -187,7 +190,7 @@ export function computeAssurance(records: AssuranceRecords, allRuns: readonly Ru
     if (run.fixesRunId && run.createdAt <= window.until) byFix.add(workOf(run.fixesRunId));
     if (run.markedWrong && run.markedWrong.at <= window.until) byOwner.add(workOf(run.id));
   }
-  const delivered = work.filter((run) => deliveredByRun(run, false));
+  const delivered = work.filter((run) => deliveredByRun(run, null));
   const escaped = (run: Pick<Run, "id">) => byFix.has(run.id) || byOwner.has(run.id);
   const escapes = REPORT_RISKS.map((risk) => {
     const level = delivered.filter((run) => run.risk.level === risk);
@@ -211,7 +214,7 @@ export function computeAssurance(records: AssuranceRecords, allRuns: readonly Ru
         risk, runs: level.length, share: mine.length ? level.length / mine.length : null,
         sources: { lead: source("lead"), area: source("area"), owner: source("owner"), default: source("default") },
         withReason: level.filter((run) => !!run.risk.reason).length,
-        escaped: level.filter((run) => deliveredByRun(run, false) && escaped(run)).length,
+        escaped: level.filter((run) => deliveredByRun(run, null) && escaped(run)).length,
       };
     });
     const low = mine.filter((run) => run.risk.level === "low" && run.risk.reason).sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : -1));

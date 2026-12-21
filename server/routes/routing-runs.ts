@@ -19,6 +19,7 @@
 // restart.
 import type { IncomingMessage } from "node:http";
 
+import type { ChainStep } from "../routing/delegate.ts";
 import { deliveredByRun, type MarkWrongOutcome } from "../routing/escapes.ts";
 import type { ReviewChains } from "../routing/review-chain.ts";
 import type { RouteDecision } from "../routing/route-decisions.ts";
@@ -87,7 +88,7 @@ function tokensByRun(rows: ReadonlyArray<Pick<UsageRow, "runId" | "input" | "out
   return sums;
 }
 
-function view(run: Run, decision: RouteDecision | null, firstReason: string | null, tokens: { input: number; output: number } | null, reviewStep: boolean): RunView {
+function view(run: Run, decision: RouteDecision | null, firstReason: string | null, tokens: { input: number; output: number } | null, chainStep: ChainStep | null): RunView {
   const { frozen: _frozen, ...requested } = run.requested;
   return {
     id: run.id,
@@ -107,7 +108,7 @@ function view(run: Run, decision: RouteDecision | null, firstReason: string | nu
     waitKind: run.waitKind,
     failureClass: run.failureClass,
     resultReady: run.result !== null,
-    delivered: deliveredByRun(run, reviewStep),
+    delivered: deliveredByRun(run, chainStep),
     markedWrong: run.markedWrong,
     tokens,
     createdAt: run.createdAt,
@@ -198,7 +199,7 @@ export function createRoutingRunsRoutes(deps: RoutingRunsDeps): RouteHandler {
         run.routeDecisionId ? spine.routeDecisions.get(run.routeDecisionId) : null,
         spine.runs.transitions(run.id)[0]?.reason ?? null,
         tokens.get(run.id) ?? null,
-        spine.chains?.stepOf(run.id)?.step === "review",
+        spine.chains?.stepOf(run.id)?.step ?? null,
       )),
     };
     return json(res, 200, body);

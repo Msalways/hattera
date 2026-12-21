@@ -199,6 +199,7 @@ beforeEach(async () => {
           { step: "executor", turns: 3, input: 3_400, output: 650, cachedInput: 300, costUsd: 2, unpricedTurns: 0 },
           { step: "review", turns: 2, input: 1_100, output: 130, cachedInput: 0, costUsd: 0.375, unpricedTurns: 0 },
           { step: "rework", turns: 1, input: 900, output: 90, cachedInput: 0, costUsd: 0, unpricedTurns: 1 },
+          { step: "lead-asked review", turns: 1, input: 200, output: 20, cachedInput: 0, costUsd: 0.0625, unpricedTurns: 0 },
         ],
         byStepAndRisk: [{ step: "review", risk: "high", turns: 2, input: 1_100, output: 130, cachedInput: 0, costUsd: 0.375, unpricedTurns: 0 }],
       },
@@ -643,6 +644,7 @@ describe("Model routing settings", () => {
       ["the work", "all", "3", n(3_400), n(650), n(300), "$2.00", "0"],
       ["review", "all", "2", n(1_100), n(130), "0", "$0.38", "0"],
       ["rework", "all", "1", n(900), n(90), "0", "$0.00", "1"],
+      ["lead-asked review", "all", "1", n(200), n(20), "0", "$0.06", "0"],
       ["review", "high", "2", n(1_100), n(130), "0", "$0.38", "0"],
     ]);
     expect(cells("assurance-reviews")[2]).toEqual(["high", "2", "1 / 1 / 0 / 0", "0 / 1", "3 (3)", "1 / 0 / 2 / 0"]);

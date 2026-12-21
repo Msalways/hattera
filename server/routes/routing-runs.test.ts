@@ -247,8 +247,8 @@ describe("POST and DELETE /api/routing/runs/:id/mark-wrong (an escape, 0084)", (
     return { status: res.status, body: await res.json() as Record<string, unknown> };
   };
   /** A delegated run that delivered work. */
-  const delivered = (world: Fixture, result: unknown = { status: "done", summary: "s", artifacts: [], openQuestions: [], proposedSplit: [] }) => {
-    const created = world.runs.create(run());
+  const delivered = (world: Fixture, result: unknown = { status: "done", summary: "s", artifacts: [], openQuestions: [], proposedSplit: [] }, overrides: Partial<NewRun> = {}) => {
+    const created = world.runs.create(run(overrides));
     world.runs.transition(created.id, "running");
     return world.runs.transition(created.id, "succeeded", { result });
   };
@@ -293,5 +293,20 @@ describe("POST and DELETE /api/routing/runs/:id/mark-wrong (an escape, 0084)", (
     // A review delivers no work of its own to mark.
     expect((await get(base)).body.runs.map((item) => [item.id, item.delivered])).toEqual([[review.id, false], [blocked.id, false], [failed.id, false]]);
     expect((await call(await serve(null), "POST", failed.id, { reason: "r" })).status).toBe(409);
+  });
+  it("treats a review the lead asked for outside a chain as delivered, and markable, only when it left a lasting change (R3)", async () => {
+    const world = fixture();
+    const stamp = { workspaceId: "ws-1", purpose: "slice", branch: "hattera/x", headSha: "a".repeat(40), diff: { files: 2, added: 3, removed: 1 } };
+    const verdictOnly = delivered(world, undefined, { roleId: "verifier" });
+    const changed = delivered(world, { status: "done", summary: "s", artifacts: [], openQuestions: [], proposedSplit: [], workspace: stamp }, { roleId: "verifier" });
+    // A chain's own review stays undeliverable whatever it left.
+    const chainReview = delivered(world, { status: "done", summary: "s", artifacts: [], openQuestions: [], proposedSplit: [], workspace: stamp }, { roleId: "verifier" });
+    world.reviewRuns.add(chainReview.id);
+    const base = await serve(world);
+    expect(await call(base, "POST", verdictOnly.id, { reason: "r" })).toMatchObject({ status: 409, body: { error: expect.stringContaining("a review the lead asked for, and it changed nothing") } });
+    expect(world.runs.get(verdictOnly.id)!.markedWrong).toBeNull();
+    expect(await call(base, "POST", changed.id, { reason: "its fix broke the build" })).toMatchObject({ status: 200, body: { markedWrong: { reason: "its fix broke the build" } } });
+    expect(await call(base, "POST", chainReview.id, { reason: "r" })).toMatchObject({ status: 409, body: { error: expect.stringContaining("mark the reviewed run wrong") } });
+    expect((await get(base)).body.runs.map((item) => [item.id, item.delivered])).toEqual([[chainReview.id, false], [changed.id, true], [verdictOnly.id, false]]);
   });
 });

@@ -351,7 +351,7 @@ const durability: z.ZodType<ReportDurability> = z.object({
   gaps: z.array(z.enum(REPORT_DURABILITY_GAPS)),
 });
 const reportRisk = z.enum(["low", "normal", "high"]);
-const reportStep = z.enum(["executor", "review", "rework"]);
+const reportStep = z.enum(["executor", "review", "rework", "lead-asked review"]);
 const spendFields = {
   turns: z.number(), input: z.number(), output: z.number(), cachedInput: z.number(), costUsd: z.number(), unpricedTurns: z.number(),
 } satisfies Record<keyof ReportSpend, z.ZodType>;

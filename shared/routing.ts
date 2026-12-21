@@ -945,10 +945,12 @@ export interface ReportDurability {
 /** A task risk level as the report names it. */
 export type ReportRisk = "low" | "normal" | "high";
 export const REPORT_RISKS: readonly ReportRisk[] = ["low", "normal", "high"];
-/** Where a delegated run's spend goes: its own work, a review of work, or
- * the rework a review asked for. */
-export type ReportStep = "executor" | "review" | "rework";
-export const REPORT_STEPS: readonly ReportStep[] = ["executor", "review", "rework"];
+/** Where a delegated run's spend goes: its own work, a review of work in a
+ * review chain, the rework a review asked for, or a review the lead asked
+ * for itself outside any chain (a run on the reviewing role, D7's manual
+ * QA). */
+export type ReportStep = "executor" | "review" | "rework" | "lead-asked review";
+export const REPORT_STEPS: readonly ReportStep[] = ["executor", "review", "rework", "lead-asked review"];
 
 /** Spend in dollars and in tokens: subscription accounts meter $0 (R9). */
 export interface ReportSpend {
@@ -1004,7 +1006,9 @@ export interface ReportRiskShare {
 }
 
 /** Escapes at one risk level: delivered runs in the window, and those a
- * later fix or the owner marked wrong (each counted once). */
+ * later fix or the owner marked wrong (each counted once). A review the
+ * lead asked for outside a chain is delivered only when its result left a
+ * lasting change (escapes.ts deliveredByRun). */
 export interface ReportEscapes {
   risk: ReportRisk;
   delivered: number;

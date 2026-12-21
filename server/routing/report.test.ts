@@ -34,9 +34,9 @@ const given = () => reportWindow(WINDOW, records.firstBootAt, WINDOW.until);
 describe("the routing report on a fixture with 30 runs", () => {
   it("reads every run, decision and limit error, and the lead from the lead role's default", () => {
     // 32 delegated runs and 14 room turn runs, then the assurance window's
-    // 20 delegated runs.
-    expect(records.runs).toHaveLength(66);
-    expect(records.runs.filter((run) => run.kind === "delegation")).toHaveLength(52);
+    // 22 delegated runs.
+    expect(records.runs).toHaveLength(68);
+    expect(records.runs.filter((run) => run.kind === "delegation")).toHaveLength(54);
     expect(records.decisions.size).toBe(29);
     expect(records.threadKinds).toEqual(new Map([["room-task", "task"], ["room-decision", "decision"], ["room-question", "question"]]));
     expect(records.limitErrors).toHaveLength(5);
@@ -193,8 +193,10 @@ describe("assurance: is checking paying for itself", () => {
       expect(report.escapes.map((row) => row.escaped)).toEqual([0, 0, 0]);
       expect(report.sampling).toMatchObject({ rate: 0.1, decided: 0, sampled: 0, byRate: [] });
       expect(report.reviews.map((row) => row.ends.chains)).toEqual([0, 0, 0]);
-      // Without the chain records every delegated run's usage is its own work.
-      expect(report.spend.byStep.map((row) => [row.step, row.turns])).toEqual([["executor", 10], ["review", 0], ["rework", 0]]);
+      // Without the chain records no run is a chain step: a builder run's
+      // usage is its own work, and a verifier run's is a review the lead
+      // asked for (V1 to V5 and Q1).
+      expect(report.spend.byStep.map((row) => [row.step, row.turns])).toEqual([["executor", 5], ["review", 0], ["rework", 0], ["lead-asked review", 6]]);
     } finally {
       db.close();
     }

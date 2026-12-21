@@ -106,6 +106,7 @@ const STEP_KEYS: Record<ReportStep, LocaleKey> = {
   executor: "settings.routing.report.step.executor",
   review: "settings.routing.report.step.review",
   rework: "settings.routing.report.step.rework",
+  "lead-asked review": "settings.routing.report.step.leadAskedReview",
 };
 const RISK_KEYS: Record<ReportRisk, LocaleKey> = {
   low: "settings.routing.report.risk.low",

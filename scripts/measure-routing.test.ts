@@ -318,8 +318,8 @@ describe("measure-routing on a data folder with a hattera.db", () => {
     const report = measureRouting({ dataDir: folder });
     expect(report.window).toBeNull();
     expect(report.routing?.window.sinceSource).toBe("first_boot");
-    // With the assurance window's 20 delegated runs, 11 of them first tries.
-    expect(report.routing?.delegations).toEqual({ runs: 52, briefs: 39 });
+    // With the assurance window's 22 delegated runs, 13 of them first tries.
+    expect(report.routing?.delegations).toEqual({ runs: 54, briefs: 41 });
   });
 
   it("prints every section from the command line, reads nothing it should not change, and writes no em dash", () => {
@@ -362,6 +362,8 @@ describe("measure-routing on a data folder with a hattera.db", () => {
     for (const line of [
       "| executor | all | 3 | 3,400 | 650 | 300 | $2.00 | 0 |",
       "| rework | high | 1 | 1,500 | 300 | 0 | $0.00 | 1 |",
+      "| lead-asked review | all | 1 | 200 | 20 | 0 | $0.06 | 0 |",
+      "| normal | 4 | 0 | 0 | 0 | 0.0% |",
       "- **high**: 2 chain(s): passed 0, blocked 1, unreviewed 0, still pending 1; accepted by the lead 0, by the owner 1; 2 review(s) with a verdict, 3 finding(s) (3 blocking, 0 minor; 1.50 per review); fates: fixed 1, disputed 0, accepted open 2, still open 0",
       `- \`${fixture.ids.A4}\`: copy tweak`,
       "| high | 2 | 2 | 2 | 1 | 100.0% |",
