@@ -91,13 +91,30 @@ export type NeedsYouWorkspaceKind = (typeof NEEDS_YOU_WORKSPACE_KINDS)[number];
  *   commands, so nothing was checked (once per component);
  * - `checks_proposed`: a teammate proposed check commands for a component,
  *   waiting for the owner in Settings, Projects;
- * - `review_waiting`: delegated work waits for its review because no
- *   teammate serves a reviewing role, or no model can review now (once per
- *   reason; the review chain tries again on its own). */
+ * - `review_waiting`: delegated work waits for its review because no model
+ *   can review now, or its workspace or review checkout is missing (once
+ *   per reason; the review chain tries again on its own). A review with no
+ *   usable reviewer is a blocking `review_waiting` item instead
+ *   (NEEDS_YOU_REVIEW_KINDS), derived from the chains. */
 export const WORKSPACE_NOTICE_TOPICS = ["missing", "janitor", "no_checks", "checks_proposed", "review_waiting"] as const;
 export type WorkspaceNoticeTopic = (typeof WORKSPACE_NOTICE_TOPICS)[number];
 
-export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS, ...NEEDS_YOU_MEMORY_KINDS, ...NEEDS_YOU_HEALTH_KINDS, ...NEEDS_YOU_WORKSPACE_KINDS] as const;
+/** Review kinds (reviewer lookup plan 4.3), about delegated work's reviews,
+ * not one bot:
+ * - `review_waiting`: one blocking item per waiting reason only the owner
+ *   can end, while any review chain waits for it (`no_reviewer`: no bot of
+ *   the verifier role can review for its lead). Derived from the waiting
+ *   chains, so it cannot be spent, expire or be missed after a restart; it
+ *   leaves when no chain waits for that reason. */
+export const NEEDS_YOU_REVIEW_KINDS = ["review_waiting"] as const;
+export type NeedsYouReviewKind = (typeof NEEDS_YOU_REVIEW_KINDS)[number];
+
+/** The waiting reasons a `review_waiting` item is about: those only the
+ * owner can end (review-chain.ts OWNER_WAITS). */
+export const NEEDS_YOU_REVIEW_WAITS = ["no_reviewer"] as const;
+export type NeedsYouReviewWait = (typeof NEEDS_YOU_REVIEW_WAITS)[number];
+
+export const NEEDS_YOU_KINDS = [...NEEDS_YOU_BOT_KINDS, ...NEEDS_YOU_SETUP_KINDS, ...NEEDS_YOU_MEMORY_KINDS, ...NEEDS_YOU_HEALTH_KINDS, ...NEEDS_YOU_WORKSPACE_KINDS, ...NEEDS_YOU_REVIEW_KINDS] as const;
 export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number];
 
 export const isNeedsYouSetupKind = (kind: NeedsYouKind): kind is NeedsYouSetupKind =>
@@ -110,9 +127,12 @@ export const isNeedsYouHealthKind = (kind: NeedsYouKind): kind is NeedsYouHealth
   (NEEDS_YOU_HEALTH_KINDS as readonly string[]).includes(kind);
 export const isNeedsYouWorkspaceKind = (kind: NeedsYouKind): kind is NeedsYouWorkspaceKind =>
   (NEEDS_YOU_WORKSPACE_KINDS as readonly string[]).includes(kind);
+export const isNeedsYouReviewKind = (kind: NeedsYouKind): kind is NeedsYouReviewKind =>
+  (NEEDS_YOU_REVIEW_KINDS as readonly string[]).includes(kind);
 
 /** Kinds that name no bot: the owner's own, never shown to a teammate. */
-export const isNeedsYouOwnerKind = (kind: NeedsYouKind): boolean => isNeedsYouSetupKind(kind) || isNeedsYouMemoryKind(kind) || isNeedsYouHealthKind(kind) || isNeedsYouWorkspaceKind(kind);
+export const isNeedsYouOwnerKind = (kind: NeedsYouKind): boolean => isNeedsYouSetupKind(kind) || isNeedsYouMemoryKind(kind) || isNeedsYouHealthKind(kind) || isNeedsYouWorkspaceKind(kind)
+  || isNeedsYouReviewKind(kind);
 
 /** Kinds that only inform and leave the list once seen. */
 export const isNeedsYouSeenOnceKind = (kind: NeedsYouKind): boolean => kind === "closed_by_restart" || kind === "result" || kind === "run_failed" || kind === "workspace_notice";
@@ -272,7 +292,56 @@ export interface NeedsYouWorkspaceItem extends NeedsYouItemBase {
   run?: undefined;
 }
 
-export type NeedsYouItem = NeedsYouBotItem | NeedsYouSetupItem | NeedsYouMemoryItem | NeedsYouHealthItem | NeedsYouWorkspaceItem;
+/** A bot the owner may bind to the waiting role, as information only: no
+ * bot is preselected. */
+export interface NeedsYouReviewer {
+  botId: string;
+  /** Runs of the role the waiting chains' leads gave this bot (named or
+   * by role), not counting review chain steps. */
+  delegations: number;
+  /** It did work a waiting chain holds for review: listed last. */
+  didHeldWork: boolean;
+  /** What binding it also changes, checked against today's roles:
+   * - `sessionRole`: its own chats would route as the role, on its default
+   *   tier, instead of `from` (the role they route as now);
+   * - `stopsDelegating`: no role it would serve may delegate, so it would
+   *   stop delegating from its own chats;
+   * - `botIdOnly`: a delegation that names only this bot would route as
+   *   the role, read-only (`as_role`), or would then need a role named
+   *   (`needs_role`, it would serve several). */
+  binding: { sessionRole?: { from: string; tier: string }; stopsDelegating?: true; botIdOnly?: "as_role" | "needs_role" };
+}
+
+/** What a `review_waiting` item says. */
+export interface NeedsYouReviewWaiting {
+  reason: NeedsYouReviewWait;
+  /** The role a bot would be bound to: verifier, which reads (it reviews
+   * without changing the work). */
+  roleId: string;
+  /** Its default tier. */
+  tier: string;
+  /** Runs whose work is held for review for this reason, and the chains. */
+  held: number;
+  chains: number;
+  /** Bots that would be usable if bound (not a waiting chain's lead), the
+   * one that did held work last. Bind: POST /api/routing/roles/:roleId/bots. */
+  bots: NeedsYouReviewer[];
+}
+
+/** Owner-only, whole: about delegated work's reviews, never one bot. */
+export interface NeedsYouReviewItem extends NeedsYouItemBase {
+  kind: NeedsYouReviewKind;
+  botId?: undefined;
+  where: null;
+  subject?: undefined;
+  review: NeedsYouReviewWaiting;
+  requestId?: undefined;
+  edit?: undefined;
+  routine?: undefined;
+  run?: undefined;
+}
+
+export type NeedsYouItem = NeedsYouBotItem | NeedsYouSetupItem | NeedsYouMemoryItem | NeedsYouHealthItem | NeedsYouWorkspaceItem | NeedsYouReviewItem;
 
 /** What a teammate may see of a bot item. */
 export function needsYouForPeer(item: NeedsYouBotItem): NeedsYouBotItem {
@@ -334,6 +403,28 @@ export const needsYouItemSchema: z.ZodType<NeedsYouItem> = z.union([
     kind: z.enum(NEEDS_YOU_WORKSPACE_KINDS),
     where: z.null(),
     workspace: z.object({ topic: z.enum(WORKSPACE_NOTICE_TOPICS), workspaceId: z.string().nullable(), message: z.string() }),
+  }),
+  z.object({
+    ...itemBase,
+    kind: z.enum(NEEDS_YOU_REVIEW_KINDS),
+    where: z.null(),
+    review: z.object({
+      reason: z.enum(NEEDS_YOU_REVIEW_WAITS),
+      roleId: z.string(),
+      tier: z.string(),
+      held: z.number(),
+      chains: z.number(),
+      bots: z.array(z.object({
+        botId: z.string(),
+        delegations: z.number(),
+        didHeldWork: z.boolean(),
+        binding: z.object({
+          sessionRole: z.object({ from: z.string(), tier: z.string() }).optional(),
+          stopsDelegating: z.literal(true).optional(),
+          botIdOnly: z.enum(["as_role", "needs_role"]).optional(),
+        }),
+      })),
+    }),
   }),
 ]);
 

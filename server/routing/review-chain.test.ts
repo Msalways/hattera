@@ -16,9 +16,14 @@ import { runItems } from "../needs-you/runs.ts";
 import { reviewDue } from "./assurance.ts";
 import { checkRedo, holdsLeadWake, parseSubmittedResult, routeSelection, type DelegatedResult, type DelegateRequest } from "./delegate.ts";
 import { isCapabilityFailure, outcomeClassOf, REVIEW_BLOCKED_CLASS } from "./failures.ts";
-import { reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
+import { REVIEWER_UNUSABLE, reviewBundle, reviewPick, reviewRoleOf, type ChainEndWake, type ReviewChain } from "./review-chain.ts";
+import { bindingEffects, reviewWaitingItem, spineReviewWaitingFacts } from "../needs-you/review-waiting.ts";
+import { noReviewerNote } from "./delegate-internal.ts";
+import { usableRoleBots } from "./role-target.ts";
+import { RoleEditError } from "./roles.ts";
 import { ensureReview, reconcileReviews, type ReviewStartContext } from "./review-start.ts";
 import { manualQaNote } from "./delegate-internal.ts";
+import type { NeedsYouReviewItem } from "../../shared/api/needs-you.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
 import { listRunsText } from "./run-tools.ts";
 import type { RunRisk } from "./risk.ts";
@@ -71,7 +76,10 @@ const roles = (spine: RoutingSpine) => spine.roles.list({ chiefBotIds: [] });
 function bindReviewer(spine: RoutingSpine, roleId = "verifier", bots = ["rev-bot"]): void {
   spine.roles.patchRoles([{ roleId, bots }], { tiers: spine.pool.tiers(), botExists: () => true });
 }
-const context = (entries = FULL_POOL): ReviewStartContext => ({ world: () => world(entries), roles });
+/** `refused`: bots the requester may not reach (gone, hidden, another
+ * section), by bot id, as the runtime's peerHandoffRefusal says. */
+const context = (entries = FULL_POOL, refused: Record<string, string> = {}): ReviewStartContext => ({ world: () => world(entries), roles,
+  refusal: () => (botId) => refused[botId] ?? null });
 
 const STAMP = { workspaceId: "ws-1", purpose: "slice" as const, branch: "hattera/parser", headSha: "a".repeat(40), diff: { files: 2, added: 10, removed: 1 } };
 function result(overrides: Partial<DelegatedResult> = {}): DelegatedResult {
@@ -275,25 +283,33 @@ describe("the reviewer's model: the diversity order, keyed to the reviewed run's
     expect(pick(FULL_POOL, { model: { instanceId: "acct-b", model: "b-mid", vendor: "vendor-b" } })).toMatchObject({ decision: { chosen: { model: "a-mid" } }, diversity: { step: 1 } });
   });
 
-  it("goes to the verifier role first, else any reader-class role with bots bound", () => {
+  it("goes to the verifier role only: a designer never reviews, bound or not (reviewer lookup 4.1, S5)", () => {
     const designer = verifier({ roleId: "designer", bots: ["d-bot"] });
     expect(reviewRoleOf([designer, verifier()])?.roleId).toBe("verifier");
-    expect(reviewRoleOf([designer, verifier({ bots: [] })])?.roleId).toBe("designer");
-    expect(reviewRoleOf([verifier({ bots: [] }), { ...designer, writerClass: "writer" }])).toBeNull();
+    // The verifier with no bot is still the reviewing role: the chain waits
+    // for one of its bots; the bound designer never reviews.
+    expect(reviewRoleOf([designer, verifier({ bots: [] })])?.roleId).toBe("verifier");
+    expect(reviewRoleOf([designer])).toBeNull();
+    expect(reviewRoleOf([verifier({ writerClass: "writer" })])).toBeNull();
   });
 });
 
 describe("starting the review", () => {
-  it("leaves the chain pending with its reason and tells the owner once when no reviewer is bound; a role change picks it up", async () => {
+  it("leaves the chain pending with its reason, rechecking, and tells the lead once for the chain when no reviewer is bound; a role change picks it up", async () => {
     const spine = open();
     const { run } = executor(spine, result(), { risk: highRisk });
     expect(await ensureReview(spine, context(), run.id)).toMatchObject({ kind: "waiting", why: expect.stringContaining("no reviewer") });
     expect(await ensureReview(spine, context(), run.id)).toMatchObject({ kind: "waiting" });
-    expect(spine.chains.get(run.id)).toMatchObject({ state: "pending", waiting: expect.stringContaining("no reviewer") });
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "pending", waiting: expect.stringContaining("no reviewer"), waitingReason: "no_reviewer" });
     expect(spine.runs.get(run.id)!.reviewState).toBe("pending");
-    const notices = outbox(spine).filter((row) => row.kind === "notify_owner");
-    expect(notices.map((row) => row.key)).toEqual(["workspaces:review_waiting:no_reviewer"]);
-    expect(JSON.parse(notices[0]!.payload_json)).toMatchObject({ topic: "review_waiting", message: expect.stringContaining("verifier role") });
+    expect(spine.timers.pending({ kind: "review_recheck", ref: run.id })).toHaveLength(1);
+    // The once-per-install owner notice is retired: Needs you derives a
+    // blocking item from the chain instead (review-waiting tests below).
+    expect(outbox(spine).filter((row) => row.kind === "notify_owner")).toEqual([]);
+    const leadNotices = outbox(spine).filter((row) => row.key.startsWith("review_waiting:"));
+    expect(leadNotices.map((row) => [row.key, row.kind, row.target])).toEqual([[`review_waiting:no_reviewer:${run.id}`, "wake_requester", "lead"]]);
+    expect(JSON.parse(leadNotices[0]!.payload_json)).toMatchObject({ kind: "review_waiting", chainId: run.id, runId: run.id, executorRunId: run.id, reason: "no_reviewer",
+      text: expect.stringContaining("The owner was asked in Needs you") });
     bindReviewer(spine);
     const outcomes = await reconcileReviews(spine, context());
     expect(outcomes).toEqual([expect.objectContaining({ kind: "queued" })]);
@@ -476,6 +492,23 @@ describe("rounds: rework on the same tier, the next review, and the chain's end"
         expect(spine.timers.pending({ kind: "review_recheck", ref: run.id })).toHaveLength(1);
       }
     }
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "unreviewed", endReason: expect.stringContaining("3 review run(s) of round 1 failed") });
+  });
+
+  it("counts only reviews that ran and failed as attempts: a review that left the line for want of a reviewer is none", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk });
+    const left = await queuedReview(spine, run.id);
+    expect(spine.chains.reviewLeavesLine(left.id)).toBe(true);
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const review = await queuedReview(spine, run.id);
+      runQueued(spine, review.id, "rev-bot", null, { ok: false, failure: "invalid request" });
+    }
+    // Two failed, one left the line: the chain still goes.
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "pending", waitingReason: "review_failed" });
+    const last = await queuedReview(spine, run.id);
+    runQueued(spine, last.id, "rev-bot", null, { ok: false, failure: "invalid request" });
     expect(spine.chains.get(run.id)).toMatchObject({ state: "unreviewed", endReason: expect.stringContaining("3 review run(s) of round 1 failed") });
   });
 
@@ -758,5 +791,188 @@ describe("restarts", () => {
     // The reconciler's own wake for the review is the chain step's: it wakes nobody.
     expect(payloadOf(spine, `wake:${review.id}`)).toMatchObject({ kind: "chain_step" });
     expect(chainEnds(spine)).toHaveLength(1);
+  });
+});
+
+describe("a review with no reviewer waits visibly, never fails (reviewer lookup plan)", () => {
+  /** Needs you's item, derived from the chains as the runtime derives it;
+   * `bots`: every bot there is; `refused`: bots the leads may not reach. */
+  function waitingItem(spine: RoutingSpine, bots: string[], refused: Record<string, string> = {}): NeedsYouReviewItem | null {
+    const [facts] = spineReviewWaitingFacts(spine, { roles: roles(spine), bots, refusal: () => (botId) => refused[botId] ?? null });
+    return (facts ? reviewWaitingItem(facts) : null) as NeedsYouReviewItem | null;
+  }
+  const leadNotices = (spine: RoutingSpine) => outbox(spine).filter((row) => row.key.startsWith("review_waiting:"));
+  /** A verifier run the lead gave `botId` by name, outside any chain (its manual QA). */
+  function manualQa(spine: RoutingSpine, botId: string, lead = "lead") {
+    return spine.delegations.open({ botId, roleId: "verifier", threadId: `t-qa-${++threads}`, requested: { instanceId: "acct-b", model: "b-mid" }, audience: ["owner"],
+      requester: { botId: lead, threadId: "t-lead" }, request: REQUEST });
+  }
+  /** The capacity queue's drain, as the runtime runs it: candidates by
+   * usableRoleBots; an unservable review leaves the line, any other run fails. */
+  function drain(spine: RoutingSpine, refused: Record<string, string>) {
+    const plan = spine.queue.plan({
+      candidates: (entry) => {
+        const run = spine.runs.get(entry.ref)!;
+        const role = roles(spine).find((found) => found.roleId === entry.target.id)!;
+        const bots = usableRoleBots(role, run.requester!.botId, (botId) => refused[botId] ?? null).usable;
+        return bots.length ? { bots } : { bots: [], why: `no bot that serves the role ${role.roleId} can take it any more` };
+      },
+      free: () => 1, runsToday: () => 0,
+    });
+    return plan.unservable.map(({ entry }) => spine.chains.reviewLeavesLine(entry.ref));
+  }
+
+  it("S1: a default install waits, the owner gets one blocking item listing usable bots, binding one starts the review, the lead heard once", async () => {
+    const spine = open();
+    manualQa(spine, "qa-bot");
+    const { run } = executor(spine, result(), { risk: highRisk });
+    expect(await ensureReview(spine, context(), run.id)).toMatchObject({ kind: "waiting" });
+    const item = waitingItem(spine, ["lead", "qa-bot", "builder-bot"])!;
+    expect(item).toMatchObject({ id: "reviews:no_reviewer", kind: "review_waiting", blocking: true, durable: true, where: null,
+      review: { reason: "no_reviewer", roleId: "verifier", held: 1, chains: 1 } });
+    // No bot preselected; the lead is never offered; the bot that did the
+    // held work is last, and says so. The manual QA counts; no chain step does.
+    expect(item.review.bots.map((bot) => [bot.botId, bot.delegations, bot.didHeldWork])).toEqual([["qa-bot", 1, false], ["builder-bot", 0, true]]);
+    // What binding also changes, checked against today's roles: it serves
+    // no role now, so its chats would route as verifier, it would stop
+    // delegating (verifier may not), and bot_id-only work would run as verifier.
+    expect(item.review.bots[0]!.binding).toEqual({ sessionRole: { from: "general", tier: "standard" }, stopsDelegating: true, botIdOnly: "as_role" });
+    expect(spine.roles.bindBot("verifier", "qa-bot", { botExists: () => true })).toEqual({ added: true });
+    expect(await reconcileReviews(spine, context())).toEqual([expect.objectContaining({ kind: "queued" })]);
+    expect(spine.chains.get(run.id)).toMatchObject({ waiting: null, waitingReason: null });
+    expect(waitingItem(spine, ["lead", "qa-bot", "builder-bot"])).toBeNull();
+    expect(leadNotices(spine)).toHaveLength(1);
+  });
+
+  it("S5: a bound designer is never picked; the chain waits for a verifier bot", async () => {
+    const spine = open();
+    bindReviewer(spine, "designer", ["d-bot"]);
+    const { run } = executor(spine, result(), { risk: highRisk });
+    expect(await ensureReview(spine, context(), run.id)).toMatchObject({ kind: "waiting", why: expect.stringContaining("no reviewer") });
+    expect(spine.runs.list({ parentRunId: run.id })).toEqual([]);
+    expect(spine.chains.get(run.id)!.waitingReason).toBe("no_reviewer");
+  });
+
+  it("S6: a bound verifier that is deleted, hidden or out of the lead's reach before the start is not used; the chain waits and the item does not offer it", async () => {
+    let spine: RoutingSpine | null = null;
+    for (const why of ["that bot belongs to a different section or is unavailable", "that bot is not on this bot's allowed peers"]) {
+      stopRoutingSpine();
+      spine = open();
+      bindReviewer(spine);
+      const { run } = executor(spine, result(), { risk: highRisk });
+      expect(await ensureReview(spine, context(FULL_POOL, { "rev-bot": why }), run.id)).toMatchObject({ kind: "waiting", why: expect.stringContaining("no reviewer") });
+      expect(waitingItem(spine, ["lead", "rev-bot", "other-bot"], { "rev-bot": why })!.review.bots.map((bot) => bot.botId)).toEqual(["other-bot"]);
+    }
+    // Deleted: its bindings go with it.
+    expect(spine!.roles.forgetBots((botId) => botId === "rev-bot")).toEqual(["rev-bot"]);
+    expect(roles(spine!).find((role) => role.roleId === "verifier")!.bots).toEqual([]);
+    expect(spine!.roles.forgetBots((botId) => botId === "rev-bot")).toEqual([]);
+  });
+
+  it("S7: a queued review whose reviewer became unusable leaves the line and waits again, using no attempt; another role's queued run still fails", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk });
+    const review = await queuedReview(spine, run.id);
+    expect(drain(spine, { "rev-bot": "that bot belongs to a different section or is unavailable" })).toEqual([true]);
+    expect(spine.runs.get(review.id)).toMatchObject({ status: "cancelled" });
+    expect(spine.runs.transitions(review.id).at(-1)?.reason).toBe(REVIEWER_UNUSABLE);
+    expect(spine.queue.get("run", review.id)).toBeNull();
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "pending", waitingReason: "no_reviewer" });
+    expect(spine.timers.pending({ kind: "review_recheck", ref: run.id })).toHaveLength(1);
+    expect(chainEnds(spine)).toEqual([]);
+    expect(leadNotices(spine)).toHaveLength(1);
+    // The reviewer is usable again: the next start queues a new review.
+    expect((await queuedReview(spine, run.id)).id).not.toBe(review.id);
+    // A run queued on a role that is not a review: not a chain step, so it
+    // keeps today's behaviour (the caller fails it).
+    const other = spine.runs.atomic(() => {
+      const waiting = spine.delegations.openWaiting({ roleId: "builder", requested: { instanceId: "acct-a", model: "a-mid" }, selectionSource: "router_top", request: REQUEST,
+        requester: { botId: "lead", threadId: "t-lead" }, audience: ["owner"] });
+      spine.queue.enqueue({ kind: "run", ref: waiting.id, target: { kind: "role", id: "builder" } });
+      return waiting;
+    });
+    expect(spine.chains.reviewLeavesLine(other.id)).toBe(false);
+    expect(spine.runs.get(other.id)!.status).toBe("queued");
+  });
+
+  it("S8: a reviewer hidden at the start is picked up by the recheck once it is shown again", async () => {
+    const spine = open();
+    bindReviewer(spine);
+    const { run } = executor(spine, result(), { risk: highRisk });
+    expect(await ensureReview(spine, context(FULL_POOL, { "rev-bot": "that bot belongs to a different section or is unavailable" }), run.id)).toMatchObject({ kind: "waiting" });
+    expect(spine.timers.pending({ kind: "review_recheck", ref: run.id })).toHaveLength(1);
+    // The review_recheck timer's start, the bot shown again.
+    expect(await ensureReview(spine, context(), run.id)).toMatchObject({ kind: "queued" });
+  });
+
+  it("S10: the Chief of Staff bound to verifier never reviews its own chains, and reviews another lead's", async () => {
+    const spine = open();
+    bindReviewer(spine, "verifier", ["cos"]);
+    const own = executor(spine, result(), { risk: highRisk, lead: "cos", leadThread: "t-cos" }).run;
+    const other = executor(spine, result(), { risk: highRisk }).run;
+    expect(await ensureReview(spine, context(), own.id)).toMatchObject({ kind: "waiting", why: expect.stringContaining("no reviewer") });
+    expect(await ensureReview(spine, context(), other.id)).toMatchObject({ kind: "queued" });
+    expect(usableRoleBots({ bots: ["cos"] }, "cos", () => null).usable).toEqual([]);
+    expect(usableRoleBots({ bots: ["cos"] }, "lead", () => null).usable).toEqual(["cos"]);
+  });
+
+  it("S12: after a restart the item is derived again, the lead's notice is not repeated, and the boot reconcile tries again", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-review-chain-"));
+    let spine = startRoutingSpine({ dataDir, appVersion: "9.9.9" });
+    const { run } = executor(spine, result(), { risk: highRisk });
+    await ensureReview(spine, context(), run.id);
+    stopRoutingSpine();
+    spine = startRoutingSpine({ dataDir, appVersion: "9.9.9" });
+    expect(waitingItem(spine, ["lead", "qa-bot"])).toMatchObject({ review: { held: 1, chains: 1, bots: [{ botId: "qa-bot" }] } });
+    expect(await reconcileReviews(spine, context())).toEqual([expect.objectContaining({ kind: "waiting" })]);
+    expect(leadNotices(spine)).toHaveLength(1);
+  });
+
+  it("S13: Bind adds one binding and keeps the rest, so an open Settings edit loses nothing; it refuses the lead role, an unknown bot or role", () => {
+    const spine = open();
+    bindReviewer(spine, "verifier", ["a-bot"]);
+    bindReviewer(spine, "builder", ["builder-bot"]);
+    const context = { botExists: (botId: string) => botId !== "ghost" };
+    expect(spine.roles.bindBot("verifier", "b-bot", context)).toEqual({ added: true });
+    expect(spine.roles.bindBot("verifier", "b-bot", context)).toEqual({ added: false });
+    expect(roles(spine).find((role) => role.roleId === "verifier")!.bots).toEqual(["a-bot", "b-bot"]);
+    expect(roles(spine).find((role) => role.roleId === "builder")!.bots).toEqual(["builder-bot"]);
+    for (const [roleId, botId, status] of [["lead", "b-bot", 409], ["verifier", "ghost", 404], ["nobody", "b-bot", 404]] as const) {
+      expect(() => spine.roles.bindBot(roleId, botId, context)).toThrow(expect.objectContaining({ status }) as unknown as RoleEditError);
+    }
+  });
+
+  it("S15: the verifier's writer class cannot be edited away from reader; its other fields can", () => {
+    const spine = open();
+    const edit = { tiers: spine.pool.tiers(), botExists: () => true };
+    expect(() => spine.roles.patchRoles([{ roleId: "verifier", writerClass: "writer" }], edit)).toThrow(/writer class stays reader/);
+    expect(() => spine.roles.patchRoles([{ roleId: "verifier", writerClass: "none" }], edit)).toThrow(RoleEditError);
+    spine.roles.patchRoles([{ roleId: "verifier", writerClass: "reader", mayDelegate: false }], edit);
+    expect(roles(spine).find((role) => role.roleId === "verifier")).toMatchObject({ writerClass: "reader" });
+  });
+
+  it("warns the lead at delegate time when the work's frozen policy can require a review and no verifier bot is usable for it", () => {
+    const always = { low: { review: "off", rounds: 0, diversity: "preferred" }, normal: { review: "lasting", rounds: 1, diversity: "preferred" }, high: { review: "always", rounds: 2, diversity: "required" } } as const;
+    const root = (level: RunRisk["level"]) => ({ parentRunId: null, assurance: always, risk: { ...highRisk, level } });
+    const unbound = [verifier({ bots: [] })];
+    expect(noReviewerNote(root("high"), unbound, "lead", () => null)).toMatch(/^No bot can review this work for you now \(the verifier role/);
+    expect(noReviewerNote(root("normal"), unbound, "lead", () => null)).toContain("at risk normal");
+    // Off at its risk, a child run, a run with no policy: nothing to say.
+    expect(noReviewerNote(root("low"), unbound, "lead", () => null)).toBeNull();
+    expect(noReviewerNote({ ...root("high"), parentRunId: "p" }, unbound, "lead", () => null)).toBeNull();
+    expect(noReviewerNote({ ...root("high"), assurance: null }, unbound, "lead", () => null)).toBeNull();
+    // A verifier bot the lead may use: nothing; only the lead itself, or one it cannot reach: the note.
+    expect(noReviewerNote(root("high"), [verifier()], "lead", () => null)).toBeNull();
+    expect(noReviewerNote(root("high"), [verifier({ bots: ["lead"] })], "lead", () => null)).not.toBeNull();
+    expect(noReviewerNote(root("high"), [verifier()], "lead", () => "hidden")).not.toBeNull();
+  });
+
+  it("says what binding also changes only where it is true", () => {
+    const builder = verifier({ roleId: "builder", writerClass: "writer", defaultTier: "economy", bots: ["busy-bot"], mayDelegate: true });
+    const all = [verifier({ bots: [] }), builder, verifier({ roleId: "general", writerClass: "none", bots: [] })];
+    // Serves builder (cheaper default tier, may delegate): its chats keep
+    // builder's tier, it keeps delegating, bot_id-only work then needs a role.
+    expect(bindingEffects(all[0]!, all, TIERS, "busy-bot")).toEqual({ botIdOnly: "needs_role" });
   });
 });

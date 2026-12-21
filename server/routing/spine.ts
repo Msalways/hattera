@@ -237,7 +237,7 @@ export function startRoutingSpine(options: {
     const timers = createTimerService(hdb, { ...(options.now ? { now: options.now } : {}), ...(options.timerAlarm ? { alarm: options.timerAlarm } : {}) });
     const outbox = createOutbox(hdb, timers, options.now ? { now: options.now } : {});
     const queue = createRunQueue(hdb, options.now);
-    chains = createReviewChains({ db: hdb.db, runs, outbox, timers, queue, ...(options.now ? { now: options.now } : {}) });
+    chains = createReviewChains({ db: hdb.db, runs, outbox, timers, queue, changed: noteChainsChanged, ...(options.now ? { now: options.now } : {}) });
     timers.handle("outbox_retry", (timer) => void outbox.deliver(timer.ref));
     scheduleBackups(hdb, options.dataDir, timers, options.now ?? Date.now);
     const boot = bootPass(hdb, runs, processes, timers, outbox, options.orphanGraceMs, options.now ?? Date.now);
@@ -796,6 +796,27 @@ export function noteRoutingFactsChanged(): void {
       listener();
     } catch (error) {
       console.error(`[routing-spine] a facts listener failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
+
+const chainListeners = new Set<() => void>();
+
+/** A write to a review chain committed (its wait, its end, an acceptance):
+ * Needs you's item for reviews waiting on the owner is derived from the
+ * chains (needs-you/review-waiting.ts). A listener should only mark what to
+ * read again. */
+export function onReviewChainsChanged(listener: () => void): () => void {
+  chainListeners.add(listener);
+  return () => chainListeners.delete(listener);
+}
+
+function noteChainsChanged(): void {
+  for (const listener of chainListeners) {
+    try {
+      listener();
+    } catch (error) {
+      console.error(`[routing-spine] a review chain listener failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 }

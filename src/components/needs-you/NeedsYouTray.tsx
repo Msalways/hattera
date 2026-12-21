@@ -32,7 +32,7 @@ import { useWorkMode } from "@/lib/work-mode";
 import type { NeedsYouItem, NeedsYouRead } from "../../../shared/api/needs-you";
 import { routingRoutes } from "../../../shared/api/routing";
 import { threadUpdatedLabel, useRelativeNow } from "../SidebarThreadRow";
-import { detailIsCommand, itemLine, kindChip, kindTone, mainAction, trayGroups, type MainAction } from "./needs-you-items";
+import { detailIsCommand, isReviewItem, itemLine, kindChip, kindTone, mainAction, reviewerLines, trayGroups, type MainAction } from "./needs-you-items";
 
 /** Go to an item's place: a conversation, the routines calendar, or a spot
  * in Settings (a link ending in `#spot`). */
@@ -267,6 +267,21 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
     }
   };
 
+  /** The owner binds one bot to the waiting role, add-only (reviewer
+   * lookup 4.3); the waiting reviews start, and the item leaves by its
+   * needs_you.changed frame. */
+  const bind = async (item: NeedsYouItem, roleId: string, botId: string) => {
+    setError("");
+    markBusy(item.id, true);
+    try {
+      await request(routingRoutes.bindRoleBot, { params: { roleId }, body: { botId } });
+    } catch (cause) {
+      fail(cause);
+    } finally {
+      markBusy(item.id, false);
+    }
+  };
+
   const act = (item: NeedsYouItem, index: number) => {
     lastIndex.current = index;
     const action = mainAction(item);
@@ -326,6 +341,25 @@ function NeedsYouTray({ id, anchor, items, onClose }: {
           <p className={cn("mt-1 line-clamp-3 break-words text-[12px] text-ink-secondary", detailIsCommand(item) && "rounded bg-inset px-1.5 py-1 font-mono text-[11.5px] text-ink")}>
             {item.text}
           </p>
+        )}
+        {isReviewItem(item) && (
+          <div data-needs-you-reviewers="" className="mt-1 text-[12px] text-ink-secondary">
+            <p>{t(item.review.bots.length ? "needsYou.review.pick" : "needsYou.review.none", { role: item.review.roleId })}</p>
+            <ul className="mt-1.5 flex flex-col gap-1.5">
+              {item.review.bots.map((reviewer) => (
+                <li key={reviewer.botId} data-needs-you-reviewer={reviewer.botId} className="flex items-start gap-2 rounded-md bg-inset/60 px-2 py-1.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[12.5px] text-ink">{botNames[reviewer.botId] ?? reviewer.botId}</p>
+                    {reviewerLines(reviewer, item.review.roleId).map((line) => <p key={line} className="break-words">{line}</p>)}
+                  </div>
+                  <button type="button" data-needs-you-bind={reviewer.botId} disabled={pending} onClick={() => void bind(item, item.review.roleId, reviewer.botId)}
+                    className="shrink-0 rounded-full border border-hairline/60 px-2.5 py-1 max-md:min-h-11 text-[12px] text-ink hover:bg-raised disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">
+                    {t("needsYou.action.bind")}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
         {action.kind === "acceptReview" && (
           <input type="text" data-needs-you-reason="" value={reasons[item.id] ?? ""} maxLength={500} disabled={pending}

@@ -3,9 +3,13 @@
 // `review_recheck` timer all come here, and all do the same idempotent thing
 // for a pending chain whose round has no review yet:
 //
-// 1. Find the reviewing role: verifier, else any reader-class role with bots
-//    bound. None: the chain waits ("no reviewer"), the owner is told once
-//    which role to bind, and a role change or a restart tries again.
+// 1. Find the reviewing role, verifier (the one role that reviews), and its
+//    bots the requester may use (role-target.ts usableRoleBots: bound, not
+//    the lead, existing, not hidden, reachable). None: the chain waits
+//    (`no_reviewer`, a wait only the owner can end: Needs you derives a
+//    blocking item from it and the lead hears once per chain), and a role
+//    change, a restart or the recheck timer (a bot unhidden or made
+//    reachable) tries again.
 // 2. Pick the model by the diversity order (reviewPick), keyed to the
 //    reviewed run's actual model, at the review tier the risk asks for.
 //    Nothing can serve now (quota, sign-in, an empty tier): the chain waits,
@@ -33,16 +37,21 @@ import { outboxNotices } from "../workspaces/notices.ts";
 import type { Workspace } from "../workspaces/workspaces.ts";
 import type { DelegateRequest } from "./delegate.ts";
 import type { QueuedRunPayload } from "./delegate-internal.ts";
-import { BUNDLE_DIFF_BYTES, reviewBundle, reviewedModelOf, reviewPick, reviewRoleOf, selectionOf, stampOfWork, type BundleDiff, type ReviewChain } from "./review-chain.ts";
+import { BUNDLE_DIFF_BYTES, noReviewerWhy, reviewBundle, reviewedModelOf, reviewPick, reviewRoleOf, selectionOf, stampOfWork, type BundleDiff, type ReviewChain, type WaitingReason } from "./review-chain.ts";
 import type { RouterWorld } from "./router.ts";
 import type { Run } from "./runs.ts";
 import type { RoutingSpine } from "./spine.ts";
+import { usableRoleBots, type RoleBotRefusal } from "./role-target.ts";
 
 /** What starting a review needs from the runtime. */
 export interface ReviewStartContext {
   /** The router's world now (synchronous: the engines as last read). */
   world(spine: RoutingSpine): RouterWorld;
   roles(spine: RoutingSpine): readonly RolePolicy[];
+  /** Why `requesterBotId` may not hand `botId` work (gone, hidden, another
+   * section, not an allowed peer), or null when it may: the same check a
+   * role-addressed delegation and the capacity queue make. */
+  refusal(requesterBotId: string): RoleBotRefusal;
 }
 
 export type ReviewStartOutcome =
@@ -64,7 +73,9 @@ function notDue(spine: Pick<RoutingSpine, "chains" | "runs">, chain: ReviewChain
   return null;
 }
 
-/** The owner hears once per reason why reviews wait (P6). */
+/** The owner hears once per reason why reviews wait (P6), for waits that
+ * end on their own. A wait only the owner can end (no reviewer) is a
+ * blocking Needs you item derived from the chains instead. */
 function tellOwner(spine: RoutingSpine, reason: string, message: string): void {
   const id = outboxNotices(spine.outbox)(`review_waiting:${reason}`, { topic: "review_waiting", workspaceId: null, message });
   spine.outbox.deliver(id);
@@ -91,16 +102,18 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
   const work = spine.runs.get(chain!.workRunId);
   const executor = spine.runs.get(spine.chains.anchorOf(chain!));
   if (!work || !executor?.requester) return { kind: "nothing", why: "the reviewed run or its requester is gone" };
-  const wait = (key: string, why: string, owner: string, recheck: boolean): ReviewStartOutcome => {
-    spine.chains.setWaiting(chainId, why, recheck);
-    tellOwner(spine, key, owner);
+  const wait = (reason: WaitingReason, why: string, owner: { key: string; message: string } | null, recheck: boolean): ReviewStartOutcome => {
+    spine.chains.setWaiting(chainId, why, recheck, reason);
+    if (owner) tellOwner(spine, owner.key, owner.message);
     return { kind: "waiting", why };
   };
   const roles = context.roles(spine);
-  const role = reviewRoleOf(roles);
-  if (!role) {
-    return wait("no_reviewer", "no reviewer: no teammate serves a reviewing role (verifier)", "Delegated work is waiting for review, and no teammate serves a reviewing role. Bind a bot to the verifier role in Settings, AI, Model routing, Roles; the reviews start then.", false);
-  }
+  const found = reviewRoleOf(roles);
+  const usable = found ? usableRoleBots(found, executor.requester.botId, context.refusal(executor.requester.botId)).usable : [];
+  if (!found || !usable.length) return wait("no_reviewer", noReviewerWhy(), null, true);
+  // The review runs on a bot the requester may use: the queue's candidates
+  // are the same usable bots (the runtime's queue drain).
+  const role = found;
   const world = context.world(spine);
   const reviewed = reviewedModelOf(work, world);
   const picked = reviewPick(world, role, {
@@ -108,8 +121,8 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
     ...(work.roleId ? { related: { roleId: work.roleId, instanceId: reviewed.instanceId, model: reviewed.model, vendor: reviewed.vendor } } : {}),
   });
   if (!picked.ok) {
-    return wait(`no_model:${role.roleId}`, `no model can review now for the ${role.roleId} role: ${picked.error}`,
-      `Delegated work is waiting for review: no model in the pool can serve the ${role.roleId} role now. Settings, AI, Model routing shows the pool; Hattera tries again on its own.`, true);
+    return wait("no_model", `no model can review now for the ${role.roleId} role: ${picked.error}`,
+      { key: `no_model:${role.roleId}`, message: `Delegated work is waiting for review: no model in the pool can serve the ${role.roleId} role now. Settings, AI, Model routing shows the pool; Hattera tries again on its own.` }, true);
   }
   // The read-only checkout at the head the result was stamped with; for a
   // group's first round, the integration head it was asked for.
@@ -120,14 +133,14 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
   let diff: BundleDiff | null = null;
   if (stamp && stamp.purpose !== "review") {
     const slice = spine.workspaces.get(stamp.workspaceId);
-    if (!slice) return wait("workspace_gone", `the workspace of run ${work.id} is gone`, `A review cannot start: the workspace of run ${work.id} is gone.`, false);
+    if (!slice) return wait("workspace_gone", `the workspace of run ${work.id} is gone`, { key: "workspace_gone", message: `A review cannot start: the workspace of run ${work.id} is gone.` }, false);
     try {
       checkout = await spine.gitKind.createReview({ projectId: slice.projectId, componentId: slice.componentId, sha: stamp.headSha, ...(slice.sliceKey ? { sliceKey: `${slice.sliceKey}-review` } : {}) });
       const found = await spine.gitKind.diff(checkout.id, { hunks: true, maxHunkBytes: BUNDLE_DIFF_BYTES });
       diff = { mergeBase: found.mergeBase, totals: found.totals, text: found.hunks?.text ?? "", truncated: found.hunks?.truncated ?? false };
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
-      spine.chains.setWaiting(chainId, `the review checkout of ${short(stamp.headSha)} could not be made: ${why}`, true);
+      spine.chains.setWaiting(chainId, `the review checkout of ${short(stamp.headSha)} could not be made: ${why}`, true, "checkout");
       return { kind: "waiting", why };
     }
   }

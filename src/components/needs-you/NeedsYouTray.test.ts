@@ -18,7 +18,7 @@ import type { Route } from "@/lib/router/routes";
 import { createAppStore, StateSourceContext, StoreActionsContext, type AppStore, type StoreActions } from "@/state/app-store";
 import { initialState, reducer, type Action, type AppState, type Bot } from "@/state/store";
 import type { Presence } from "../../../shared/api/presence";
-import type { NeedsYouBotItem, NeedsYouItem, NeedsYouSetupItem } from "../../../shared/api/needs-you";
+import type { NeedsYouBotItem, NeedsYouItem, NeedsYouReviewItem, NeedsYouSetupItem } from "../../../shared/api/needs-you";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -344,6 +344,36 @@ describe("the tray", () => {
       { path: "/api/routing/runs/r9/accept-review", method: "POST", body: { reason: "refund path checked by hand" } },
     ]);
     // The badge counts it: it waits on the owner.
+    expect(trayGroups([waiting]).count).toBe(1);
+  });
+
+  it("reviews waiting for a reviewer: one blocking item listing the bots with what binding each changes, none chosen; Bind posts the add-only bind", async () => {
+    const waiting: NeedsYouReviewItem = {
+      id: "reviews:no_reviewer", kind: "review_waiting", where: null, link: "/?settings=routing", createdAt: NOW - 60_000, mode: "both", blocking: true, durable: true, read: "new",
+      review: { reason: "no_reviewer", roleId: "verifier", tier: "standard", held: 2, chains: 2, bots: [
+        { botId: "scout", delegations: 3, didHeldWork: false, binding: { sessionRole: { from: "general", tier: "standard" }, stopsDelegating: true, botIdOnly: "as_role" } },
+        { botId: "pepper", delegations: 0, didHeldWork: true, binding: { botIdOnly: "needs_role" } },
+      ] },
+    };
+    server.handle = () => ({ roleId: "verifier", botId: "scout", added: true });
+    await render([waiting]);
+    await openTray();
+    const item = itemOf("review_waiting");
+    expect(item.textContent).toContain("Reviews are waiting: no bot can review (the verifier role). Runs held: 2.");
+    expect(item.textContent).toContain("None is chosen for you.");
+    const listed = [...item.querySelectorAll<HTMLElement>("[data-needs-you-reviewer]")];
+    expect(listed.map((entry) => entry.dataset.needsYouReviewer)).toEqual(["scout", "pepper"]);
+    expect(listed[0]!.textContent).toContain("Scout");
+    expect(listed[0]!.textContent).toContain("Runs as verifier its lead gave it: 3");
+    expect(listed[0]!.textContent).toContain("Its own chats would run on the verifier role's tier (standard).");
+    expect(listed[0]!.textContent).toContain("It would stop delegating from its own chats");
+    expect(listed[0]!.textContent).toContain("Work handed to it by name alone would run as verifier, read-only.");
+    expect(listed[1]!.textContent).toContain("It did the held work.");
+    expect(listed[1]!.textContent).toContain("would need a role named");
+    await click(listed[0]!.querySelector<HTMLButtonElement>("[data-needs-you-bind]")!);
+    expect(server.calls.filter((call) => call.path.includes("/bots"))).toEqual([{ path: "/api/routing/roles/verifier/bots", method: "POST", body: { botId: "scout" } }]);
+    // The main action opens the roles in Model routing; the badge counts it.
+    expect(main(item).textContent).toBe("Open in Settings");
     expect(trayGroups([waiting]).count).toBe(1);
   });
 

@@ -26,7 +26,8 @@ import { turnAudience } from "../knowledge/audience.ts";
 import type { BotRecord, TaskRecord } from "../store.ts";
 import { briefText, checkRedo, checkTarget, parseDelegateRequest, parseSubmittedResult, routeSelection, type DelegateRequest, type EngineFacts } from "./delegate.ts";
 import { parsePreviewAsk, previewRoute, relatedRunOf } from "./lead-routing.ts";
-import { pickRoleBot, runsTodayOf } from "./role-target.ts";
+import { pickRoleBot, runsTodayOf, usableRoleBots, type RoleBotRefusal } from "./role-target.ts";
+import { REVIEW_ROLE, servedRolesDelegationRefusal } from "./roles.ts";
 import { getRunText, listRunsText, parseListRuns, readableBy } from "./run-tools.ts";
 import { checksText, doneRefusal, parseRunChecks, passed } from "../workspaces/checks.ts";
 import { WorkspaceError, type Workspace } from "../workspaces/workspaces.ts";
@@ -43,7 +44,7 @@ import { wakeKey } from "./reconcile.ts";
 import type { Run } from "./runs.ts";
 import type { RoomThreadHost } from "./room-threads.ts";
 import type { RouterWorld } from "./router.ts";
-import { chainLines } from "./review-chain.ts";
+import { chainLines, reviewRoleOf } from "./review-chain.ts";
 import { parseRequestReview, requestReview, requestReviewText } from "./review-groups.ts";
 import type { RoutingSpine } from "./spine.ts";
 
@@ -363,8 +364,9 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       });
       caller.openedThreads += 1;
       deps.queueChanged();
+      const reviewerNote = noReviewerNote(run, deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId)));
       return reply(201, {
-        runId: run.id, title: request.title, requested: selection, state: "waiting", risk: riskBody(risk), ...(reviewNote ? { reviewNote } : {}), ...groupBody,
+        runId: run.id, title: request.title, requested: selection, state: "waiting", risk: riskBody(risk), ...(reviewNote ? { reviewNote } : {}), ...(reviewerNote ? { reviewerNote } : {}), ...groupBody,
         waitingOn: queueTarget.kind === "role" ? { role: queueTarget.id } : { botId: queueTarget.id, botName: target?.name ?? queueTarget.id },
         ...(target ? { botId: target.id, botName: target.name } : {}),
         position: spine.queue.position("run", run.id) ?? 1,
@@ -393,7 +395,9 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
       onQueueRefused: (_task, error) => spine.delegations.abandon(runId, error),
     });
     if (opened.status === 201 && typeof opened.body.delegationId === "string") spine.delegations.bindHandoff(runId, opened.body.delegationId);
-    return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, risk: riskBody(risk), ...(roomThreadId ? { resultCard: true } : {}), ...(reviewNote ? { reviewNote } : {}), ...groupBody,
+    const reviewerNote = opened.status === 201 ? noReviewerNote(spine.runs.get(runId), deps.roles(spine), from.id, (botId) => deps.handoffRefusal(from, deps.bot(botId))) : null;
+    return reply(opened.status, opened.status === 201 ? { ...opened.body, runId, requested: selection, risk: riskBody(risk), ...(roomThreadId ? { resultCard: true } : {}), ...(reviewNote ? { reviewNote } : {}),
+      ...(reviewerNote ? { reviewerNote } : {}), ...groupBody,
       ...(workspace ? { workspace: { id: workspace.id, purpose: workspace.purpose, branch: workspace.branch, path: spine.gitKind.pathOf(workspace.id) } } : {}) } : opened.body);
   }
 
@@ -427,10 +431,15 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const leadThreadId = run.requester?.threadId ?? null;
     const owner = lead && leadThreadId ? deps.owner(lead.id, leadThreadId) : null;
     if (!lead || !leadThreadId || !owner) return fail("the delegating lead's conversation is gone");
+    // The bot picked became unusable since the plan (gone, hidden, out of
+    // reach): a review chain's review leaves the line and waits for a
+    // reviewer, using no attempt (review-chain.ts reviewLeavesLine), as the
+    // drain does for one no bot can take; any other run fails.
+    const unusable = (why: string) => (spine.chains.reviewLeavesLine(run.id) ? null : fail(why));
     const target = deps.bot(botId);
-    if (!target) return fail("the teammate it waited for is gone");
+    if (!target) return unusable("the teammate it waited for is gone");
     const refused = deps.handoffRefusal(lead, target);
-    if (refused) return fail(refused);
+    if (refused) return unusable(refused);
     const { frozen: _frozen, ...requested } = run.requested;
     const canSubmit = deps.canSubmit(requested.instanceId);
     const request = payload.request;
@@ -713,6 +722,19 @@ export function runRiskAtDispatch(spine: Pick<RoutingSpine, "workspaces" | "proj
   });
 }
 
+/** Ahead of need (reviewer lookup plan 4.4): when the checking policy
+ * frozen on the new run can require a review at its risk (a root run whose
+ * policy's step at that risk is not off) and no bot of the reviewing role
+ * is usable for this lead (usableRoleBots), one sentence for the delegate
+ * reply. Null otherwise. The lead cannot name a reviewer (R2): the owner
+ * binds one. */
+export function noReviewerNote(run: Pick<Run, "parentRunId" | "assurance" | "risk"> | null, roles: readonly RolePolicy[], leadId: string, refusal: RoleBotRefusal): string | null {
+  if (!run || run.parentRunId !== null || !run.assurance || run.assurance[run.risk.level].review === "off") return null;
+  const role = reviewRoleOf(roles);
+  if (role && usableRoleBots(role, leadId, refusal).usable.length) return null;
+  return `No bot can review this work for you now (the ${REVIEW_ROLE} role has no bot Hattera may use for you), so if its result needs review at risk ${run.risk.level}, the review waits until the owner binds one, and Hattera asks the owner in Needs you then.`;
+}
+
 /** Review states a manual check would repeat (D7). */
 const REVIEWED: ReadonlySet<Run["reviewState"]> = new Set(["pending", "passed", "blocked"]);
 
@@ -748,9 +770,5 @@ export function delegationRight(spine: Pick<RoutingSpine, "runs" | "roles">, rol
     if (definition && !definition.mayDelegate) return `role ${own.roleId} (version ${own.roleVersion}) may not delegate; its run does the work itself`;
     if (definition) return null;
   }
-  const served = roles.filter((role) => role.bots.includes(from.id));
-  if (served.length > 0 && !served.some((role) => role.mayDelegate)) {
-    return `this bot serves ${served.map((role) => role.roleId).join(", ")}, and no role it serves may delegate; the owner changes that under Model routing, Roles`;
-  }
-  return null;
+  return servedRolesDelegationRefusal(roles, from.id);
 }
