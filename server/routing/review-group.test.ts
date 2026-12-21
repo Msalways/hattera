@@ -17,7 +17,7 @@ import { runItems } from "../needs-you/runs.ts";
 import { spineProject } from "../testing/spine-project.ts";
 import { integrate } from "../workspaces/integrate.ts";
 import { parseDelegateRequest, type DelegatedResult, type DelegateRequest } from "./delegate.ts";
-import type { ChainEndWake } from "./review-chain.ts";
+import { REVIEW_RECHECK_MS, type ChainEndWake } from "./review-chain.ts";
 import { parseRequestReview, requestReview, requestReviewText } from "./review-groups.ts";
 import { ensureReview, reconcileReviews, type ReviewStartContext } from "./review-start.ts";
 import { UNKNOWN_HEADROOM, type RouterWorld } from "./router.ts";
@@ -50,7 +50,7 @@ const world = (): RouterWorld => ({
   pool: { version: 1, tiers: TIERS, entries: POOL }, engines: ["acct-a", "acct-b"].map(capability),
   models: () => ({ price: { basis: "subscription", source: "provider-listed" }, contextWindow: null, verified: false, auth: UNKNOWN_AUTH }), quota: UNKNOWN_HEADROOM, now: 1,
 });
-const context: ReviewStartContext = { world, roles: (spine) => spine.roles.list({ chiefBotIds: [] }) };
+const context: ReviewStartContext = { world, roles: (spine) => spine.roles.list({ chiefBotIds: [] }), refusal: () => () => null, botExists: () => true };
 
 const openSpine = (dataDir = mkdtempSync(join(tmpdir(), "omb-review-group-"))) => startRoutingSpine({ dataDir, appVersion: "9.9.9" });
 function bindReviewer(spine: RoutingSpine): void {
@@ -430,5 +430,104 @@ describe("a sampled review of low-risk work (D6, 0084) is an ordinary chain", ()
     writeSampleRate(spine.hdb.db, 0);
     const other = finish(spine, project, await slice(spine, project, "b", { group: "feature", risk: lowRisk })).run;
     expect(other).toMatchObject({ reviewState: "none", sample: { rate: 0, sampled: false } });
+  });
+});
+
+describe("a review checkout that cannot be made is a failed attempt, counted only when due (reviewer lookup, bounded waits)", () => {
+  let clock = 1_800_000_000_000;
+  const spineAt = (dataDir: string) => startRoutingSpine({ dataDir, appVersion: "9.9.9", now: () => clock });
+  /** createReview fails while `failing()` says so, else works as before. */
+  function checkoutFails(spine: RoutingSpine, failing: () => boolean): void {
+    const real = spine.gitKind.createReview.bind(spine.gitKind);
+    spine.gitKind.createReview = async (input) => {
+      if (failing()) throw new Error("fatal: bad object");
+      return real(input);
+    };
+  }
+  async function reviewedSlice(spine: RoutingSpine) {
+    bindReviewer(spine);
+    const project = await spineProject(spine);
+    return finish(spine, project, await slice(spine, project, "pay", { risk: highRisk })).run;
+  }
+
+  it("fails when due across a restart, an early trigger in between counts nothing, and the third due failure ends the chain unreviewed with the last error", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "omb-review-checkout-"));
+    let spine = spineAt(dataDir);
+    const run = await reviewedSlice(spine);
+    checkoutFails(spine, () => true);
+    expect(await ensureReview(spine, context, run.id)).toMatchObject({ kind: "waiting", why: expect.stringContaining("bad object") });
+    expect(spine.chains.get(run.id)).toMatchObject({ waitingReason: "checkout", startFailures: 1, retryDueAt: clock + REVIEW_RECHECK_MS });
+    // A role change or a Bind before the recheck: it tries, it does not count.
+    clock += 1_000;
+    expect(await ensureReview(spine, context, run.id)).toMatchObject({ kind: "waiting" });
+    expect(spine.chains.get(run.id)!.startFailures).toBe(1);
+    // A restart: a new spine on the same hattera.db keeps the count and the due time.
+    stopRoutingSpine();
+    spine = spineAt(dataDir);
+    checkoutFails(spine, () => true);
+    expect(await reconcileReviews(spine, context)).toEqual([expect.objectContaining({ kind: "waiting" })]);
+    expect(spine.chains.get(run.id)!.startFailures).toBe(1);
+    clock += REVIEW_RECHECK_MS;
+    expect(await ensureReview(spine, context, run.id)).toMatchObject({ kind: "waiting" });
+    expect(spine.chains.get(run.id)!.startFailures).toBe(2);
+    clock += REVIEW_RECHECK_MS;
+    expect(await ensureReview(spine, context, run.id)).toMatchObject({ kind: "ended" });
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "unreviewed", endReason: expect.stringMatching(/^3 attempt\(s\) to review round 1 failed, the last: the review checkout of \w+ could not be made: fatal: bad object/) });
+    expect(chainEnds(spine)).toHaveLength(1);
+    expect(spine.runs.list({ parentRunId: run.id })).toEqual([]);
+  });
+
+  it("fails once, then works: the review starts", async () => {
+    const spine = spineAt(mkdtempSync(join(tmpdir(), "omb-review-checkout-")));
+    const run = await reviewedSlice(spine);
+    let failures = 1;
+    checkoutFails(spine, () => failures-- > 0);
+    expect(await ensureReview(spine, context, run.id)).toMatchObject({ kind: "waiting" });
+    expect(await ensureReview(spine, context, run.id)).toMatchObject({ kind: "queued" });
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "pending", waiting: null, waitingReason: null, startFailures: 1 });
+  });
+
+  it("one failed review run and two due checkout failures add up to the limit; an early checkout failure after the run does not count", async () => {
+    const spine = spineAt(mkdtempSync(join(tmpdir(), "omb-review-checkout-")));
+    const run = await reviewedSlice(spine);
+    let failing = false;
+    checkoutFails(spine, () => failing);
+    const started = await ensureReview(spine, context, run.id);
+    expect(started.kind).toBe("queued");
+    const reviewId = (started as { runId: string }).runId;
+    const threadId = `t-failed-review-${++threads}`;
+    spine.runs.atomic(() => {
+      spine.delegations.assign(reviewId, "rev-bot", threadId);
+      spine.queue.remove("run", reviewId);
+    });
+    spine.delegations.starting(threadId);
+    settleDelegatedRun(threadId, { ok: false, reply: "", failure: "invalid request" }, WATCH);
+    expect(spine.runs.get(reviewId)!.status).toBe("failed");
+    failing = true;
+    expect(await ensureReview(spine, context, run.id)).toMatchObject({ kind: "waiting" });
+    expect(spine.chains.get(run.id)!.startFailures).toBe(0);
+    clock += REVIEW_RECHECK_MS;
+    expect(await ensureReview(spine, context, run.id)).toMatchObject({ kind: "waiting" });
+    expect(spine.chains.get(run.id)!.startFailures).toBe(1);
+    clock += REVIEW_RECHECK_MS;
+    expect(await ensureReview(spine, context, run.id)).toMatchObject({ kind: "ended" });
+    expect(spine.chains.get(run.id)).toMatchObject({ state: "unreviewed", endReason: expect.stringContaining("3 attempt(s) to review round 1 failed") });
+  });
+
+  it("removes a checkout made before the diff failed", async () => {
+    const spine = spineAt(mkdtempSync(join(tmpdir(), "omb-review-checkout-")));
+    const run = await reviewedSlice(spine);
+    const realDiff = spine.gitKind.diff.bind(spine.gitKind);
+    let made: string | null = null;
+    const realCreate = spine.gitKind.createReview.bind(spine.gitKind);
+    spine.gitKind.createReview = async (input) => {
+      const checkout = await realCreate(input);
+      made = checkout.id;
+      return checkout;
+    };
+    spine.gitKind.diff = async (id, options) => (id === made ? Promise.reject(new Error("diff failed")) : realDiff(id, options));
+    expect(await ensureReview(spine, context, run.id)).toMatchObject({ kind: "waiting", why: expect.stringContaining("diff failed") });
+    expect(made).not.toBeNull();
+    expect(spine.workspaces.get(made!)?.state).toBe("removed");
   });
 });

@@ -489,6 +489,7 @@ export const routingRoutes = {
   checkPoolAuth: route<AuthCheckRequest>()("POST", "/api/routing/pool/auth-check", authCheck),
   roles: route()("GET", "/api/routing/roles", roles),
   patchRoles: route<RolesPatch>()("PATCH", "/api/routing/roles", roles),
+  bindRoleBot: route<{ botId: string }>()("POST", "/api/routing/roles/:roleId/bots", z.object({ roleId: z.string(), botId: z.string(), added: z.boolean() })),
   roleVersions: route()("GET", "/api/routing/roles/:roleId/versions", roleVersions),
   runs: route<undefined, RunsQuery>()("GET", "/api/routing/runs", runs),
   acceptReview: route<{ reason: string }>()("POST", "/api/routing/runs/:runId/accept-review", z.object({ runId: z.string(), chainId: z.string(), accepted: z.literal(true) })),

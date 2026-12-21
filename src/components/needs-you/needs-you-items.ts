@@ -15,14 +15,16 @@ import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import type { WorkMode } from "../../../shared/shows-in";
 import {
-  isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouSetupKind, isNeedsYouWorkspaceKind,
-  type NeedsYouHealthItem, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouRunReview, type NeedsYouSetupItem, type NeedsYouWorkspaceItem,
+  isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouReviewKind, isNeedsYouSetupKind, isNeedsYouWorkspaceKind,
+  type NeedsYouHealthItem, type NeedsYouItem, type NeedsYouKind, type NeedsYouMemoryItem, type NeedsYouReviewer, type NeedsYouReviewItem, type NeedsYouRunReview, type NeedsYouSetupItem,
+  type NeedsYouWorkspaceItem,
 } from "../../../shared/api/needs-you";
 
 export const isSetupItem = (item: NeedsYouItem): item is NeedsYouSetupItem => isNeedsYouSetupKind(item.kind);
 export const isMemoryItem = (item: NeedsYouItem): item is NeedsYouMemoryItem => isNeedsYouMemoryKind(item.kind);
 export const isHealthItem = (item: NeedsYouItem): item is NeedsYouHealthItem => isNeedsYouHealthKind(item.kind);
 export const isWorkspaceItem = (item: NeedsYouItem): item is NeedsYouWorkspaceItem => isNeedsYouWorkspaceKind(item.kind);
+export const isReviewItem = (item: NeedsYouItem): item is NeedsYouReviewItem => isNeedsYouReviewKind(item.kind);
 
 export interface TrayGroups {
   /** This mode's items and those in both, newest first as the server sends them. */
@@ -72,6 +74,7 @@ const CHIP: Record<NeedsYouKind, LocaleKey> = {
   memory_review: "needsYou.kind.memory",
   health: "needsYou.kind.health",
   workspace_notice: "needsYou.kind.workspace",
+  review_waiting: "needsYou.kind.review",
 };
 
 export const kindChip = (item: NeedsYouItem): string => t(CHIP[item.kind]);
@@ -128,6 +131,7 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
   if (isHealthItem(item)) return t(item.health.status === "not_started" ? "needsYou.health.notStarted" : "needsYou.health.failing");
   // Written by the server in English, like a setup item's engine names.
   if (isWorkspaceItem(item)) return item.workspace.message;
+  if (isReviewItem(item)) return reviewWaitingLine(item);
   const bot = botName || t("needsYou.unknownBot");
   switch (item.kind) {
     case "approval": return t("needsYou.line.approval", { bot });
@@ -143,6 +147,35 @@ export function itemLine(item: NeedsYouItem, botName: string): string {
     }
     case "run_failed": return t("needsYou.line.runFailed", { bot });
   }
+}
+
+/** A review item's line: reviews already held, or (ahead of need) reviews
+ * that will wait; with no reviewing role at all, that. */
+export function reviewWaitingLine(item: NeedsYouReviewItem): string {
+  const { roleId: role, held, ahead, roleMissing, reason } = item.review;
+  if (reason === "no_model") return [t("needsYou.review.noModel", { role, held }), ...(roleMissing ? [t("needsYou.review.roleMissing", { role })] : [])].join(" ");
+  const lines = [
+    held > 0 ? t("needsYou.review.noReviewer", { role, held }) : t("needsYou.review.willWait", { role, ahead }),
+    ...(held > 0 && ahead > 0 ? [t("needsYou.review.alsoAhead", { ahead })] : []),
+    ...(roleMissing ? [t("needsYou.review.roleMissing", { role })] : []),
+  ];
+  return lines.join(" ");
+}
+
+/** What a reviewer the owner may bind is told by, as information: the
+ * runs of the role its leads gave it, whether it did the held work, and
+ * what binding it also changes (the server checked each against today's
+ * roles). */
+export function reviewerLines(reviewer: NeedsYouReviewer, role: string): string[] {
+  const { binding } = reviewer;
+  return [
+    t("needsYou.review.delegations", { role, count: reviewer.delegations }),
+    ...(reviewer.didHeldWork ? [t("needsYou.review.didHeldWork")] : []),
+    ...(binding.sessionRole ? [t("needsYou.review.effect.sessionRole", { role, tier: binding.sessionRole.tier })] : []),
+    ...(binding.stopsDelegating ? [t("needsYou.review.effect.stopsDelegating")] : []),
+    ...(binding.botIdOnly === "as_role" ? [t("needsYou.review.effect.asRole", { role })] : []),
+    ...(binding.botIdOnly === "needs_role" ? [t("needsYou.review.effect.needsRole")] : []),
+  ];
 }
 
 /** Whether the detail is a command (shown in monospace). */
@@ -161,7 +194,9 @@ export type MainAction =
   | { kind: "open" };
 
 export function mainAction(item: NeedsYouItem): MainAction {
-  if (isSetupItem(item) || isMemoryItem(item) || isHealthItem(item) || isWorkspaceItem(item)) return { kind: "settings" };
+  // A review item's Bind is per bot, on its list; its main action opens
+  // the roles in Model routing.
+  if (isSetupItem(item) || isMemoryItem(item) || isHealthItem(item) || isWorkspaceItem(item) || isReviewItem(item)) return { kind: "settings" };
   if ((item.kind === "approval" || item.kind === "lead_review") && item.requestId && item.where) {
     return { kind: "decide", threadId: item.where.threadId, requestId: item.requestId };
   }

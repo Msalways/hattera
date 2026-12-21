@@ -3,18 +3,29 @@
 // `review_recheck` timer all come here, and all do the same idempotent thing
 // for a pending chain whose round has no review yet:
 //
-// 1. Find the reviewing role: verifier, else any reader-class role with bots
-//    bound. None: the chain waits ("no reviewer"), the owner is told once
-//    which role to bind, and a role change or a restart tries again.
+// 1. Find the reviewing role, verifier (the one role that reviews), and its
+//    bots the requester may use (role-target.ts usableRoleBots: bound, not
+//    the lead, existing, not hidden, reachable). None: the chain waits
+//    (`no_reviewer`, a wait only the owner can end: Needs you derives a
+//    blocking item from it and the lead hears once per chain), and a role
+//    change, a restart or the recheck timer (a bot unhidden or made
+//    reachable) tries again.
 // 2. Pick the model by the diversity order (reviewPick), keyed to the
 //    reviewed run's actual model, at the review tier the risk asks for.
-//    Nothing can serve now (quota, sign-in, an empty tier): the chain waits,
-//    the owner is told once, and the recheck timer tries again.
+//    Nothing can serve now (quota, sign-in, an empty tier): the chain waits
+//    `no_model`, a wait only the owner can end by editing the pool (a
+//    blocking Needs you item, the lead told once per chain), and the
+//    recheck timer tries again.
+// 0. A review that can never start (the reviewed run, its lead or its
+//    workspace gone) does not wait: the chain ends unreviewed with why,
+//    and its end wakes the lead (D5 decides).
 // 3. Make the read-only review checkout at the head the reviewed result was
 //    stamped with (work in a workspace), and build the bundle. A review
 //    group's first round (0083) reviews the integration workspace's head
 //    request_review named instead, and its bundle holds every covered
-//    slice's brief and result.
+//    slice's brief and result. A checkout that cannot be made is one failed
+//    attempt of the round (chains.startFailed): retried by the recheck, and
+//    after MAX_REVIEW_ATTEMPTS the chain ends unreviewed with the error.
 // 4. In one transaction, checking again that the round still has no review:
 //    record the decision, open the review run as a queued delegation (a
 //    child of the reviewed run, so the same root; its brief is the bundle),
@@ -29,25 +40,32 @@
 // any queued delegation does, and is not started twice: step 4 checks the
 // chain's round again inside its transaction.
 import type { RolePolicy } from "../../shared/routing.ts";
-import { outboxNotices } from "../workspaces/notices.ts";
 import type { Workspace } from "../workspaces/workspaces.ts";
 import type { DelegateRequest } from "./delegate.ts";
 import type { QueuedRunPayload } from "./delegate-internal.ts";
-import { BUNDLE_DIFF_BYTES, reviewBundle, reviewedModelOf, reviewPick, reviewRoleOf, selectionOf, stampOfWork, type BundleDiff, type ReviewChain } from "./review-chain.ts";
+import { BUNDLE_DIFF_BYTES, noReviewerWhy, reviewBundle, reviewedModelOf, reviewPick, reviewRoleOf, selectionOf, stampOfWork, type BundleDiff, type ReviewChain, type WaitingReason } from "./review-chain.ts";
 import type { RouterWorld } from "./router.ts";
 import type { Run } from "./runs.ts";
 import type { RoutingSpine } from "./spine.ts";
+import { usableRoleBots, type RoleBotRefusal } from "./role-target.ts";
 
 /** What starting a review needs from the runtime. */
 export interface ReviewStartContext {
   /** The router's world now (synchronous: the engines as last read). */
   world(spine: RoutingSpine): RouterWorld;
   roles(spine: RoutingSpine): readonly RolePolicy[];
+  /** Why `requesterBotId` may not hand `botId` work (gone, hidden, another
+   * section, not an allowed peer), or null when it may: the same check a
+   * role-addressed delegation and the capacity queue make. */
+  refusal(requesterBotId: string): RoleBotRefusal;
+  /** Whether the bot still exists. */
+  botExists(botId: string): boolean;
 }
 
 export type ReviewStartOutcome =
   | { kind: "queued"; runId: string }
   | { kind: "waiting"; why: string }
+  | { kind: "ended"; why: string }
   | { kind: "nothing"; why: string };
 
 const UNFINISHED: readonly Run["status"][] = ["queued", "running", "waiting", "suspended", "paused_by_human"];
@@ -64,10 +82,10 @@ function notDue(spine: Pick<RoutingSpine, "chains" | "runs">, chain: ReviewChain
   return null;
 }
 
-/** The owner hears once per reason why reviews wait (P6). */
-function tellOwner(spine: RoutingSpine, reason: string, message: string): void {
-  const id = outboxNotices(spine.outbox)(`review_waiting:${reason}`, { topic: "review_waiting", workspaceId: null, message });
-  spine.outbox.deliver(id);
+/** The chain's review can never start: it ends unreviewed with why, and the
+ * lead is woken by its end (review-chain.ts endUnreviewed). */
+function end(spine: RoutingSpine, chainId: string, why: string): ReviewStartOutcome {
+  return spine.chains.endUnreviewed(chainId, why) ? { kind: "ended", why } : { kind: "nothing", why: "the chain is not pending" };
 }
 
 const inFlight = new Set<string>();
@@ -90,17 +108,28 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
   if (skip) return { kind: "nothing", why: skip };
   const work = spine.runs.get(chain!.workRunId);
   const executor = spine.runs.get(spine.chains.anchorOf(chain!));
-  if (!work || !executor?.requester) return { kind: "nothing", why: "the reviewed run or its requester is gone" };
-  const wait = (key: string, why: string, owner: string, recheck: boolean): ReviewStartOutcome => {
-    spine.chains.setWaiting(chainId, why, recheck);
-    tellOwner(spine, key, owner);
+  // A review that can never start does not wait: the chain ends
+  // unreviewed with why, as a run whose lead is gone fails in the capacity
+  // queue, and D5 decides what happens to the work.
+  const never = !work ? `the reviewed run ${chain!.workRunId} is gone`
+    : !executor?.requester ? `run ${spine.chains.anchorOf(chain!)} has no lead to review it for`
+      : !context.botExists(executor.requester.botId) ? `the lead that asked for the work (${executor.requester.botId}) is gone`
+        : null;
+  if (never || !work || !executor?.requester) return end(spine, chainId, never ?? "the reviewed run or its lead is gone");
+  // Every wait rechecks. A wait only the owner can end (OWNER_WAITS: no
+  // usable reviewer, no model in the pool) is a blocking Needs you item
+  // derived from the chains, and the lead hears it once per chain.
+  const wait = (reason: WaitingReason, why: string): ReviewStartOutcome => {
+    spine.chains.setWaiting(chainId, why, true, reason);
     return { kind: "waiting", why };
   };
   const roles = context.roles(spine);
-  const role = reviewRoleOf(roles);
-  if (!role) {
-    return wait("no_reviewer", "no reviewer: no teammate serves a reviewing role (verifier)", "Delegated work is waiting for review, and no teammate serves a reviewing role. Bind a bot to the verifier role in Settings, AI, Model routing, Roles; the reviews start then.", false);
-  }
+  const found = reviewRoleOf(roles);
+  const usable = found ? usableRoleBots(found, executor.requester.botId, context.refusal(executor.requester.botId)).usable : [];
+  if (!found || !usable.length) return wait("no_reviewer", noReviewerWhy());
+  // The review runs on a bot the requester may use: the queue's candidates
+  // are the same usable bots (the runtime's queue drain).
+  const role = found;
   const world = context.world(spine);
   const reviewed = reviewedModelOf(work, world);
   const picked = reviewPick(world, role, {
@@ -108,8 +137,10 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
     ...(work.roleId ? { related: { roleId: work.roleId, instanceId: reviewed.instanceId, model: reviewed.model, vendor: reviewed.vendor } } : {}),
   });
   if (!picked.ok) {
-    return wait(`no_model:${role.roleId}`, `no model can review now for the ${role.roleId} role: ${picked.error}`,
-      `Delegated work is waiting for review: no model in the pool can serve the ${role.roleId} role now. Settings, AI, Model routing shows the pool; Hattera tries again on its own.`, true);
+    // Only the owner can fix an empty pool for the role (an owner wait:
+    // Needs you, the lead told); a quota, a sign-in or an engine coming
+    // back ends on its own (a plain recheck).
+    return wait(picked.ownerFix ? "no_model" : "model_unavailable", `no model can review now for the ${role.roleId} role: ${picked.error}`);
   }
   // The read-only checkout at the head the result was stamped with; for a
   // group's first round, the integration head it was asked for.
@@ -120,15 +151,26 @@ async function start(spine: RoutingSpine, context: ReviewStartContext, chainId: 
   let diff: BundleDiff | null = null;
   if (stamp && stamp.purpose !== "review") {
     const slice = spine.workspaces.get(stamp.workspaceId);
-    if (!slice) return wait("workspace_gone", `the workspace of run ${work.id} is gone`, `A review cannot start: the workspace of run ${work.id} is gone.`, false);
+    // Nothing brings a workspace back: the work can never be reviewed.
+    if (!slice) return end(spine, chainId, `the workspace of run ${work.id} (${stamp.workspaceId}) is gone, so its work cannot be reviewed`);
     try {
       checkout = await spine.gitKind.createReview({ projectId: slice.projectId, componentId: slice.componentId, sha: stamp.headSha, ...(slice.sliceKey ? { sliceKey: `${slice.sliceKey}-review` } : {}) });
       const found = await spine.gitKind.diff(checkout.id, { hunks: true, maxHunkBytes: BUNDLE_DIFF_BYTES });
       diff = { mergeBase: found.mergeBase, totals: found.totals, text: found.hunks?.text ?? "", truncated: found.hunks?.truncated ?? false };
     } catch (error) {
-      const why = error instanceof Error ? error.message : String(error);
-      spine.chains.setWaiting(chainId, `the review checkout of ${short(stamp.headSha)} could not be made: ${why}`, true);
-      return { kind: "waiting", why };
+      // A checkout made before the diff failed is not left behind.
+      if (checkout) {
+        const made = checkout;
+        checkout = null;
+        await spine.gitKind.remove(made.id).catch((removal: unknown) =>
+          console.error(`[review-chain] could not remove review checkout ${made.id}: ${removal instanceof Error ? removal.message : String(removal)}`));
+      }
+      // One failed attempt of the round (startFailed): retried by the
+      // recheck, and after MAX_REVIEW_ATTEMPTS the chain ends unreviewed
+      // with this error, whether the failure was passing or permanent.
+      const why = `the review checkout of ${short(stamp.headSha)} could not be made: ${error instanceof Error ? error.message : String(error)}`;
+      spine.chains.startFailed(chainId, why);
+      return spine.chains.get(chainId)?.state === "pending" ? { kind: "waiting", why } : { kind: "ended", why };
     }
   }
   const earlier = spine.chains.findings(chainId).filter((finding) => finding.round < chain!.round && finding.severity === "blocking");

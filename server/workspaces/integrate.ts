@@ -17,7 +17,7 @@
 // - The review gate (C13, review-chain.ts): a run whose required review is
 //   pending, blocked or unreviewed is refused, naming the review state and
 //   the review run, unless its review was accepted (`accept_review`, the
-//   lead's override at normal risk, D5, recorded before the merge).
+//   lead's override below high risk, D5, recorded before the merge).
 // - `merge --no-ff` of that exact commit with the component's identity. A
 //   conflict records the paths and aborts (the integration branch never
 //   holds a conflict marker). After a clean merge the component's checks
@@ -65,7 +65,7 @@ export interface IntegrateAsk {
   /** The integration workspace to merge into. */
   workspaceId?: string;
   /** The lead's override of a run's required review (D5): per run, with a
-   * reason, at normal risk only. */
+   * reason, below high risk only (normal, or a sampled low-risk review). */
   acceptReview?: { runId: string; reason: string }[];
 }
 

@@ -35,6 +35,15 @@ export interface QueueEntry {
   payload: unknown;
 }
 
+/** Why nothing can serve an entry any more:
+ * - `no_usable_bot`: its target (a role, or the bot it waits for) has no
+ *   bot its requester may use now (unbound, gone, hidden, out of reach);
+ * - `lead_gone`: the bot that asked for it is gone;
+ * - `role_gone`: the role it waits on is gone;
+ * - `not_queued`: it is no longer waiting (its run moved on, the ask
+ *   ended). */
+export type UnservableCause = "no_usable_bot" | "lead_gone" | "role_gone" | "not_queued";
+
 /** What an entry may start on now, as the runtime sees it. */
 export interface Candidates {
   /** Bots the entry may start on, whether or not they have a free slot. An
@@ -42,6 +51,8 @@ export interface Candidates {
   bots: readonly string[];
   /** Why nothing can serve it, when `bots` is empty. */
   why?: string;
+  /** The kind of that why, when `bots` is empty. */
+  cause?: UnservableCause;
 }
 
 export interface PlanInput {
@@ -55,8 +66,10 @@ export interface PlanInput {
 export interface QueuePlan {
   /** Entries to start now, on the bot given, in queue order. */
   start: { entry: QueueEntry; botId: string }[];
-  /** Entries nothing can serve any more, with why. */
-  unservable: { entry: QueueEntry; why: string }[];
+  /** Entries nothing can serve any more, with why and its kind (none
+   * given: `not_queued` is never assumed; the caller treats it as a
+   * failure). */
+  unservable: { entry: QueueEntry; why: string; cause: UnservableCause | null }[];
 }
 
 export interface RunQueue {
@@ -140,7 +153,7 @@ export function createRunQueue(hdb: { db: DatabaseSync }, now: () => number = Da
         if (blocked.has(key)) continue;
         const candidates = input.candidates(entry);
         if (!candidates.bots.length) {
-          plan.unservable.push({ entry, why: candidates.why ?? "nothing can take it any more" });
+          plan.unservable.push({ entry, why: candidates.why ?? "nothing can take it any more", cause: candidates.cause ?? null });
           continue;
         }
         const open = [...new Set(candidates.bots)].filter((botId) => freeOf(botId) > 0)

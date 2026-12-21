@@ -14,7 +14,7 @@
 // the one last announced. One frame goes out per item that opened, changed
 // or closed, however many changes led there; an item that opened and closed
 // inside the window sends nothing.
-import { isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouSeenOnceKind, isNeedsYouSetupKind, isNeedsYouWorkspaceKind, NEEDS_YOU_KINDS, type NeedsYouItem, type NeedsYouRead } from "../../shared/api/needs-you.ts";
+import { isNeedsYouHealthKind, isNeedsYouMemoryKind, isNeedsYouReviewKind, isNeedsYouSeenOnceKind, isNeedsYouSetupKind, isNeedsYouWorkspaceKind, NEEDS_YOU_KINDS, type NeedsYouItem, type NeedsYouRead } from "../../shared/api/needs-you.ts";
 import type { V2Frame } from "../../shared/wire.ts";
 import type { NeedsYouReadState } from "./read-state.ts";
 
@@ -87,16 +87,18 @@ export function createNeedsYou(deps: NeedsYouDeps) {
         if (!KINDS.has(item.kind)) throw new Error(`needs-you source ${source.name} made kind ${item.kind}`);
         // A setup item is about an engine or a model, a memory item about
         // the owner's knowledge, a health item about Hattera itself, a
-        // workspace item about the owner's workspaces, never a bot: the
+        // workspace item about the owner's workspaces, a review item about
+        // delegated work's reviews, never a bot: the
         // teammate filters read a bot to decide who sees an item, so an item
         // without one is the owner's alone.
         const setup = isNeedsYouSetupKind(item.kind);
         const memory = isNeedsYouMemoryKind(item.kind);
         const health = isNeedsYouHealthKind(item.kind);
         const workspace = isNeedsYouWorkspaceKind(item.kind);
-        if ((setup || memory || health || workspace) !== (item.botId === undefined) || setup !== (item.subject !== undefined)
+        const review = isNeedsYouReviewKind(item.kind);
+        if ((setup || memory || health || workspace || review) !== (item.botId === undefined) || setup !== (item.subject !== undefined)
           || memory !== ("memory" in item && item.memory !== undefined) || health !== ("health" in item && item.health !== undefined)
-          || workspace !== ("workspace" in item && item.workspace !== undefined)) {
+          || workspace !== ("workspace" in item && item.workspace !== undefined) || review !== ("review" in item && item.review !== undefined)) {
           throw new Error(`needs-you source ${source.name} made ${item.kind} item ${item.id} with the wrong shape for its kind`);
         }
       }

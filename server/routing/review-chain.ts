@@ -19,8 +19,9 @@
 //    and writes the requester's wake with `chain: "pending"`: its result
 //    card is posted, labelled as awaiting review, and the lead is not woken.
 // 2. Review. The `start_review` delivery (ensureReview) routes and queues the
-//    review run: role verifier, else any reader-class role with bots bound;
-//    a child of the reviewed run; a read-only review checkout at the
+//    review run: role verifier, the one role that reviews, on a bot of it
+//    the requester may use (role-target.ts usableRoleBots); a child of the
+//    reviewed run; a read-only review checkout at the
 //    reviewed head; the reviewing role's default tier at normal risk, its
 //    high-risk tier at high (the router's rule for a reader). The model
 //    follows the diversity order (reviewPick), keyed to the reviewed run's
@@ -38,8 +39,12 @@
 // 4. End. Approve: `passed`. Rounds out with blocking findings open, or a
 //    rework that did not finish: `blocked` (outcome class review_blocked,
 //    failures.ts). A review cancelled or interrupted, or one that gave no
-//    verdict: `unreviewed`. A review run that failed is tried again later
-//    (review_recheck timer) up to MAX_REVIEW_ATTEMPTS per round. The end
+//    verdict, or a review that can never start (its lead, the reviewed run
+//    or its workspace gone): `unreviewed`. A review run that failed is tried again later
+//    (review_recheck timer) up to MAX_REVIEW_ATTEMPTS per round; only
+//    reviews that failed count. A queued review no bot can take any more
+//    is no attempt: it leaves the line (reviewLeavesLine, cancelled with
+//    REVIEWER_UNUSABLE) and the chain waits for a reviewer again. The end
 //    writes one `wake_requester` row (key `chain_end:<chain>`) for the lead:
 //    the reviewed result, the verdict, the findings with their fates, the
 //    review run ids, and one line to read first.
@@ -69,13 +74,19 @@
 // lead's wake and integrate like any chain; the lead may accept it as at
 // normal risk.
 //
-// Bounds (P6): nothing is skipped. No reviewer bound, or no model that can
-// review now: the chain stays pending with the reason (`waiting`), the owner
-// is told once per reason (a workspace notice), and the chain is tried again
-// by a reconcile at boot, on every role change, and by a review_recheck
-// timer. Quota and spend: the review run waits like any run. Review picks go
-// through the router's worker headroom, so they never take the lead's
-// reserved share (quota.ts).
+// Bounds (P6): nothing is skipped. No usable reviewer, or no model that can
+// review now: the chain stays pending with the words (`waiting`) and their
+// reason (`waiting_reason`, 0085), and is tried again by a reconcile at
+// boot, on every role change, and by a review_recheck timer. A reason only
+// the owner can end (OWNER_WAITS: no usable reviewer, no model in the
+// pool) is a blocking Needs you item derived from the waiting chains
+// (needs-you/review-waiting.ts), and the lead hears it once per chain: an
+// outbox row keyed by the chain, written with the wait (P8). The other
+// waits end on their own: a review that could not be set up, or a review
+// run that failed, is a failed attempt of the round, bounded by
+// MAX_REVIEW_ATTEMPTS. Quota and spend: the review
+// run waits like any run. Review picks go through the router's worker
+// headroom, so they never take the lead's reserved share (quota.ts).
 //
 // Fates: a finding is `fixed` when the next review does not repeat it as
 // blocking; `disputed` when the rework disputed it with evidence and the
@@ -98,17 +109,36 @@ import type { Outbox } from "./outbox.ts";
 import type { QueueTarget, RunQueue } from "./queue.ts";
 import { wakeKey } from "./reconcile.ts";
 import { riskLine, type Risk } from "./risk.ts";
-import { candidates, decide, type Candidate, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
+import { candidates, decide, type Candidate, type Exclusion, type ExclusionCode, type RelatedRun, type RouteConstraints, type RouteDecisionDraft, type RouteProfile, type RouterWorld } from "./router.ts";
 import { createRoomThreadRuns } from "./room-thread-runs.ts";
+import { REVIEW_ROLE } from "./roles.ts";
 import { rateText, readSampleRate, sampledAt } from "./sampling.ts";
 import type { Run, RunBrief, RunStore, StoredReviewState } from "./runs.ts";
 import type { TimerService } from "./timers.ts";
 import { afterCommit, inTransaction } from "./transaction.ts";
 import { stampLine, type WorkspaceStamp } from "../workspaces/delegated.ts";
 
-/** The role a review goes to first; any reader-class role with bots bound
- * serves when it has none. */
-export const PREFERRED_REVIEW_ROLE = "verifier";
+/** The role a review goes to; no other role reviews (roles.ts). */
+export { REVIEW_ROLE };
+/** Why a chain waits (0085). `no_reviewer`: no bot of the reviewing role
+ * the requester may use; `no_model`: nothing in the pool can serve the
+ * reviewing role until the owner edits the pool (poolNeedsOwner);
+ * `model_unavailable`: no model can review now for a cause that ends on its
+ * own (quota, sign-in, an engine not ready);
+ * `checkout`: the review checkout could not be made; `review_failed`: a
+ * review run failed and is tried again. Every wait has an end: the
+ * recheck timer, a role change or the owner's Bind. A review that can
+ * never start (its lead, reviewed run or workspace gone) does not wait:
+ * the chain ends unreviewed (endUnreviewed). */
+export type WaitingReason = "no_reviewer" | "no_model" | "model_unavailable" | "checkout" | "review_failed";
+/** Waits that only the owner can end: nothing Hattera retries on its own
+ * changes them. Needs you shows one blocking item per such reason, and the
+ * lead hears once per chain when its chain enters one. */
+export const OWNER_WAITS: ReadonlySet<WaitingReason> = new Set(["no_reviewer", "no_model"]);
+/** The cancel reason of a queued review run no bot can take any more: it
+ * leaves the line and its chain waits for a reviewer again, without using
+ * an attempt (reviewLeavesLine). */
+export const REVIEWER_UNUSABLE = "no bot of the reviewing role can take this review any more";
 /** Review runs of one round that may fail (not a verdict, not a cancel)
  * before the chain ends unreviewed. */
 export const MAX_REVIEW_ATTEMPTS = 3;
@@ -142,6 +172,15 @@ export interface ReviewChain {
   wakeEach: boolean;
   /** Why the chain waits with nothing moving, or null. */
   waiting: string | null;
+  /** The kind of that wait (0085), or null; null too on a chain that
+   * waited before 0085 until its next start attempt. */
+  waitingReason: WaitingReason | null;
+  /** Times this round's review could not be set up (0085): failed
+   * attempts with the round's failed review runs. */
+  startFailures: number;
+  /** When this round's next attempt is due after a failed one (0085), or
+   * null when none failed: a failure before it is not counted. */
+  retryDueAt: number | null;
   endReason: string | null;
   accepted: { reason: string; by: string; at: number } | null;
   createdAt: number;
@@ -221,6 +260,22 @@ export interface ChainStepWake {
   step: ChainStep;
 }
 
+/** The lead hears once per chain that its review waits on something only
+ * the owner can end (OWNER_WAITS): a `wake_requester` row keyed
+ * `review_waiting:<reason>:<chain>`, written with the wait. It is posted in
+ * the lead's conversation and wakes nobody: the chain's end is the lead's
+ * one wake. */
+export interface ReviewWaitingNotice {
+  kind: "review_waiting";
+  chainId: string;
+  /** The run whose work waits for review, and the run whose end started
+   * the chain (its thread is the worker's; its requester's is the lead's). */
+  runId: string;
+  executorRunId: string;
+  reason: WaitingReason;
+  text: string;
+}
+
 /** The one `wake_requester` row of a chain's end. `quiet`: the chain ended
  * because the request above it was stopped; its card is posted and the
  * stop's own notice reports it, so the lead is not woken. */
@@ -252,6 +307,10 @@ interface ChainRow {
   work_run_id: string;
   wake_each: number;
   waiting: string | null;
+  waiting_reason?: string | null;
+  start_failures?: number | null;
+  start_failures_round?: number | null;
+  retry_due_at?: number | null;
   end_reason: string | null;
   accepted_reason: string | null;
   accepted_by: string | null;
@@ -304,6 +363,9 @@ const toChain = (row: ChainRow): ReviewChain => ({
   workRunId: row.work_run_id,
   wakeEach: Number(row.wake_each) === 1,
   waiting: row.waiting,
+  waitingReason: (row.waiting_reason ?? null) as WaitingReason | null,
+  startFailures: row.start_failures_round != null && Number(row.start_failures_round) === Number(row.round) ? Number(row.start_failures ?? 0) : 0,
+  retryDueAt: row.start_failures_round != null && Number(row.start_failures_round) === Number(row.round) && row.retry_due_at != null ? Number(row.retry_due_at) : null,
   endReason: row.end_reason,
   accepted: row.accepted_at === null ? null : { reason: row.accepted_reason ?? "", by: row.accepted_by ?? "", at: Number(row.accepted_at) },
   createdAt: Number(row.created_at),
@@ -354,6 +416,9 @@ export interface ReviewChainDeps {
   timers: Pick<TimerService, "schedule" | "cancel">;
   queue: Pick<RunQueue, "enqueue">;
   now?: () => number;
+  /** Told after a write to a chain commits (its waiting, its end, an
+   * acceptance): Needs you derives the owner's item from the chains. */
+  changed?: () => void;
 }
 
 /** What a run's end did about its review: its chain started, or it was
@@ -419,9 +484,30 @@ export interface ReviewChains {
   findings(chainId: string): Finding[];
   /** Chains still pending, oldest first. */
   pending(): ReviewChain[];
-  /** The chain waits with nothing moving: why, and the owner is told once
-   * per `noticeKey`. A recheck is set when `recheck`. */
-  setWaiting(chainId: string, why: string, recheck: boolean): void;
+  /** Pending chains that wait for this reason, oldest first. */
+  waitingFor(reason: WaitingReason): ReviewChain[];
+  /** The chain waits with nothing moving: why, and the kind of wait. A
+   * recheck is set when `recheck`. A reason only the owner can end
+   * (OWNER_WAITS) also writes the lead's notice for this chain, once. */
+  setWaiting(chainId: string, why: string, recheck: boolean, reason: WaitingReason): void;
+  /** The round's review could not be set up (its checkout could not be
+   * made): one failed attempt, stored. Below MAX_REVIEW_ATTEMPTS the chain
+   * waits and the recheck tries again; at it, the chain ends unreviewed
+   * with the last error, so D5 decides. False when not pending. */
+  startFailed(chainId: string, why: string): boolean;
+  /** The chain's review can never start (its lead, reviewed run or
+   * workspace is gone): it ends unreviewed with why, its end waking the
+   * lead. False when the chain is not pending. */
+  endUnreviewed(chainId: string, why: string): boolean;
+  /** A queued review run that no bot can take any more (the capacity
+   * queue found it unservable) leaves the line: cancelled with
+   * REVIEWER_UNUSABLE, and its chain waits for a reviewer again, in the
+   * same transaction, using no attempt. False when the run is not a queued
+   * review of a pending chain (the caller then fails it as any queued run). */
+  reviewLeavesLine(runId: string): boolean;
+  /** Every run whose work the chain holds for review: the executor, or the
+   * runs a group chain covers, and the reworks. */
+  heldRuns(chain: ReviewChain): string[];
   /** A review run was queued for the chain's round (ensureReview). */
   recordReview(input: { chainId: string; round: number; runId: string; reviewedRunId: string; diversity: DiversityOutcome }): void;
   /** Why integrate must not merge this run now, or null (C13). */
@@ -504,9 +590,12 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     for (const run of all) latest.set(run.rootRunId, run);
     return [...latest.values()];
   };
-  const touch = (chainId: string, fields: Record<string, string | number | null>) => {
+  const touch = (chainId: string, given: Record<string, string | number | null>) => {
+    // A wait's reason goes with its words.
+    const fields = given.waiting === null ? { ...given, waiting_reason: null } : given;
     const keys = Object.keys(fields);
     db.prepare(`UPDATE review_chains SET ${keys.map((key) => `${key} = ?`).join(", ")}, updated_at = ? WHERE id = ?`).run(...keys.map((key) => fields[key]!), now(), chainId);
+    if (deps.changed) afterCommit(db, deps.changed);
   };
   const deliverAfterCommit = (id: string) => afterCommit(db, () => void outbox.deliver(id));
 
@@ -531,6 +620,22 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     // that run's own chain too: keyed by the chain.
     const row = outbox.enqueue({ key: `start_review:${chain.groupId ? chain.id : reviewedRunId}:${round}`, kind: "start_review", target: REVIEW_TARGET, payload });
     deliverAfterCommit(row.id);
+  }
+
+  /** The chain waits: its words and reason, its recheck, and for a wait
+   * only the owner can end, the lead's notice for this chain (once: keyed
+   * by the reason and the chain). Inside the caller's transaction. */
+  function waitFor(chain: ReviewChain, why: string, recheck: boolean, reason: WaitingReason): void {
+    touch(chain.id, { waiting: why.slice(0, 500), waiting_reason: reason });
+    if (recheck) deps.timers.schedule("review_recheck", chain.id, now() + REVIEW_RECHECK_MS);
+    if (!OWNER_WAITS.has(reason)) return;
+    const executor = runs.get(anchorOf(chain));
+    if (!executor?.requester) return;
+    const notice: ReviewWaitingNotice = {
+      kind: "review_waiting", chainId: chain.id, runId: chain.workRunId, executorRunId: executor.id, reason,
+      text: waitingNoticeText(chain, reason, chain.groupId ? group(chain.groupId)?.label ?? chain.groupId : null),
+    };
+    deliverAfterCommit(outbox.enqueue({ key: `review_waiting:${reason}:${chain.id}`, kind: "wake_requester", target: executor.requester.botId, payload: notice }).id);
   }
 
   /** The chain ends: its state on every run of its work, its recheck gone,
@@ -658,19 +763,33 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     if (review.status === "succeeded" || review.status === "completed_with_held") {
       return end(chain, "unreviewed", `review run ${review.id} gave no verdict (${result?.status ?? "no result"})`);
     }
+    const reason = runs.transitions(review.id).at(-1)?.reason ?? null;
+    // A queued review no bot could take any more never ran: no attempt, and
+    // the chain waits for a reviewer again (reviewLeavesLine).
+    if (review.status === "cancelled" && reason === REVIEWER_UNUSABLE) {
+      return waitFor(chain, noReviewerWhy(), true, "no_reviewer");
+    }
     if (review.status === "cancelled" || review.status === "interrupted") {
       const why = review.status === "interrupted" ? `review run ${review.id} was interrupted (${review.interruptReason ?? "restart"})` : `review run ${review.id} was cancelled`;
-      const reason = runs.transitions(review.id).at(-1)?.reason ?? null;
       return end(chain, "unreviewed", why, { quiet: reason === PARENT_CANCELLED });
     }
     // Failed: the review did not happen. It is tried again, a bounded
-    // number of times; the minimum is never skipped silently (P6).
-    const attempts = steps(chain.id).filter((found) => found.step === "review" && found.round === chain.round).length;
+    // number of times; the minimum is never skipped silently (P6). Only
+    // reviews that failed, and reviews that could not be set up, are attempts.
+    const attempts = attemptsOf(chain);
     if (attempts >= MAX_REVIEW_ATTEMPTS) {
       return end(chain, "unreviewed", `${attempts} review run(s) of round ${chain.round} failed, the last ${review.id} (${review.failureClass ?? "failed"})`);
     }
-    touch(chain.id, { waiting: `review run ${review.id} failed (${review.failureClass ?? "failed"}); Hattera tries again` });
-    deps.timers.schedule("review_recheck", chain.id, now() + REVIEW_RECHECK_MS);
+    // The next attempt is due at the recheck; one that fails earlier (a
+    // boot, a role change) is not counted (startFailed).
+    touch(chain.id, { start_failures: chain.startFailures, start_failures_round: chain.round, retry_due_at: now() + REVIEW_RECHECK_MS });
+    waitFor(chain, `review run ${review.id} failed (${review.failureClass ?? "failed"}); Hattera tries again`, true, "review_failed");
+  }
+
+  /** The round's failed attempts: its review runs that failed, and the
+   * times its review could not be set up (startFailed). */
+  function attemptsOf(chain: ReviewChain): number {
+    return steps(chain.id).filter((found) => found.step === "review" && found.round === chain.round && runs.get(found.runId)?.status === "failed").length + chain.startFailures;
   }
 
   function reworkEnded(chain: ReviewChain, step: ChainStepRow, rework: Run): void {
@@ -775,14 +894,61 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     pending() {
       return (db.prepare("SELECT * FROM review_chains WHERE state = 'pending' ORDER BY created_at, id").all() as unknown as ChainRow[]).map(toChain);
     },
-    setWaiting(chainId, why, recheck) {
+    waitingFor(reason) {
+      return (db.prepare("SELECT * FROM review_chains WHERE state = 'pending' AND waiting_reason = ? ORDER BY created_at, id").all(reason) as unknown as ChainRow[]).map(toChain);
+    },
+    setWaiting(chainId, why, recheck, reason) {
       inTransaction(db, () => {
         const chain = get(chainId);
         if (!chain || chain.state !== "pending") return;
-        touch(chainId, { waiting: why.slice(0, 500) });
-        if (recheck) deps.timers.schedule("review_recheck", chainId, now() + REVIEW_RECHECK_MS);
+        waitFor(chain, why, recheck, reason);
       });
     },
+    startFailed(chainId, why) {
+      return inTransaction(db, () => {
+        const chain = get(chainId);
+        if (!chain || chain.state !== "pending") return false;
+        const at = now();
+        // Only an attempt that was due counts: the round's first, or one at
+        // or after the recheck time. Any other trigger may try, not count.
+        if (chain.retryDueAt !== null && at < chain.retryDueAt) {
+          touch(chainId, { waiting: `${why}; not counted as an attempt: the next one is due at ${new Date(chain.retryDueAt).toISOString()}`.slice(0, 500), waiting_reason: "checkout" });
+          deps.timers.schedule("review_recheck", chainId, chain.retryDueAt);
+          return true;
+        }
+        touch(chainId, { start_failures: chain.startFailures + 1, start_failures_round: chain.round, retry_due_at: at + REVIEW_RECHECK_MS });
+        const now_ = get(chainId)!;
+        const attempts = attemptsOf(now_);
+        if (attempts >= MAX_REVIEW_ATTEMPTS) {
+          end(now_, "unreviewed", `${attempts} attempt(s) to review round ${now_.round} failed, the last: ${why}`);
+        } else {
+          touch(chainId, { waiting: `${why}; Hattera tries again (attempt ${attempts} of ${MAX_REVIEW_ATTEMPTS})`.slice(0, 500), waiting_reason: "checkout" });
+          deps.timers.schedule("review_recheck", chainId, now_.retryDueAt!);
+        }
+        return true;
+      });
+    },
+    endUnreviewed(chainId, why) {
+      return inTransaction(db, () => {
+        const chain = get(chainId);
+        if (!chain || chain.state !== "pending") return false;
+        end(chain, "unreviewed", why);
+        return true;
+      });
+    },
+    reviewLeavesLine(runId) {
+      return inTransaction(db, () => {
+        const run = runs.get(runId);
+        const step = stepOf(runId);
+        const chain = step ? get(step.chainId) : null;
+        if (run?.status !== "queued" || step?.step !== "review" || chain?.state !== "pending" || step.round !== chain.round) return false;
+        // The run store's ended hook (runEnded, reviewEnded) moves the chain
+        // back to waiting in this same transaction.
+        runs.transition(runId, "cancelled", { reason: REVIEWER_UNUSABLE });
+        return true;
+      });
+    },
+    heldRuns: workRuns,
     recordReview({ chainId, round, runId, reviewedRunId, diversity }) {
       inTransaction(db, () => {
         db.prepare("INSERT INTO review_runs (run_id, chain_id, step, round, reviewed_run_id, diversity_json, created_at) VALUES (?, ?, 'review', ?, ?, ?, ?)")
@@ -912,7 +1078,25 @@ export function reviewTierOf(role: RolePolicy, risk: Risk, poolTiers: readonly s
 
 export type ReviewPick =
   | { ok: true; decision: RouteDecisionDraft; diversity: DiversityOutcome }
-  | { ok: false; error: string };
+  | { ok: false; error: string; ownerFix: boolean };
+
+/** Exclusions that end on their own: a quota resets, a sign-in or an
+ * engine comes back, a model is offered again, an earlier failure or a
+ * diversity clash is specific to this pick's moment. Every other exclusion
+ * (the owner removed the entry; a capability, tool scope, enforcement,
+ * approval mode or one-shot call the role needs and the engine lacks) only
+ * changes when the owner edits the pool or the role. */
+const PASSING_EXCLUSIONS: ReadonlySet<ExclusionCode> = new Set(["quota-limited", "needs-auth", "not-ready", "no-models", "failed-before", "diversity"]);
+
+/** Whether no model can serve `role` until the owner changes something:
+ * the pool has no entry in the tiers the review may use, or none of the
+ * entries there is excluded for a cause that ends on its own. */
+export function poolNeedsOwner(world: Pick<RouterWorld, "pool">, role: Pick<RolePolicy, "allowedTiers" | "highRiskTiers">, risk: Risk, excluded: readonly Exclusion[]): boolean {
+  const tiers = new Set([...role.allowedTiers, ...(risk === "high" ? role.highRiskTiers : [])]);
+  const inPool = world.pool.entries.filter((entry) => entry.tier !== null && tiers.has(entry.tier) && entry.status === "in_pool");
+  if (!inPool.length) return true;
+  return !excluded.some((found) => tiers.has(found.tier) && PASSING_EXCLUSIONS.has(found.code));
+}
 
 /** The reviewer's model, by the diversity order keyed to the reviewed run's
  * actual model (D4): another vendor in the review tier; else another model
@@ -925,10 +1109,11 @@ export type ReviewPick =
 export function reviewPick(world: RouterWorld, role: RolePolicy, input: { risk: Risk; diversity: AssuranceDiversity; reviewed: ReviewedModel; related?: RelatedRun; approvalMode?: RouteConstraints["approvalMode"] }): ReviewPick {
   const profile: RouteProfile = input.risk === "high" ? { highRisk: true } : {};
   const constraints: RouteConstraints = { ...(input.related ? { related: [input.related] } : {}), ...(input.approvalMode ? { approvalMode: input.approvalMode } : {}) };
-  const list = candidates(world, role, profile, constraints).candidates;
+  const listed = candidates(world, role, profile, constraints);
+  const list = listed.candidates;
   if (!list.length) {
     const decided = decide(world, { role, profile, constraints, requestedBy: { kind: "system", component: "review-chain" } });
-    return { ok: false, error: decided.ok ? `no model can serve the ${role.roleId} role now` : decided.error };
+    return { ok: false, error: decided.ok ? `no model can serve the ${role.roleId} role now` : decided.error, ownerFix: poolNeedsOwner(world, role, input.risk, listed.excluded) };
   }
   const tiers = world.pool.tiers;
   const wanted = reviewTierOf(role, input.risk, tiers);
@@ -962,15 +1147,35 @@ export function reviewPick(world: RouterWorld, role: RolePolicy, input: { risk: 
   }
   const decided = decide(world, { role, profile, constraints, requestedBy: { kind: "system", component: "review-chain" }, pick: chosen.key,
     reason: `review diversity: ${diversity!.note}` });
-  if (!decided.ok) return { ok: false, error: decided.error };
+  if (!decided.ok) return { ok: false, error: decided.error, ownerFix: false };
   return { ok: true, decision: decided.decision, diversity: diversity! };
 }
 
-/** The role a review goes to: verifier when it has bots bound, else the
- * first reader-class role with bots bound; null when none has. */
+/** The role a review goes to: verifier, the one role that reviews
+ * (reviewer lookup plan 4.1), whatever its bots; null when there is none
+ * or it does not read (roles.ts refuses that edit). Which of its bots may
+ * take a review is usableRoleBots' answer, per requester. */
 export function reviewRoleOf(roles: readonly RolePolicy[]): RolePolicy | null {
-  const readers = roles.filter((role) => role.writerClass === "reader" && role.bots.length > 0);
-  return readers.find((role) => role.roleId === PREFERRED_REVIEW_ROLE) ?? readers[0] ?? null;
+  return roles.find((role) => role.roleId === REVIEW_ROLE && role.writerClass === "reader") ?? null;
+}
+
+/** The words of a `no_reviewer` wait. */
+export function noReviewerWhy(): string {
+  return `no reviewer: no bot of the ${REVIEW_ROLE} role can review this work for its lead`;
+}
+
+/** What the lead reads when its chain enters a wait only the owner can
+ * end (ReviewWaitingNotice). */
+export function waitingNoticeText(chain: Pick<ReviewChain, "id" | "workRunId" | "groupId">, reason: WaitingReason, group: string | null): string {
+  const what = group !== null ? `The review of group "${group}" (review chain ${chain.id})` : `Run ${chain.workRunId}'s review (review chain ${chain.id})`;
+  switch (reason) {
+    case "no_model":
+      return `${what} is waiting: no model in the pool can serve the ${REVIEW_ROLE} role now. The owner was asked in Needs you; Hattera tries again on its own, and integrate waits until then.`;
+    case "no_reviewer":
+      return `${what} is waiting: no bot can review it (the ${REVIEW_ROLE} role has no bot Hattera may use for you). The owner was asked in Needs you; the review starts on its own once a bot is bound, and integrate waits until then.`;
+    default:
+      return `${what} is waiting (${reason}); the owner was asked in Needs you.`;
+  }
 }
 
 // ── Texts ───────────────────────────────────────────────────────────────

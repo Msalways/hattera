@@ -198,6 +198,21 @@ describe("delegate's manual QA note (slice 3b, D7)", () => {
   });
 });
 
+describe("delegate's no-reviewer note (reviewer lookup 4.4)", () => {
+  it("adds the server's sentence when no bot can review the work for the lead, waiting or started", async () => {
+    const note = "No bot can review this work for you now (the verifier role has no bot Hattera may use for you), so if its result needs review at risk high, the review waits until the owner binds one, and Hattera asks the owner in Needs you then.";
+    for (const waiting of [false, true]) {
+      const client: ToolCallContext["client"] = {
+        api: async () => ({}),
+        apiResponse: async () => ({ ok: true, status: 201, body: { runId: "r1", title: "T", botName: "Builder", threadId: "t1", requested: { instanceId: "i", model: "m" }, reviewerNote: note,
+          ...(waiting ? { state: "waiting", waitingOn: { role: "builder" }, position: 1 } : {}) } }),
+      };
+      const delegated = await callTool("delegate", { title: "T", role: "builder", brief: { goal: "build it", done_check: "tests pass" } }, context({ client }));
+      expect(delegated.text).toContain(` ${note}`);
+    }
+  });
+});
+
 describe("review groups (slice 3b, C3)", () => {
   const recording = (body: Record<string, unknown>) => {
     const calls: Array<{ path: string; body: Record<string, unknown> }> = [];

@@ -827,7 +827,8 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
     const risk = (r.risk && typeof r.risk === "object" ? r.risk : null) as Record<string, Json> | null;
     const raised = risk && String(risk.source) === "area" ? ` Its risk is ${String(risk.level)}: ${String(risk.reason ?? "a declared risk area")}.` : "";
     // D7: Hattera already reviews the work this manual check is about.
-    const reviewed = typeof r.reviewNote === "string" ? ` ${r.reviewNote}` : "";
+    // Reviewer lookup 4.4: no bot can review this work for the lead now.
+    const reviewed = `${typeof r.reviewNote === "string" ? ` ${r.reviewNote}` : ""}${typeof r.reviewerNote === "string" ? ` ${r.reviewerNote}` : ""}`;
     // 0083: a grouped slice's review waits for request_review.
     const grouped = typeof r.reviewGroup === "string" ? ` It is in review group "${r.reviewGroup}": its review waits for request_review once the group's slices are integrated (a high-risk slice is still reviewed at its own end).` : "";
     const result = r.resultCard === true

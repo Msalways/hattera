@@ -619,7 +619,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         workspace_id: { type: "string", description: "Optional: the integration workspace to merge into, from an earlier integrate result. Left out, the component's integration branch, else this task's own." },
         accept_review: {
           type: "array",
-          description: "Optional: merge a run whose required review is pending, blocked or unreviewed anyway, run by run, each with a one-line reason. Normal risk only; a high-risk run's review only the owner can accept, in Needs you. Its open findings are recorded as accepted.",
+          description: "Optional: merge a run whose required review is pending, blocked or unreviewed anyway, run by run, each with a one-line reason. Below high risk only (normal, or a sampled low-risk review); a high-risk run's review only the owner can accept, in Needs you. Its open findings are recorded as accepted.",
           items: { type: "object", additionalProperties: false, properties: { run_id: { type: "string" }, reason: { type: "string" } }, required: ["run_id", "reason"] },
         },
       },

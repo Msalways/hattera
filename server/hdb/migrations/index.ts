@@ -62,6 +62,7 @@ import { migration0081RunRisk } from "./0081_run_risk.ts";
 import { migration0082ReviewChain } from "./0082_review_chain.ts";
 import { migration0083ReviewGroups } from "./0083_review_groups.ts";
 import { migration0084AssuranceReport } from "./0084_assurance_report.ts";
+import { migration0085ReviewWaitingReason } from "./0085_review_waiting_reason.ts";
 
 export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0001Meta,
@@ -124,4 +125,5 @@ export const HDB_MIGRATIONS: readonly HdbMigration[] = [
   migration0082ReviewChain,
   migration0083ReviewGroups,
   migration0084AssuranceReport,
+  migration0085ReviewWaitingReason,
 ];
