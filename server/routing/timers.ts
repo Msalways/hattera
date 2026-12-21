@@ -26,7 +26,9 @@ import { inTransaction } from "./transaction.ts";
 // workspace_janitor and evidence_prune: lane W (P2-21, P2-22), added to the
 // table's CHECK by migration 0070. review_recheck: a review chain that waits
 // tries to start its review again (review-chain.ts, 0082).
-export const TIMER_KINDS = ["run_resume", "lead_switch_back", "lease_expiry", "capacity_recheck", "outbox_retry", "backup", "workspace_janitor", "evidence_prune", "review_recheck"] as const;
+// review_wait_deadline: a sampled chain's wait for the owner reaches its
+// end (review-chain.ts SAMPLE_OWNER_WAIT_MS, 0086).
+export const TIMER_KINDS = ["run_resume", "lead_switch_back", "lease_expiry", "capacity_recheck", "outbox_retry", "backup", "workspace_janitor", "evidence_prune", "review_recheck", "review_wait_deadline"] as const;
 export type TimerKind = (typeof TIMER_KINDS)[number];
 export type TimerState = "pending" | "fired" | "cancelled";
 

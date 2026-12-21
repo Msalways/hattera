@@ -1372,6 +1372,7 @@
   "settings.routing.report.samplingOneIn": "1 in {n}",
   "settings.routing.report.samplingAll": "Every one",
   "settings.routing.report.samplingDecided": "{decided} low-risk results decided in this window, {sampled} sampled.",
+  "settings.routing.report.samplingSkipped": "Skipped samples (no reviewer): {skipped}, ended unreviewed after waiting 24 hours for you.",
   "settings.routing.report.samplingFound": "Sampled reviews: {chains}, {findings} findings ({blocking} blocking); fixed {fixed}, disputed {disputed}, accepted open {accepted}, open {open}.",
   "settings.section.companion": "Remote access",
   "settings.section.computer": "Local VM",

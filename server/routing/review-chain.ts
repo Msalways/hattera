@@ -72,7 +72,12 @@
 // with the rate used, and a sampled run gets an ordinary chain on the
 // normal-risk policy's rounds and diversity, marked `sampled`. It holds the
 // lead's wake and integrate like any chain; the lead may accept it as at
-// normal risk.
+// normal risk. A sample is a control, not a checking minimum (R5): a
+// sampled chain that has waited SAMPLE_OWNER_WAIT_MS for the owner (an
+// OWNER_WAITS reason) ends unreviewed as a skipped sample (`skipped_for`,
+// 0086), its end waking the lead. The wait's start (`owner_wait_since`) and
+// its review_wait_deadline timer are stored, so a restart neither restarts
+// nor loses the deadline; a review that starts before it cancels it.
 //
 // Bounds (P6): nothing is skipped. No usable reviewer, or no model that can
 // review now: the chain stays pending with the words (`waiting`) and their
@@ -145,6 +150,10 @@ export const MAX_REVIEW_ATTEMPTS = 3;
 /** How long a waiting chain waits before it tries to start its review
  * again on its own (a role change or a restart tries at once). */
 export const REVIEW_RECHECK_MS = 10 * 60_000;
+/** How long a sampled chain waits for the owner (an OWNER_WAITS reason)
+ * before it ends unreviewed as a skipped sample (R5). A sample is a
+ * control, not a checking minimum: normal and high chains keep waiting. */
+export const SAMPLE_OWNER_WAIT_MS = 24 * 60 * 60_000;
 /** The diff in a review bundle is cut at this many bytes. */
 export const BUNDLE_DIFF_BYTES = 40_000;
 /** The outbox target of a `start_review` row: Hattera itself. */
@@ -181,6 +190,12 @@ export interface ReviewChain {
   /** When this round's next attempt is due after a failed one (0085), or
    * null when none failed: a failure before it is not counted. */
   retryDueAt: number | null;
+  /** When the chain's current wait that only the owner can end began
+   * (0086), or null when it is not in one. */
+  ownerWaitSince: number | null;
+  /** The owner-only wait a sampled chain ended unreviewed for at its
+   * deadline (0086): a skipped sample. Null on every other chain. */
+  skippedFor: WaitingReason | null;
   endReason: string | null;
   accepted: { reason: string; by: string; at: number } | null;
   createdAt: number;
@@ -311,6 +326,8 @@ interface ChainRow {
   start_failures?: number | null;
   start_failures_round?: number | null;
   retry_due_at?: number | null;
+  owner_wait_since?: number | null;
+  skipped_for?: string | null;
   end_reason: string | null;
   accepted_reason: string | null;
   accepted_by: string | null;
@@ -366,6 +383,8 @@ const toChain = (row: ChainRow): ReviewChain => ({
   waitingReason: (row.waiting_reason ?? null) as WaitingReason | null,
   startFailures: row.start_failures_round != null && Number(row.start_failures_round) === Number(row.round) ? Number(row.start_failures ?? 0) : 0,
   retryDueAt: row.start_failures_round != null && Number(row.start_failures_round) === Number(row.round) && row.retry_due_at != null ? Number(row.retry_due_at) : null,
+  ownerWaitSince: row.owner_wait_since == null ? null : Number(row.owner_wait_since),
+  skippedFor: (row.skipped_for ?? null) as WaitingReason | null,
   endReason: row.end_reason,
   accepted: row.accepted_at === null ? null : { reason: row.accepted_reason ?? "", by: row.accepted_by ?? "", at: Number(row.accepted_at) },
   createdAt: Number(row.created_at),
@@ -499,6 +518,11 @@ export interface ReviewChains {
    * workspace is gone): it ends unreviewed with why, its end waking the
    * lead. False when the chain is not pending. */
   endUnreviewed(chainId: string, why: string): boolean;
+  /** The review_wait_deadline timer fired: a sampled chain that has waited
+   * SAMPLE_OWNER_WAIT_MS for the owner ends unreviewed as a skipped sample,
+   * its end waking the lead. False (nothing done) when the chain is not
+   * pending, not sampled, not in an owner-only wait, or not yet due. */
+  ownerWaitExpired(chainId: string): boolean;
   /** A queued review run that no bot can take any more (the capacity
    * queue found it unservable) leaves the line: cancelled with
    * REVIEWER_UNUSABLE, and its chain waits for a reviewer again, in the
@@ -592,7 +616,13 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
   };
   const touch = (chainId: string, given: Record<string, string | number | null>) => {
     // A wait's reason goes with its words.
-    const fields = given.waiting === null ? { ...given, waiting_reason: null } : given;
+    const fields: Record<string, string | number | null> = given.waiting === null ? { ...given, waiting_reason: null } : { ...given };
+    // A wait the owner alone can end keeps its start (waitFor sets it);
+    // any other wait, or none, ends it and its deadline.
+    if ("waiting_reason" in fields && !OWNER_WAITS.has(fields.waiting_reason as WaitingReason)) {
+      fields.owner_wait_since = null;
+      deps.timers.cancel("review_wait_deadline", chainId);
+    }
     const keys = Object.keys(fields);
     db.prepare(`UPDATE review_chains SET ${keys.map((key) => `${key} = ?`).join(", ")}, updated_at = ? WHERE id = ?`).run(...keys.map((key) => fields[key]!), now(), chainId);
     if (deps.changed) afterCommit(db, deps.changed);
@@ -629,6 +659,12 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
     touch(chain.id, { waiting: why.slice(0, 500), waiting_reason: reason });
     if (recheck) deps.timers.schedule("review_recheck", chain.id, now() + REVIEW_RECHECK_MS);
     if (!OWNER_WAITS.has(reason)) return;
+    // The owner-only wait's start is kept across rechecks, restarts and a
+    // move between two such reasons, so a sampled chain's deadline is set
+    // from when it first began waiting for the owner (R5).
+    db.prepare("UPDATE review_chains SET owner_wait_since = COALESCE(owner_wait_since, ?) WHERE id = ?").run(now(), chain.id);
+    const since = get(chain.id)!.ownerWaitSince!;
+    if (chain.sampled) deps.timers.schedule("review_wait_deadline", chain.id, since + SAMPLE_OWNER_WAIT_MS);
     const executor = runs.get(anchorOf(chain));
     if (!executor?.requester) return;
     const notice: ReviewWaitingNotice = {
@@ -640,11 +676,12 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
 
   /** The chain ends: its state on every run of its work, its recheck gone,
    * and the lead's one wake. */
-  function end(chain: ReviewChain, state: ChainState, reason: string, options: { quiet?: boolean } = {}): void {
+  function end(chain: ReviewChain, state: ChainState, reason: string, options: { quiet?: boolean; skippedFor?: WaitingReason } = {}): void {
     const at = now();
-    touch(chain.id, { state, end_reason: reason.slice(0, 500), waiting: null, ended_at: at });
+    touch(chain.id, { state, end_reason: reason.slice(0, 500), waiting: null, ended_at: at, ...(options.skippedFor ? { skipped_for: options.skippedFor } : {}) });
     runs.setReviewState(workRuns(chain), state);
     deps.timers.cancel("review_recheck", chain.id);
+    deps.timers.cancel("review_wait_deadline", chain.id);
     const ended = get(chain.id)!;
     const executor = runs.get(anchorOf(chain));
     if (!executor?.requester) return;
@@ -933,6 +970,21 @@ export function createReviewChains(deps: ReviewChainDeps): ReviewChains {
         const chain = get(chainId);
         if (!chain || chain.state !== "pending") return false;
         end(chain, "unreviewed", why);
+        return true;
+      });
+    },
+    ownerWaitExpired(chainId) {
+      return inTransaction(db, () => {
+        const chain = get(chainId);
+        if (!chain || chain.state !== "pending" || !chain.sampled || !chain.waitingReason || !OWNER_WAITS.has(chain.waitingReason) || chain.ownerWaitSince === null) return false;
+        const due = chain.ownerWaitSince + SAMPLE_OWNER_WAIT_MS;
+        if (now() < due) {
+          deps.timers.schedule("review_wait_deadline", chainId, due);
+          return false;
+        }
+        const hours = Math.round(SAMPLE_OWNER_WAIT_MS / 3_600_000);
+        const why = chain.waitingReason === "no_reviewer" ? "no reviewer for a sampled review" : chain.waiting ?? chain.waitingReason;
+        end(chain, "unreviewed", `${why}; the sample was skipped after waiting ${hours} hours for the owner`, { skippedFor: chain.waitingReason });
         return true;
       });
     },

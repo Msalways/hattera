@@ -364,6 +364,7 @@ describe("measure-routing on a data folder with a hattera.db", () => {
       "| rework | high | 1 | 1,500 | 300 | 0 | $0.00 | 1 |",
       "| lead-asked review | all | 1 | 200 | 20 | 0 | $0.06 | 0 |",
       "| normal | 4 | 0 | 0 | 0 | 0.0% |",
+      "- Skipped samples (no reviewer): 0, ended unreviewed after waiting for the owner (counted in unreviewed above)",
       "- **high**: 2 chain(s): passed 0, blocked 1, unreviewed 0, still pending 1; accepted by the lead 0, by the owner 1; 2 review(s) with a verdict, 3 finding(s) (3 blocking, 0 minor; 1.50 per review); fates: fixed 1, disputed 0, accepted open 2, still open 0",
       `- \`${fixture.ids.A4}\`: copy tweak`,
       "| high | 2 | 2 | 2 | 1 | 100.0% |",

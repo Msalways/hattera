@@ -381,7 +381,7 @@ const assurance: z.ZodType<ReportAssurance> = z.object({
   sampling: z.object({
     rate: z.number(), decided: z.number(), sampled: z.number(),
     byRate: z.array(z.object({ rate: z.number(), decided: z.number(), sampled: z.number() })),
-    ends: chainEnds, findings: z.object(findingFields), spend: z.object(spendFields),
+    ends: chainEnds, skipped: z.number(), findings: z.object(findingFields), spend: z.object(spendFields),
   }),
 });
 const report: z.ZodType<RoutingReportResponse> = z.object({

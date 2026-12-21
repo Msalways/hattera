@@ -684,6 +684,7 @@ function renderAssurance(figures: ReportAssurance): string[] {
     "",
     `- Rate in force: ${sampling.rate === 0 ? "off" : rate(sampling.rate)}; low-risk lasting results decided in the window: ${sampling.decided}, sampled ${sampling.sampled}${sampling.byRate.length ? ` (${sampling.byRate.map((row) => `at ${rate(row.rate)}: ${row.sampled} of ${row.decided}`).join("; ")})` : ""}`,
     `- Sampled reviews: ${endsText(sampling.ends)}`,
+    `- Skipped samples (no reviewer): ${sampling.skipped}, ended unreviewed after waiting for the owner (counted in unreviewed above)`,
     `- ${findingsText(sampling.findings)}`,
     `- Their spend: ${sampling.spend.turns} turns, ${integer(sampling.spend.input)} input and ${integer(sampling.spend.output)} output tokens, ${dollars(sampling.spend.costUsd)} (${sampling.spend.unpricedTurns} unpriced)`,
     "",

@@ -1051,6 +1051,10 @@ export interface ReportAssurance {
     sampled: number;
     byRate: Array<{ rate: number; decided: number; sampled: number }>;
     ends: ReportChainEnds;
+    /** Sampled chains started in the window that ended unreviewed because
+     * they waited the bounded time for the owner (no usable reviewer, or no
+     * model in the pool): skipped samples (R5). Also in `ends.unreviewed`. */
+    skipped: number;
     findings: ReportFindings;
     /** The sampled chains' reviews and reworks. */
     spend: ReportSpend;

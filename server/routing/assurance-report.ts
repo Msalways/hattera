@@ -13,8 +13,9 @@
 // - escapes: delivered runs a later fix or the owner marked wrong
 //   (escapes.ts), each counted once, per risk level; a review the lead
 //   asked for is delivered only when it left a lasting change;
-// - the low-risk sample (D6): the rate, the decisions taken, and what the
-//   sampled reviews found, kept apart from every other review.
+// - the low-risk sample (D6): the rate, the decisions taken, what the
+//   sampled reviews found, and the samples skipped for want of a reviewer
+//   (R5), kept apart from every other review.
 // report.ts calls it; GET /api/routing/report and scripts/measure-routing.ts
 // show it.
 //
@@ -43,6 +44,8 @@ interface ChainFacts {
   risk: ReportRisk;
   state: "pending" | "passed" | "blocked" | "unreviewed";
   sampled: boolean;
+  /** Ended as a skipped sample (0086). */
+  skipped: boolean;
   acceptedBy: string | null;
   createdAt: number;
   /** The run whose root holds the chain's runs: its executor, or a group
@@ -70,11 +73,11 @@ const hasColumn = (db: DatabaseSync, table: string, column: string) =>
 export function readAssuranceRecords(db: DatabaseSync): AssuranceRecords {
   const present = tablesOf(db, ["review_chains", "review_runs", "review_findings", "run_project", "pool_meta"]);
   const chainRows = present.has("review_chains")
-    ? db.prepare("SELECT * FROM review_chains").all() as Array<{ id: string; risk: ReportRisk; state: ChainFacts["state"]; sampled?: number; accepted_by: string | null; accepted_at: number | null; created_at: number; anchor_run_id?: string | null }>
+    ? db.prepare("SELECT * FROM review_chains").all() as Array<{ id: string; risk: ReportRisk; state: ChainFacts["state"]; sampled?: number; skipped_for?: string | null; accepted_by: string | null; accepted_at: number | null; created_at: number; anchor_run_id?: string | null }>
     : [];
   return {
     chains: chainRows.map((row) => ({
-      id: row.id, risk: row.risk, state: row.state, sampled: Number(row.sampled ?? 0) === 1, acceptedBy: row.accepted_at === null ? null : row.accepted_by,
+      id: row.id, risk: row.risk, state: row.state, sampled: Number(row.sampled ?? 0) === 1, skipped: (row.skipped_for ?? null) !== null, acceptedBy: row.accepted_at === null ? null : row.accepted_by,
       createdAt: Number(row.created_at), anchorRunId: row.anchor_run_id ?? row.id,
     })),
     steps: new Map(present.has("review_runs")
@@ -244,6 +247,7 @@ export function computeAssurance(records: AssuranceRecords, allRuns: readonly Ru
         return { rate, decided: at.length, sampled: at.filter((run) => run.sample!.sampled).length };
       }),
       ends: endsOf(sampledChains),
+      skipped: sampledChains.filter((chain) => chain.skipped).length,
       findings: findingsOf(sampledChains, records),
       spend: spendOf(placed.filter((item) => item.sampled).map((item) => item.row)),
     },

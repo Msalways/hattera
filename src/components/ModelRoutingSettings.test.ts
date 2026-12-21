@@ -224,7 +224,7 @@ beforeEach(async () => {
       ],
       sampling: {
         rate: 0.1, decided: 3, sampled: 1, byRate: [{ rate: 0.1, decided: 3, sampled: 1 }],
-        ends: { chains: 1, pending: 0, passed: 1, blocked: 0, unreviewed: 0, acceptedByLead: 0, acceptedByOwner: 0 },
+        ends: { chains: 1, pending: 0, passed: 1, blocked: 0, unreviewed: 1, acceptedByLead: 0, acceptedByOwner: 0 }, skipped: 1,
         findings: { reviews: 2, findings: 1, blocking: 1, minor: 0, fates: { open: 0, fixed: 1, disputed: 0, acceptedOpen: 0 }, perReview: 0.5 },
         spend: { turns: 3, input: 2_000, output: 220, cachedInput: 0, costUsd: 0.875, unpricedTurns: 0 },
       },
@@ -654,6 +654,7 @@ describe("Model routing settings", () => {
     const sampling = q("[data-report-sampling]")!;
     expect(sampling.textContent).toContain("3 low-risk results decided in this window, 1 sampled.");
     expect(sampling.textContent).toContain("Sampled reviews: 1, 1 findings (1 blocking); fixed 1, disputed 0, accepted open 0, open 0.");
+    expect(q("[data-report-sampling-skipped]")!.textContent).toBe("Skipped samples (no reviewer): 1, ended unreviewed after waiting 24 hours for you.");
     expect(q<HTMLSelectElement>("[data-report-sampling-rate]")!.value).toBe("0.1");
     expect([...q<HTMLSelectElement>("[data-report-sampling-rate]")!.options].map((option) => option.textContent)).toEqual(["Off", "1 in 20", "1 in 10", "1 in 5", "1 in 2", "Every one"]);
   });

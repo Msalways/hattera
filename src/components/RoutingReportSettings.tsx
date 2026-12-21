@@ -201,6 +201,7 @@ function Assurance({ figures, onRateSaved }: { figures: ReportAssurance; onRateS
           <p>{t("settings.routing.report.samplingDecided", { decided: sampling.decided, sampled: sampling.sampled })}</p>
           <p>{t("settings.routing.report.samplingFound", { chains: sampling.ends.chains, findings: sampling.findings.findings, blocking: sampling.findings.blocking,
             fixed: sampling.findings.fates.fixed, disputed: sampling.findings.fates.disputed, accepted: sampling.findings.fates.acceptedOpen, open: sampling.findings.fates.open })}</p>
+          <p data-report-sampling-skipped="">{t("settings.routing.report.samplingSkipped", { skipped: sampling.skipped })}</p>
         </div>
       </div>
     </Section>
