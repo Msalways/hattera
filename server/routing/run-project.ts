@@ -9,9 +9,12 @@
 //   project shows its new name. A stored id the registry no longer holds is
 //   a removed project ("(removed)"); a stored value that is no project id at
 //   all (written before delegate resolved it) reads "unregistered: <value>".
+// - A run's project is read one way everywhere (runs.ts RUN_PROJECT_SQL):
+//   its stored project, else its workspace's, resolved through the registry
+//   so a value stored as a name matches that project's id.
 // - The thread's project is the one project of the runs a thread asked for.
-//   Runs with no project do not count, nor runs cancelled before they ever
-//   started: a delegation stopped before it ran did no work anywhere.
+//   Runs with no project do not count, nor runs that ended without ever
+//   starting: a delegation stopped before it ran did no work anywhere.
 // - Every view of past work names each run's project relative to the thread
 //   that reads it: this thread's project, another project, or no project.
 // - A run is linked (previous_run, related_run, fixes_related) only to a run
@@ -21,7 +24,7 @@
 // Pure functions here, and the store reads they need (RunStore), so every
 // view gives the same answer.
 import type { ProjectView } from "../../shared/projects.ts";
-import type { Run, RunStatus, RunStore } from "./runs.ts";
+import { UNFINISHED, type Run, type RunStatus, type RunStore } from "./runs.ts";
 
 type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -83,7 +86,8 @@ function namesOf(projects: readonly string[], registry: ProjectRegistry): string
 
 /** The thread's project from the runs it asked for. */
 export function threadProjectOf(runs: readonly ThreadRunProject[]): ThreadProject {
-  const projects = [...new Set(runs.filter((run) => run.project !== null && !(run.status === "cancelled" && !run.started)).map((run) => run.project!))];
+  const counted = runs.filter((run) => run.project !== null && (run.started || UNFINISHED.includes(run.status)));
+  const projects = [...new Set(counted.map((run) => run.project!))];
   if (projects.length === 0) return { kind: "none" };
   if (projects.length === 1) return { kind: "one", project: projects[0]! };
   return { kind: "several", projects };
@@ -117,18 +121,32 @@ export function requesterProjectLine(runs: RunProjectStore, registry: ProjectReg
   return (run) => projectLabels(runs, registry, run.requester?.threadId ?? null, [run.id]).get(run.id)!;
 }
 
+const runCount = (count: number) => (count === 0 ? "no runs" : `${count} run${count === 1 ? "" : "s"}`);
+
 /** `list_runs`' first line: the asker's runs per registered project, the
- * thread's own project first, so a project with none is hard to miss. */
+ * thread's own project first, so a project with none is hard to miss; then
+ * runs in no project, and runs whose project is no longer registered, so
+ * the parts add up to every run the asker may read. */
 export function projectCountLine(counts: ReadonlyMap<string | null, number>, thread: ThreadProject, registry: ProjectRegistry): string {
   const registered = [...registry.list()];
-  if (!registered.length) return "Projects: none registered.";
   const mine = new Set(thread.kind === "one" ? [thread.project] : thread.kind === "several" ? thread.projects : []);
   const ordered = [...registered.filter((project) => mine.has(project.id)), ...registered.filter((project) => !mine.has(project.id))];
-  const part = (project: Pick<ProjectView, "id" | "name">) => {
-    const count = counts.get(project.id) ?? 0;
-    return `${project.name}: ${count === 0 ? "no runs" : `${count} run${count === 1 ? "" : "s"}`}`;
-  };
-  return `Runs per project: ${ordered.map(part).join(" · ")}`;
+  const known = new Set(registered.map((project) => project.id));
+  let none = 0;
+  let unregistered = 0;
+  let total = 0;
+  for (const [project, count] of counts) {
+    total += count;
+    if (project === null) none += count;
+    else if (!known.has(project)) unregistered += count;
+  }
+  const parts = [
+    ...ordered.map((project) => `${project.name}: ${runCount(counts.get(project.id) ?? 0)}`),
+    ...(none ? [`no project: ${runCount(none)}`] : []),
+    ...(unregistered ? [`unregistered or removed: ${runCount(unregistered)}`] : []),
+  ];
+  const head = `Runs per project (${runCount(total)} in all)`;
+  return parts.length ? `${head}: ${parts.join(" · ")}${registered.length ? "" : "; no project is registered"}` : `${head}; no project is registered.`;
 }
 
 /** The link fields a run may name, as the lead wrote them. */
@@ -142,6 +160,18 @@ export function crossProjectRefusal(field: LinkField, runId: string, newProject:
   const old = projectName(oldProject, registry);
   const mine = projectName(newProject, registry);
   return `${field} ${runId} is in project ${old}, and this work is in project ${mine}: a run counts only in its own project. Name a run of ${mine}, or leave ${field.split(" ")[0]} out and delegate the work in ${mine} afresh.`;
+}
+
+/** What check_delegation names for a delegate task: the project of the
+ * delegated run that owns the task's thread, relative to the asking thread.
+ * The thread is the one the task runs in, else the one opened for it (a
+ * task record's openedBy.delegationId); empty when no delegated run owns
+ * it. */
+export function taskProject(runs: Pick<RunStore, "threadDelegations" | "threadRunProjects">, registry: ProjectRegistry, askingThreadId: string, taskId: string,
+  tasks: ReadonlyArray<{ threadId: string; openedBy?: { delegationId?: string } | null }>, threadId?: string): { project?: string } {
+  const thread = threadId ?? tasks.find((task) => task.openedBy?.delegationId === taskId)?.threadId;
+  const label = thread ? threadLabels(runs, registry, askingThreadId, [thread]).get(thread) : undefined;
+  return label ? { project: label } : {};
 }
 
 /** The project a room ask's fix mark is checked against: the asking

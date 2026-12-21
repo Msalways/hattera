@@ -317,7 +317,8 @@ export interface RunStore {
   atomic<T>(work: () => T): T;
   /** The run's audience, sorted, or null when it was created without one. */
   audience(id: string): string[] | null;
-  /** The project the run works on, or null when it has none. */
+  /** The project the run works on (RUN_PROJECT_SQL), or null when it has
+   * none. */
   project(id: string): string | null;
   /** The projects of these runs, in one query; a run with none is absent. */
   projectsOf(ids: readonly string[]): Map<string, string>;
@@ -364,7 +365,7 @@ const MOVES: Record<RunStatus, readonly RunStatus[]> = {
   interrupted: [],
 };
 /** Not ended: such a run holds its session, and nothing redoes it. */
-const UNFINISHED: readonly RunStatus[] = (Object.keys(MOVES) as RunStatus[]).filter((status) => MOVES[status].length > 0);
+export const UNFINISHED: readonly RunStatus[] = (Object.keys(MOVES) as RunStatus[]).filter((status) => MOVES[status].length > 0);
 
 /** Whether a run has ended: a final status, or no such run. The workspace
  * lease core asks this (P2-18). */
@@ -376,6 +377,14 @@ export function runHasEnded(runs: Pick<RunStore, "get">): (runId: string) => boo
 }
 /** The runs a bot may read (list_runs, P2-11): it asked for them, or for
  * their root. Takes the bot id twice. */
+/** The project a run's row stands for, as every view and check reads it
+ * (run-project.ts): the stored run_project, else the project of the
+ * workspace the run worked in (a run from before 0072); then resolved
+ * through the registry, so a value stored as a project's name reads as its
+ * id. A value the registry does not hold is returned as stored. */
+const STORED_PROJECT_SQL = "coalesce((SELECT p.project FROM run_project p WHERE p.run_id = r.id), (SELECT w.project_id FROM workspaces w WHERE w.id = r.workspace_id))";
+export const RUN_PROJECT_SQL = `coalesce((SELECT pr.id FROM projects pr WHERE pr.id = ${STORED_PROJECT_SQL}),
+  (SELECT pr.id FROM projects pr WHERE pr.name = ${STORED_PROJECT_SQL}), ${STORED_PROJECT_SQL})`;
 const ASKED_BY_SQL = "(r.requester_bot_id = ? OR EXISTS (SELECT 1 FROM runs root WHERE root.id = r.root_run_id AND root.requester_bot_id = ?))";
 const UNFINISHED_SQL = UNFINISHED.map((status) => `'${status}'`).join(", ");
 /** What the boot reconciler looks at (P2-11). A suspended or paused run is
@@ -566,8 +575,15 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
   }
 
   function projectOf(runId: string): string | null {
-    const row = db.prepare("SELECT project FROM run_project WHERE run_id = ?").get(runId) as { project: string } | undefined;
+    const row = db.prepare(`SELECT ${RUN_PROJECT_SQL} AS project FROM runs r WHERE r.id = ?`).get(runId) as { project: string | null } | undefined;
     return row?.project ?? null;
+  }
+
+  /** The project a new run inherits from the run it comes from: only a
+   * registered project's id, never a free value an old run kept. */
+  function inheritedProject(runId: string | null | undefined): string | null {
+    const project = runId ? projectOf(runId) : null;
+    return project !== null && db.prepare("SELECT 1 FROM projects WHERE id = ?").get(project) ? project : null;
   }
 
   /** The role's current definition version; null for a role id with no
@@ -605,7 +621,9 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       if (audience && (audience.length === 0 || audience.some((principal) => typeof principal !== "string" || !principal))) {
         throw new Error("A run's audience names at least one principal.");
       }
-      const project = input.project ?? (parent ? projectOf(parent.id) : null) ?? (previousRunId ? projectOf(previousRunId) : null);
+      // Without a project of its own, a run takes its parent's, else the
+      // run it redoes, else the delivered run it fixes (0084).
+      const project = input.project ?? inheritedProject(parent?.id) ?? inheritedProject(previousRunId) ?? inheritedProject(input.fixesRunId);
       if (project !== null && (!project || /[\s:*]/.test(project))) throw new Error("A run's project is one project id, without spaces, colons or stars.");
       const roleId = input.roleId ?? null;
       const roleVersion = roleId === null ? null : keptRoleVersion !== undefined ? keptRoleVersion : currentRoleVersion(roleId);
@@ -776,20 +794,21 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
     project: projectOf,
     projectsOf(ids) {
       if (!ids.length) return new Map();
-      const rows = db.prepare("SELECT run_id, project FROM run_project WHERE run_id IN (SELECT value FROM json_each(?))").all(JSON.stringify(ids)) as Array<{ run_id: string; project: string }>;
-      return new Map(rows.map((row) => [row.run_id, row.project]));
+      const rows = db.prepare(`SELECT r.id AS run_id, ${RUN_PROJECT_SQL} AS project FROM runs r WHERE r.id IN (SELECT value FROM json_each(?))`)
+        .all(JSON.stringify(ids)) as Array<{ run_id: string; project: string | null }>;
+      return new Map(rows.filter((row) => row.project !== null).map((row) => [row.run_id, row.project!]));
     },
     threadDelegations(threadIds) {
       if (!threadIds.length) return new Map();
-      const rows = db.prepare(`SELECT r.thread_id AS thread_id, r.id AS id, p.project AS project FROM runs r LEFT JOIN run_project p ON p.run_id = r.id
+      const rows = db.prepare(`SELECT r.thread_id AS thread_id, r.id AS id, ${RUN_PROJECT_SQL} AS project FROM runs r
         WHERE r.kind = 'delegation' AND r.thread_id IN (SELECT value FROM json_each(?)) ORDER BY r.created_at, r.id`)
         .all(JSON.stringify(threadIds)) as Array<{ thread_id: string; id: string; project: string | null }>;
       return new Map(rows.map((row) => [row.thread_id, { runId: row.id, project: row.project }]));
     },
     threadRunProjects(threadId) {
-      const rows = db.prepare(`SELECT p.project AS project, r.status AS status,
+      const rows = db.prepare(`SELECT ${RUN_PROJECT_SQL} AS project, r.status AS status,
         EXISTS (SELECT 1 FROM run_transitions t WHERE t.run_id = r.id AND t.to_status = 'running') AS started
-        FROM runs r LEFT JOIN run_project p ON p.run_id = r.id WHERE r.requester_thread_id = ? ORDER BY r.created_at, r.id`)
+        FROM runs r WHERE r.requester_thread_id = ? ORDER BY r.created_at, r.id`)
         .all(threadId) as Array<{ project: string | null; status: RunStatus; started: number }>;
       return rows.map((row) => ({ project: row.project, status: row.status, started: Number(row.started) === 1 }));
     },
@@ -895,7 +914,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       const clauses = [ASKED_BY_SQL];
       const values: (string | number)[] = [botId, botId];
       if (filter.project) {
-        clauses.push("EXISTS (SELECT 1 FROM run_project p WHERE p.run_id = r.id AND p.project = ?)");
+        clauses.push(`${RUN_PROJECT_SQL} = ?`);
         values.push(filter.project);
       }
       if (filter.rootRunId) {
@@ -913,7 +932,7 @@ export function createRunStore(hdb: { db: DatabaseSync; bootId: string }, now: (
       return (db.prepare(`SELECT r.* FROM runs r WHERE ${clauses.join(" AND ")} ORDER BY r.created_at, r.id`).all(...values) as unknown as RunRow[]).map(toRun);
     },
     askedByProjects(botId) {
-      const rows = db.prepare(`SELECT p.project AS project, count(*) AS runs FROM runs r LEFT JOIN run_project p ON p.run_id = r.id WHERE ${ASKED_BY_SQL} GROUP BY p.project`)
+      const rows = db.prepare(`SELECT ${RUN_PROJECT_SQL} AS project, count(*) AS runs FROM runs r WHERE ${ASKED_BY_SQL} GROUP BY 1`)
         .all(botId, botId) as Array<{ project: string | null; runs: number }>;
       return new Map(rows.map((row) => [row.project, Number(row.runs)]));
     },

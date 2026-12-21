@@ -129,6 +129,8 @@ describe("run audience (K-09)", () => {
     const { hdb } = open();
     const runs = createRunStore(hdb);
     const requested = { instanceId: "acct-a", model: "model-x" };
+    // A run inherits only a registered project (run-project.ts).
+    hdb.db.prepare("INSERT INTO projects (id, name, created_at) VALUES ('tidepool', 'Tidepool', 1)").run();
     const parent = runs.create({ kind: "delegation", requested, selectionSource: "lead", audience: ["owner"], project: "tidepool" });
     const child = runs.create({ kind: "delegation", requested, selectionSource: "lead", parentRunId: parent.id });
     const other = runs.create({ kind: "delegation", requested, selectionSource: "lead", audience: ["owner"] });
@@ -141,6 +143,8 @@ describe("run audience (K-09)", () => {
     expect(runs.project(redo.id)).toBe("tidepool");
     expect(() => hdb.db.prepare("UPDATE run_project SET project = 'lumen'").run()).toThrow(/append-only/);
     expect(() => runs.create({ kind: "delegation", requested, selectionSource: "lead", audience: ["owner"], project: "two words" })).toThrow(/one project id/);
+    const unregistered = runs.create({ kind: "delegation", requested, selectionSource: "lead", audience: ["owner"], project: "lumen" });
+    expect(runs.project(runs.create({ kind: "delegation", requested, selectionSource: "lead", parentRunId: unregistered.id }).id)).toBeNull();
   });
 
   it("is inherited by a child run and by the run that redoes it", () => {

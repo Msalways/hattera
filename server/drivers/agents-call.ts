@@ -737,7 +737,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
         text: `Task ${taskId} is running with ${who} — going on ${elapsed} now.${waitMs ? ` (still going after ${timeout}s)` : ""}${project}\nRecent activity:\n${recent}\nJudge progress by this activity, not by waiting: real work keeps producing lines; the same silence for a long stretch usually means stuck.`,
       };
     }
-    return { text: `Task ${taskId} ended without a reply — ${String(r.status ?? "unknown")}${r.result ? `: ${String(r.result)}` : ""}.`, isError: true };
+    return { text: `Task ${taskId} ended without a reply — ${String(r.status ?? "unknown")}${r.result ? `: ${String(r.result)}` : ""}.${project}`, isError: true };
   }
   if (name === "select_computer") {
     if (args.surface !== undefined && (typeof args.surface !== "string" || !["auto", "cloud", "vm", "local", "browser"].includes(args.surface))) {
@@ -786,6 +786,7 @@ export async function callTool(name: string, args: Json, context: ToolCallContex
       ...(profile.high_risk !== undefined ? { highRisk: profile.high_risk } : {}),
       ...(typeof profile.complexity === "string" ? { complexity: profile.complexity } : {}),
       ...(typeof args.related_run === "string" ? { relatedRun: args.related_run } : {}),
+      ...(typeof args.project === "string" ? { project: args.project } : {}),
     };
     const { ok, body: r } = await apiResponse("/api/internal/route-preview", { method: "POST", body: JSON.stringify(body) });
     if (!ok || r.error) return { text: `Couldn't preview that route: ${String(r.error ?? "unknown reason")}`, isError: true };

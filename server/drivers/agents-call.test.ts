@@ -481,6 +481,21 @@ describe("a run's project in the lead's views (rnd/project-scope-plan.md 4.2, 4.
     expect(listed.text).toBe("Runs per project: shop: no runs\nNo runs match.");
   });
 
+  it("route_preview passes the project through, for the server's link check", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const client: ToolCallContext["client"] = {
+      api: async () => ({}),
+      apiResponse: async (_path, init) => {
+        calls.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return { ok: true, status: 200, body: { text: "ranked" } };
+      },
+    };
+    await callTool("route_preview", { role: "verifier", related_run: "r0", project: "shop" }, context({ client }));
+    expect(calls).toEqual([{ role: "verifier", relatedRun: "r0", project: "shop" }]);
+    const preview = availableTools(catalogProfileFromEnv({ OMB_BOT_ID: "b", OMB_ROUTING_SPINE: "1" })).find((found) => found.name === "route_preview") as { inputSchema: { properties: Record<string, unknown> } } | undefined;
+    expect(preview?.inputSchema.properties.project).toMatchObject({ type: "string" });
+  });
+
   it("list_threads shows a delegated run's thread with its project, and other threads without one", async () => {
     const client: ToolCallContext["client"] = {
       api: async () => ({ threads: [
@@ -505,6 +520,8 @@ describe("a run's project in the lead's views (rnd/project-scope-plan.md 4.2, 4.
     expect((await callTool("check_delegation", { task_id: "task-1" }, context({ client }))).text).toContain(`Keep working and check again later.\nIts ${project}.`);
     body = { status: "running", toBotName: "Worker", elapsedMs: 1000, recentActivity: [], project };
     expect((await callTool("check_delegation", { task_id: "task-1" }, context({ client }))).text).toContain(`going on 1s now.\nIts ${project}.\nRecent activity:`);
+    body = { status: "failed", toBotName: "Worker", result: "it broke", project };
+    expect((await callTool("check_delegation", { task_id: "task-1" }, context({ client }))).text).toMatch(new RegExp(`ended without a reply .* failed: it broke\\.\nIts project: shop \\(this thread's project\\)\\.$`));
     body = { status: "done", toBotName: "Worker", result: "built" };
     expect((await callTool("check_delegation", { task_id: "task-1" }, context({ client }))).text).toBe("@Worker finished task task-1:\nbuilt");
   });

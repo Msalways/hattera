@@ -599,7 +599,7 @@ import { leadNotResumedLine, planRoomLeadWake, resumeLine, runCardOf, startLine 
 import { isRoomContextLine, roomContextPlan, taskThreadContext } from "./routing/room-context.ts";
 import type { Run } from "./routing/runs.ts";
 import { fixTargetRefusal, holdsLeadWake, interruptedReport, rerunNote, type EngineFacts, type Recovery, type UnstructuredCheck } from "./routing/delegate.ts";
-import { askFixRefusal, requesterProjectLine, threadLabels } from "./routing/run-project.ts";
+import { askFixRefusal, requesterProjectLine, taskProject, threadLabels } from "./routing/run-project.ts";
 import { routerWorld } from "./routing/lead-routing.ts";
 import { observedAuth, withObservedAuth } from "./routing/model-auth.ts";
 import { createEnforcementChecks, type EnforcementChecks } from "./routing/enforcement-checks.ts";
@@ -22519,9 +22519,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         // thread (rnd/project-scope-plan.md 4.2), read from its records.
         const projectOfTask = (toBotId: string, threadId?: string): { project?: string } => {
           const spine = currentRoutingSpine();
-          const thread = threadId ?? store.tasks(toBotId).find(task => task.openedBy?.delegationId === taskId)?.threadId;
-          const label = spine && thread ? threadLabels(spine.runs, spine.projects, fromThreadId, [thread]).get(thread) : undefined;
-          return label ? { project: label } : {};
+          return spine ? taskProject(spine.runs, spine.projects, fromThreadId, taskId, store.tasks(toBotId), threadId) : {};
         };
         // Bounded long-poll: the delegating bot parks ONE cheap HTTP request
         // here instead of burning a model inference per status check.

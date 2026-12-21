@@ -432,6 +432,7 @@ const toolDefinitions = (externalRuntime: boolean) => [
         role: { type: "string", description: "The role the slice serves, for example builder or verifier." },
         bot_id: { type: "string", description: "A teammate from list_bots; its role is used when no role is given." },
         related_run: { type: "string", description: "The run id of another role's run on the same slice (for a verifier, the builder's run), so the role's diversity rule ranks that run's vendor lower." },
+        project: { type: "string", description: "Optional: the project the slice works in, by id or name, as you will give delegate; related_run must be in it." },
         profile: {
           type: "object",
           additionalProperties: false,

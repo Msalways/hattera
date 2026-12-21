@@ -294,6 +294,12 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     const parsed = parsePreviewAsk(await readBody());
     if (!parsed.ok) return reply(400, { error: parsed.error });
     if (!deps.owner(from.id, caller.threadId)) return reply(403, { error: "source conversation does not belong to sender" });
+    // The same project checks as delegate, so a preview never shows a link
+    // that delegate refuses.
+    const asked = parsed.value.project ? resolveProject(parsed.value.project, spine.projects) : null;
+    if (asked && !asked.ok) return reply(404, { error: asked.error });
+    const linkRefused = linkRefusal(spine, parsed.value, asked ? asked.value : null, null);
+    if (linkRefused) return reply(409, { error: linkRefused });
     const world = await deps.world(spine);
     const related = parsed.value.relatedRun ? relatedRunOf(parsed.value.relatedRun, spine.runs.get(parsed.value.relatedRun), world.pool) : null;
     if (related && !related.ok) return reply(409, { error: related.error });
@@ -402,7 +408,13 @@ export function createDelegateInternal<C extends DelegateCaller, O extends Deleg
     // D7: the lead's own manual QA goes ahead, and it hears when Hattera
     // already reviews that work.
     const reviewNote = manualQaNote(spine, deps.roles(spine), routed.value.roleId ?? request.role, from.id, request.relatedRun ? spine.runs.get(request.relatedRun) : null, workspace);
-    const project = projected.value;
+    // Without a project of its own, nor a redone run's (which the run store
+    // gives it), the run takes its related run's, when that is registered.
+    const registered = (runId: string | undefined) => {
+      const found = runId ? spine.runs.project(runId) : null;
+      return found !== null && spine.projects.get(found) ? found : undefined;
+    };
+    const project = projected.value ?? (registered(redo?.value.run.id) ? undefined : registered(request.relatedRun));
     // Discovery can yield: the turn must still be live before anything is written.
     if (!deps.live(caller)) return reply(401, { error: "the internal turn capability has expired" });
     const canSubmit = deps.canSubmit(selection.instanceId);
